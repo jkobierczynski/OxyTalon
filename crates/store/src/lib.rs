@@ -1,6 +1,6 @@
-//! A project is a directory. `project.db` holds metadata, scope, settings and
-//! the audit log; bodies will go in a content-addressed `blobs/` store (phase 1).
-//! Copying the directory moves the engagement.
+//! A project is a directory. `project.db` holds metadata, scope, settings,
+//! the audit log and captured flows (metadata and heads); bodies go in the
+//! content-addressed `blobs/` store. Copying the directory moves the engagement.
 //!
 //! The engagement scope and the audit log are append-only, enforced by SQLite
 //! triggers, not just by this API.
@@ -13,10 +13,22 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+pub mod blob;
+mod flows;
+pub mod query;
+
+pub use blob::BlobStore;
+pub use flows::{
+    FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, SUMMARY_TEXT_MAX, StoredMessage,
+    content_type, path_of,
+};
+pub use query::{Query, QueryError};
+
 pub const DB_FILE: &str = "project.db";
 
 /// Schema migrations, applied in order. `PRAGMA user_version` records how many ran.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE engagements (
     id          INTEGER PRIMARY KEY,
     created_ms  INTEGER NOT NULL,
@@ -54,7 +66,9 @@ CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
-"#];
+"#,
+    flows::MIGRATION,
+];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -83,7 +97,7 @@ pub struct Store {
     conn: Connection,
 }
 
-fn db_err(e: rusqlite::Error) -> Error {
+pub(crate) fn db_err(e: rusqlite::Error) -> Error {
     Error::internal(format!("project store: {e}"))
 }
 

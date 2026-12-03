@@ -81,6 +81,50 @@ enum Command {
     /// The project certificate authority used for TLS interception.
     #[command(subcommand)]
     Ca(CaCmd),
+    /// Captured flows: query, show and tail.
+    #[command(subcommand)]
+    Flows(FlowsCmd),
+}
+
+#[derive(Subcommand)]
+enum FlowsCmd {
+    /// List flows matching a query, newest first. Quote the expression:
+    /// `oxytalon flows query 'host:*.acme.test AND status>=500'`.
+    Query {
+        /// Query expression; several arguments are joined with spaces (AND).
+        expr: Vec<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        /// Continue after this flow id (the previous page's `next_after_id`).
+        #[arg(long)]
+        after: Option<i64>,
+        /// Oldest first.
+        #[arg(long)]
+        oldest_first: bool,
+    },
+    /// Show one flow. Heads and bodies are cut at --max-bytes.
+    Show {
+        id: i64,
+        /// Write exactly the captured bytes of one message (head and body) to
+        /// stdout, uncut, for piping into other tools.
+        #[arg(long, value_enum)]
+        raw: Option<RawPart>,
+        /// Cap per head and body in the normal view (at most 524288).
+        #[arg(long, default_value_t = 65536, conflicts_with = "raw")]
+        max_bytes: u32,
+    },
+    /// Print FlowRecorded events, one JSON object per line, for flows
+    /// matching the query (all flows if none is given).
+    Tail {
+        /// Query expression; several arguments are joined with spaces (AND).
+        expr: Vec<String>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum RawPart {
+    Request,
+    Response,
 }
 
 #[derive(Subcommand)]
@@ -242,8 +286,13 @@ fn main() -> ExitCode {
             e.exit();
         }
     };
+    // --raw owns stdout: errors go to stderr only, never into the byte stream.
+    let raw = matches!(
+        cli.command,
+        Command::Flows(FlowsCmd::Show { raw: Some(_), .. })
+    );
     let out = Output {
-        json: cli.json || !std::io::stdout().is_terminal(),
+        json: (cli.json || !std::io::stdout().is_terminal()) && !raw,
     };
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -288,9 +337,10 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             | Command::Stop
             | Command::Events(_)
             | Command::Proxy(ProxyCmd::Start { .. })
+            | Command::Flows(FlowsCmd::Tail { .. })
     ) {
         return Err(Error::invalid(
-            "--oneshot works with commands that query or change the project, not with init, daemon, stop or events",
+            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events or flows tail",
         ));
     }
     let oneshot = oxytalon_api::in_process(&cli.project, system_scope()).await?;
@@ -497,7 +547,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
         Command::Events(EventsCmd::Tail) => {
             let mut c = client().await?;
             let mut stream = c
-                .subscribe(pb::SubscribeRequest {})
+                .subscribe(pb::SubscribeRequest { flow_query: None })
                 .await
                 .map_err(st)?
                 .into_inner();
@@ -507,8 +557,125 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 println!("{}", serde_json::to_string(&event).unwrap_or_default());
             }
         }
+        Command::Flows(FlowsCmd::Query {
+            expr,
+            limit,
+            after,
+            oldest_first,
+        }) => {
+            let mut c = client().await?;
+            let r = c
+                .query_flows(pb::QueryFlowsRequest {
+                    query: expr.join(" "),
+                    limit,
+                    after_id: after,
+                    oldest_first,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_flows(&r));
+        }
+        Command::Flows(FlowsCmd::Show {
+            id,
+            raw: Some(part),
+            ..
+        }) => {
+            let mut c = client().await?;
+            write_raw(&mut c, id, part).await?;
+        }
+        Command::Flows(FlowsCmd::Show {
+            id,
+            raw: None,
+            max_bytes,
+        }) => {
+            let mut c = client().await?;
+            let f = c
+                .get_flow(pb::GetFlowRequest {
+                    id,
+                    max_bytes,
+                    offset: 0,
+                })
+                .await
+                .map_err(st)?
+                .into_inner()
+                .flow
+                .unwrap_or_default();
+            out.ok(&f, || human_flow(&f));
+        }
+        Command::Flows(FlowsCmd::Tail { expr }) => {
+            let query = expr.join(" ");
+            let mut c = client().await?;
+            let mut stream = c
+                .subscribe(pb::SubscribeRequest {
+                    flow_query: Some(query),
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            while let Some(event) = stream.next().await {
+                let event = event.map_err(st)?;
+                match &event.kind {
+                    Some(pb::event::Kind::FlowRecorded(_)) => {
+                        println!("{}", serde_json::to_string(&event).unwrap_or_default());
+                    }
+                    Some(pb::event::Kind::Lagged(l)) => {
+                        eprintln!("warning: missed {} events (reader too slow)", l.missed);
+                    }
+                    Some(pb::event::Kind::ShuttingDown(_)) => break,
+                    _ => {}
+                }
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Write one captured message to stdout exactly as stored, fetching it in
+/// capped pieces so no single reply is unbounded.
+async fn write_raw(c: &mut Client, id: i64, part: RawPart) -> Result<(), Error> {
+    use std::io::Write;
+    const CHUNK: u32 = 512 << 10;
+    let mut stdout = std::io::stdout().lock();
+    let io = |e: std::io::Error| Error::internal(format!("stdout: {e}"));
+    let mut note = None;
+    for body in [false, true] {
+        let mut offset = 0u64;
+        loop {
+            let flow = c
+                .get_flow(pb::GetFlowRequest {
+                    id,
+                    max_bytes: CHUNK,
+                    offset,
+                })
+                .await
+                .map_err(st)?
+                .into_inner()
+                .flow
+                .unwrap_or_default();
+            let msg = match part {
+                RawPart::Request => flow.request,
+                RawPart::Response => flow.response,
+            }
+            .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("flow {id} has no response")))?;
+            if msg.body_capture_truncated {
+                note = Some(
+                    "note: the body was cut at the capture limit; these are the captured bytes",
+                );
+            }
+            let p = if body { msg.body } else { msg.head }.unwrap_or_default();
+            stdout.write_all(&p.data).map_err(io)?;
+            offset += p.data.len() as u64;
+            if !p.truncated || p.data.is_empty() {
+                break;
+            }
+        }
+    }
+    stdout.flush().map_err(io)?;
+    if let Some(n) = note {
+        eprintln!("{n}");
+    }
+    Ok(())
 }
 
 /// Connect to the project's daemon, starting one in the background if needed.
@@ -632,4 +799,159 @@ fn human_scopes(s: &pb::Scopes) -> String {
         rules(&s.engagement),
         rules(&s.working)
     )
+}
+
+fn human_flows(r: &pb::QueryFlowsReply) -> String {
+    if r.flows.is_empty() {
+        return "no flows".into();
+    }
+    let mut lines = vec![format!(
+        "{:>7}  {:<7} {:<6} {:<30} {:<40} {:>9}  {}",
+        "ID", "METHOD", "STATUS", "HOST", "TARGET", "LENGTH", "TYPE"
+    )];
+    for f in &r.flows {
+        let status = match (&f.status, &f.error) {
+            (Some(s), _) => s.to_string(),
+            (None, Some(_)) => "error".into(),
+            (None, None) => "-".into(),
+        };
+        let host = match (f.scheme.as_str(), f.port) {
+            ("http", 80) | ("https", 443) => f.host.clone(),
+            _ => format!("{}:{}", f.host, f.port),
+        };
+        lines.push(format!(
+            "{:>7}  {:<7} {:<6} {:<30} {:<40} {:>9}  {}",
+            f.id,
+            clip(&f.method, 7),
+            status,
+            clip(&host, 30),
+            clip(&f.target, 40),
+            f.response_body_len
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "-".into()),
+            f.content_type.as_deref().unwrap_or("")
+        ));
+    }
+    if let Some(next) = r.next_after_id {
+        lines.push(format!("more: --after {next}"));
+    }
+    lines.join("\n")
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(n - 1).collect();
+        t.push('…');
+        t
+    }
+}
+
+fn human_flow(f: &pb::Flow) -> String {
+    let mut s = format!(
+        "flow {}  {} {}://{}:{}{}  {}\norigin {}  started {}  ip {}  ttfb {}  total {}",
+        f.id,
+        f.method,
+        f.scheme,
+        f.host,
+        f.port,
+        f.target,
+        f.http_version,
+        f.origin,
+        f.started_ms,
+        f.ip.as_deref().unwrap_or("-"),
+        f.ttfb_ms.map_or("-".into(), |v| format!("{v} ms")),
+        f.duration_ms.map_or("-".into(), |v| format!("{v} ms")),
+    );
+    if let Some(t) = &f.tls {
+        s += &format!(
+            "\ntls {} {} sni {} alpn {}",
+            t.version.as_deref().unwrap_or("-"),
+            t.cipher.as_deref().unwrap_or("-"),
+            t.sni.as_deref().unwrap_or("-"),
+            t.alpn.as_deref().unwrap_or("-"),
+        );
+    }
+    if let Some(e) = &f.error {
+        s += &format!("\nerror {e}");
+    }
+    let message = |title: &str, m: &pb::FlowMessage| {
+        let mut out = format!("\n--- {title} ---\n");
+        for p in [&m.head, &m.body].into_iter().flatten() {
+            out += &String::from_utf8_lossy(&p.data);
+            if p.truncated {
+                out += &format!(
+                    "\n[... {} more bytes not shown; use --max-bytes or --raw]\n",
+                    p.total_len.saturating_sub(p.offset + p.data.len() as u64)
+                );
+            }
+        }
+        if m.body_capture_truncated {
+            out += "\n[body was cut at the capture limit]\n";
+        }
+        out
+    };
+    if let Some(r) = &f.request {
+        s += &message("request", r);
+    }
+    match &f.response {
+        Some(r) => s += &message("response", r),
+        None => s += "\n--- no response ---",
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_flow_views() {
+        let r = pb::QueryFlowsReply {
+            flows: vec![pb::FlowSummary {
+                id: 7,
+                scheme: "https".into(),
+                host: "api.acme.test".into(),
+                port: 8443,
+                method: "GET".into(),
+                target: format!("/{}", "x".repeat(60)),
+                status: Some(500),
+                response_body_len: Some(12),
+                content_type: Some("application/json".into()),
+                ..Default::default()
+            }],
+            next_after_id: Some(7),
+        };
+        let table = human_flows(&r);
+        println!("{table}");
+        assert!(table.contains("api.acme.test:8443"));
+        assert!(table.contains("…"));
+        assert!(table.ends_with("more: --after 7"));
+
+        let part = |data: &[u8], total: u64| pb::Part {
+            data: data.to_vec(),
+            offset: 0,
+            total_len: total,
+            truncated: (data.len() as u64) < total,
+        };
+        let f = pb::Flow {
+            id: 7,
+            method: "GET".into(),
+            scheme: "https".into(),
+            host: "a.test".into(),
+            port: 443,
+            target: "/".into(),
+            request: Some(pb::FlowMessage {
+                head: Some(part(b"GET / HTTP/1.1\r\n\r\n", 18)),
+                body: Some(part(b"abc", 10)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let text = human_flow(&f);
+        println!("{text}");
+        assert!(text.contains("[... 7 more bytes not shown"));
+        assert!(text.contains("--- no response ---"));
+    }
 }

@@ -7,6 +7,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ".",
             "#[derive(serde::Serialize)] #[serde(rename_all = \"snake_case\")]",
         )
+        // Raw bytes print as text when they are UTF-8, otherwise as base64.
+        .field_attribute(
+            ".oxytalon.v1.Part.data",
+            "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
+        )
         .compile_fds(fds)?;
     Ok(())
 }

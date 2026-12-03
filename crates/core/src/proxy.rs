@@ -25,12 +25,17 @@ pub(crate) struct Running {
 struct Sink(Weak<Engine>);
 
 impl FlowSink for Sink {
+    /// Storing is synchronous SQLite and file I/O, so it runs on the blocking
+    /// pool, never on the proxy's async workers.
     fn record(&self, flow: NewFlow) {
-        if let Some(engine) = self.0.upgrade()
-            && let Err(e) = engine.record_flow(flow)
-        {
-            tracing::warn!(error = %e, "could not record flow");
-        }
+        let Some(engine) = self.0.upgrade() else {
+            return;
+        };
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = engine.record_flow(flow) {
+                tracing::warn!(error = %e, "could not record flow");
+            }
+        });
     }
 }
 
