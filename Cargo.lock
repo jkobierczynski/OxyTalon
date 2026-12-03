@@ -2990,6 +2990,7 @@ dependencies = [
  "clap",
  "oxytalon-api",
  "oxytalon-core",
+ "oxytalon-desktop",
  "oxytalon-model",
  "oxytalon-net",
  "serde",
