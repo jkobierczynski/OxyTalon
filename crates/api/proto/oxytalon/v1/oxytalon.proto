@@ -39,8 +39,14 @@ service OxyTalon {
   // a syntax error is INVALID_ARGUMENT and names the position.
   rpc QueryFlows(QueryFlowsRequest) returns (QueryFlowsReply);
   // One flow with its raw heads and bodies, each cut at a byte cap. Read a
-  // large message in pieces by raising `offset`.
+  // large message in pieces by raising `offset`. With `decoded`, each
+  // message also carries its body with chunked framing and content codings
+  // undone, and what was undone.
   rpc GetFlow(GetFlowRequest) returns (GetFlowReply);
+  // Decode the bodies of flows stored before decoded search existed, a
+  // batch per call, so body search and the full-text index see them
+  // decoded. Call again until `remaining` is 0; safe to interrupt.
+  rpc ReindexFlows(ReindexFlowsRequest) returns (ReindexFlowsReply);
 
   // Intercept queue. Off when the daemon starts. When on, requests (and
   // optionally responses) of flows matching the filter are held until
@@ -312,6 +318,21 @@ message GetFlowRequest {
   uint32 max_bytes = 2;
   // Start each head and body at this byte.
   uint64 offset = 3;
+  // Also return each body decoded (`FlowMessage.decoded_body`, sliced the
+  // same way) and what was undone (`FlowMessage.decoding`).
+  bool decoded = 4;
+}
+message ReindexFlowsRequest {
+  // Flows per call. 0 means 500; at most 5000.
+  uint32 max_flows = 1;
+}
+message ReindexFlowsReply {
+  // Flows decoded by this call.
+  uint64 processed = 1;
+  // Of those, flows whose full-text entry changed.
+  uint64 reindexed = 2;
+  // Flows still waiting.
+  uint64 remaining = 3;
 }
 message GetFlowReply { Flow flow = 1; }
 message Flow {
@@ -372,6 +393,24 @@ message FlowMessage {
   optional string body_hash = 4;
   // The capture itself was cut at the producer's limit.
   bool body_capture_truncated = 5;
+  // With `GetFlowRequest.decoded`: the body with chunked framing and
+  // content codings undone.
+  optional Part decoded_body = 6;
+  // With `GetFlowRequest.decoded`: what was undone.
+  optional Decoding decoding = 7;
+}
+// What decoding a body did. Raw bytes are never changed; this describes a view.
+message Decoding {
+  // Codings removed, in the order they were undone ("chunked", "gzip", "br", ...).
+  repeated string undone = 1;
+  // Codings still applied (unknown, or an earlier step failed), in header order.
+  repeated string remaining = 2;
+  // Every coding was undone over the whole body.
+  bool complete = 3;
+  // The decoded body was cut at the decode limit (10 MiB by default).
+  bool limited = 4;
+  // Why decoding stopped early or left something in place.
+  repeated string notes = 5;
 }
 // `data` holds bytes [offset, offset + len(data)) of a `total_len`-byte
 // value. `truncated` means more bytes follow.
@@ -392,7 +431,11 @@ message InterceptSettings {
 }
 message ListInterceptedRequest {}
 message ListInterceptedReply { repeated InterceptedItem items = 1; }
-message GetInterceptedRequest { uint64 id = 1; }
+message GetInterceptedRequest {
+  uint64 id = 1;
+  // Also return the message with its body decoded (`decoded_raw`).
+  bool decoded = 2;
+}
 // A held message. `raw` is empty in listings.
 message InterceptedItem {
   uint64 id = 1;
@@ -411,6 +454,11 @@ message InterceptedItem {
   // Head and body, exactly as they would be forwarded.
   bytes raw = 11;
   uint64 raw_len = 12;
+  // With `GetInterceptedRequest.decoded`: the head as held followed by the
+  // body with chunked framing and content codings undone. Edit it and
+  // forward it with `ForwardInterceptedRequest.decoded`.
+  bytes decoded_raw = 13;
+  optional Decoding decoding = 14;
 }
 message ForwardInterceptedRequest {
   uint64 id = 1;
@@ -419,6 +467,10 @@ message ForwardInterceptedRequest {
   optional bytes raw = 2;
   // With `raw`: set Content-Length to the edited body's length.
   bool update_content_length = 3;
+  // With `raw`: the body is decoded (as in `InterceptedItem.decoded_raw`).
+  // Content-Encoding (and for HTTP/1.x Transfer-Encoding) is removed and
+  // Content-Length set, as match-and-replace does for encoded bodies.
+  bool decoded = 4;
 }
 message DropInterceptedRequest { uint64 id = 1; }
 
@@ -547,6 +599,9 @@ message DiffFlowsRequest {
   int64 b = 2;
   // Compare the requests instead of the responses.
   bool request = 3;
+  // Compare bodies byte for byte as captured. By default chunked framing
+  // and content codings are undone on each body first.
+  bool raw = 4;
 }
 message DiffFlowsReply {
   int64 a = 1;
@@ -586,8 +641,15 @@ message BodyDiff {
     // Either body is not text: a byte-level summary.
     BinaryDiff binary = 2;
   }
-  // Chunked framing was removed from both bodies before comparing.
+  // Chunked framing was removed before comparing (kept for older clients;
+  // see `undone`).
   bool dechunked = 3;
+  // Codings undone on either body before comparing, in order.
+  repeated string undone = 4;
+  // Why a body could not be decoded completely ("a: ..." or "b: ...").
+  repeated string decode_notes = 5;
+  // The bodies were compared as captured (`DiffFlowsRequest.raw`).
+  bool raw = 6;
 }
 message BinaryDiff {
   bool identical = 1;

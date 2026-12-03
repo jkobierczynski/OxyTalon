@@ -8,8 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+brotli-decompressor.workspace = true
 bytes.workspace = true
+flate2.workspace = true
 oxytalon-model.workspace = true
+ruzstd.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

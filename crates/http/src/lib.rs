@@ -14,15 +14,22 @@
 //! - finds where a body ends without changing its bytes ([`body`]);
 //! - forwards heads and bodies between async streams, capturing up to a
 //!   limit ([`io`]);
+//! - undoes chunked framing and content codings for reading and search,
+//!   bounded and without touching the captured bytes ([`decode`]);
+//! - builds uncompressed but valid gzip/deflate/br/zstd streams for test
+//!   fixtures ([`stored`]);
 //! - converts to the flow model and builds requests from parts ([`capture`]).
 
 pub mod body;
 pub mod capture;
+pub mod decode;
 pub mod framing;
 pub mod head;
 pub mod io;
+pub mod stored;
 
 pub use body::{BodyDecoder, Progress};
+pub use decode::{DecodeInfo, DecodeLimits, Decoded, decode_message};
 pub use framing::{Framing, request_framing, response_framing};
 pub use head::{Anomaly, Header, Limits, Parsed, RequestHead, ResponseHead, Version};
 

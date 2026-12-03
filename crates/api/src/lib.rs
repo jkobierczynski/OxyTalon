@@ -365,11 +365,25 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::GetFlowReply>, Status> {
         let r = req.into_inner();
         let flow = blocking(&self.engine, move |e| {
-            e.get_flow(r.id, r.max_bytes as usize, r.offset)
+            e.get_flow_view(r.id, r.max_bytes as usize, r.offset, r.decoded)
         })
         .await?;
         Ok(Response::new(pb::GetFlowReply {
             flow: Some(convert::flow_detail_to_pb(flow)),
+        }))
+    }
+
+    async fn reindex_flows(
+        &self,
+        req: Request<pb::ReindexFlowsRequest>,
+    ) -> Result<Response<pb::ReindexFlowsReply>, Status> {
+        let actor = self.actor(&req);
+        let max = req.into_inner().max_flows as usize;
+        let p = blocking(&self.engine, move |e| e.reindex_flows(&actor, max)).await?;
+        Ok(Response::new(pb::ReindexFlowsReply {
+            processed: p.processed,
+            reindexed: p.reindexed,
+            remaining: p.remaining,
         }))
     }
 
@@ -410,10 +424,11 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::GetInterceptedRequest>,
     ) -> Result<Response<pb::InterceptedItem>, Status> {
-        let item = self
-            .engine
-            .intercepted_item(req.into_inner().id)
-            .map_err(to_status)?;
+        let r = req.into_inner();
+        let item = blocking(&self.engine, move |e| {
+            e.intercepted_item_view(r.id, r.decoded)
+        })
+        .await?;
         Ok(Response::new(convert::held_item_to_pb(item)))
     }
 
@@ -424,7 +439,7 @@ impl OxyTalon for Service {
         let actor = self.actor(&req);
         let r = req.into_inner();
         let item = blocking(&self.engine, move |e| {
-            e.forward_intercepted(&actor, r.id, r.raw, r.update_content_length)
+            e.forward_intercepted_as(&actor, r.id, r.raw, r.update_content_length, r.decoded)
         })
         .await?;
         Ok(Response::new(convert::held_item_to_pb(item)))
@@ -637,7 +652,10 @@ impl OxyTalon for Service {
         } else {
             DiffSide::Response
         };
-        let diff = blocking(&self.engine, move |e| e.diff_flows(r.a, r.b, side)).await?;
+        let diff = blocking(&self.engine, move |e| {
+            e.diff_flows_with(r.a, r.b, side, r.raw)
+        })
+        .await?;
         Ok(Response::new(convert::flow_diff_to_pb(diff)))
     }
 }
@@ -894,6 +912,7 @@ mod tests {
                 id: 1,
                 max_bytes: 0,
                 offset: 0,
+                decoded: false,
             })
             .await
             .unwrap()
@@ -912,6 +931,7 @@ mod tests {
                 id: 1,
                 max_bytes: 1 << 30,
                 offset: body.data.len() as u64,
+                decoded: false,
             })
             .await
             .unwrap()
@@ -1035,6 +1055,7 @@ mod tests {
                 a,
                 b,
                 request: false,
+                raw: false,
             })
             .await
             .unwrap()

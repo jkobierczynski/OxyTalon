@@ -59,7 +59,17 @@ pub fn rows(d: &pb::DiffFlowsReply) -> Vec<DiffRow> {
         text_rows(head, &mut out);
     }
     let Some(body) = &d.body else { return out };
-    let dechunked = if body.dechunked { ", dechunked" } else { "" };
+    // What was undone on the bodies before comparing (older daemons only
+    // report chunked framing).
+    let dechunked = if body.raw {
+        ", raw bytes".to_string()
+    } else if !body.undone.is_empty() {
+        format!(", decoded: {}", body.undone.join(", "))
+    } else if body.dechunked {
+        ", dechunked".to_string()
+    } else {
+        String::new()
+    };
     match &body.kind {
         Some(pb::body_diff::Kind::Text(t)) => {
             out.push(DiffRow::header(format!(
@@ -205,7 +215,8 @@ mod tests {
                     common_prefix: 1,
                     common_suffix: 0,
                 })),
-                dechunked: false,
+                undone: vec!["gzip".into()],
+                ..Default::default()
             }),
         };
         let r = rows(&d);

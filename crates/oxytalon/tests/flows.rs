@@ -293,3 +293,120 @@ async fn flows_end_to_end() {
     })
     .await;
 }
+
+/// Decoded views from the CLI: `flows show --decoded`, `--raw ... --decoded`,
+/// body search, `diff` (decoded by default, `--raw` for bytes) and
+/// `flows reindex`, against flows with gzip and chunked br responses.
+#[test]
+fn decoded_views_end_to_end() {
+    use oxytalon_http::stored;
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let text = |w: &str| format!("<p>\nhello {w}\nthe password is here\n</p>\n");
+    let gz_head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n\r\n";
+    let mut flows = Vec::new();
+    for w in ["alpha", "beta"] {
+        let mut f = flow(
+            "enc.test",
+            &format!("/{w}"),
+            b"",
+            Some((200, "text/html", b"")),
+        );
+        f.response = Some(message(gz_head, &stored::gzip(text(w).as_bytes())));
+        flows.push(f);
+    }
+    let br = stored::brotli(text("gamma").as_bytes());
+    let mut chunked = format!("{:x}\r\n", br.len()).into_bytes();
+    chunked.extend_from_slice(&br);
+    chunked.extend_from_slice(b"\r\n0\r\n\r\n");
+    let mut f = flow("enc.test", "/gamma", b"", Some((200, "text/html", b"")));
+    f.response = Some(message(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nTransfer-Encoding: chunked\r\n\r\n",
+        &chunked,
+    ));
+    flows.push(f);
+    {
+        let engine = Engine::open(
+            &p,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+            oxytalon_net::Resolver::System,
+            "test",
+        )
+        .unwrap();
+        for f in &flows {
+            engine.record_flow(f.clone()).unwrap();
+        }
+    }
+    let p = p.as_path();
+    let one = |args: &[&str]| oxy(p, &[&["--oneshot"], args].concat());
+
+    let (code, v) = one(&["flows", "query", "resp.body~\"password is\""]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["flows"].as_array().unwrap().len(), 3, "{v}");
+
+    // show: raw by default, decoded on request with what was undone.
+    let (_, v) = one(&["flows", "show", "3"]);
+    assert!(v["data"]["response"]["decoded_body"].is_null(), "{v}");
+    let (_, v) = one(&["flows", "show", "3", "--decoded"]);
+    let resp = &v["data"]["response"];
+    assert_eq!(resp["decoded_body"]["data"], text("gamma"), "{v}");
+    assert_eq!(
+        resp["decoding"]["undone"],
+        serde_json::json!(["chunked", "br"])
+    );
+    assert_eq!(resp["decoding"]["complete"], true);
+    // The raw body is still there.
+    assert_eq!(resp["body"]["total_len"], chunked.len());
+
+    // --raw --decoded: the original head, then the decoded body.
+    let out = oxy_raw(
+        p,
+        &[
+            "--oneshot",
+            "flows",
+            "show",
+            "1",
+            "--raw",
+            "response",
+            "--decoded",
+        ],
+    );
+    assert!(out.status.success());
+    assert_eq!(
+        out.stdout,
+        [gz_head.as_bytes(), text("alpha").as_bytes()].concat()
+    );
+    let out = oxy_raw(p, &["--oneshot", "flows", "show", "1", "--raw", "response"]);
+    assert_eq!(
+        out.stdout,
+        [gz_head.as_bytes(), &stored::gzip(text("alpha").as_bytes())].concat()
+    );
+
+    // diff: decoded text by default, bytes with --raw.
+    let (code, v) = one(&["diff", "1", "2"]);
+    assert_eq!(code, 0, "{v}");
+    let body = &v["data"]["body"];
+    assert_eq!(body["undone"], serde_json::json!(["gzip"]), "{v}");
+    let lines = &body["kind"]["text"]["hunks"][0]["lines"];
+    assert!(
+        lines
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["op"] == "add" && l["text"] == "hello beta"),
+        "{v}"
+    );
+    let (_, v) = one(&["diff", "1", "2", "--raw"]);
+    assert_eq!(v["data"]["body"]["raw"], true, "{v}");
+    assert!(v["data"]["body"]["kind"]["binary"].is_object(), "{v}");
+
+    // Nothing recorded before decoded search: reindex has nothing to do.
+    let (code, v) = one(&["flows", "reindex"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["remaining"], 0, "{v}");
+}

@@ -34,8 +34,13 @@
 //!
 //! A bare word or quoted string matches when the host, target, error, either
 //! head or either *text* body contains it (case-insensitive). Text bodies are the ones
-//! the full-text index holds (text-like content type, at most 1 MiB, no
-//! content encoding); use `req.body~` / `resp.body~` to search any body.
+//! the full-text index holds (text-like content type, at most 1 MiB once
+//! decoded, every coding undone); use `req.body~` / `resp.body~` to search any body.
+//!
+//! Bodies are searched decoded: chunked framing and content codings (`gzip`,
+//! `deflate`, `br`, `zstd`) are undone first, so `resp.body~password` finds
+//! the word in a compressed response. A body whose coding cannot be undone is
+//! searched as captured.
 //!
 //! Queries compile to parameterised SQL; values are never interpolated. Head
 //! and body conditions are narrowed with the FTS5 trigram index and then
@@ -43,6 +48,7 @@
 
 use std::fmt;
 
+use oxytalon_http::decode::{DecodeLimits, Decoded};
 use oxytalon_model::{Error, NewFlow};
 use rusqlite::types::Value as SqlValue;
 
@@ -750,11 +756,14 @@ impl Compiled {
             },
             Bytes::Body(_) => {
                 let len = self.param(SqlValue::Integer(needle.len() as i64));
+                // The decoded length when decoding changed the body.
+                let p = side.prefix();
+                let body_len = format!("COALESCE({p}_decoded_len, {p}_body_len)");
                 match fts {
                     Some(f) => format!(
-                        "(({col}_indexed AND {f}) OR (NOT {col}_indexed AND {col}_len >= {len}))"
+                        "(({col}_indexed AND {f}) OR (NOT {col}_indexed AND {body_len} >= {len}))"
                     ),
-                    None => format!("{col}_len >= {len}"),
+                    None => format!("{body_len} >= {len}"),
                 }
             }
         };
@@ -896,7 +905,8 @@ impl Query {
     /// message in the hook pipeline. Same parser and the same semantics as
     /// the SQL compiler, including missing values (no `id` before the flow
     /// is stored, no status or response before one arrives) and the
-    /// full-text rules for bare words. Bodies are the captured bytes.
+    /// full-text rules for bare words. Bodies are decoded as the store
+    /// decodes them for search (chunked framing and content codings undone).
     pub fn matches_flow(&self, id: Option<i64>, flow: &NewFlow) -> bool {
         let Some(e) = &self.expr else {
             return true;
@@ -906,7 +916,8 @@ impl Query {
     }
 }
 
-/// The values the SQL columns would hold for a flow.
+/// The values the SQL columns would hold for a flow. Bodies are decoded
+/// (as the store does) only when a condition needs them.
 struct View<'a> {
     id: Option<i64>,
     f: &'a NewFlow,
@@ -914,34 +925,43 @@ struct View<'a> {
     origin: String,
     ip: Option<String>,
     content_type: Option<String>,
-    req_indexed: bool,
-    resp_indexed: bool,
+    req_ct: Option<String>,
+    req: std::cell::OnceCell<(Decoded, bool)>,
+    resp: std::cell::OnceCell<(Decoded, bool)>,
 }
 
 impl<'a> View<'a> {
     fn new(id: Option<i64>, f: &'a NewFlow) -> Self {
-        let req_ct = crate::flows::content_type(&f.request.head);
-        let resp_ct = f
-            .response
-            .as_ref()
-            .and_then(|r| crate::flows::content_type(&r.head));
         Self {
             id,
             path: crate::flows::path_of(&f.target),
             origin: f.origin.to_string(),
             ip: f.ip.map(|ip| ip.to_string()),
-            req_indexed: crate::flows::indexable(
-                &f.request.head,
-                req_ct.as_deref(),
-                &f.request.body,
-            ),
-            resp_indexed: f
+            req_ct: crate::flows::content_type(&f.request.head),
+            content_type: f
                 .response
                 .as_ref()
-                .is_some_and(|r| crate::flows::indexable(&r.head, resp_ct.as_deref(), &r.body)),
-            content_type: resp_ct,
+                .and_then(|r| crate::flows::content_type(&r.head)),
+            req: std::cell::OnceCell::new(),
+            resp: std::cell::OnceCell::new(),
             f,
         }
+    }
+
+    /// The decoded body of a side and whether the index would hold it.
+    fn decoded(&self, side: Side) -> &(Decoded, bool) {
+        let (cell, msg, ct) = match side {
+            Side::Request => (&self.req, Some(&self.f.request), &self.req_ct),
+            Side::Response => (&self.resp, self.f.response.as_ref(), &self.content_type),
+        };
+        cell.get_or_init(|| match msg {
+            Some(m) => {
+                let d = crate::flows::search_body(m, &DecodeLimits::default());
+                let indexed = crate::flows::indexable(ct.as_deref(), &d);
+                (d, indexed)
+            }
+            None => (Decoded::default(), false),
+        })
     }
 
     fn int(&self, name: &str) -> Option<i64> {
@@ -976,17 +996,11 @@ impl<'a> View<'a> {
     }
 
     fn body(&self, side: Side) -> &[u8] {
-        match side {
-            Side::Request => &self.f.request.body,
-            Side::Response => self.f.response.as_ref().map_or(&[][..], |r| &r.body),
-        }
+        &self.decoded(side).0.body
     }
 
     fn indexed(&self, side: Side) -> bool {
-        match side {
-            Side::Request => self.req_indexed,
-            Side::Response => self.resp_indexed,
-        }
+        self.decoded(side).1
     }
 
     /// Mirrors [`Compiled::contains`].
@@ -1291,10 +1305,14 @@ mod tests {
             ),
             (
                 r#"resp.body~"Stack \"""#,
-                "((resp_body_indexed AND id IN (SELECT rowid FROM flows_fts WHERE flows_fts MATCH ?1)) OR (NOT resp_body_indexed AND resp_body_len >= ?2))",
+                "((resp_body_indexed AND id IN (SELECT rowid FROM flows_fts WHERE flows_fts MATCH ?1)) OR (NOT resp_body_indexed AND COALESCE(resp_decoded_len, resp_body_len) >= ?2))",
                 vec![txt(r#"{resp_body} : "Stack """"#), I(7)],
             ),
-            ("req.body~ab", "req_body_len >= ?1", vec![I(2)]),
+            (
+                "req.body~ab",
+                "COALESCE(req_decoded_len, req_body_len) >= ?1",
+                vec![I(2)],
+            ),
             // A negated byte condition cannot be narrowed: every row is a candidate.
             (
                 "NOT resp.body~abc",

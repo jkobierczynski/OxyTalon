@@ -25,6 +25,7 @@ tonic.workspace = true
 
 [dev-dependencies]
 oxytalon-core.workspace = true
+oxytalon-http.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -23,6 +23,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+oxytalon-http.workspace = true
 oxytalon-net.workspace = true
 # A local HTTPS origin for the managed-browser test (browser.rs).
 oxytalon-proxy.workspace = true

@@ -250,7 +250,32 @@ impl Stage for MatchReplaceStage {
         let rules = self.rules();
         let view = flow_view(msg);
         let mut head = msg.head.clone();
-        let mut body = msg.body.clone();
+        // Body rules see the decoded body when the message has chunked
+        // framing or a content coding that can be undone completely.
+        // Only decode when a body rule applies to this message.
+        let has_body_rule = rules.iter().any(|r| {
+            r.direction == msg.direction
+                && r.part == RulePart::Body
+                && r.filter
+                    .as_ref()
+                    .is_none_or(|q| q.matches_flow(None, &view))
+        });
+        let decoded = match (&msg.body, has_body_rule) {
+            (Some(b), true) => {
+                let d = oxytalon_http::decode_message(&msg.head, b, false, &self.limits());
+                if d.changed() && d.complete && d.remaining.is_empty() {
+                    Ok(d)
+                } else {
+                    Err(d)
+                }
+            }
+            _ => Err(oxytalon_http::Decoded::default()),
+        };
+        let start = match &decoded {
+            Ok(d) => Some(d.body.clone()),
+            Err(_) => msg.body.clone(),
+        };
+        let mut body = start.clone();
         let mut applied = Vec::new();
         for r in rules.iter().filter(|r| r.direction == msg.direction) {
             if r.filter
@@ -261,6 +286,7 @@ impl Stage for MatchReplaceStage {
             }
             if r.apply(msg.is_h2(), &mut head, &mut body) {
                 if r.update_content_length
+                    && decoded.is_err()
                     && let Some(b) = &body
                 {
                     head = set_content_length(&head, b.len());
@@ -268,26 +294,99 @@ impl Stage for MatchReplaceStage {
                 applied.push(r.name.clone());
             }
         }
+        // What the flow's hook event says beyond the rule names.
+        let mut detail = format!("rules: {}", applied.join(", "));
+        let body_changed = body != start;
+        let body = match (&decoded, body_changed) {
+            (_, false) => None,
+            (Err(d), true) => {
+                if !d.remaining.is_empty() || !d.notes.is_empty() {
+                    detail.push_str(&format!(
+                        "; body rules applied to the body as received: {}",
+                        d.summary()
+                    ));
+                }
+                body
+            }
+            (Ok(d), true) => {
+                let b = body.unwrap_or_default();
+                head = without_codings(&head, msg.is_h2(), b.len());
+                detail.push_str(&format!(
+                    "; body decoded ({}) to apply rules, sent without {}, Content-Length: {}",
+                    d.undone.join(", "),
+                    if msg.is_h2() {
+                        "Content-Encoding"
+                    } else {
+                        "Content-Encoding and Transfer-Encoding"
+                    },
+                    b.len()
+                ));
+                Some(b)
+            }
+        };
         let verdict = if applied.is_empty() {
             Verdict::pass()
         } else {
-            let body_changed = body != msg.body;
             Verdict {
-                outcome: Outcome::Replace {
-                    head,
-                    body: if body_changed { body } else { None },
-                },
+                outcome: Outcome::Replace { head, body },
                 event: Some(HookEvent {
                     stage: "match_replace".into(),
                     action: "modified".into(),
                     direction: msg.direction.as_str().into(),
                     actor: None,
-                    detail: Some(format!("rules: {}", applied.join(", "))),
+                    detail: Some(detail),
                 }),
             }
         };
         Box::pin(std::future::ready(verdict))
     }
+}
+
+impl MatchReplaceStage {
+    fn limits(&self) -> oxytalon_http::DecodeLimits {
+        self.0
+            .upgrade()
+            .map(|e| e.decode_limits())
+            .unwrap_or_default()
+    }
+}
+
+/// A head for a decoded body: `Content-Encoding` removed (and, for
+/// HTTP/1.x, `Transfer-Encoding`), `Content-Length` set to `len`.
+pub(crate) fn without_codings(head: &[u8], h2: bool, len: usize) -> Vec<u8> {
+    let mut lines = HeadLines::parse(head);
+    let mut keep = Vec::with_capacity(lines.lines.len());
+    for (i, line) in lines.lines.iter().enumerate() {
+        let start = if h2 {
+            line.first() == Some(&b':')
+        } else {
+            i == 0
+        };
+        let name = HeadLines::name(line);
+        let drop = !start
+            && (name.trim_ascii().eq_ignore_ascii_case(b"content-encoding")
+                || (!h2 && name.trim_ascii().eq_ignore_ascii_case(b"transfer-encoding")));
+        if !drop {
+            keep.push(line.clone());
+        }
+    }
+    lines.lines = keep;
+    let mut out = set_content_length(&lines.render(), len);
+    if len == 0
+        && !h2
+        && !HeadLines::parse(&out).lines.iter().any(|l| {
+            HeadLines::name(l)
+                .trim_ascii()
+                .eq_ignore_ascii_case(b"content-length")
+        })
+    {
+        // `set_content_length` adds no header for an empty body; a response
+        // without one would be read until the connection closes.
+        let mut l = HeadLines::parse(&out);
+        l.lines.push(b"Content-Length: 0".to_vec());
+        out = l.render();
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -324,6 +423,13 @@ pub struct HeldItem {
     #[serde(skip)]
     pub raw: Vec<u8>,
     pub raw_len: u64,
+    /// With a decoded view: the head as held and the body with chunked
+    /// framing and content codings undone.
+    #[serde(skip)]
+    pub decoded_raw: Option<Vec<u8>>,
+    /// With a decoded view: what was undone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decoding: Option<oxytalon_http::DecodeInfo>,
 }
 
 /// What to do with a held message.
@@ -332,9 +438,13 @@ pub enum InterceptDecision {
     Forward,
     /// Forward these bytes (head and body) instead. With
     /// `update_content_length`, `Content-Length` is set to the new body length.
+    /// With `decoded`, the body is decoded (as in [`HeldItem::decoded_raw`]):
+    /// `Content-Encoding` (and for HTTP/1.x `Transfer-Encoding`) is removed
+    /// and `Content-Length` set, as body rules do.
     ForwardEdited {
         raw: Vec<u8>,
         update_content_length: bool,
+        decoded: bool,
     },
     Drop,
 }
@@ -476,6 +586,8 @@ impl Stage for InterceptStage {
                     held_ms: crate::now_ms(),
                     raw_len: raw.len() as u64,
                     raw,
+                    decoded_raw: None,
+                    decoding: None,
                 };
                 let (tx, rx) = oneshot::channel();
                 state.queue.insert(
@@ -504,6 +616,7 @@ impl Stage for InterceptStage {
             },
         );
         let direction = msg.direction;
+        let h2 = msg.is_h2();
         let guard = Abandon {
             engine: self.0.clone(),
             id: item.id,
@@ -539,9 +652,25 @@ impl Stage for InterceptStage {
                 InterceptDecision::ForwardEdited {
                     raw,
                     update_content_length,
+                    decoded,
                 } => {
                     let (mut head, body) = split_raw(&raw);
-                    if update_content_length {
+                    let mut event = event("forwarded_edited");
+                    if decoded {
+                        head = without_codings(&head, h2, body.len());
+                        if let Some(e) = event.as_mut() {
+                            e.detail = Some(format!(
+                                "{}; edited decoded, sent without {}, Content-Length: {}",
+                                e.detail.as_deref().unwrap_or_default(),
+                                if h2 {
+                                    "Content-Encoding"
+                                } else {
+                                    "Content-Encoding and Transfer-Encoding"
+                                },
+                                body.len()
+                            ));
+                        }
+                    } else if update_content_length {
                         head = set_content_length(&head, body.len());
                     }
                     Verdict {
@@ -549,7 +678,7 @@ impl Stage for InterceptStage {
                             head,
                             body: Some(body),
                         },
-                        event: event("forwarded_edited"),
+                        event,
                     }
                 }
                 InterceptDecision::Drop => Verdict {
@@ -746,6 +875,22 @@ impl Engine {
         self.intercept().item(id)
     }
 
+    /// A held message with, when `decoded`, its body decoded: `decoded_raw`
+    /// is the head as held followed by the body with chunked framing and
+    /// content codings undone. Edit that and forward it with `decoded` set.
+    pub fn intercepted_item_view(&self, id: u64, decoded: bool) -> Result<HeldItem, Error> {
+        let mut item = self.intercept().item(id)?;
+        if decoded {
+            let (head, body) = split_raw(&item.raw);
+            let d = oxytalon_http::decode_message(&head, &body, false, &self.decode_limits());
+            let mut raw = head;
+            raw.extend_from_slice(&d.body);
+            item.decoded_raw = Some(raw);
+            item.decoding = Some(d.info());
+        }
+        Ok(item)
+    }
+
     /// Release a held message: unchanged, or as `edited` raw bytes (head and
     /// body). An edited forward is recorded on its flow (the original is
     /// kept) and in the audit log as `intercept.forward_edited`, with the
@@ -757,10 +902,30 @@ impl Engine {
         edited: Option<Vec<u8>>,
         update_content_length: bool,
     ) -> Result<HeldItem, Error> {
+        self.forward_intercepted_as(actor, id, edited, update_content_length, false)
+    }
+
+    /// [`Self::forward_intercepted`]; with `decoded`, `edited` holds a
+    /// decoded body (see [`Self::intercepted_item_view`]) and is sent without
+    /// `Content-Encoding` (or `Transfer-Encoding`) and with `Content-Length` set.
+    pub fn forward_intercepted_as(
+        &self,
+        actor: &Origin,
+        id: u64,
+        edited: Option<Vec<u8>>,
+        update_content_length: bool,
+        decoded: bool,
+    ) -> Result<HeldItem, Error> {
+        if decoded && edited.is_none() {
+            return Err(Error::invalid(
+                "forwarding decoded needs the edited message (head and decoded body)",
+            ));
+        }
         let decision = match edited {
             Some(raw) => InterceptDecision::ForwardEdited {
                 raw,
                 update_content_length,
+                decoded,
             },
             None => InterceptDecision::Forward,
         };
