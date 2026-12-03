@@ -25,9 +25,20 @@ cargo fmt --all
 cargo clippy --all-targets -- -D warnings
 ```
 
-CI runs exactly these on Linux and macOS. Run them before you push.
+CI runs exactly these on Linux, macOS and Windows. Run them before you push.
 
 Manual check: `export OXYTALON_PROJECT=/tmp/oxy && cargo run -- init && cargo run -- status`, then `cargo run -- stop`. The daemon log is `$OXYTALON_PROJECT/run/daemon.log`.
+
+## Platforms
+
+Linux, macOS and Windows are all supported and all in CI (`check (ubuntu-latest)`, `check (macos-latest)`, `check (windows-latest)`).
+
+- Control channel: `crates/api/src/local.rs`. Unix socket `run/daemon.sock` (0600); on Windows the named pipe `\\.\pipe\oxytalon-<16 hex of SHA-256(canonical project path)>` (`oxytalon_api::pipe_name`), created with `first_pipe_instance` and `reject_remote_clients`. Callers use `serve`, `serve_engine` and `connect` and never touch the transport. The access-control notes for each platform are in that module. Never make the control channel reachable from the network.
+- Windows has no file modes: `run/`, `ca/` and the CA key keep the ACL inherited from the project's parent directory. Do not assume owner-only files there.
+- The CLI starts the daemon detached (`process_group(0)` on Unix, `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows). On Windows the daemon inherits the CLI's inheritable handles: in tests, send CLI output to files, not pipes (`crates/oxytalon/tests/cli.rs`).
+- Tests: no hard-coded `/tmp` or `/` paths. Use `/tmp` only behind `cfg!(unix)` (it keeps Unix socket paths short), and wait for a daemon by connecting, not by checking for a socket file.
+- `.gitattributes` checks every text file out as LF on every platform. Byte-exact HTTP fixtures belong in Rust byte strings with explicit `\r\n`. A fixture in its own file needs a `-text` rule.
+- Windows-only code goes behind `#[cfg(windows)]`. Check it from Linux with `rustup target add x86_64-pc-windows-gnu` and `cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings` (needs `mingw-w64`). CI runs the tests.
 
 ## Conventions
 
@@ -39,7 +50,7 @@ Manual check: `export OXYTALON_PROJECT=/tmp/oxy && cargo run -- init && cargo ru
 
 ## Status
 
-Phase 0 (Spine) is complete: model, store, scope engine, connector, daemon, gRPC API on a Unix socket, CLI with daemon auto-start, `--oneshot` (same API, in-process engine), one engine per project (lock file `run/engine.lock`), system scope file re-read every 2 s, event bus, audit log.
+Phase 0 (Spine) is complete: model, store, scope engine, connector, daemon, gRPC API on a Unix socket (named pipe on Windows), CLI with daemon auto-start, `--oneshot` (same API, in-process engine), one engine per project (lock file `run/engine.lock`), system scope file re-read every 2 s, event bus, audit log.
 
 Phase 1 (Proxy) is complete:
 
@@ -63,4 +74,4 @@ Phase 2, replay (`oxytalon-replay`): named sessions (migration 4: `replay_sessio
 
 ## Workflow on GitHub
 
-`main` is protected: no force pushes, no deletion, and both CI checks (`check (ubuntu-latest)`, `check (macos-latest)`) must pass. All changes, from people and agents, go through a pull request: push a branch, `gh pr create`, then `gh pr merge --squash --auto`. It merges itself when CI is green. Do not use the admin bypass; it is the maintainer's escape hatch.
+`main` is protected: no force pushes, no deletion, and the CI checks (`check (ubuntu-latest)`, `check (macos-latest)`, and, once added to the branch rules, `check (windows-latest)`) must pass. All changes, from people and agents, go through a pull request: push a branch, `gh pr create`, then `gh pr merge --squash --auto`. It merges itself when CI is green. Do not use the admin bypass; it is the maintainer's escape hatch.

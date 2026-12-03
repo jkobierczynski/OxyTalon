@@ -134,31 +134,40 @@ mod unix {
     }
 }
 
-/// Access control on Windows (checked on `windows-latest`, see the CI log of
-/// the `windows-pipe-acl` test): the pipe is created without a security
-/// descriptor, so it gets the default one. Microsoft documents it as "full
-/// control to the LocalSystem account, administrators, and the creator owner"
-/// and "read access to members of the Everyone group and the anonymous
-/// account" (CreateNamedPipeW, `lpSecurityAttributes`). So:
+/// Access control on Windows. The pipe is created without a security
+/// descriptor, so it gets the default one. Measured on a `windows-latest`
+/// runner (3 December 2026) for a pipe created by a plain user:
 ///
-/// - Only the user who started the daemon, administrators and SYSTEM can
-///   open the pipe for writing, and a gRPC call needs to write. Other local
-///   users cannot call the API. This matches the Unix socket (owner and root).
-/// - Everyone, including anonymous, can open it for *reading*. Each client
-///   gets its own pipe instance, so a read-only client only sees what the
-///   server writes to that instance: the HTTP/2 connection preface, never
-///   another client's traffic. It is not owner-only for read all the same.
-/// - `reject_remote_clients(true)`: no access over the network (SMB), ever.
-/// - `first_pipe_instance(true)`: if another process already holds the name,
-///   the daemon refuses to start rather than join that process's pipe. Later
-///   instances are created before the previous one is handed to tonic, so
-///   the name never lapses while the daemon runs.
+/// ```text
+/// D:(A;;FR;;;WD)(A;;FR;;;AN)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;<owner SID>)
+/// ```
 ///
-/// Not covered (no safe std API, and `unsafe` is denied): a pipe created
-/// under this name by another local user *before* the daemon starts. Our
-/// daemon then fails to start, but the CLI would connect to that pipe. The
-/// fix is an explicit owner-only DACL on the pipe and a server-owner check
-/// in the client; see the README.
+/// That matches the CreateNamedPipeW documentation: full control for SYSTEM,
+/// administrators and the creator, read for Everyone and anonymous. (An
+/// elevated creator is not listed; its token's owner is Administrators.)
+///
+/// - Only the owner, administrators and SYSTEM can open the pipe for writing,
+///   and every gRPC call writes. A second, non-admin local user was refused
+///   (`InOut` and `Out`: access denied). This matches the Unix socket (owner
+///   and root), so a local caller is treated as the project owner.
+/// - **Not owner-only for read**: anyone local could open it read-only (that
+///   user's `In` open succeeded). Each client gets its own instance, so such a
+///   client sees only the HTTP/2 preface the server sends on that instance,
+///   never another client's traffic, but it can hold instances open (local
+///   denial of service). The fix is an explicit DACL such as
+///   `D:P(A;;GA;;;<owner SID>)(A;;GA;;;SY)`, which needs `unsafe` Win32 calls
+///   (or a reviewed crate wrapping them); see the README.
+/// - `reject_remote_clients(true)`: never reachable over the network (SMB).
+/// - `first_pipe_instance(true)`: if another process holds the name, the
+///   daemon refuses to start instead of joining that pipe. Later instances
+///   are created before the previous one is handed to tonic, so the name
+///   does not lapse while the daemon runs. Another user cannot add instances
+///   to our pipe: that needs `FILE_CREATE_PIPE_INSTANCE`, which only the
+///   full-control entries grant.
+/// - Not covered: a pipe created under this name by another local user
+///   *before* the daemon starts. The daemon then fails to start (`Conflict`),
+///   but `connect` would talk to that pipe. Closing this needs a server-owner
+///   check in the client (`GetNamedPipeServerProcessId`), also `unsafe`.
 #[cfg(windows)]
 mod windows {
     use super::*;

@@ -71,7 +71,7 @@ The daemon is the only process that touches the project store or opens connectio
 
 Three deployment shapes fall out of this without extra code:
 
-- **Local:** the CLI starts the daemon on demand and talks to it over a Unix socket; the desktop app attaches to the same socket.
+- **Local:** the CLI starts the daemon on demand and talks to it over a Unix socket (a named pipe on Windows); the desktop app attaches to the same socket.
 - **Remote:** the daemon runs on a jump host or VPS; testers and agents connect over TLS with tokens.
 - **One-shot:** the same core runs inside the CLI process for a single command and exits, for CI and containers.
 
@@ -154,7 +154,7 @@ A tool that sends attack traffic on behalf of an AI agent needs its limits enfor
 
 The first two layers follow brainproxy's model, which is the strongest part of its design and worth adopting directly.
 
-**Roles and tokens.** API tokens carry a role: viewer (read), operator (read and send), admin (scope and settings), agent (operator with an approval policy and budgets attached). The local socket gets admin by file permission; remote access always needs a token over TLS.
+**Roles and tokens.** API tokens carry a role: viewer (read), operator (read and send), admin (scope and settings), agent (operator with an approval policy and budgets attached). The local socket gets admin by file permission (on Windows, the named pipe's security descriptor allows writes only by its owner, administrators and SYSTEM); remote access always needs a token over TLS.
 
 **Agent limits.** Per session: request budget, rate limit, wall-clock limit, allowed tool classes, and the approval policy described under Interfaces. A kill switch stops all agent jobs and holds the queue.
 
