@@ -160,6 +160,8 @@ Three layers; a target must pass every layer that is present.
 
 Inside a layer, deny beats allow and anything not allowed is refused. Loopback, private, link-local (cloud metadata), CGNAT and similar ranges are refused unless an allow rule names them by `cidr`, so a host name that resolves (or rebinds) to `127.0.0.1` or `169.254.169.254` is refused. IPv4-mapped, NAT64 and 6to4 forms are judged by the IPv4 address inside.
 
+A proxied request that scope refuses is recorded as a flow with its request line only (for HTTP/2, the pseudo-headers): its other headers and its body are never stored. Traffic that reaches the proxy by accident, such as a local program that talks to the port the proxy listens on, often carries that program's own credentials.
+
 Scope file format (`--scope-file`, `-` for stdin):
 
 ```json

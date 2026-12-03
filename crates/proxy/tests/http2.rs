@@ -531,7 +531,16 @@ async fn out_of_scope_stream_is_refused_while_others_continue() {
     let base = format!("https://localhost:{port}");
     let (ok, path, authority) = tokio::join!(
         fetch(&send, get(&format!("{base}/ok")), None),
-        fetch(&send, get(&format!("{base}/secret")), None),
+        fetch(
+            &send,
+            Request::builder()
+                .method("POST")
+                .uri(format!("{base}/secret"))
+                .header("authorization", "Bearer s3cret")
+                .body(())
+                .unwrap(),
+            Some(Bytes::from_static(b"secret body")),
+        ),
         fetch(&send, get(&format!("https://internal-admin:{port}/")), None),
     );
     assert_eq!(ok.0, 200);
@@ -557,7 +566,15 @@ async fn out_of_scope_stream_is_refused_while_others_continue() {
         );
         assert!(f.response.is_none());
         assert_eq!(f.http_version, HttpVersion::Http2);
+        // Only the pseudo-headers are kept: no headers, no body.
+        let head = String::from_utf8_lossy(&f.request.head);
+        assert!(head.starts_with(":method: "), "{head}");
+        assert!(head.lines().all(|l| l.starts_with(':')), "{head}");
+        assert!(f.request.body.is_empty(), "{f:?}");
     }
+    assert!(
+        !String::from_utf8_lossy(&by_target(&flows, "/secret").request.head).contains("s3cret")
+    );
     assert!(by_target(&flows, "/ok").error.is_none());
 }
 

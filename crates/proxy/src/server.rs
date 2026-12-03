@@ -21,7 +21,7 @@ use oxytalon_http::capture::{captured, model_version, request_summary};
 use oxytalon_http::io::{forward_body, read_request_head, read_response_head, tunnel};
 use oxytalon_http::{BodyDecoder, Framing, Limits, RequestHead, request_framing, response_framing};
 use oxytalon_http::{Parsed, ResponseHead};
-use oxytalon_model::{Error, ErrorCode, NewFlow, Origin, Scheme, TlsInfo};
+use oxytalon_model::{CapturedMessage, Error, ErrorCode, NewFlow, Origin, Scheme, TlsInfo};
 use oxytalon_net::Connector;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
@@ -416,6 +416,9 @@ impl Session {
                 .write_all(&refusal(code, reason, &e.message))
                 .await
                 .map_err(io_err)?;
+            if e.code == ErrorCode::OutOfScope {
+                redact_out_of_scope(&mut f);
+            }
             f.error = Some(e.message);
             inner.sink.record(f);
             return Ok(Next::Close);
@@ -426,6 +429,7 @@ impl Session {
 
         // Per-request scope: path rules, the Host header, and live scope changes.
         if let Err(msg) = self.request_scope(&dest, ip, &head) {
+            redact_out_of_scope(&mut f);
             return fail(&inner, client, f, 403, "Forbidden", "refused", msg).await;
         }
 
@@ -504,6 +508,7 @@ impl Session {
                         self.upstream = None;
                         if let Err(e) = self.ensure_upstream(&dest).await {
                             let code = if e.code == ErrorCode::OutOfScope {
+                                redact_out_of_scope(&mut f);
                                 403
                             } else {
                                 502
@@ -521,6 +526,7 @@ impl Session {
                     f.ip = Some(ip);
                     // Scope again, on what will actually be sent, and as it is now.
                     if let Err(e) = self.request_scope(&dest, ip, &parsed) {
+                        redact_out_of_scope(&mut f);
                         return fail(&inner, client, f, 403, "Forbidden", "refused", e).await;
                     }
                     req_method = parsed.method().to_vec();
@@ -1013,6 +1019,33 @@ where
     }
 }
 
+/// Strip a flow refused by scope down to its request line (and, for HTTP/2,
+/// the pseudo-headers), before it is recorded. Out-of-scope traffic may never
+/// have been meant for this tool: a local program that talks to a port the
+/// proxy happens to listen on sends its own credentials in its headers. The
+/// target, method and refusal reason are kept; headers and bodies are not.
+pub(crate) fn redact_out_of_scope(f: &mut NewFlow) {
+    f.request = request_line_only(&f.request.head);
+    f.original_request = None;
+    f.response = None;
+    f.original_response = None;
+}
+
+fn request_line_only(head: &[u8]) -> CapturedMessage {
+    let mut kept = Vec::new();
+    for (i, line) in head.split_inclusive(|&b| b == b'\n').enumerate() {
+        if i > 0 && !line.starts_with(b":") {
+            break;
+        }
+        kept.extend_from_slice(line);
+    }
+    CapturedMessage {
+        head: kept,
+        body: Vec::new(),
+        body_truncated: false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_refusal(
     inner: &Inner,
@@ -1024,7 +1057,7 @@ fn record_refusal(
     head: Option<&RequestHead>,
     reason: String,
 ) {
-    inner.sink.record(NewFlow {
+    let mut f = NewFlow {
         origin: Origin::Proxy,
         scheme,
         host: host.to_string(),
@@ -1048,7 +1081,9 @@ fn record_refusal(
         original_request: None,
         original_response: None,
         hooks: Vec::new(),
-    });
+    };
+    redact_out_of_scope(&mut f);
+    inner.sink.record(f);
 }
 
 /// A response the proxy itself sends for a refused request.

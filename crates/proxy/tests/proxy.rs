@@ -303,17 +303,26 @@ async fn out_of_scope_is_refused_and_recorded() {
     let port = origin.port();
 
     let mut c = TcpStream::connect(h.proxy).await.unwrap();
-    c.write_all(format!("GET http://127.0.0.1:{port}/ HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
-        .await
-        .unwrap();
+    // Out-of-scope traffic may carry another program's credentials.
+    c.write_all(
+        format!(
+            "POST http://127.0.0.1:{port}/v1/messages HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer s3cret\r\nContent-Length: 6\r\n\r\nsecret"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
     let (status, body) = read_response(&mut c).await;
     assert_eq!(status, 403);
     assert!(body.contains("out of scope"), "{body}");
 
     let mut c = TcpStream::connect(h.proxy).await.unwrap();
-    c.write_all(format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\n\r\n").as_bytes())
-        .await
-        .unwrap();
+    c.write_all(
+        format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\nProxy-Authorization: Basic s3cret\r\n\r\n")
+            .as_bytes(),
+    )
+    .await
+    .unwrap();
     assert_eq!(read_response(&mut c).await.0, 403);
 
     let mut c = TcpStream::connect(h.proxy).await.unwrap();
@@ -332,6 +341,22 @@ async fn out_of_scope_is_refused_and_recorded() {
             .is_some_and(|e| e.contains("out of scope"))
             && f.response.is_none()
     }));
+    // Only the request line is kept: no headers, no body.
+    assert_eq!(
+        flows[0].request.head,
+        format!("POST http://127.0.0.1:{port}/v1/messages HTTP/1.1\r\n").as_bytes()
+    );
+    assert_eq!(
+        flows[1].request.head,
+        format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\n").as_bytes()
+    );
+    for f in &flows {
+        assert!(f.request.body.is_empty(), "{f:?}");
+        assert!(
+            !String::from_utf8_lossy(&f.request.head).contains("s3cret"),
+            "{f:?}"
+        );
+    }
 }
 
 #[tokio::test]
