@@ -1018,6 +1018,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-replay"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "h2",
+ "http",
+ "oxytalon-http",
+ "oxytalon-model",
+ "oxytalon-net",
+ "oxytalon-proxy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "oxytalon-store"
 version = "0.1.0"
 dependencies = [
