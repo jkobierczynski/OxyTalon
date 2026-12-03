@@ -15,8 +15,12 @@ pub use oxytalon_store::{FlowRecord, FlowSummary, Query, StoredMessage};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
+mod hooks;
 pub mod proxy;
 pub mod replay;
+
+pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};
+pub use oxytalon_store::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
 
 /// The administrator-owned system scope file. Deliberately not configurable by
 /// flag or environment variable: nothing a tester or agent controls can move it.
@@ -53,6 +57,30 @@ pub enum EventKind {
         listen: String,
     },
     ProxyStopped,
+    /// A message is held in the intercept queue.
+    InterceptHeld {
+        id: u64,
+        direction: String,
+        method: String,
+        host: String,
+        port: u16,
+        target: String,
+        http_version: String,
+    },
+    /// A held message left the queue: `forwarded`, `forwarded_edited`,
+    /// `dropped`, or `abandoned` (its client went away).
+    InterceptReleased {
+        id: u64,
+        action: String,
+    },
+    /// Intercept was turned on or off, or its filter changed.
+    InterceptChanged {
+        enabled: bool,
+        filter: Option<String>,
+        responses: bool,
+    },
+    /// Match-and-replace rules were added, changed, moved or deleted.
+    MatchReplaceChanged,
     /// A flow was stored. Text fields are cut to [`oxytalon_store::SUMMARY_TEXT_MAX`] bytes.
     FlowRecorded {
         id: i64,
@@ -179,6 +207,10 @@ pub struct FlowDetail {
     pub flow: FlowRecord,
     pub request: MessageDetail,
     pub response: Option<MessageDetail>,
+    /// The request as received, when a hook stage changed it.
+    pub original_request: Option<MessageDetail>,
+    /// The response as received, when a hook stage changed it.
+    pub original_response: Option<MessageDetail>,
 }
 
 /// Parse a flow query, for interfaces that want to validate one up front.
@@ -212,6 +244,9 @@ pub struct Engine {
     project: PathBuf,
     ca: Mutex<Option<Arc<oxytalon_proxy::CertificateAuthority>>>,
     proxy: Mutex<Option<proxy::Running>>,
+    /// Enabled match-and-replace rules, compiled, in order.
+    rules: Mutex<hooks::SharedRules>,
+    intercept: Mutex<hooks::Intercept>,
 }
 
 /// Read the system scope file. Absent is fine; present-but-unusable refuses all traffic.
@@ -279,6 +314,7 @@ impl Engine {
         let store = Store::open(project)?;
         let lock = lock_project(project)?;
         let reader = store.flow_reader()?;
+        let rules = hooks::compile_all(&store.match_replace_rules()?);
         let (system_scope, watch_path) = match system {
             SystemScopeSource::File(p) => (load_system_scope(&p), Some(p)),
             SystemScopeSource::Fixed(s) => (s, None),
@@ -302,6 +338,8 @@ impl Engine {
             project: project.to_path_buf(),
             ca: Mutex::new(None),
             proxy: Mutex::new(None),
+            rules: Mutex::new(Arc::new(rules)),
+            intercept: Mutex::new(hooks::Intercept::default()),
         });
         engine.store().append_audit(
             &Origin::System,
@@ -438,6 +476,7 @@ impl Engine {
         flow: oxytalon_model::NewFlow,
     ) -> Result<oxytalon_model::FlowId, Error> {
         let id = self.store().insert_flow(&flow)?;
+        self.after_hooks(id.0, &flow);
         let path = oxytalon_store::path_of(&flow.target).to_string();
         self.publish(
             &flow.origin,
@@ -518,10 +557,14 @@ impl Engine {
         };
         let request = detail(&mut flow.request)?;
         let response = flow.response.as_mut().map(detail).transpose()?;
+        let original_request = flow.original_request.as_mut().map(detail).transpose()?;
+        let original_response = flow.original_response.as_mut().map(detail).transpose()?;
         Ok(FlowDetail {
             flow,
             request,
             response,
+            original_request,
+            original_response,
         })
     }
 
@@ -544,6 +587,8 @@ impl Engine {
     }
 
     pub fn shutting_down(&self, actor: &Origin) {
+        // Normally drained already (see `drain_intercept`); never leave anything held.
+        self.release_held(actor, "the daemon is stopping");
         let _ = self.stop_proxy(actor);
         let _ = self
             .store()
@@ -708,6 +753,9 @@ mod tests {
             duration_ms: None,
             tls: None,
             error: status.is_none().then(|| "refused".to_string()),
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
         }
     }
 

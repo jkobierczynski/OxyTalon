@@ -450,6 +450,9 @@ mod tests {
                     ..Default::default()
                 }),
                 error: Some("x".into()),
+                original_request: None,
+                original_response: None,
+                hooks: Vec::new(),
             })
             .unwrap();
         let s = engine
@@ -468,7 +471,39 @@ mod tests {
             timeout: Some(Duration::from_secs(5)),
             max_bytes: 0,
         };
+        // Replay sends bypass the proxy's hook stages: a rule that would
+        // rewrite the request and an intercept that would hold it change nothing.
+        engine
+            .add_match_replace_rule(
+                &me(),
+                oxytalon_store::RuleSpec {
+                    enabled: true,
+                    name: "rewrite".into(),
+                    direction: oxytalon_store::RuleDirection::Request,
+                    part: oxytalon_store::RulePart::StartLine,
+                    header_name: None,
+                    match_kind: oxytalon_store::MatchKind::Literal,
+                    pattern: "POST /a".into(),
+                    replacement: "POST /rewritten".into(),
+                    filter: None,
+                    update_content_length: false,
+                },
+            )
+            .unwrap();
+        engine
+            .set_intercept(
+                &me(),
+                crate::InterceptSettings {
+                    enabled: true,
+                    filter: None,
+                    responses: true,
+                },
+            )
+            .unwrap();
         let r1 = engine.send_replay(&me(), &s.name, opts()).await.unwrap();
+        let sent = engine.get_flow(r1.flow.id, 0, 0).unwrap();
+        assert!(sent.flow.hooks.is_empty(), "{:?}", sent.flow.hooks);
+        assert!(sent.request.head.data.starts_with(b"POST /a HTTP/1.1"));
         assert_eq!(r1.flow.status, Some(200));
         assert_eq!(r1.flow.origin, "user:tester");
         assert_eq!(

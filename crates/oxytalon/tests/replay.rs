@@ -129,6 +129,9 @@ async fn replay_end_to_end() {
             duration_ms: None,
             tls: None,
             error: Some("captured without response".into()),
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
         })
         .unwrap();
     let server = tokio::spawn(oxytalon_api::serve_engine(engine.clone()));

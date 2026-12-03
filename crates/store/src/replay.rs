@@ -485,6 +485,9 @@ mod tests {
             duration_ms: Some(5),
             tls: None,
             error: Some("refused".into()),
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
         }
     }
 

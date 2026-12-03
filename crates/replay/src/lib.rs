@@ -177,6 +177,10 @@ pub async fn send(
         duration_ms: None,
         tls: None,
         error: None,
+        // Replay sends exactly the session bytes: no hook stage runs.
+        original_request: None,
+        original_response: None,
+        hooks: Vec::new(),
     };
     let mut p = Progress::default();
     let result = tokio::time::timeout(
