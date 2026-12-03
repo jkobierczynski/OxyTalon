@@ -257,7 +257,7 @@ Putting the AI surface at phase 3, before the scanner, is deliberate: it is the 
 **Open questions**
 
 - [ ] **Build or contribute?** brainproxy is Apache 2.0 and already has the engine and rules. A daemon mode, HTTP MCP transport and remote attach for its desktop app could be proposed upstream or built as a fork. A new project is justified only if the raw-bytes engine, plugin sandbox and approval model cannot be retrofitted. This should be decided by reading brainproxy's `crates/` layout, not its README.
-- [ ] **Licence.** Apache 2.0 allows reuse of ZAP-derived and brainproxy rules with attribution. A copyleft licence would complicate that.
+- [x] **Licence.** Decided 3 December 2026: MIT OR Apache-2.0 (dual). Apache-2.0 code from ZAP and brainproxy can come in with its notices, and brainproxy or anyone else can take OxyTalon code back.
 - [ ] **TLS fingerprinting.** Some targets block clients by TLS fingerprint. rustls gives limited control over the ClientHello; matching a browser fingerprint may need a second TLS backend behind a feature flag.
 - [ ] **HTTP/3.** Out of scope for the first phases. The flow model should not assume TCP so it can be added.
 - [ ] **Desktop toolkit.** Decide by prototyping the two hardest views: a history table over millions of rows, and a raw request editor with hex and diff. A native Rust toolkit is the default. A webview shell is the fallback if the editor work proves too costly, on the condition that the webview makes no network requests and reaches the daemon only through the Rust side.

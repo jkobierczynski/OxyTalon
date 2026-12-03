@@ -78,7 +78,11 @@ More crates arrive with each phase (`http`, `proxy`, `replay`, `fuzz`, `scan`, `
 
 ## Licence
 
-GPL-3.0-only. See [LICENSE](LICENSE).
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in OxyTalon by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+
+Code taken from Apache-2.0 projects (for example scan rules from OWASP ZAP or brainproxy) keeps its original licence notice and attribution in the files it lands in.
 
 ## Responsible use
 

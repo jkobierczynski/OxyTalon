@@ -11,6 +11,7 @@ Instructions for coding agents (Hermes, Claude Code, Codex, ...) and people. Rea
 - **Append-only records stay append-only.** Engagements and the audit log are protected by SQLite triggers. Never drop, bypass or weaken those triggers in a migration. Every state-changing call writes an audit entry.
 - **Migrations are append-only.** Add a new entry to `MIGRATIONS` in `crates/store`; never edit one that has shipped.
 - **No `unsafe`** (denied workspace-wide).
+- **Licence is MIT OR Apache-2.0.** Never copy in code under GPL, LGPL, AGPL, MPL or other copyleft licences, and never add a dependency under one. Apache-2.0, MIT, BSD and ISC code is fine; keep its original notice and attribution in the file.
 - **No new dependencies without the maintainer's approval.** Prefer the ones already in the workspace `Cargo.toml`.
 - **The control plane never uses HTTP on localhost** and never goes through a system proxy.
 - **Scope of the project:** find and demonstrate web vulnerabilities. No exploitation frameworks, C2 or post-exploitation tooling.
