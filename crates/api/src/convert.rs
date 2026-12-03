@@ -90,6 +90,8 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         EventKind::SystemScopeChanged { state } => {
             Kind::SystemScopeChanged(pb::SystemScopeChanged { state })
         }
+        EventKind::ProxyStarted { listen } => Kind::ProxyStarted(pb::ProxyStarted { listen }),
+        EventKind::ProxyStopped => Kind::ProxyStopped(pb::ProxyStopped {}),
         EventKind::ShuttingDown => Kind::ShuttingDown(pb::ShuttingDown {}),
     };
     pb::Event {

@@ -103,6 +103,37 @@ fn spine_end_to_end() {
     assert_eq!(code, 0);
     assert_eq!(v["data"]["verified"], 5, "{v}");
 
+    // The proxy: loopback only unless explicitly allowed, one at a time, audited.
+    let (code, v) = oxy(&p, &["proxy", "start", "--listen", "0.0.0.0:0"]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (1, Some("permission_denied")),
+        "{v}"
+    );
+    let (code, v) = oxy(&p, &["proxy", "start", "--listen", "127.0.0.1:0"]);
+    assert_eq!(code, 0, "{v}");
+    let listen = v["data"]["listen"].as_str().unwrap().to_string();
+    assert_eq!(
+        oxy(&p, &["proxy", "status"]).1["data"]["listen"],
+        listen.as_str()
+    );
+    assert_eq!(
+        oxy(&p, &["proxy", "start", "--listen", "127.0.0.1:0"]).1["error"]["code"],
+        "conflict"
+    );
+    let ca = dir.path().join("ca.pem");
+    assert_eq!(
+        oxy(&p, &["ca", "export", "--out", ca.to_str().unwrap()]).0,
+        0
+    );
+    assert!(
+        std::fs::read_to_string(&ca)
+            .unwrap()
+            .starts_with("-----BEGIN CERTIFICATE-----")
+    );
+    assert_eq!(oxy(&p, &["proxy", "stop"]).0, 0);
+    assert_eq!(oxy(&p, &["proxy", "status"]).1["data"]["running"], false);
+
     // While the daemon owns the project, a one-shot engine is refused.
     let (code, v) = oxy(&p, &["--oneshot", "status"]);
     assert_eq!(

@@ -946,6 +946,7 @@ version = "0.1.0"
 dependencies = [
  "oxytalon-model",
  "oxytalon-net",
+ "oxytalon-proxy",
  "oxytalon-store",
  "serde",
  "serde_json",

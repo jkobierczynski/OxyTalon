@@ -14,6 +14,8 @@ use oxytalon_store::{AuditEntry, Engagement, Store, now_ms};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
+pub mod proxy;
+
 /// The administrator-owned system scope file. Deliberately not configurable by
 /// flag or environment variable: nothing a tester or agent controls can move it.
 #[cfg(unix)]
@@ -45,6 +47,10 @@ pub enum EventKind {
         state: String,
     },
     ShuttingDown,
+    ProxyStarted {
+        listen: String,
+    },
+    ProxyStopped,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,6 +70,8 @@ pub struct Status {
     pub started_ms: i64,
     pub scope: ScopeLayers,
     pub engagement: Option<EngagementInfo>,
+    /// The proxy's listen address, when it is running.
+    pub proxy_listen: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,6 +118,9 @@ pub struct Engine {
     seq: AtomicU64,
     connector: Connector,
     started_ms: i64,
+    project: PathBuf,
+    ca: Mutex<Option<Arc<oxytalon_proxy::CertificateAuthority>>>,
+    proxy: Mutex<Option<proxy::Running>>,
 }
 
 /// Read the system scope file. Absent is fine; present-but-unusable refuses all traffic.
@@ -195,6 +206,9 @@ impl Engine {
             seq: AtomicU64::new(0),
             connector: Connector::new(scope_rx, resolver),
             started_ms: now_ms(),
+            project: project.to_path_buf(),
+            ca: Mutex::new(None),
+            proxy: Mutex::new(None),
         });
         engine.store().append_audit(
             &Origin::System,
@@ -270,6 +284,7 @@ impl Engine {
                 .current_engagement()?
                 .as_ref()
                 .map(EngagementInfo::from),
+            proxy_listen: self.proxy_listen().map(|a| a.to_string()),
         })
     }
 
@@ -348,6 +363,7 @@ impl Engine {
     }
 
     pub fn shutting_down(&self, actor: &Origin) {
+        let _ = self.stop_proxy(actor);
         let _ = self
             .store()
             .append_audit(actor, "engine.stop", &serde_json::json!({}), "ok");

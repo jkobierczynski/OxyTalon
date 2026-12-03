@@ -93,6 +93,7 @@ impl OxyTalon for Service {
             started_ms: s.started_ms,
             scope: Some(convert::scopes_to_pb(&s.scope)),
             engagement: s.engagement.as_ref().map(convert::engagement_to_pb),
+            proxy_listen: s.proxy_listen,
         }))
     }
 
@@ -188,6 +189,66 @@ impl OxyTalon for Service {
                 })
                 .collect(),
             verified,
+        }))
+    }
+
+    async fn start_proxy(
+        &self,
+        req: Request<pb::StartProxyRequest>,
+    ) -> Result<Response<pb::ProxyStatusReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let listen = if r.listen.is_empty() {
+            oxytalon_core::proxy::DEFAULT_LISTEN
+        } else {
+            &r.listen
+        };
+        let listen: std::net::SocketAddr = listen.parse().map_err(|_| {
+            to_status(Error::invalid(format!(
+                "invalid listen address {listen:?}; use ip:port"
+            )))
+        })?;
+        let addr = self
+            .engine
+            .start_proxy(&actor, listen, r.allow_remote)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(pb::ProxyStatusReply {
+            running: true,
+            listen: addr.to_string(),
+        }))
+    }
+
+    async fn stop_proxy(
+        &self,
+        req: Request<pb::StopProxyRequest>,
+    ) -> Result<Response<pb::ProxyStatusReply>, Status> {
+        self.engine
+            .stop_proxy(&self.actor(&req))
+            .map_err(to_status)?;
+        Ok(Response::new(pb::ProxyStatusReply {
+            running: false,
+            listen: String::new(),
+        }))
+    }
+
+    async fn proxy_status(
+        &self,
+        _req: Request<pb::ProxyStatusRequest>,
+    ) -> Result<Response<pb::ProxyStatusReply>, Status> {
+        let listen = self.engine.proxy_listen();
+        Ok(Response::new(pb::ProxyStatusReply {
+            running: listen.is_some(),
+            listen: listen.map(|a| a.to_string()).unwrap_or_default(),
+        }))
+    }
+
+    async fn ca_certificate(
+        &self,
+        _req: Request<pb::CaCertificateRequest>,
+    ) -> Result<Response<pb::CaCertificateReply>, Status> {
+        Ok(Response::new(pb::CaCertificateReply {
+            pem: self.engine.ca_cert_pem().map_err(to_status)?,
         }))
     }
 
