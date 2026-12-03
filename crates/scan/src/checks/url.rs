@@ -14,7 +14,7 @@ pub(crate) const DEFS: &[Def] = &[Def {
     dedup: Dedup::Path,
     description: "The request URL carries a credential, session id or token in its query string (or a `;jsessionid=` path parameter). URLs end up in browser history, server and proxy logs and Referer headers sent to other sites.",
     remediation: "Send credentials and tokens in headers (Authorization) or the request body, and session ids in cookies; keep URLs free of secrets.",
-    docs: "Checks the request target of every scanned flow. Raised for query parameters with a non-empty value whose name is a credential or token name (`token`, `access_token`, `id_token`, `refresh_token`, `auth_token`, `api_key`, `apikey`, `secret`, `client_secret`, `password`, `passwd`, `pwd`, `session_id`, `sessionid`, `sid`, `jsessionid`, `phpsessid`, `auth`, `jwt`; case and `-`/`_` ignored), for any parameter whose value is a JWT or a known key format, and for `;jsessionid=` in the path. The evidence shows the name and a redacted value. One finding per path and parameter name.",
+    docs: "Checks the request target of every scanned flow. Raised for query parameters with a non-empty value whose name is a credential or token name (`token`, `access_token`, `id_token`, `refresh_token`, `auth_token`, `api_key`, `apikey`, `access_key`, `private_key`, `secret`, `client_secret`, `password`, `passwd`, `pwd`, `session_id`, `sessionid`, `session_token`, `sid`, `jsessionid`, `phpsessid`, `auth`, `jwt`; case and `-`/`_` ignored), for any parameter whose value is a JWT or a known key format, and for `;jsessionid=` in the path. The evidence shows the name and a redacted value. One finding per path and parameter name.",
     run: sensitive_url,
 }];
 
@@ -25,12 +25,15 @@ const NAMES: &[&str] = &[
     "refreshtoken",
     "authtoken",
     "apikey",
+    "accesskey",
+    "privatekey",
     "secret",
     "clientsecret",
     "password",
     "passwd",
     "pwd",
     "sessionid",
+    "sessiontoken",
     "sid",
     "jsessionid",
     "phpsessid",
@@ -141,6 +144,12 @@ mod tests {
         assert_eq!(jwt[0].param.as_deref(), Some("next"));
         let path = run("/app;jsessionid=ABCDEF0123456789?x=1");
         assert_eq!(path[0].param.as_deref(), Some("jsessionid"));
+        let session = run("/account?session_token=abc123def456&AccessKey=k");
+        let params: Vec<_> = session
+            .iter()
+            .map(|i| i.param.as_deref().unwrap())
+            .collect();
+        assert_eq!(params, ["session_token", "accesskey"]);
         assert!(!path[0].evidence.excerpt.contains("ABCDEF0123456789"));
         // Negative: empty values, harmless names, no query.
         assert!(run("/search?q=token&page=2&token=").is_empty());

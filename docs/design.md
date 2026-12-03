@@ -248,7 +248,7 @@ Phases are ordered by dependency, not dated. Each ends with something usable.
 | 1. Proxy | HTTP/1.1 and HTTP/2 interception, CA, history, query language, `flows tail` | Byte-exact capture; throughput and memory targets |
 | 2. Manual tools | Intercept, replay, match-and-replace, desktop app for history, intercept and replay | A tester can do a basic assessment in the desktop app |
 | 3. AI surface | MCP server, tool annotations, attribution, approval queue, audit log | An external agent can work an engagement under supervision (stdio MCP, attribution, policy, approvals and kill switch done; HTTP transport open) |
-| 4. Automation | Fuzzer, race mode, passive rules, YAML and Nuclei checks, reports, one-shot CI mode | Usable in a pipeline |
+| 4. Automation | Fuzzer, race mode, passive rules, YAML and Nuclei checks, reports, one-shot CI mode | Usable in a pipeline (passive Rust checks, findings and Markdown/HTML/JSON/SARIF reports done; YAML and Nuclei checks open) |
 | 5. Depth | Active scanner, crawlers, session handling, access-control replay, callbacks | Parity with the automation core of ZAP |
 | 6. Platform | WebAssembly plugins, workflows, built-in agent, roles and remote access | The shared-workbench claim |
 

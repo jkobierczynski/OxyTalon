@@ -292,10 +292,13 @@ impl App {
             if let Some(p) = &self.findings.passive {
                 ui.label(
                     RichText::new(format!(
-                        "{} of {} checks · {} flows scanned · {} skipped",
+                        "{} of {} checks enabled · since the daemon started: {} flows scanned, {} skipped",
                         p.checks_enabled, p.checks_total, p.scanned, p.skipped
                     ))
                     .weak(),
+                )
+                .on_hover_text(
+                    "Live scanning of recorded flows. Skipped: refused (no response) or out of scope. Rescans are not counted here.",
                 );
                 if p.dropped > 0 {
                     ui.label(
