@@ -1,0 +1,16 @@
+[package]
+name = "iced-trial"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+iced = { version = "0.14", features = ["advanced", "canvas"] }
+trial-data = { path = "../trial-data" }
+
+# Own workspace: not a member of the main OxyTalon workspace, not built by CI.
+[workspace]
+
+[profile.release]
+codegen-units = 4

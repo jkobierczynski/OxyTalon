@@ -1,0 +1,6 @@
+iced: wall 18.1s cpu 38.3s (212% of one core) rss 180424 KiB peak 180424 KiB
+  steady frames   737  mean   8.04 ms (124.4 fps)  p50   8.19  p95   9.49  p99  10.36  max   24.13 ms  placeholder frames 0
+  jump   frames   821  mean   7.31 ms (136.9 fps)  p50   7.52  p95   8.86  p99   9.64  max   14.53 ms  placeholder frames 40  fill p50 6 ms max 14 ms (n=24)
+  idle   frames   274  mean   7.32 ms (136.6 fps)  p50   7.55  p95   8.65  p99   9.62  max   10.23 ms  placeholder frames 0
+  resize frames   555  mean   7.20 ms (138.9 fps)  p50   7.13  p95   8.73  p99   9.72  max   10.07 ms  placeholder frames 0
+

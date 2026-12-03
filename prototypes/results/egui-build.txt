@@ -1,0 +1,3 @@
+egui: clean release build 246s (CARGO_BUILD_JOBS=2, 4 cpus)
+egui: binary 27282032 bytes, stripped 20210288 bytes, 276 crates (linux target)
+egui: idle RSS history view 141300 KiB, editor view 126340 KiB

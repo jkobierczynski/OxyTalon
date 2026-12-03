@@ -202,7 +202,7 @@ A Cargo workspace. The rule: `core` crates know nothing about any interface, and
 | Plugins | wasmtime, component model | Capability sandbox; language-neutral |
 | MCP | The official Rust MCP SDK | Avoids hand-rolling the protocol |
 | Browser crawl | Chrome DevTools Protocol client | Drives any Chromium build; optional at runtime |
-| Desktop GUI | Native Rust toolkit (egui or iced as candidates), no webview | One toolchain, and no browser engine whose proxy or certificate handling could interfere. Cost: the request editor, hex view and diff view must be built or adapted |
+| Desktop GUI | egui (via eframe), no webview. Decided 3 December 2026 after prototyping; iced is the fallback | One toolchain, and no browser engine whose proxy or certificate handling could interfere. egui exposes laid-out text (line-ending markers, hex-selection mirroring in the exact-bytes editor), an accessibility tree, and visible replacement glyphs. Costs: about 25 fps on machines without GPU acceleration, and its own paste handling to keep CR bytes |
 
 Crate versions and maintenance status should be checked at the start of implementation; this list is a starting point, not a lock file.
 
@@ -260,7 +260,7 @@ Putting the AI surface at phase 3, before the scanner, is deliberate: it is the 
 - [x] **Licence.** Decided 3 December 2026: MIT OR Apache-2.0 (dual). Apache-2.0 code from ZAP and brainproxy can come in with its notices, and brainproxy or anyone else can take OxyTalon code back.
 - [ ] **TLS fingerprinting.** Some targets block clients by TLS fingerprint. rustls gives limited control over the ClientHello; matching a browser fingerprint may need a second TLS backend behind a feature flag.
 - [ ] **HTTP/3.** Out of scope for the first phases. The flow model should not assume TCP so it can be added.
-- [ ] **Desktop toolkit.** Decide by prototyping the two hardest views: a history table over millions of rows, and a raw request editor with hex and diff. A native Rust toolkit is the default. A webview shell is the fallback if the editor work proves too costly, on the condition that the webview makes no network requests and reaches the daemon only through the Rust side.
+- [x] **Desktop toolkit.** Decided 3 December 2026: egui, with iced as the fallback. Both candidates built the two hardest views (a 1M-row history table and an exact-bytes editor with hex and diff); see `prototypes/REPORT.md` and its screenshots. egui won on the exact-bytes editor, accessibility and visible missing glyphs; iced renders faster in software and builds smaller binaries. A webview fallback is no longer needed.
 - [ ] **Built-in agent scope.** A thin loop over the MCP tools, or a planner with sub-agents? Start thin; the notebook and approval queue are the parts that need to be in the core.
 - [ ] **Scanner rules.** Port ZAP rules independently, share brainproxy's port, or rely on Nuclei-format checks first and write active rules only where templates cannot express the test.
 

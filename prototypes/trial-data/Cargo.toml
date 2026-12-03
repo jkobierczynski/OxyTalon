@@ -1,0 +1,9 @@
+[package]
+name = "trial-data"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Not a member of the main OxyTalon workspace.
+[workspace]
