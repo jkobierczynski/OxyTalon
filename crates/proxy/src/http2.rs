@@ -66,7 +66,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::pipeline::{
     BODY_LIMIT, Buffered, Direction, Interest, Message, Ran, buffer_body, parse_h2_head,
 };
-use crate::server::{Inner, Io, now_ms, over_limit, parse_authority};
+use crate::server::{Inner, Io, now_ms, over_limit, parse_authority, redact_out_of_scope};
 use crate::tls::{self, ALPN_H2};
 
 /// Concurrent streams a client may open on one connection.
@@ -428,6 +428,7 @@ impl Connection {
             Ok(l) => l,
             Err(e) => {
                 let code = if e.code == ErrorCode::OutOfScope {
+                    redact_out_of_scope(f);
                     403
                 } else {
                     502
@@ -440,6 +441,7 @@ impl Connection {
         f.tls = Some(lease.tls());
         // Per-stream scope: path rules, `:authority`, `Host`, and live scope changes.
         if let Err(msg) = self.check_scope(lease.ip(), parts) {
+            redact_out_of_scope(f);
             refuse(respond, 403, &msg);
             if let Lease::H1 { conn, .. } = lease {
                 self.give_back(conn).await;
