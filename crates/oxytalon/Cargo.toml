@@ -11,6 +11,7 @@ publish.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 oxytalon-api.workspace = true
+oxytalon-browser.workspace = true
 oxytalon-core.workspace = true
 oxytalon-model.workspace = true
 serde.workspace = true
@@ -23,6 +24,10 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 oxytalon-net.workspace = true
+# A local HTTPS origin for the managed-browser test (browser.rs).
+oxytalon-proxy.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
 # The desktop app's daemon start, tested against this binary (desktop_start.rs).
 oxytalon-desktop.workspace = true
 tempfile.workspace = true

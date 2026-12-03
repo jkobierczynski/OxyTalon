@@ -20,6 +20,7 @@ oxytalon-http = { path = "crates/http" }
 oxytalon-proxy = { path = "crates/proxy" }
 oxytalon-replay = { path = "crates/replay" }
 oxytalon-desktop = { path = "crates/desktop" }
+oxytalon-browser = { path = "crates/browser" }
 
 anyhow = "1"
 bytes = "1"

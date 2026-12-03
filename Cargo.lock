@@ -2989,14 +2989,18 @@ dependencies = [
  "anyhow",
  "clap",
  "oxytalon-api",
+ "oxytalon-browser",
  "oxytalon-core",
  "oxytalon-desktop",
  "oxytalon-model",
  "oxytalon-net",
+ "oxytalon-proxy",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tonic",
  "tracing",
@@ -3024,6 +3028,19 @@ dependencies = [
  "tonic-prost-build",
  "tower",
  "tracing",
+]
+
+[[package]]
+name = "oxytalon-browser"
+version = "0.1.0"
+dependencies = [
+ "oxytalon-api",
+ "oxytalon-model",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tonic",
 ]
 
 [[package]]
@@ -3056,6 +3073,7 @@ dependencies = [
  "eframe",
  "egui",
  "oxytalon-api",
+ "oxytalon-browser",
  "oxytalon-core",
  "oxytalon-model",
  "serde",
@@ -3110,6 +3128,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
