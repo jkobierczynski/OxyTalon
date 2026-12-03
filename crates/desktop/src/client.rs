@@ -93,15 +93,25 @@ pub enum ConnState {
 /// Where the daemon is. Every connection goes through [`Endpoint::connect`];
 /// nothing else in the app dials the daemon.
 ///
-/// Today there is one variant: a project on this machine, reached over its
-/// local socket. A remote daemon (an address with TLS and a token) is meant
-/// to become a second variant. The app never touches the daemon's project
-/// directory itself, so a remote variant needs no other change: everything
-/// (status, CA certificate, flows) comes over the API.
+/// The app never touches the daemon's project directory itself: everything
+/// (status, CA certificate, flows) comes over the API, so a remote project
+/// works like a local one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
     /// A project directory on this machine.
     Local(PathBuf),
+    /// A project on another machine, reached over ssh
+    /// (`ssh://[user@]host[:port]/path`, see `oxytalon_api::remote`).
+    Remote(oxytalon_api::remote::Remote),
+}
+
+impl From<oxytalon_model::Error> for ApiError {
+    fn from(e: oxytalon_model::Error) -> Self {
+        ApiError {
+            code: e.code.as_str().to_string(),
+            message: e.message,
+        }
+    }
 }
 
 impl Endpoint {
@@ -110,30 +120,74 @@ impl Endpoint {
         Endpoint::Local(std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf()))
     }
 
+    /// A remote project from its `ssh://` URL. The ssh client and how to
+    /// use it come from `OXYTALON_SSH` and `OXYTALON_SSH_MODE` as for the
+    /// CLI; `remote_bin` (else `OXYTALON_REMOTE_BIN`, else `oxytalon`) is the
+    /// binary on the remote host.
+    pub fn remote(url: &str, remote_bin: Option<&str>) -> Result<Self, ApiError> {
+        Self::remote_from(url, remote_bin, |k| std::env::var(k).ok())
+    }
+
+    pub fn remote_from(
+        url: &str,
+        remote_bin: Option<&str>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, ApiError> {
+        let get = |k: &str| env(k).filter(|v| !v.trim().is_empty());
+        let mut r =
+            oxytalon_api::remote::Remote::new(oxytalon_api::remote::RemoteUrl::parse(url.trim())?);
+        if let Some(ssh) = get("OXYTALON_SSH") {
+            r.ssh = PathBuf::from(ssh);
+        }
+        if let Some(mode) = get("OXYTALON_SSH_MODE") {
+            r.mode = mode.parse()?;
+        }
+        match remote_bin.map(str::trim).filter(|b| !b.is_empty()) {
+            Some(b) => r.remote_bin = b.to_string(),
+            None => {
+                if let Some(b) = get("OXYTALON_REMOTE_BIN") {
+                    r.remote_bin = b;
+                }
+            }
+        }
+        Ok(Endpoint::Remote(r))
+    }
+
     pub async fn connect(&self) -> Result<Client, ApiError> {
         match self {
-            Endpoint::Local(p) => oxytalon_api::connect(p).await.map_err(|e| ApiError {
-                code: e.code.as_str().to_string(),
-                message: e.message,
-            }),
+            Endpoint::Local(p) => oxytalon_api::connect(p).await.map_err(ApiError::from),
+            Endpoint::Remote(r) => oxytalon_api::connect_remote(r)
+                .await
+                .map_err(ApiError::from),
         }
     }
 
-    /// Whether the app may start a daemon for this endpoint (local only).
+    /// Whether the app may start a daemon for this endpoint: a local one
+    /// by running the CLI here, a remote one by running it over ssh.
     pub fn can_start(&self) -> bool {
-        matches!(self, Endpoint::Local(_))
+        true
     }
 
     /// The project directory, for a local endpoint (to run the CLI there).
     pub fn local_project(&self) -> Option<&Path> {
         match self {
             Endpoint::Local(p) => Some(p),
+            Endpoint::Remote(_) => None,
+        }
+    }
+
+    /// The remote project, for a remote endpoint.
+    pub fn remote_project(&self) -> Option<&oxytalon_api::remote::Remote> {
+        match self {
+            Endpoint::Local(_) => None,
+            Endpoint::Remote(r) => Some(r),
         }
     }
 
     pub fn label(&self) -> String {
         match self {
             Endpoint::Local(p) => p.display().to_string(),
+            Endpoint::Remote(r) => r.url.to_string(),
         }
     }
 }
@@ -154,6 +208,8 @@ pub enum Reply {
     PageError(PageRequest, ApiError),
     /// `oxytalon init` succeeded in this directory.
     Initialised(PathBuf),
+    /// `oxytalon init` succeeded on the remote host.
+    RemoteInitialised(Endpoint),
     Flow(FlowPurpose, Box<pb::Flow>),
     Intercept(pb::InterceptSettings),
     InterceptList(Vec<pb::InterceptedItem>),
@@ -259,6 +315,7 @@ impl Backend {
             };
             let live = || gens.load(Ordering::SeqCst) == generation;
             let mut start = start && endpoint.can_start();
+            let remote = endpoint.remote_project().is_some();
             while live() {
                 send(Msg::Conn(ConnState::Connecting));
                 let client = match endpoint.connect().await {
@@ -275,6 +332,15 @@ impl Backend {
                                 return;
                             }
                         }
+                    }
+                    // ssh refused (authentication, host key): retrying
+                    // would only repeat it (and may get the address
+                    // banned), so stop until the user retries.
+                    Err(e) if remote && e.code == "permission_denied" => {
+                        if live() {
+                            send(Msg::Conn(ConnState::Failed(e)));
+                        }
+                        return;
                     }
                     Err(e) => Err(e.message),
                 };
@@ -295,7 +361,9 @@ impl Backend {
                     }
                     Err(e) => send(Msg::Conn(ConnState::Disconnected(e))),
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                // Each remote attempt is an ssh login: try less often.
+                let pause = if remote { 3 } else { 1 };
+                tokio::time::sleep(Duration::from_secs(pause)).await;
             }
         });
     }
@@ -416,13 +484,13 @@ impl Backend {
     /// Launch a managed browser on this machine for the connected daemon's
     /// project (proxy started on a free loopback port if it is not
     /// running), then wait for it on a thread of its own and remove its
-    /// profile when it exits. `daemon_is_local`: the endpoint is on this
-    /// machine (see `oxytalon_browser::proxy_addr`).
+    /// profile when it exits. For a remote endpoint the proxy is forwarded
+    /// to a loopback port here over ssh for as long as the browser runs.
     pub fn open_browser(
         &self,
         browser: Option<PathBuf>,
         url: Option<String>,
-        daemon_is_local: bool,
+        endpoint: Option<&Endpoint>,
     ) {
         let (tx, wake) = self.sender();
         let opts = oxytalon_browser::Options {
@@ -430,7 +498,8 @@ impl Backend {
             url,
             extra_args: Vec::new(),
             detach: false,
-            daemon_is_local,
+            daemon_is_local: endpoint.is_some_and(|e| e.local_project().is_some()),
+            remote: endpoint.and_then(|e| e.remote_project()).cloned(),
         };
         self.call("OpenBrowser", move |mut c| async move {
             let running = oxytalon_browser::open(&mut c, &opts)
@@ -480,6 +549,22 @@ impl Backend {
                 .and_then(|r| r);
             let _ = tx.send(match r {
                 Ok(()) => Msg::Reply(Reply::Initialised(project)),
+                Err(err) => Msg::Error { op: "init", err },
+            });
+            wake();
+        });
+    }
+
+    /// Run `oxytalon init` on a remote endpoint's host, over ssh.
+    pub fn init_remote(&self, endpoint: Endpoint) {
+        let (tx, wake) = self.sender();
+        self.rt.spawn(async move {
+            let r = match endpoint.remote_project() {
+                Some(r) => r.init().await.map(|_| ()).map_err(ApiError::from),
+                None => Err(ApiError::local("not a remote project")),
+            };
+            let _ = tx.send(match r {
+                Ok(()) => Msg::Reply(Reply::RemoteInitialised(endpoint)),
                 Err(err) => Msg::Error { op: "init", err },
             });
             wake();
@@ -806,10 +891,23 @@ async fn update_request(
 }
 
 /// Run `oxytalon status` (which starts the daemon), then connect, retrying
-/// while the daemon opens its socket. Local endpoints only.
+/// while the daemon opens its socket. For a remote endpoint `status` runs on
+/// the remote host over ssh; the app never runs an engine itself.
 async fn start_daemon(endpoint: &Endpoint) -> Result<Client, ApiError> {
-    let Some(project) = endpoint.local_project() else {
-        return Err(ApiError::local("the app starts only local daemons"));
+    let project = match endpoint {
+        Endpoint::Local(p) => p,
+        Endpoint::Remote(r) => {
+            r.start_daemon().await?;
+            let mut last = ApiError::local("no connection");
+            for _ in 0..5 {
+                match endpoint.connect().await {
+                    Ok(c) => return Ok(c),
+                    Err(e) => last = e,
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            return Err(last);
+        }
     };
     let p = project.to_path_buf();
     tokio::task::spawn_blocking(move || crate::daemon::run_cli(&p, &["status"]))
@@ -914,6 +1012,31 @@ mod tests {
         // No daemon: an error with a code, not a panic.
         let err = b.block_on(e.connect()).unwrap_err();
         assert_eq!(err.code, "not_found");
+    }
+
+    #[test]
+    fn remote_endpoint() {
+        let env = |k: &str| match k {
+            "OXYTALON_SSH" => Some("/opt/ssh/bin/ssh".to_string()),
+            "OXYTALON_SSH_MODE" => Some("bridge".to_string()),
+            "OXYTALON_REMOTE_BIN" => Some("/usr/local/bin/oxytalon".to_string()),
+            _ => None,
+        };
+        let e = Endpoint::remote_from(" ssh://me@vps:2222/home/me/my proj ", None, env).unwrap();
+        assert!(e.can_start());
+        assert!(e.local_project().is_none());
+        assert_eq!(e.label(), "ssh://me@vps:2222/home/me/my%20proj");
+        let r = e.remote_project().unwrap();
+        assert_eq!(r.ssh, Path::new("/opt/ssh/bin/ssh"));
+        assert_eq!(r.mode, oxytalon_api::remote::SshMode::Bridge);
+        assert_eq!(r.remote_bin, "/usr/local/bin/oxytalon");
+        // The field in the app wins over the environment.
+        let e = Endpoint::remote_from("ssh://vps/p", Some("/x/oxytalon"), env).unwrap();
+        assert_eq!(e.remote_project().unwrap().remote_bin, "/x/oxytalon");
+        let e = Endpoint::remote_from("ssh://vps/p", None, |_| None).unwrap();
+        assert_eq!(e.remote_project().unwrap().remote_bin, "oxytalon");
+        let err = Endpoint::remote_from("vps:/p", None, |_| None).unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
     }
 
     /// The endpoint is the one way to reach the daemon, and the app never
