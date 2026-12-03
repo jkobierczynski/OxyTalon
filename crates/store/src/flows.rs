@@ -7,7 +7,8 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use oxytalon_model::{
-    CapturedMessage, Error, ErrorCode, FlowId, HttpVersion, NewFlow, Origin, Scheme, TlsInfo,
+    CapturedMessage, Error, ErrorCode, FlowId, HookEvent, HttpVersion, NewFlow, Origin, Scheme,
+    TlsInfo,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -69,6 +70,26 @@ CREATE VIRTUAL TABLE flows_fts USING fts5 (
 );
 "#;
 
+/// Phase 2: what the hook pipeline did. `orig_*` hold the message as
+/// received when a stage changed it (the regular columns hold what was sent
+/// on); `hooks_json` is the list of [`HookEvent`]s.
+pub(crate) const MIGRATION_HOOKS: &str = r#"
+ALTER TABLE flows ADD COLUMN orig_req_head BLOB;
+ALTER TABLE flows ADD COLUMN orig_req_body_len INTEGER;
+ALTER TABLE flows ADD COLUMN orig_req_body_hash TEXT;
+ALTER TABLE flows ADD COLUMN orig_req_body_truncated INTEGER;
+ALTER TABLE flows ADD COLUMN orig_resp_head BLOB;
+ALTER TABLE flows ADD COLUMN orig_resp_body_len INTEGER;
+ALTER TABLE flows ADD COLUMN orig_resp_body_hash TEXT;
+ALTER TABLE flows ADD COLUMN orig_resp_body_truncated INTEGER;
+ALTER TABLE flows ADD COLUMN hooks_json TEXT;
+CREATE TABLE match_replace_rules (
+    id          INTEGER PRIMARY KEY,
+    position    INTEGER NOT NULL,
+    rule_json   TEXT NOT NULL
+);
+"#;
+
 /// One row of a flow listing. Text fields are cut to [`SUMMARY_TEXT_MAX`]
 /// bytes; `truncated` says whether any was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -126,6 +147,12 @@ pub struct FlowRecord {
     pub error: Option<String>,
     pub request: StoredMessage,
     pub response: Option<StoredMessage>,
+    /// The request as received, when a hook stage changed it.
+    pub original_request: Option<StoredMessage>,
+    /// The response as received, when a hook stage changed it.
+    pub original_response: Option<StoredMessage>,
+    /// What the hook pipeline did, in order.
+    pub hooks: Vec<HookEvent>,
 }
 
 /// Which page of results to return.
@@ -251,6 +278,24 @@ impl Store {
             .as_ref()
             .map(|m| prepare(&blobs, m))
             .transpose()?;
+        fn original<'m>(
+            blobs: &BlobStore,
+            m: Option<&'m CapturedMessage>,
+        ) -> Result<Option<(&'m CapturedMessage, Option<String>)>, Error> {
+            m.map(|m| {
+                let hash = (!m.body.is_empty())
+                    .then(|| blobs.put(&m.body))
+                    .transpose()?;
+                Ok((m, hash))
+            })
+            .transpose()
+        }
+        let orig_req = original(&blobs, f.original_request.as_ref())?;
+        let orig_resp = original(&blobs, f.original_response.as_ref())?;
+        let hooks = (!f.hooks.is_empty())
+            .then(|| serde_json::to_string(&f.hooks))
+            .transpose()
+            .map_err(|e| Error::internal(e.to_string()))?;
         let tls = f.tls.as_ref();
         let tx = self.conn.transaction().map_err(db_err)?;
         tx.execute(
@@ -258,9 +303,13 @@ impl Store {
                 status, started_ms, ttfb_ms, duration_ms, tls, tls_sni, tls_version, tls_cipher,
                 tls_alpn, error, req_head, req_content_type, req_body_len, req_body_hash,
                 req_body_truncated, req_body_indexed, has_response, resp_head, resp_content_type,
-                resp_body_len, resp_body_hash, resp_body_truncated, resp_body_indexed)
+                resp_body_len, resp_body_hash, resp_body_truncated, resp_body_indexed,
+                orig_req_head, orig_req_body_len, orig_req_body_hash, orig_req_body_truncated,
+                orig_resp_head, orig_resp_body_len, orig_resp_body_hash, orig_resp_body_truncated,
+                hooks_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
+                ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
+                ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41)",
             params![
                 f.origin.to_string(),
                 f.scheme.as_str(),
@@ -294,6 +343,15 @@ impl Store {
                 resp.as_ref().and_then(|r| r.hash.as_deref()),
                 resp.as_ref().is_some_and(|r| r.msg.body_truncated),
                 resp.as_ref().is_some_and(|r| r.text.is_some()),
+                orig_req.as_ref().map(|(m, _)| &m.head),
+                orig_req.as_ref().map(|(m, _)| m.body.len() as i64),
+                orig_req.as_ref().and_then(|(_, h)| h.as_deref()),
+                orig_req.as_ref().map(|(m, _)| m.body_truncated),
+                orig_resp.as_ref().map(|(m, _)| &m.head),
+                orig_resp.as_ref().map(|(m, _)| m.body.len() as i64),
+                orig_resp.as_ref().and_then(|(_, h)| h.as_deref()),
+                orig_resp.as_ref().map(|(m, _)| m.body_truncated),
+                hooks,
             ],
         )
         .map_err(db_err)?;
@@ -374,6 +432,20 @@ fn len(r: &Row<'_>, i: usize) -> rusqlite::Result<u64> {
     Ok(r.get::<_, i64>(i)?.max(0) as u64)
 }
 
+/// An `orig_*` message starting at column `i`, if one was stored.
+fn original(r: &Row<'_>, i: usize) -> rusqlite::Result<Option<StoredMessage>> {
+    let Some(head) = r.get::<_, Option<Vec<u8>>>(i)? else {
+        return Ok(None);
+    };
+    Ok(Some(StoredMessage {
+        content_type: content_type(&head),
+        head,
+        body_len: r.get::<_, Option<i64>>(i + 1)?.unwrap_or(0).max(0) as u64,
+        body_hash: r.get(i + 2)?,
+        body_truncated: r.get::<_, Option<bool>>(i + 3)?.unwrap_or(false),
+    }))
+}
+
 fn parse_origin(s: &str) -> Origin {
     match s.split_once(':') {
         Some(("user", n)) => Origin::User(n.into()),
@@ -421,7 +493,9 @@ impl FlowReader {
                     status, started_ms, ttfb_ms, duration_ms, tls, tls_sni, tls_version, tls_cipher,
                     tls_alpn, error, req_head, req_content_type, req_body_len, req_body_hash,
                     req_body_truncated, has_response, resp_head, resp_content_type, resp_body_len,
-                    resp_body_hash, resp_body_truncated
+                    resp_body_hash, resp_body_truncated, orig_req_head, orig_req_body_len,
+                    orig_req_body_hash, orig_req_body_truncated, orig_resp_head,
+                    orig_resp_body_len, orig_resp_body_hash, orig_resp_body_truncated, hooks_json
                  FROM flows WHERE id = ?1",
                 [id],
                 |r| {
@@ -485,6 +559,13 @@ impl FlowReader {
                                 })
                             })
                             .transpose()?,
+                        original_request: original(r, 31)?,
+                        original_response: original(r, 35)?,
+                        hooks: match r.get::<_, Option<String>>(39)? {
+                            Some(j) => serde_json::from_str(&j)
+                                .map_err(|_| corrupt("hooks", &j))?,
+                            None => Vec::new(),
+                        },
                     })
                 },
             )
@@ -748,6 +829,33 @@ mod tests {
         assert_eq!(list[0].response_body_len, Some(11));
         assert_eq!(list[1].response_body_len, None);
         assert_eq!(list[1].error.as_deref(), Some("connection refused"));
+    }
+
+    #[test]
+    fn original_messages_and_hooks_round_trip() {
+        let (_dir, mut s) = store();
+        let mut f = flow("a.test", "/", Some(200), Some(("text/plain", b"sent")));
+        f.original_request = Some(msg("GET /orig HTTP/1.1\r\nContent-Type: text/x\r\n\r\n", b"orig"));
+        f.hooks = vec![HookEvent {
+            stage: "intercept".into(),
+            action: "forwarded_edited".into(),
+            direction: "request".into(),
+            actor: Some(Origin::User("t".into())),
+            detail: None,
+        }];
+        let id = s.insert_flow(&f).unwrap();
+        let plain = s.insert_flow(&flow("a.test", "/", None, None)).unwrap();
+        let r = s.flow_reader().unwrap();
+        let got = r.flow(id.0).unwrap();
+        let orig = got.original_request.unwrap();
+        assert_eq!(orig.head, f.original_request.as_ref().unwrap().head);
+        assert_eq!(orig.content_type.as_deref(), Some("text/x"));
+        assert_eq!(r.body(orig.body_hash.as_deref()).unwrap(), b"orig");
+        assert_eq!(orig.body_len, 4);
+        assert!(got.original_response.is_none());
+        assert_eq!(got.hooks, f.hooks);
+        let got = r.flow(plain.0).unwrap();
+        assert!(got.original_request.is_none() && got.hooks.is_empty());
     }
 
     #[test]
