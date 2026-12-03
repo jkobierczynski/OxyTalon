@@ -989,9 +989,13 @@ dependencies = [
 name = "oxytalon-proxy"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "oxytalon-http",
  "oxytalon-model",
+ "oxytalon-net",
  "rcgen",
  "rustls",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
