@@ -157,9 +157,15 @@ async fn race_h1(
             let mut p = Progress::default();
             let r = tokio::time::timeout(opts.timeout, async {
                 let names: Vec<&str> = host.iter().map(String::as_str).collect();
-                let mut io =
-                    connect(&connector, &target, &path, &names, &[tls::ALPN_HTTP11], &mut p)
-                        .await?;
+                let mut io = connect(
+                    &connector,
+                    &target,
+                    &path,
+                    &names,
+                    &[tls::ALPN_HTTP11],
+                    &mut p,
+                )
+                .await?;
                 let io_err = |e: std::io::Error| Error::internal(format!("sending request: {e}"));
                 io.write_all(&head).await.map_err(io_err)?;
                 io.flush().await.map_err(io_err)?;
@@ -238,7 +244,9 @@ async fn race_h1(
     while let Some(j) = set.join_next().await {
         let (i, p, res, took) = j.map_err(|e| Error::internal(e.to_string()))?;
         timings[i].done_us = Some(micros(took));
-        timings[i].ttfb_us = p.ttfb_at.map(|t| micros(t.saturating_duration_since(release)));
+        timings[i].ttfb_us = p
+            .ttfb_at
+            .map(|t| micros(t.saturating_duration_since(release)));
         done[i] = Some(finish_flow(&mut flows[i], res, p, opts, t0));
     }
     let items = flows
@@ -371,7 +379,9 @@ impl AsyncWrite for Gate {
 fn frames(buf: &[u8]) -> (usize, usize) {
     let (mut ends, mut headers, mut at) = (0, 0, 0);
     while at + 9 <= buf.len() {
-        let len = (usize::from(buf[at]) << 16) | (usize::from(buf[at + 1]) << 8) | usize::from(buf[at + 2]);
+        let len = (usize::from(buf[at]) << 16)
+            | (usize::from(buf[at + 1]) << 8)
+            | usize::from(buf[at + 2]);
         match (buf[at + 3], buf[at + 4] & 1) {
             (0, 1) => ends += 1,
             (1, _) => headers += 1,
@@ -444,11 +454,21 @@ async fn race_h2(
     // path and authority are checked against the same address.
     let mut p0 = Progress::default();
     let first = prepared[0].as_ref().expect("prepared");
-    let authority = first.uri.host().map(|h| h.trim_matches(['[', ']']).to_string());
+    let authority = first
+        .uri
+        .host()
+        .map(|h| h.trim_matches(['[', ']']).to_string());
     let names: Vec<&str> = authority.iter().map(String::as_str).collect();
     let io = tokio::time::timeout(
         opts.timeout,
-        connect(connector, target, &first.path(), &names, &[tls::ALPN_H2], &mut p0),
+        connect(
+            connector,
+            target,
+            &first.path(),
+            &names,
+            &[tls::ALPN_H2],
+            &mut p0,
+        ),
     )
     .await
     .unwrap_or_else(|_| Err(Error::internal("timed out connecting")));
@@ -555,7 +575,11 @@ async fn race_h2(
             .map_err(|e| Error::internal(format!("sending request: {e}")))?;
         let writes = gate.lock().release_writes;
         if ends < want {
-            tracing::warn!(ends, want, "not every final frame was held before the release");
+            tracing::warn!(
+                ends,
+                want,
+                "not every final frame was held before the release"
+            );
         }
         Ok::<_, Error>((driver, streams, release, writes, bytes, headers == 0))
     })
@@ -590,7 +614,9 @@ async fn race_h2(
     while let Some(j) = set.join_next().await {
         let (i, p, res, took) = j.map_err(|e| Error::internal(e.to_string()))?;
         timings[i].done_us = Some(micros(took));
-        timings[i].ttfb_us = p.ttfb_at.map(|t| micros(t.saturating_duration_since(release)));
+        timings[i].ttfb_us = p
+            .ttfb_at
+            .map(|t| micros(t.saturating_duration_since(release)));
         done[i] = Some(finish_flow(&mut flows[i], res, p, opts, t0));
     }
     drop(driver);

@@ -559,8 +559,14 @@ mod tests {
         assert_eq!(t.points[0].name, "1");
         assert_eq!(t.base(), b"GET /a?id=1&x= HTTP/1.1\r\nHost: h\r\n\r\n");
         assert_eq!(t.points[0].offset, 10);
-        assert_eq!(t.render(&[Some(b"9"), Some(b"z")]), b"GET /a?id=9&x=z HTTP/1.1\r\nHost: h\r\n\r\n");
-        assert_eq!(t.render(&[None, Some(b"z")]), b"GET /a?id=1&x=z HTTP/1.1\r\nHost: h\r\n\r\n");
+        assert_eq!(
+            t.render(&[Some(b"9"), Some(b"z")]),
+            b"GET /a?id=9&x=z HTTP/1.1\r\nHost: h\r\n\r\n"
+        );
+        assert_eq!(
+            t.render(&[None, Some(b"z")]),
+            b"GET /a?id=1&x=z HTTP/1.1\r\nHost: h\r\n\r\n"
+        );
         assert_eq!(t.marked(&Markers::default()), raw);
 
         // Distinct markers, bytes outside points untouched (bare LF, odd spacing).
@@ -590,7 +596,12 @@ mod tests {
     fn names(t: &Template) -> Vec<(String, String)> {
         t.points
             .iter()
-            .map(|p| (p.name.clone(), String::from_utf8_lossy(&p.default).into_owned()))
+            .map(|p| {
+                (
+                    p.name.clone(),
+                    String::from_utf8_lossy(&p.default).into_owned(),
+                )
+            })
             .collect()
     }
 

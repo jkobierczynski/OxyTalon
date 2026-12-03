@@ -24,8 +24,10 @@ use oxytalon_store::{MatchReplaceRule, ReplaySession, RuleSpec, SessionRef, now_
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::jobs::{FuzzSpec, JobOp, JobSource, RaceSpec};
 use crate::replay::{ReplaySendOptions, ReplaySendResult};
 use crate::{Engine, EventKind, HeldItem, InterceptSettings};
+use oxytalon_store::JobRecord;
 
 /// Settings key of the agent policy.
 pub const POLICY_KEY: &str = "agent.policy";
@@ -109,6 +111,9 @@ pub enum ActionClass {
     Send,
     /// Changes state (rules, the intercept queue, sessions).
     Change,
+    /// Stops or pauses the caller's own job: it only reduces traffic, so
+    /// it never waits for a person (the kill switch still refuses it).
+    Halt,
 }
 
 /// What the policy says about one agent action.
@@ -125,17 +130,29 @@ pub enum Verdict {
 /// The policy decision, without side effects. `used` is how many sends the
 /// agent made in the last hour.
 pub fn verdict(policy: &AgentPolicy, class: ActionClass, used: u32) -> Verdict {
+    verdict_for(policy, class, used, 1)
+}
+
+/// [`verdict`] for an action that sends `cost` requests (a job sends many;
+/// the budget counts them all up front).
+pub fn verdict_for(policy: &AgentPolicy, class: ActionClass, used: u32, cost: u64) -> Verdict {
     if policy.stopped {
         return Verdict::Refuse(stopped_message(policy));
     }
-    if class == ActionClass::Send
-        && policy.max_requests_per_hour != 0
-        && used >= policy.max_requests_per_hour
-    {
-        return Verdict::Refuse(format!(
-            "budget exhausted: {used} of {} requests in the last hour; wait, or ask the tester to raise the budget",
-            policy.max_requests_per_hour
-        ));
+    let max = u64::from(policy.max_requests_per_hour);
+    if class == ActionClass::Send && max != 0 && u64::from(used).saturating_add(cost) > max {
+        return Verdict::Refuse(if cost > 1 {
+            format!(
+                "budget exceeded: this job plans {cost} requests and {used} of {max} were used in the last hour; lower max_requests, wait, or ask the tester to raise the budget"
+            )
+        } else {
+            format!(
+                "budget exhausted: {used} of {max} requests in the last hour; wait, or ask the tester to raise the budget"
+            )
+        });
+    }
+    if class == ActionClass::Halt {
+        return Verdict::Run;
     }
     match policy.mode {
         PolicyMode::Ask => Verdict::Ask,
@@ -204,12 +221,27 @@ pub enum Action {
     RuleDelete {
         id: i64,
     },
+    /// Start a fuzz job. When held for approval, its source is resolved to
+    /// the target and bytes the person sees.
+    FuzzStart(Box<FuzzSpec>),
+    /// Start a race. Resolved like `FuzzStart` when held.
+    RaceStart(Box<RaceSpec>),
+    JobControl {
+        id: i64,
+        op: JobOp,
+    },
 }
 
 impl Action {
     pub fn class(&self) -> ActionClass {
         match self {
-            Action::ReplaySend { .. } => ActionClass::Send,
+            Action::ReplaySend { .. } | Action::FuzzStart(_) | Action::RaceStart(_) => {
+                ActionClass::Send
+            }
+            Action::JobControl {
+                op: JobOp::Pause | JobOp::Cancel,
+                ..
+            } => ActionClass::Halt,
             _ => ActionClass::Change,
         }
     }
@@ -227,6 +259,17 @@ impl Action {
             Action::RuleUpdate { .. } => "match_replace.update",
             Action::RuleMove { .. } => "match_replace.move",
             Action::RuleDelete { .. } => "match_replace.delete",
+            Action::FuzzStart(_) => "fuzz.start",
+            Action::RaceStart(_) => "race.start",
+            Action::JobControl {
+                op: JobOp::Pause, ..
+            } => "job.pause",
+            Action::JobControl {
+                op: JobOp::Resume, ..
+            } => "job.resume",
+            Action::JobControl {
+                op: JobOp::Cancel, ..
+            } => "job.cancel",
         }
     }
 }
@@ -247,6 +290,8 @@ pub enum Outcome {
     RuleDeleted {
         id: i64,
     },
+    /// A job was started, paused, resumed or cancelled.
+    Job(Box<JobRecord>),
 }
 
 /// What [`Engine::perform`] did.
@@ -308,6 +353,9 @@ pub struct Approval {
     #[serde(skip)]
     pub request: Option<Vec<u8>>,
     pub request_len: u64,
+    /// Requests the action would send (a job's planned requests; 1 for a
+    /// replay send, 0 for changes). The budget counts them all.
+    pub cost: u64,
     pub state: ApprovalState,
     pub created_ms: i64,
     pub decided_ms: Option<i64>,
@@ -357,20 +405,18 @@ impl AgentState {
 
     /// Check the policy for an action that runs now, and take a budget slot
     /// for a send (so concurrent sends cannot overshoot).
-    fn admit_run(&mut self, actor: &str, class: ActionClass) -> Result<(), Error> {
+    fn admit_run(&mut self, actor: &str, class: ActionClass, cost: u64) -> Result<(), Error> {
         let now = now_ms();
         let used = self.used(actor, now);
         let mut policy = self.policy.clone();
         // An approved action runs whatever the mode; budget and kill switch still apply.
         policy.mode = PolicyMode::Auto;
-        match verdict(&policy, class, used) {
+        match verdict_for(&policy, class, used, cost) {
             Verdict::Refuse(m) => Err(Error::permission_denied(m)),
             _ => {
                 if class == ActionClass::Send {
-                    self.ledger
-                        .entry(actor.to_string())
-                        .or_default()
-                        .push_back(now);
+                    let times = self.ledger.entry(actor.to_string()).or_default();
+                    times.extend(std::iter::repeat_n(now, cost as usize));
                 }
                 Ok(())
             }
@@ -565,6 +611,7 @@ impl Engine {
             r => format!("agents were stopped (kill switch): {r}"),
         };
         self.reject_all_pending(actor, &why);
+        self.cancel_agent_jobs(&why);
         Ok(view)
     }
 
@@ -590,10 +637,26 @@ impl Engine {
         };
         let who = actor.to_string();
         let class = action.class();
+        // Resolve job sources now: the cost and the approval need them, and
+        // an approved job must send what the person saw.
+        let cost = match &mut action {
+            Action::FuzzStart(spec) => {
+                let (target, request) = self.resolve_job_source(&spec.source)?;
+                spec.source = JobSource::Resolved { target, request };
+                self.prepare_fuzz(spec)?.planned
+            }
+            Action::RaceStart(spec) => {
+                let (target, request) = self.resolve_job_source(&spec.source)?;
+                spec.source = JobSource::Resolved { target, request };
+                self.prepare_race(spec)?.requests.len() as u64
+            }
+            _ if class == ActionClass::Send => 1,
+            _ => 0,
+        };
         let verdict = {
             let mut a = self.agents();
             let used = a.used(&who, now_ms());
-            verdict(&a.policy, class, used)
+            verdict_for(&a.policy, class, used, cost)
         };
         match verdict {
             Verdict::Refuse(m) => {
@@ -606,7 +669,7 @@ impl Engine {
                 Err(Error::permission_denied(m))
             }
             Verdict::Run => {
-                self.agents().admit_run(&who, class)?;
+                self.agents().admit_run(&who, class, cost)?;
                 self.execute(actor, action).await.map(Performed::Done)
             }
             Verdict::Ask => {
@@ -619,7 +682,8 @@ impl Engine {
                     let r = SessionRef::parse(session)?;
                     *snapshot = Some(Box::new(self.store().replay_session(&r)?));
                 }
-                let approval = self.describe(actor, &action)?;
+                let mut approval = self.describe(actor, &action)?;
+                approval.cost = cost;
                 let approval = self.enqueue(approval, action)?;
                 Ok(Performed::Pending(approval))
             }
@@ -747,6 +811,54 @@ impl Engine {
                 format!("delete match-and-replace rule {id}"),
                 serde_json::json!({ "id": id }),
             ),
+            Action::FuzzStart(spec) => {
+                let prep = self.prepare_fuzz(spec)?;
+                target = Some(format!(
+                    "{}://{}:{} {}",
+                    prep.target.scheme.as_str(),
+                    prep.target.host,
+                    prep.target.port,
+                    prep.target.http_version.as_str()
+                ));
+                request = Some(prep.marked());
+                (prep.summary(spec), prep.config(spec))
+            }
+            Action::RaceStart(spec) => {
+                let prep = self.prepare_race(spec)?;
+                let t = &prep.target;
+                target = Some(format!(
+                    "{}://{}:{} {}",
+                    t.scheme.as_str(),
+                    t.host,
+                    t.port,
+                    t.http_version.as_str()
+                ));
+                let n = prep.requests.len();
+                let s = format!(
+                    "race {n} requests ({}) to {}: {}",
+                    if t.http_version == oxytalon_model::HttpVersion::Http2 {
+                        "HTTP/2 single packet"
+                    } else {
+                        "HTTP/1 last-byte sync"
+                    },
+                    target.as_deref().unwrap_or_default(),
+                    first_line(&prep.request)
+                );
+                request = Some(prep.request);
+                (
+                    s,
+                    serde_json::json!({
+                        "requests": n,
+                        "variants": spec.payloads.as_ref().map(|p| p.len()),
+                        "timeout_ms": spec.timeout_ms,
+                        "update_content_length": spec.update_content_length,
+                    }),
+                )
+            }
+            Action::JobControl { id, op } => (
+                format!("{} job {id}", op.as_str()),
+                serde_json::json!({ "job_id": id, "op": op }),
+            ),
         };
         Ok(Approval {
             id: 0,
@@ -758,6 +870,7 @@ impl Engine {
             target,
             request_len: request.as_ref().map_or(0, |r| r.len() as u64),
             request,
+            cost: u64::from(action.class() == ActionClass::Send),
             state: ApprovalState::Pending,
             created_ms: now_ms(),
             decided_ms: None,
@@ -873,7 +986,9 @@ impl Engine {
             }),
             "ok",
         )?;
-        let admitted = self.agents().admit_run(&approval.actor, approval.class);
+        let admitted = self
+            .agents()
+            .admit_run(&approval.actor, approval.class, approval.cost);
         let result = match admitted {
             Ok(()) => self.execute(&agent, action).await,
             Err(e) => Err(e),
@@ -1058,6 +1173,26 @@ impl Engine {
                 }))
                 .await
             }
+            Action::FuzzStart(spec) => {
+                let engine = self.clone();
+                tokio::task::spawn_blocking(move || engine.start_fuzz(&a, *spec))
+                    .await
+                    .map_err(|e| Error::internal(e.to_string()))?
+                    .map(|j| Outcome::Job(Box::new(j)))
+            }
+            Action::RaceStart(spec) => {
+                let engine = self.clone();
+                tokio::task::spawn_blocking(move || engine.start_race(&a, *spec))
+                    .await
+                    .map_err(|e| Error::internal(e.to_string()))?
+                    .map(|j| Outcome::Job(Box::new(j)))
+            }
+            Action::JobControl { id, op } => {
+                blocking(Box::new(move |e| {
+                    e.control_job(&a, id, op).map(|j| Outcome::Job(Box::new(j)))
+                }))
+                .await
+            }
         }
     }
 }
@@ -1104,6 +1239,23 @@ mod tests {
     }
 
     #[test]
+    fn jobs_cost_their_planned_requests() {
+        use ActionClass::*;
+        let auto = policy(PolicyMode::Auto, 100);
+        assert_eq!(verdict_for(&auto, Send, 40, 60), Verdict::Run);
+        assert!(
+            matches!(verdict_for(&auto, Send, 41, 60), Verdict::Refuse(m) if m.contains("plans 60 requests"))
+        );
+        // Stopping or pausing one's own job never waits, even in ask mode.
+        assert_eq!(verdict(&policy(PolicyMode::Ask, 1), Halt, 5), Verdict::Run);
+        let mut s = AgentState::new(policy(PolicyMode::Auto, 10));
+        s.admit_run("agent:a", Send, 7).unwrap();
+        assert_eq!(s.used("agent:a", now_ms()), 7);
+        assert!(s.admit_run("agent:a", Send, 4).is_err());
+        s.admit_run("agent:a", Send, 3).unwrap();
+    }
+
+    #[test]
     fn default_policy_asks() {
         let p = AgentPolicy::default();
         assert_eq!(p.mode, PolicyMode::Ask);
@@ -1116,20 +1268,20 @@ mod tests {
     #[test]
     fn ledger_is_a_rolling_hour() {
         let mut s = AgentState::new(policy(PolicyMode::Auto, 2));
-        s.admit_run("agent:a", ActionClass::Send).unwrap();
-        s.admit_run("agent:a", ActionClass::Send).unwrap();
-        let e = s.admit_run("agent:a", ActionClass::Send).unwrap_err();
+        s.admit_run("agent:a", ActionClass::Send, 1).unwrap();
+        s.admit_run("agent:a", ActionClass::Send, 1).unwrap();
+        let e = s.admit_run("agent:a", ActionClass::Send, 1).unwrap_err();
         assert_eq!(e.code, ErrorCode::PermissionDenied);
         // Per agent.
-        s.admit_run("agent:b", ActionClass::Send).unwrap();
+        s.admit_run("agent:b", ActionClass::Send, 1).unwrap();
         // Changes are not counted.
-        s.admit_run("agent:a", ActionClass::Change).unwrap();
+        s.admit_run("agent:a", ActionClass::Change, 0).unwrap();
         // Age the entries past the hour.
         for t in s.ledger.get_mut("agent:a").unwrap().iter_mut() {
             *t -= HOUR_MS + 1;
         }
         assert_eq!(s.used("agent:a", now_ms()), 0);
-        s.admit_run("agent:a", ActionClass::Send).unwrap();
+        s.admit_run("agent:a", ActionClass::Send, 1).unwrap();
     }
 
     #[test]

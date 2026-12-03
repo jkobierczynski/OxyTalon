@@ -76,10 +76,7 @@ mod tests {
             now += r.acquire(now);
         }
         let took = now - start;
-        assert!(
-            (2.40..=2.50).contains(&took.as_secs_f64()),
-            "{took:?}"
-        );
+        assert!((2.40..=2.50).contains(&took.as_secs_f64()), "{took:?}");
     }
 
     #[test]

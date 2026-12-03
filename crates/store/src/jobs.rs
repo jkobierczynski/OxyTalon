@@ -488,7 +488,10 @@ impl FlowReader {
         );
         let bind = |stmt: &mut rusqlite::Statement<'_>, params: &[SqlValue]| -> Result<(), Error> {
             for (i, v) in params.iter().enumerate() {
-                if let Some(idx) = stmt.parameter_index(&format!("?{}", i + 1)).map_err(db_err)? {
+                if let Some(idx) = stmt
+                    .parameter_index(&format!("?{}", i + 1))
+                    .map_err(db_err)?
+                {
                     stmt.raw_bind_parameter(idx, v).map_err(db_err)?;
                 }
             }
@@ -583,7 +586,13 @@ mod tests {
         }
     }
 
-    fn res(job_id: i64, seq: u64, flow_id: Option<i64>, status: Option<u16>, length: u64) -> JobResult {
+    fn res(
+        job_id: i64,
+        seq: u64,
+        flow_id: Option<i64>,
+        status: Option<u16>,
+        length: u64,
+    ) -> JobResult {
         JobResult {
             job_id,
             seq,
@@ -595,7 +604,11 @@ mod tests {
             words: Some(1),
             lines: Some(1),
             matches: vec![(seq == 2).then(|| "hit".to_string())],
-            anomalies: if seq == 1 { vec!["status".into()] } else { vec![] },
+            anomalies: if seq == 1 {
+                vec!["status".into()]
+            } else {
+                vec![]
+            },
             error: None,
             refused: flow_id.is_none(),
             extra: None,
@@ -619,10 +632,16 @@ mod tests {
                 &serde_json::json!({ "total": 4 }),
             )
             .unwrap();
-        assert_eq!((job.state.as_str(), job.total, job.request_len), ("queued", 4, 23));
+        assert_eq!(
+            (job.state.as_str(), job.total, job.request_len),
+            ("queued", 4, 23)
+        );
         let audit = store.audit_entries(10).unwrap();
         let last = audit.last().unwrap();
-        assert_eq!((last.action.as_str(), &last.args["job_id"]), ("fuzz.start", &job.id.into()));
+        assert_eq!(
+            (last.action.as_str(), &last.args["job_id"]),
+            ("fuzz.start", &job.id.into())
+        );
 
         let f1 = store.insert_flow(&flow(200, b"aaaa")).unwrap().0;
         let f2 = store.insert_flow(&flow(500, b"stack trace")).unwrap().0;
@@ -636,7 +655,11 @@ mod tests {
             store.insert_job_result(&r).unwrap();
         }
         // Duplicate sequence numbers are refused.
-        assert!(store.insert_job_result(&res(job.id, 3, None, None, 0)).is_err());
+        assert!(
+            store
+                .insert_job_result(&res(job.id, 3, None, None, 0))
+                .is_err()
+        );
         store
             .update_job(
                 job.id,
@@ -664,7 +687,13 @@ mod tests {
             limit: 10,
             ..Default::default()
         };
-        assert_eq!(page(ResultQuery { limit: 10, ..Default::default() }), (vec![0, 1, 2, 3], Some(4)));
+        assert_eq!(
+            page(ResultQuery {
+                limit: 10,
+                ..Default::default()
+            }),
+            (vec![0, 1, 2, 3], Some(4))
+        );
         assert_eq!(
             page(ResultQuery {
                 sort: ResultSort::Length,
@@ -695,10 +724,33 @@ mod tests {
             }),
             (vec![2], None)
         );
-        assert_eq!(page(ResultQuery { anomalies_only: true, limit: 10, ..Default::default() }).0, [1]);
-        assert_eq!(page(ResultQuery { matched_only: true, limit: 10, ..Default::default() }).0, [2]);
+        assert_eq!(
+            page(ResultQuery {
+                anomalies_only: true,
+                limit: 10,
+                ..Default::default()
+            })
+            .0,
+            [1]
+        );
+        assert_eq!(
+            page(ResultQuery {
+                matched_only: true,
+                limit: 10,
+                ..Default::default()
+            })
+            .0,
+            [2]
+        );
         let one = reader
-            .job_results(job.id, &ResultQuery { limit: 1, offset: 2, ..Default::default() })
+            .job_results(
+                job.id,
+                &ResultQuery {
+                    limit: 1,
+                    offset: 2,
+                    ..Default::default()
+                },
+            )
             .unwrap()
             .results
             .remove(0);

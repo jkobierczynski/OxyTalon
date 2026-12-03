@@ -203,8 +203,12 @@ mod tests {
 
     #[test]
     fn pitchfork() {
-        let p = Plan::new(Attack::Pitchfork, 2, vec![set(&["u1", "u2", "u3"]), set(&["p1", "p2"])])
-            .unwrap();
+        let p = Plan::new(
+            Attack::Pitchfork,
+            2,
+            vec![set(&["u1", "u2", "u3"]), set(&["p1", "p2"])],
+        )
+        .unwrap();
         assert_eq!(p.count(), 2);
         assert_eq!(all(&p), [[s("u1"), s("p1")], [s("u2"), s("p2")]]);
         // One set for every point.
@@ -254,7 +258,9 @@ mod tests {
         assert!(Plan::new(Attack::Sniper, 2, vec![set(&["a"]), set(&["b"])]).is_err());
         assert!(Plan::new(Attack::ClusterBomb, 3, vec![set(&["a"]), set(&["b"])]).is_err());
         assert_eq!(
-            Plan::new(Attack::Sniper, 2, vec![set(&[])]).unwrap().count(),
+            Plan::new(Attack::Sniper, 2, vec![set(&[])])
+                .unwrap()
+                .count(),
             0
         );
         for a in [

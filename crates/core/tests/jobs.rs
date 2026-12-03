@@ -1,0 +1,810 @@
+//! Fuzz jobs and races end to end: an engine, a local origin that records
+//! exactly what it received (and when), and every safety rule tried.
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode};
+use oxytalon_core::jobs::{
+    Attack, AutoKind, FuzzSpec, Grep, GrepKind, JobLimits, JobOp, JobResultQuery, JobSource,
+    Markers, PayloadSet, PointSpec, RaceSpec, StopOn,
+};
+use oxytalon_core::{Engine, EventKind, SystemScopeSource};
+use oxytalon_model::scope::SystemScope;
+use oxytalon_model::{ErrorCode, HttpVersion, Origin, Scope};
+use oxytalon_net::Resolver;
+use oxytalon_store::{JobRecord, Store};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+type Seen = Arc<Mutex<Vec<(Vec<u8>, Instant)>>>;
+
+/// An HTTP/1.1 origin. Each connection: read one request (head and
+/// `Content-Length` body), record it with the time its last byte arrived,
+/// answer and close. `?s=NNN` picks the status, `slow` in the target delays
+/// the answer by 2 s, `leak` adds `secret=abc123` to the body.
+async fn origin() -> (u16, Seen) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen: Seen = Arc::default();
+    let s = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            let seen = s.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (head_end, len) = loop {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..i]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        break (i + 4, len);
+                    }
+                };
+                while buf.len() < head_end + len {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                seen.lock().unwrap().push((buf.clone(), Instant::now()));
+                let line = String::from_utf8_lossy(buf.split(|b| *b == b'\r').next().unwrap())
+                    .into_owned();
+                let target = line.split(' ').nth(1).unwrap_or("/").to_string();
+                let status = target
+                    .split_once("s=")
+                    .and_then(|(_, s)| s.get(..3))
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .unwrap_or(200);
+                if target.contains("slow") {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                let mut body = format!("you asked for {target}\n");
+                if target.contains("leak") {
+                    body.push_str("secret=abc123\n");
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = c.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (port, seen)
+}
+
+fn engine(dir: &Path, port: u16) -> Arc<Engine> {
+    drop(Store::create(dir).unwrap());
+    let resolver =
+        Resolver::Static([("evil.test".to_string(), vec!["127.0.0.1".parse().unwrap()])].into());
+    let e = Engine::open(
+        dir,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        resolver,
+        "test",
+    )
+    .unwrap();
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}],"deny":[{{"host":"evil.test"}}]}}"#
+    ))
+    .unwrap();
+    e.new_engagement(&me(), "lab", scope).unwrap();
+    e
+}
+
+fn me() -> Origin {
+    Origin::User("tester".into())
+}
+
+fn set(items: &[&str]) -> PayloadSet {
+    PayloadSet::list(items.iter().map(|s| s.as_bytes().to_vec()))
+}
+
+fn raw(port: u16, request: &str) -> JobSource {
+    JobSource::Raw {
+        url: format!("http://127.0.0.1:{port}"),
+        request: request.as_bytes().to_vec(),
+        sni: None,
+        http_version: None,
+    }
+}
+
+fn fast() -> JobLimits {
+    JobLimits {
+        rate_per_s: 1000.0,
+        ..JobLimits::default()
+    }
+}
+
+fn spec(source: JobSource, attack: Attack, sets: Vec<PayloadSet>) -> FuzzSpec {
+    FuzzSpec {
+        source,
+        points: PointSpec::Markers(Markers::default()),
+        attack,
+        sets,
+        limits: fast(),
+        grep: Vec::new(),
+        update_content_length: false,
+        baseline: false,
+    }
+}
+
+async fn wait_done(engine: &Engine, id: i64) -> JobRecord {
+    let start = Instant::now();
+    loop {
+        let j = engine.get_job(id).unwrap();
+        if !oxytalon_store::job_state_live(&j.state) {
+            return j;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "job {id} still {}",
+            j.state
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn wait_state(engine: &Engine, id: i64, state: &str) {
+    let start = Instant::now();
+    while engine.get_job(id).unwrap().state != state {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "job {id} never {state}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn requests(seen: &Seen) -> BTreeSet<String> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .map(|(b, _)| String::from_utf8(b.clone()).unwrap())
+        .collect()
+}
+
+fn req(a: &str, b: &str) -> String {
+    format!("GET /?a={a}&b={b} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+}
+
+#[tokio::test]
+async fn each_attack_sends_exactly_its_requests() {
+    let template = "GET /?a=§x§&b=§y§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let cases: Vec<(Attack, Vec<PayloadSet>, Vec<String>)> = vec![
+        (
+            Attack::Sniper,
+            vec![set(&["1", "2"])],
+            vec![req("1", "y"), req("2", "y"), req("x", "1"), req("x", "2")],
+        ),
+        (
+            Attack::BatteringRam,
+            vec![set(&["1", "2"])],
+            vec![req("1", "1"), req("2", "2")],
+        ),
+        (
+            Attack::Pitchfork,
+            vec![set(&["1", "2", "3"]), set(&["p", "q"])],
+            vec![req("1", "p"), req("2", "q")],
+        ),
+        (
+            Attack::ClusterBomb,
+            vec![set(&["1", "2"]), set(&["p", "q"])],
+            vec![req("1", "p"), req("1", "q"), req("2", "p"), req("2", "q")],
+        ),
+    ];
+    for (attack, sets, expected) in cases {
+        let (port, seen) = origin().await;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path(), port);
+        let mut events = engine.subscribe();
+        let job = engine
+            .start_fuzz(&me(), spec(raw(port, template), attack, sets))
+            .unwrap();
+        assert_eq!(job.total, expected.len() as u64);
+        let done = wait_done(&engine, job.id).await;
+        assert_eq!(done.state, "done", "{attack:?}: {:?}", done.message);
+        assert_eq!(done.sent, expected.len() as u64);
+        assert_eq!((done.refused, done.errors), (0, 0));
+        // Byte for byte, nothing more, nothing less.
+        let got = requests(&seen);
+        assert_eq!(seen.lock().unwrap().len(), expected.len(), "{attack:?}");
+        assert_eq!(got, expected.into_iter().collect(), "{attack:?}");
+        // The stored job keeps the request with its points marked.
+        assert_eq!(engine.get_job(job.id).unwrap().request, template.as_bytes());
+
+        let page = engine
+            .job_results(job.id, JobResultQuery::default())
+            .unwrap();
+        assert_eq!(page.results.len() as u64, done.sent);
+        for r in &page.results {
+            let f = engine.get_flow(r.flow_id.unwrap(), 0, 0).unwrap();
+            assert_eq!(f.flow.origin, me());
+            assert_eq!(r.status, Some(200));
+            assert_eq!(r.length, Some(f.response.unwrap().body.total_len));
+            assert_eq!(r.words, Some(4));
+        }
+        // The job's life on the event bus: created, running, done.
+        let mut states = Vec::new();
+        while let Ok(e) = events.try_recv() {
+            if let EventKind::JobUpdated { id, state, .. } = e.kind
+                && id == job.id
+                && states.last() != Some(&state)
+            {
+                states.push(state);
+            }
+        }
+        assert_eq!(states.first().map(String::as_str), Some("queued"));
+        assert_eq!(states.last().map(String::as_str), Some("done"));
+        let audit = engine.audit(1000).unwrap();
+        assert!(
+            audit
+                .iter()
+                .any(|a| a.action == "fuzz.start" && a.args["job_id"] == job.id)
+        );
+        assert!(audit.iter().any(|a| a.action == "job.finish"
+            && a.result == "done"
+            && a.args["sent"] == done.sent));
+        engine.verify_audit().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn baseline_anomalies_grep_and_auto_points() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let mut s = spec(
+        raw(port, "GET /x?s=200&n=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        Attack::Sniper,
+        vec![set(&["500", "leak1"])],
+    );
+    s.points = PointSpec::Auto(vec![AutoKind::Query]);
+    s.baseline = true;
+    s.limits.concurrency = 1;
+    s.grep = vec![Grep {
+        kind: GrepKind::Regex,
+        pattern: "secret=([a-z0-9]+)".into(),
+    }];
+    let job = engine.start_fuzz(&me(), s).unwrap();
+    assert_eq!(job.total, 5);
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.sent, 5);
+    assert_eq!(seen.lock().unwrap().len(), 5);
+    assert_eq!(
+        done.summary.as_ref().unwrap()["baseline"]["status"],
+        200,
+        "{:?}",
+        done.summary
+    );
+    let page = engine
+        .job_results(job.id, JobResultQuery::default())
+        .unwrap();
+    let by_payload = |p: &str| {
+        page.results
+            .iter()
+            .find(|r| r.payloads.iter().any(|x| x.as_deref() == Some(p)))
+            .unwrap()
+    };
+    assert_eq!(page.results[0].seq, 0);
+    assert_eq!(page.results[0].payloads, [None, None]);
+    // s=500 changes the status (same length); n=500 only the length.
+    let r = page
+        .results
+        .iter()
+        .find(|r| r.payloads[0].as_deref() == Some("500"))
+        .unwrap();
+    assert_eq!(r.status, Some(500));
+    assert_eq!(r.anomalies, ["status"]);
+    let r = page
+        .results
+        .iter()
+        .find(|r| r.payloads[1].as_deref() == Some("500"))
+        .unwrap();
+    assert_eq!(r.anomalies, ["length"]);
+    // `leak` in the target makes the origin leak; the regex extracts it.
+    assert_eq!(by_payload("leak1").matches, [Some("abc123".to_string())]);
+    // Results filter with the flow query language and on hints.
+    let q = |f: &str| JobResultQuery {
+        filter: Some(oxytalon_core::parse_query(f).unwrap()),
+        ..Default::default()
+    };
+    assert_eq!(
+        engine
+            .job_results(job.id, q("status>=500"))
+            .unwrap()
+            .results
+            .len(),
+        1
+    );
+    assert_eq!(
+        engine
+            .job_results(job.id, q("resp.body~secret"))
+            .unwrap()
+            .results
+            .len(),
+        2
+    );
+    let matched = engine
+        .job_results(
+            job.id,
+            JobResultQuery {
+                matched_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(matched.results.len(), 2);
+}
+
+#[tokio::test]
+async fn a_payload_in_the_host_header_is_refused_and_counted() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let s = spec(
+        raw(port, "GET / HTTP/1.1\r\nHost: §127.0.0.1§\r\n\r\n"),
+        Attack::Sniper,
+        vec![set(&["127.0.0.1", "evil.test", "evil.test"])],
+    );
+    let job = engine.start_fuzz(&me(), s).unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done");
+    assert_eq!((done.sent, done.refused, done.errors), (1, 2, 0));
+    // Never sent: the origin saw only the in-scope request.
+    assert_eq!(
+        requests(&seen),
+        BTreeSet::from(["GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_string()])
+    );
+    let page = engine
+        .job_results(job.id, JobResultQuery::default())
+        .unwrap();
+    let refused: Vec<_> = page.results.iter().filter(|r| r.refused).collect();
+    assert_eq!(refused.len(), 2);
+    for r in refused {
+        assert!(r.flow_id.is_none());
+        assert!(
+            r.error.as_deref().unwrap().contains("evil.test"),
+            "{:?}",
+            r.error
+        );
+    }
+    // Only the sent request became a flow.
+    assert_eq!(
+        engine.query_flows("", 0, None, false).unwrap().flows.len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn cancel_stops_promptly_and_nothing_follows() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let mut s = spec(
+        raw(port, "GET /slow?n=§1§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        Attack::Sniper,
+        vec![PayloadSet {
+            sources: vec![oxytalon_core::jobs::Source::Numbers {
+                from: 1,
+                to: 1000,
+                step: 1,
+                width: 0,
+                hex: false,
+            }],
+            processors: vec![],
+        }],
+    );
+    s.limits.concurrency = 2;
+    let job = engine.start_fuzz(&me(), s).unwrap();
+    // Two requests are in flight at the slow origin.
+    let start = Instant::now();
+    while seen.lock().unwrap().len() < 2 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let t = Instant::now();
+    engine.control_job(&me(), job.id, JobOp::Cancel).unwrap();
+    let done = wait_done(&engine, job.id).await;
+    let took = t.elapsed();
+    eprintln!("cancel took {took:?}");
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert_eq!(done.state, "cancelled");
+    let n = seen.lock().unwrap().len();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        n,
+        "nothing is sent after a cancel"
+    );
+    assert!(n <= 3, "{n}");
+    // A finished job cannot be controlled.
+    assert_eq!(
+        engine
+            .control_job(&me(), job.id, JobOp::Resume)
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+}
+
+#[tokio::test]
+async fn caps_rate_stop_conditions_and_pause() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let numbers = |to| PayloadSet {
+        sources: vec![oxytalon_core::jobs::Source::Numbers {
+            from: 1,
+            to,
+            step: 1,
+            width: 0,
+            hex: false,
+        }],
+        processors: vec![],
+    };
+    // The hard cap holds.
+    let mut s = spec(
+        raw(port, "GET /?n=§1§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        Attack::Sniper,
+        vec![numbers(100_000)],
+    );
+    s.limits.max_requests = 7;
+    let job = engine.start_fuzz(&me(), s.clone()).unwrap();
+    assert_eq!(job.total, 7);
+    assert_eq!(job.config["capped"], true);
+    assert_eq!(wait_done(&engine, job.id).await.sent, 7);
+    assert_eq!(seen.lock().unwrap().len(), 7);
+
+    // The rate limit holds: 10 requests at 20/s span at least 0.45 s.
+    seen.lock().unwrap().clear();
+    s.limits.max_requests = 10;
+    s.limits.rate_per_s = 20.0;
+    let job = engine.start_fuzz(&me(), s.clone()).unwrap();
+    wait_done(&engine, job.id).await;
+    let times: Vec<Instant> = seen.lock().unwrap().iter().map(|(_, t)| *t).collect();
+    let span = *times.iter().max().unwrap() - *times.iter().min().unwrap();
+    eprintln!("10 requests at 20/s spanned {span:?}");
+    assert!(span >= Duration::from_millis(400), "{span:?}");
+
+    // Stop on a status code.
+    seen.lock().unwrap().clear();
+    let mut stop = spec(
+        raw(port, "GET /?s=§200§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        Attack::Sniper,
+        vec![set(&["200", "200", "429", "200", "200", "200"])],
+    );
+    stop.limits.concurrency = 1;
+    stop.limits.stop = StopOn {
+        statuses: vec![429],
+        ..StopOn::default()
+    };
+    let job = engine.start_fuzz(&me(), stop).unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done");
+    assert!(
+        done.message.as_deref().unwrap().contains("status 429"),
+        "{:?}",
+        done.message
+    );
+    assert_eq!(done.sent, 3);
+    assert_eq!(seen.lock().unwrap().len(), 3);
+
+    // Pause holds traffic; resume finishes the job.
+    seen.lock().unwrap().clear();
+    s.limits.max_requests = 12;
+    s.limits.rate_per_s = 10.0;
+    let job = engine.start_fuzz(&me(), s).unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    engine.control_job(&me(), job.id, JobOp::Pause).unwrap();
+    wait_state(&engine, job.id, "paused").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let held = seen.lock().unwrap().len();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(seen.lock().unwrap().len(), held);
+    assert!(held < 12);
+    engine.control_job(&me(), job.id, JobOp::Resume).unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!((done.state.as_str(), done.sent), ("done", 12));
+    let audit = engine.audit(1000).unwrap();
+    assert!(audit.iter().any(|a| a.action == "job.pause"));
+    assert!(audit.iter().any(|a| a.action == "job.resume"));
+}
+
+#[tokio::test]
+async fn an_agent_job_waits_for_approval_and_counts_its_budget() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let agent = Origin::Agent("fuzzy".into());
+    let s = spec(
+        raw(port, "GET /?a=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        Attack::Sniper,
+        vec![set(&["1", "2", "3"])],
+    );
+    let held = match engine
+        .perform(&agent, Action::FuzzStart(Box::new(s.clone())))
+        .await
+        .unwrap()
+    {
+        Performed::Pending(a) => a,
+        Performed::Done(o) => panic!("ran without approval: {o:?}"),
+    };
+    assert_eq!(held.action, "fuzz.start");
+    assert_eq!(held.cost, 3);
+    assert!(held.summary.contains("3 request(s)"), "{}", held.summary);
+    assert_eq!(
+        held.request.as_deref(),
+        Some("GET /?a=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".as_bytes())
+    );
+    assert_eq!(held.args["points"][0]["default"], "x");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "nothing is sent before approval"
+    );
+    assert!(engine.list_jobs(0).unwrap().is_empty());
+
+    let decided = engine.approve(&me(), held.id).await.unwrap();
+    let outcome = decided.outcome.unwrap();
+    assert!(outcome.ok, "{outcome:?}");
+    let id = outcome.result["job"]["id"]
+        .as_i64()
+        .unwrap_or_else(|| outcome.result["id"].as_i64().unwrap());
+    let done = wait_done(&engine, id).await;
+    assert_eq!((done.actor.as_str(), done.sent), ("agent:fuzzy", 3));
+    let flows = engine
+        .query_flows("origin:agent:fuzzy", 0, None, false)
+        .unwrap();
+    assert_eq!(flows.flows.len(), 3);
+    assert_eq!(
+        engine.agent_policy().usage,
+        [("agent:fuzzy".to_string(), 3)]
+    );
+
+    // A job larger than what is left of the budget is refused up front.
+    engine
+        .set_agent_policy(&me(), Some(PolicyMode::Auto), Some(5))
+        .unwrap();
+    let e = engine
+        .perform(&agent, Action::FuzzStart(Box::new(s.clone())))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::PermissionDenied);
+    assert!(e.message.contains("plans 3 requests"), "{}", e.message);
+
+    // In auto mode within budget it runs; the agent may cancel its own job
+    // without asking, not someone else's; the kill switch cancels agent jobs.
+    engine
+        .set_agent_policy(&me(), Some(PolicyMode::Auto), Some(1000))
+        .unwrap();
+    let mut slow = s.clone();
+    slow.source = raw(port, "GET /slow?a=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    slow.limits.concurrency = 1;
+    let job = match engine
+        .perform(&agent, Action::FuzzStart(Box::new(slow.clone())))
+        .await
+        .unwrap()
+    {
+        Performed::Done(Outcome::Job(j)) => j,
+        other => panic!("{other:?}"),
+    };
+    let other = engine.start_fuzz(&me(), slow).unwrap();
+    let e = engine
+        .perform(
+            &agent,
+            Action::JobControl {
+                id: other.id,
+                op: JobOp::Cancel,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::PermissionDenied);
+    engine
+        .set_agent_policy(&me(), Some(PolicyMode::Ask), None)
+        .unwrap();
+    match engine
+        .perform(
+            &agent,
+            Action::JobControl {
+                id: job.id,
+                op: JobOp::Pause,
+            },
+        )
+        .await
+        .unwrap()
+    {
+        Performed::Done(Outcome::Job(_)) => {}
+        other => panic!("pausing one's own job should not wait: {other:?}"),
+    }
+    engine.stop_agents(&me(), "enough").unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "cancelled");
+    assert!(
+        done.message.as_deref().unwrap().contains("enough"),
+        "{:?}",
+        done.message
+    );
+    engine.control_job(&me(), other.id, JobOp::Cancel).unwrap();
+    wait_done(&engine, other.id).await;
+    engine.verify_audit().unwrap();
+}
+
+#[tokio::test]
+async fn a_stopping_daemon_interrupts_live_jobs() {
+    let (port, _seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let job = engine
+        .start_fuzz(
+            &me(),
+            spec(
+                raw(port, "GET /slow?a=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+                Attack::Sniper,
+                vec![set(&["1", "2", "3", "4", "5"])],
+            ),
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    engine.shutting_down(&Origin::System);
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "interrupted");
+}
+
+/// Race arrival spread at the origin: the time between the first and the
+/// last request's final byte arriving.
+fn spread(seen: &Seen) -> Duration {
+    let times: Vec<Instant> = seen.lock().unwrap().iter().map(|(_, t)| *t).collect();
+    *times.iter().max().unwrap() - *times.iter().min().unwrap()
+}
+
+#[tokio::test]
+async fn http1_race_arrives_together() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let race = RaceSpec {
+        source: raw(
+            port,
+            "POST /redeem HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 9\r\n\r\ncode=§A§1",
+        ),
+        count: 0,
+        markers: Markers::default(),
+        payloads: Some(set(&["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"])),
+        update_content_length: false,
+        timeout_ms: 5000,
+    };
+    let job = engine.start_race(&me(), race).unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!((done.state.as_str(), done.sent), ("done", 10));
+    let got = requests(&seen);
+    for v in ["A", "B", "J"] {
+        assert!(got.contains(&format!(
+            "POST /redeem HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 9\r\n\r\ncode={v}1"
+        )));
+    }
+    let s = spread(&seen);
+    let summary = done.summary.unwrap();
+    eprintln!(
+        "HTTP/1.1 last-byte race, 10 requests: arrival spread at the origin {s:?}; release spread {} us",
+        summary["release_spread_us"]
+    );
+    assert_eq!(summary["mode"], "last_byte");
+    assert!(s < Duration::from_millis(50), "{s:?}");
+    let page = engine
+        .job_results(job.id, JobResultQuery::default())
+        .unwrap();
+    assert_eq!(page.results.len(), 10);
+    assert!(
+        page.results
+            .iter()
+            .all(|r| r.extra.as_ref().unwrap()["release_offset_us"].is_u64())
+    );
+    assert_eq!(page.results[3].payloads, [Some("D".to_string())]);
+}
+
+/// An HTTP/2 (prior knowledge) origin recording when each stream's request
+/// body ended.
+async fn h2_origin() -> (SocketAddr, Seen) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen: Seen = Arc::default();
+    let s = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((c, _)) = l.accept().await {
+            let seen = s.clone();
+            tokio::spawn(async move {
+                let mut conn = h2::server::handshake(c).await.unwrap();
+                while let Some(Ok((req, mut respond))) = conn.accept().await {
+                    let seen = seen.clone();
+                    tokio::spawn(async move {
+                        let path = req.uri().path().to_string();
+                        let mut body = req.into_body();
+                        let mut got = Vec::new();
+                        while let Some(Ok(chunk)) = body.data().await {
+                            let _ = body.flow_control().release_capacity(chunk.len());
+                            got.extend_from_slice(&chunk);
+                        }
+                        let at = Instant::now();
+                        seen.lock()
+                            .unwrap()
+                            .push(([path.as_bytes(), b" ", &got].concat(), at));
+                        let resp = http::Response::builder().status(200).body(()).unwrap();
+                        if let Ok(mut send) = respond.send_response(resp, false) {
+                            let _ = send.send_data(bytes::Bytes::from_static(b"ok"), true);
+                        }
+                    });
+                }
+            });
+        }
+    });
+    (addr, seen)
+}
+
+#[tokio::test]
+async fn http2_race_is_a_single_packet() {
+    let (addr, seen) = h2_origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), addr.port());
+    for (body, n) in [("", 10u32), ("x=1", 20)] {
+        seen.lock().unwrap().clear();
+        let request = if body.is_empty() {
+            ":method: GET\r\n:path: /race\r\n\r\n".to_string()
+        } else {
+            format!(":method: POST\r\n:path: /race\r\ncontent-length: 3\r\n\r\n{body}")
+        };
+        let race = RaceSpec {
+            source: JobSource::Raw {
+                url: format!("http://127.0.0.1:{}", addr.port()),
+                request: request.into_bytes(),
+                sni: None,
+                http_version: Some(HttpVersion::Http2),
+            },
+            count: n,
+            markers: Markers::default(),
+            payloads: None,
+            update_content_length: false,
+            timeout_ms: 5000,
+        };
+        let job = engine.start_race(&me(), race).unwrap();
+        let done = wait_done(&engine, job.id).await;
+        assert_eq!(
+            (done.state.as_str(), done.sent, done.errors),
+            ("done", u64::from(n), 0),
+            "{:?}",
+            done.message
+        );
+        assert_eq!(seen.lock().unwrap().len(), n as usize);
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .all(|(b, _)| b == format!("/race {body}").as_bytes())
+        );
+        let s = spread(&seen);
+        let summary = done.summary.unwrap();
+        eprintln!(
+            "HTTP/2 single-packet race, {n} streams (body {body:?}): arrival spread at the origin {s:?}; final frames: {} write(s), {} bytes, header blocks sent first: {}",
+            summary["final_writes"], summary["final_bytes"], summary["presend_complete"]
+        );
+        assert_eq!(summary["mode"], "single_packet");
+        assert_eq!(summary["final_writes"], 1);
+        assert_eq!(summary["presend_complete"], true);
+        assert!(s < Duration::from_millis(20), "{s:?}");
+    }
+}

@@ -173,7 +173,10 @@ impl Processor {
                 out
             }
             Processor::Base64 => base64(&p).into_bytes(),
-            Processor::Hex => p.iter().flat_map(|b| format!("{b:02x}").into_bytes()).collect(),
+            Processor::Hex => p
+                .iter()
+                .flat_map(|b| format!("{b:02x}").into_bytes())
+                .collect(),
             Processor::Prefix(v) => [v.as_slice(), &p].concat(),
             Processor::Suffix(v) => [p.as_slice(), v].concat(),
             Processor::Upper => p.to_ascii_uppercase(),
@@ -301,7 +304,11 @@ mod tests {
                     hex: false,
                 },
             ],
-            processors: vec![Processor::Upper, Processor::UrlEncode, Processor::Prefix(b"p=".to_vec())],
+            processors: vec![
+                Processor::Upper,
+                Processor::UrlEncode,
+                Processor::Prefix(b"p=".to_vec()),
+            ],
         };
         assert_eq!(set.len(), 3);
         assert_eq!(set.get(0), b"p=A%20B");
@@ -321,7 +328,16 @@ mod tests {
         assert_eq!(p(Processor::Hex, b"\x00\xffA"), b"00ff41");
         assert_eq!(p(Processor::Suffix(b"!".to_vec()), b"x"), b"x!");
         assert_eq!(p(Processor::Lower, b"AbC\xc3"), b"abc\xc3");
-        for s in ["url", "url_all", "base64", "hex", "upper", "lower", "prefix:a:b", "suffix:"] {
+        for s in [
+            "url",
+            "url_all",
+            "base64",
+            "hex",
+            "upper",
+            "lower",
+            "prefix:a:b",
+            "suffix:",
+        ] {
             assert_eq!(Processor::parse(s).unwrap().label(), s);
         }
         assert!(Processor::parse("rot13").is_err());
