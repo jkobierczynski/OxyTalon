@@ -104,6 +104,18 @@ const WINDOWS_ROOTS: &[&str] = &[
     "LOCALAPPDATA",
 ];
 
+/// Split a `PATH`-style list the way `os` does (`;` on Windows, `:`
+/// elsewhere), so the result does not depend on the machine running this.
+fn split_path_list(os: Os, value: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let sep = if os == Os::Windows { ';' } else { ':' };
+    value
+        .to_string_lossy()
+        .split(sep)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
 fn join(root: &Path, parts: &[&str]) -> PathBuf {
     parts.iter().fold(root.to_path_buf(), |p, s| p.join(s))
 }
@@ -121,7 +133,7 @@ pub fn candidates(os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Vec<Candida
     match os {
         Os::Linux => {
             let mut dirs: Vec<PathBuf> = env("PATH")
-                .map(|p| std::env::split_paths(&p).collect())
+                .map(|p| split_path_list(os, &p))
                 .unwrap_or_default();
             for d in LINUX_DIRS {
                 let d = PathBuf::from(d);
@@ -131,7 +143,8 @@ pub fn candidates(os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Vec<Candida
             }
             for (name, exes) in LINUX_NAMES {
                 for exe in *exes {
-                    for d in dirs.iter().filter(|d| d.is_absolute()) {
+                    // Relative entries would depend on the working directory.
+                    for d in dirs.iter().filter(|d| d.has_root()) {
                         push(&mut out, name, d.join(exe));
                     }
                 }
@@ -233,7 +246,7 @@ fn given_browser(
     }
     let bare = given.components().count() == 1 && !given.has_root();
     if bare && let Some(path) = env("PATH") {
-        for dir in std::env::split_paths(&path) {
+        for dir in split_path_list(os, &path) {
             let mut p = dir.join(given);
             if is_file(&p) {
                 return Ok(named(p));
@@ -379,8 +392,8 @@ mod tests {
         let found = find_with(Some(Path::new("chromium")), Os::Linux, &e, &both).unwrap();
         assert_eq!(found.path, PathBuf::from("/usr/bin/chromium"));
         // On Windows, `.exe` may be left out.
-        let we = env(&[("PATH", r"\tools")]);
-        let exe = Path::new(r"\tools").join("thorium.exe");
+        let we = env(&[("PATH", r"D:\bin;C:\tools")]);
+        let exe = Path::new(r"C:\tools").join("thorium.exe");
         let found = find_with(
             Some(Path::new("thorium")),
             Os::Windows,
@@ -401,12 +414,17 @@ mod tests {
         let err = find_with(None, Os::Linux, &e, &|_| false).unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
         for p in [
-            "/home/t/bin/google-chrome",
-            "/usr/bin/chromium",
-            "/opt/microsoft/msedge/msedge",
-            "/opt/brave.com/brave/brave",
+            Path::new("/home/t/bin").join("google-chrome"),
+            Path::new("/usr/bin").join("chromium"),
+            PathBuf::from("/opt/microsoft/msedge/msedge"),
+            PathBuf::from("/opt/brave.com/brave/brave"),
         ] {
-            assert!(err.message.contains(p), "{p} missing from: {}", err.message);
+            let p = p.display().to_string();
+            assert!(
+                err.message.contains(&p),
+                "{p} missing from: {}",
+                err.message
+            );
         }
         assert!(err.message.contains(BROWSER_ENV));
     }
