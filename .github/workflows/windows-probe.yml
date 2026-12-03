@@ -99,3 +99,8 @@ jobs:
           "daemon exit: $($d.ExitCode)"; Get-Content "$env:RUNNER_TEMP\d.err" -Tail 3
           $squat.WaitForExit(90000) | Out-Null
           Get-Content C:\Users\Public\oxyprobe-out.txt
+      - name: the Windows tests ran (not skipped), with their output
+        if: always()
+        shell: pwsh
+        run: |
+          cargo test --locked -p oxytalon-winsec -p oxytalon-api -p oxytalon --test cli -- --nocapture --test-threads 1 squat owner_only piped spawned foreign tightened 2>&1 | Select-String "SKIPPED|pipe security|daemon pipe|returned after|^test |test result|D:"
