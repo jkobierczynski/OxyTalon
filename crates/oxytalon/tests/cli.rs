@@ -1,38 +1,49 @@
 //! Drive the real binary the way a user or agent does: JSON envelopes and exit codes.
 
-use std::io::{Read, Seek};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-/// Run the CLI with stdout and stderr in files, not pipes: on Windows the
-/// daemon it starts inherits its handles, and a pipe would stay open (and
-/// the read block) until the daemon stops.
+/// Run the CLI with stdout and stderr as pipes, as a script or an agent
+/// does, failing if it does not return within a minute. A daemon the CLI
+/// starts must not inherit those pipes, or reading them would block until
+/// the daemon stops (on Windows std's `Command` passes every inheritable
+/// handle; the CLI starts the daemon with an explicit handle list).
 fn oxy(project: &Path, args: &[&str]) -> (i32, serde_json::Value) {
-    let mut stdout = tempfile::tempfile().unwrap();
-    let mut stderr = tempfile::tempfile().unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
-        .arg("--project")
+    let (code, json, _) = oxy_timed(project, args, Duration::from_secs(60));
+    (code, json)
+}
+
+/// [`oxy`] with a time limit; also returns how long it took.
+fn oxy_timed(project: &Path, args: &[&str], limit: Duration) -> (i32, serde_json::Value, Duration) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxytalon"));
+    cmd.arg("--project")
         .arg(project)
         .args(args)
         .env("OXYTALON_LOG", "warn")
-        .stdout(stdout.try_clone().unwrap())
-        .stderr(stderr.try_clone().unwrap())
-        .status()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let what = format!("{args:?}");
+    let (tx, rx) = mpsc::channel();
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        let _ = tx.send(cmd.output());
+    });
+    let out = rx
+        .recv_timeout(limit)
+        .unwrap_or_else(|_| panic!("{what} did not return within {limit:?} (stdout a pipe)"))
         .expect("run oxytalon");
-    let read = |f: &mut std::fs::File| {
-        let mut s = String::new();
-        f.rewind().unwrap();
-        f.read_to_string(&mut s).unwrap();
-        s
-    };
-    let stdout = read(&mut stdout);
+    let took = started.elapsed();
+    let stdout = String::from_utf8_lossy(&out.stdout);
     let json = serde_json::from_str(stdout.lines().last().unwrap_or("null")).unwrap_or_else(|e| {
         panic!(
-            "{args:?}: not JSON ({e}): {stdout}\nstderr: {}",
-            read(&mut stderr)
+            "{what}: not JSON ({e}): {stdout}\nstderr: {}",
+            String::from_utf8_lossy(&out.stderr)
         )
     });
-    (status.code().unwrap_or(-1), json)
+    (out.status.code().unwrap_or(-1), json, took)
 }
 
 /// A short temporary directory: Unix socket paths are limited to about 100
@@ -192,4 +203,156 @@ fn spine_end_to_end() {
 
 fn oxytalon_not_running(p: &Path) -> bool {
     oxy(p, &["stop"]).1["data"]["stopped"] == false
+}
+
+/// Regression test (Windows hung here before): `oxytalon status` with
+/// stdout a pipe starts the daemon and returns promptly; the daemon does not
+/// keep the pipe open. A daemon start takes at most about 5 s.
+#[test]
+fn piped_status_returns_when_it_starts_the_daemon() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    let (code, v, took) = oxy_timed(&p, &["status"], Duration::from_secs(30));
+    assert_eq!(code, 0, "{v}");
+    eprintln!("status (starting the daemon) returned after {took:?}");
+    assert!(took < Duration::from_secs(15), "took {took:?}");
+    // The daemon really runs (a second call only connects).
+    let (code, v2) = oxy(&p, &["status", "--no-start"]);
+    assert_eq!(code, 0, "{v2}");
+    assert_eq!(v["data"]["pid"], v2["data"]["pid"]);
+}
+
+/// Windows: the project directory, `run/`, `ca/` and the keys are
+/// owner-only (this user and SYSTEM, protected DACL), read back from disk.
+#[cfg(windows)]
+#[test]
+fn project_files_are_owner_only() {
+    use oxytalon_winsec::{current_user_sid, is_owner_only, path_dacl};
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    assert_eq!(oxy(&p, &["status"]).0, 0);
+    let out = dir.path().join("ca.pem");
+    let (code, v) = oxy(&p, &["ca", "export", "--out", out.to_str().unwrap()]);
+    assert_eq!(code, 0, "{v}");
+    let user = current_user_sid().unwrap();
+    for (path, protected) in [
+        (p.clone(), true),
+        (p.join("run"), true),
+        (p.join("ca"), true),
+        (p.join("ca").join("ca.key.pem"), false),
+        (p.join("ca").join("leaf.key.pem"), false),
+        (p.join("run").join("daemon.log"), false),
+        (p.join(oxytalon_core::PROJECT_MARKER), false),
+    ] {
+        let dacl = path_dacl(&path).unwrap();
+        eprintln!("{}: {dacl}", path.display());
+        assert!(
+            is_owner_only(&dacl, &user, protected),
+            "{}: {dacl}",
+            path.display()
+        );
+    }
+}
+
+/// Windows: a project whose ACLs are wider (created before this release, or
+/// changed by hand) is made owner-only when the daemon starts, and the
+/// change is logged.
+#[cfg(windows)]
+#[test]
+fn existing_project_is_tightened_on_daemon_start() {
+    use oxytalon_winsec::{current_user_sid, is_owner_only, path_dacl};
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let out = dir.path().join("ca.pem");
+    let (code, v) = oxy(
+        &p,
+        &["--oneshot", "ca", "export", "--out", out.to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "{v}");
+    // Let local users (BUILTIN\Users) read the project and the CA key.
+    let user = current_user_sid().unwrap();
+    for (path, grant) in [
+        (p.clone(), "*S-1-5-32-545:(OI)(CI)R"),
+        (p.join("ca"), "*S-1-5-32-545:(OI)(CI)R"),
+        (p.join("ca").join("ca.key.pem"), "*S-1-5-32-545:R"),
+    ] {
+        let st = Command::new("icacls")
+            .arg(&path)
+            .args(["/grant", grant])
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let dacl = path_dacl(&path).unwrap();
+        assert!(!is_owner_only(&dacl, &user, false), "{dacl}");
+    }
+    let _stop = StopOnDrop(&p);
+    assert_eq!(oxy(&p, &["status"]).0, 0);
+    for (path, protected) in [
+        (p.clone(), true),
+        (p.join("ca"), true),
+        (p.join("ca").join("ca.key.pem"), false),
+        (p.join(oxytalon_core::PROJECT_MARKER), false),
+    ] {
+        let dacl = path_dacl(&path).unwrap();
+        assert!(
+            is_owner_only(&dacl, &user, protected),
+            "{}: {dacl}",
+            path.display()
+        );
+    }
+    let log = std::fs::read_to_string(p.join("run").join("daemon.log")).unwrap();
+    assert!(log.contains("made owner-only"), "{log}");
+    assert!(log.contains("S-1-5-32-545"), "the old ACL is logged: {log}");
+}
+
+/// Windows: if another process holds the project's pipe name with a pipe
+/// that is not ours (here: owned by Administrators; the CI runner is one),
+/// the CLI refuses it with `permission_denied` and does not start a daemon.
+#[cfg(windows)]
+#[test]
+fn cli_refuses_a_squatted_pipe() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let name = oxytalon_api::pipe_name(&std::fs::canonicalize(&p).unwrap());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let squatter = oxytalon_winsec::create_pipe_with_sddl(
+        tokio::net::windows::named_pipe::ServerOptions::new().first_pipe_instance(true),
+        &name,
+        "O:BAD:(A;;FA;;;WD)",
+    );
+    let Ok(_squatter) = squatter else {
+        eprintln!("SKIPPED: cannot create a pipe owned by Administrators: {squatter:?}");
+        return;
+    };
+    let (code, v) = oxy(&p, &["status"]);
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "permission_denied", "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("squatting"),
+        "{v}"
+    );
+    assert!(
+        !p.join("run").join("daemon.log").exists(),
+        "no daemon was started"
+    );
+    let (code, v) = oxy(&p, &["stop"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &serde_json::json!("permission_denied")),
+        "{v}"
+    );
 }
