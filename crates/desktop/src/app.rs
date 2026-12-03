@@ -146,6 +146,13 @@ pub struct App {
     proxy: Option<pb::ProxyStatusReply>,
     listen_input: String,
     ca_path_input: String,
+    // Managed browser.
+    browser_input: String,
+    browser_url_input: String,
+    /// The browser discovery finds (`$OXYTALON_BROWSER` or a standard location).
+    browser_found: Result<oxytalon_browser::Browser, String>,
+    /// Managed browsers launched from this window that are still running.
+    browsers: Vec<oxytalon_browser::Launched>,
     // History.
     history: History,
     filter_input: String,
@@ -218,6 +225,10 @@ impl App {
             ca_path_input: config::default_export_path("oxytalon-ca.pem")
                 .display()
                 .to_string(),
+            browser_input: String::new(),
+            browser_url_input: String::new(),
+            browser_found: oxytalon_browser::find(None).map_err(|e| e.message),
+            browsers: Vec::new(),
             history: History::default(),
             filter_input: String::new(),
             focus_filter: false,
@@ -529,6 +540,34 @@ impl App {
                 self.replay_tab = ReplayTab::Diff;
             }
             Reply::Info(s) => self.log.info(s),
+            Reply::BrowserOpened(l) => {
+                self.log.info(format!(
+                    "opened {} (pid {}) with proxy {}{}; profile {}",
+                    l.browser.name,
+                    l.pid,
+                    l.proxy,
+                    if l.proxy_started {
+                        " (started for it)"
+                    } else {
+                        ""
+                    },
+                    l.profile_dir.display()
+                ));
+                self.browsers.push(*l);
+                self.backend.proxy_status();
+            }
+            Reply::BrowserClosed(pid, r) => {
+                self.browsers.retain(|b| b.pid != pid);
+                match r {
+                    Ok(e) => match e.cleanup_error {
+                        None => self.log.info(format!("browser {pid} exited; its profile was removed")),
+                        Some(why) => self.log.info(format!(
+                            "browser {pid} exited; its profile could not be removed yet (the next launch retries): {why}"
+                        )),
+                    },
+                    Err(e) => self.log.error("OpenBrowser", e),
+                }
+            }
             Reply::Initialised(p) => {
                 self.log.info(format!("initialised {}", p.display()));
                 self.open_project(p);
@@ -1019,15 +1058,104 @@ impl App {
                 );
             });
             ui.separator();
-            ui.heading("Managed browser");
-            ui.horizontal(|ui| {
-                ui.add_enabled(false, egui::Button::new("Open managed browser"));
-                ui.label(
-                    RichText::new("Not built yet (next step): a Chromium with a throwaway profile, preconfigured with this proxy and the project CA. Until then, point a browser at the proxy and import the exported CA.")
-                        .weak(),
-                );
-            });
+            self.browser_section(ui);
         });
+    }
+
+    fn browser_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Managed browser");
+        ui.label(
+            RichText::new(
+                "A Chromium-family browser with a throwaway profile, using this project's proxy and trusting this \
+                 project's certificates in that profile only. Your own browsers, the system proxy and trust stores \
+                 are not changed; the profile is deleted when the browser exits.",
+            )
+            .weak(),
+        );
+        ui.horizontal(|ui| {
+            let connected = self.conn == ConnState::Connected;
+            let open = ui
+                .add_enabled(
+                    connected,
+                    egui::Button::new(RichText::new("Open browser").strong()),
+                )
+                .on_hover_text("Starts the proxy on a free loopback port if it is not running");
+            if open.clicked() {
+                let path = self.browser_input.trim();
+                let url = self.browser_url_input.trim();
+                let local = self
+                    .project
+                    .as_ref()
+                    .is_some_and(|e| e.local_project().is_some());
+                self.backend.open_browser(
+                    (!path.is_empty()).then(|| PathBuf::from(path)),
+                    (!url.is_empty()).then(|| url.to_string()),
+                    local,
+                );
+            }
+            ui.label("URL");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.browser_url_input)
+                    .desired_width(260.0)
+                    .hint_text(oxytalon_browser::DEFAULT_URL),
+            );
+            ui.label("Browser");
+            let hint = match &self.browser_found {
+                Ok(b) => b.path.display().to_string(),
+                Err(_) => "path to chrome, msedge, brave...".into(),
+            };
+            ui.add(
+                egui::TextEdit::singleline(&mut self.browser_input)
+                    .desired_width(360.0)
+                    .hint_text(hint),
+            )
+            .on_hover_text(
+                "Empty: $OXYTALON_BROWSER, else Google Chrome, Chromium, Microsoft Edge or Brave",
+            );
+        });
+        egui::Grid::new("browser-grid")
+            .num_columns(2)
+            .spacing([16.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Browser");
+                if !self.browser_input.trim().is_empty() {
+                    ui.label(format!("{} (given)", self.browser_input.trim()));
+                } else {
+                    match &self.browser_found {
+                        Ok(b) => ui.label(format!("{} · {}", b.name, b.path.display())),
+                        Err(e) => ui
+                            .label(RichText::new(e.lines().next().unwrap_or("")).color(RED))
+                            .on_hover_text(e.as_str()),
+                    };
+                }
+                ui.end_row();
+                ui.label("Proxy");
+                match self.proxy.as_ref().filter(|p| p.running) {
+                    Some(p) => {
+                        let port = p.listen.rsplit(':').next().unwrap_or("");
+                        ui.label(format!("{} (port {port})", p.listen))
+                    }
+                    None => ui.label(
+                        RichText::new(
+                            "not running: it starts on a free loopback port when the browser opens",
+                        )
+                        .weak(),
+                    ),
+                };
+                ui.end_row();
+            });
+        for b in &self.browsers {
+            ui.label(
+                RichText::new(format!(
+                    "● {} running · pid {} · proxy {} · profile {}",
+                    b.browser.name,
+                    b.pid,
+                    b.proxy,
+                    b.profile_dir.display()
+                ))
+                .color(GREEN),
+            );
+        }
     }
 
     // ---- History view ---------------------------------------------------

@@ -182,23 +182,23 @@ fn history_intercept_and_replay_through_the_client_layer() {
     });
     let (port, seen) = origin();
 
-    // History paging: 5 flows, pages of 2, newest first.
+    // History paging: 5 flows, pages of 2, newest first. Flows are stored
+    // off the proxy's workers, so wait for each one to be recorded before
+    // sending the next: ids then follow the request order.
     for i in 1..=5 {
         let r = get(&proxy, port, &format!("/page/{i}"));
         assert!(String::from_utf8_lossy(&r).ends_with(&format!("ok /page/{i}")));
+        h.wait("flow recorded", |_, m| {
+            matches!(
+                m,
+                Msg::Event(pb::Event {
+                    kind: Some(pb::event::Kind::FlowRecorded(_)),
+                    ..
+                })
+            )
+            .then_some(())
+        });
     }
-    // Let the five FlowRecorded events arrive before listing.
-    let mut recorded = 0;
-    h.wait("five flows recorded", |_, m| {
-        if let Msg::Event(pb::Event {
-            kind: Some(pb::event::Kind::FlowRecorded(_)),
-            ..
-        }) = m
-        {
-            recorded += 1;
-        }
-        (recorded == 5).then_some(())
-    });
     h.history.page_size = 2;
     h.history.reset("", false);
     h.wait("first page", |h, _| (h.history.len() == 2).then_some(()));

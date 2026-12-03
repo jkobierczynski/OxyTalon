@@ -93,6 +93,33 @@ enum Command {
     /// Replay sessions: resend a request exactly as written, edit it, send again.
     #[command(subcommand)]
     Replay(ReplayCmd),
+    /// Open a managed browser: a Chromium-family browser with a throwaway
+    /// profile, using this project's proxy (started on a free loopback port
+    /// if it is not running) and trusting this project's certificates in
+    /// that profile only. Nothing outside the profile is changed.
+    Browser {
+        /// Browser executable (default: $OXYTALON_BROWSER, else Google Chrome,
+        /// Chromium, Microsoft Edge or Brave from their standard locations).
+        #[arg(long)]
+        browser: Option<PathBuf>,
+        /// Page to open (default: about:blank).
+        #[arg(long)]
+        url: Option<String>,
+        /// Wait for the browser to exit, then remove its profile. Without it,
+        /// the command returns after the launch and the profile is removed
+        /// by a later `oxytalon browser` once the browser has exited.
+        #[arg(long)]
+        wait: bool,
+        /// Extra browser switch, after OxyTalon's (repeatable), for example
+        /// `--browser-arg=--headless=new`. Switches for the profile, proxy or
+        /// certificates are refused.
+        #[arg(
+            long = "browser-arg",
+            value_name = "SWITCH",
+            allow_hyphen_values = true
+        )]
+        browser_args: Vec<std::ffi::OsString>,
+    },
     /// Compare the responses (or requests) of two flows, line by line.
     Diff {
         a: i64,
@@ -625,9 +652,10 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             | Command::Proxy(ProxyCmd::Start { .. })
             | Command::Flows(FlowsCmd::Tail { .. })
             | Command::Intercept(_)
+            | Command::Browser { .. }
     ) {
         return Err(Error::invalid(
-            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail or intercept",
+            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail, intercept or browser",
         ));
     }
     let oneshot = oxytalon_api::in_process(&cli.project, system_scope()).await?;
@@ -787,6 +815,72 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                     r.listen
                 )
             });
+        }
+        Command::Browser {
+            browser,
+            url,
+            wait,
+            browser_args,
+        } => {
+            let mut c = client().await?;
+            let running = oxytalon_browser::open(
+                &mut c,
+                &oxytalon_browser::Options {
+                    browser,
+                    url,
+                    extra_args: browser_args,
+                    detach: !wait,
+                    // The CLI reaches the daemon over its local socket or pipe.
+                    daemon_is_local: true,
+                },
+            )
+            .await?;
+            let launched = running.launched().clone();
+            let summary = format!(
+                "{} ({})
+profile  {}
+proxy    {}{}
+pid      {}",
+                launched.browser.name,
+                launched.browser.path.display(),
+                launched.profile_dir.display(),
+                launched.proxy,
+                if launched.proxy_started {
+                    " (started for this browser)"
+                } else {
+                    ""
+                },
+                launched.pid,
+            );
+            if !wait {
+                running.detach();
+                out.ok(
+                    &serde_json::json!({ "launched": launched, "waited": false }),
+                    || {
+                        format!(
+                            "{summary}
+the profile is removed by a later `oxytalon browser` once this browser has exited"
+                        )
+                    },
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            if !out.json {
+                eprintln!(
+                    "{summary}
+waiting for the browser to exit..."
+                );
+            }
+            let exited = tokio::task::spawn_blocking(move || running.wait())
+                .await
+                .map_err(|e| Error::internal(e.to_string()))??;
+            out.ok(
+                &serde_json::json!({ "launched": launched, "waited": true, "exited": exited }),
+                || match &exited.cleanup_error {
+                    None => "browser exited; profile removed".into(),
+                    Some(e) => format!("browser exited; profile not removed yet ({e})"),
+                },
+            );
         }
         Command::Proxy(ProxyCmd::Stop) => {
             let r = client()

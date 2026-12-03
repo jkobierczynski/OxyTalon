@@ -1,0 +1,479 @@
+//! `oxytalon browser` end to end with a real Chromium-family browser,
+//! headless (`--headless=new`), through the proxy, against a local HTTPS
+//! origin that is in scope.
+//!
+//! The tests skip (with a message) when no browser is installed, unless
+//! `OXYTALON_REQUIRE_BROWSER` is set, as in CI, where they must run.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use oxytalon_core::{Engine, SystemScopeSource};
+use oxytalon_model::scope::SystemScope;
+use oxytalon_model::{Origin, Scope};
+use oxytalon_proxy::CertificateAuthority;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+/// The browser to test with, or `None` (skip) when there is none.
+fn browser() -> Option<oxytalon_browser::Browser> {
+    match oxytalon_browser::find(None) {
+        Ok(b) => {
+            eprintln!("testing with {} ({})", b.name, b.path.display());
+            Some(b)
+        }
+        Err(e) if std::env::var_os("OXYTALON_REQUIRE_BROWSER").is_some() => {
+            panic!("OXYTALON_REQUIRE_BROWSER is set but no browser was found: {e}")
+        }
+        Err(e) => {
+            eprintln!("SKIPPED: no Chromium-family browser on this machine ({e})");
+            None
+        }
+    }
+}
+
+/// The test's own temporary directory for the CLI (and so for browser
+/// profiles): a sweep here never touches anyone else's profiles.
+fn tmp_of(project: &Path) -> PathBuf {
+    project.parent().unwrap().join("tmp")
+}
+
+/// Run the CLI with stdout as a pipe, failing if it does not return within
+/// `limit` (a browser holding the pipe would make it hang).
+fn oxy(project: &Path, args: &[&str], limit: Duration) -> (i32, serde_json::Value) {
+    let (tx, rx) = mpsc::channel();
+    let tmp = tmp_of(project);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxytalon"));
+    cmd.env("TMPDIR", &tmp)
+        .env("TMP", &tmp)
+        .env("TEMP", &tmp)
+        .arg("--project")
+        .arg(project)
+        .arg("--no-start")
+        .args(args)
+        .env("OXYTALON_LOG", "warn")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let what = format!("{args:?}");
+    std::thread::spawn(move || {
+        let _ = tx.send(cmd.output());
+    });
+    let out = rx
+        .recv_timeout(limit)
+        .unwrap_or_else(|_| panic!("{what} did not return within {limit:?}"))
+        .expect("run oxytalon");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let json = serde_json::from_str(stdout.lines().last().unwrap_or("null")).unwrap_or_else(|e| {
+        panic!(
+            "{what}: not JSON ({e}): {stdout}\nstderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (out.status.code().unwrap_or(-1), json)
+}
+
+struct Origin2 {
+    port: u16,
+    /// Request lines received.
+    seen: Arc<Mutex<Vec<String>>>,
+    /// TLS handshakes started (TCP connections accepted).
+    handshakes: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Origin2 {
+    fn handshakes(&self) -> usize {
+        self.handshakes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn saw(&self, path: &str) -> bool {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.split(' ').nth(1) == Some(path))
+    }
+}
+
+/// An HTTPS origin on 127.0.0.1 serving a small page over HTTP/1.1, with the
+/// certificate chain `chain` (made by the caller).
+async fn https_origin(key: Arc<rustls::sign::CertifiedKey>) -> Origin2 {
+    #[derive(Debug)]
+    struct Fixed(Arc<rustls::sign::CertifiedKey>);
+    impl rustls::server::ResolvesServerCert for Fixed {
+        fn resolve(
+            &self,
+            _: rustls::server::ClientHello<'_>,
+        ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+            Some(self.0.clone())
+        }
+    }
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_cert_resolver(Arc::new(Fixed(key)));
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    let handshakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let h2 = handshakes.clone();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            h2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let acceptor = acceptor.clone();
+            let seen = s2.clone();
+            tokio::spawn(async move {
+                let Ok(mut s) = acceptor.accept(s).await else {
+                    return;
+                };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        match s.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                    buf.drain(..end + 4);
+                    seen.lock()
+                        .unwrap()
+                        .push(head.lines().next().unwrap_or("").to_string());
+                    let body = "<html><head><title>OxyTalon managed browser test</title></head>\
+                                <body><h1>intercepted</h1></body></html>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if s.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    Origin2 {
+        port,
+        seen,
+        handshakes,
+    }
+}
+
+/// A TCP relay to `to` that counts connections.
+async fn relay(
+    to: std::net::SocketAddr,
+) -> (std::net::SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n2 = n.clone();
+    tokio::spawn(async move {
+        while let Ok((mut a, _)) = l.accept().await {
+            n2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                if let Ok(mut b) = tokio::net::TcpStream::connect(to).await {
+                    let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
+                }
+            });
+        }
+    });
+    (addr, n)
+}
+
+/// A certificate for 127.0.0.1 from a CA that nobody trusts.
+fn untrusted_leaf(dir: &Path) -> Arc<rustls::sign::CertifiedKey> {
+    CertificateAuthority::load_or_create(dir)
+        .unwrap()
+        .leaf("127.0.0.1")
+        .unwrap()
+}
+
+fn tempdir() -> tempfile::TempDir {
+    // Short: Unix socket paths are limited to about 100 bytes.
+    if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap()
+}
+
+/// A project with an engagement allowing 127.0.0.1, served by an in-process
+/// engine on the project socket, proxy not started.
+async fn serve_project(dir: &Path) -> (PathBuf, Arc<Engine>) {
+    let p = oxytalon_core::create_project(&dir.join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::default(),
+        "test",
+    )
+    .unwrap();
+    let scope: Scope = serde_json::from_str(r#"{"allow":[{"cidr":"127.0.0.1/32"}]}"#).unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "browser", scope)
+        .unwrap();
+    tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+    for _ in 0..100 {
+        if oxytalon_api::connect(&p).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    (p, engine)
+}
+
+/// Run the browser directly (not through OxyTalon) with the given switches,
+/// headless, dumping the DOM of `url`, and wait for it to exit.
+fn run_browser_directly(browser: &Path, profile: &Path, switches: &[String], url: &str) {
+    let mut cmd = Command::new(browser);
+    cmd.arg(format!("--user-data-dir={}", profile.display()))
+        .args(switches)
+        .args(["--headless=new", "--dump-dom", url])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().expect("start the browser");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the browser did not exit");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_browser_loads_https_through_the_proxy_without_certificate_errors() {
+    let Some(browser) = browser() else { return };
+    let dir = tempdir();
+    let (p, engine) = serve_project(dir.path()).await;
+    let origin = https_origin(untrusted_leaf(&dir.path().join("other-ca"))).await;
+    assert!(engine.proxy_listen().is_none());
+
+    // The proxy is not running: `oxytalon browser` starts it on a free
+    // loopback port, launches the browser, waits for it (--dump-dom makes
+    // headless Chromium exit once the page has loaded) and removes the profile.
+    let url = format!("https://127.0.0.1:{}/managed", origin.port);
+    let pp = p.clone();
+    let u = url.clone();
+    let (code, v) = blocking(move || {
+        oxy(
+            &pp,
+            &[
+                "browser",
+                "--wait",
+                "--url",
+                &u,
+                "--browser-arg=--headless=new",
+                "--browser-arg=--dump-dom",
+            ],
+            Duration::from_secs(180),
+        )
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let d = &v["data"];
+    assert_eq!(d["waited"], true);
+    assert_eq!(d["exited"]["profile_removed"], true, "{v}");
+    let profile = PathBuf::from(d["launched"]["profile_dir"].as_str().unwrap());
+    assert!(!profile.exists(), "profile removed after exit");
+    assert!(profile.starts_with(tmp_of(&p)), "profile in the temp dir");
+
+    // The proxy was started for the browser, on loopback, not on 8080, and
+    // the address the engine reports is the one actually bound.
+    assert_eq!(d["launched"]["proxy_started"], true);
+    let listen = engine.proxy_listen().expect("proxy running");
+    assert!(listen.ip().is_loopback());
+    assert_ne!(listen.port(), 0);
+    assert_ne!(listen.port(), 8080);
+    assert_eq!(d["launched"]["proxy"], listen.to_string());
+    std::net::TcpStream::connect(listen).expect("the reported address accepts connections");
+
+    // The page loaded: TLS between browser and proxy was accepted (with a
+    // certificate error the browser would never send the request), and the
+    // request reached the origin through the proxy and was recorded.
+    assert!(origin.saw("/managed"), "origin saw {:?}", origin.seen);
+    let pp = p.clone();
+    let (code, v) = blocking(move || {
+        oxy(
+            &pp,
+            &["flows", "query", "path:/managed AND status:200"],
+            Duration::from_secs(30),
+        )
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let flows = v["data"]["flows"].as_array().unwrap();
+    assert_eq!(flows.len(), 1, "{v}");
+    assert_eq!(flows[0]["scheme"], "https");
+    assert_eq!(flows[0]["host"], "127.0.0.1");
+
+    // Audit: the proxy start and the launch.
+    let audit = engine.audit(100).unwrap();
+    let launch = audit
+        .iter()
+        .find(|e| e.action == "browser.launch")
+        .expect("browser.launch audited");
+    assert_eq!(launch.args["proxy"], listen.to_string(), "{}", launch.args);
+    assert_eq!(launch.args["url"], url);
+    assert_eq!(launch.args["browser"], browser.path.display().to_string());
+    assert!(audit.iter().any(|e| e.action == "proxy.start"));
+
+    // Controls, with the browser run directly through the same proxy.
+    let key = engine.ca().unwrap().leaf_spki_sha256();
+    // A counting relay in front of the proxy shows that the browser did use it.
+    let (relay, relayed) = relay(listen).await;
+    let common = vec![
+        format!("--proxy-server=http://{relay}"),
+        "--proxy-bypass-list=<-loopback>".to_string(),
+        "--no-first-run".to_string(),
+    ];
+    // Without the SPKI switch the proxy's certificate is refused: the page
+    // never loads. So nothing else (a trust store) made it pass above.
+    let b = browser.path.clone();
+    let prof = dir.path().join("control-profile");
+    let control_url = format!("https://127.0.0.1:{}/control", origin.port);
+    let (c, u) = (common.clone(), control_url.clone());
+    blocking(move || run_browser_directly(&b, &prof, &c, &u)).await;
+    assert!(
+        relayed.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "the browser did connect to the proxy"
+    );
+    assert!(
+        !origin.saw("/control"),
+        "without the SPKI switch the certificate must be refused"
+    );
+
+    // The SPKI switch trusts OxyTalon's leaf key, not the project CA: a
+    // server that sends the project's (public) CA certificate in its chain,
+    // with a leaf of its own, is still refused. The browser goes straight
+    // to that server here, as it would if something bypassed the proxy.
+    let rogue_leaf = untrusted_leaf(&dir.path().join("rogue-ca"));
+    let chain = vec![
+        rogue_leaf.cert[0].clone(),
+        engine.ca().unwrap().cert_der().clone(),
+    ];
+    let rogue = https_origin(Arc::new(rustls::sign::CertifiedKey::new(
+        chain,
+        rogue_leaf.key.clone(),
+    )))
+    .await;
+    let b = browser.path.clone();
+    let prof = dir.path().join("rogue-profile");
+    let rogue_url = format!("https://127.0.0.1:{}/rogue", rogue.port);
+    let switches = vec![
+        format!(
+            "--ignore-certificate-errors-spki-list={}",
+            oxytalon_browser::base64(&key)
+        ),
+        "--no-first-run".to_string(),
+        "--no-proxy-server".to_string(),
+    ];
+    blocking(move || run_browser_directly(&b, &prof, &switches, &rogue_url)).await;
+    assert!(
+        rogue.handshakes() > 0,
+        "the browser did connect to the server"
+    );
+    assert!(
+        !rogue.saw("/rogue"),
+        "a chain holding the project CA must not be trusted"
+    );
+}
+
+/// Without `--wait`, the command returns as soon as the browser runs, even
+/// with stdout a pipe (on Windows the browser must not inherit it), and the
+/// profile stays until the browser has exited; then a later launch's sweep
+/// removes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detached_browser_does_not_hold_the_output_and_its_profile_is_swept() {
+    if browser().is_none() {
+        return;
+    }
+    let dir = tempdir();
+    let (p, engine) = serve_project(dir.path()).await;
+
+    let pp = p.clone();
+    let started = Instant::now();
+    let (code, v) = blocking(move || {
+        oxy(
+            &pp,
+            &["browser", "--browser-arg=--headless=new"],
+            Duration::from_secs(60),
+        )
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    eprintln!("returned after {:?}", started.elapsed());
+    let d = &v["data"]["launched"];
+    assert_eq!(v["data"]["waited"], false);
+    assert_eq!(d["url"], "about:blank");
+    let pid = d["pid"].as_u64().unwrap() as u32;
+    let profile = PathBuf::from(d["profile_dir"].as_str().unwrap());
+    let root = tmp_of(&p);
+    assert!(profile.starts_with(&root), "profile in the temp dir");
+
+    // The browser runs and holds its profile: a sweep keeps it.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !oxytalon_browser::profile::in_use(&profile) {
+        assert!(
+            Instant::now() < deadline,
+            "the browser never locked its profile"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let r = root.clone();
+    let swept = blocking(move || oxytalon_browser::profile::sweep(&r, Duration::ZERO)).await;
+    assert!(
+        !swept.contains(&profile),
+        "a running browser's profile is kept"
+    );
+    assert!(profile.exists());
+    assert!(
+        engine
+            .audit(100)
+            .unwrap()
+            .iter()
+            .any(|e| e.action == "browser.launch" && e.args["pid"] == pid)
+    );
+
+    // Kill it, as a crash would: no clean exit. The next sweep removes it.
+    let status = if cfg!(windows) {
+        Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .status()
+    } else {
+        Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+    };
+    assert!(status.unwrap().success());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let r = root.clone();
+        blocking(move || oxytalon_browser::profile::sweep(&r, Duration::ZERO)).await;
+        if !profile.exists() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the profile of a killed browser was not swept"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}

@@ -23,8 +23,13 @@ service OxyTalon {
   rpc StartProxy(StartProxyRequest) returns (ProxyStatusReply);
   rpc StopProxy(StopProxyRequest) returns (ProxyStatusReply);
   rpc ProxyStatus(ProxyStatusRequest) returns (ProxyStatusReply);
-  // The project CA certificate (PEM), to install in a browser or client.
+  // The project CA certificate (PEM), to install in a browser or client,
+  // and the hash of the key every leaf carries (for the managed browser).
   rpc CaCertificate(CaCertificateRequest) returns (CaCertificateReply);
+  // A client launched a managed browser on its own machine with this proxy.
+  // The daemon cannot see the launch; this call writes it to the audit log
+  // (`browser.launch`) so the engagement record shows it.
+  rpc RecordBrowserLaunch(RecordBrowserLaunchRequest) returns (RecordBrowserLaunchReply);
 
   // Live events from the daemon's event bus.
   rpc Subscribe(SubscribeRequest) returns (stream Event);
@@ -238,7 +243,25 @@ message ProxyStatusReply {
   string listen = 2;
 }
 message CaCertificateRequest {}
-message CaCertificateReply { string pem = 1; }
+message CaCertificateReply {
+  string pem = 1;
+  // SHA-256 of the DER SubjectPublicKeyInfo shared by every leaf certificate
+  // the proxy mints for this project. The key is stored in the project and
+  // never leaves it, so a certificate with this key is one of OxyTalon's.
+  bytes leaf_spki_sha256 = 2;
+}
+message RecordBrowserLaunchRequest {
+  // Browser executable, as found on the client's machine.
+  string browser = 1;
+  // The proxy address the browser was pointed at.
+  string proxy = 2;
+  // The throwaway profile directory on the client's machine.
+  string profile_dir = 3;
+  string url = 4;
+  // Process id on the client's machine; 0 when unknown.
+  uint32 pid = 5;
+}
+message RecordBrowserLaunchReply {}
 message Lagged { uint64 missed = 1; }
 // Text fields are cut to 2048 bytes.
 message FlowRecorded {

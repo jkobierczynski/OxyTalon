@@ -168,6 +168,10 @@ pub enum Reply {
     ReplaySent(Box<pb::SendReplayReply>),
     Diff(pb::DiffFlowsReply),
     Info(String),
+    /// A managed browser was launched.
+    BrowserOpened(Box<oxytalon_browser::Launched>),
+    /// A managed browser exited (process id, how it ended or why waiting failed).
+    BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
 
 pub enum Msg {
@@ -397,6 +401,45 @@ impl Backend {
                 "CA certificate saved to {}",
                 path.display()
             )))
+        });
+    }
+
+    /// Launch a managed browser on this machine for the connected daemon's
+    /// project (proxy started on a free loopback port if it is not
+    /// running), then wait for it on a thread of its own and remove its
+    /// profile when it exits. `daemon_is_local`: the endpoint is on this
+    /// machine (see `oxytalon_browser::proxy_addr`).
+    pub fn open_browser(
+        &self,
+        browser: Option<PathBuf>,
+        url: Option<String>,
+        daemon_is_local: bool,
+    ) {
+        let (tx, wake) = self.sender();
+        let opts = oxytalon_browser::Options {
+            browser,
+            url,
+            extra_args: Vec::new(),
+            detach: false,
+            daemon_is_local,
+        };
+        self.call("OpenBrowser", move |mut c| async move {
+            let running = oxytalon_browser::open(&mut c, &opts)
+                .await
+                .map_err(|e| ApiError {
+                    code: e.code.as_str().to_string(),
+                    message: e.message,
+                })?;
+            let launched = running.launched().clone();
+            let pid = launched.pid;
+            // A plain thread, not the runtime's blocking pool: closing the
+            // app must not wait for the browser.
+            std::thread::spawn(move || {
+                let r = running.wait().map_err(|e| ApiError::local(e.message));
+                let _ = tx.send(Msg::Reply(Reply::BrowserClosed(pid, r)));
+                wake();
+            });
+            Ok(Reply::BrowserOpened(Box::new(launched)))
         });
     }
 

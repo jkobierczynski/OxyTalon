@@ -23,6 +23,7 @@ pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};
 pub use oxytalon_http::DecodeInfo;
 pub use oxytalon_store::ReindexProgress;
 pub use oxytalon_store::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
+pub use proxy::BrowserLaunch;
 
 /// The administrator-owned system scope file. Deliberately not configurable by
 /// flag or environment variable: nothing a tester or agent controls can move it.

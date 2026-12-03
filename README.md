@@ -6,7 +6,7 @@ One long-running daemon owns all state and exposes one typed gRPC API. The CLI, 
 
 The full design is in [docs/design.md](docs/design.md).
 
-> **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) is under way: the hook pipeline with match-and-replace rules and the intercept queue is in; replay and the desktop app are next.
+> **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) is under way: the hook pipeline with match-and-replace rules and the intercept queue, replay, the desktop app and the managed browser are in.
 
 ## Build
 
@@ -39,8 +39,9 @@ oxytalon status                                 # starts the daemon if none is r
 oxytalon engagement new --name acme --allow '*.acme.test' --deny admin.acme.test
 oxytalon scope check https://www.acme.test/login   # per resolved address: allow or deny, and why
 oxytalon scope set-working --allow api.acme.test   # narrow focus; can never widen the engagement
-oxytalon proxy start                            # HTTP proxy, CONNECT and SOCKS5 on 127.0.0.1:8080
-oxytalon ca export --out ca.pem                 # trust this CA in the browser or client you test with
+oxytalon browser --url https://www.acme.test/   # a managed browser: throwaway profile, proxy and certificates set up
+oxytalon proxy start                            # or run the proxy yourself: HTTP proxy, CONNECT and SOCKS5 on 127.0.0.1:8080
+oxytalon ca export --out ca.pem                 # trust this CA in the client you test with
 curl -x http://127.0.0.1:8080 --cacert ca.pem https://www.acme.test/
 oxytalon events tail                            # live events, one JSON object per line
 oxytalon flows query 'status>=500'              # captured flows (see Flows below)
@@ -159,6 +160,29 @@ For CI and containers, `--oneshot` runs the engine inside the CLI process for on
 
 Every command prints a JSON envelope when stdout is not a terminal (or with `--json`): `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. Exit codes: `0` success, `1` error, `2` invalid arguments, `3` not found, `4` out of scope.
 
+### Managed browser
+
+`oxytalon browser` (or **Open browser** on the desktop app's Project view) starts a Chromium-family browser that is ready to test with: its traffic goes through the project's proxy and the proxy's certificates are accepted, with no setup and nothing changed on your machine outside one temporary directory.
+
+```
+oxytalon browser                                  # returns once the browser runs
+oxytalon browser --url https://www.acme.test/ --wait   # waits, then deletes the profile
+oxytalon browser --browser "/opt/thorium/thorium"     # or OXYTALON_BROWSER=...
+oxytalon browser --browser-arg=--auto-open-devtools-for-tabs
+```
+
+- **Browser.** Google Chrome, Chromium, Microsoft Edge or Brave, in that order, from their standard locations: `/Applications/*.app` and `~/Applications` on macOS; `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LOCALAPPDATA%` on Windows; `PATH`, `/usr/bin`, `/opt/google/chrome`, `/opt/microsoft/msedge`, `/opt/brave.com/brave` and `/snap/bin` on Linux. `--browser PATH` (or a name on `PATH`) and `$OXYTALON_BROWSER` override it. If none is found, the error lists every place it looked.
+- **Proxy.** If the project's proxy is running, the browser uses it. If not, it is started on a free loopback port (`127.0.0.1:0`; never 8080, which other local software may use). The browser gets `--proxy-server` and `--proxy-bypass-list=<-loopback>`, so `localhost` and `127.0.0.1` go through the proxy too, and scope applies to everything it sends. QUIC is off and WebRTC may not send UDP around the proxy. The address comes from the daemon (`ProxyStatus`/`StartProxy`); a proxy that is not on this machine's loopback is refused. The browser runs where the client runs, so with a remote daemon (`ssh -W`, see docs/design.md) every reported address is refused, loopback included: it is the remote host's loopback, reachable here only through a forwarded port.
+- **Profile.** Every launch gets a fresh `--user-data-dir` in the system temp directory (`oxytalon-browser-*`, owner-only on Unix; for a snap browser `~/snap/<name>/common/oxytalon`, since snaps have a private `/tmp`). With `--wait`, and in the desktop app, it is deleted when the browser exits. Without `--wait`, the command returns at once and the next `oxytalon browser` deletes profiles whose browser has exited (judged by Chromium's own profile lock), which also covers crashes. Only directories with OxyTalon's marker file are ever deleted. Your own profiles, browser settings, system proxy settings and trust stores (Windows, macOS Keychain, NSS) are never touched.
+- **Certificates.** The browser is started with `--ignore-certificate-errors-spki-list=<hash>`, where the hash is the SHA-256 of the public key that every leaf certificate of this project carries (`CaCertificate.leaf_spki_sha256`; the key is `ca/leaf.key.pem`, created with the project CA and as private as it). Chromium then accepts a certificate only if the server presents one with that key, and the TLS handshake proves the server holds its private key, which exists only in the project. Nothing else is trusted more than before: other sites get normal certificate checks, and nothing is installed anywhere. The browser shows its own bar, "You are using an unsupported command-line flag: --ignore-certificate-errors-spki-list", so the exception stays visible. The CA's key is deliberately not used: Chromium compares the list with every certificate the server sends, and the CA certificate is public, so any server could append it to its chain and pass (checked with Chromium 156 and in `crates/oxytalon/tests/browser.rs`).
+- **Quiet.** First-run pages, default-browser checks, sync, sign-in, component and extension updates, Safe Browsing, metrics and crash uploads, translate, search suggestions, password leak checks, network-time queries, network prediction and similar background traffic are turned off by switches and by preferences written into the new profile. Each is listed with its reason in `crates/browser/src/args.rs` (`QUIET_FLAGS`) and `crates/browser/src/profile.rs` (`PREFERENCES`).
+- **Audit.** Every launch is written to the audit log as `browser.launch` (browser, proxy, profile, URL, process id), through the `RecordBrowserLaunch` call. The daemon cannot see a browser on the client's machine, so this records what the client reports. If the record cannot be written, the browser is closed. A proxy started for the browser is audited as `proxy.start` as usual.
+- `--browser-arg` adds a switch after OxyTalon's (for example `--headless=new`). Switches for the profile, the proxy or certificates (`--user-data-dir`, `--proxy-*`, `--no-proxy-server`, `--ignore-certificate-errors*`) are refused.
+
+Output (JSON envelope) names the browser, its process id, the profile directory, the proxy address and whether the proxy was started for it; with `--wait`, also the exit code and whether the profile was deleted.
+
+Known gaps: a few background requests still reach the proxy and are refused by scope (and stored without headers, like any refused request): with Chromium 156, `accounts.google.com` account checks and an `update.googleapis.com` component check at start-up. Edge and Brave may have background services of their own that these switches do not cover (not measured). Browsers are found only in standard locations (no registry or Launch Services lookup; use `--browser`). Firefox is not supported yet (it would need the CA in the throwaway profile's own certificate database, which trusts the CA rather than one key). Without `--wait`, a profile stays in the temp directory until the next launch.
+
 ### Scope
 
 Three layers; a target must pass every layer that is present.
@@ -195,6 +219,7 @@ Scope file format (`--scope-file`, `-` for stdin):
 | `crates/net` | The one outbound connector: resolve, check scope per address, dial only checked addresses. |
 | `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language (in SQL and in memory), match-and-replace rules. |
 | `crates/replay` | Replay: byte-exact resend through the connector, HTTP/2 sends, message diff. |
+| `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
 | `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue). Knows nothing about interfaces. |
 | `crates/api` | gRPC schema (`proto/`), server on a Unix socket (named pipe on Windows), client. Translation only. |
 | `crates/oxytalon` | The binary: daemon and CLI. |
