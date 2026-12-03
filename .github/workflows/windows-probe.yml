@@ -22,8 +22,10 @@ jobs:
           $exe = "$PWD\target\debug\oxytalon.exe"
           $proj = "$env:RUNNER_TEMP\oxyprobe"
           & $exe --project $proj init > $null
-          & $exe --project $proj status > "$env:RUNNER_TEMP\status.json"
-          Get-Content "$env:RUNNER_TEMP\status.json"
+          # Not `& $exe status > file`: pwsh reads native output through a pipe,
+          # which an auto-started daemon would inherit (that is the next step).
+          Start-Process -FilePath $exe -ArgumentList "--project",$proj,"daemon" -WindowStyle Hidden -RedirectStandardError "$env:RUNNER_TEMP\d.err" -RedirectStandardOutput "$env:RUNNER_TEMP\d.out"
+          Start-Sleep 3
           $pipes = Get-ChildItem \\.\pipe\ | Where-Object Name -like 'oxytalon-*'
           $pipes | Format-Table Name
           foreach ($p in $pipes) {
