@@ -1,24 +1,49 @@
 //! Drive the real binary the way a user or agent does: JSON envelopes and exit codes.
 
+use std::io::{Read, Seek};
 use std::path::Path;
 use std::process::Command;
 
+/// Run the CLI with stdout and stderr in files, not pipes: on Windows the
+/// daemon it starts inherits its handles, and a pipe would stay open (and
+/// the read block) until the daemon stops.
 fn oxy(project: &Path, args: &[&str]) -> (i32, serde_json::Value) {
-    let out = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+    let mut stdout = tempfile::tempfile().unwrap();
+    let mut stderr = tempfile::tempfile().unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
         .arg("--project")
         .arg(project)
         .args(args)
         .env("OXYTALON_LOG", "warn")
-        .output()
+        .stdout(stdout.try_clone().unwrap())
+        .stderr(stderr.try_clone().unwrap())
+        .status()
         .expect("run oxytalon");
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let read = |f: &mut std::fs::File| {
+        let mut s = String::new();
+        f.rewind().unwrap();
+        f.read_to_string(&mut s).unwrap();
+        s
+    };
+    let stdout = read(&mut stdout);
     let json = serde_json::from_str(stdout.lines().last().unwrap_or("null")).unwrap_or_else(|e| {
         panic!(
             "{args:?}: not JSON ({e}): {stdout}\nstderr: {}",
-            String::from_utf8_lossy(&out.stderr)
+            read(&mut stderr)
         )
     });
-    (out.status.code().unwrap_or(-1), json)
+    (status.code().unwrap_or(-1), json)
+}
+
+/// A short temporary directory: Unix socket paths are limited to about 100
+/// bytes, and macOS's `$TMPDIR` is long.
+fn tempdir() -> tempfile::TempDir {
+    if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap()
 }
 
 struct StopOnDrop<'a>(&'a Path);
@@ -30,10 +55,7 @@ impl Drop for StopOnDrop<'_> {
 
 #[test]
 fn spine_end_to_end() {
-    let dir = tempfile::Builder::new()
-        .prefix("oxy")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let dir = tempdir();
     let p = dir.path().join("p");
 
     let (code, v) = oxy(&p, &["status", "--no-start"]);

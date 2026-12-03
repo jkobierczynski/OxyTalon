@@ -1,10 +1,10 @@
-//! The gRPC API. It serves on a Unix socket by default; the control channel is
-//! never HTTP on localhost and never goes through a system proxy, so nothing
+//! The gRPC API. It serves on a Unix socket (a named pipe on Windows) by
+//! default; the control channel is never HTTP on localhost and never goes through a system proxy, so nothing
 //! that breaks the traffic under test can break the interface used to fix it.
 //!
 //! This crate only translates: every call goes straight to `oxytalon-core`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +17,10 @@ use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
 
 pub mod convert;
+mod signal;
+mod transport;
+
+pub use transport::{pipe_name, socket_path};
 
 #[allow(clippy::all)]
 pub mod pb {
@@ -27,11 +31,6 @@ use pb::oxy_talon_server::{OxyTalon, OxyTalonServer};
 
 /// Metadata key that carries the [`ErrorCode`] so clients map errors exactly.
 pub const ERROR_CODE_KEY: &str = "x-oxytalon-code";
-
-/// Where a project's daemon listens.
-pub fn socket_path(project: &Path) -> PathBuf {
-    project.join("run").join("daemon.sock")
-}
 
 pub fn to_status(e: Error) -> Status {
     let code = match e.code {
@@ -72,10 +71,15 @@ struct Service {
 }
 
 impl Service {
-    /// Who is calling. On the local socket, file permissions make the caller
-    /// the project owner; remote callers will be identified by token (phase 6).
+    /// Who is calling. Only the project owner (and administrators) can open
+    /// the local socket or pipe (see `transport`), so a local caller is the user
+    /// running the daemon; remote callers will be identified by token (phase 6).
     fn actor<T>(&self, _req: &Request<T>) -> Origin {
-        Origin::User(std::env::var("USER").unwrap_or_else(|_| "local".into()))
+        Origin::User(
+            std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_else(|_| "local".into()),
+        )
     }
 }
 
@@ -616,81 +620,50 @@ impl OxyTalon for Service {
     }
 }
 
-/// Run a daemon for `project` until Ctrl-C, SIGTERM or a Shutdown call.
-#[cfg(unix)]
+/// Run a daemon for `project` until Ctrl-C, SIGTERM (Ctrl-Break or console
+/// close on Windows) or a Shutdown call.
 pub async fn serve(project: &Path, system: SystemScopeSource) -> Result<(), Error> {
     use oxytalon_net::Resolver;
 
     let project = std::fs::canonicalize(project)
         .map_err(|e| Error::new(ErrorCode::NotFound, format!("{}: {e}", project.display())))?;
-    check_socket_path(&project)?;
+    transport::check_endpoint(&project)?;
     // Takes the project lock: from here on no other engine can run, so a
     // socket file left behind by a crash is safe to remove.
     let engine = Engine::open(&project, system, Resolver::System, "daemon")?;
     serve_engine(engine).await
 }
 
-#[cfg(unix)]
-fn check_socket_path(project: &Path) -> Result<(), Error> {
-    let sock = socket_path(project);
-    if sock.as_os_str().len() > 100 {
-        return Err(Error::invalid(format!(
-            "socket path {} is too long for a Unix socket; use a shorter project path",
-            sock.display()
-        )));
-    }
-    Ok(())
-}
-
-/// Serve an already open engine on its project's socket until Ctrl-C,
-/// SIGTERM or a Shutdown call. For embedding (and tests that drive the
-/// engine directly while clients use the socket).
-#[cfg(unix)]
+/// Serve an already open engine on its project's socket (named pipe on
+/// Windows) until a stop signal or a Shutdown call. For embedding (and tests
+/// that drive the engine directly while clients use the socket).
 pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt;
-
     let project = engine.status()?.project;
-    check_socket_path(&project)?;
-    let sock = socket_path(&project);
-    if sock.exists() {
-        std::fs::remove_file(&sock).map_err(|e| Error::internal(format!("stale socket: {e}")))?;
-    }
-    let listener = tokio::net::UnixListener::bind(&sock)
-        .map_err(|e| Error::internal(format!("{}: {e}", sock.display())))?;
-    std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| Error::internal(format!("{}: {e}", sock.display())))?;
+    let listener = transport::bind(&project)?;
 
     let shutdown = Arc::new(Notify::new());
     let service = Service {
         engine: engine.clone(),
         shutdown: shutdown.clone(),
     };
-    tracing::info!(socket = %sock.display(), "daemon listening");
+    tracing::info!(endpoint = %transport::describe(&project), "daemon listening");
 
     let stop = {
         let engine = engine.clone();
         async move {
-            let mut term =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .expect("SIGTERM handler");
             tokio::select! {
                 _ = shutdown.notified() => return,
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
+                _ = signal::stop() => {}
             }
             engine.drain_intercept(&Origin::System).await;
             engine.shutting_down(&Origin::System);
         }
     };
-    let result = tonic::transport::Server::builder()
+    tonic::transport::Server::builder()
         .add_service(OxyTalonServer::new(service))
-        .serve_with_incoming_shutdown(
-            tokio_stream::wrappers::UnixListenerStream::new(listener),
-            stop,
-        )
-        .await;
-    let _ = std::fs::remove_file(&sock);
-    result.map_err(|e| Error::internal(format!("server: {e}")))
+        .serve_with_incoming_shutdown(listener.incoming(), stop)
+        .await
+        .map_err(|e| Error::internal(format!("server: {e}")))
 }
 
 pub type Client = pb::oxy_talon_client::OxyTalonClient<tonic::transport::Channel>;
@@ -750,16 +723,15 @@ impl OneShot {
     }
 }
 
-/// Connect to a project's daemon over its Unix socket.
-#[cfg(unix)]
+/// Connect to a project's daemon over its Unix socket (named pipe on Windows).
 pub async fn connect(project: &Path) -> Result<Client, Error> {
-    let sock = socket_path(project);
+    let project = project.to_path_buf();
     // The URI is required by the API but unused: the connector dials the socket.
     let channel = tonic::transport::Endpoint::from_static("http://oxytalon.local")
         .connect_with_connector(tower::service_fn(move |_| {
-            let sock = sock.clone();
+            let project = project.clone();
             async move {
-                let stream = tokio::net::UnixStream::connect(sock).await?;
+                let stream = transport::dial(&project).await?;
                 Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(stream))
             }
         }))
@@ -1138,5 +1110,89 @@ mod tests {
             ]
         );
         one.finish().await;
+    }
+
+    /// A short project directory: Unix socket paths are limited to ~100 bytes.
+    fn short_project() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = if cfg!(unix) {
+            tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+        } else {
+            tempfile::Builder::new().prefix("oxy").tempdir()
+        }
+        .unwrap();
+        let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+        (dir, p)
+    }
+
+    fn no_system_scope() -> SystemScopeSource {
+        SystemScopeSource::Fixed(SystemScope::Absent)
+    }
+
+    #[test]
+    fn pipe_names_are_per_project() {
+        let a = pipe_name(Path::new(r"\\?\C:\work\a"));
+        assert!(a.starts_with(r"\\.\pipe\oxytalon-"), "{a}");
+        assert_eq!(a.len(), r"\\.\pipe\oxytalon-".len() + 16);
+        assert_eq!(a, pipe_name(Path::new(r"\\?\C:\work\a")));
+        assert_ne!(a, pipe_name(Path::new(r"\\?\C:\work\b")));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn second_daemon_cannot_take_over_the_endpoint() {
+        let (_dir, p) = short_project();
+        let first = tokio::spawn({
+            let p = p.clone();
+            async move { serve(&p, no_system_scope()).await }
+        });
+        let mut c = None;
+        for _ in 0..100 {
+            if let Ok(client) = connect(&p).await {
+                c = Some(client);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut c = c.expect("first daemon reachable");
+
+        // A second daemon for the same project is refused before it touches
+        // the socket or pipe...
+        let err = serve(&p, no_system_scope()).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict, "{err:?}");
+        // ... and on Windows nothing can create the pipe name while it is held.
+        #[cfg(windows)]
+        {
+            let err = transport::bind(&p).err().expect("pipe name is taken");
+            assert_eq!(err.code, ErrorCode::Conflict, "{err:?}");
+        }
+
+        // The first daemon still answers, over several connections.
+        for _ in 0..3 {
+            let s = c.status(pb::StatusRequest {}).await.unwrap().into_inner();
+            assert_eq!(s.pid, std::process::id());
+            c = connect(&p).await.unwrap();
+        }
+        c.shutdown(pb::ShutdownRequest {}).await.unwrap();
+        drop(c);
+        tokio::time::timeout(Duration::from_secs(10), first)
+            .await
+            .expect("daemon stops")
+            .unwrap()
+            .unwrap();
+        assert!(connect(&p).await.is_err(), "endpoint gone after stop");
+    }
+
+    /// A process that creates the pipe name first (squatting) makes the
+    /// daemon refuse to start instead of sharing the name.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn daemon_refuses_a_squatted_pipe() {
+        let (_dir, p) = short_project();
+        let name = pipe_name(&std::fs::canonicalize(&p).unwrap());
+        let _squatter = tokio::net::windows::named_pipe::ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&name)
+            .unwrap();
+        let err = serve(&p, no_system_scope()).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict, "{err:?}");
     }
 }
