@@ -959,6 +959,7 @@ dependencies = [
  "oxytalon-net",
  "oxytalon-proxy",
  "oxytalon-store",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

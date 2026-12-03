@@ -113,7 +113,9 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::ShutdownRequest>,
     ) -> Result<Response<pb::ShutdownReply>, Status> {
-        self.engine.shutting_down(&self.actor(&req));
+        let actor = self.actor(&req);
+        self.engine.drain_intercept(&actor).await;
+        self.engine.shutting_down(&actor);
         self.shutdown.notify_one();
         Ok(Response::new(pb::ShutdownReply {}))
     }
@@ -342,6 +344,128 @@ impl OxyTalon for Service {
             flow: Some(convert::flow_detail_to_pb(flow)),
         }))
     }
+
+    async fn get_intercept(
+        &self,
+        _req: Request<pb::GetInterceptRequest>,
+    ) -> Result<Response<pb::InterceptSettings>, Status> {
+        Ok(Response::new(convert::intercept_settings_to_pb(
+            self.engine.intercept_settings(),
+        )))
+    }
+
+    async fn set_intercept(
+        &self,
+        req: Request<pb::InterceptSettings>,
+    ) -> Result<Response<pb::InterceptSettings>, Status> {
+        let actor = self.actor(&req);
+        let settings = convert::intercept_settings_from_pb(req.into_inner());
+        let s = blocking(&self.engine, move |e| e.set_intercept(&actor, settings)).await?;
+        Ok(Response::new(convert::intercept_settings_to_pb(s)))
+    }
+
+    async fn list_intercepted(
+        &self,
+        _req: Request<pb::ListInterceptedRequest>,
+    ) -> Result<Response<pb::ListInterceptedReply>, Status> {
+        Ok(Response::new(pb::ListInterceptedReply {
+            items: self
+                .engine
+                .intercepted()
+                .into_iter()
+                .map(convert::held_item_to_pb)
+                .collect(),
+        }))
+    }
+
+    async fn get_intercepted(
+        &self,
+        req: Request<pb::GetInterceptedRequest>,
+    ) -> Result<Response<pb::InterceptedItem>, Status> {
+        let item = self
+            .engine
+            .intercepted_item(req.into_inner().id)
+            .map_err(to_status)?;
+        Ok(Response::new(convert::held_item_to_pb(item)))
+    }
+
+    async fn forward_intercepted(
+        &self,
+        req: Request<pb::ForwardInterceptedRequest>,
+    ) -> Result<Response<pb::InterceptedItem>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let item = blocking(&self.engine, move |e| {
+            e.forward_intercepted(&actor, r.id, r.raw, r.update_content_length)
+        })
+        .await?;
+        Ok(Response::new(convert::held_item_to_pb(item)))
+    }
+
+    async fn drop_intercepted(
+        &self,
+        req: Request<pb::DropInterceptedRequest>,
+    ) -> Result<Response<pb::InterceptedItem>, Status> {
+        let actor = self.actor(&req);
+        let id = req.into_inner().id;
+        let item = blocking(&self.engine, move |e| e.drop_intercepted(&actor, id)).await?;
+        Ok(Response::new(convert::held_item_to_pb(item)))
+    }
+
+    async fn list_match_replace_rules(
+        &self,
+        _req: Request<pb::ListMatchReplaceRulesRequest>,
+    ) -> Result<Response<pb::MatchReplaceRules>, Status> {
+        let rules = blocking(&self.engine, |e| e.match_replace_rules()).await?;
+        Ok(Response::new(convert::rules_to_pb(rules)))
+    }
+
+    async fn add_match_replace_rule(
+        &self,
+        req: Request<pb::MatchReplaceRuleSpec>,
+    ) -> Result<Response<pb::MatchReplaceRule>, Status> {
+        let actor = self.actor(&req);
+        let spec = convert::rule_spec_from_pb(req.into_inner()).map_err(to_status)?;
+        let rule = blocking(&self.engine, move |e| e.add_match_replace_rule(&actor, spec)).await?;
+        Ok(Response::new(convert::rule_to_pb(rule)))
+    }
+
+    async fn update_match_replace_rule(
+        &self,
+        req: Request<pb::UpdateMatchReplaceRuleRequest>,
+    ) -> Result<Response<pb::MatchReplaceRule>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let spec = convert::rule_spec_from_pb(r.spec.unwrap_or_default()).map_err(to_status)?;
+        let rule = blocking(&self.engine, move |e| {
+            e.update_match_replace_rule(&actor, r.id, spec)
+        })
+        .await?;
+        Ok(Response::new(convert::rule_to_pb(rule)))
+    }
+
+    async fn move_match_replace_rule(
+        &self,
+        req: Request<pb::MoveMatchReplaceRuleRequest>,
+    ) -> Result<Response<pb::MatchReplaceRules>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let rules = blocking(&self.engine, move |e| {
+            e.move_match_replace_rule(&actor, r.id, r.position)
+        })
+        .await?;
+        Ok(Response::new(convert::rules_to_pb(rules)))
+    }
+
+    async fn delete_match_replace_rule(
+        &self,
+        req: Request<pb::DeleteMatchReplaceRuleRequest>,
+    ) -> Result<Response<pb::DeleteMatchReplaceRuleReply>, Status> {
+        let actor = self.actor(&req);
+        let id = req.into_inner().id;
+        blocking(&self.engine, move |e| e.delete_match_replace_rule(&actor, id)).await?;
+        Ok(Response::new(pb::DeleteMatchReplaceRuleReply {}))
+    }
 }
 
 /// Run a daemon for `project` until Ctrl-C, SIGTERM or a Shutdown call.
@@ -402,10 +526,12 @@ pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .expect("SIGTERM handler");
             tokio::select! {
-                _ = shutdown.notified() => {}
-                _ = tokio::signal::ctrl_c() => engine.shutting_down(&Origin::System),
-                _ = term.recv() => engine.shutting_down(&Origin::System),
+                _ = shutdown.notified() => return,
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
             }
+            engine.drain_intercept(&Origin::System).await;
+            engine.shutting_down(&Origin::System);
         }
     };
     let result = tonic::transport::Server::builder()
@@ -468,6 +594,7 @@ pub struct OneShot {
 impl OneShot {
     /// Record the stop in the audit log and release the project lock.
     pub async fn finish(self) {
+        self.engine.drain_intercept(&Origin::System).await;
         self.engine.shutting_down(&Origin::System);
         drop(self.client);
         self.server.abort();

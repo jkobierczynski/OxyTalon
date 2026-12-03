@@ -1,7 +1,9 @@
 //! Conversions between core types and the wire schema.
 
 use oxytalon_core::{
-    EngagementInfo, Event, EventKind, FlowDetail, FlowPage, FlowSummary, MessageDetail, Part,
+    EngagementInfo, Event, EventKind, FlowDetail, FlowPage, FlowSummary, HeldItem,
+    InterceptSettings, MatchKind, MatchReplaceRule, MessageDetail, Part, RuleDirection, RulePart,
+    RuleSpec,
 };
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{Error, Rule, Scope, ScopeLayers};
@@ -95,6 +97,36 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         EventKind::ProxyStarted { listen } => Kind::ProxyStarted(pb::ProxyStarted { listen }),
         EventKind::ProxyStopped => Kind::ProxyStopped(pb::ProxyStopped {}),
         EventKind::ShuttingDown => Kind::ShuttingDown(pb::ShuttingDown {}),
+        EventKind::InterceptHeld {
+            id,
+            direction,
+            method,
+            host,
+            port,
+            target,
+            http_version,
+        } => Kind::InterceptHeld(pb::InterceptHeld {
+            id,
+            direction,
+            method,
+            host,
+            port: port.into(),
+            target,
+            http_version,
+        }),
+        EventKind::InterceptReleased { id, action } => {
+            Kind::InterceptReleased(pb::InterceptReleased { id, action })
+        }
+        EventKind::InterceptChanged {
+            enabled,
+            filter,
+            responses,
+        } => Kind::InterceptChanged(pb::InterceptChanged {
+            enabled,
+            filter,
+            responses,
+        }),
+        EventKind::MatchReplaceChanged => Kind::MatchReplaceChanged(pb::MatchReplaceChanged {}),
         EventKind::FlowRecorded {
             id,
             method,
@@ -191,6 +223,116 @@ pub fn flow_detail_to_pb(d: FlowDetail) -> pb::Flow {
         error: f.error,
         request: Some(message_to_pb(d.request)),
         response: d.response.map(message_to_pb),
+        original_request: d.original_request.map(message_to_pb),
+        original_response: d.original_response.map(message_to_pb),
+        hooks: f
+            .hooks
+            .into_iter()
+            .map(|h| pb::HookEvent {
+                stage: h.stage,
+                action: h.action,
+                direction: h.direction,
+                actor: h.actor.map(|a| a.to_string()),
+                detail: h.detail,
+            })
+            .collect(),
+    }
+}
+
+pub fn intercept_settings_to_pb(s: InterceptSettings) -> pb::InterceptSettings {
+    pb::InterceptSettings {
+        enabled: s.enabled,
+        filter: s.filter,
+        responses: s.responses,
+    }
+}
+
+pub fn intercept_settings_from_pb(s: pb::InterceptSettings) -> InterceptSettings {
+    InterceptSettings {
+        enabled: s.enabled,
+        filter: s.filter,
+        responses: s.responses,
+    }
+}
+
+pub fn held_item_to_pb(i: HeldItem) -> pb::InterceptedItem {
+    pb::InterceptedItem {
+        id: i.id,
+        direction: i.direction,
+        scheme: i.scheme,
+        host: i.host,
+        port: i.port.into(),
+        method: i.method,
+        target: i.target,
+        http_version: i.http_version,
+        status: i.status.map(u32::from),
+        held_ms: i.held_ms,
+        raw: i.raw,
+        raw_len: i.raw_len,
+    }
+}
+
+fn enum_text<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn enum_from<T: serde::de::DeserializeOwned>(what: &str, v: &str, allowed: &str) -> Result<T, Error> {
+    serde_json::from_value(serde_json::Value::String(v.to_string()))
+        .map_err(|_| Error::invalid(format!("{what} must be one of {allowed}, not {v:?}")))
+}
+
+pub fn rule_spec_to_pb(s: RuleSpec) -> pb::MatchReplaceRuleSpec {
+    pb::MatchReplaceRuleSpec {
+        enabled: s.enabled,
+        name: s.name,
+        direction: enum_text(&s.direction),
+        part: enum_text(&s.part),
+        header_name: s.header_name,
+        regex: s.match_kind == MatchKind::Regex,
+        pattern: s.pattern,
+        replacement: s.replacement,
+        filter: s.filter,
+        update_content_length: s.update_content_length,
+    }
+}
+
+pub fn rule_spec_from_pb(s: pb::MatchReplaceRuleSpec) -> Result<RuleSpec, Error> {
+    Ok(RuleSpec {
+        enabled: s.enabled,
+        name: s.name,
+        direction: enum_from::<RuleDirection>("direction", &s.direction, "request, response")?,
+        part: enum_from::<RulePart>(
+            "part",
+            &s.part,
+            "start_line, header, header_line, head, body",
+        )?,
+        header_name: s.header_name,
+        match_kind: if s.regex {
+            MatchKind::Regex
+        } else {
+            MatchKind::Literal
+        },
+        pattern: s.pattern,
+        replacement: s.replacement,
+        filter: s.filter,
+        update_content_length: s.update_content_length,
+    })
+}
+
+pub fn rule_to_pb(r: MatchReplaceRule) -> pb::MatchReplaceRule {
+    pb::MatchReplaceRule {
+        id: r.id,
+        position: r.position,
+        spec: Some(rule_spec_to_pb(r.spec)),
+    }
+}
+
+pub fn rules_to_pb(rules: Vec<MatchReplaceRule>) -> pb::MatchReplaceRules {
+    pb::MatchReplaceRules {
+        rules: rules.into_iter().map(rule_to_pb).collect(),
     }
 }
 

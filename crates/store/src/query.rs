@@ -284,6 +284,20 @@ impl Query {
     pub fn all() -> Self {
         Self { expr: None }
     }
+
+    /// Whether evaluating the query reads a body (`req.body~`, `resp.body~`
+    /// or a bare word, which searches text bodies).
+    pub fn needs_body(&self) -> bool {
+        fn go(e: &Expr) -> bool {
+            match e {
+                Expr::And(a, b) | Expr::Or(a, b) => go(a) || go(b),
+                Expr::Not(a) => go(a),
+                Expr::Cond { field, .. } => matches!(field.kind, Kind::Body(_)),
+                Expr::Search(_) => true,
+            }
+        }
+        self.expr.as_ref().is_some_and(go)
+    }
 }
 
 impl std::str::FromStr for Query {
@@ -1295,6 +1309,15 @@ mod tests {
         let (s, params) = sql(r#""'; DROP TABLE flows; --""#);
         assert!(!s.contains("DROP"), "{s}");
         assert!(params.iter().any(|v| *v == txt("'; drop table flows; --")));
+    }
+
+    #[test]
+    fn body_use_is_known() {
+        let q = |s: &str| Query::parse(s).unwrap();
+        assert!(!q("host:a status>=500 req.head~x").needs_body());
+        assert!(q("host:a OR NOT resp.body~x").needs_body());
+        assert!(q("host:a word").needs_body());
+        assert!(!q("").needs_body());
     }
 
     #[test]

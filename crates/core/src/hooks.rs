@@ -1,0 +1,993 @@
+//! The engine's hook stages: match-and-replace rules and the intercept
+//! queue. The proxy runs them in that order, after its scope check and
+//! before it checks scope again on the result.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
+use std::time::Instant;
+
+use oxytalon_model::{CapturedMessage, Error, ErrorCode, HookEvent, NewFlow, Origin};
+use oxytalon_proxy::pipeline::{HeadLines, set_content_length, split_raw};
+use oxytalon_proxy::{BoxFuture, Direction, Interest, Message, Outcome, Stage, Verdict};
+use oxytalon_store::{MatchKind, MatchReplaceRule, Query, RuleDirection, RulePart};
+use regex::bytes::{NoExpand, Regex, RegexBuilder};
+use serde::Serialize;
+use tokio::sync::oneshot;
+
+use crate::{Engine, EventKind};
+
+/// Compiled patterns are capped so one rule cannot use unbounded memory.
+const REGEX_SIZE_LIMIT: usize = 1 << 20;
+
+/// The flow a message belongs to, as far as it is known, for evaluating
+/// flow-query filters in memory.
+fn flow_view(msg: &Message) -> NewFlow {
+    let this = CapturedMessage {
+        head: msg.head.clone(),
+        body: msg.body.clone().unwrap_or_default(),
+        body_truncated: false,
+    };
+    let (request, response) = match msg.direction {
+        Direction::Request => (this, None),
+        Direction::Response => (msg.request.clone().unwrap_or_default(), Some(this)),
+    };
+    NewFlow {
+        origin: Origin::Proxy,
+        scheme: msg.scheme,
+        host: msg.host.clone(),
+        port: msg.port,
+        ip: msg.ip,
+        http_version: msg.version,
+        method: msg.method.clone(),
+        target: msg.target.clone(),
+        request,
+        status: msg.status(),
+        response,
+        started_ms: 0,
+        ttfb_ms: None,
+        duration_ms: None,
+        tls: None,
+        error: None,
+        original_request: None,
+        original_response: None,
+        hooks: Vec::new(),
+    }
+}
+
+fn direction_of(d: RuleDirection) -> Direction {
+    match d {
+        RuleDirection::Request => Direction::Request,
+        RuleDirection::Response => Direction::Response,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Match and replace
+
+/// A rule ready to apply.
+#[derive(Debug)]
+pub(crate) struct CompiledRule {
+    name: String,
+    direction: Direction,
+    part: RulePart,
+    header_name: Option<String>,
+    regex: Regex,
+    literal: bool,
+    replacement: Vec<u8>,
+    filter: Option<Query>,
+    update_content_length: bool,
+}
+
+pub(crate) fn compile_rule(r: &MatchReplaceRule) -> Result<CompiledRule, Error> {
+    let s = &r.spec;
+    let pattern = match s.match_kind {
+        MatchKind::Literal => regex::escape(&s.pattern),
+        MatchKind::Regex => s.pattern.clone(),
+    };
+    let regex = RegexBuilder::new(&pattern)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .build()
+        .map_err(|e| Error::invalid(format!("rule {:?}: invalid pattern: {e}", s.name)))?;
+    let filter = s.filter.as_deref().map(Query::parse).transpose()?;
+    Ok(CompiledRule {
+        name: s.name.clone(),
+        direction: direction_of(s.direction),
+        part: s.part,
+        header_name: s.header_name.clone(),
+        regex,
+        literal: s.match_kind == MatchKind::Literal,
+        replacement: s.replacement.clone().into_bytes(),
+        filter,
+        update_content_length: s.update_content_length,
+    })
+}
+
+impl CompiledRule {
+    fn replace(&self, input: &[u8]) -> Option<Vec<u8>> {
+        if !self.regex.is_match(input) {
+            return None;
+        }
+        let out = if self.literal {
+            self.regex
+                .replace_all(input, NoExpand(&self.replacement))
+                .into_owned()
+        } else {
+            self.regex
+                .replace_all(input, self.replacement.as_slice())
+                .into_owned()
+        };
+        (out != input).then_some(out)
+    }
+
+    /// Apply to a head (and body). Returns whether anything changed.
+    fn apply(&self, h2: bool, head: &mut Vec<u8>, body: &mut Option<Vec<u8>>) -> bool {
+        match self.part {
+            RulePart::Body => {
+                let Some(b) = body.as_mut() else {
+                    return false;
+                };
+                match self.replace(b) {
+                    Some(new) => {
+                        *b = new;
+                        true
+                    }
+                    None => false,
+                }
+            }
+            RulePart::Head => {
+                let (_, rest) = split_raw(head);
+                let (text, end) = strip_end(&head[..head.len() - rest.len()]);
+                match self.replace(text) {
+                    Some(mut new) => {
+                        new.extend_from_slice(end);
+                        new.extend_from_slice(&rest);
+                        *head = new;
+                        true
+                    }
+                    None => false,
+                }
+            }
+            RulePart::StartLine | RulePart::Header | RulePart::HeaderLine => {
+                let mut lines = HeadLines::parse(head);
+                let mut changed = false;
+                let mut keep = Vec::with_capacity(lines.lines.len());
+                for (i, line) in lines.lines.iter().enumerate() {
+                    let start = if h2 { line.first() == Some(&b':') } else { i == 0 };
+                    let new = match self.part {
+                        RulePart::StartLine if start => self.replace(line),
+                        RulePart::HeaderLine if !start => self.replace(line),
+                        RulePart::Header if !start => self.replace_value(line),
+                        _ => None,
+                    };
+                    match new {
+                        // An emptied header line is removed.
+                        Some(n) if n.is_empty() && self.part == RulePart::HeaderLine => {
+                            changed = true;
+                        }
+                        Some(n) => {
+                            changed = true;
+                            keep.push(n);
+                        }
+                        None => keep.push(line.clone()),
+                    }
+                }
+                if changed {
+                    lines.lines = keep;
+                    *head = lines.render();
+                }
+                changed
+            }
+        }
+    }
+
+    /// For [`RulePart::Header`]: replace in the value of a matching line.
+    fn replace_value(&self, line: &[u8]) -> Option<Vec<u8>> {
+        let name = HeadLines::name(line);
+        let wanted = self.header_name.as_deref().unwrap_or_default();
+        if name.len() == line.len() || !name.eq_ignore_ascii_case(wanted.as_bytes()) {
+            return None;
+        }
+        let mut at = name.len() + 1;
+        while matches!(line.get(at), Some(b' ' | b'\t')) {
+            at += 1;
+        }
+        let value = self.replace(&line[at..])?;
+        let mut out = line[..at].to_vec();
+        out.extend_from_slice(&value);
+        Some(out)
+    }
+}
+
+/// Split the final empty line (and the line ending before it) off a head.
+fn strip_end(head: &[u8]) -> (&[u8], &[u8]) {
+    for end in [&b"\r\n\r\n"[..], b"\n\r\n", b"\r\n\n", b"\n\n"] {
+        if let Some(text) = head.strip_suffix(end) {
+            return (text, &head[text.len()..]);
+        }
+    }
+    (head, &[])
+}
+
+pub(crate) struct MatchReplaceStage(pub(crate) Weak<Engine>);
+
+impl MatchReplaceStage {
+    fn rules(&self) -> Arc<Vec<CompiledRule>> {
+        match self.0.upgrade() {
+            Some(e) => e.compiled_rules(),
+            None => Arc::new(Vec::new()),
+        }
+    }
+}
+
+impl Stage for MatchReplaceStage {
+    fn name(&self) -> &'static str {
+        "match_replace"
+    }
+
+    fn interest(&self, msg: &Message) -> Interest {
+        self.rules()
+            .iter()
+            .filter(|r| r.direction == msg.direction)
+            .map(|r| {
+                if r.part == RulePart::Body
+                    || r.update_content_length
+                    || r.filter.as_ref().is_some_and(Query::needs_body)
+                {
+                    Interest::Body
+                } else {
+                    Interest::Head
+                }
+            })
+            .max()
+            .unwrap_or(Interest::None)
+    }
+
+    fn process<'a>(&'a self, msg: &'a Message) -> BoxFuture<'a, Verdict> {
+        let rules = self.rules();
+        let view = flow_view(msg);
+        let mut head = msg.head.clone();
+        let mut body = msg.body.clone();
+        let mut applied = Vec::new();
+        for r in rules.iter().filter(|r| r.direction == msg.direction) {
+            if r.filter.as_ref().is_some_and(|q| !q.matches_flow(None, &view)) {
+                continue;
+            }
+            if r.apply(msg.is_h2(), &mut head, &mut body) {
+                if r.update_content_length
+                    && let Some(b) = &body
+                {
+                    head = set_content_length(&head, b.len());
+                }
+                applied.push(r.name.clone());
+            }
+        }
+        let verdict = if applied.is_empty() {
+            Verdict::pass()
+        } else {
+            let body_changed = body != msg.body;
+            Verdict {
+                outcome: Outcome::Replace {
+                    head,
+                    body: if body_changed { body } else { None },
+                },
+                event: Some(HookEvent {
+                    stage: "match_replace".into(),
+                    action: "modified".into(),
+                    direction: msg.direction.as_str().into(),
+                    actor: None,
+                    detail: Some(format!("rules: {}", applied.join(", "))),
+                }),
+            }
+        };
+        Box::pin(std::future::ready(verdict))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Intercept
+
+/// Intercept settings. Off when the engine starts; not persisted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct InterceptSettings {
+    pub enabled: bool,
+    /// Hold only messages of flows matching this query (all when unset).
+    pub filter: Option<String>,
+    /// Hold responses too, not only requests.
+    pub responses: bool,
+}
+
+/// A held message.
+#[derive(Debug, Clone, Serialize)]
+pub struct HeldItem {
+    pub id: u64,
+    /// `request` or `response`.
+    pub direction: String,
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub method: String,
+    pub target: String,
+    /// `HTTP/1.1` or `HTTP/2` (whose heads are rendered header blocks).
+    pub http_version: String,
+    /// For responses: the status.
+    pub status: Option<u16>,
+    /// Unix milliseconds when it was held.
+    pub held_ms: i64,
+    /// Head and body, exactly as they would be forwarded.
+    #[serde(skip)]
+    pub raw: Vec<u8>,
+    pub raw_len: u64,
+}
+
+/// What to do with a held message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterceptDecision {
+    Forward,
+    /// Forward these bytes (head and body) instead. With
+    /// `update_content_length`, `Content-Length` is set to the new body length.
+    ForwardEdited {
+        raw: Vec<u8>,
+        update_content_length: bool,
+    },
+    Drop,
+}
+
+struct Entry {
+    item: HeldItem,
+    tx: oneshot::Sender<(InterceptDecision, Origin)>,
+}
+
+#[derive(Default)]
+pub(crate) struct Intercept {
+    settings: InterceptSettings,
+    filter: Option<Query>,
+    queue: BTreeMap<u64, Entry>,
+    next_id: u64,
+    /// Released with "forward" whose flows are not recorded yet.
+    pub(crate) in_flight: usize,
+}
+
+impl Intercept {
+    pub(crate) fn settings(&self) -> InterceptSettings {
+        self.settings.clone()
+    }
+
+    pub(crate) fn set(&mut self, settings: InterceptSettings, filter: Option<Query>) {
+        self.settings = settings;
+        self.filter = filter;
+    }
+
+    pub(crate) fn items(&self) -> Vec<HeldItem> {
+        self.queue.values().map(|e| e.item.clone()).collect()
+    }
+
+    pub(crate) fn item(&self, id: u64) -> Result<HeldItem, Error> {
+        self.queue
+            .get(&id)
+            .map(|e| e.item.clone())
+            .ok_or_else(|| not_held(id))
+    }
+
+    /// Take an item out of the queue and send it its decision.
+    pub(crate) fn decide(
+        &mut self,
+        id: u64,
+        decision: InterceptDecision,
+        actor: &Origin,
+    ) -> Result<HeldItem, Error> {
+        let entry = self.queue.remove(&id).ok_or_else(|| not_held(id))?;
+        if decision != InterceptDecision::Drop {
+            self.in_flight += 1;
+        }
+        // The receiver is gone only if the client left; the item is gone either way.
+        let _ = entry.tx.send((decision, actor.clone()));
+        Ok(entry.item)
+    }
+
+    pub(crate) fn ids(&self) -> Vec<u64> {
+        self.queue.keys().copied().collect()
+    }
+
+    fn wants(&self, msg: &Message) -> bool {
+        self.settings.enabled
+            && (msg.direction == Direction::Request || self.settings.responses)
+    }
+}
+
+fn not_held(id: u64) -> Error {
+    Error::new(
+        ErrorCode::NotFound,
+        format!("no held message {id} (it may have been released or its client left)"),
+    )
+}
+
+pub(crate) struct InterceptStage(pub(crate) Weak<Engine>);
+
+/// Removes an item whose client went away before a decision.
+struct Abandon {
+    engine: Weak<Engine>,
+    id: u64,
+    armed: bool,
+}
+
+impl Drop for Abandon {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(engine) = self.engine.upgrade() {
+            let removed = engine.intercept().queue.remove(&self.id).is_some();
+            if removed {
+                engine.publish(
+                    &Origin::Proxy,
+                    EventKind::InterceptReleased {
+                        id: self.id,
+                        action: "abandoned".into(),
+                    },
+                );
+            }
+        }
+    }
+}
+
+impl Stage for InterceptStage {
+    fn name(&self) -> &'static str {
+        "intercept"
+    }
+
+    fn interest(&self, msg: &Message) -> Interest {
+        match self.0.upgrade() {
+            Some(e) if e.intercept().wants(msg) => Interest::Body,
+            _ => Interest::None,
+        }
+    }
+
+    fn process<'a>(&'a self, msg: &'a Message) -> BoxFuture<'a, Verdict> {
+        let Some(engine) = self.0.upgrade() else {
+            return Box::pin(std::future::ready(Verdict::pass()));
+        };
+        let held = {
+            let mut state = engine.intercept();
+            let matches = state.wants(msg)
+                && state
+                    .filter
+                    .as_ref()
+                    .is_none_or(|q| q.matches_flow(None, &flow_view(msg)));
+            matches.then(|| {
+                state.next_id += 1;
+                let id = state.next_id;
+                let raw = msg.raw();
+                let item = HeldItem {
+                    id,
+                    direction: msg.direction.as_str().into(),
+                    scheme: msg.scheme.as_str().into(),
+                    host: msg.host.clone(),
+                    port: msg.port,
+                    method: msg.method.clone(),
+                    target: msg.target.clone(),
+                    http_version: msg.version.as_str().into(),
+                    status: msg.status(),
+                    held_ms: crate::now_ms(),
+                    raw_len: raw.len() as u64,
+                    raw,
+                };
+                let (tx, rx) = oneshot::channel();
+                state.queue.insert(
+                    id,
+                    Entry {
+                        item: item.clone(),
+                        tx,
+                    },
+                );
+                (item, rx)
+            })
+        };
+        let Some((item, rx)) = held else {
+            return Box::pin(std::future::ready(Verdict::pass()));
+        };
+        engine.publish(
+            &Origin::Proxy,
+            EventKind::InterceptHeld {
+                id: item.id,
+                direction: item.direction.clone(),
+                method: item.method.clone(),
+                host: item.host.clone(),
+                port: item.port,
+                target: item.target.clone(),
+                http_version: item.http_version.clone(),
+            },
+        );
+        let direction = msg.direction;
+        let guard = Abandon {
+            engine: self.0.clone(),
+            id: item.id,
+            armed: true,
+        };
+        let started = Instant::now();
+        let decided = async move {
+            // Owned by the future: dropping it before a decision abandons the item.
+            let mut guard = guard;
+            let Ok((decision, actor)) = rx.await else {
+                return Verdict::pass();
+            };
+            guard.armed = false;
+            let detail = Some(format!(
+                "item {}, held {} ms",
+                guard.id,
+                started.elapsed().as_millis()
+            ));
+            let event = |action: &str| {
+                Some(HookEvent {
+                    stage: "intercept".into(),
+                    action: action.into(),
+                    direction: direction.as_str().into(),
+                    actor: Some(actor.clone()),
+                    detail: detail.clone(),
+                })
+            };
+            match decision {
+                InterceptDecision::Forward => Verdict {
+                    outcome: Outcome::Pass,
+                    event: event("forwarded"),
+                },
+                InterceptDecision::ForwardEdited {
+                    raw,
+                    update_content_length,
+                } => {
+                    let (mut head, body) = split_raw(&raw);
+                    if update_content_length {
+                        head = set_content_length(&head, body.len());
+                    }
+                    Verdict {
+                        outcome: Outcome::Replace {
+                            head,
+                            body: Some(body),
+                        },
+                        event: event("forwarded_edited"),
+                    }
+                }
+                InterceptDecision::Drop => Verdict {
+                    outcome: Outcome::Drop {
+                        reason: format!("{} dropped by intercept ({actor})", direction.as_str()),
+                    },
+                    event: event("dropped"),
+                },
+            }
+        };
+        Box::pin(std::future::ready(Verdict {
+            outcome: Outcome::Hold(Box::pin(decided)),
+            event: None,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxytalon_model::{HttpVersion, Scheme};
+    use oxytalon_store::RuleSpec;
+
+    fn rule(part: RulePart, kind: MatchKind, pattern: &str, replacement: &str) -> CompiledRule {
+        compile_rule(&MatchReplaceRule {
+            id: 1,
+            position: 1,
+            spec: RuleSpec {
+                enabled: true,
+                name: "r".into(),
+                direction: RuleDirection::Request,
+                part,
+                header_name: (part == RulePart::Header).then(|| "user-agent".into()),
+                match_kind: kind,
+                pattern: pattern.into(),
+                replacement: replacement.into(),
+                filter: None,
+                update_content_length: false,
+            },
+        })
+        .unwrap()
+    }
+
+    fn run(r: &CompiledRule, head: &str, body: Option<&str>) -> (String, Option<String>, bool) {
+        let mut h = head.as_bytes().to_vec();
+        let mut b = body.map(|b| b.as_bytes().to_vec());
+        let changed = r.apply(head.starts_with(':'), &mut h, &mut b);
+        (
+            String::from_utf8(h).unwrap(),
+            b.map(|b| String::from_utf8(b).unwrap()),
+            changed,
+        )
+    }
+
+    const HEAD: &str = "GET /a?x=1 HTTP/1.1\r\nHost: a.test\r\nUser-Agent: curl/8\r\nX-Drop: me\r\n\r\n";
+
+    #[test]
+    fn parts_and_kinds() {
+        use MatchKind::*;
+        use RulePart::*;
+        let r = rule(StartLine, Literal, "/a?x=1", "/b");
+        assert_eq!(
+            run(&r, HEAD, None).0,
+            HEAD.replace("GET /a?x=1", "GET /b")
+        );
+        let r = rule(Header, Regex, r"^curl/(\d+)$", "oxy/$1");
+        assert_eq!(
+            run(&r, HEAD, None).0,
+            HEAD.replace("curl/8", "oxy/8")
+        );
+        // A header rule only looks at values of that header.
+        let r = rule(Header, Literal, "a.test", "b.test");
+        assert!(!run(&r, HEAD, None).2);
+        let r = rule(HeaderLine, Regex, r"(?i)^x-drop:.*$", "");
+        assert_eq!(run(&r, HEAD, None).0, HEAD.replace("X-Drop: me\r\n", ""));
+        let r = rule(Head, Regex, "$", "\r\nX-Added: 1");
+        assert_eq!(
+            run(&r, HEAD, None).0,
+            HEAD.replace("me\r\n\r\n", "me\r\nX-Added: 1\r\n\r\n")
+        );
+        let r = rule(Body, Literal, "$1", "x");
+        assert_eq!(run(&r, HEAD, Some("a$1b")).1.unwrap(), "axb");
+        assert!(!run(&r, HEAD, None).2, "no body buffered");
+        let r = rule(Body, Regex, "(a)(b)", "$2$1");
+        assert_eq!(run(&r, HEAD, Some("abab")).1.unwrap(), "baba");
+        // HTTP/2: the start line is the pseudo-header lines.
+        let r = rule(StartLine, Regex, "^:path: /old", ":path: /new");
+        let h2 = ":method: GET\r\n:path: /old\r\nuser-agent: x\r\n\r\n";
+        assert_eq!(run(&r, h2, None).0, h2.replace("/old", "/new"));
+        let r = rule(Header, Literal, "x", "y");
+        assert_eq!(run(&r, h2, None).0, h2.replace("agent: x", "agent: y"));
+        // Unchanged messages keep their exact bytes.
+        let odd = "GET / HTTP/1.1\nHost: a\r\n\r\n";
+        let r = rule(Header, Literal, "zzz", "y");
+        assert_eq!(run(&r, odd, None), (odd.to_string(), None, false));
+    }
+
+    #[test]
+    fn invalid_patterns_are_refused() {
+        let mut r = MatchReplaceRule {
+            id: 1,
+            position: 1,
+            spec: RuleSpec {
+                enabled: true,
+                name: "bad".into(),
+                direction: RuleDirection::Request,
+                part: RulePart::Body,
+                header_name: None,
+                match_kind: MatchKind::Regex,
+                pattern: "(".into(),
+                replacement: String::new(),
+                filter: None,
+                update_content_length: false,
+            },
+        };
+        assert_eq!(
+            compile_rule(&r).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+        r.spec.match_kind = MatchKind::Literal;
+        assert!(compile_rule(&r).is_ok(), "a literal ( is fine");
+    }
+
+    #[test]
+    fn filters_see_the_flow() {
+        let msg = Message {
+            direction: Direction::Response,
+            version: HttpVersion::Http11,
+            scheme: Scheme::Https,
+            host: "api.acme.test".into(),
+            port: 443,
+            ip: None,
+            method: "GET".into(),
+            target: "/x".into(),
+            request: Some(CapturedMessage {
+                head: b"GET /x HTTP/1.1\r\nHost: api.acme.test\r\n\r\n".to_vec(),
+                ..Default::default()
+            }),
+            head: b"HTTP/1.1 500 Oops\r\n\r\n".to_vec(),
+            body: Some(b"stack trace".to_vec()),
+        };
+        let v = flow_view(&msg);
+        let q = |s: &str| Query::parse(s).unwrap().matches_flow(None, &v);
+        assert!(q("host:*.acme.test status>=500 resp.body~stack path:/x"));
+        assert!(!q("status<500"));
+    }
+}
+
+/// Compile every stored rule that is enabled, in order.
+pub(crate) fn compile_all(rules: &[MatchReplaceRule]) -> Vec<CompiledRule> {
+    rules
+        .iter()
+        .filter(|r| r.spec.enabled)
+        .filter_map(|r| match compile_rule(r) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                tracing::warn!(id = r.id, error = %e.message, "match-and-replace rule skipped");
+                None
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn decision_action(d: &InterceptDecision) -> &'static str {
+    match d {
+        InterceptDecision::Forward => "forwarded",
+        InterceptDecision::ForwardEdited { .. } => "forwarded_edited",
+        InterceptDecision::Drop => "dropped",
+    }
+}
+
+pub(crate) fn hold_filter(settings: &InterceptSettings) -> Result<Option<Query>, Error> {
+    match settings.filter.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(f) => Ok(Some(Query::parse(f)?)),
+    }
+}
+
+pub(crate) type SharedRules = Arc<Vec<CompiledRule>>;
+
+// ---------------------------------------------------------------------------
+// The engine's API for both stages
+
+/// How long a stopping daemon waits for released messages to complete.
+pub const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl Engine {
+    pub(crate) fn compiled_rules(&self) -> SharedRules {
+        self.rules.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub(crate) fn intercept(&self) -> std::sync::MutexGuard<'_, Intercept> {
+        self.intercept.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The stages the proxy runs, in order.
+    pub(crate) fn stages(self: &Arc<Self>) -> oxytalon_proxy::Pipeline {
+        oxytalon_proxy::Pipeline::new(vec![
+            Arc::new(MatchReplaceStage(Arc::downgrade(self))),
+            Arc::new(InterceptStage(Arc::downgrade(self))),
+        ])
+    }
+
+    fn reload_rules(&self) -> Result<(), Error> {
+        let rules = compile_all(&self.store().match_replace_rules()?);
+        *self.rules.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(rules);
+        Ok(())
+    }
+
+    /// Match-and-replace rules in the order they apply.
+    pub fn match_replace_rules(&self) -> Result<Vec<MatchReplaceRule>, Error> {
+        self.store().match_replace_rules()
+    }
+
+    /// Add a rule at the end of the list.
+    pub fn add_match_replace_rule(
+        &self,
+        actor: &Origin,
+        spec: oxytalon_store::RuleSpec,
+    ) -> Result<MatchReplaceRule, Error> {
+        check_rule(&spec)?;
+        let rule = self.store().add_match_replace_rule(actor, spec)?;
+        self.rules_changed(actor)?;
+        Ok(rule)
+    }
+
+    /// Replace a rule's settings (including enabled); its position stays.
+    pub fn update_match_replace_rule(
+        &self,
+        actor: &Origin,
+        id: i64,
+        spec: oxytalon_store::RuleSpec,
+    ) -> Result<MatchReplaceRule, Error> {
+        check_rule(&spec)?;
+        let rule = self.store().update_match_replace_rule(actor, id, spec)?;
+        self.rules_changed(actor)?;
+        Ok(rule)
+    }
+
+    /// Move a rule to a 1-based position. Returns the rules in their new order.
+    pub fn move_match_replace_rule(
+        &self,
+        actor: &Origin,
+        id: i64,
+        position: u32,
+    ) -> Result<Vec<MatchReplaceRule>, Error> {
+        self.store().move_match_replace_rule(actor, id, position)?;
+        self.rules_changed(actor)?;
+        self.match_replace_rules()
+    }
+
+    pub fn delete_match_replace_rule(&self, actor: &Origin, id: i64) -> Result<(), Error> {
+        self.store().delete_match_replace_rule(actor, id)?;
+        self.rules_changed(actor)
+    }
+
+    fn rules_changed(&self, actor: &Origin) -> Result<(), Error> {
+        self.reload_rules()?;
+        self.publish(actor, EventKind::MatchReplaceChanged);
+        Ok(())
+    }
+
+    pub fn intercept_settings(&self) -> InterceptSettings {
+        self.intercept().settings()
+    }
+
+    /// Change intercept settings. Turning intercept off forwards everything
+    /// held, unchanged.
+    pub fn set_intercept(
+        &self,
+        actor: &Origin,
+        mut settings: InterceptSettings,
+    ) -> Result<InterceptSettings, Error> {
+        let filter = hold_filter(&settings)?;
+        if filter.is_none() {
+            settings.filter = None;
+        }
+        self.intercept().set(settings.clone(), filter);
+        self.store().append_audit(
+            actor,
+            "intercept.set",
+            &serde_json::json!({ "settings": settings }),
+            "ok",
+        )?;
+        self.publish(
+            actor,
+            EventKind::InterceptChanged {
+                enabled: settings.enabled,
+                filter: settings.filter.clone(),
+                responses: settings.responses,
+            },
+        );
+        if !settings.enabled {
+            self.release_held(actor, "intercept was turned off");
+        }
+        Ok(settings)
+    }
+
+    /// Forward everything held, unchanged. Returns how many were held.
+    pub(crate) fn release_held(&self, actor: &Origin, why: &str) -> usize {
+        let ids = self.intercept().ids();
+        let mut n = 0;
+        for id in ids {
+            if self.forward_intercepted(actor, id, None, false).is_ok() {
+                n += 1;
+            }
+        }
+        if n > 0 {
+            tracing::info!(n, why, "held messages forwarded unchanged");
+        }
+        n
+    }
+
+    /// Messages held now, oldest first (without their bytes; see [`Self::intercepted_item`]).
+    pub fn intercepted(&self) -> Vec<HeldItem> {
+        let mut items = self.intercept().items();
+        for i in &mut items {
+            i.raw = Vec::new();
+        }
+        items
+    }
+
+    /// One held message with its raw bytes.
+    pub fn intercepted_item(&self, id: u64) -> Result<HeldItem, Error> {
+        self.intercept().item(id)
+    }
+
+    /// Release a held message: unchanged, or as `edited` raw bytes (head and
+    /// body). An edited forward is recorded on its flow (the original is
+    /// kept) and in the audit log as `intercept.forward_edited`, with the
+    /// flow id, once the flow is stored.
+    pub fn forward_intercepted(
+        &self,
+        actor: &Origin,
+        id: u64,
+        edited: Option<Vec<u8>>,
+        update_content_length: bool,
+    ) -> Result<HeldItem, Error> {
+        let decision = match edited {
+            Some(raw) => InterceptDecision::ForwardEdited {
+                raw,
+                update_content_length,
+            },
+            None => InterceptDecision::Forward,
+        };
+        self.decide(actor, id, decision)
+    }
+
+    /// Drop a held message: the proxy answers the client itself.
+    pub fn drop_intercepted(&self, actor: &Origin, id: u64) -> Result<HeldItem, Error> {
+        self.decide(actor, id, InterceptDecision::Drop)
+    }
+
+    fn decide(
+        &self,
+        actor: &Origin,
+        id: u64,
+        decision: InterceptDecision,
+    ) -> Result<HeldItem, Error> {
+        let action = decision_action(&decision);
+        let mut item = self.intercept().decide(id, decision, actor)?;
+        item.raw = Vec::new();
+        // An edited forward is audited with its flow, when the flow is stored.
+        if action != "forwarded_edited" {
+            self.store().append_audit(
+                actor,
+                if action == "dropped" {
+                    "intercept.drop"
+                } else {
+                    "intercept.forward"
+                },
+                &serde_json::json!({
+                    "item": id,
+                    "direction": item.direction,
+                    "host": item.host,
+                    "target": item.target,
+                }),
+                "ok",
+            )?;
+        }
+        self.publish(
+            actor,
+            EventKind::InterceptReleased {
+                id,
+                action: action.into(),
+            },
+        );
+        Ok(item)
+    }
+
+    /// Turn intercept off, forward everything held unchanged, and wait (at
+    /// most [`DRAIN_TIMEOUT`]) for those exchanges to complete. Called when
+    /// the daemon stops, before the proxy closes its connections.
+    pub async fn drain_intercept(&self, actor: &Origin) {
+        let held = self.intercept().ids().len();
+        if self.intercept_settings().enabled {
+            let _ = self.set_intercept(actor, InterceptSettings::default());
+        } else if held > 0 {
+            self.release_held(actor, "the daemon is stopping");
+        }
+        let deadline = tokio::time::Instant::now() + DRAIN_TIMEOUT;
+        while self.intercept().in_flight > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Bookkeeping when a flow is stored: audit edited forwards with the flow
+    /// id, and count released messages as done.
+    pub(crate) fn after_hooks(&self, flow: i64, f: &NewFlow) {
+        let forwards = f
+            .hooks
+            .iter()
+            .filter(|h| h.stage == "intercept" && h.action.starts_with("forwarded"))
+            .count();
+        if forwards > 0 {
+            let mut i = self.intercept();
+            i.in_flight = i.in_flight.saturating_sub(forwards);
+        }
+        for h in &f.hooks {
+            if h.stage == "intercept" && h.action == "forwarded_edited" {
+                let actor = h.actor.clone().unwrap_or(Origin::System);
+                let _ = self.store().append_audit(
+                    &actor,
+                    "intercept.forward_edited",
+                    &serde_json::json!({
+                        "flow": flow,
+                        "direction": h.direction,
+                        "host": f.host,
+                        "target": f.target,
+                        "detail": h.detail,
+                    }),
+                    "ok",
+                );
+            }
+        }
+    }
+}
+
+/// Checks the store cannot do: the pattern compiles.
+fn check_rule(spec: &oxytalon_store::RuleSpec) -> Result<(), Error> {
+    compile_rule(&MatchReplaceRule {
+        id: 0,
+        position: 0,
+        spec: spec.clone(),
+    })
+    .map(|_| ())
+}
