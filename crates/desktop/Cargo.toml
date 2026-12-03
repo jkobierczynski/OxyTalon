@@ -1,0 +1,30 @@
+[package]
+name = "oxytalon-desktop"
+description = "OxyTalon desktop app: a gRPC client of the daemon, with no engine logic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "oxytalon-desktop"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+oxytalon-api.workspace = true
+oxytalon-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tonic.workspace = true
+
+[dev-dependencies]
+oxytalon-core.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -23,6 +23,8 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 oxytalon-net.workspace = true
+# The desktop app's daemon start, tested against this binary (desktop_start.rs).
+oxytalon-desktop.workspace = true
 tempfile.workspace = true
 
 [lints]

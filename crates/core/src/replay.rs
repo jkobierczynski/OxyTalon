@@ -139,6 +139,7 @@ fn summary_of(f: &FlowRecord) -> FlowSummary {
         response_body_len: f.response.as_ref().map(|r| r.body_len),
         error: f.error.as_deref().map(&mut t),
         truncated: false,
+        http_version: f.http_version.as_str().to_string(),
     };
     FlowSummary { truncated, ..s }
 }

@@ -1,0 +1,768 @@
+//! The app's client layer. Every call to the daemon runs on a tokio runtime
+//! off the UI thread; results come back as [`Msg`]s through a channel, and
+//! the UI is woken to read them. Nothing here holds engine logic: each
+//! method is one gRPC call (or two, for "save then send").
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use oxytalon_api::{Client, pb};
+use tonic::Status;
+
+use crate::state::PageRequest;
+
+/// An RPC error as shown to the user: the daemon's error code
+/// (`out_of_scope`, `invalid_argument`...) or the transport's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiError {
+    pub code: String,
+    pub message: String,
+}
+
+impl ApiError {
+    pub fn from_status(s: &Status) -> Self {
+        let code = if s.metadata().contains_key(oxytalon_api::ERROR_CODE_KEY) {
+            oxytalon_api::from_status(s).code.as_str().to_string()
+        } else {
+            snake(&format!("{:?}", s.code()))
+        };
+        ApiError {
+            code,
+            message: s.message().to_string(),
+        }
+    }
+
+    /// An error raised by the app itself (files, launching the CLI).
+    pub fn local(message: impl Into<String>) -> Self {
+        ApiError {
+            code: "client".into(),
+            message: message.into(),
+        }
+    }
+
+    /// Where a query syntax error points (`invalid query at position N: ...`).
+    pub fn query_position(&self) -> Option<usize> {
+        let rest = self.message.split("at position ").nth(1)?;
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse().ok()
+    }
+}
+
+impl From<Status> for ApiError {
+    fn from(s: Status) -> Self {
+        ApiError::from_status(&s)
+    }
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}", self.code, self.message)
+    }
+}
+
+/// `FailedPrecondition` -> `failed_precondition`.
+fn snake(s: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnState {
+    /// No project open.
+    Idle,
+    Connecting,
+    /// Running `oxytalon status` to start a daemon.
+    Starting,
+    Connected,
+    /// No daemon reachable; retrying every second.
+    Disconnected(String),
+    /// Starting failed (not a project, binary missing...). No retry.
+    Failed(ApiError),
+}
+
+/// Where the daemon is. Every connection goes through [`Endpoint::connect`];
+/// nothing else in the app dials the daemon.
+///
+/// Today there is one variant: a project on this machine, reached over its
+/// local socket. A remote daemon (an address with TLS and a token) is meant
+/// to become a second variant. The app never touches the daemon's project
+/// directory itself, so a remote variant needs no other change: everything
+/// (status, CA certificate, flows) comes over the API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Endpoint {
+    /// A project directory on this machine.
+    Local(PathBuf),
+}
+
+impl Endpoint {
+    /// A local project, its path made absolute when it exists.
+    pub fn local(project: &Path) -> Self {
+        Endpoint::Local(std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf()))
+    }
+
+    pub async fn connect(&self) -> Result<Client, ApiError> {
+        match self {
+            Endpoint::Local(p) => oxytalon_api::connect(p).await.map_err(|e| ApiError {
+                code: e.code.as_str().to_string(),
+                message: e.message,
+            }),
+        }
+    }
+
+    /// Whether the app may start a daemon for this endpoint (local only).
+    pub fn can_start(&self) -> bool {
+        matches!(self, Endpoint::Local(_))
+    }
+
+    /// The project directory, for a local endpoint (to run the CLI there).
+    pub fn local_project(&self) -> Option<&Path> {
+        match self {
+            Endpoint::Local(p) => Some(p),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Endpoint::Local(p) => p.display().to_string(),
+        }
+    }
+}
+
+/// Which view asked for a flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowPurpose {
+    Detail,
+    ReplayResponse,
+}
+
+pub enum Reply {
+    Status(pb::StatusReply),
+    Proxy(pb::ProxyStatusReply),
+    Page(PageRequest, pb::QueryFlowsReply),
+    /// A `QueryFlows` error, with the request (a filter syntax error
+    /// belongs to the history generation that asked).
+    PageError(PageRequest, ApiError),
+    /// `oxytalon init` succeeded in this directory.
+    Initialised(PathBuf),
+    Flow(FlowPurpose, Box<pb::Flow>),
+    Intercept(pb::InterceptSettings),
+    InterceptList(Vec<pb::InterceptedItem>),
+    InterceptItem(pb::InterceptedItem),
+    /// Forward or drop succeeded.
+    Released(pb::InterceptedItem, &'static str),
+    ReplaySessions(Vec<pb::ReplaySession>),
+    ReplaySession(Box<pb::GetReplaySessionReply>),
+    ReplayCreated(pb::ReplaySession),
+    ReplaySaved(pb::ReplaySession),
+    ReplayDeleted(i64),
+    ReplaySent(Box<pb::SendReplayReply>),
+    Diff(pb::DiffFlowsReply),
+    Info(String),
+}
+
+pub enum Msg {
+    Conn(ConnState),
+    Event(pb::Event),
+    Reply(Reply),
+    Error { op: &'static str, err: ApiError },
+}
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+pub struct Backend {
+    rt: tokio::runtime::Runtime,
+    tx: Sender<Msg>,
+    pub rx: Receiver<Msg>,
+    client: Arc<Mutex<Option<Client>>>,
+    wake: Wake,
+    /// Bumped when the project changes; old connection loops stop.
+    conn_gen: Arc<AtomicU64>,
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        self.conn_gen.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Backend {
+    /// `wake` is called after every message (the UI's repaint request).
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Self> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("oxytalon-rpc")
+            .enable_all()
+            .build()?;
+        let (tx, rx) = channel();
+        Ok(Backend {
+            rt,
+            tx,
+            rx,
+            client: Arc::new(Mutex::new(None)),
+            wake: Arc::new(wake),
+            conn_gen: Arc::new(AtomicU64::new(0)),
+        })
+    }
+
+    /// Run a future to completion on the backend's runtime (tests, setup).
+    pub fn block_on<F: Future>(&self, f: F) -> F::Output {
+        self.rt.block_on(f)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.client.lock().is_ok_and(|c| c.is_some())
+    }
+
+    fn sender(&self) -> (Sender<Msg>, Wake) {
+        (self.tx.clone(), self.wake.clone())
+    }
+
+    /// Connect to the endpoint's daemon, starting one first when `start` is
+    /// set, the endpoint is local and none answers. Then keep the
+    /// connection: when the event stream ends (the daemon stopped),
+    /// reconnect every second without starting.
+    pub fn open(&self, endpoint: Endpoint, start: bool) {
+        let generation = self.conn_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Ok(mut c) = self.client.lock() {
+            *c = None;
+        }
+        let (tx, wake) = self.sender();
+        let slot = self.client.clone();
+        let gens = self.conn_gen.clone();
+        self.rt.spawn(async move {
+            let send = |m: Msg| {
+                let _ = tx.send(m);
+                wake();
+            };
+            let live = || gens.load(Ordering::SeqCst) == generation;
+            let mut start = start && endpoint.can_start();
+            while live() {
+                send(Msg::Conn(ConnState::Connecting));
+                let client = match endpoint.connect().await {
+                    Ok(c) => Ok(c),
+                    Err(_) if start => {
+                        start = false;
+                        send(Msg::Conn(ConnState::Starting));
+                        match start_daemon(&endpoint).await {
+                            Ok(c) => Ok(c),
+                            Err(e) => {
+                                if live() {
+                                    send(Msg::Conn(ConnState::Failed(e)));
+                                }
+                                return;
+                            }
+                        }
+                    }
+                    Err(e) => Err(e.message),
+                };
+                if !live() {
+                    return;
+                }
+                match client {
+                    Ok(c) => {
+                        // Start a daemon only on open: once connected, a
+                        // stopped daemon was stopped on purpose.
+                        start = false;
+                        pump(c, &slot, &send, &live).await;
+                        if live() {
+                            send(Msg::Conn(ConnState::Disconnected(
+                                "the daemon closed the connection".into(),
+                            )));
+                        }
+                    }
+                    Err(e) => send(Msg::Conn(ConnState::Disconnected(e))),
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+    }
+
+    /// Use an existing client (an in-process engine in tests) instead of a
+    /// project's socket. Events are pumped as for a daemon.
+    pub fn attach(&self, client: Client) {
+        let generation = self.conn_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, wake) = self.sender();
+        let slot = self.client.clone();
+        let gens = self.conn_gen.clone();
+        self.rt.spawn(async move {
+            let send = |m: Msg| {
+                let _ = tx.send(m);
+                wake();
+            };
+            let live = || gens.load(Ordering::SeqCst) == generation;
+            pump(client, &slot, &send, &live).await;
+        });
+    }
+
+    /// Stop the connection loop and forget the client.
+    pub fn close(&self) {
+        self.conn_gen.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut c) = self.client.lock() {
+            *c = None;
+        }
+    }
+
+    /// Run one RPC off the UI thread and post its result.
+    pub fn call<F, Fut>(&self, op: &'static str, f: F)
+    where
+        F: FnOnce(Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Reply, ApiError>> + Send + 'static,
+    {
+        let (tx, wake) = self.sender();
+        let client = self.client.lock().ok().and_then(|c| c.clone());
+        let Some(client) = client else {
+            let _ = tx.send(Msg::Error {
+                op,
+                err: ApiError {
+                    code: "unavailable".into(),
+                    message: "not connected to a daemon".into(),
+                },
+            });
+            wake();
+            return;
+        };
+        self.rt.spawn(async move {
+            let msg = match f(client).await {
+                Ok(r) => Msg::Reply(r),
+                Err(err) => Msg::Error { op, err },
+            };
+            let _ = tx.send(msg);
+            wake();
+        });
+    }
+
+    pub fn status(&self) {
+        self.call("Status", |mut c| async move {
+            Ok(Reply::Status(
+                c.status(pb::StatusRequest {}).await?.into_inner(),
+            ))
+        });
+    }
+
+    pub fn proxy_status(&self) {
+        self.call("ProxyStatus", |mut c| async move {
+            Ok(Reply::Proxy(
+                c.proxy_status(pb::ProxyStatusRequest {})
+                    .await?
+                    .into_inner(),
+            ))
+        });
+    }
+
+    pub fn start_proxy(&self, listen: String) {
+        self.call("StartProxy", |mut c| async move {
+            let r = c
+                .start_proxy(pb::StartProxyRequest {
+                    listen,
+                    allow_remote: false,
+                })
+                .await?;
+            Ok(Reply::Proxy(r.into_inner()))
+        });
+    }
+
+    pub fn stop_proxy(&self) {
+        self.call("StopProxy", |mut c| async move {
+            Ok(Reply::Proxy(
+                c.stop_proxy(pb::StopProxyRequest {}).await?.into_inner(),
+            ))
+        });
+    }
+
+    /// Fetch the project CA over the API (never from the project directory)
+    /// and write it as PEM to `path`, a file on the app's machine.
+    pub fn export_ca(&self, path: PathBuf) {
+        self.call("CaCertificate", |mut c| async move {
+            let pem = c
+                .ca_certificate(pb::CaCertificateRequest {})
+                .await?
+                .into_inner()
+                .pem;
+            let p = path.clone();
+            tokio::task::spawn_blocking(move || std::fs::write(&p, pem))
+                .await
+                .map_err(|e| ApiError::local(e.to_string()))?
+                .map_err(|e| ApiError::local(format!("{}: {e}", path.display())))?;
+            Ok(Reply::Info(format!(
+                "CA certificate saved to {}",
+                path.display()
+            )))
+        });
+    }
+
+    pub fn query(&self, req: PageRequest) {
+        self.call("QueryFlows", |mut c| async move {
+            let r = c
+                .query_flows(pb::QueryFlowsRequest {
+                    query: req.query.clone(),
+                    limit: req.limit,
+                    after_id: req.after_id,
+                    oldest_first: req.oldest_first,
+                })
+                .await;
+            Ok(match r {
+                Ok(r) => Reply::Page(req, r.into_inner()),
+                Err(e) => Reply::PageError(req, e.into()),
+            })
+        });
+    }
+
+    /// Run `oxytalon init` in `project` (off the UI thread).
+    pub fn init_project(&self, project: PathBuf) {
+        let (tx, wake) = self.sender();
+        self.rt.spawn(async move {
+            let p = project.clone();
+            let r = tokio::task::spawn_blocking(move || crate::daemon::run_cli(&p, &["init"]))
+                .await
+                .map_err(|e| ApiError::local(e.to_string()))
+                .and_then(|r| r);
+            let _ = tx.send(match r {
+                Ok(()) => Msg::Reply(Reply::Initialised(project)),
+                Err(err) => Msg::Error { op: "init", err },
+            });
+            wake();
+        });
+    }
+
+    pub fn get_flow(&self, id: i64, offset: u64, max_bytes: u32, purpose: FlowPurpose) {
+        self.call("GetFlow", move |mut c| async move {
+            let r = c
+                .get_flow(pb::GetFlowRequest {
+                    id,
+                    max_bytes,
+                    offset,
+                })
+                .await?
+                .into_inner();
+            let flow = r
+                .flow
+                .ok_or_else(|| ApiError::local("GetFlow returned no flow"))?;
+            Ok(Reply::Flow(purpose, Box::new(flow)))
+        });
+    }
+
+    pub fn get_intercept(&self) {
+        self.call("GetIntercept", |mut c| async move {
+            Ok(Reply::Intercept(
+                c.get_intercept(pb::GetInterceptRequest {})
+                    .await?
+                    .into_inner(),
+            ))
+        });
+    }
+
+    pub fn set_intercept(&self, s: pb::InterceptSettings) {
+        self.call("SetIntercept", |mut c| async move {
+            Ok(Reply::Intercept(c.set_intercept(s).await?.into_inner()))
+        });
+    }
+
+    pub fn list_intercepted(&self) {
+        self.call("ListIntercepted", |mut c| async move {
+            let r = c.list_intercepted(pb::ListInterceptedRequest {}).await?;
+            Ok(Reply::InterceptList(r.into_inner().items))
+        });
+    }
+
+    pub fn get_intercepted(&self, id: u64) {
+        self.call("GetIntercepted", move |mut c| async move {
+            let r = c.get_intercepted(pb::GetInterceptedRequest { id }).await?;
+            Ok(Reply::InterceptItem(r.into_inner()))
+        });
+    }
+
+    /// Forward a held message: unchanged (`raw` unset) or as edited bytes.
+    pub fn forward(&self, id: u64, raw: Option<Vec<u8>>, update_content_length: bool) {
+        self.call("ForwardIntercepted", move |mut c| async move {
+            let edited = raw.is_some();
+            let r = c
+                .forward_intercepted(pb::ForwardInterceptedRequest {
+                    id,
+                    raw,
+                    update_content_length,
+                })
+                .await?;
+            Ok(Reply::Released(
+                r.into_inner(),
+                if edited {
+                    "forwarded_edited"
+                } else {
+                    "forwarded"
+                },
+            ))
+        });
+    }
+
+    pub fn drop_held(&self, id: u64) {
+        self.call("DropIntercepted", move |mut c| async move {
+            let r = c
+                .drop_intercepted(pb::DropInterceptedRequest { id })
+                .await?;
+            Ok(Reply::Released(r.into_inner(), "dropped"))
+        });
+    }
+
+    pub fn list_replay(&self) {
+        self.call("ListReplaySessions", |mut c| async move {
+            let r = c
+                .list_replay_sessions(pb::ListReplaySessionsRequest {})
+                .await?;
+            Ok(Reply::ReplaySessions(r.into_inner().sessions))
+        });
+    }
+
+    pub fn create_replay(&self, flow_id: i64) {
+        self.call("CreateReplaySession", move |mut c| async move {
+            let r = c
+                .create_replay_session(pb::CreateReplaySessionRequest {
+                    name: String::new(),
+                    source: Some(pb::create_replay_session_request::Source::FlowId(flow_id)),
+                })
+                .await?;
+            let s = r
+                .into_inner()
+                .session
+                .ok_or_else(|| ApiError::local("no session in reply"))?;
+            Ok(Reply::ReplayCreated(s))
+        });
+    }
+
+    pub fn get_replay(&self, id: i64) {
+        self.call("GetReplaySession", move |mut c| async move {
+            let r = c
+                .get_replay_session(pb::GetReplaySessionRequest {
+                    session: id.to_string(),
+                })
+                .await?;
+            Ok(Reply::ReplaySession(Box::new(r.into_inner())))
+        });
+    }
+
+    pub fn save_replay(&self, id: i64, request: Vec<u8>) {
+        self.call("UpdateReplaySession", move |mut c| async move {
+            let s = update_request(&mut c, id, request).await?;
+            Ok(Reply::ReplaySaved(s))
+        });
+    }
+
+    pub fn delete_replay(&self, id: i64) {
+        self.call("DeleteReplaySession", move |mut c| async move {
+            c.delete_replay_session(pb::DeleteReplaySessionRequest {
+                session: id.to_string(),
+            })
+            .await?;
+            Ok(Reply::ReplayDeleted(id))
+        });
+    }
+
+    /// Send a session's request. With `request`, save those bytes first,
+    /// so what is sent is exactly what the editor shows.
+    pub fn send_replay(
+        &self,
+        id: i64,
+        request: Option<Vec<u8>>,
+        update_content_length: bool,
+        timeout_ms: u32,
+    ) {
+        self.call("SendReplay", move |mut c| async move {
+            if let Some(req) = request {
+                update_request(&mut c, id, req).await?;
+            }
+            let r = c
+                .send_replay(pb::SendReplayRequest {
+                    session: id.to_string(),
+                    update_content_length,
+                    timeout_ms,
+                    max_bytes: crate::state::VIEW_BYTES,
+                })
+                .await?;
+            Ok(Reply::ReplaySent(Box::new(r.into_inner())))
+        });
+    }
+
+    pub fn diff(&self, a: i64, b: i64, request: bool) {
+        self.call("DiffFlows", move |mut c| async move {
+            let r = c.diff_flows(pb::DiffFlowsRequest { a, b, request }).await?;
+            Ok(Reply::Diff(r.into_inner()))
+        });
+    }
+}
+
+async fn update_request(
+    c: &mut Client,
+    id: i64,
+    request: Vec<u8>,
+) -> Result<pb::ReplaySession, ApiError> {
+    let r = c
+        .update_replay_session(pb::UpdateReplaySessionRequest {
+            session: id.to_string(),
+            request: Some(request),
+            ..Default::default()
+        })
+        .await?;
+    r.into_inner()
+        .session
+        .ok_or_else(|| ApiError::local("no session in reply"))
+}
+
+/// Run `oxytalon status` (which starts the daemon), then connect, retrying
+/// while the daemon opens its socket. Local endpoints only.
+async fn start_daemon(endpoint: &Endpoint) -> Result<Client, ApiError> {
+    let Some(project) = endpoint.local_project() else {
+        return Err(ApiError::local("the app starts only local daemons"));
+    };
+    let p = project.to_path_buf();
+    tokio::task::spawn_blocking(move || crate::daemon::run_cli(&p, &["status"]))
+        .await
+        .map_err(|e| ApiError::local(e.to_string()))??;
+    let mut last = String::new();
+    for _ in 0..50 {
+        match endpoint.connect().await {
+            Ok(c) => return Ok(c),
+            Err(e) => last = e.message,
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(ApiError::local(format!(
+        "started a daemon but could not connect: {last}"
+    )))
+}
+
+/// Subscribe, publish the client, forward events until the stream ends.
+async fn pump(
+    mut client: Client,
+    slot: &Mutex<Option<Client>>,
+    send: &impl Fn(Msg),
+    live: &impl Fn() -> bool,
+) {
+    let mut stream = match client
+        .subscribe(pb::SubscribeRequest { flow_query: None })
+        .await
+    {
+        Ok(s) => s.into_inner(),
+        Err(e) => {
+            send(Msg::Error {
+                op: "Subscribe",
+                err: e.into(),
+            });
+            return;
+        }
+    };
+    // Subscribed before announcing the connection, so the snapshots the UI
+    // loads next cannot miss an event.
+    if let Ok(mut s) = slot.lock() {
+        *s = Some(client);
+    }
+    send(Msg::Conn(ConnState::Connected));
+    while live() {
+        match tokio::time::timeout(Duration::from_millis(500), stream.message()).await {
+            Err(_) => continue,
+            Ok(Ok(Some(ev))) => send(Msg::Event(ev)),
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => {
+                send(Msg::Error {
+                    op: "Subscribe",
+                    err: e.into(),
+                });
+                break;
+            }
+        }
+    }
+    if live()
+        && let Ok(mut s) = slot.lock()
+    {
+        *s = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_codes() {
+        let s = oxytalon_api::to_status(oxytalon_model::Error::new(
+            oxytalon_model::ErrorCode::OutOfScope,
+            "10.0.0.1 is not in scope",
+        ));
+        let e = ApiError::from_status(&s);
+        assert_eq!(e.code, "out_of_scope");
+        let e = ApiError::from_status(&Status::unavailable("gone"));
+        assert_eq!(e.code, "unavailable");
+        assert_eq!(e.to_string(), "[unavailable] gone");
+        let e = ApiError::from_status(&Status::failed_precondition("x"));
+        assert_eq!(e.code, "failed_precondition");
+    }
+
+    #[test]
+    fn query_error_position() {
+        let e = ApiError {
+            code: "invalid_argument".into(),
+            message: "invalid query at position 12: expected a value".into(),
+        };
+        assert_eq!(e.query_position(), Some(12));
+        assert_eq!(ApiError::local("x").query_position(), None);
+    }
+
+    #[test]
+    fn local_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Endpoint::local(dir.path());
+        assert!(e.can_start());
+        assert!(e.local_project().unwrap().is_absolute());
+        let b = Backend::new(|| {}).unwrap();
+        // No daemon: an error with a code, not a panic.
+        let err = b.block_on(e.connect()).unwrap_err();
+        assert_eq!(err.code, "not_found");
+    }
+
+    /// The endpoint is the one way to reach the daemon, and the app never
+    /// opens files in the daemon's project directory: the CA comes from
+    /// the `CaCertificate` RPC. Checked on the sources, so a later change
+    /// that bypasses either fails here.
+    #[test]
+    fn no_direct_connect_and_no_project_files() {
+        for (name, src) in [
+            ("app.rs", include_str!("app.rs")),
+            ("state.rs", include_str!("state.rs")),
+            ("editor.rs", include_str!("editor.rs")),
+            ("daemon.rs", include_str!("daemon.rs")),
+            ("config.rs", include_str!("config.rs")),
+            ("main.rs", include_str!("main.rs")),
+        ] {
+            assert!(
+                !src.contains("api::connect"),
+                "{name} dials the daemon directly"
+            );
+            for project_file in ["ca/ca.pem", "join(\"ca\")", "daemon.sock", "oxytalon.db"] {
+                assert!(!src.contains(project_file), "{name} touches {project_file}");
+            }
+        }
+        let me = include_str!("client.rs");
+        let calls = me.matches(concat!("oxytalon_api::", "connect(")).count();
+        assert_eq!(calls, 1, "only Endpoint::connect may call connect");
+    }
+
+    #[test]
+    fn calls_without_a_daemon_report_an_error() {
+        let b = Backend::new(|| {}).unwrap();
+        b.status();
+        match b.rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Msg::Error { op, err } => {
+                assert_eq!(op, "Status");
+                assert_eq!(err.code, "unavailable");
+            }
+            _ => panic!("expected an error"),
+        }
+    }
+}

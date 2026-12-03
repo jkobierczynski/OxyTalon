@@ -178,6 +178,7 @@ pub fn flow_summary_to_pb(f: FlowSummary) -> pb::FlowSummary {
         response_body_len: f.response_body_len,
         error: f.error,
         truncated: f.truncated,
+        http_version: f.http_version,
     }
 }
 

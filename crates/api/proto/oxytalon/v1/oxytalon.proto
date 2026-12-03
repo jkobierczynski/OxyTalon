@@ -279,6 +279,8 @@ message FlowSummary {
   optional uint64 response_body_len = 13;
   optional string error = 14;
   bool truncated = 15;
+  // "HTTP/1.0", "HTTP/1.1" or "HTTP/2".
+  string http_version = 16;
 }
 
 message GetFlowRequest {
