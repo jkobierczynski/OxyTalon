@@ -16,8 +16,17 @@ oxytalon-net = { path = "crates/net" }
 oxytalon-store = { path = "crates/store" }
 oxytalon-core = { path = "crates/core" }
 oxytalon-api = { path = "crates/api" }
+oxytalon-http = { path = "crates/http" }
+oxytalon-proxy = { path = "crates/proxy" }
 
 anyhow = "1"
+bytes = "1"
+h2 = "0.4"
+lz4_flex = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+# ring, not aws-lc-rs: no CMake or NASM needed, static musl builds stay simple.
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 hex = "0.4"
 hyper-util = { version = "0.1", features = ["tokio"] }

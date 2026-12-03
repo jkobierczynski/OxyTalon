@@ -316,6 +316,19 @@ impl Engine {
         Ok(())
     }
 
+    /// Store a captured flow and publish it on the event bus.
+    ///
+    /// Phase 1 contract: producers (the proxy first) call this for every
+    /// completed or failed exchange. The store implementation lands with the
+    /// flows work; until then this refuses.
+    pub fn record_flow(
+        &self,
+        flow: oxytalon_model::NewFlow,
+    ) -> Result<oxytalon_model::FlowId, Error> {
+        let _ = flow;
+        Err(Error::internal("flow storage is not implemented yet"))
+    }
+
     /// Resolve and check a target without connecting.
     pub async fn check(
         &self,

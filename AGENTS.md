@@ -12,7 +12,7 @@ Instructions for coding agents (Hermes, Claude Code, Codex, ...) and people. Rea
 - **Migrations are append-only.** Add a new entry to `MIGRATIONS` in `crates/store`; never edit one that has shipped.
 - **No `unsafe`** (denied workspace-wide).
 - **Licence is MIT OR Apache-2.0.** Never copy in code under GPL, LGPL, AGPL, MPL or other copyleft licences, and never add a dependency under one. Apache-2.0, MIT, BSD and ISC code is fine; keep its original notice and attribution in the file.
-- **No new dependencies without the maintainer's approval.** Prefer the ones already in the workspace `Cargo.toml`.
+- **No new dependencies without the maintainer's approval.** Prefer the ones already in the workspace `Cargo.toml`. Approved for phase 1 (3 December 2026): `rustls`, `tokio-rustls` (ring backend), `rcgen`, `h2`, `lz4_flex`, `bytes`.
 - **The control plane never uses HTTP on localhost** and never goes through a system proxy.
 - **Scope of the project:** find and demonstrate web vulnerabilities. No exploitation frameworks, C2 or post-exploitation tooling.
 
