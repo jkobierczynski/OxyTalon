@@ -41,4 +41,8 @@ Manual check: `export OXYTALON_PROJECT=/tmp/oxy && cargo run -- init && cargo ru
 
 Phase 0 (Spine) is complete: model, store, scope engine, connector, daemon, gRPC API on a Unix socket, CLI with daemon auto-start, `--oneshot` (same API, in-process engine), one engine per project (lock file `run/engine.lock`), system scope file re-read every 2 s, event bus, audit log.
 
-Next is phase 1 (see docs/design.md): `oxytalon-http` (tolerant HTTP/1.1 codec, raw and parsed views), `oxytalon-proxy` (listeners, CA, certificate minting, hook pipeline), flows and the content-addressed blob store, the flow query language, `oxytalon flows tail`.
+Phase 1 (see docs/design.md) is in progress.
+
+- Done: flow storage (migration 2: `flows` table, FTS5 trigram index `flows_fts`), the content-addressed blob store (`<project>/blobs/`, SHA-256 names, LZ4 frames, atomic writes, verified reads), the flow query language (`oxytalon_store::query`, grammar in its module docs), `Engine::record_flow` / `query_flows` / `get_flow` and the `FlowRecorded` event, the `QueryFlows` and `GetFlow` RPCs (plus `SubscribeRequest.flow_query`), and `oxytalon flows query|show|tail`.
+- In progress: `oxytalon-http` (tolerant HTTP/1.1 codec, raw and parsed views) and `oxytalon-proxy` (listeners, CA, certificate minting, hook pipeline). The proxy is the first producer of flows; until it lands, tests record flows through `Engine::record_flow`.
+- Flow queries run on their own read-only SQLite connection, so a slow query never blocks recording. Recorded flows are not written to the audit log (they are records of traffic, each with its origin).

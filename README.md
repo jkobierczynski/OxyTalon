@@ -29,9 +29,44 @@ oxytalon engagement new --name acme --allow '*.acme.test' --deny admin.acme.test
 oxytalon scope check https://www.acme.test/login   # per resolved address: allow or deny, and why
 oxytalon scope set-working --allow api.acme.test   # narrow focus; can never widen the engagement
 oxytalon events tail                            # live events, one JSON object per line
+oxytalon flows query 'status>=500'              # captured flows (see Flows below)
 oxytalon audit --verify                         # the engagement record, hash chain checked
 oxytalon stop
 ```
+
+### Flows
+
+Every captured request and its response is a *flow*. Heads and metadata live in `project.db`; bodies live in `blobs/`, named by SHA-256, LZ4-compressed, stored once however often they occur, and checked against their name on every read.
+
+```
+oxytalon flows query 'host:api.acme.test AND status>=500 AND resp.body~"stack trace"'
+oxytalon flows query --limit 20 --after 1234     # page on: newest first, ids below 1234
+oxytalon flows show 1234                          # metadata, heads and bodies, each cut at 64 KiB
+oxytalon flows show 1234 --raw response | file -    # exactly the captured bytes
+oxytalon flows tail 'status>=500'                 # matching new flows, one JSON object per line
+```
+
+`flows show` never returns unbounded output: each head and body is cut at `--max-bytes` (default 64 KiB) and says how many bytes it has and whether it was cut. `--raw` is the exception: it writes the whole message, as captured, and nothing else.
+
+### Query language
+
+The same filter language is used by the CLI, the API (`QueryFlows`, `Subscribe`), the desktop app and agents.
+
+| Field | Meaning | Operators |
+| --- | --- | --- |
+| `id`, `port`, `status` | integers | `:` `=` `!=` `>` `>=` `<` `<=` |
+| `host`, `scheme`, `content_type` | text, compared case-insensitively; `content_type` is the response media type (`application/json`) | `:` `=` `!=` `~` `!~` |
+| `method`, `path`, `target`, `origin`, `ip`, `error` | text; `path` is the target before `?`; `origin` is `user:NAME`, `agent:NAME` or `system` | `:` `=` `!=` `~` `!~` |
+| `req.head`, `resp.head`, `req.body`, `resp.body` | raw bytes | `~` `!~` |
+
+- `:` is equality where `*` matches anything (`host:*.acme.test`); `=` is exact equality.
+- `~` is "contains", case-insensitive (`path~admin`); `!~` and `!=` are the negations of `~` and `=`.
+- A missing value (no status, no response, no error) fails every comparison, so `status!=200` includes flows with no response.
+- Combine with `AND`, `OR`, `NOT` and parentheses. `AND` binds tighter than `OR`; terms next to each other are ANDed. Keywords are upper case.
+- Quote values with spaces or special characters: `resp.body~"stack trace"`, `target~"a \"quoted\" word"`.
+- A bare word or quoted string is a full-text search over host, target, error, heads and text bodies (text-like content type, up to 1 MiB, no content encoding): `password`, `"internal server error"`. Use `req.body~` or `resp.body~` to search any body, binary included.
+- Body and head searches use an SQLite FTS5 trigram index to narrow and then check the stored bytes, so results are exact. Bodies are searched as captured: chunked framing and gzip are not undone yet.
+- A syntax error names its position: `invalid query at position 16: unknown field "hots"`.
 
 For CI and containers, `--oneshot` runs the engine inside the CLI process for one command and exits, with the same API and the same checks: `oxytalon --oneshot scope check https://www.acme.test`. Only one engine (daemon or one-shot) can own a project at a time.
 
@@ -69,8 +104,8 @@ Scope file format (`--scope-file`, `-` for stdin):
 | --- | --- |
 | `crates/model` | Scope, origin and error types. No I/O. |
 | `crates/net` | The one outbound connector: resolve, check scope per address, dial only checked addresses. |
-| `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log. |
-| `crates/core` | The engine: live scope, event bus, audit. Knows nothing about interfaces. |
+| `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language. |
+| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries. Knows nothing about interfaces. |
 | `crates/api` | gRPC schema (`proto/`), server on a Unix socket, client. Translation only. |
 | `crates/oxytalon` | The binary: daemon and CLI. |
 

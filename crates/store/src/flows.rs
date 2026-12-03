@@ -1,0 +1,1112 @@
+//! Flow storage: metadata and heads in `project.db`, bodies in the blob
+//! store, searchable text in the `flows_fts` trigram index.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::net::IpAddr;
+use std::path::Path;
+
+use oxytalon_model::{
+    CapturedMessage, Error, ErrorCode, FlowId, HttpVersion, NewFlow, Origin, Scheme, TlsInfo,
+};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
+
+use crate::blob::BlobStore;
+use crate::query::{self, Atom, Bytes, Compiled, Query, Side};
+use crate::{DB_FILE, Store, db_err};
+
+/// Bodies larger than this (decoded) are not put in the full-text index.
+pub const FTS_BODY_MAX: usize = 1 << 20;
+/// Text fields in a [`FlowSummary`] are cut to this many bytes.
+pub const SUMMARY_TEXT_MAX: usize = 2048;
+
+pub(crate) const MIGRATION: &str = r#"
+CREATE TABLE flows (
+    id                  INTEGER PRIMARY KEY,
+    origin              TEXT NOT NULL,
+    scheme              TEXT NOT NULL,
+    host                TEXT NOT NULL,
+    port                INTEGER NOT NULL,
+    ip                  TEXT,
+    http_version        TEXT NOT NULL,
+    method              TEXT NOT NULL,
+    target              TEXT NOT NULL,
+    path                TEXT NOT NULL,
+    status              INTEGER,
+    started_ms          INTEGER NOT NULL,
+    ttfb_ms             INTEGER,
+    duration_ms         INTEGER,
+    tls                 INTEGER NOT NULL,
+    tls_sni             TEXT,
+    tls_version         TEXT,
+    tls_cipher          TEXT,
+    tls_alpn            TEXT,
+    error               TEXT,
+    req_head            BLOB NOT NULL,
+    req_content_type    TEXT,
+    req_body_len        INTEGER NOT NULL,
+    req_body_hash       TEXT,
+    req_body_truncated  INTEGER NOT NULL,
+    req_body_indexed    INTEGER NOT NULL,
+    has_response        INTEGER NOT NULL,
+    resp_head           BLOB,
+    resp_content_type   TEXT,
+    resp_body_len       INTEGER NOT NULL,
+    resp_body_hash      TEXT,
+    resp_body_truncated INTEGER NOT NULL,
+    resp_body_indexed   INTEGER NOT NULL
+);
+CREATE INDEX flows_host ON flows (lower(host));
+CREATE INDEX flows_status ON flows (status);
+CREATE INDEX flows_started ON flows (started_ms);
+-- Contentless: the index only narrows; matches are confirmed against the
+-- stored heads and blobs, so nothing is stored twice.
+CREATE VIRTUAL TABLE flows_fts USING fts5 (
+    host, target, req_head, resp_head, req_body, resp_body,
+    content = '', tokenize = 'trigram'
+);
+"#;
+
+/// One row of a flow listing. Text fields are cut to [`SUMMARY_TEXT_MAX`]
+/// bytes; `truncated` says whether any was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FlowSummary {
+    pub id: i64,
+    pub origin: String,
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub method: String,
+    pub path: String,
+    pub target: String,
+    pub status: Option<u16>,
+    pub started_ms: i64,
+    pub duration_ms: Option<i64>,
+    /// Response media type.
+    pub content_type: Option<String>,
+    pub response_body_len: Option<u64>,
+    pub error: Option<String>,
+    pub truncated: bool,
+}
+
+/// A message as stored: the head, and a reference to the body blob.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StoredMessage {
+    #[serde(skip)]
+    pub head: Vec<u8>,
+    /// Media type from the `Content-Type` header, lower case, without parameters.
+    pub content_type: Option<String>,
+    pub body_len: u64,
+    /// SHA-256 of the body; `None` for an empty body.
+    pub body_hash: Option<String>,
+    /// The producer cut the body at its capture limit.
+    pub body_truncated: bool,
+}
+
+/// A stored flow without its bodies (see [`FlowReader::body`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FlowRecord {
+    pub id: FlowId,
+    pub origin: Origin,
+    pub scheme: Scheme,
+    pub host: String,
+    pub port: u16,
+    pub ip: Option<IpAddr>,
+    pub http_version: HttpVersion,
+    pub method: String,
+    pub target: String,
+    pub path: String,
+    pub status: Option<u16>,
+    pub started_ms: i64,
+    pub ttfb_ms: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub tls: Option<TlsInfo>,
+    pub error: Option<String>,
+    pub request: StoredMessage,
+    pub response: Option<StoredMessage>,
+}
+
+/// Which page of results to return.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Page {
+    /// Only flows after this id in the listing order (keyset paging).
+    pub after: Option<i64>,
+    pub limit: usize,
+    /// Oldest first instead of the default newest first.
+    pub oldest_first: bool,
+}
+
+/// `target` up to the query string, with an absolute-form prefix
+/// (`http://host:port`) removed.
+pub fn path_of(target: &str) -> &str {
+    let mut t = target;
+    let lower = t.get(..8).unwrap_or(t).to_ascii_lowercase();
+    if let Some(n) = ["http://", "https://"]
+        .iter()
+        .find(|p| lower.starts_with(*p))
+        .map(|p| p.len())
+    {
+        t = &t[n..];
+        t = t.find(['/', '?', '#']).map_or("/", |i| &t[i..]);
+        if !t.starts_with('/') {
+            t = "/";
+        }
+    }
+    let end = t.find(['?', '#']).unwrap_or(t.len());
+    &t[..end]
+}
+
+/// The first value of header `name` in a head, by a cheap line scan.
+fn header<'a>(head: &'a [u8], name: &str) -> Option<&'a [u8]> {
+    for line in head.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            break;
+        }
+        if line.len() > name.len()
+            && line[name.len()] == b':'
+            && line[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+        {
+            return Some(line[name.len() + 1..].trim_ascii());
+        }
+    }
+    None
+}
+
+/// Media type of a head's `Content-Type`, lower case, without parameters.
+pub fn content_type(head: &[u8]) -> Option<String> {
+    let v = header(head, "content-type")?;
+    let essence = v.split(|b| *b == b';').next().unwrap_or(v).trim_ascii();
+    (!essence.is_empty()).then(|| String::from_utf8_lossy(essence).to_ascii_lowercase())
+}
+
+fn is_text_type(ct: &str) -> bool {
+    ct.starts_with("text/")
+        || ct.ends_with("+json")
+        || ct.ends_with("+xml")
+        || matches!(
+            ct,
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/x-javascript"
+                | "application/ecmascript"
+                | "application/x-www-form-urlencoded"
+                | "application/graphql"
+                | "application/x-ndjson"
+                | "application/jsonl"
+                | "application/csp-report"
+        )
+}
+
+/// Whether a body goes into the full-text index: text-like content type (or
+/// none, and the body is clean UTF-8), no content encoding, at most [`FTS_BODY_MAX`].
+fn indexable(head: &[u8], ct: Option<&str>, body: &[u8]) -> bool {
+    if body.is_empty() || body.len() > FTS_BODY_MAX {
+        return false;
+    }
+    if header(head, "content-encoding").is_some_and(|v| !v.eq_ignore_ascii_case(b"identity")) {
+        return false;
+    }
+    match ct {
+        Some(ct) => is_text_type(ct),
+        None => std::str::from_utf8(body).is_ok_and(|s| !s.contains('\0')),
+    }
+}
+
+struct Prepared<'a> {
+    msg: &'a CapturedMessage,
+    content_type: Option<String>,
+    hash: Option<String>,
+    text: Option<String>,
+}
+
+fn prepare<'a>(blobs: &BlobStore, msg: &'a CapturedMessage) -> Result<Prepared<'a>, Error> {
+    let content_type = content_type(&msg.head);
+    let hash = if msg.body.is_empty() {
+        None
+    } else {
+        Some(blobs.put(&msg.body)?)
+    };
+    let text = indexable(&msg.head, content_type.as_deref(), &msg.body)
+        .then(|| String::from_utf8_lossy(&msg.body).into_owned());
+    Ok(Prepared {
+        msg,
+        content_type,
+        hash,
+        text,
+    })
+}
+
+impl Store {
+    /// Store a flow: bodies into the blob store first, then metadata, heads and
+    /// index entries in one transaction.
+    pub fn insert_flow(&mut self, f: &NewFlow) -> Result<FlowId, Error> {
+        let blobs = BlobStore::new(&self.dir);
+        let req = prepare(&blobs, &f.request)?;
+        let resp = f
+            .response
+            .as_ref()
+            .map(|m| prepare(&blobs, m))
+            .transpose()?;
+        let tls = f.tls.as_ref();
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO flows (origin, scheme, host, port, ip, http_version, method, target, path,
+                status, started_ms, ttfb_ms, duration_ms, tls, tls_sni, tls_version, tls_cipher,
+                tls_alpn, error, req_head, req_content_type, req_body_len, req_body_hash,
+                req_body_truncated, req_body_indexed, has_response, resp_head, resp_content_type,
+                resp_body_len, resp_body_hash, resp_body_truncated, resp_body_indexed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
+            params![
+                f.origin.to_string(),
+                f.scheme.as_str(),
+                f.host,
+                f.port,
+                f.ip.map(|ip| ip.to_string()),
+                f.http_version.as_str(),
+                f.method,
+                f.target,
+                path_of(&f.target),
+                f.status,
+                f.started_ms,
+                f.ttfb_ms,
+                f.duration_ms,
+                tls.is_some(),
+                tls.and_then(|t| t.sni.as_deref()),
+                tls.and_then(|t| t.version.as_deref()),
+                tls.and_then(|t| t.cipher.as_deref()),
+                tls.and_then(|t| t.alpn.as_deref()),
+                f.error,
+                req.msg.head,
+                req.content_type,
+                req.msg.body.len() as i64,
+                req.hash,
+                req.msg.body_truncated,
+                req.text.is_some(),
+                resp.is_some(),
+                resp.as_ref().map(|r| &r.msg.head),
+                resp.as_ref().and_then(|r| r.content_type.as_deref()),
+                resp.as_ref().map_or(0, |r| r.msg.body.len() as i64),
+                resp.as_ref().and_then(|r| r.hash.as_deref()),
+                resp.as_ref().is_some_and(|r| r.msg.body_truncated),
+                resp.as_ref().is_some_and(|r| r.text.is_some()),
+            ],
+        )
+        .map_err(db_err)?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO flows_fts (rowid, host, target, req_head, resp_head, req_body, resp_body)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                f.host,
+                f.target,
+                String::from_utf8_lossy(&f.request.head),
+                resp.as_ref().map(|r| String::from_utf8_lossy(&r.msg.head)),
+                req.text,
+                resp.as_ref().and_then(|r| r.text.as_deref()),
+            ],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(FlowId(id))
+    }
+
+    /// A read-only view of flows on its own connection, so long queries do
+    /// not hold up writers (the database is in WAL mode).
+    pub fn flow_reader(&self) -> Result<FlowReader, Error> {
+        FlowReader::open(&self.dir)
+    }
+}
+
+/// Reads and queries flows.
+pub struct FlowReader {
+    conn: Connection,
+    blobs: BlobStore,
+}
+
+const SUMMARY_COLS: &str = "id, origin, scheme, host, port, method, path, target, status, \
+    started_ms, duration_ms, resp_content_type, has_response, resp_body_len, error";
+const N_SUMMARY: usize = 15;
+const CONFIRM_COLS: &str =
+    "req_head, resp_head, req_body_hash, resp_body_hash, req_body_indexed, resp_body_indexed";
+
+fn cut(s: String, truncated: &mut bool) -> String {
+    if s.len() <= SUMMARY_TEXT_MAX {
+        return s;
+    }
+    *truncated = true;
+    let mut end = SUMMARY_TEXT_MAX;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+fn summary(r: &Row<'_>) -> rusqlite::Result<FlowSummary> {
+    let mut truncated = false;
+    let mut t = |s: String| cut(s, &mut truncated);
+    let s = FlowSummary {
+        id: r.get(0)?,
+        origin: t(r.get(1)?),
+        scheme: r.get(2)?,
+        host: t(r.get(3)?),
+        port: r.get(4)?,
+        method: t(r.get(5)?),
+        path: t(r.get(6)?),
+        target: t(r.get(7)?),
+        status: r.get(8)?,
+        started_ms: r.get(9)?,
+        duration_ms: r.get(10)?,
+        content_type: r.get::<_, Option<String>>(11)?.map(&mut t),
+        response_body_len: r.get::<_, bool>(12)?.then(|| len(r, 13)).transpose()?,
+        error: r.get::<_, Option<String>>(14)?.map(&mut t),
+        truncated: false,
+    };
+    Ok(FlowSummary { truncated, ..s })
+}
+
+fn len(r: &Row<'_>, i: usize) -> rusqlite::Result<u64> {
+    Ok(r.get::<_, i64>(i)?.max(0) as u64)
+}
+
+fn parse_origin(s: &str) -> Origin {
+    match s.split_once(':') {
+        Some(("user", n)) => Origin::User(n.into()),
+        Some(("agent", n)) => Origin::Agent(n.into()),
+        _ if s == "system" => Origin::System,
+        _ => Origin::User(s.into()),
+    }
+}
+
+fn corrupt(what: &str, v: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        0,
+        rusqlite::types::Type::Text,
+        format!("stored {what} {v:?} is not valid").into(),
+    )
+}
+
+impl FlowReader {
+    pub fn open(project: &Path) -> Result<Self, Error> {
+        let conn = Connection::open_with_flags(
+            project.join(DB_FILE),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(db_err)?;
+        conn.execute_batch("PRAGMA busy_timeout=5000;")
+            .map_err(db_err)?;
+        Ok(Self {
+            conn,
+            blobs: BlobStore::new(project),
+        })
+    }
+
+    /// A body by its digest, checked against it.
+    pub fn body(&self, hash: Option<&str>) -> Result<Vec<u8>, Error> {
+        match hash {
+            None => Ok(Vec::new()),
+            Some(h) => self.blobs.get(h),
+        }
+    }
+
+    pub fn flow(&self, id: i64) -> Result<FlowRecord, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, origin, scheme, host, port, ip, http_version, method, target, path,
+                    status, started_ms, ttfb_ms, duration_ms, tls, tls_sni, tls_version, tls_cipher,
+                    tls_alpn, error, req_head, req_content_type, req_body_len, req_body_hash,
+                    req_body_truncated, has_response, resp_head, resp_content_type, resp_body_len,
+                    resp_body_hash, resp_body_truncated
+                 FROM flows WHERE id = ?1",
+                [id],
+                |r| {
+                    let scheme: String = r.get(2)?;
+                    let ip: Option<String> = r.get(5)?;
+                    let version: String = r.get(6)?;
+                    Ok(FlowRecord {
+                        id: FlowId(r.get(0)?),
+                        origin: parse_origin(&r.get::<_, String>(1)?),
+                        scheme: match scheme.as_str() {
+                            "http" => Scheme::Http,
+                            "https" => Scheme::Https,
+                            _ => return Err(corrupt("scheme", &scheme)),
+                        },
+                        host: r.get(3)?,
+                        port: r.get(4)?,
+                        ip: ip
+                            .map(|s| s.parse().map_err(|_| corrupt("ip", &s)))
+                            .transpose()?,
+                        http_version: match version.as_str() {
+                            "HTTP/1.0" => HttpVersion::Http10,
+                            "HTTP/1.1" => HttpVersion::Http11,
+                            "HTTP/2" => HttpVersion::Http2,
+                            _ => return Err(corrupt("http version", &version)),
+                        },
+                        method: r.get(7)?,
+                        target: r.get(8)?,
+                        path: r.get(9)?,
+                        status: r.get(10)?,
+                        started_ms: r.get(11)?,
+                        ttfb_ms: r.get(12)?,
+                        duration_ms: r.get(13)?,
+                        tls: r
+                            .get::<_, bool>(14)?
+                            .then(|| {
+                                Ok::<_, rusqlite::Error>(TlsInfo {
+                                    sni: r.get(15)?,
+                                    version: r.get(16)?,
+                                    cipher: r.get(17)?,
+                                    alpn: r.get(18)?,
+                                })
+                            })
+                            .transpose()?,
+                        error: r.get(19)?,
+                        request: StoredMessage {
+                            head: r.get(20)?,
+                            content_type: r.get(21)?,
+                            body_len: len(r, 22)?,
+                            body_hash: r.get(23)?,
+                            body_truncated: r.get(24)?,
+                        },
+                        response: r
+                            .get::<_, bool>(25)?
+                            .then(|| {
+                                Ok::<_, rusqlite::Error>(StoredMessage {
+                                    head: r.get(26)?,
+                                    content_type: r.get(27)?,
+                                    body_len: len(r, 28)?,
+                                    body_hash: r.get(29)?,
+                                    body_truncated: r.get(30)?,
+                                })
+                            })
+                            .transpose()?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("no flow with id {id}")))
+    }
+
+    /// Flows matching `q`, one page.
+    pub fn query(&self, q: &Query, page: Page) -> Result<Vec<FlowSummary>, Error> {
+        let c = query::compile(q)?;
+        self.run(&c, page, None)
+    }
+
+    /// Whether flow `id` matches `q` (for filtered live tails).
+    pub fn matches(&self, q: &Query, id: i64) -> Result<bool, Error> {
+        let c = query::compile(q)?;
+        let page = Page {
+            after: None,
+            limit: 1,
+            oldest_first: false,
+        };
+        Ok(!self.run(&c, page, Some(id))?.is_empty())
+    }
+
+    fn run(&self, c: &Compiled, page: Page, only: Option<i64>) -> Result<Vec<FlowSummary>, Error> {
+        if page.limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut params = c.params.clone();
+        let mut param = |v: SqlValue| {
+            params.push(v);
+            format!("?{}", params.len())
+        };
+        let mut filter = c.candidates();
+        if let Some(after) = page.after {
+            let op = if page.oldest_first { ">" } else { "<" };
+            filter = format!("{filter} AND id {op} {}", param(SqlValue::Integer(after)));
+        }
+        if let Some(id) = only {
+            filter = format!("{filter} AND id = {}", param(SqlValue::Integer(id)));
+        }
+        let order = if page.oldest_first { "ASC" } else { "DESC" };
+        let exact = c.exact();
+        let sql = if exact {
+            let limit = param(SqlValue::Integer(page.limit as i64));
+            format!(
+                "SELECT {SUMMARY_COLS} FROM flows WHERE {filter} ORDER BY id {order} LIMIT {limit}"
+            )
+        } else {
+            // Candidates stream in order; each is confirmed until the page is full.
+            let atoms: Vec<String> = c
+                .atoms
+                .iter()
+                .map(|a| match a {
+                    Atom::Sql(s) => s.clone(),
+                    Atom::Contains { .. } => "NULL".into(),
+                })
+                .collect();
+            format!(
+                "SELECT {SUMMARY_COLS}, {CONFIRM_COLS}, {} FROM flows WHERE {filter} ORDER BY id {order}",
+                atoms.join(", ")
+            )
+        };
+        let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
+        // Bind by index: a parameter can be absent from the final SQL (a byte
+        // condition under NOT has no candidate filter), and `?N` keeps the rest stable.
+        for (i, v) in params.iter().enumerate() {
+            let name = format!("?{}", i + 1);
+            if let Some(idx) = stmt.parameter_index(&name).map_err(db_err)? {
+                stmt.raw_bind_parameter(idx, v).map_err(db_err)?;
+            }
+        }
+        let mut rows = stmt.raw_query();
+        let mut out = Vec::new();
+        while let Some(r) = rows.next().map_err(db_err)? {
+            if !exact && !self.confirm(c, r)? {
+                continue;
+            }
+            out.push(summary(r).map_err(db_err)?);
+            if out.len() >= page.limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Evaluate the whole query on one candidate row, reading bodies as needed.
+    fn confirm(&self, c: &Compiled, r: &Row<'_>) -> Result<bool, Error> {
+        let mut bodies: HashMap<Side, Vec<u8>> = HashMap::new();
+        let side_ix = |s: Side| match s {
+            Side::Request => 0,
+            Side::Response => 1,
+        };
+        c.eval(&mut |i| match &c.atoms[i] {
+            Atom::Sql(_) => r.get::<_, bool>(N_SUMMARY + 6 + i).map_err(db_err),
+            Atom::Contains { bytes, needle, .. } => {
+                let (side, text_only) = match *bytes {
+                    Bytes::Head(s) => {
+                        let head: Option<Vec<u8>> =
+                            r.get(N_SUMMARY + side_ix(s)).map_err(db_err)?;
+                        return Ok(query::contains_ci(&head.unwrap_or_default(), needle));
+                    }
+                    Bytes::Body(s) => (s, false),
+                    Bytes::TextBody(s) => (s, true),
+                };
+                if text_only
+                    && !r
+                        .get::<_, bool>(N_SUMMARY + 4 + side_ix(side))
+                        .map_err(db_err)?
+                {
+                    return Ok(false);
+                }
+                let body = match bodies.entry(side) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => {
+                        let hash: Option<String> =
+                            r.get(N_SUMMARY + 2 + side_ix(side)).map_err(db_err)?;
+                        e.insert(self.body(hash.as_deref()).map_err(|e| {
+                            let id: i64 = r.get(0).unwrap_or_default();
+                            Error::internal(format!("flow {id}: {}", e.message))
+                        })?)
+                    }
+                };
+                Ok(query::contains_ci(body, needle))
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blob::digest;
+
+    fn msg(head: &str, body: &[u8]) -> CapturedMessage {
+        CapturedMessage {
+            head: head.as_bytes().to_vec(),
+            body: body.to_vec(),
+            body_truncated: false,
+        }
+    }
+
+    fn flow(host: &str, target: &str, status: Option<u16>, resp: Option<(&str, &[u8])>) -> NewFlow {
+        NewFlow {
+            origin: Origin::User("tester".into()),
+            scheme: Scheme::Https,
+            host: host.into(),
+            port: 443,
+            ip: Some("93.184.216.34".parse().unwrap()),
+            http_version: HttpVersion::Http11,
+            method: "GET".into(),
+            target: target.into(),
+            request: msg(
+                &format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nCookie: session=abc\r\n\r\n"),
+                b"",
+            ),
+            status,
+            response: resp.map(|(ct, body)| {
+                msg(
+                    &format!(
+                        "HTTP/1.1 {} X\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n\r\n",
+                        status.unwrap_or(200),
+                        body.len()
+                    ),
+                    body,
+                )
+            }),
+            started_ms: 1_700_000_000_000,
+            ttfb_ms: Some(5),
+            duration_ms: Some(9),
+            tls: Some(TlsInfo {
+                sni: Some(host.into()),
+                version: Some("TLSv1_3".into()),
+                cipher: None,
+                alpn: Some("http/1.1".into()),
+            }),
+            error: None,
+        }
+    }
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::create(dir.path()).unwrap();
+        (dir, s)
+    }
+
+    const ALL: Page = Page {
+        after: None,
+        limit: 1000,
+        oldest_first: true,
+    };
+
+    fn ids(r: &FlowReader, q: &str) -> Vec<i64> {
+        let q = Query::parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
+        r.query(&q, ALL)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .into_iter()
+            .map(|f| f.id)
+            .collect()
+    }
+
+    #[test]
+    fn round_trip() {
+        let (dir, mut s) = store();
+        let mut f = flow(
+            "API.acme.test",
+            "/v1/users?id=1",
+            Some(200),
+            Some(("application/json; charset=utf-8", b"{\"ok\":true}")),
+        );
+        f.request.body = vec![0, 159, 146, 150, 255];
+        f.request.body_truncated = true;
+        f.ip = Some("::1".parse().unwrap());
+        f.http_version = HttpVersion::Http2;
+        f.origin = Origin::Agent("recon:1".into());
+        let id = s.insert_flow(&f).unwrap();
+        let r = s.flow_reader().unwrap();
+        let got = r.flow(id.0).unwrap();
+        assert_eq!(got.origin, f.origin);
+        assert_eq!(got.ip, f.ip);
+        assert_eq!(got.http_version, HttpVersion::Http2);
+        assert_eq!(got.path, "/v1/users");
+        assert_eq!(got.tls, f.tls);
+        assert_eq!(got.request.head, f.request.head);
+        assert!(got.request.body_truncated);
+        assert_eq!(
+            got.request.body_hash.as_deref(),
+            Some(digest(&f.request.body).as_str())
+        );
+        assert_eq!(
+            r.body(got.request.body_hash.as_deref()).unwrap(),
+            f.request.body
+        );
+        let resp = got.response.unwrap();
+        assert_eq!(resp.content_type.as_deref(), Some("application/json"));
+        assert_eq!(resp.head, f.response.as_ref().unwrap().head);
+        assert_eq!(r.body(resp.body_hash.as_deref()).unwrap(), b"{\"ok\":true}");
+        assert_eq!(r.flow(99).unwrap_err().code, ErrorCode::NotFound);
+
+        // No response, no TLS, empty bodies: no blobs.
+        let mut f2 = flow("a.test", "http://a.test:8080", None, None);
+        f2.tls = None;
+        f2.error = Some("connection refused".into());
+        let id2 = s.insert_flow(&f2).unwrap();
+        let got = r.flow(id2.0).unwrap();
+        assert!(got.response.is_none() && got.tls.is_none());
+        assert_eq!(got.path, "/");
+        assert_eq!(got.request.body_hash, None);
+        drop(r);
+        drop(s);
+        // Reopening keeps everything.
+        let s = Store::open(dir.path()).unwrap();
+        let r = s.flow_reader().unwrap();
+        let list = r.query(&Query::all(), ALL).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].content_type.as_deref(), Some("application/json"));
+        assert_eq!(list[0].response_body_len, Some(11));
+        assert_eq!(list[1].response_body_len, None);
+        assert_eq!(list[1].error.as_deref(), Some("connection refused"));
+    }
+
+    #[test]
+    fn identical_bodies_share_one_blob() {
+        let (dir, mut s) = store();
+        let body = b"<html>same page</html>";
+        s.insert_flow(&flow("a.test", "/1", Some(200), Some(("text/html", body))))
+            .unwrap();
+        s.insert_flow(&flow("b.test", "/2", Some(200), Some(("text/html", body))))
+            .unwrap();
+        let files: Vec<_> = walk(&dir.path().join("blobs"));
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(files[0].ends_with(digest(body)));
+    }
+
+    fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn corrupt_or_missing_blob_is_an_error() {
+        let (dir, mut s) = store();
+        let body = b"stack trace: at com.acme.Foo";
+        let id = s
+            .insert_flow(&flow("a.test", "/", Some(500), Some(("text/plain", body))))
+            .unwrap();
+        let r = s.flow_reader().unwrap();
+        let path = walk(&dir.path().join("blobs")).pop().unwrap();
+        let mut raw = std::fs::read(&path).unwrap();
+        let n = raw.len();
+        raw[n - 6] ^= 0xff;
+        std::fs::write(&path, &raw).unwrap();
+        let hash = r.flow(id.0).unwrap().response.unwrap().body_hash;
+        assert_eq!(
+            r.body(hash.as_deref()).unwrap_err().code,
+            ErrorCode::Internal
+        );
+        // A query that must read the body reports it instead of guessing.
+        let e = r
+            .query(&Query::parse("resp.body~\"stack trace\"").unwrap(), ALL)
+            .unwrap_err();
+        assert!(e.message.contains("flow 1"), "{}", e.message);
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            r.body(hash.as_deref())
+                .unwrap_err()
+                .message
+                .contains("missing")
+        );
+        // Metadata-only queries still work.
+        assert_eq!(ids(&r, "status=500"), [1]);
+    }
+
+    #[test]
+    fn migrates_a_phase_0_database() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(dir.path().join(DB_FILE)).unwrap();
+            conn.execute_batch(crate::MIGRATIONS[0]).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO engagements (created_ms, name, scope_json, created_by) VALUES (1, 'old', '{\"allow\":[{\"host\":\"a.test\"}]}', 'user:x')",
+                [],
+            )
+            .unwrap();
+        }
+        let mut s = Store::open(dir.path()).unwrap();
+        let v: i64 = s
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v as usize, crate::MIGRATIONS.len());
+        assert_eq!(s.current_engagement().unwrap().unwrap().name, "old");
+        // Triggers from migration 1 still hold.
+        assert!(s.conn.execute("DELETE FROM engagements", []).is_err());
+        s.insert_flow(&flow("a.test", "/", Some(200), None))
+            .unwrap();
+        assert_eq!(ids(&s.flow_reader().unwrap(), "host:a.test"), [1]);
+    }
+
+    #[test]
+    fn fts5_trigram_is_available() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE t USING fts5(x, tokenize='trigram'); INSERT INTO t VALUES ('Hello World');",
+        )
+        .unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM t WHERE t MATCH '\"LO WOR\"'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    fn corpus() -> (tempfile::TempDir, Store) {
+        let (dir, mut s) = store();
+        let big = {
+            let mut b = vec![b'x'; FTS_BODY_MAX + 10];
+            b.extend_from_slice(b"needle-in-big");
+            b
+        };
+        let flows = vec![
+            // 1
+            flow(
+                "api.acme.test",
+                "/login?next=/",
+                Some(200),
+                Some(("text/html", b"<h1>Welcome</h1>")),
+            ),
+            // 2
+            flow(
+                "api.acme.test",
+                "/v1/err",
+                Some(500),
+                Some(("application/json", b"{\"e\":\"Stack Trace: NullPointer\"}")),
+            ),
+            // 3: binary body containing the phrase: only found by resp.body~, not by a bare word
+            flow(
+                "cdn.acme.test",
+                "/img.png",
+                Some(200),
+                Some(("image/png", b"\x89PNG\x00stack trace\xff")),
+            ),
+            // 4: big text body, beyond the index cap
+            flow(
+                "www.acme.test",
+                "/big",
+                Some(200),
+                Some(("text/plain", &big)),
+            ),
+            // 5: no response
+            {
+                let mut f = flow("db.internal", "/q?a=50%25_off", None, None);
+                f.error = Some("Timeout after 30s".into());
+                f.method = "POST".into();
+                f.port = 8443;
+                f
+            },
+            // 6: quotes and SQL in host and target
+            flow(
+                "o'brien.test",
+                "/a\"b'; DROP TABLE flows; --",
+                Some(404),
+                Some(("text/plain", b"it's 100% _done_")),
+            ),
+        ];
+        for f in &flows {
+            s.insert_flow(f).unwrap();
+        }
+        (dir, s)
+    }
+
+    #[test]
+    fn queries_return_exact_results() {
+        let (_dir, s) = corpus();
+        let r = s.flow_reader().unwrap();
+        let cases: &[(&str, &[i64])] = &[
+            ("", &[1, 2, 3, 4, 5, 6]),
+            ("host:api.acme.test", &[1, 2]),
+            ("host:API.ACME.TEST", &[1, 2]),
+            ("host:*.acme.test", &[1, 2, 3, 4]),
+            ("host:*acme*", &[1, 2, 3, 4]),
+            ("host=*.acme.test", &[]),
+            ("status>=500", &[2]),
+            ("status>200", &[2, 6]),
+            ("status<300", &[1, 3, 4]),
+            ("status<=200", &[1, 3, 4]),
+            ("status:404", &[6]),
+            ("status!=200", &[2, 5, 6]),
+            ("NOT status=200", &[2, 5, 6]),
+            ("port=8443", &[5]),
+            ("method:POST", &[5]),
+            ("method:post", &[]),
+            ("scheme:HTTPS", &[1, 2, 3, 4, 5, 6]),
+            ("path:/login", &[1]),
+            ("path=/q", &[5]),
+            ("target~next=", &[1]),
+            ("origin:user:tester", &[1, 2, 3, 4, 5, 6]),
+            ("origin:agent:*", &[]),
+            ("ip:93.184.*", &[1, 2, 3, 4, 5, 6]),
+            ("content_type:application/json", &[2]),
+            ("content_type:text/*", &[1, 4, 6]),
+            ("content_type!~text", &[2, 3, 5]),
+            ("error~timeout", &[5]),
+            ("error!~timeout", &[1, 2, 3, 4, 6]),
+            ("error:*", &[5]),
+            ("id>=5", &[5, 6]),
+            ("resp.body~\"stack trace\"", &[2, 3]),
+            ("resp.body~\"STACK TRACE: null\"", &[2]),
+            ("resp.body!~\"stack trace\"", &[1, 4, 5, 6]),
+            ("NOT resp.body~\"stack trace\"", &[1, 4, 5, 6]),
+            ("resp.body~needle-in-big", &[4]),
+            ("resp.body~pn", &[3]),
+            ("resp.body~\"\"", &[1, 2, 3, 4, 5, 6]),
+            ("req.body~x", &[]),
+            ("req.head~\"session=abc\"", &[1, 2, 3, 4, 5, 6]),
+            ("req.head~\"Host: db.\"", &[5]),
+            ("resp.head~\"image/png\"", &[3]),
+            ("resp.head!~png", &[1, 2, 4, 5, 6]),
+            // Bare words: host, target, error, heads, text bodies.
+            ("welcome", &[1]),
+            ("\"stack trace\"", &[2]),
+            ("needle-in-big", &[]),
+            ("acme", &[1, 2, 3, 4]),
+            ("db.internal timeout", &[5]),
+            // Precedence: AND before OR; adjacency is AND.
+            ("host:cdn.acme.test OR status=500 AND path:/v1/err", &[2, 3]),
+            ("(host:cdn.acme.test OR status=500) path:/v1/err", &[2]),
+            (
+                "host:*.acme.test AND status>=500 AND resp.body~\"stack trace\"",
+                &[2],
+            ),
+            ("resp.body~\"stack trace\" OR error~timeout", &[2, 3, 5]),
+            ("NOT (resp.body~stack OR host:*.acme.test)", &[5, 6]),
+        ];
+        for (q, want) in cases {
+            assert_eq!(ids(&r, q), *want, "{q}");
+        }
+        // The index narrows: text bodies and heads are found through it, and
+        // binary or oversized bodies are not in it.
+        let fts = |m: &str| -> Vec<i64> {
+            let mut st = s
+                .conn
+                .prepare("SELECT rowid FROM flows_fts WHERE flows_fts MATCH ?1 ORDER BY rowid")
+                .unwrap();
+            st.query_map([m], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(fts(r#"{resp_body} : "stack trace""#), [2]);
+        assert_eq!(fts(r#"{resp_body} : "needle-in-big""#), Vec::<i64>::new());
+        assert_eq!(fts(r#"{req_head} : "host: db.""#), [5]);
+        assert_eq!(fts(r#"{host} : "acme""#), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn values_are_data_not_sql() {
+        let (_dir, s) = corpus();
+        let r = s.flow_reader().unwrap();
+        let cases: &[(&str, &[i64])] = &[
+            (r#"host="o'brien.test""#, &[6]),
+            ("host:o'brien.test", &[6]),
+            (r#"target~"'; DROP TABLE flows; --""#, &[6]),
+            (r#"target~"a\"b""#, &[6]),
+            (r#"path~"' OR 1=1 --""#, &[]),
+            (r#"host:"x' OR '1'='1""#, &[]),
+            ("target~%", &[5]),
+            ("target~_", &[5]),
+            ("target~50%25_", &[5]),
+            ("resp.body~\"100%\"", &[6]),
+            ("resp.body~\"%\"", &[6]),
+            ("resp.body~_done_", &[6]),
+            ("resp.body~\"_d\"", &[6]),
+            (r#"resp.body~"\" OR \"""#, &[]),
+            (r#""\"; DROP TABLE flows; --""#, &[]),
+            (r#"resp.body~"NEAR(a b)""#, &[]),
+            (r#"resp.body~"{req_head} : x""#, &[]),
+            ("host:a?c", &[]),
+            ("host:[a-z]*", &[]),
+            ("path:/q*", &[5]),
+        ];
+        for (q, want) in cases {
+            assert_eq!(ids(&r, q), *want, "{q}");
+        }
+        // The table survived.
+        assert_eq!(ids(&r, "").len(), 6);
+    }
+
+    #[test]
+    fn paging_and_single_match() {
+        let (_dir, s) = corpus();
+        let r = s.flow_reader().unwrap();
+        let q = Query::parse("host:*.acme.test").unwrap();
+        let page = |after, oldest_first| {
+            r.query(
+                &q,
+                Page {
+                    after,
+                    limit: 2,
+                    oldest_first,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .map(|f| f.id)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(page(None, false), [4, 3]);
+        assert_eq!(page(Some(3), false), [2, 1]);
+        assert_eq!(page(Some(1), false), Vec::<i64>::new());
+        assert_eq!(page(None, true), [1, 2]);
+        assert_eq!(page(Some(2), true), [3, 4]);
+        // Paging with confirmation stops at the page size.
+        let q = Query::parse("resp.body!~welcome").unwrap();
+        let got = r
+            .query(
+                &q,
+                Page {
+                    after: Some(6),
+                    limit: 2,
+                    oldest_first: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(got.iter().map(|f| f.id).collect::<Vec<_>>(), [5, 4]);
+
+        let q = Query::parse("resp.body~\"stack trace\"").unwrap();
+        assert!(r.matches(&q, 3).unwrap());
+        assert!(!r.matches(&q, 1).unwrap());
+        assert!(!r.matches(&q, 99).unwrap());
+    }
+
+    #[test]
+    fn summaries_cut_long_fields() {
+        let (_dir, mut s) = store();
+        let target = format!("/{}", "é".repeat(3000));
+        s.insert_flow(&flow("a.test", &target, Some(200), None))
+            .unwrap();
+        let r = s.flow_reader().unwrap();
+        let f = &r.query(&Query::all(), ALL).unwrap()[0];
+        assert!(f.truncated);
+        assert!(f.target.len() <= SUMMARY_TEXT_MAX && f.target.starts_with("/é"));
+        assert_eq!(r.flow(1).unwrap().target, target);
+    }
+
+    #[test]
+    fn helpers() {
+        assert_eq!(path_of("/a/b?c=d"), "/a/b");
+        assert_eq!(path_of("HTTPS://h:1/x?y"), "/x");
+        assert_eq!(path_of("http://h"), "/");
+        assert_eq!(path_of("http://h?q"), "/");
+        assert_eq!(path_of("*"), "*");
+        assert_eq!(path_of("h:443"), "h:443");
+        let head =
+            b"HTTP/1.1 200 OK\r\ncontent-type:  Text/HTML ; charset=x\r\n\r\nContent-Type: no";
+        assert_eq!(content_type(head).as_deref(), Some("text/html"));
+        assert_eq!(content_type(b"HTTP/1.1 200 OK\r\n\r\n"), None);
+        assert_eq!(
+            content_type(b":status: 200\r\ncontent-type: application/json\r\n\r\n").as_deref(),
+            Some("application/json")
+        );
+        assert!(indexable(b"", Some("application/vnd.api+json"), b"{}"));
+        assert!(!indexable(
+            b"Content-Encoding: gzip\r\n\r\n",
+            Some("text/html"),
+            b"x"
+        ));
+        assert!(!indexable(b"", Some("image/png"), b"x"));
+        assert!(indexable(b"", None, b"plain"));
+        assert!(!indexable(b"", None, b"\xff"));
+    }
+}
