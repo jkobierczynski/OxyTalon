@@ -18,6 +18,13 @@
 //! deliberately not used: Chromium matches the list against every
 //! certificate in the chain, and the CA certificate is public, so any
 //! server could append it to its chain and pass.
+//!
+//! **Remote daemon.** With a daemon on another machine (`--remote`), the
+//! proxy listens there. [`Options::remote`] makes [`open`] forward a local
+//! loopback port to it with `ssh -N -L` ([`oxytalon_api::remote::Forward`]),
+//! point the browser at that local end and keep the forward until the
+//! browser exits. That forward's local end is the only non-local proxy
+//! address accepted; any other address a remote daemon reports is refused.
 
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -57,6 +64,11 @@ pub struct Options {
     /// socket or pipe). Only then is a proxy listening on all interfaces
     /// reachable at loopback.
     pub daemon_is_local: bool,
+    /// The daemon is remote, reached over ssh: forward the proxy port to
+    /// this machine with ssh and use the forward's local end. The browser
+    /// is then waited for (`detach` is refused): the forward lives in this
+    /// process.
+    pub remote: Option<oxytalon_api::remote::Remote>,
 }
 
 /// What was launched.
@@ -66,6 +78,10 @@ pub struct Launched {
     pub profile_dir: PathBuf,
     /// The proxy the browser uses (`127.0.0.1:PORT`).
     pub proxy: String,
+    /// With a remote daemon: the proxy's address on the remote host, which
+    /// `proxy` is forwarded to over ssh.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_proxy: Option<String>,
     /// Whether the proxy was started for this launch.
     pub proxy_started: bool,
     pub url: String,
@@ -89,6 +105,8 @@ pub struct Running {
     launched: Launched,
     spawned: Spawned,
     profile: Profile,
+    /// The ssh forward to a remote proxy; stopped after the browser exits.
+    forward: Option<oxytalon_api::remote::Forward>,
 }
 
 impl Running {
@@ -102,6 +120,9 @@ impl Running {
             .spawned
             .wait()
             .map_err(|e| Error::internal(format!("waiting for the browser: {e}")))?;
+        if let Some(f) = self.forward {
+            f.stop();
+        }
         let removed = self.profile.remove();
         Ok(Exited {
             exit_code: code,
@@ -110,6 +131,13 @@ impl Running {
                 .err()
                 .map(|e| format!("{}: {e}", self.profile.dir().display())),
         })
+    }
+
+    /// Take the ssh forward of a remote proxy out, to hold it elsewhere
+    /// (for example next to a signal handler); the browser loses its proxy
+    /// when it is dropped.
+    pub fn take_forward(&mut self) -> Option<oxytalon_api::remote::Forward> {
+        self.forward.take()
     }
 
     /// Leave the browser running. Its profile is removed by a later launch
@@ -133,8 +161,22 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
     args::check_url(&url)?;
     args::check_extra(&opts.extra_args)?;
 
+    if opts.remote.is_some() && opts.detach {
+        return Err(Error::invalid(
+            "a browser for a remote project needs the ssh forward to its proxy, which lives \
+             in this process: wait for the browser (--wait)",
+        ));
+    }
     let (reported, proxy_started) = ensure_proxy(client).await?;
-    let proxy = proxy_addr(&reported, opts.daemon_is_local)?;
+    let (proxy, forward) = match &opts.remote {
+        Some(r) => {
+            let target = oxytalon_api::remote::forward_target(&reported)?;
+            let fwd = r.forward(target, None).await?;
+            (forwarded_addr(&fwd)?, Some(fwd))
+        }
+        None => (proxy_addr(&reported, opts.daemon_is_local)?, None),
+    };
+    let remote_proxy = forward.as_ref().map(|f| f.target().to_string());
     let ca = client
         .ca_certificate(pb::CaCertificateRequest {})
         .await
@@ -191,6 +233,7 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
         browser,
         profile_dir: profile.dir().to_path_buf(),
         proxy: proxy.to_string(),
+        remote_proxy,
         proxy_started,
         url,
         pid: spawned.pid,
@@ -226,13 +269,14 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
         launched,
         spawned,
         profile,
+        forward,
     })
 }
 
 /// The proxy's address, starting the proxy on [`AUTO_LISTEN`] if it is not
 /// running. Returns the address the daemon reports and whether it was
 /// started here.
-async fn ensure_proxy(client: &mut Client) -> Result<(String, bool), Error> {
+pub async fn ensure_proxy(client: &mut Client) -> Result<(String, bool), Error> {
     let s = client
         .proxy_status(pb::ProxyStatusRequest {})
         .await
@@ -271,10 +315,10 @@ async fn ensure_proxy(client: &mut Client) -> Result<(String, bool), Error> {
 /// The browser runs on this machine, so the proxy must be reachable here at
 /// loopback. With a local daemon, a loopback address is used as is and an
 /// unspecified one (`0.0.0.0`, `[::]`, the proxy started with
-/// `--allow-remote`) is reached at loopback. With a remote daemon (the
-/// `ssh -W` path in docs/design.md) every address is refused, loopback
-/// included: it is the remote host's loopback, reached here only through a
-/// forwarded port (`ssh -L`) that this function cannot know, and guessing
+/// `--allow-remote`) is reached at loopback. With a remote daemon and no
+/// forward of our own ([`Options::remote`] unset) every address is refused,
+/// loopback included: it is the remote host's loopback, reached here only
+/// through a forwarded port that this function cannot know, and guessing
 /// could send the tester's traffic somewhere unintended.
 pub fn proxy_addr(reported: &str, daemon_is_local: bool) -> Result<SocketAddr, Error> {
     let addr: SocketAddr = reported.parse().map_err(|_| {
@@ -293,7 +337,7 @@ pub fn proxy_addr(reported: &str, daemon_is_local: bool) -> Result<SocketAddr, E
             format!(
                 "the proxy listens on {addr} on the daemon's host, not on this machine; \
                  the managed browser runs here and cannot reach it without a forwarded port. \
-                 Forward the proxy port (ssh -L) and point a browser at it, or run the browser on the daemon's host"
+                 Open the browser with --remote (it forwards the port over ssh), or use `oxytalon --remote URL proxy forward`"
             ),
         ));
     }
@@ -316,6 +360,20 @@ pub fn proxy_addr(reported: &str, daemon_is_local: bool) -> Result<SocketAddr, E
              Stop the proxy and start it on 127.0.0.1 (or run the browser on the daemon's host)"
         ),
     ))
+}
+
+/// The browser's proxy for a remote daemon: the local end of the ssh
+/// forward this launch opened. It is loopback by construction; checked
+/// again so no other address can slip through.
+fn forwarded_addr(f: &oxytalon_api::remote::Forward) -> Result<SocketAddr, Error> {
+    let a = f.local();
+    if a.ip().is_loopback() && a.port() != 0 {
+        Ok(a)
+    } else {
+        Err(Error::permission_denied(format!(
+            "the proxy forward listens on {a}, not on a loopback port"
+        )))
+    }
 }
 
 /// Standard base64 with padding (RFC 4648).
