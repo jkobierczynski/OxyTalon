@@ -267,9 +267,31 @@ impl OxyTalon for Service {
         &self,
         _req: Request<pb::CaCertificateRequest>,
     ) -> Result<Response<pb::CaCertificateReply>, Status> {
+        let ca = self.engine.ca().map_err(to_status)?;
         Ok(Response::new(pb::CaCertificateReply {
-            pem: self.engine.ca_cert_pem().map_err(to_status)?,
+            pem: ca.cert_pem().to_string(),
+            leaf_spki_sha256: ca.leaf_spki_sha256().to_vec(),
         }))
+    }
+
+    async fn record_browser_launch(
+        &self,
+        req: Request<pb::RecordBrowserLaunchRequest>,
+    ) -> Result<Response<pb::RecordBrowserLaunchReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let launch = oxytalon_core::BrowserLaunch {
+            browser: r.browser,
+            proxy: r.proxy,
+            profile_dir: r.profile_dir,
+            url: r.url,
+            pid: r.pid,
+        };
+        blocking(&self.engine, move |e| {
+            e.record_browser_launch(&actor, &launch)
+        })
+        .await?;
+        Ok(Response::new(pb::RecordBrowserLaunchReply {}))
     }
 
     type SubscribeStream = EventStream;

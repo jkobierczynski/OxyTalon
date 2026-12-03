@@ -16,6 +16,20 @@ use crate::{Engine, EventKind};
 /// Default listen address for `proxy start`.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 
+/// A managed browser that a client launched on its own machine. The daemon
+/// only records it; the fields are as the client reports them.
+#[derive(Debug, Clone)]
+pub struct BrowserLaunch {
+    pub browser: String,
+    pub proxy: String,
+    pub profile_dir: String,
+    pub url: String,
+    pub pid: u32,
+}
+
+/// Longest field kept in the audit entry.
+const LAUNCH_FIELD_MAX: usize = 1024;
+
 pub(crate) struct Running {
     pub(crate) listen: SocketAddr,
     stop: oneshot::Sender<()>,
@@ -129,6 +143,37 @@ impl Engine {
             },
         );
         Ok(addr)
+    }
+
+    /// Write a client's managed-browser launch to the audit log
+    /// (`browser.launch`). The launch happens on the client's machine, so this
+    /// is a record of what the client reports, not something the engine did.
+    pub fn record_browser_launch(
+        &self,
+        actor: &Origin,
+        launch: &BrowserLaunch,
+    ) -> Result<(), Error> {
+        let field = |name: &str, v: &str| -> Result<String, Error> {
+            if v.len() > LAUNCH_FIELD_MAX || v.chars().any(char::is_control) {
+                return Err(Error::invalid(format!(
+                    "{name}: at most {LAUNCH_FIELD_MAX} bytes, no control characters"
+                )));
+            }
+            Ok(v.to_string())
+        };
+        if launch.browser.is_empty() || launch.proxy.is_empty() {
+            return Err(Error::invalid("browser and proxy are required"));
+        }
+        let args = serde_json::json!({
+            "browser": field("browser", &launch.browser)?,
+            "proxy": field("proxy", &launch.proxy)?,
+            "profile_dir": field("profile_dir", &launch.profile_dir)?,
+            "url": field("url", &launch.url)?,
+            "pid": launch.pid,
+        });
+        self.store()
+            .append_audit(actor, "browser.launch", &args, "ok")?;
+        Ok(())
     }
 
     /// Stop the proxy listener and close its connections. Returns whether it was running.
