@@ -9,7 +9,7 @@ use egui::{
 };
 use oxytalon_api::pb;
 
-use crate::client::{ApiError, Backend, ConnState, FlowPurpose, Msg, Reply};
+use crate::client::{ApiError, Backend, ConnState, Endpoint, FlowPurpose, Msg, Reply};
 use crate::config::{self, Config};
 use crate::diff::{self, DiffRow, Kind};
 use crate::editor::ByteEditor;
@@ -132,7 +132,8 @@ pub struct App {
     backend: Backend,
     config: Config,
     config_path: Option<PathBuf>,
-    project: Option<PathBuf>,
+    /// The daemon this window talks to.
+    project: Option<Endpoint>,
     project_input: String,
     conn: ConnState,
     view: View,
@@ -204,8 +205,11 @@ impl App {
             show_log: false,
             status: None,
             proxy: None,
-            listen_input: "127.0.0.1:8080".into(),
-            ca_path_input: String::new(),
+            listen_input: String::new(),
+            // A file on this machine, never in the daemon's project.
+            ca_path_input: config::default_export_path("oxytalon-ca.pem")
+                .display()
+                .to_string(),
             history: History::default(),
             filter_input: String::new(),
             focus_filter: false,
@@ -254,9 +258,9 @@ impl App {
     }
 
     fn open_project(&mut self, p: PathBuf) {
-        let p = std::fs::canonicalize(&p).unwrap_or(p);
+        let endpoint = Endpoint::local(&p);
+        let p = endpoint.local_project().unwrap_or(&p).to_path_buf();
         self.project_input = p.display().to_string();
-        self.ca_path_input = p.join("oxytalon-ca.pem").display().to_string();
         self.config.touch(&p);
         if let Some(path) = &self.config_path
             && let Err(e) = self.config.save(path)
@@ -267,8 +271,8 @@ impl App {
             );
         }
         self.reset_project_state();
-        self.project = Some(p.clone());
-        self.backend.open(p, true);
+        self.project = Some(endpoint.clone());
+        self.backend.open(endpoint, true);
     }
 
     fn reset_project_state(&mut self) {
@@ -774,7 +778,7 @@ impl App {
                 }
                 if let Some(p) = &self.project {
                     ui.separator();
-                    ui.label(RichText::new(p.display().to_string()).weak());
+                    ui.label(RichText::new(p.label()).weak());
                 }
             });
         });
@@ -886,7 +890,10 @@ impl App {
                     ui.label("Recent:");
                     for p in self.config.recent_projects.clone() {
                         if ui
-                            .selectable_label(Some(&p) == self.project.as_ref(), p.display().to_string())
+                            .selectable_label(
+                                self.project.as_ref().and_then(|e| e.local_project()) == Some(p.as_path()),
+                                p.display().to_string(),
+                            )
                             .clicked()
                         {
                             self.open_project(p);
@@ -899,7 +906,11 @@ impl App {
                     ConnState::Failed(e) => {
                         ui.label(RichText::new(e.to_string()).color(RED));
                         if e.code == "not_found"
-                            && let Some(p) = self.project.clone()
+                            && let Some(p) = self
+                                .project
+                                .as_ref()
+                                .and_then(|e| e.local_project())
+                                .map(|p| p.to_path_buf())
                             && ui
                                 .button("Initialise project here")
                                 .on_hover_text("Runs `oxytalon init` in this directory")
@@ -915,7 +926,8 @@ impl App {
                     }
                     ConnState::Disconnected(why) => {
                         ui.label(RichText::new(format!("No daemon: {why}")).color(RED));
-                        if ui.button("Start daemon").clicked()
+                        if self.project.as_ref().is_some_and(|e| e.can_start())
+                            && ui.button("Start daemon").clicked()
                             && let Some(p) = self.project.clone()
                         {
                             self.backend.open(p, true);
@@ -966,7 +978,12 @@ impl App {
                 } else {
                     ui.label(RichText::new("● stopped").weak());
                     ui.label("Listen");
-                    ui.add(egui::TextEdit::singleline(&mut self.listen_input).desired_width(160.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.listen_input)
+                            .desired_width(180.0)
+                            .hint_text("daemon default"),
+                    )
+                    .on_hover_text("Address on the daemon's machine; empty uses the daemon's default");
                     if ui.button("Start proxy").clicked() {
                         self.backend.start_proxy(self.listen_input.trim().to_string());
                     }

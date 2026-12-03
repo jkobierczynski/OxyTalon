@@ -61,6 +61,23 @@ pub fn config_path_from(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf>
     Some(dir.join("oxytalon").join("desktop.json"))
 }
 
+/// A default path for files the user exports (the CA certificate): in the
+/// user's home directory on this machine, else the current directory.
+/// Never in a project directory: the daemon may run elsewhere.
+pub fn default_export_path(name: &str) -> PathBuf {
+    default_export_path_from(name, |k| std::env::var(k).ok())
+}
+
+pub fn default_export_path_from(name: &str, env: impl Fn(&str) -> Option<String>) -> PathBuf {
+    let home = env("HOME")
+        .or_else(|| env("USERPROFILE"))
+        .filter(|h| !h.is_empty());
+    match home {
+        Some(h) => PathBuf::from(h).join(name),
+        None => PathBuf::from(name),
+    }
+}
+
 pub fn config_path() -> Option<PathBuf> {
     config_path_from(|k| std::env::var(k).ok())
 }
@@ -98,6 +115,16 @@ mod tests {
         assert_eq!(Config::load(&path), c);
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(Config::load(&path), Config::default());
+    }
+
+    #[test]
+    fn export_path_is_in_home() {
+        let p = default_export_path_from("ca.pem", |k| (k == "USERPROFILE").then(|| "/u".into()));
+        assert_eq!(p, Path::new("/u").join("ca.pem"));
+        assert_eq!(
+            default_export_path_from("ca.pem", |_| None),
+            PathBuf::from("ca.pem")
+        );
     }
 
     #[test]

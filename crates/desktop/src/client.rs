@@ -90,6 +90,54 @@ pub enum ConnState {
     Failed(ApiError),
 }
 
+/// Where the daemon is. Every connection goes through [`Endpoint::connect`];
+/// nothing else in the app dials the daemon.
+///
+/// Today there is one variant: a project on this machine, reached over its
+/// local socket. A remote daemon (an address with TLS and a token) is meant
+/// to become a second variant. The app never touches the daemon's project
+/// directory itself, so a remote variant needs no other change: everything
+/// (status, CA certificate, flows) comes over the API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Endpoint {
+    /// A project directory on this machine.
+    Local(PathBuf),
+}
+
+impl Endpoint {
+    /// A local project, its path made absolute when it exists.
+    pub fn local(project: &Path) -> Self {
+        Endpoint::Local(std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf()))
+    }
+
+    pub async fn connect(&self) -> Result<Client, ApiError> {
+        match self {
+            Endpoint::Local(p) => oxytalon_api::connect(p).await.map_err(|e| ApiError {
+                code: e.code.as_str().to_string(),
+                message: e.message,
+            }),
+        }
+    }
+
+    /// Whether the app may start a daemon for this endpoint (local only).
+    pub fn can_start(&self) -> bool {
+        matches!(self, Endpoint::Local(_))
+    }
+
+    /// The project directory, for a local endpoint (to run the CLI there).
+    pub fn local_project(&self) -> Option<&Path> {
+        match self {
+            Endpoint::Local(p) => Some(p),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Endpoint::Local(p) => p.display().to_string(),
+        }
+    }
+}
+
 /// Which view asked for a flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowPurpose {
@@ -179,10 +227,11 @@ impl Backend {
         (self.tx.clone(), self.wake.clone())
     }
 
-    /// Connect to `project`'s daemon, starting one first when `start` is set
-    /// and none answers, then keep the connection: when the event stream
-    /// ends (the daemon stopped), reconnect every second without starting.
-    pub fn open(&self, project: PathBuf, start: bool) {
+    /// Connect to the endpoint's daemon, starting one first when `start` is
+    /// set, the endpoint is local and none answers. Then keep the
+    /// connection: when the event stream ends (the daemon stopped),
+    /// reconnect every second without starting.
+    pub fn open(&self, endpoint: Endpoint, start: bool) {
         let generation = self.conn_gen.fetch_add(1, Ordering::SeqCst) + 1;
         if let Ok(mut c) = self.client.lock() {
             *c = None;
@@ -196,15 +245,15 @@ impl Backend {
                 wake();
             };
             let live = || gens.load(Ordering::SeqCst) == generation;
-            let mut start = start;
+            let mut start = start && endpoint.can_start();
             while live() {
                 send(Msg::Conn(ConnState::Connecting));
-                let client = match oxytalon_api::connect(&project).await {
+                let client = match endpoint.connect().await {
                     Ok(c) => Ok(c),
                     Err(_) if start => {
                         start = false;
                         send(Msg::Conn(ConnState::Starting));
-                        match start_daemon(&project).await {
+                        match start_daemon(&endpoint).await {
                             Ok(c) => Ok(c),
                             Err(e) => {
                                 if live() {
@@ -330,7 +379,8 @@ impl Backend {
         });
     }
 
-    /// Fetch the project CA and write it as PEM to `path`.
+    /// Fetch the project CA over the API (never from the project directory)
+    /// and write it as PEM to `path`, a file on the app's machine.
     pub fn export_ca(&self, path: PathBuf) {
         self.call("CaCertificate", |mut c| async move {
             let pem = c
@@ -566,15 +616,18 @@ async fn update_request(
 }
 
 /// Run `oxytalon status` (which starts the daemon), then connect, retrying
-/// while the daemon opens its socket.
-async fn start_daemon(project: &Path) -> Result<Client, ApiError> {
+/// while the daemon opens its socket. Local endpoints only.
+async fn start_daemon(endpoint: &Endpoint) -> Result<Client, ApiError> {
+    let Some(project) = endpoint.local_project() else {
+        return Err(ApiError::local("the app starts only local daemons"));
+    };
     let p = project.to_path_buf();
     tokio::task::spawn_blocking(move || crate::daemon::run_cli(&p, &["status"]))
         .await
         .map_err(|e| ApiError::local(e.to_string()))??;
     let mut last = String::new();
     for _ in 0..50 {
-        match oxytalon_api::connect(project).await {
+        match endpoint.connect().await {
             Ok(c) => return Ok(c),
             Err(e) => last = e.message,
         }
@@ -659,6 +712,45 @@ mod tests {
         };
         assert_eq!(e.query_position(), Some(12));
         assert_eq!(ApiError::local("x").query_position(), None);
+    }
+
+    #[test]
+    fn local_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = Endpoint::local(dir.path());
+        assert!(e.can_start());
+        assert!(e.local_project().unwrap().is_absolute());
+        let b = Backend::new(|| {}).unwrap();
+        // No daemon: an error with a code, not a panic.
+        let err = b.block_on(e.connect()).unwrap_err();
+        assert_eq!(err.code, "not_found");
+    }
+
+    /// The endpoint is the one way to reach the daemon, and the app never
+    /// opens files in the daemon's project directory: the CA comes from
+    /// the `CaCertificate` RPC. Checked on the sources, so a later change
+    /// that bypasses either fails here.
+    #[test]
+    fn no_direct_connect_and_no_project_files() {
+        for (name, src) in [
+            ("app.rs", include_str!("app.rs")),
+            ("state.rs", include_str!("state.rs")),
+            ("editor.rs", include_str!("editor.rs")),
+            ("daemon.rs", include_str!("daemon.rs")),
+            ("config.rs", include_str!("config.rs")),
+            ("main.rs", include_str!("main.rs")),
+        ] {
+            assert!(
+                !src.contains("api::connect"),
+                "{name} dials the daemon directly"
+            );
+            for project_file in ["ca/ca.pem", "join(\"ca\")", "daemon.sock", "oxytalon.db"] {
+                assert!(!src.contains(project_file), "{name} touches {project_file}");
+            }
+        }
+        let me = include_str!("client.rs");
+        let calls = me.matches(concat!("oxytalon_api::", "connect(")).count();
+        assert_eq!(calls, 1, "only Endpoint::connect may call connect");
     }
 
     #[test]
