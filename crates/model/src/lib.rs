@@ -1,0 +1,31 @@
+//! Types shared by every OxyTalon crate. No I/O lives here.
+
+pub mod error;
+pub mod scope;
+
+pub use error::{Error, ErrorCode};
+pub use scope::{
+    Decision, HostPattern, Layer, PortRange, Rule, Scope, ScopeLayers, SystemScope, Target,
+};
+
+/// Who caused an action. Recorded on every audit entry and, from phase 1, on every flow.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "name", rename_all = "snake_case")]
+pub enum Origin {
+    /// A person on the local socket or a token holder.
+    User(String),
+    /// A named agent session.
+    Agent(String),
+    /// The daemon itself (startup, migrations).
+    System,
+}
+
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Origin::User(n) => write!(f, "user:{n}"),
+            Origin::Agent(n) => write!(f, "agent:{n}"),
+            Origin::System => f.write_str("system"),
+        }
+    }
+}

@@ -1,0 +1,107 @@
+//! Drive the real binary the way a user or agent does: JSON envelopes and exit codes.
+
+use std::path::Path;
+use std::process::Command;
+
+fn oxy(project: &Path, args: &[&str]) -> (i32, serde_json::Value) {
+    let out = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+        .arg("--project")
+        .arg(project)
+        .args(args)
+        .env("OXYTALON_LOG", "warn")
+        .output()
+        .expect("run oxytalon");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let json = serde_json::from_str(stdout.lines().last().unwrap_or("null")).unwrap_or_else(|e| {
+        panic!(
+            "{args:?}: not JSON ({e}): {stdout}\nstderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (out.status.code().unwrap_or(-1), json)
+}
+
+struct StopOnDrop<'a>(&'a Path);
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = oxy(self.0, &["stop"]);
+    }
+}
+
+#[test]
+fn spine_end_to_end() {
+    let dir = tempfile::Builder::new()
+        .prefix("oxy")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let p = dir.path().join("p");
+
+    let (code, v) = oxy(&p, &["status", "--no-start"]);
+    assert_eq!((code, v["error"]["code"].as_str()), (3, Some("not_found")));
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    assert_eq!(oxy(&p, &["init"]).0, 1, "init twice is refused");
+
+    // The first client command starts the daemon.
+    let _stop = StopOnDrop(&p);
+    let (code, v) = oxy(&p, &["status"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v["data"]["engagement"].is_null());
+
+    // Nothing is reachable before an engagement.
+    assert_eq!(oxy(&p, &["scope", "check", "93.184.216.34"]).0, 4);
+
+    let scope = dir.path().join("scope.json");
+    std::fs::write(
+        &scope,
+        r#"{"allow":[{"cidr":"93.184.216.0/24","ports":["443"]},{"host":"*.example.com"}]}"#,
+    )
+    .unwrap();
+    let (code, v) = oxy(
+        &p,
+        &[
+            "engagement",
+            "new",
+            "--name",
+            "acme",
+            "--scope-file",
+            scope.to_str().unwrap(),
+        ],
+    );
+    assert_eq!((code, v["data"]["id"].as_i64()), (0, Some(1)), "{v}");
+
+    assert_eq!(
+        oxy(&p, &["scope", "check", "https://93.184.216.34/login"]).0,
+        0
+    );
+    assert_eq!(oxy(&p, &["scope", "check", "93.184.216.34:22"]).0, 4);
+    let (code, v) = oxy(&p, &["scope", "check", "http://127.0.0.1:8080"]);
+    assert_eq!(code, 4);
+    assert_eq!(v["data"]["addresses"][0]["layer"], "engagement");
+
+    // The working scope narrows; it cannot widen.
+    assert_eq!(
+        oxy(&p, &["scope", "set-working", "--allow", "other.org"]).0,
+        0
+    );
+    assert_eq!(oxy(&p, &["scope", "check", "93.184.216.34"]).0, 4);
+    assert_eq!(oxy(&p, &["scope", "check", "1.1.1.1"]).0, 4);
+    assert_eq!(oxy(&p, &["scope", "clear-working"]).0, 0);
+    assert_eq!(oxy(&p, &["scope", "check", "93.184.216.34"]).0, 0);
+
+    // Bad input is an invalid-argument error, not a crash.
+    let (code, v) = oxy(
+        &p,
+        &["engagement", "new", "--name", "x", "--allow", "http://x/"],
+    );
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (2, Some("invalid_argument")),
+        "{v}"
+    );
+
+    let (code, v) = oxy(&p, &["audit", "--verify"]);
+    assert_eq!(code, 0);
+    assert_eq!(v["data"]["verified"], 5, "{v}");
+
+    assert_eq!(oxy(&p, &["stop"]).1["data"]["stopped"], true);
+}

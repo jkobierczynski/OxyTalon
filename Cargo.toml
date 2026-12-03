@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "GPL-3.0-only"
+repository = "https://github.com/jkobierczynski/OxyTalon"
+publish = false
+
+[workspace.dependencies]
+oxytalon-model = { path = "crates/model" }
+oxytalon-net = { path = "crates/net" }
+oxytalon-store = { path = "crates/store" }
+oxytalon-core = { path = "crates/core" }
+oxytalon-api = { path = "crates/api" }
+
+anyhow = "1"
+clap = { version = "4.6", features = ["derive", "env"] }
+hex = "0.4"
+hyper-util = { version = "0.1", features = ["tokio"] }
+ipnet = { version = "2.12", features = ["serde"] }
+prost = "0.14"
+protox = "0.10"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "fs", "io-util"] }
+tokio-stream = { version = "0.1", features = ["net", "sync"] }
+tonic = "0.14"
+tonic-prost = "0.14"
+tonic-prost-build = { version = "0.14", default-features = false, features = ["transport"] }
+tower = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"

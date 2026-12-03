@@ -1,0 +1,22 @@
+[package]
+name = "oxytalon-store"
+description = "OxyTalon project store: SQLite (WAL) schema, migrations, engagement record, audit log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hex.workspace = true
+oxytalon-model.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,137 @@
+// The one API that the CLI, the desktop app and the AI layer all use.
+// A capability is added here once and every client gets it.
+syntax = "proto3";
+
+package oxytalon.v1;
+
+service OxyTalon {
+  // Daemon and project state.
+  rpc Status(StatusRequest) returns (StatusReply);
+  // Ask the daemon to exit. Admin only.
+  rpc Shutdown(ShutdownRequest) returns (ShutdownReply);
+
+  // Scope. The engagement scope is write-once: widening it means a new engagement.
+  rpc NewEngagement(NewEngagementRequest) returns (NewEngagementReply);
+  rpc SetWorkingScope(SetWorkingScopeRequest) returns (SetWorkingScopeReply);
+  // Resolve a host and report the scope decision for each address, without connecting.
+  rpc CheckScope(CheckScopeRequest) returns (CheckScopeReply);
+
+  // The append-only, hash-chained audit log.
+  rpc Audit(AuditRequest) returns (AuditReply);
+
+  // Live events from the daemon's event bus.
+  rpc Subscribe(SubscribeRequest) returns (stream Event);
+}
+
+message StatusRequest {}
+message StatusReply {
+  string version = 1;
+  string project = 2;
+  uint32 pid = 3;
+  int64 started_ms = 4;
+  Scopes scope = 5;
+  optional Engagement engagement = 6;
+}
+
+message Scopes {
+  // "absent", "present" or "unreadable".
+  string system_state = 1;
+  optional Scope system = 2;
+  // Set when the system file is unreadable.
+  string system_error = 3;
+  optional Scope engagement = 4;
+  optional Scope working = 5;
+}
+
+message Scope {
+  repeated Rule allow = 1;
+  repeated Rule deny = 2;
+}
+
+// Every field that is set must match. Unset fields match anything.
+message Rule {
+  // "example.com" or "*.example.com".
+  optional string host = 1;
+  // "10.0.0.0/8". Needed to reach loopback, private or link-local addresses.
+  optional string cidr = 2;
+  // "443" or "8000-8100". Empty means any port.
+  repeated string ports = 3;
+  // Path prefix, request-level only.
+  optional string path = 4;
+}
+
+message Engagement {
+  int64 id = 1;
+  string name = 2;
+  int64 created_ms = 3;
+  string created_by = 4;
+}
+
+message ShutdownRequest {}
+message ShutdownReply {}
+
+message NewEngagementRequest {
+  string name = 1;
+  Scope scope = 2;
+}
+message NewEngagementReply { Engagement engagement = 1; }
+
+message SetWorkingScopeRequest {
+  // Unset clears the working scope (no narrowing).
+  optional Scope scope = 1;
+}
+message SetWorkingScopeReply {}
+
+message CheckScopeRequest {
+  string host = 1;
+  uint32 port = 2;
+  optional string path = 3;
+}
+message CheckScopeReply {
+  bool allowed = 1;
+  repeated AddressDecision addresses = 2;
+}
+message AddressDecision {
+  string ip = 1;
+  bool allowed = 2;
+  // "system", "engagement" or "working" when refused.
+  string layer = 3;
+  string reason = 4;
+}
+
+message AuditRequest {
+  uint32 limit = 1;
+  bool verify = 2;
+}
+message AuditReply {
+  repeated AuditEntry entries = 1;
+  // Set when verify was requested: entries checked.
+  optional uint64 verified = 2;
+}
+message AuditEntry {
+  int64 id = 1;
+  int64 ts_ms = 2;
+  string actor = 3;
+  string action = 4;
+  string args_json = 5;
+  string result = 6;
+  string hash = 7;
+}
+
+message SubscribeRequest {}
+message Event {
+  uint64 seq = 1;
+  int64 ts_ms = 2;
+  string actor = 3;
+  oneof kind {
+    EngagementOpened engagement_opened = 10;
+    WorkingScopeChanged working_scope_changed = 11;
+    ShuttingDown shutting_down = 12;
+    // Sent when a slow subscriber missed events.
+    Lagged lagged = 13;
+  }
+}
+message EngagementOpened { int64 id = 1; string name = 2; }
+message WorkingScopeChanged {}
+message ShuttingDown {}
+message Lagged { uint64 missed = 1; }

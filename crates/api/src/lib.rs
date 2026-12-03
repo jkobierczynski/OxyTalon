@@ -1,0 +1,319 @@
+//! The gRPC API. It serves on a Unix socket by default; the control channel is
+//! never HTTP on localhost and never goes through a system proxy, so nothing
+//! that breaks the traffic under test can break the interface used to fix it.
+//!
+//! This crate only translates: every call goes straight to `oxytalon-core`.
+
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+
+use oxytalon_core::{Engine, EventKind};
+use oxytalon_model::scope::SystemScope;
+use oxytalon_model::{Error, ErrorCode, Origin};
+use tokio::sync::Notify;
+use tokio_stream::Stream;
+use tonic::{Request, Response, Status};
+
+pub mod convert;
+
+#[allow(clippy::all)]
+pub mod pb {
+    tonic::include_proto!("oxytalon.v1");
+}
+
+use pb::oxy_talon_server::{OxyTalon, OxyTalonServer};
+
+/// Metadata key that carries the [`ErrorCode`] so clients map errors exactly.
+pub const ERROR_CODE_KEY: &str = "x-oxytalon-code";
+
+/// Where a project's daemon listens.
+pub fn socket_path(project: &Path) -> PathBuf {
+    project.join("run").join("daemon.sock")
+}
+
+pub fn to_status(e: Error) -> Status {
+    let code = match e.code {
+        ErrorCode::Internal => tonic::Code::Internal,
+        ErrorCode::InvalidArgument => tonic::Code::InvalidArgument,
+        ErrorCode::NotFound => tonic::Code::NotFound,
+        ErrorCode::OutOfScope => tonic::Code::FailedPrecondition,
+        ErrorCode::PermissionDenied => tonic::Code::PermissionDenied,
+        ErrorCode::Conflict => tonic::Code::AlreadyExists,
+    };
+    let mut status = Status::new(code, e.message);
+    if let Ok(v) = e.code.as_str().parse() {
+        status.metadata_mut().insert(ERROR_CODE_KEY, v);
+    }
+    status
+}
+
+pub fn from_status(s: &Status) -> Error {
+    let code = s
+        .metadata()
+        .get(ERROR_CODE_KEY)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| serde_json::from_value(serde_json::Value::String(v.into())).ok())
+        .unwrap_or(match s.code() {
+            tonic::Code::NotFound => ErrorCode::NotFound,
+            tonic::Code::InvalidArgument => ErrorCode::InvalidArgument,
+            tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => {
+                ErrorCode::PermissionDenied
+            }
+            _ => ErrorCode::Internal,
+        });
+    Error::new(code, s.message())
+}
+
+struct Service {
+    engine: Arc<Engine>,
+    shutdown: Arc<Notify>,
+}
+
+impl Service {
+    /// Who is calling. On the local socket, file permissions make the caller
+    /// the project owner; remote callers will be identified by token (phase 6).
+    fn actor<T>(&self, _req: &Request<T>) -> Origin {
+        Origin::User(std::env::var("USER").unwrap_or_else(|_| "local".into()))
+    }
+}
+
+type EventStream = Pin<Box<dyn Stream<Item = Result<pb::Event, Status>> + Send>>;
+
+#[tonic::async_trait]
+impl OxyTalon for Service {
+    async fn status(
+        &self,
+        _req: Request<pb::StatusRequest>,
+    ) -> Result<Response<pb::StatusReply>, Status> {
+        let s = self.engine.status().map_err(to_status)?;
+        Ok(Response::new(pb::StatusReply {
+            version: s.version.into(),
+            project: s.project.display().to_string(),
+            pid: s.pid,
+            started_ms: s.started_ms,
+            scope: Some(convert::scopes_to_pb(&s.scope)),
+            engagement: s.engagement.as_ref().map(convert::engagement_to_pb),
+        }))
+    }
+
+    async fn shutdown(
+        &self,
+        req: Request<pb::ShutdownRequest>,
+    ) -> Result<Response<pb::ShutdownReply>, Status> {
+        self.engine.shutting_down(&self.actor(&req));
+        self.shutdown.notify_one();
+        Ok(Response::new(pb::ShutdownReply {}))
+    }
+
+    async fn new_engagement(
+        &self,
+        req: Request<pb::NewEngagementRequest>,
+    ) -> Result<Response<pb::NewEngagementReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let scope = convert::scope_from_pb(r.scope.unwrap_or_default()).map_err(to_status)?;
+        let e = self
+            .engine
+            .new_engagement(&actor, &r.name, scope)
+            .map_err(to_status)?;
+        Ok(Response::new(pb::NewEngagementReply {
+            engagement: Some(convert::engagement_to_pb(&e)),
+        }))
+    }
+
+    async fn set_working_scope(
+        &self,
+        req: Request<pb::SetWorkingScopeRequest>,
+    ) -> Result<Response<pb::SetWorkingScopeReply>, Status> {
+        let actor = self.actor(&req);
+        let scope = req
+            .into_inner()
+            .scope
+            .map(convert::scope_from_pb)
+            .transpose()
+            .map_err(to_status)?;
+        self.engine
+            .set_working_scope(&actor, scope)
+            .map_err(to_status)?;
+        Ok(Response::new(pb::SetWorkingScopeReply {}))
+    }
+
+    async fn check_scope(
+        &self,
+        req: Request<pb::CheckScopeRequest>,
+    ) -> Result<Response<pb::CheckScopeReply>, Status> {
+        let r = req.into_inner();
+        let port = u16::try_from(r.port)
+            .ok()
+            .filter(|p| *p != 0)
+            .ok_or_else(|| to_status(Error::invalid("port must be 1-65535")))?;
+        let res = self
+            .engine
+            .check(&r.host, port, r.path.as_deref())
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(pb::CheckScopeReply {
+            allowed: res.any_allowed(),
+            addresses: res.addresses.iter().map(convert::address_to_pb).collect(),
+        }))
+    }
+
+    async fn audit(
+        &self,
+        req: Request<pb::AuditRequest>,
+    ) -> Result<Response<pb::AuditReply>, Status> {
+        let r = req.into_inner();
+        let verified = if r.verify {
+            Some(self.engine.verify_audit().map_err(to_status)? as u64)
+        } else {
+            None
+        };
+        let limit = if r.limit == 0 {
+            50
+        } else {
+            r.limit.min(10_000)
+        };
+        let entries = self.engine.audit(limit).map_err(to_status)?;
+        Ok(Response::new(pb::AuditReply {
+            entries: entries
+                .into_iter()
+                .map(|e| pb::AuditEntry {
+                    id: e.id,
+                    ts_ms: e.ts_ms,
+                    actor: e.actor,
+                    action: e.action,
+                    args_json: e.args.to_string(),
+                    result: e.result,
+                    hash: e.hash,
+                })
+                .collect(),
+            verified,
+        }))
+    }
+
+    type SubscribeStream = EventStream;
+
+    async fn subscribe(
+        &self,
+        _req: Request<pb::SubscribeRequest>,
+    ) -> Result<Response<EventStream>, Status> {
+        let mut rx = self.engine.subscribe();
+        let (tx, out) = tokio::sync::mpsc::channel(64);
+        tokio::spawn(async move {
+            loop {
+                let item = match rx.recv().await {
+                    Ok(e) => {
+                        let last = matches!(e.kind, EventKind::ShuttingDown);
+                        if tx.send(Ok(convert::event_to_pb(e))).await.is_err() || last {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => pb::Event {
+                        kind: Some(pb::event::Kind::Lagged(pb::Lagged { missed })),
+                        ..Default::default()
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                if tx.send(Ok(item)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Response::new(Box::pin(
+            tokio_stream::wrappers::ReceiverStream::new(out),
+        )))
+    }
+}
+
+/// Run a daemon for `project` until Ctrl-C, SIGTERM or a Shutdown call.
+#[cfg(unix)]
+pub async fn serve(project: &Path, system_scope: SystemScope) -> Result<(), Error> {
+    use oxytalon_net::Resolver;
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = std::fs::canonicalize(project)
+        .map_err(|e| Error::new(ErrorCode::NotFound, format!("{}: {e}", project.display())))?;
+    let engine = Engine::open(&project, system_scope, Resolver::System)?;
+    let sock = socket_path(&project);
+    if sock.as_os_str().len() > 100 {
+        return Err(Error::invalid(format!(
+            "socket path {} is too long for a Unix socket; use a shorter project path",
+            sock.display()
+        )));
+    }
+    let run_dir = sock.parent().expect("socket has a parent");
+    std::fs::create_dir_all(run_dir)
+        .map_err(|e| Error::internal(format!("{}: {e}", run_dir.display())))?;
+    std::fs::set_permissions(run_dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| Error::internal(format!("{}: {e}", run_dir.display())))?;
+    if sock.exists() {
+        if tokio::net::UnixStream::connect(&sock).await.is_ok() {
+            return Err(Error::new(
+                ErrorCode::Conflict,
+                "a daemon is already running for this project",
+            ));
+        }
+        std::fs::remove_file(&sock).map_err(|e| Error::internal(format!("stale socket: {e}")))?;
+    }
+    let listener = tokio::net::UnixListener::bind(&sock)
+        .map_err(|e| Error::internal(format!("{}: {e}", sock.display())))?;
+    std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| Error::internal(format!("{}: {e}", sock.display())))?;
+
+    let shutdown = Arc::new(Notify::new());
+    let service = Service {
+        engine: engine.clone(),
+        shutdown: shutdown.clone(),
+    };
+    tracing::info!(socket = %sock.display(), "daemon listening");
+
+    let stop = {
+        let engine = engine.clone();
+        async move {
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("SIGTERM handler");
+            tokio::select! {
+                _ = shutdown.notified() => {}
+                _ = tokio::signal::ctrl_c() => engine.shutting_down(&Origin::System),
+                _ = term.recv() => engine.shutting_down(&Origin::System),
+            }
+        }
+    };
+    let result = tonic::transport::Server::builder()
+        .add_service(OxyTalonServer::new(service))
+        .serve_with_incoming_shutdown(
+            tokio_stream::wrappers::UnixListenerStream::new(listener),
+            stop,
+        )
+        .await;
+    let _ = std::fs::remove_file(&sock);
+    result.map_err(|e| Error::internal(format!("server: {e}")))
+}
+
+pub type Client = pb::oxy_talon_client::OxyTalonClient<tonic::transport::Channel>;
+
+/// Connect to a project's daemon over its Unix socket.
+#[cfg(unix)]
+pub async fn connect(project: &Path) -> Result<Client, Error> {
+    let sock = socket_path(project);
+    // The URI is required by the API but unused: the connector dials the socket.
+    let channel = tonic::transport::Endpoint::from_static("http://oxytalon.local")
+        .connect_with_connector(tower::service_fn(move |_| {
+            let sock = sock.clone();
+            async move {
+                let stream = tokio::net::UnixStream::connect(sock).await?;
+                Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(stream))
+            }
+        }))
+        .await
+        .map_err(|e| {
+            Error::new(
+                ErrorCode::NotFound,
+                format!("no daemon is running for this project ({e})"),
+            )
+        })?;
+    Ok(pb::oxy_talon_client::OxyTalonClient::new(channel))
+}

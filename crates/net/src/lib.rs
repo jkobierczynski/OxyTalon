@@ -1,0 +1,234 @@
+//! The single outbound connector. Every tool (proxy, replay, fuzzer, scanner,
+//! crawler, plugins, agents) opens target connections only through
+//! [`Connector::connect`]. It resolves the name, checks every resolved address
+//! against the live scope, and connects to an address it checked, so a DNS
+//! answer cannot change between the check and the connect.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use oxytalon_model::scope::normalize_host;
+use oxytalon_model::{Decision, Error, ErrorCode, ScopeLayers, Target};
+use serde::Serialize;
+use tokio::net::TcpStream;
+use tokio::sync::watch;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How names are resolved. `Static` is for tests and host overrides; overrides
+/// go through the same scope check, so they cannot widen scope.
+#[derive(Debug, Clone, Default)]
+pub enum Resolver {
+    #[default]
+    System,
+    Static(HashMap<String, Vec<IpAddr>>),
+}
+
+impl Resolver {
+    pub async fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, Error> {
+        let host = normalize_host(host);
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(vec![ip]);
+        }
+        let ips: Vec<IpAddr> = match self {
+            Resolver::System => tokio::net::lookup_host((host.as_str(), port))
+                .await
+                .map_err(|e| {
+                    Error::new(ErrorCode::NotFound, format!("cannot resolve {host}: {e}"))
+                })?
+                .map(|a| a.ip())
+                .collect(),
+            Resolver::Static(map) => map.get(&host).cloned().unwrap_or_default(),
+        };
+        if ips.is_empty() {
+            return Err(Error::new(
+                ErrorCode::NotFound,
+                format!("{host} has no addresses"),
+            ));
+        }
+        let mut seen = Vec::with_capacity(ips.len());
+        for ip in ips {
+            if !seen.contains(&ip) {
+                seen.push(ip);
+            }
+        }
+        Ok(seen)
+    }
+}
+
+/// The scope decision for each address a name resolved to.
+#[derive(Debug, Clone, Serialize)]
+pub struct Resolution {
+    pub host: String,
+    pub port: u16,
+    pub addresses: Vec<AddressDecision>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AddressDecision {
+    pub ip: IpAddr,
+    pub decision: Decision,
+}
+
+impl Resolution {
+    pub fn allowed(&self) -> impl Iterator<Item = IpAddr> + '_ {
+        self.addresses
+            .iter()
+            .filter(|a| a.decision.allowed)
+            .map(|a| a.ip)
+    }
+
+    pub fn any_allowed(&self) -> bool {
+        self.allowed().next().is_some()
+    }
+
+    /// An out-of-scope error naming the first refusal.
+    pub fn refusal(&self) -> Error {
+        let why = self
+            .addresses
+            .first()
+            .map(|a| {
+                let layer = a
+                    .decision
+                    .layer
+                    .map(|l| format!("{l} scope: "))
+                    .unwrap_or_default();
+                format!("{} ({}): {layer}{}", self.host, a.ip, a.decision.reason)
+            })
+            .unwrap_or_else(|| self.host.clone());
+        Error::out_of_scope(format!("out of scope: {why}"))
+    }
+}
+
+#[derive(Clone)]
+pub struct Connector {
+    scope: watch::Receiver<Arc<ScopeLayers>>,
+    resolver: Resolver,
+}
+
+impl Connector {
+    pub fn new(scope: watch::Receiver<Arc<ScopeLayers>>, resolver: Resolver) -> Self {
+        Self { scope, resolver }
+    }
+
+    /// Resolve and check without connecting. `path` adds the request-level check.
+    pub async fn check(
+        &self,
+        host: &str,
+        port: u16,
+        path: Option<&str>,
+    ) -> Result<Resolution, Error> {
+        let ips = self.resolver.resolve(host, port).await?;
+        let layers = self.scope.borrow().clone();
+        let host = normalize_host(host);
+        let addresses = ips
+            .into_iter()
+            .map(|ip| AddressDecision {
+                ip,
+                decision: layers.check(&Target {
+                    host: &host,
+                    ip,
+                    port,
+                    path,
+                }),
+            })
+            .collect();
+        Ok(Resolution {
+            host,
+            port,
+            addresses,
+        })
+    }
+
+    /// Connect to an in-scope address of `host`. Only addresses that passed the
+    /// check are dialled; a name that resolves to both a public and a private
+    /// address reaches only the public one.
+    pub async fn connect(&self, host: &str, port: u16) -> Result<(TcpStream, SocketAddr), Error> {
+        let resolution = self.check(host, port, None).await?;
+        if !resolution.any_allowed() {
+            return Err(resolution.refusal());
+        }
+        let mut last = None;
+        for ip in resolution.allowed() {
+            let addr = SocketAddr::new(ip, port);
+            match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+                Ok(Ok(stream)) => return Ok((stream, addr)),
+                Ok(Err(e)) => last = Some(format!("{addr}: {e}")),
+                Err(_) => last = Some(format!("{addr}: timed out")),
+            }
+        }
+        Err(Error::internal(format!(
+            "cannot connect to {host}:{port}: {}",
+            last.unwrap_or_default()
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxytalon_model::Scope;
+    use oxytalon_model::scope::SystemScope;
+
+    fn connector(engagement: &str, map: &[(&str, &[&str])]) -> Connector {
+        let scope: Scope = serde_json::from_str(engagement).unwrap();
+        let layers = ScopeLayers {
+            system: SystemScope::Absent,
+            engagement: Some(scope),
+            working: None,
+        };
+        let (_tx, rx) = watch::channel(Arc::new(layers));
+        let map = map
+            .iter()
+            .map(|(h, ips)| {
+                (
+                    h.to_string(),
+                    ips.iter().map(|i| i.parse().unwrap()).collect(),
+                )
+            })
+            .collect();
+        Connector::new(rx, Resolver::Static(map))
+    }
+
+    #[tokio::test]
+    async fn refuses_name_that_rebinds_to_loopback() {
+        let c = connector(
+            r#"{"allow":[{"host":"*.example.com"}]}"#,
+            &[("evil.example.com", &["127.0.0.1"])],
+        );
+        let err = c.connect("evil.example.com", 80).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::OutOfScope);
+    }
+
+    #[tokio::test]
+    async fn mixed_answer_only_dials_allowed_address() {
+        let c = connector(
+            r#"{"allow":[{"host":"*.example.com"}]}"#,
+            &[("mixed.example.com", &["169.254.169.254", "93.184.216.34"])],
+        );
+        let r = c.check("mixed.example.com", 443, None).await.unwrap();
+        let allowed: Vec<IpAddr> = r.allowed().collect();
+        assert_eq!(allowed, vec!["93.184.216.34".parse::<IpAddr>().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn connects_to_listed_loopback_port() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let c = connector(
+            &format!(r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#),
+            &[],
+        );
+        let (_s, addr) = c.connect("127.0.0.1", port).await.unwrap();
+        assert_eq!(addr.port(), port);
+        assert_eq!(
+            c.connect("127.0.0.1", port.wrapping_add(1).max(1))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::OutOfScope
+        );
+    }
+}
