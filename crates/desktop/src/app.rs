@@ -18,6 +18,7 @@ use crate::state::{
 };
 
 mod agent;
+mod findings;
 
 const ROW_H: f32 = 20.0;
 const RED: Color32 = Color32::from_rgb(235, 90, 80);
@@ -32,6 +33,7 @@ pub enum View {
     Replay,
     Project,
     Agent,
+    Findings,
 }
 
 impl View {
@@ -42,6 +44,7 @@ impl View {
             "replay" => View::Replay,
             "project" => View::Project,
             "agent" => View::Agent,
+            "findings" => View::Findings,
             _ => return None,
         })
     }
@@ -206,6 +209,8 @@ pub struct App {
     diff_title: String,
     // Agent.
     agent: agent::AgentUi,
+    // Findings.
+    findings: findings::FindingsUi,
 }
 
 impl App {
@@ -276,6 +281,7 @@ impl App {
             diff_rows: Vec::new(),
             diff_title: String::new(),
             agent: agent::AgentUi::default(),
+            findings: findings::FindingsUi::default(),
         };
         let project = project.or_else(|| app.config.recent_projects.first().cloned());
         if let Some(p) = project {
@@ -320,6 +326,7 @@ impl App {
         self.response_shown = None;
         self.diff_rows.clear();
         self.agent = agent::AgentUi::default();
+        self.findings = findings::FindingsUi::default();
     }
 
     // ---- Messages from the backend ------------------------------------
@@ -355,12 +362,14 @@ impl App {
             self.backend.get_replay(id);
         }
         self.agent_reload();
+        self.findings_reload();
     }
 
     fn on_event(&mut self, e: pb::Event) {
         use pb::event::Kind as K;
         let Some(kind) = e.kind else { return };
         self.agent_event(&e.actor, &kind);
+        self.findings_event(&kind);
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
             K::InterceptHeld(h) => {
@@ -423,6 +432,8 @@ impl App {
             K::MatchReplaceChanged(_) => {}
             // See `agent_event`.
             K::ApprovalRequested(_) | K::ApprovalDecided(_) | K::AgentPolicyChanged(_) => {}
+            // See `findings_event`.
+            K::FindingRaised(_) | K::FindingChanged(_) | K::CheckChanged(_) => {}
         }
     }
 
@@ -590,6 +601,10 @@ impl App {
             | Reply::Decided(_)
             | Reply::AgentPolicy(_)
             | Reply::AgentFeed(..)) => self.agent_reply(r),
+            r @ (Reply::Findings(_)
+            | Reply::Finding(_)
+            | Reply::FindingUpdated(_)
+            | Reply::PassiveStatus(_)) => self.findings_reply(r),
         }
     }
 
@@ -698,6 +713,7 @@ impl App {
             (Key::Num3, View::Replay),
             (Key::Num4, View::Project),
             (Key::Num5, View::Agent),
+            (Key::Num6, View::Findings),
         ] {
             if pressed(cmd(k)) {
                 self.view = v;
@@ -775,6 +791,7 @@ impl App {
             }
             View::Project => {}
             View::Agent => self.agent_shortcuts(ctx),
+            View::Findings => self.findings_shortcuts(ctx),
         }
     }
 
@@ -803,6 +820,9 @@ impl App {
             let agent_label = self.agent_tab_label();
             ui.selectable_value(&mut self.view, View::Agent, agent_label)
                 .on_hover_text("Agent approvals, policy and kill switch (Ctrl+5)");
+            let findings_label = self.findings_tab_label();
+            ui.selectable_value(&mut self.view, View::Findings, findings_label)
+                .on_hover_text("Findings of the passive checks (Ctrl+6)");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = match &self.conn {
                     ConnState::Idle => (Color32::GRAY, "no project".to_string()),
@@ -2240,6 +2260,7 @@ impl eframe::App for App {
             self.handle(m);
         }
         self.shortcuts(&ctx);
+        self.findings_tick(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -2248,6 +2269,7 @@ impl eframe::App for App {
             View::Replay => self.replay_view(ui),
             View::Project => self.project_view(ui),
             View::Agent => self.agent_view(ui),
+            View::Findings => self.findings_view(ui),
         });
         if self.show_log {
             self.log_window(&ctx);

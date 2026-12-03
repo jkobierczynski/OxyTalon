@@ -1,4 +1,4 @@
-//! `oxytalon-desktop [--project DIR] [--view history|intercept|replay|project|agent]`
+//! `oxytalon-desktop [--project DIR] [--view history|intercept|replay|project|agent|findings]`
 //!
 //! Opens DIR (or `$OXYTALON_PROJECT`, or the most recent project), starting
 //! its daemon when none is running.
@@ -26,7 +26,7 @@ fn main() -> eframe::Result {
             }
             "--help" | "-h" => {
                 println!(
-                    "oxytalon-desktop [--project DIR] [--view history|intercept|replay|project|agent]"
+                    "oxytalon-desktop [--project DIR] [--view history|intercept|replay|project|agent|findings]"
                 );
                 return Ok(());
             }
