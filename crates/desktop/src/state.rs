@@ -79,7 +79,7 @@ impl History {
     }
 
     pub fn is_loading(&self) -> bool {
-        !self.started || self.page_in_flight
+        self.filter_error.is_none() && (!self.started || self.page_in_flight)
     }
 
     pub fn at_end(&self) -> bool {
@@ -480,6 +480,7 @@ mod tests {
         );
         assert_eq!(h.filter_error.as_ref().unwrap().query_position(), Some(7));
         assert!(h.poll().is_none(), "no requests while the filter is wrong");
+        assert!(!h.is_loading());
         h.reset("status:500", false);
         assert!(h.filter_error.is_none());
         assert!(h.poll().is_some());

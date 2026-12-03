@@ -136,7 +136,9 @@ impl ByteEditor {
         });
         let full = ui.available_size();
         let cw = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(FONT), '0'));
-        let hex_w = (cw * 77.0 + 16.0).min(full.x * 0.5);
+        // The hex pane gets its natural width when it can; it scrolls sideways
+        // when the text pane would get less than 40% of the space.
+        let hex_w = (cw * 77.0 + 16.0).min(full.x * 0.6);
         ui.horizontal_top(|ui| {
             ui.set_height(full.y);
             ui.allocate_ui(Vec2::new(full.x - hex_w - 12.0, full.y), |ui| {
@@ -217,6 +219,7 @@ impl ByteEditor {
                         f32::INFINITY
                     })
                     .desired_rows(12)
+                    .min_size(ui.available_size())
                     .layouter(&mut layouter)
                     .show(ui);
                 let painter = ui.painter();
@@ -293,7 +296,7 @@ impl ByteEditor {
         let font = FontId::monospace(FONT);
         let rows = self.buf.len().div_ceil(16).max(1);
         let mut changed = false;
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .id_salt(("hex-scroll", self.salt))
             .auto_shrink(false)
             .show_rows(ui, HEX_LINE_H, rows, |ui, range| {

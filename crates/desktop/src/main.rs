@@ -36,7 +36,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1400.0, 900.0])
+            .with_inner_size([1400.0, 850.0])
             .with_min_inner_size([900.0, 600.0])
             .with_title("OxyTalon"),
         ..Default::default()

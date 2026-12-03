@@ -221,6 +221,9 @@ impl Backend {
                 }
                 match client {
                     Ok(c) => {
+                        // Start a daemon only on open: once connected, a
+                        // stopped daemon was stopped on purpose.
+                        start = false;
                         pump(c, &slot, &send, &live).await;
                         if live() {
                             send(Msg::Conn(ConnState::Disconnected(

@@ -93,7 +93,7 @@ fn cell(f: &pb::FlowSummary, c: Col) -> String {
                 format!("{}:{}", f.host, f.port)
             }
         }
-        Col::Path => f.path.clone(),
+        Col::Path => path_and_query(&f.target).unwrap_or(&f.path).to_string(),
         Col::Status => match (f.status, &f.error) {
             (Some(s), _) => s.to_string(),
             (None, Some(_)) => "ERR".into(),
@@ -105,6 +105,16 @@ fn cell(f: &pb::FlowSummary, c: Col) -> String {
         Col::Origin => f.origin.clone(),
         Col::Version => f.http_version.clone(),
     }
+}
+
+/// The path and query of a request target: origin form as is, the part
+/// after the authority for absolute form (forward proxy requests).
+fn path_and_query(target: &str) -> Option<&str> {
+    if target.starts_with('/') {
+        return Some(target);
+    }
+    let rest = &target[target.find("://")? + 3..];
+    rest.find('/').map(|i| &rest[i..])
 }
 
 fn status_color(status: Option<u32>, error: bool, default: Color32) -> Color32 {
@@ -438,8 +448,7 @@ impl App {
             Reply::ReplayCreated(s) => {
                 self.log.info(format!("replay session {} created", s.name));
                 self.view = View::Replay;
-                self.replay_selected = Some(s.id);
-                self.backend.get_replay(s.id);
+                self.select_session(s.id);
                 self.backend.list_replay();
             }
             Reply::ReplaySession(r) => {
@@ -514,6 +523,11 @@ impl App {
     fn on_error(&mut self, op: &'static str, err: ApiError) {
         if op == "SendReplay" {
             self.replay_sending = false;
+            // A refused send is still recorded: show it in the send list.
+            if let Some(id) = self.replay_selected {
+                self.backend.get_replay(id);
+            }
+            self.backend.list_replay();
         }
         self.log.error(op, err);
     }
@@ -792,15 +806,27 @@ impl App {
                 } else {
                     ui.visuals().weak_text_color()
                 };
-                ui.label(RichText::new(text).color(color));
+                // Leave room for the shortcuts label; the full text is in
+                // the tooltip and the log window.
+                let w = (ui.available_width() - 90.0).max(50.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(w, ui.available_height()),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(egui::Label::new(RichText::new(&text).color(color)).truncate())
+                            .on_hover_text(&text);
+                    },
+                );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(
-                        "Ctrl+1–4 views · Ctrl+F filter · Ctrl+I intercept · Ctrl+Enter forward/send · Ctrl+Shift+Enter forward unchanged · Ctrl+D drop · Ctrl+R to replay",
-                    )
-                    .small()
-                    .weak(),
+                ui.label(RichText::new("⌨ Shortcuts").weak()).on_hover_text(
+                    "Ctrl+1 to Ctrl+4: views\n\
+                     Ctrl+F: focus the filter\n\
+                     Ctrl+I: intercept on/off\n\
+                     Intercept: Ctrl+Enter forward (edited bytes if changed), \
+                     Ctrl+Shift+Enter forward unchanged, Ctrl+D drop\n\
+                     Replay: Ctrl+Enter send, Ctrl+S save\n\
+                     History: Up/Down select, Ctrl+R send to Replay",
                 );
             });
         });
@@ -995,7 +1021,9 @@ impl App {
             ui.label(format!(
                 "{} flows loaded{}",
                 self.history.len(),
-                if self.history.is_loading() {
+                if self.history.filter_error.is_some() {
+                    " · filter error"
+                } else if self.history.is_loading() {
                     " · loading…"
                 } else if self.history.at_end() {
                     " · all"
@@ -1041,9 +1069,13 @@ impl App {
         }
         egui::Panel::bottom("flow-detail")
             .resizable(true)
-            .default_size(ui.available_height() * 0.5)
+            .default_size(430.0)
             .min_size(120.0)
-            .show(ui, |ui| self.flow_detail(ui));
+            .show(ui, |ui| {
+                // Fill the panel, so it keeps its size while empty.
+                ui.set_min_size(ui.available_size());
+                self.flow_detail(ui)
+            });
         self.flow_table(ui);
     }
 
@@ -1402,6 +1434,7 @@ impl App {
             .resizable(true)
             .default_size(330.0)
             .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
                 if self.queue.items.is_empty() {
                     ui.label(
                         RichText::new(if self.queue.settings.enabled {
@@ -1419,14 +1452,22 @@ impl App {
                         for it in &self.queue.items {
                             let label = if it.direction == "response" {
                                 format!(
-                                    "#{} ← {} {}{}",
+                                    "#{} ← {} {}:{}{}",
                                     it.id,
                                     it.status.map(|s| s.to_string()).unwrap_or_default(),
                                     it.host,
-                                    it.target
+                                    it.port,
+                                    path_and_query(&it.target).unwrap_or(&it.target)
                                 )
                             } else {
-                                format!("#{} → {} {}{}", it.id, it.method, it.host, it.target)
+                                format!(
+                                    "#{} → {} {}:{}{}",
+                                    it.id,
+                                    it.method,
+                                    it.host,
+                                    it.port,
+                                    path_and_query(&it.target).unwrap_or(&it.target)
+                                )
                             };
                             if ui
                                 .selectable_label(
@@ -1457,7 +1498,7 @@ impl App {
                         it.scheme,
                         it.host,
                         it.port,
-                        it.target,
+                        path_and_query(&it.target).unwrap_or(&it.target),
                         it.http_version,
                         it.raw_len
                     ))
@@ -1520,6 +1561,7 @@ impl App {
             .resizable(true)
             .default_size(300.0)
             .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
                 ui.horizontal(|ui| {
                     ui.strong("Sessions");
                     let from = self.selected_flow;
@@ -1703,9 +1745,10 @@ impl App {
         let h = ui.available_height();
         egui::Panel::bottom("replay-bottom")
             .resizable(true)
-            .default_size(h * 0.5)
+            .default_size((h * 0.5).max(300.0))
             .min_size(120.0)
             .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.replay_tab, ReplayTab::Response, "Response");
                     ui.selectable_value(&mut self.replay_tab, ReplayTab::Diff, "Diff");
@@ -1843,7 +1886,7 @@ fn flow_title(f: &pb::Flow) -> String {
         f.scheme,
         f.host,
         f.port,
-        f.target,
+        path_and_query(&f.target).unwrap_or(&f.target),
         match (f.status, &f.error) {
             (Some(s), _) => s.to_string(),
             (None, Some(_)) => "error".into(),
@@ -1860,7 +1903,7 @@ fn summary_title(f: &pb::FlowSummary) -> String {
         f.scheme,
         f.host,
         f.port,
-        f.target,
+        path_and_query(&f.target).unwrap_or(&f.target),
         match (f.status, &f.error) {
             (Some(s), _) => s.to_string(),
             (None, Some(e)) => format!("error: {e}"),
@@ -1975,5 +2018,19 @@ impl eframe::App for App {
                 self.backend.query(req);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_column_keeps_the_query() {
+        assert_eq!(path_and_query("/a?b=1"), Some("/a?b=1"));
+        assert_eq!(path_and_query("http://h:80/a?b=1"), Some("/a?b=1"));
+        assert_eq!(path_and_query("http://h"), None);
+        assert_eq!(path_and_query("*"), None);
+        assert_eq!(View::parse("replay"), Some(View::Replay));
     }
 }
