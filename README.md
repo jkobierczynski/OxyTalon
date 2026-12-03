@@ -6,7 +6,7 @@ One long-running daemon owns all state and exposes one typed gRPC API. The CLI, 
 
 The full design is in [docs/design.md](docs/design.md).
 
-> **Status:** phase 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) is in progress: the intercepting proxy works (HTTP/1.1, CONNECT with TLS interception, SOCKS5); flow history and HTTP/2 are being added. What works today is the structure everything else builds on: project store, three-layer scope engine, scope-checked outbound connector, daemon, gRPC API over a Unix socket, CLI client with one-shot mode, event bus and a hash-chained audit log.
+> **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Next is phase 2 (manual tools: intercept, replay, match-and-replace, desktop app).
 
 ## Build
 

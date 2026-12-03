@@ -41,8 +41,17 @@ Manual check: `export OXYTALON_PROJECT=/tmp/oxy && cargo run -- init && cargo ru
 
 Phase 0 (Spine) is complete: model, store, scope engine, connector, daemon, gRPC API on a Unix socket, CLI with daemon auto-start, `--oneshot` (same API, in-process engine), one engine per project (lock file `run/engine.lock`), system scope file re-read every 2 s, event bus, audit log.
 
-Phase 1 (see docs/design.md) is in progress.
+Phase 1 (Proxy) is complete:
 
-- Done: flow storage (migration 2: `flows` table, FTS5 trigram index `flows_fts`), the content-addressed blob store (`<project>/blobs/`, SHA-256 names, LZ4 frames, atomic writes, verified reads), the flow query language (`oxytalon_store::query`, grammar in its module docs), `Engine::record_flow` / `query_flows` / `get_flow` and the `FlowRecorded` event, the `QueryFlows` and `GetFlow` RPCs (plus `SubscribeRequest.flow_query`), and `oxytalon flows query|show|tail`.
-- In progress: `oxytalon-http` (tolerant HTTP/1.1 codec, raw and parsed views) and `oxytalon-proxy` (listeners, CA, certificate minting, hook pipeline). The proxy is the first producer of flows; until it lands, tests record flows through `Engine::record_flow`.
-- Flow queries run on their own read-only SQLite connection, so a slow query never blocks recording. Recorded flows are not written to the audit log (they are records of traffic, each with its origin).
+- `oxytalon-http`: lenient HTTP/1.x codec with raw and parsed views, anomaly reporting, RFC 9112 framing, byte-exact forwarding.
+- `oxytalon-proxy`: per-project CA (`<project>/ca/`), TLS interception, one listener for HTTP forward proxy, CONNECT and SOCKS5, HTTP/2 to clients (h2 upstream or translated to HTTP/1.1). Scope is checked at connect and again per request or stream (`Connector::decide`). Started by the engine (`oxytalon proxy start`, loopback only unless `--allow-remote`).
+- Flow history: `flows` table, FTS5 trigram index, content-addressed LZ4 blob store, the flow query language (`oxytalon_store::query`), `oxytalon flows query|show|tail`. Recorded flows are not written to the audit log.
+- HTTP/2 flows: heads are rendered header blocks (`:method: GET`...), not HTTP/1.1 start lines, except streams translated to an HTTP/1.1 target, which hold the HTTP/1.1 bytes. Code that parses stored heads must check `http_version` and whether the head starts with `:`.
+
+Known gaps to pick up: body search does not undo chunked or gzip/br encoding; no garbage collection of unreferenced blobs; HTTP/2 header order is grouped by name (h2 `HeaderMap`); HTTP/2 trailers are forwarded but not captured; no idle timeout on pooled upstream connections; no h2c and no CONNECT over HTTP/2.
+
+Next is phase 2 (docs/design.md): intercept queue and hook pipeline, replay, match-and-replace, and the desktop app for history, intercept and replay.
+
+## Workflow on GitHub
+
+`main` is protected: no force pushes, no deletion, and both CI checks (`check (ubuntu-latest)`, `check (macos-latest)`) must pass. All changes, from people and agents, go through a pull request: push a branch, `gh pr create`, then `gh pr merge --squash --auto`. It merges itself when CI is green. Do not use the admin bypass; it is the maintainer's escape hatch.
