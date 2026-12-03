@@ -84,6 +84,86 @@ enum Command {
     /// Captured flows: query, show and tail.
     #[command(subcommand)]
     Flows(FlowsCmd),
+    /// Replay sessions: resend a request exactly as written, edit it, send again.
+    #[command(subcommand)]
+    Replay(ReplayCmd),
+    /// Compare the responses (or requests) of two flows, line by line.
+    Diff {
+        a: i64,
+        b: i64,
+        /// Compare the requests instead of the responses.
+        #[arg(long)]
+        request: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReplayCmd {
+    /// Create a session from a flow (`--from-flow ID`), or from raw request
+    /// bytes and a target (`--target https://host[:port] --raw FILE|-`).
+    New {
+        #[arg(long, conflicts_with_all = ["target", "raw"], required_unless_present = "target")]
+        from_flow: Option<i64>,
+        /// `http://host[:port]` or `https://host[:port]`.
+        #[arg(long, requires = "raw")]
+        target: Option<String>,
+        /// The raw request, from a file or `-` for stdin. HTTP/1.x is sent
+        /// byte for byte; HTTP/2 is written as `:method: GET` lines.
+        #[arg(long, requires = "target")]
+        raw: Option<PathBuf>,
+        /// Defaults to `flow-ID` or `replay`, made unique.
+        #[arg(long)]
+        name: Option<String>,
+        /// TLS server name to send instead of the host.
+        #[arg(long, requires = "target")]
+        sni: Option<String>,
+        /// `1.1` (default) or `2`.
+        #[arg(long, requires = "target")]
+        http_version: Option<String>,
+    },
+    /// List sessions.
+    List,
+    /// Show a session's target, request and send history.
+    Show {
+        session: String,
+        /// Write exactly the request bytes to stdout (to edit and load with `edit --raw`).
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Change a session's request, name or target.
+    Edit {
+        session: String,
+        /// New raw request, from a file or `-` for stdin.
+        #[arg(long)]
+        raw: Option<PathBuf>,
+        /// Rename the session.
+        #[arg(long)]
+        name: Option<String>,
+        /// New `scheme://host[:port]`.
+        #[arg(long)]
+        target: Option<String>,
+        /// TLS server name override; an empty value clears it.
+        #[arg(long)]
+        sni: Option<String>,
+        /// `1.1` or `2`.
+        #[arg(long)]
+        http_version: Option<String>,
+    },
+    /// Delete a session and its send history (the sent flows stay).
+    Rm { session: String },
+    /// Send the session's request and print the response.
+    Send {
+        session: String,
+        /// Rewrite the value of each Content-Length header to the body length.
+        #[arg(long)]
+        update_content_length: bool,
+        /// Seconds to wait for the whole exchange.
+        #[arg(long, default_value_t = 30.0)]
+        timeout: f64,
+        /// Write exactly the response bytes to stdout.
+        #[arg(long)]
+        raw: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -290,6 +370,8 @@ fn main() -> ExitCode {
     let raw = matches!(
         cli.command,
         Command::Flows(FlowsCmd::Show { raw: Some(_), .. })
+            | Command::Replay(ReplayCmd::Show { raw: true, .. })
+            | Command::Replay(ReplayCmd::Send { raw: true, .. })
     );
     let out = Output {
         json: (cli.json || !std::io::stdout().is_terminal()) && !raw,
@@ -627,8 +709,324 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 }
             }
         }
+        Command::Replay(cmd) => replay(cmd, &mut client().await?, out).await?,
+        Command::Diff { a, b, request } => {
+            let r = client()
+                .await?
+                .diff_flows(pb::DiffFlowsRequest { a, b, request })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_diff(&r));
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Read a raw request from a file, or stdin for `-`, exactly as stored.
+fn read_raw(path: &Path) -> Result<Vec<u8>, Error> {
+    use std::io::Read;
+    if path.as_os_str() == "-" {
+        let mut buf = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut buf)
+            .map_err(|e| Error::invalid(format!("stdin: {e}")))?;
+        Ok(buf)
+    } else {
+        std::fs::read(path).map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
+    }
+}
+
+async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    use pb::create_replay_session_request::Source;
+    match cmd {
+        ReplayCmd::New {
+            from_flow,
+            target,
+            raw,
+            name,
+            sni,
+            http_version,
+        } => {
+            let source = match (from_flow, target, raw) {
+                (Some(id), _, _) => Source::FlowId(id),
+                (None, Some(url), Some(path)) => Source::Raw(pb::RawReplaySource {
+                    url,
+                    request: read_raw(&path)?,
+                    sni,
+                    http_version,
+                }),
+                _ => {
+                    return Err(Error::invalid(
+                        "give --from-flow ID, or --target URL and --raw FILE",
+                    ));
+                }
+            };
+            let s = c
+                .create_replay_session(pb::CreateReplaySessionRequest {
+                    name: name.unwrap_or_default(),
+                    source: Some(source),
+                })
+                .await
+                .map_err(st)?
+                .into_inner()
+                .session
+                .unwrap_or_default();
+            out.ok(&s, || {
+                format!(
+                    "created replay session {} ({})\n{}",
+                    s.name,
+                    s.id,
+                    human_target(&s)
+                )
+            });
+        }
+        ReplayCmd::List => {
+            let r = c
+                .list_replay_sessions(pb::ListReplaySessionsRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                if r.sessions.is_empty() {
+                    return "no replay sessions".into();
+                }
+                let mut lines = vec![format!(
+                    "{:>5}  {:<24} {:<40} {:<8} {:>5} {:>8}",
+                    "ID", "NAME", "TARGET", "VERSION", "SENDS", "BYTES"
+                )];
+                for s in &r.sessions {
+                    let t = s.target.clone().unwrap_or_default();
+                    lines.push(format!(
+                        "{:>5}  {:<24} {:<40} {:<8} {:>5} {:>8}",
+                        s.id,
+                        clip(&s.name, 24),
+                        clip(&target_url(&t), 40),
+                        t.http_version,
+                        s.send_count,
+                        s.request_len
+                    ));
+                }
+                lines.join("\n")
+            });
+        }
+        ReplayCmd::Show { session, raw } => {
+            let r = c
+                .get_replay_session(pb::GetReplaySessionRequest { session })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let s = r.session.clone().unwrap_or_default();
+            if raw {
+                use std::io::Write;
+                let mut stdout = std::io::stdout().lock();
+                stdout
+                    .write_all(&s.request)
+                    .and_then(|()| stdout.flush())
+                    .map_err(|e| Error::internal(format!("stdout: {e}")))?;
+                return Ok(());
+            }
+            out.ok(&r, || {
+                let mut text = format!(
+                    "replay session {} ({})\n{}\n--- request ---\n{}",
+                    s.name,
+                    s.id,
+                    human_target(&s),
+                    String::from_utf8_lossy(&s.request)
+                );
+                text += "\n--- sends ---";
+                if r.sends.is_empty() {
+                    text += "\nnone";
+                }
+                for send in &r.sends {
+                    text += &format!(
+                        "\nflow {:>6}  {}  {:<6} {}{}",
+                        send.flow_id,
+                        send.sent_ms,
+                        send.status.map_or("-".into(), |v| v.to_string()),
+                        send.duration_ms.map_or("-".into(), |v| format!("{v} ms")),
+                        send.error
+                            .as_deref()
+                            .map(|e| format!("  error: {e}"))
+                            .unwrap_or_default()
+                    );
+                }
+                text
+            });
+        }
+        ReplayCmd::Edit {
+            session,
+            raw,
+            name,
+            target,
+            sni,
+            http_version,
+        } => {
+            let request = raw.as_deref().map(read_raw).transpose()?;
+            let s = c
+                .update_replay_session(pb::UpdateReplaySessionRequest {
+                    session,
+                    name,
+                    request,
+                    url: target,
+                    sni,
+                    http_version,
+                })
+                .await
+                .map_err(st)?
+                .into_inner()
+                .session
+                .unwrap_or_default();
+            out.ok(&s, || {
+                format!(
+                    "updated replay session {} ({})\n{}",
+                    s.name,
+                    s.id,
+                    human_target(&s)
+                )
+            });
+        }
+        ReplayCmd::Rm { session } => {
+            let s = c
+                .delete_replay_session(pb::DeleteReplaySessionRequest { session })
+                .await
+                .map_err(st)?
+                .into_inner()
+                .session
+                .unwrap_or_default();
+            out.ok(&s, || {
+                format!("deleted replay session {} ({})", s.name, s.id)
+            });
+        }
+        ReplayCmd::Send {
+            session,
+            update_content_length,
+            timeout,
+            raw,
+        } => {
+            if !(timeout > 0.0 && timeout <= 600.0) {
+                return Err(Error::invalid(
+                    "--timeout must be more than 0 and at most 600 seconds",
+                ));
+            }
+            let r = c
+                .send_replay(pb::SendReplayRequest {
+                    session,
+                    update_content_length,
+                    timeout_ms: ((timeout * 1000.0).ceil() as u32).max(1),
+                    max_bytes: 0,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let flow = r.flow.clone().unwrap_or_default();
+            if let Some(e) = &flow.error {
+                return Err(Error::internal(format!(
+                    "{e} (recorded as flow {})",
+                    flow.id
+                )));
+            }
+            if raw {
+                return write_raw(c, flow.id, RawPart::Response).await;
+            }
+            out.ok(&r, || {
+                let mut text = format!(
+                    "flow {}  status {}  {}",
+                    flow.id,
+                    flow.status.map_or("-".into(), |v| v.to_string()),
+                    flow.duration_ms.map_or("-".into(), |v| format!("{v} ms")),
+                );
+                if let Some(m) = &r.response {
+                    text += "\n";
+                    for p in [&m.head, &m.body].into_iter().flatten() {
+                        text += &String::from_utf8_lossy(&p.data);
+                        if p.truncated {
+                            text += &format!(
+                                "\n[... {} more bytes not shown; use --raw or `flows show {} --raw response`]",
+                                p.total_len.saturating_sub(p.data.len() as u64),
+                                flow.id
+                            );
+                        }
+                    }
+                }
+                text
+            });
+        }
+    }
+    Ok(())
+}
+
+fn target_url(t: &pb::ReplayTarget) -> String {
+    let host = if t.host.contains(':') {
+        format!("[{}]", t.host)
+    } else {
+        t.host.clone()
+    };
+    format!("{}://{host}:{}", t.scheme, t.port)
+}
+
+fn human_target(s: &pb::ReplaySession) -> String {
+    let t = s.target.clone().unwrap_or_default();
+    let mut text = format!("target {}  {}", target_url(&t), t.http_version);
+    if let Some(sni) = &t.sni {
+        text += &format!("  sni {sni}");
+    }
+    if let Some(f) = s.source_flow_id {
+        text += &format!("  from flow {f}");
+    }
+    text + &format!("  {} bytes  {} sends", s.request_len, s.send_count)
+}
+
+fn human_diff(d: &pb::DiffFlowsReply) -> String {
+    fn text(out: &mut Vec<String>, what: &str, t: &pb::TextDiff) {
+        if t.identical {
+            out.push(format!("{what}: identical"));
+            return;
+        }
+        out.push(format!("{what}: +{} -{}", t.added, t.removed));
+        for h in &t.hunks {
+            out.push(format!(
+                "@@ -{},{} +{},{} @@",
+                h.a_start, h.a_len, h.b_start, h.b_len
+            ));
+            for l in &h.lines {
+                let sign = match l.op.as_str() {
+                    "add" => '+',
+                    "remove" => '-',
+                    _ => ' ',
+                };
+                out.push(format!("{sign}{}", l.text));
+            }
+        }
+        if t.truncated {
+            out.push("[diff cut at 10000 lines]".into());
+        }
+    }
+    let mut out = vec![
+        format!("--- flow {} {}", d.a, d.side),
+        format!("+++ flow {} {}", d.b, d.side),
+    ];
+    text(&mut out, "head", &d.head.clone().unwrap_or_default());
+    let body = d.body.clone().unwrap_or_default();
+    match &body.kind {
+        Some(pb::body_diff::Kind::Text(t)) => {
+            let what = if body.dechunked {
+                "body (dechunked)"
+            } else {
+                "body"
+            };
+            text(&mut out, what, t);
+        }
+        Some(pb::body_diff::Kind::Binary(b)) if b.identical => {
+            out.push(format!("body: identical ({} bytes, binary)", b.a_len));
+        }
+        Some(pb::body_diff::Kind::Binary(b)) => out.push(format!(
+            "body: binary, differs: {} vs {} bytes, first {} and last {} bytes equal",
+            b.a_len, b.b_len, b.common_prefix, b.common_suffix
+        )),
+        None => {}
+    }
+    out.join("\n")
 }
 
 /// Write one captured message to stdout exactly as stored, fetching it in
