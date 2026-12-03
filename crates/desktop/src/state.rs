@@ -1,0 +1,542 @@
+//! UI state that does not depend on egui: history paging and live merging,
+//! the intercept queue, and the error log. Every method is a pure state
+//! change, so it is unit tested without a window or a daemon.
+
+use std::collections::{HashSet, VecDeque};
+
+use oxytalon_api::pb;
+
+use crate::client::ApiError;
+
+/// Rows per `QueryFlows` page.
+pub const PAGE: u32 = 200;
+/// Cap per head and body when fetching a flow for display.
+pub const VIEW_BYTES: u32 = 256 * 1024;
+
+/// One `QueryFlows` call the history wants made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageRequest {
+    /// The history generation it belongs to; replies for an older
+    /// generation (a filter changed meanwhile) are ignored.
+    pub generation: u64,
+    pub query: String,
+    pub after_id: Option<i64>,
+    pub oldest_first: bool,
+    pub limit: u32,
+    /// Fetches flows newer than the newest row (live updates), always
+    /// oldest first, as opposed to the next page of the listing.
+    pub newer: bool,
+}
+
+/// The history table: rows loaded so far, in display order.
+///
+/// The API pages by id (`after_id`), newest or oldest first. The table
+/// loads the next page when scrolled near its end. Live updates: a
+/// `FlowRecorded` event does not carry everything a row shows and must
+/// honour the filter, so it marks the list stale, and the next poll asks
+/// for flows after the newest id with the same filter. Rows are kept unique
+/// by id, so overlapping replies merge cleanly.
+#[derive(Debug, Default)]
+pub struct History {
+    pub query: String,
+    pub oldest_first: bool,
+    pub rows: VecDeque<pb::FlowSummary>,
+    ids: HashSet<i64>,
+    generation: u64,
+    /// The first page arrived.
+    started: bool,
+    /// Where the next page starts; unset when the listing reached its end.
+    next_after_id: Option<i64>,
+    page_in_flight: bool,
+    newer_in_flight: bool,
+    /// New flows were recorded and are not fetched yet.
+    newer_pending: bool,
+    /// The table is scrolled near the end of the loaded rows.
+    pub want_more: bool,
+    /// The last query was rejected (syntax error).
+    pub filter_error: Option<ApiError>,
+    /// Newest id seen in any reply, whether shown or not.
+    max_id: Option<i64>,
+    /// Rows per page; 0 means [`PAGE`].
+    pub page_size: u32,
+}
+
+impl History {
+    /// Start over with a new filter or order. The first page is requested
+    /// by the next [`poll`](Self::poll).
+    pub fn reset(&mut self, query: &str, oldest_first: bool) {
+        *self = History {
+            query: query.trim().to_string(),
+            oldest_first,
+            generation: self.generation + 1,
+            page_size: self.page_size,
+            ..Default::default()
+        };
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn is_loading(&self) -> bool {
+        !self.started || self.page_in_flight
+    }
+
+    pub fn at_end(&self) -> bool {
+        self.started && self.next_after_id.is_none()
+    }
+
+    /// The next call to make, if any. Marks it in flight.
+    pub fn poll(&mut self) -> Option<PageRequest> {
+        if self.filter_error.is_some() {
+            return None;
+        }
+        if !self.started && !self.page_in_flight {
+            self.page_in_flight = true;
+            return Some(self.request(None, self.oldest_first, false));
+        }
+        if self.started && self.want_more && !self.page_in_flight && self.next_after_id.is_some() {
+            self.page_in_flight = true;
+            return Some(self.request(self.next_after_id, self.oldest_first, false));
+        }
+        // Newer flows: in oldest-first order they belong at the end, so wait
+        // until the listing reached it (paging will find them otherwise).
+        if self.newer_pending
+            && self.started
+            && !self.newer_in_flight
+            && (!self.oldest_first || self.next_after_id.is_none())
+            && !self.page_in_flight
+        {
+            self.newer_pending = false;
+            self.newer_in_flight = true;
+            return Some(self.request(self.max_id, true, true));
+        }
+        None
+    }
+
+    fn request(&self, after_id: Option<i64>, oldest_first: bool, newer: bool) -> PageRequest {
+        PageRequest {
+            generation: self.generation,
+            query: self.query.clone(),
+            after_id,
+            oldest_first,
+            limit: match (newer, self.page_size) {
+                (true, _) => 1000,
+                (false, 0) => PAGE,
+                (false, n) => n,
+            },
+            newer,
+        }
+    }
+
+    /// A `FlowRecorded` event.
+    pub fn on_flow_recorded(&mut self, id: i64) {
+        if self.max_id.is_none_or(|m| id > m) {
+            self.newer_pending = true;
+        }
+    }
+
+    /// The event stream lagged or reconnected: fetch anything newer.
+    pub fn mark_stale(&mut self) {
+        self.newer_pending = true;
+    }
+
+    pub fn on_page(&mut self, req: &PageRequest, reply: pb::QueryFlowsReply) {
+        if req.generation != self.generation {
+            return;
+        }
+        self.filter_error = None;
+        for f in &reply.flows {
+            self.max_id = self.max_id.max(Some(f.id));
+        }
+        if req.newer {
+            self.newer_in_flight = false;
+            // A full page means there may be more.
+            if reply.next_after_id.is_some() {
+                self.newer_pending = true;
+            }
+            for f in reply.flows {
+                if self.ids.insert(f.id) {
+                    if self.oldest_first {
+                        self.rows.push_back(f);
+                    } else {
+                        self.rows.push_front(f);
+                    }
+                }
+            }
+        } else {
+            self.page_in_flight = false;
+            self.started = true;
+            self.next_after_id = reply.next_after_id;
+            for f in reply.flows {
+                if self.ids.insert(f.id) {
+                    self.rows.push_back(f);
+                }
+            }
+        }
+    }
+
+    /// A `QueryFlows` error for `generation`.
+    pub fn on_error(&mut self, generation: u64, err: ApiError, newer: bool) {
+        if generation != self.generation {
+            return;
+        }
+        if newer {
+            self.newer_in_flight = false;
+        } else {
+            self.page_in_flight = false;
+        }
+        if err.code == "invalid_argument" {
+            self.filter_error = Some(err);
+        } else if !newer {
+            // Transport error: let the user retry by re-applying.
+            self.started = true;
+            self.next_after_id = None;
+        }
+    }
+
+    pub fn row(&self, i: usize) -> Option<&pb::FlowSummary> {
+        self.rows.get(i)
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+/// The intercept queue, from `ListIntercepted` plus `InterceptHeld` and
+/// `InterceptReleased` events. Events and the listing can arrive in either
+/// order: released ids are remembered so a listing taken before a release
+/// cannot bring an item back.
+#[derive(Debug, Default)]
+pub struct InterceptQueue {
+    pub settings: pb::InterceptSettings,
+    pub items: Vec<pb::InterceptedItem>,
+    released: HashSet<u64>,
+}
+
+impl InterceptQueue {
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.released.clear();
+    }
+
+    pub fn on_list(&mut self, items: Vec<pb::InterceptedItem>) {
+        for it in items {
+            if !self.released.contains(&it.id) {
+                self.insert(it);
+            }
+        }
+        // Items held earlier but missing from a fresh listing are gone.
+    }
+
+    pub fn on_held(&mut self, h: &pb::InterceptHeld) {
+        if self.released.contains(&h.id) {
+            return;
+        }
+        self.insert(pb::InterceptedItem {
+            id: h.id,
+            direction: h.direction.clone(),
+            host: h.host.clone(),
+            port: h.port,
+            method: h.method.clone(),
+            target: h.target.clone(),
+            http_version: h.http_version.clone(),
+            ..Default::default()
+        });
+    }
+
+    fn insert(&mut self, it: pb::InterceptedItem) {
+        match self.items.binary_search_by_key(&it.id, |i| i.id) {
+            // The listing has more fields (scheme, status, held time) than
+            // the event: keep the richer one.
+            Ok(i) => {
+                if it.held_ms != 0 || self.items[i].held_ms == 0 {
+                    self.items[i] = it;
+                }
+            }
+            Err(i) => self.items.insert(i, it),
+        }
+    }
+
+    pub fn on_released(&mut self, id: u64) {
+        self.released.insert(id);
+        self.items.retain(|i| i.id != id);
+    }
+
+    /// The item after `id` in the queue (or the one before, if last), to
+    /// select once `id` is released.
+    pub fn neighbour(&self, id: u64) -> Option<u64> {
+        let after = self.items.iter().find(|i| i.id > id).map(|i| i.id);
+        after.or_else(|| self.items.iter().rev().find(|i| i.id < id).map(|i| i.id))
+    }
+
+    pub fn contains(&self, id: u64) -> bool {
+        self.items.iter().any(|i| i.id == id)
+    }
+}
+
+/// Errors and notices for the status bar, newest last.
+#[derive(Debug, Default)]
+pub struct Log {
+    pub entries: Vec<LogEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LogEntry {
+    pub at_ms: i64,
+    pub op: String,
+    /// `None` for notices.
+    pub error: Option<ApiError>,
+    pub text: String,
+}
+
+impl Log {
+    pub fn error(&mut self, op: &str, err: ApiError) {
+        self.push(LogEntry {
+            at_ms: now_ms(),
+            op: op.to_string(),
+            text: err.to_string(),
+            error: Some(err),
+        });
+    }
+
+    pub fn info(&mut self, text: impl Into<String>) {
+        self.push(LogEntry {
+            at_ms: now_ms(),
+            op: String::new(),
+            error: None,
+            text: text.into(),
+        });
+    }
+
+    fn push(&mut self, e: LogEntry) {
+        self.entries.push(e);
+        if self.entries.len() > 500 {
+            self.entries.drain(..100);
+        }
+    }
+
+    pub fn last(&self) -> Option<&LogEntry> {
+        self.entries.last()
+    }
+
+    pub fn error_count(&self) -> usize {
+        self.entries.iter().filter(|e| e.error.is_some()).count()
+    }
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// `HH:MM:SS` in UTC from a millisecond timestamp (no time-zone crate).
+pub fn clock(ms: i64) -> String {
+    let s = ms.div_euclid(1000).rem_euclid(86_400);
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// `1.2 KiB` style sizes.
+pub fn size(n: u64) -> String {
+    match n {
+        0..1024 => format!("{n} B"),
+        1024..1_048_576 => format!("{:.1} KiB", n as f64 / 1024.0),
+        _ => format!("{:.1} MiB", n as f64 / 1_048_576.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(id: i64) -> pb::FlowSummary {
+        pb::FlowSummary {
+            id,
+            method: "GET".into(),
+            host: "h".into(),
+            ..Default::default()
+        }
+    }
+
+    fn page(ids: &[i64], next: Option<i64>) -> pb::QueryFlowsReply {
+        pb::QueryFlowsReply {
+            flows: ids.iter().map(|&i| summary(i)).collect(),
+            next_after_id: next,
+        }
+    }
+
+    fn ids(h: &History) -> Vec<i64> {
+        h.rows.iter().map(|r| r.id).collect()
+    }
+
+    #[test]
+    fn pages_newest_first_on_demand() {
+        let mut h = History::default();
+        h.reset("host:h", false);
+        let r1 = h.poll().unwrap();
+        assert_eq!(
+            (r1.after_id, r1.oldest_first, r1.newer),
+            (None, false, false)
+        );
+        assert_eq!(r1.query, "host:h");
+        assert!(h.poll().is_none(), "one page at a time");
+        h.on_page(&r1, page(&[10, 9, 8], Some(8)));
+        assert!(h.poll().is_none(), "no more until scrolled");
+        h.want_more = true;
+        let r2 = h.poll().unwrap();
+        assert_eq!(r2.after_id, Some(8));
+        h.on_page(&r2, page(&[7, 6], None));
+        assert!(h.at_end());
+        assert!(h.poll().is_none());
+        assert_eq!(ids(&h), [10, 9, 8, 7, 6]);
+    }
+
+    #[test]
+    fn live_flows_merge_at_the_top_once() {
+        let mut h = History::default();
+        h.reset("", false);
+        let r = h.poll().unwrap();
+        // A flow is recorded while the first page is in flight.
+        h.on_flow_recorded(11);
+        assert!(h.poll().is_none(), "waits for the first page");
+        h.on_page(&r, page(&[10, 9], None));
+        let n = h.poll().unwrap();
+        assert!(n.newer && n.oldest_first);
+        assert_eq!(n.after_id, Some(10));
+        // Two more events before the reply: one more fetch afterwards.
+        h.on_flow_recorded(12);
+        h.on_flow_recorded(13);
+        assert!(h.poll().is_none(), "one newer fetch at a time");
+        h.on_page(&n, page(&[11, 12], None));
+        let n2 = h.poll().unwrap();
+        assert_eq!(n2.after_id, Some(12));
+        // Overlap with what is shown is ignored.
+        h.on_page(&n2, page(&[12, 13], None));
+        assert_eq!(ids(&h), [13, 12, 11, 10, 9]);
+        // An event for a flow already seen fetches nothing.
+        h.on_flow_recorded(13);
+        assert!(h.poll().is_none());
+    }
+
+    #[test]
+    fn full_newer_page_keeps_fetching() {
+        let mut h = History::default();
+        h.reset("", false);
+        let r = h.poll().unwrap();
+        h.on_page(&r, page(&[], None));
+        h.on_flow_recorded(1);
+        let n = h.poll().unwrap();
+        assert_eq!(n.after_id, None);
+        h.on_page(&n, page(&[1, 2], Some(2)));
+        let n2 = h.poll().unwrap();
+        assert_eq!(n2.after_id, Some(2));
+        h.on_page(&n2, page(&[3], None));
+        assert!(h.poll().is_none());
+        assert_eq!(ids(&h), [3, 2, 1]);
+    }
+
+    #[test]
+    fn oldest_first_appends_only_at_the_end() {
+        let mut h = History::default();
+        h.reset("", true);
+        let r = h.poll().unwrap();
+        h.on_page(&r, page(&[1, 2], Some(2)));
+        h.on_flow_recorded(9);
+        assert!(h.poll().is_none(), "not at the end yet: paging finds it");
+        h.want_more = true;
+        let r2 = h.poll().unwrap();
+        assert!(!r2.newer);
+        h.on_page(&r2, page(&[3, 9], None));
+        // At the end now; the pending fetch runs and finds nothing new.
+        h.on_flow_recorded(10);
+        let n = h.poll().unwrap();
+        assert_eq!(n.after_id, Some(9));
+        h.on_page(&n, page(&[10], None));
+        assert_eq!(ids(&h), [1, 2, 3, 9, 10]);
+    }
+
+    #[test]
+    fn stale_replies_and_errors_are_ignored_after_reset() {
+        let mut h = History::default();
+        h.reset("", false);
+        let old = h.poll().unwrap();
+        h.reset("status:500", false);
+        h.on_page(&old, page(&[1], None));
+        assert!(h.is_empty());
+        let r = h.poll().unwrap();
+        h.on_error(
+            r.generation,
+            ApiError {
+                code: "invalid_argument".into(),
+                message: "invalid query at position 7: x".into(),
+            },
+            false,
+        );
+        assert_eq!(h.filter_error.as_ref().unwrap().query_position(), Some(7));
+        assert!(h.poll().is_none(), "no requests while the filter is wrong");
+        h.reset("status:500", false);
+        assert!(h.filter_error.is_none());
+        assert!(h.poll().is_some());
+    }
+
+    fn held(id: u64) -> pb::InterceptHeld {
+        pb::InterceptHeld {
+            id,
+            direction: "request".into(),
+            method: "GET".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn intercept_events_and_listing_merge_in_any_order() {
+        let mut q = InterceptQueue::default();
+        q.on_held(&held(2));
+        q.on_held(&held(1));
+        // Released before the listing (taken earlier) arrives.
+        q.on_released(2);
+        q.on_list(vec![
+            pb::InterceptedItem {
+                id: 1,
+                held_ms: 5,
+                scheme: "https".into(),
+                ..Default::default()
+            },
+            pb::InterceptedItem {
+                id: 2,
+                held_ms: 4,
+                ..Default::default()
+            },
+        ]);
+        assert_eq!(q.items.iter().map(|i| i.id).collect::<Vec<_>>(), [1]);
+        assert_eq!(q.items[0].scheme, "https", "listing has more detail");
+        // A late Held event for 1 does not lose the listing's detail.
+        q.on_held(&held(1));
+        assert_eq!(q.items[0].scheme, "https");
+        q.on_held(&held(3));
+        q.on_held(&held(5));
+        assert_eq!(q.neighbour(3), Some(5));
+        assert_eq!(q.neighbour(5), Some(3));
+        q.on_released(5);
+        q.on_held(&held(5));
+        assert!(!q.contains(5), "a released id never comes back");
+    }
+
+    #[test]
+    fn formatting() {
+        assert_eq!(clock(3_723_000), "01:02:03");
+        assert_eq!(size(10), "10 B");
+        assert_eq!(size(2048), "2.0 KiB");
+        let mut log = Log::default();
+        log.error("SendReplay", ApiError::local("x"));
+        log.info("ok");
+        assert_eq!(log.error_count(), 1);
+        assert_eq!(log.last().unwrap().text, "ok");
+    }
+}

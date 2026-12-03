@@ -1,0 +1,1979 @@
+//! The window: project and daemon, history with flow detail, intercept and
+//! replay. Every action is a call on [`Backend`]; this file only lays out
+//! state and turns clicks and keys into calls.
+
+use std::path::PathBuf;
+
+use egui::{
+    Align2, Color32, FontId, Key, KeyboardShortcut, Modifiers, Rect, RichText, Sense, Vec2,
+};
+use oxytalon_api::pb;
+
+use crate::client::{ApiError, Backend, ConnState, FlowPurpose, Msg, Reply};
+use crate::config::{self, Config};
+use crate::diff::{self, DiffRow, Kind};
+use crate::editor::ByteEditor;
+use crate::state::{self, History, InterceptQueue, Log, VIEW_BYTES};
+
+const ROW_H: f32 = 20.0;
+const RED: Color32 = Color32::from_rgb(235, 90, 80);
+const GREEN: Color32 = Color32::from_rgb(90, 190, 110);
+const AMBER: Color32 = Color32::from_rgb(230, 170, 60);
+const BLUE: Color32 = Color32::from_rgb(110, 160, 230);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    History,
+    Intercept,
+    Replay,
+    Project,
+}
+
+impl View {
+    pub fn parse(s: &str) -> Option<View> {
+        Some(match s {
+            "history" => View::History,
+            "intercept" => View::Intercept,
+            "replay" => View::Replay,
+            "project" => View::Project,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Request,
+    Response,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplayTab {
+    Response,
+    Diff,
+}
+
+#[derive(Clone, Copy)]
+enum Col {
+    Id,
+    Method,
+    Host,
+    Path,
+    Status,
+    Length,
+    Time,
+    Duration,
+    Origin,
+    Version,
+}
+
+const COLS: [(Col, &str, f32); 10] = [
+    (Col::Id, "ID", 64.0),
+    (Col::Method, "Method", 70.0),
+    (Col::Host, "Host", 190.0),
+    (Col::Path, "Path", 300.0),
+    (Col::Status, "Status", 60.0),
+    (Col::Length, "Length", 80.0),
+    (Col::Time, "Time (UTC)", 84.0),
+    (Col::Duration, "ms", 56.0),
+    (Col::Origin, "Origin", 110.0),
+    (Col::Version, "Version", 72.0),
+];
+
+fn cell(f: &pb::FlowSummary, c: Col) -> String {
+    match c {
+        Col::Id => f.id.to_string(),
+        Col::Method => f.method.clone(),
+        Col::Host => {
+            let default =
+                (f.scheme == "https" && f.port == 443) || (f.scheme == "http" && f.port == 80);
+            if default || f.port == 0 {
+                f.host.clone()
+            } else {
+                format!("{}:{}", f.host, f.port)
+            }
+        }
+        Col::Path => f.path.clone(),
+        Col::Status => match (f.status, &f.error) {
+            (Some(s), _) => s.to_string(),
+            (None, Some(_)) => "ERR".into(),
+            (None, None) => "—".into(),
+        },
+        Col::Length => f.response_body_len.map(state::size).unwrap_or_default(),
+        Col::Time => state::clock(f.started_ms),
+        Col::Duration => f.duration_ms.map(|d| d.to_string()).unwrap_or_default(),
+        Col::Origin => f.origin.clone(),
+        Col::Version => f.http_version.clone(),
+    }
+}
+
+fn status_color(status: Option<u32>, error: bool, default: Color32) -> Color32 {
+    match status.map(|s| s / 100) {
+        Some(2) => GREEN,
+        Some(3) => BLUE,
+        Some(4) => AMBER,
+        Some(5) => RED,
+        None if error => RED,
+        _ => default,
+    }
+}
+
+pub struct App {
+    backend: Backend,
+    config: Config,
+    config_path: Option<PathBuf>,
+    project: Option<PathBuf>,
+    project_input: String,
+    conn: ConnState,
+    view: View,
+    log: Log,
+    show_log: bool,
+    // Project.
+    status: Option<pb::StatusReply>,
+    proxy: Option<pb::ProxyStatusReply>,
+    listen_input: String,
+    ca_path_input: String,
+    // History.
+    history: History,
+    filter_input: String,
+    focus_filter: bool,
+    widths: [f32; 10],
+    resize_from: f32,
+    selected_flow: Option<i64>,
+    detail: Option<pb::Flow>,
+    detail_side: Side,
+    detail_original: bool,
+    detail_offset: u64,
+    detail_view: ByteEditor,
+    /// What the detail view currently shows, to reload it when this changes.
+    detail_key: Option<(i64, Side, bool, u64)>,
+    scroll_to_selected: bool,
+    // Intercept.
+    queue: InterceptQueue,
+    icpt_filter_input: String,
+    focus_icpt_filter: bool,
+    icpt_responses: bool,
+    held_selected: Option<u64>,
+    held_item: Option<pb::InterceptedItem>,
+    held_editor: ByteEditor,
+    held_update_cl: bool,
+    // Replay.
+    sessions: Vec<pb::ReplaySession>,
+    replay_selected: Option<i64>,
+    replay: Option<pb::GetReplaySessionReply>,
+    replay_editor: ByteEditor,
+    replay_update_cl: bool,
+    replay_timeout_s: u32,
+    replay_sending: bool,
+    replay_tab: ReplayTab,
+    response_view: ByteEditor,
+    response_title: String,
+    response_shown: Option<i64>,
+    diff_a: String,
+    diff_b: String,
+    diff_request: bool,
+    diff_rows: Vec<DiffRow>,
+    diff_title: String,
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context, project: Option<PathBuf>, view: View) -> std::io::Result<Self> {
+        let wake_ctx = ctx.clone();
+        let backend = Backend::new(move || wake_ctx.request_repaint())?;
+        let config_path = config::config_path();
+        let config = config_path.as_deref().map(Config::load).unwrap_or_default();
+        let mut app = App {
+            backend,
+            config,
+            config_path,
+            project: None,
+            project_input: String::new(),
+            conn: ConnState::Idle,
+            view,
+            log: Log::default(),
+            show_log: false,
+            status: None,
+            proxy: None,
+            listen_input: "127.0.0.1:8080".into(),
+            ca_path_input: String::new(),
+            history: History::default(),
+            filter_input: String::new(),
+            focus_filter: false,
+            widths: COLS.map(|c| c.2),
+            resize_from: 0.0,
+            selected_flow: None,
+            detail: None,
+            detail_side: Side::Request,
+            detail_original: false,
+            detail_offset: 0,
+            detail_view: ByteEditor::new("detail", true),
+            detail_key: None,
+            scroll_to_selected: false,
+            queue: InterceptQueue::default(),
+            icpt_filter_input: String::new(),
+            focus_icpt_filter: false,
+            icpt_responses: false,
+            held_selected: None,
+            held_item: None,
+            held_editor: ByteEditor::new("held", false),
+            held_update_cl: true,
+            sessions: Vec::new(),
+            replay_selected: None,
+            replay: None,
+            replay_editor: ByteEditor::new("replay", false),
+            replay_update_cl: true,
+            replay_timeout_s: 30,
+            replay_sending: false,
+            replay_tab: ReplayTab::Response,
+            response_view: ByteEditor::new("replay-response", true),
+            response_title: String::new(),
+            response_shown: None,
+            diff_a: String::new(),
+            diff_b: String::new(),
+            diff_request: false,
+            diff_rows: Vec::new(),
+            diff_title: String::new(),
+        };
+        let project = project.or_else(|| app.config.recent_projects.first().cloned());
+        if let Some(p) = project {
+            app.open_project(p);
+        } else {
+            app.view = View::Project;
+        }
+        Ok(app)
+    }
+
+    fn open_project(&mut self, p: PathBuf) {
+        let p = std::fs::canonicalize(&p).unwrap_or(p);
+        self.project_input = p.display().to_string();
+        self.ca_path_input = p.join("oxytalon-ca.pem").display().to_string();
+        self.config.touch(&p);
+        if let Some(path) = &self.config_path
+            && let Err(e) = self.config.save(path)
+        {
+            self.log.error(
+                "config",
+                ApiError::local(format!("{}: {e}", path.display())),
+            );
+        }
+        self.reset_project_state();
+        self.project = Some(p.clone());
+        self.backend.open(p, true);
+    }
+
+    fn reset_project_state(&mut self) {
+        self.status = None;
+        self.proxy = None;
+        self.history = History::default();
+        self.selected_flow = None;
+        self.detail = None;
+        self.detail_key = None;
+        self.queue = InterceptQueue::default();
+        self.held_selected = None;
+        self.held_item = None;
+        self.sessions.clear();
+        self.replay_selected = None;
+        self.replay = None;
+        self.response_shown = None;
+        self.diff_rows.clear();
+    }
+
+    // ---- Messages from the backend ------------------------------------
+
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Conn(c) => {
+                if c == ConnState::Connected {
+                    self.log.info("connected to the daemon");
+                    self.reload_all();
+                }
+                if let ConnState::Failed(e) = &c {
+                    self.log.error("connect", e.clone());
+                }
+                self.conn = c;
+            }
+            Msg::Event(e) => self.on_event(e),
+            Msg::Reply(r) => self.on_reply(r),
+            Msg::Error { op, err } => self.on_error(op, err),
+        }
+    }
+
+    fn reload_all(&mut self) {
+        self.backend.status();
+        self.backend.proxy_status();
+        self.history
+            .reset(&self.filter_input, self.history.oldest_first);
+        self.queue.clear();
+        self.backend.get_intercept();
+        self.backend.list_intercepted();
+        self.backend.list_replay();
+        if let Some(id) = self.replay_selected {
+            self.backend.get_replay(id);
+        }
+    }
+
+    fn on_event(&mut self, e: pb::Event) {
+        use pb::event::Kind as K;
+        let Some(kind) = e.kind else { return };
+        match kind {
+            K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
+            K::InterceptHeld(h) => {
+                self.queue.on_held(&h);
+                if self.held_selected.is_none() {
+                    self.select_held(h.id);
+                }
+            }
+            K::InterceptReleased(r) => {
+                let next = self.queue.neighbour(r.id);
+                self.queue.on_released(r.id);
+                if self.held_selected == Some(r.id) {
+                    if r.action == "abandoned" {
+                        self.log.info(format!(
+                            "held message {} abandoned: the client went away",
+                            r.id
+                        ));
+                    }
+                    self.held_selected = None;
+                    self.held_item = None;
+                    if let Some(n) = next {
+                        self.select_held(n);
+                    }
+                }
+            }
+            K::InterceptChanged(c) => {
+                self.queue.settings = pb::InterceptSettings {
+                    enabled: c.enabled,
+                    filter: c.filter.clone(),
+                    responses: c.responses,
+                };
+                self.icpt_filter_input = c.filter.unwrap_or_default();
+                self.icpt_responses = c.responses;
+            }
+            K::ProxyStarted(p) => {
+                self.proxy = Some(pb::ProxyStatusReply {
+                    running: true,
+                    listen: p.listen,
+                });
+                self.backend.status();
+            }
+            K::ProxyStopped(_) => {
+                self.proxy = Some(pb::ProxyStatusReply {
+                    running: false,
+                    listen: String::new(),
+                });
+                self.backend.status();
+            }
+            K::EngagementOpened(_) | K::WorkingScopeChanged(_) | K::SystemScopeChanged(_) => {
+                self.backend.status()
+            }
+            K::ShuttingDown(_) => self.log.info("the daemon is shutting down"),
+            K::Lagged(l) => {
+                self.log
+                    .info(format!("missed {} events; refreshing", l.missed));
+                self.history.mark_stale();
+                self.backend.list_intercepted();
+            }
+            K::MatchReplaceChanged(_) => {}
+        }
+    }
+
+    fn on_reply(&mut self, r: Reply) {
+        match r {
+            Reply::Status(s) => self.status = Some(s),
+            Reply::Proxy(p) => {
+                if p.running {
+                    self.listen_input = p.listen.clone();
+                }
+                self.proxy = Some(p);
+            }
+            Reply::Page(req, reply) => self.history.on_page(&req, reply),
+            Reply::PageError(req, err) => {
+                if err.code != "invalid_argument" {
+                    self.log.error("QueryFlows", err.clone());
+                }
+                self.history.on_error(req.generation, err, req.newer);
+            }
+            Reply::Flow(FlowPurpose::Detail, f) => {
+                if Some(f.id) == self.selected_flow {
+                    if f.original_request.is_none() && f.original_response.is_none() {
+                        self.detail_original = false;
+                    }
+                    self.detail = Some(*f);
+                    self.detail_key = None;
+                }
+            }
+            Reply::Flow(FlowPurpose::ReplayResponse, f) => {
+                if Some(f.id) == self.response_shown {
+                    self.response_title = flow_title(&f);
+                    match &f.response {
+                        Some(m) => self.response_view.set(message_bytes(m)),
+                        None => self.response_view.set(Vec::new()),
+                    }
+                }
+            }
+            Reply::Intercept(s) => {
+                self.icpt_filter_input = s.filter.clone().unwrap_or_default();
+                self.icpt_responses = s.responses;
+                self.queue.settings = s;
+            }
+            Reply::InterceptList(items) => {
+                self.queue.on_list(items);
+                if self.held_selected.is_none()
+                    && let Some(first) = self.queue.items.first().map(|i| i.id)
+                {
+                    self.select_held(first);
+                }
+            }
+            Reply::InterceptItem(it) => {
+                if Some(it.id) == self.held_selected {
+                    self.held_editor.set(it.raw.clone());
+                    self.held_item = Some(it);
+                }
+            }
+            Reply::Released(it, action) => {
+                self.log
+                    .info(format!("{action} held {} #{}", it.direction, it.id));
+            }
+            Reply::ReplaySessions(s) => self.sessions = s,
+            Reply::ReplayCreated(s) => {
+                self.log.info(format!("replay session {} created", s.name));
+                self.view = View::Replay;
+                self.replay_selected = Some(s.id);
+                self.backend.get_replay(s.id);
+                self.backend.list_replay();
+            }
+            Reply::ReplaySession(r) => {
+                let same = self
+                    .replay
+                    .as_ref()
+                    .and_then(|x| x.session.as_ref())
+                    .map(|s| s.id)
+                    == r.session.as_ref().map(|s| s.id);
+                if let Some(s) = &r.session
+                    && Some(s.id) == self.replay_selected
+                {
+                    // Keep unsaved edits when only the send list changed.
+                    if !(same && self.replay_editor.is_modified()) {
+                        self.replay_editor.set(s.request.clone());
+                    }
+                    self.replay = Some(*r);
+                }
+            }
+            Reply::ReplaySaved(s) => {
+                if Some(s.id) == self.replay_selected {
+                    self.replay_editor.mark_saved();
+                }
+                self.log.info(format!("saved replay session {}", s.name));
+            }
+            Reply::ReplayDeleted(id) => {
+                if self.replay_selected == Some(id) {
+                    self.replay_selected = None;
+                    self.replay = None;
+                }
+                self.backend.list_replay();
+            }
+            Reply::ReplaySent(r) => {
+                self.replay_sending = false;
+                self.replay_editor.mark_saved();
+                let flow = r.flow.clone().unwrap_or_default();
+                self.log.info(format!(
+                    "sent: flow #{} {}",
+                    flow.id,
+                    match (flow.status, &flow.error) {
+                        (Some(s), _) => format!("status {s}"),
+                        (None, Some(e)) => format!("error: {e}"),
+                        _ => "no response".into(),
+                    }
+                ));
+                self.response_shown = Some(flow.id);
+                self.response_title = summary_title(&flow);
+                self.response_view
+                    .set(r.response.as_ref().map(message_bytes).unwrap_or_default());
+                self.replay_tab = ReplayTab::Response;
+                // Next diff: previous send against this one.
+                self.diff_a = std::mem::take(&mut self.diff_b);
+                self.diff_b = flow.id.to_string();
+                if let Some(id) = self.replay_selected {
+                    self.backend.get_replay(id);
+                }
+                self.backend.list_replay();
+            }
+            Reply::Diff(d) => {
+                self.diff_title = format!("{} of #{} (left) vs #{} (right)", d.side, d.a, d.b);
+                self.diff_rows = diff::rows(&d);
+                self.replay_tab = ReplayTab::Diff;
+            }
+            Reply::Info(s) => self.log.info(s),
+            Reply::Initialised(p) => {
+                self.log.info(format!("initialised {}", p.display()));
+                self.open_project(p);
+            }
+        }
+    }
+
+    fn on_error(&mut self, op: &'static str, err: ApiError) {
+        if op == "SendReplay" {
+            self.replay_sending = false;
+        }
+        self.log.error(op, err);
+    }
+
+    // ---- Actions --------------------------------------------------------
+
+    fn select_flow(&mut self, id: i64) {
+        if self.selected_flow != Some(id) {
+            self.selected_flow = Some(id);
+            self.detail = None;
+            self.detail_key = None;
+            self.detail_offset = 0;
+            self.backend
+                .get_flow(id, 0, VIEW_BYTES, FlowPurpose::Detail);
+        }
+    }
+
+    fn select_held(&mut self, id: u64) {
+        self.held_selected = Some(id);
+        self.held_item = None;
+        self.held_editor.set(Vec::new());
+        self.backend.get_intercepted(id);
+    }
+
+    fn forward_selected(&mut self, edited: bool) {
+        let Some(id) = self.held_selected else { return };
+        if self.held_item.is_none() {
+            return;
+        }
+        let raw = edited.then(|| self.held_editor.bytes().to_vec());
+        self.backend.forward(id, raw, self.held_update_cl);
+    }
+
+    fn drop_selected(&mut self) {
+        if let Some(id) = self.held_selected {
+            self.backend.drop_held(id);
+        }
+    }
+
+    fn send_replay(&mut self) {
+        let Some(id) = self.replay_selected else {
+            return;
+        };
+        if self.replay_sending || self.replay.is_none() {
+            return;
+        }
+        let req = self
+            .replay_editor
+            .is_modified()
+            .then(|| self.replay_editor.bytes().to_vec());
+        self.replay_sending = true;
+        self.backend.send_replay(
+            id,
+            req,
+            self.replay_update_cl,
+            self.replay_timeout_s.saturating_mul(1000),
+        );
+    }
+
+    fn select_session(&mut self, id: i64) {
+        if self.replay_selected != Some(id) {
+            self.replay_selected = Some(id);
+            self.replay = None;
+            self.replay_editor.set(Vec::new());
+            self.response_shown = None;
+            self.response_view.set(Vec::new());
+            self.diff_a.clear();
+            self.diff_b.clear();
+            self.backend.get_replay(id);
+        }
+    }
+
+    fn apply_filter(&mut self) {
+        self.history
+            .reset(&self.filter_input, self.history.oldest_first);
+    }
+
+    fn set_intercept(&mut self, enabled: bool) {
+        let filter = self.icpt_filter_input.trim();
+        self.backend.set_intercept(pb::InterceptSettings {
+            enabled,
+            filter: (!filter.is_empty()).then(|| filter.to_string()),
+            responses: self.icpt_responses,
+        });
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
+        let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
+        for (k, v) in [
+            (Key::Num1, View::History),
+            (Key::Num2, View::Intercept),
+            (Key::Num3, View::Replay),
+            (Key::Num4, View::Project),
+        ] {
+            if pressed(cmd(k)) {
+                self.view = v;
+            }
+        }
+        if pressed(cmd(Key::F)) {
+            match self.view {
+                View::Intercept => self.focus_icpt_filter = true,
+                _ => {
+                    self.view = View::History;
+                    self.focus_filter = true;
+                }
+            }
+        }
+        if pressed(cmd(Key::I)) {
+            let on = !self.queue.settings.enabled;
+            self.set_intercept(on);
+        }
+        match self.view {
+            View::Intercept => {
+                if pressed(KeyboardShortcut::new(
+                    Modifiers::COMMAND | Modifiers::SHIFT,
+                    Key::Enter,
+                )) {
+                    self.forward_selected(false);
+                } else if pressed(cmd(Key::Enter)) {
+                    let edited = self.held_editor.is_modified();
+                    self.forward_selected(edited);
+                }
+                if pressed(cmd(Key::D)) {
+                    self.drop_selected();
+                }
+            }
+            View::Replay => {
+                if pressed(cmd(Key::Enter)) {
+                    self.send_replay();
+                }
+                if pressed(cmd(Key::S))
+                    && let Some(id) = self.replay_selected
+                {
+                    self.backend
+                        .save_replay(id, self.replay_editor.bytes().to_vec());
+                }
+            }
+            View::History => {
+                if pressed(cmd(Key::R))
+                    && let Some(id) = self.selected_flow
+                {
+                    self.backend.create_replay(id);
+                }
+                // Up and down move the selection when no text field has focus.
+                if ctx.memory(|m| m.focused().is_none()) {
+                    let step = if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
+                        1
+                    } else if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
+                        -1
+                    } else {
+                        0
+                    };
+                    if step != 0 {
+                        let pos = self
+                            .selected_flow
+                            .and_then(|id| self.history.rows.iter().position(|r| r.id == id));
+                        let next = match pos {
+                            Some(p) => (p as i64 + step).clamp(0, self.history.len() as i64 - 1),
+                            None => 0,
+                        };
+                        if let Some(r) = self.history.row(next as usize).map(|r| r.id) {
+                            self.select_flow(r);
+                            self.scroll_to_selected = true;
+                        }
+                    }
+                }
+            }
+            View::Project => {}
+        }
+    }
+
+    // ---- Layout ---------------------------------------------------------
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading(RichText::new("OxyTalon").strong());
+            ui.separator();
+            let held = self.queue.items.len();
+            for (v, label) in [
+                (View::History, "History".to_string()),
+                (
+                    View::Intercept,
+                    if held > 0 {
+                        format!("Intercept ({held})")
+                    } else {
+                        "Intercept".into()
+                    },
+                ),
+                (View::Replay, "Replay".into()),
+                (View::Project, "Project".into()),
+            ] {
+                ui.selectable_value(&mut self.view, v, label);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (color, text) = match &self.conn {
+                    ConnState::Idle => (Color32::GRAY, "no project".to_string()),
+                    ConnState::Connecting => (AMBER, "connecting…".into()),
+                    ConnState::Starting => (AMBER, "starting daemon…".into()),
+                    ConnState::Connected => (GREEN, "connected".into()),
+                    ConnState::Disconnected(_) => (RED, "daemon not running · retrying".into()),
+                    ConnState::Failed(_) => (RED, "cannot start daemon".into()),
+                };
+                let r = ui.label(RichText::new(format!("● {text}")).color(color));
+                match &self.conn {
+                    ConnState::Disconnected(why) => {
+                        r.on_hover_text(why);
+                    }
+                    ConnState::Failed(e) => {
+                        r.on_hover_text(e.to_string());
+                    }
+                    _ => {}
+                }
+                ui.separator();
+                let icpt = self.queue.settings.enabled;
+                if ui
+                    .selectable_label(
+                        icpt,
+                        RichText::new(if icpt {
+                            "Intercept ON"
+                        } else {
+                            "Intercept off"
+                        })
+                        .color(if icpt {
+                            AMBER
+                        } else {
+                            ui.visuals().text_color()
+                        }),
+                    )
+                    .on_hover_text("Toggle intercept (Ctrl+I)")
+                    .clicked()
+                {
+                    self.set_intercept(!icpt);
+                }
+                ui.separator();
+                match &self.proxy {
+                    Some(p) if p.running => {
+                        ui.label(RichText::new(format!("proxy {}", p.listen)).color(GREEN));
+                    }
+                    Some(_) => {
+                        ui.label(RichText::new("proxy stopped").weak());
+                    }
+                    None => {}
+                }
+                if let Some(p) = &self.project {
+                    ui.separator();
+                    ui.label(RichText::new(p.display().to_string()).weak());
+                }
+            });
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let errors = self.log.error_count();
+            if ui
+                .selectable_label(self.show_log, format!("Log ({errors} errors)"))
+                .clicked()
+            {
+                self.show_log = !self.show_log;
+            }
+            ui.separator();
+            if let Some(e) = self.log.last() {
+                let text = format!(
+                    "{} {}{}",
+                    state::clock(e.at_ms),
+                    if e.op.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}: ", e.op)
+                    },
+                    e.text
+                );
+                let color = if e.error.is_some() {
+                    RED
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                ui.label(RichText::new(text).color(color));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(
+                        "Ctrl+1–4 views · Ctrl+F filter · Ctrl+I intercept · Ctrl+Enter forward/send · Ctrl+Shift+Enter forward unchanged · Ctrl+D drop · Ctrl+R to replay",
+                    )
+                    .small()
+                    .weak(),
+                );
+            });
+        });
+    }
+
+    fn log_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_log;
+        egui::Window::new("Log")
+            .open(&mut open)
+            .default_size([720.0, 320.0])
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for e in &self.log.entries {
+                            let color = if e.error.is_some() {
+                                RED
+                            } else {
+                                ui.visuals().text_color()
+                            };
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}  {:<20} {}",
+                                    state::clock(e.at_ms),
+                                    e.op,
+                                    e.text
+                                ))
+                                .monospace()
+                                .color(color),
+                            );
+                        }
+                    });
+            });
+        self.show_log = open;
+    }
+
+    // ---- Project view ---------------------------------------------------
+
+    fn project_view(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.heading("Project");
+            ui.horizontal(|ui| {
+                ui.label("Directory");
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.project_input)
+                        .desired_width(480.0)
+                        .hint_text("path to an OxyTalon project"),
+                );
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if (ui.button("Open").clicked() || enter) && !self.project_input.trim().is_empty() {
+                    self.open_project(PathBuf::from(self.project_input.trim()));
+                }
+            });
+            if !self.config.recent_projects.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Recent:");
+                    for p in self.config.recent_projects.clone() {
+                        if ui
+                            .selectable_label(Some(&p) == self.project.as_ref(), p.display().to_string())
+                            .clicked()
+                        {
+                            self.open_project(p);
+                        }
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                match &self.conn {
+                    ConnState::Failed(e) => {
+                        ui.label(RichText::new(e.to_string()).color(RED));
+                        if e.code == "not_found"
+                            && let Some(p) = self.project.clone()
+                            && ui
+                                .button("Initialise project here")
+                                .on_hover_text("Runs `oxytalon init` in this directory")
+                                .clicked()
+                        {
+                            self.backend.init_project(p);
+                        }
+                        if ui.button("Retry").clicked()
+                            && let Some(p) = self.project.clone()
+                        {
+                            self.backend.open(p, true);
+                        }
+                    }
+                    ConnState::Disconnected(why) => {
+                        ui.label(RichText::new(format!("No daemon: {why}")).color(RED));
+                        if ui.button("Start daemon").clicked()
+                            && let Some(p) = self.project.clone()
+                        {
+                            self.backend.open(p, true);
+                        }
+                    }
+                    other => {
+                        ui.label(format!("Connection: {other:?}"));
+                    }
+                }
+            });
+            ui.separator();
+            let Some(s) = self.status.clone() else {
+                ui.label(RichText::new("No status yet.").weak());
+                return;
+            };
+            egui::Grid::new("status-grid").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                ui.label("Daemon");
+                ui.label(format!("oxytalon {} · pid {} · up since {} UTC", s.version, s.pid, state::clock(s.started_ms)));
+                ui.end_row();
+                ui.label("Project");
+                ui.label(&s.project);
+                ui.end_row();
+                ui.label("Engagement");
+                match &s.engagement {
+                    Some(e) => ui.label(
+                        RichText::new(format!("#{} {} (by {}, opened {} UTC)", e.id, e.name, e.created_by, state::clock(e.created_ms))).strong(),
+                    ),
+                    None => ui.label(RichText::new("none: nothing is in scope until an engagement is opened (`oxytalon engagement new`)").color(AMBER)),
+                };
+                ui.end_row();
+            });
+            ui.separator();
+            ui.heading("Scope (read-only)");
+            if let Some(sc) = &s.scope {
+                scope_layer(ui, "System", Some(&sc.system_state), &sc.system_error, sc.system.as_ref());
+                scope_layer(ui, "Engagement", None, "", sc.engagement.as_ref());
+                scope_layer(ui, "Working", None, "", sc.working.as_ref());
+            }
+            ui.separator();
+            ui.heading("Proxy");
+            ui.horizontal(|ui| {
+                let running = self.proxy.as_ref().is_some_and(|p| p.running);
+                if running {
+                    ui.label(RichText::new(format!("● listening on {}", self.proxy.as_ref().map(|p| p.listen.as_str()).unwrap_or(""))).color(GREEN));
+                    if ui.button("Stop proxy").clicked() {
+                        self.backend.stop_proxy();
+                    }
+                } else {
+                    ui.label(RichText::new("● stopped").weak());
+                    ui.label("Listen");
+                    ui.add(egui::TextEdit::singleline(&mut self.listen_input).desired_width(160.0));
+                    if ui.button("Start proxy").clicked() {
+                        self.backend.start_proxy(self.listen_input.trim().to_string());
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Export CA certificate to");
+                ui.add(egui::TextEdit::singleline(&mut self.ca_path_input).desired_width(420.0));
+                if ui.button("Save PEM").clicked() && !self.ca_path_input.trim().is_empty() {
+                    self.backend.export_ca(PathBuf::from(self.ca_path_input.trim()));
+                }
+            });
+            ui.separator();
+            ui.heading("Managed browser");
+            ui.horizontal(|ui| {
+                ui.add_enabled(false, egui::Button::new("Open managed browser"));
+                ui.label(
+                    RichText::new("Not built yet (next step): a Chromium with a throwaway profile, preconfigured with this proxy and the project CA. Until then, point a browser at the proxy and import the exported CA.")
+                        .weak(),
+                );
+            });
+        });
+    }
+
+    // ---- History view ---------------------------------------------------
+
+    fn history_view(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Filter");
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.filter_input)
+                    .id_salt("history-filter")
+                    .desired_width(420.0)
+                    .font(FontId::monospace(13.0))
+                    .hint_text("host:example.com AND status>=500   (Enter applies)"),
+            );
+            if self.focus_filter {
+                r.request_focus();
+                self.focus_filter = false;
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                self.apply_filter();
+            }
+            if ui.button("Apply").clicked() {
+                self.apply_filter();
+            }
+            if ui.button("Clear").clicked() {
+                self.filter_input.clear();
+                self.apply_filter();
+            }
+            ui.separator();
+            ui.label(format!(
+                "{} flows loaded{}",
+                self.history.len(),
+                if self.history.is_loading() {
+                    " · loading…"
+                } else if self.history.at_end() {
+                    " · all"
+                } else {
+                    " · scroll for more"
+                }
+            ));
+            if let Some(id) = self.selected_flow {
+                ui.separator();
+                if ui
+                    .button(format!("Send #{id} to Replay"))
+                    .on_hover_text("Ctrl+R")
+                    .clicked()
+                {
+                    self.backend.create_replay(id);
+                }
+                if ui.button("Diff A").clicked() {
+                    self.diff_a = id.to_string();
+                }
+                if ui.button("Diff B").clicked() {
+                    self.diff_b = id.to_string();
+                    self.view = View::Replay;
+                    self.replay_tab = ReplayTab::Diff;
+                }
+            }
+        });
+        if let Some(e) = &self.history.filter_error {
+            // Point at the error position under the applied query.
+            let msg = e.message.clone();
+            let pos = e.query_position();
+            ui.horizontal(|ui| {
+                ui.add_space(46.0);
+                ui.vertical(|ui| {
+                    if let Some(p) = pos {
+                        let q = &self.history.query;
+                        let caret: String = q.chars().take(p).map(|_| ' ').collect();
+                        ui.label(RichText::new(q).monospace().color(RED));
+                        ui.label(RichText::new(format!("{caret}^")).monospace().color(RED));
+                    }
+                    ui.label(RichText::new(format!("[invalid_argument] {msg}")).color(RED));
+                });
+            });
+        }
+        egui::Panel::bottom("flow-detail")
+            .resizable(true)
+            .default_size(ui.available_height() * 0.5)
+            .min_size(120.0)
+            .show(ui, |ui| self.flow_detail(ui));
+        self.flow_table(ui);
+    }
+
+    fn flow_table(&mut self, ui: &mut egui::Ui) {
+        let (header, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H + 4.0), Sense::hover());
+        ui.painter()
+            .rect_filled(header, 0.0, ui.visuals().faint_bg_color);
+        let mut x = header.left();
+        for (i, (col, title, _)) in COLS.iter().enumerate() {
+            let cellr = Rect::from_min_size(
+                egui::pos2(x, header.top()),
+                Vec2::new(self.widths[i], header.height()),
+            );
+            let sortable = matches!(col, Col::Id);
+            let r = ui.interact(cellr, ui.scope_id().with(("head", i)), Sense::click());
+            let title = if sortable {
+                format!(
+                    "{title} {}",
+                    if self.history.oldest_first {
+                        "▲"
+                    } else {
+                        "▼"
+                    }
+                )
+            } else {
+                title.to_string()
+            };
+            ui.painter().with_clip_rect(cellr).text(
+                cellr.left_center() + Vec2::new(6.0, 0.0),
+                Align2::LEFT_CENTER,
+                title,
+                FontId::proportional(13.0),
+                ui.visuals().strong_text_color(),
+            );
+            if sortable {
+                if r.on_hover_text("Click: newest or oldest first (the API sorts by id only)")
+                    .clicked()
+                {
+                    let oldest = !self.history.oldest_first;
+                    self.history.reset(&self.filter_input, oldest);
+                }
+            } else {
+                r.on_hover_text("The API sorts by id only");
+            }
+            let handle =
+                Rect::from_x_y_ranges(cellr.right() - 3.0..=cellr.right() + 3.0, cellr.y_range());
+            let h = ui
+                .interact(handle, ui.scope_id().with(("resize", i)), Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeColumn);
+            if h.drag_started() {
+                self.resize_from = self.widths[i];
+            }
+            if h.dragged()
+                && let (Some(origin), Some(pos)) = (
+                    ui.input(|inp| inp.pointer.press_origin()),
+                    h.interact_pointer_pos(),
+                )
+            {
+                self.widths[i] = (self.resize_from + pos.x - origin.x).max(30.0);
+            }
+            ui.painter().vline(
+                cellr.right(),
+                cellr.y_range(),
+                ui.visuals().widgets.noninteractive.bg_stroke,
+            );
+            x += self.widths[i];
+        }
+        let total = self.history.len();
+        if total == 0 {
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(if self.history.is_loading() {
+                    "Loading…"
+                } else if self.history.filter_error.is_some() {
+                    "Fix the filter and press Enter."
+                } else {
+                    "No flows yet. Start the proxy (Project view) and send traffic through it."
+                })
+                .weak(),
+            );
+            return;
+        }
+        let widths = self.widths;
+        let mut clicked = None;
+        let mut area = egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .id_salt("flows");
+        let row_total = ROW_H + ui.spacing().item_spacing.y;
+        if self.scroll_to_selected {
+            self.scroll_to_selected = false;
+            if let Some(pos) = self
+                .selected_flow
+                .and_then(|id| self.history.rows.iter().position(|r| r.id == id))
+            {
+                let h = ui.available_height();
+                let top = pos as f32 * row_total;
+                let cur = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<f32>(ui.scope_id().with("flows-offset")))
+                    .unwrap_or(0.0);
+                if top < cur || top + row_total > cur + h {
+                    area = area.vertical_scroll_offset((top - h / 2.0).max(0.0));
+                }
+            }
+        }
+        let out = area.show_rows(ui, ROW_H, total, |ui, range| {
+            self.history.want_more = range.end + 50 >= total;
+            let text_color = ui.visuals().text_color();
+            for i in range {
+                let Some(row) = self.history.row(i) else {
+                    break;
+                };
+                let (rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+                let painter = ui.painter();
+                if Some(row.id) == self.selected_flow {
+                    painter.rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
+                } else if resp.hovered() {
+                    painter.rect_filled(rect, 0.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                } else if i % 2 == 1 {
+                    painter.rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+                }
+                if resp.clicked() {
+                    clicked = Some(row.id);
+                }
+                if let Some(e) = &row.error {
+                    resp.on_hover_text(format!("error: {e}"));
+                }
+                let mut x = rect.left();
+                for (c, (col, _, _)) in COLS.iter().enumerate() {
+                    let cellr = Rect::from_min_size(
+                        egui::pos2(x, rect.top()),
+                        Vec2::new(widths[c] - 4.0, ROW_H),
+                    );
+                    let color = match col {
+                        Col::Status => status_color(row.status, row.error.is_some(), text_color),
+                        _ => text_color,
+                    };
+                    painter.with_clip_rect(cellr).text(
+                        cellr.left_center() + Vec2::new(6.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        cell(row, *col),
+                        FontId::monospace(12.5),
+                        color,
+                    );
+                    x += widths[c];
+                }
+            }
+        });
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                ui.scope_id().with("flows-offset"),
+                out.state.clamped_offset().y,
+            )
+        });
+        if let Some(id) = clicked {
+            self.select_flow(id);
+        }
+    }
+
+    fn flow_detail(&mut self, ui: &mut egui::Ui) {
+        let Some(f) = self.detail.clone() else {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(if self.selected_flow.is_some() {
+                    "Loading flow…"
+                } else {
+                    "Select a flow to see its request and response."
+                })
+                .weak(),
+            );
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(flow_title(&f)).strong().monospace());
+        });
+        ui.horizontal_wrapped(|ui| {
+            let mut facts = vec![format!("{} · origin {}", f.http_version, f.origin)];
+            if let Some(ip) = &f.ip {
+                facts.push(format!("ip {ip}"));
+            }
+            if let Some(t) = &f.tls {
+                facts.push(format!(
+                    "TLS {} {} alpn {}",
+                    t.version.as_deref().unwrap_or("?"),
+                    t.sni
+                        .as_deref()
+                        .map(|s| format!("sni {s}"))
+                        .unwrap_or_default(),
+                    t.alpn.as_deref().unwrap_or("-")
+                ));
+            }
+            if let Some(d) = f.duration_ms {
+                facts.push(format!("{d} ms"));
+            }
+            ui.label(RichText::new(facts.join(" · ")).weak());
+            if let Some(e) = &f.error {
+                ui.label(RichText::new(format!("error: {e}")).color(RED));
+            }
+            for h in &f.hooks {
+                ui.label(
+                    RichText::new(format!(
+                        "{} {} {}{}{}",
+                        h.stage,
+                        h.action,
+                        h.direction,
+                        h.actor
+                            .as_deref()
+                            .map(|a| format!(" by {a}"))
+                            .unwrap_or_default(),
+                        h.detail
+                            .as_deref()
+                            .map(|d| format!(" ({d})"))
+                            .unwrap_or_default()
+                    ))
+                    .color(AMBER),
+                );
+            }
+        });
+        let has_orig = f.original_request.is_some() || f.original_response.is_some();
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.detail_side, Side::Request, "Request");
+            ui.selectable_value(&mut self.detail_side, Side::Response, "Response");
+            if has_orig {
+                ui.separator();
+                ui.selectable_value(&mut self.detail_original, false, "Sent");
+                ui.selectable_value(&mut self.detail_original, true, "Original");
+                ui.label(RichText::new("a hook changed this flow").weak());
+            }
+        });
+        let msg = match (self.detail_side, self.detail_original) {
+            (Side::Request, false) => Some(f.request.clone().unwrap_or_default()),
+            (Side::Request, true) => f.original_request.clone().or(f.request.clone()),
+            (Side::Response, false) => f.response.clone(),
+            (Side::Response, true) => f.original_response.clone().or(f.response.clone()),
+        };
+        let unchanged_note = match (self.detail_side, self.detail_original) {
+            (Side::Request, true) if f.original_request.is_none() => {
+                Some("the request was not changed")
+            }
+            (Side::Response, true) if f.original_response.is_none() => {
+                Some("the response was not changed")
+            }
+            _ => None,
+        };
+        let Some(m) = msg else {
+            ui.label(RichText::new("No response.").weak());
+            return;
+        };
+        if let Some(n) = unchanged_note {
+            ui.label(RichText::new(n).weak());
+        }
+        let mut nav = None;
+        for (name, p) in [("head", &m.head), ("body", &m.body)] {
+            if let Some(p) = p
+                && (p.truncated || p.offset > 0)
+            {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "⚠ {name} truncated by the API: showing bytes {}..{} of {}",
+                            p.offset,
+                            p.offset + p.data.len() as u64,
+                            p.total_len
+                        ))
+                        .color(AMBER)
+                        .strong(),
+                    );
+                    if p.offset > 0 && ui.button("◀ previous").clicked() {
+                        nav = Some(self.detail_offset.saturating_sub(VIEW_BYTES as u64));
+                    }
+                    if p.truncated && ui.button("next ▶").clicked() {
+                        nav = Some(self.detail_offset + VIEW_BYTES as u64);
+                    }
+                });
+            }
+        }
+        if m.body_capture_truncated {
+            ui.label(
+                RichText::new(
+                    "⚠ the body was cut when it was captured: the stored body is incomplete",
+                )
+                .color(AMBER)
+                .strong(),
+            );
+        }
+        if let Some(off) = nav {
+            self.detail_offset = off;
+            self.backend
+                .get_flow(f.id, off, VIEW_BYTES, FlowPurpose::Detail);
+        }
+        let key = (
+            f.id,
+            self.detail_side,
+            self.detail_original,
+            self.detail_offset,
+        );
+        if self.detail_key != Some(key) {
+            self.detail_view.set(message_bytes(&m));
+            self.detail_key = Some(key);
+        }
+        self.detail_view.show(ui);
+    }
+
+    // ---- Intercept view -------------------------------------------------
+
+    fn intercept_view(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let on = self.queue.settings.enabled;
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(if on {
+                            "■ Intercept is ON"
+                        } else {
+                            "▶ Intercept is off"
+                        })
+                        .color(if on {
+                            AMBER
+                        } else {
+                            ui.visuals().text_color()
+                        }),
+                    )
+                    .selected(on),
+                )
+                .on_hover_text("Ctrl+I")
+                .clicked()
+            {
+                self.set_intercept(!on);
+            }
+            ui.label("Filter");
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.icpt_filter_input)
+                    .id_salt("intercept-filter")
+                    .desired_width(320.0)
+                    .font(FontId::monospace(13.0))
+                    .hint_text("flow query; empty holds everything"),
+            );
+            if self.focus_icpt_filter {
+                r.request_focus();
+                self.focus_icpt_filter = false;
+            }
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let resp_changed = ui
+                .checkbox(&mut self.icpt_responses, "Hold responses")
+                .changed();
+            if ui.button("Apply").clicked() || enter || resp_changed {
+                self.set_intercept(on);
+            }
+            ui.separator();
+            ui.label(format!("{} held", self.queue.items.len()));
+        });
+        ui.separator();
+        egui::Panel::left("held-queue")
+            .resizable(true)
+            .default_size(330.0)
+            .show(ui, |ui| {
+                if self.queue.items.is_empty() {
+                    ui.label(
+                        RichText::new(if self.queue.settings.enabled {
+                            "Nothing held. Matching requests will wait here."
+                        } else {
+                            "Intercept is off."
+                        })
+                        .weak(),
+                    );
+                }
+                let mut pick = None;
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        for it in &self.queue.items {
+                            let label = if it.direction == "response" {
+                                format!(
+                                    "#{} ← {} {}{}",
+                                    it.id,
+                                    it.status.map(|s| s.to_string()).unwrap_or_default(),
+                                    it.host,
+                                    it.target
+                                )
+                            } else {
+                                format!("#{} → {} {}{}", it.id, it.method, it.host, it.target)
+                            };
+                            if ui
+                                .selectable_label(
+                                    Some(it.id) == self.held_selected,
+                                    RichText::new(label).monospace(),
+                                )
+                                .clicked()
+                            {
+                                pick = Some(it.id);
+                            }
+                        }
+                    });
+                if let Some(id) = pick {
+                    self.select_held(id);
+                }
+            });
+        let Some(id) = self.held_selected else {
+            ui.label(RichText::new("Select a held message.").weak());
+            return;
+        };
+        ui.horizontal(|ui| match &self.held_item {
+            Some(it) => {
+                ui.label(
+                    RichText::new(format!(
+                        "#{id} {} {} {}://{}:{}{} · {} · {} bytes",
+                        it.direction,
+                        it.method,
+                        it.scheme,
+                        it.host,
+                        it.port,
+                        it.target,
+                        it.http_version,
+                        it.raw_len
+                    ))
+                    .strong()
+                    .monospace(),
+                );
+            }
+            None => {
+                ui.label("Loading…");
+            }
+        });
+        ui.horizontal(|ui| {
+            let ready = self.held_item.is_some();
+            let modified = self.held_editor.is_modified();
+            if ui
+                .add_enabled(ready, egui::Button::new("Forward"))
+                .on_hover_text(
+                    "Forward unchanged (Ctrl+Shift+Enter; Ctrl+Enter forwards edits if any)",
+                )
+                .clicked()
+            {
+                self.forward_selected(false);
+            }
+            if ui
+                .add_enabled(
+                    ready && modified,
+                    egui::Button::new(RichText::new("Forward edited").strong()),
+                )
+                .on_hover_text("Forward the bytes in the editor (Ctrl+Enter)")
+                .clicked()
+            {
+                self.forward_selected(true);
+            }
+            ui.checkbox(&mut self.held_update_cl, "update Content-Length");
+            if ui
+                .add_enabled(ready, egui::Button::new(RichText::new("Drop").color(RED)))
+                .on_hover_text("Ctrl+D")
+                .clicked()
+            {
+                self.drop_selected();
+            }
+            if modified {
+                ui.label(RichText::new("edited: plain Forward discards the edits").color(AMBER));
+            }
+        });
+        if self
+            .held_item
+            .as_ref()
+            .is_some_and(|i| i.http_version == "HTTP/2")
+        {
+            ui.label(RichText::new("HTTP/2: a rendered header block (`:method: GET` lines), a blank line, then the DATA payload.").weak());
+        }
+        self.held_editor.show(ui);
+    }
+
+    // ---- Replay view ----------------------------------------------------
+
+    fn replay_view(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("replay-sessions")
+            .resizable(true)
+            .default_size(300.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("Sessions");
+                    let from = self.selected_flow;
+                    if ui
+                        .add_enabled(
+                            from.is_some(),
+                            egui::Button::new(match from {
+                                Some(id) => format!("New from flow #{id}"),
+                                None => "New from selected flow".into(),
+                            }),
+                        )
+                        .on_hover_text("Select a flow in History first (Ctrl+R there)")
+                        .clicked()
+                        && let Some(id) = from
+                    {
+                        self.backend.create_replay(id);
+                    }
+                });
+                let mut pick = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("sessions")
+                    .max_height(ui.available_height() * 0.45)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if self.sessions.is_empty() {
+                            ui.label(RichText::new("No sessions yet.").weak());
+                        }
+                        for s in &self.sessions {
+                            let t = s.target.clone().unwrap_or_default();
+                            let label = format!(
+                                "{}  {}://{}:{} · {} sends",
+                                s.name, t.scheme, t.host, t.port, s.send_count
+                            );
+                            if ui
+                                .selectable_label(
+                                    Some(s.id) == self.replay_selected,
+                                    RichText::new(label).monospace(),
+                                )
+                                .clicked()
+                            {
+                                pick = Some(s.id);
+                            }
+                        }
+                    });
+                if let Some(id) = pick {
+                    self.select_session(id);
+                }
+                ui.separator();
+                ui.strong("Sends");
+                let mut view = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("sends")
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        let Some(r) = &self.replay else { return };
+                        if r.sends.is_empty() {
+                            ui.label(RichText::new("Not sent yet.").weak());
+                        }
+                        for s in r.sends.iter().rev() {
+                            ui.horizontal(|ui| {
+                                let outcome = match (s.status, &s.error) {
+                                    (Some(st), _) => RichText::new(st.to_string()).color(
+                                        status_color(Some(st), false, ui.visuals().text_color()),
+                                    ),
+                                    (None, Some(e)) => RichText::new(format!("ERR {e}")).color(RED),
+                                    _ => RichText::new("—"),
+                                };
+                                if ui
+                                    .selectable_label(
+                                        self.response_shown == Some(s.flow_id),
+                                        RichText::new(format!(
+                                            "#{} {}",
+                                            s.flow_id,
+                                            state::clock(s.sent_ms)
+                                        ))
+                                        .monospace(),
+                                    )
+                                    .clicked()
+                                {
+                                    view = Some(s.flow_id);
+                                }
+                                ui.label(outcome);
+                                if let Some(d) = s.duration_ms {
+                                    ui.label(RichText::new(format!("{d} ms")).weak());
+                                }
+                                if ui
+                                    .small_button("A")
+                                    .on_hover_text("Diff: left side")
+                                    .clicked()
+                                {
+                                    self.diff_a = s.flow_id.to_string();
+                                }
+                                if ui
+                                    .small_button("B")
+                                    .on_hover_text("Diff: right side")
+                                    .clicked()
+                                {
+                                    self.diff_b = s.flow_id.to_string();
+                                }
+                            });
+                        }
+                    });
+                if let Some(fid) = view {
+                    self.response_shown = Some(fid);
+                    self.replay_tab = ReplayTab::Response;
+                    self.backend
+                        .get_flow(fid, 0, VIEW_BYTES, FlowPurpose::ReplayResponse);
+                }
+            });
+        let Some(r) = self.replay.clone() else {
+            ui.label(
+                RichText::new(if self.replay_selected.is_some() {
+                    "Loading…"
+                } else {
+                    "Select a session, or create one from a flow in History."
+                })
+                .weak(),
+            );
+            return;
+        };
+        let s = r.session.clone().unwrap_or_default();
+        let t = s.target.clone().unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} · {}://{}:{} {}{}",
+                    s.name,
+                    t.scheme,
+                    t.host,
+                    t.port,
+                    t.http_version,
+                    t.sni
+                        .as_deref()
+                        .map(|x| format!(" · sni {x}"))
+                        .unwrap_or_default()
+                ))
+                .strong()
+                .monospace(),
+            );
+            if let Some(src) = s.source_flow_id {
+                ui.label(RichText::new(format!("from flow #{src}")).weak());
+            }
+        });
+        ui.horizontal(|ui| {
+            let label = if self.replay_sending {
+                "Sending…"
+            } else {
+                "Send"
+            };
+            if ui
+                .add_enabled(
+                    !self.replay_sending,
+                    egui::Button::new(RichText::new(label).strong()),
+                )
+                .on_hover_text(
+                    "Ctrl+Enter. Saves edits first, then sends the bytes exactly as shown.",
+                )
+                .clicked()
+            {
+                self.send_replay();
+            }
+            ui.checkbox(&mut self.replay_update_cl, "update Content-Length");
+            ui.label("timeout");
+            ui.add(
+                egui::DragValue::new(&mut self.replay_timeout_s)
+                    .range(1..=600)
+                    .suffix(" s"),
+            );
+            if ui
+                .add_enabled(self.replay_editor.is_modified(), egui::Button::new("Save"))
+                .on_hover_text("Ctrl+S")
+                .clicked()
+            {
+                self.backend
+                    .save_replay(s.id, self.replay_editor.bytes().to_vec());
+            }
+            if ui.button("Delete session").clicked() {
+                self.backend.delete_replay(s.id);
+            }
+        });
+        let h = ui.available_height();
+        egui::Panel::bottom("replay-bottom")
+            .resizable(true)
+            .default_size(h * 0.5)
+            .min_size(120.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.replay_tab, ReplayTab::Response, "Response");
+                    ui.selectable_value(&mut self.replay_tab, ReplayTab::Diff, "Diff");
+                });
+                match self.replay_tab {
+                    ReplayTab::Response => {
+                        if self.response_shown.is_none() {
+                            ui.label(
+                                RichText::new("Send the request, or pick a send on the left.")
+                                    .weak(),
+                            );
+                        } else {
+                            ui.label(RichText::new(&self.response_title).monospace());
+                            self.response_view.show(ui);
+                        }
+                    }
+                    ReplayTab::Diff => self.diff_pane(ui),
+                }
+            });
+        ui.label(
+            RichText::new("Request (sent byte for byte; HTTP/2 targets: a rendered header block)")
+                .weak(),
+        );
+        self.replay_editor.show(ui);
+    }
+
+    fn diff_pane(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Flow A");
+            ui.add(egui::TextEdit::singleline(&mut self.diff_a).desired_width(70.0));
+            ui.label("Flow B");
+            ui.add(egui::TextEdit::singleline(&mut self.diff_b).desired_width(70.0));
+            ui.selectable_value(&mut self.diff_request, false, "Responses");
+            ui.selectable_value(&mut self.diff_request, true, "Requests");
+            let (a, b) = (
+                self.diff_a.trim().parse::<i64>(),
+                self.diff_b.trim().parse::<i64>(),
+            );
+            if ui
+                .add_enabled(a.is_ok() && b.is_ok(), egui::Button::new("Diff"))
+                .clicked()
+                && let (Ok(a), Ok(b)) = (a, b)
+            {
+                self.backend.diff(a, b, self.diff_request);
+            }
+            ui.label(RichText::new("pick sends with A/B, or flows in History").weak());
+        });
+        if self.diff_rows.is_empty() {
+            return;
+        }
+        ui.label(RichText::new(&self.diff_title).strong());
+        diff_rows_ui(ui, &self.diff_rows);
+    }
+}
+
+fn scope_layer(
+    ui: &mut egui::Ui,
+    name: &str,
+    state: Option<&str>,
+    error: &str,
+    scope: Option<&pb::Scope>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(format!("{name}:")).strong());
+        if let Some(st) = state {
+            ui.label(st);
+        }
+        if !error.is_empty() {
+            ui.label(RichText::new(error).color(RED));
+        }
+        match scope {
+            None => {
+                ui.label(
+                    RichText::new(if name == "Working" {
+                        "not set (no narrowing)"
+                    } else {
+                        "none"
+                    })
+                    .weak(),
+                );
+            }
+            Some(s) => {
+                for (kind, rules, color) in [("allow", &s.allow, GREEN), ("deny", &s.deny, RED)] {
+                    for r in rules {
+                        ui.label(
+                            RichText::new(format!("{kind} {}", rule_text(r)))
+                                .monospace()
+                                .color(color),
+                        );
+                    }
+                }
+                if s.allow.is_empty() && s.deny.is_empty() {
+                    ui.label(RichText::new("empty").weak());
+                }
+            }
+        }
+    });
+}
+
+fn rule_text(r: &pb::Rule) -> String {
+    let mut parts = Vec::new();
+    if let Some(h) = &r.host {
+        parts.push(h.clone());
+    }
+    if let Some(c) = &r.cidr {
+        parts.push(c.clone());
+    }
+    if !r.ports.is_empty() {
+        parts.push(format!("ports {}", r.ports.join(",")));
+    }
+    if let Some(p) = &r.path {
+        parts.push(format!("path {p}"));
+    }
+    if parts.is_empty() {
+        "*".into()
+    } else {
+        parts.join(" ")
+    }
+}
+
+/// Head then body, as shown in the exact-bytes view.
+fn message_bytes(m: &pb::FlowMessage) -> Vec<u8> {
+    let mut b = m.head.as_ref().map(|p| p.data.clone()).unwrap_or_default();
+    if let Some(p) = &m.body {
+        b.extend_from_slice(&p.data);
+    }
+    b
+}
+
+fn flow_title(f: &pb::Flow) -> String {
+    format!(
+        "#{} {} {}://{}:{}{} → {}",
+        f.id,
+        f.method,
+        f.scheme,
+        f.host,
+        f.port,
+        f.target,
+        match (f.status, &f.error) {
+            (Some(s), _) => s.to_string(),
+            (None, Some(_)) => "error".into(),
+            _ => "no response".into(),
+        }
+    )
+}
+
+fn summary_title(f: &pb::FlowSummary) -> String {
+    format!(
+        "#{} {} {}://{}:{}{} → {}{}",
+        f.id,
+        f.method,
+        f.scheme,
+        f.host,
+        f.port,
+        f.target,
+        match (f.status, &f.error) {
+            (Some(s), _) => s.to_string(),
+            (None, Some(e)) => format!("error: {e}"),
+            _ => "no response".into(),
+        },
+        f.duration_ms
+            .map(|d| format!(" · {d} ms"))
+            .unwrap_or_default()
+    )
+}
+
+/// The side-by-side diff, as in the prototype: changed lines tinted, the
+/// changed characters inside them highlighted.
+fn diff_rows_ui(ui: &mut egui::Ui, rows: &[DiffRow]) {
+    let font = FontId::monospace(12.5);
+    let half = (ui.available_width() - 16.0) / 2.0;
+    let visuals = ui.visuals().clone();
+    let line = |text: &str, hl: &Option<std::ops::Range<usize>>| {
+        let mut job = egui::text::LayoutJob::default();
+        let base = egui::TextFormat {
+            font_id: font.clone(),
+            color: visuals.text_color(),
+            ..Default::default()
+        };
+        let strong = egui::TextFormat {
+            background: Color32::from_rgba_unmultiplied(255, 200, 0, 90),
+            ..base.clone()
+        };
+        let chars: Vec<char> = text.chars().collect();
+        let r = hl.clone().unwrap_or(0..0);
+        let r = r.start.min(chars.len())..r.end.min(chars.len());
+        for (part, fmt) in [
+            (0..r.start, &base),
+            (r.clone(), &strong),
+            (r.end..chars.len(), &base),
+        ] {
+            let s: String = chars[part].iter().collect();
+            job.append(&s, 0.0, fmt.clone());
+        }
+        job
+    };
+    egui::ScrollArea::vertical()
+        .id_salt("diff")
+        .auto_shrink(false)
+        .show_rows(ui, ROW_H, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                if row.kind == Kind::Header {
+                    ui.label(
+                        RichText::new(row.left.as_deref().unwrap_or(""))
+                            .monospace()
+                            .color(BLUE),
+                    );
+                    continue;
+                }
+                let (lbg, rbg) = match row.kind {
+                    Kind::Changed => (
+                        Color32::from_rgba_unmultiplied(200, 60, 60, 50),
+                        Color32::from_rgba_unmultiplied(60, 180, 80, 50),
+                    ),
+                    Kind::Removed => (
+                        Color32::from_rgba_unmultiplied(200, 60, 60, 70),
+                        Color32::TRANSPARENT,
+                    ),
+                    Kind::Added => (
+                        Color32::TRANSPARENT,
+                        Color32::from_rgba_unmultiplied(60, 180, 80, 70),
+                    ),
+                    _ => (Color32::TRANSPARENT, Color32::TRANSPARENT),
+                };
+                ui.horizontal(|ui| {
+                    for (text, hl, bg) in [
+                        (&row.left, &row.left_hl, lbg),
+                        (&row.right, &row.right_hl, rbg),
+                    ] {
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::new(half, ROW_H), Sense::hover());
+                        ui.painter().rect_filled(rect, 0.0, bg);
+                        if let Some(t) = text {
+                            let galley = ui.fonts_mut(|f| f.layout_job(line(t, hl)));
+                            ui.painter().with_clip_rect(rect).galley(
+                                rect.left_center() - Vec2::new(-4.0, galley.size().y / 2.0),
+                                galley,
+                                visuals.text_color(),
+                            );
+                        }
+                    }
+                });
+            }
+        });
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        while let Ok(m) = self.backend.rx.try_recv() {
+            self.handle(m);
+        }
+        self.shortcuts(&ctx);
+        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::CentralPanel::default().show(ui, |ui| match self.view {
+            View::History => self.history_view(ui),
+            View::Intercept => self.intercept_view(ui),
+            View::Replay => self.replay_view(ui),
+            View::Project => self.project_view(ui),
+        });
+        if self.show_log {
+            self.log_window(&ctx);
+        }
+        if self.backend.is_connected() {
+            while let Some(req) = self.history.poll() {
+                self.backend.query(req);
+            }
+        }
+    }
+}

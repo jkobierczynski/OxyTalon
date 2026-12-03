@@ -1,0 +1,14 @@
+//! OxyTalon desktop app: a gRPC client of the project's daemon. It holds no
+//! engine logic; every action is one call of the API in `oxytalon-api`.
+//!
+//! The non-UI parts (byte model, client layer, state) are a library so they
+//! are tested without a window.
+
+pub mod app;
+pub mod bytes;
+pub mod client;
+pub mod config;
+pub mod daemon;
+pub mod diff;
+pub mod editor;
+pub mod state;

@@ -110,6 +110,8 @@ pub struct FlowSummary {
     pub response_body_len: Option<u64>,
     pub error: Option<String>,
     pub truncated: bool,
+    /// "HTTP/1.0", "HTTP/1.1" or "HTTP/2".
+    pub http_version: String,
 }
 
 /// A message as stored: the head, and a reference to the body blob.
@@ -388,8 +390,8 @@ pub struct FlowReader {
 }
 
 const SUMMARY_COLS: &str = "id, origin, scheme, host, port, method, path, target, status, \
-    started_ms, duration_ms, resp_content_type, has_response, resp_body_len, error";
-const N_SUMMARY: usize = 15;
+    started_ms, duration_ms, resp_content_type, has_response, resp_body_len, error, http_version";
+const N_SUMMARY: usize = 16;
 const CONFIRM_COLS: &str =
     "req_head, resp_head, req_body_hash, resp_body_hash, req_body_indexed, resp_body_indexed";
 
@@ -424,6 +426,7 @@ fn summary(r: &Row<'_>) -> rusqlite::Result<FlowSummary> {
         response_body_len: r.get::<_, bool>(12)?.then(|| len(r, 13)).transpose()?,
         error: r.get::<_, Option<String>>(14)?.map(&mut t),
         truncated: false,
+        http_version: r.get(15)?,
     };
     Ok(FlowSummary { truncated, ..s })
 }
