@@ -279,7 +279,11 @@ fn enum_text<T: serde::Serialize>(v: &T) -> String {
         .unwrap_or_default()
 }
 
-fn enum_from<T: serde::de::DeserializeOwned>(what: &str, v: &str, allowed: &str) -> Result<T, Error> {
+fn enum_from<T: serde::de::DeserializeOwned>(
+    what: &str,
+    v: &str,
+    allowed: &str,
+) -> Result<T, Error> {
     serde_json::from_value(serde_json::Value::String(v.to_string()))
         .map_err(|_| Error::invalid(format!("{what} must be one of {allowed}, not {v:?}")))
 }

@@ -75,7 +75,9 @@ async fn h1_serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, seen: Seen) {
         )
         .await
         .unwrap();
-        seen.lock().unwrap().push([head.raw().as_ref(), &wire].concat());
+        seen.lock()
+            .unwrap()
+            .push([head.raw().as_ref(), &wire].concat());
         let body = format!(
             "hello secret world {}",
             String::from_utf8_lossy(head.target())
@@ -304,7 +306,9 @@ async fn tunnel(
     c.read_exact(&mut buf).await.unwrap();
     assert_eq!(&buf, b"HTTP/1.1 200 Connection established\r\n\r\n");
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(h.engine.ca().unwrap().cert_der().clone()).unwrap();
+    roots
+        .add(h.engine.ca().unwrap().cert_der().clone())
+        .unwrap();
     let mut config = rustls::ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -520,7 +524,9 @@ async fn intercept_forward_edit_and_drop() {
         format!("POST /held1 HTTP/1.1\r\nHost: localhost:{port}\r\nContent-Length: 3\r\n\r\nabc")
     );
     assert_eq!(h.engine.intercepted().len(), 1);
-    h.engine.forward_intercepted(&me(), id, None, false).unwrap();
+    h.engine
+        .forward_intercepted(&me(), id, None, false)
+        .unwrap();
     assert_eq!(client.await.unwrap().0, 200);
     assert_eq!(seen.lock().unwrap().last().unwrap(), &item.raw);
 
@@ -547,7 +553,11 @@ async fn intercept_forward_edit_and_drop() {
     );
     let hook = &f.flow.hooks[0];
     assert_eq!(
-        (hook.stage.as_str(), hook.action.as_str(), hook.actor.clone()),
+        (
+            hook.stage.as_str(),
+            hook.action.as_str(),
+            hook.actor.clone()
+        ),
         ("intercept", "forwarded_edited", Some(me()))
     );
     // Written when the flow is stored, with its id.
@@ -576,7 +586,10 @@ async fn intercept_forward_edit_and_drop() {
     let (status, head, body) = client.await.unwrap();
     assert_eq!(status, 403);
     assert!(head.contains("X-OxyTalon: dropped"), "{head}");
-    assert!(body.contains("dropped by intercept (user:tester)"), "{body}");
+    assert!(
+        body.contains("dropped by intercept (user:tester)"),
+        "{body}"
+    );
     assert_eq!(seen.lock().unwrap().len(), before);
     let f = flow_at(&h, "/held3").await;
     assert!(f.flow.error.unwrap().contains("dropped by intercept"));
@@ -640,11 +653,13 @@ async fn holding_does_not_block_other_connections_or_streams() {
     // HTTP/2: one stream is held, another on the same connection goes through.
     let send = h2_client(&h, h2_origin.port()).await;
     let s2 = send.clone();
-    let held_stream = tokio::spawn(async move { fetch(&s2, get("https://localhost/hold", "t")).await });
+    let held_stream =
+        tokio::spawn(async move { fetch(&s2, get("https://localhost/hold", "t")).await });
     let second = held(&mut h).await;
-    let (status, _, body) = tokio::time::timeout(WAIT, fetch(&send, get("https://localhost/free", "t")))
-        .await
-        .expect("not blocked by the held stream");
+    let (status, _, body) =
+        tokio::time::timeout(WAIT, fetch(&send, get("https://localhost/free", "t")))
+            .await
+            .expect("not blocked by the held stream");
     assert_eq!((status, body.as_str()), (200, "hello secret world /free"));
     assert_eq!(h.engine.intercepted().len(), 2);
 
@@ -722,7 +737,10 @@ async fn stages_cannot_send_traffic_out_of_scope() {
         assert_eq!(status, 403, "{path}: {body}");
         assert!(body.contains("out of scope: internal-admin"), "{body}");
     }
-    assert!(seen.lock().unwrap().is_empty(), "nothing reached the target");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "nothing reached the target"
+    );
 
     let send = h2_client(&h, h2_origin.port()).await;
     let (status, _, body) = fetch(
@@ -735,4 +753,72 @@ async fn stages_cannot_send_traffic_out_of_scope() {
     assert!(h2_seen.lock().unwrap().is_empty());
     let f = flow_at(&h, "/h2").await;
     assert!(f.flow.error.unwrap().contains("out of scope"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn responses_can_be_held_and_a_stopping_daemon_forwards_held_messages() {
+    let (origin, _) = plain_origin().await;
+    let mut h = start().await;
+    let port = origin.port();
+    h.engine
+        .set_intercept(
+            &me(),
+            InterceptSettings {
+                enabled: true,
+                filter: Some("path:/r*".into()),
+                responses: true,
+            },
+        )
+        .unwrap();
+    let proxy = h.proxy;
+    let send = move |path: &'static str| {
+        tokio::spawn(async move {
+            let mut c = TcpStream::connect(proxy).await.unwrap();
+            c.write_all(
+                format!(
+                    "GET http://localhost:{port}{path} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            read_response(&mut c).await
+        })
+    };
+
+    // The request, then the response, are held; the response is edited.
+    let client = send("/resp");
+    let id = held(&mut h).await;
+    h.engine
+        .forward_intercepted(&me(), id, None, false)
+        .unwrap();
+    let id = held(&mut h).await;
+    let item = h.engine.intercepted_item(id).unwrap();
+    assert_eq!(
+        (item.direction.as_str(), item.status),
+        ("response", Some(200))
+    );
+    let edited = text(&item.raw).replace("secret", "edited secret");
+    h.engine
+        .forward_intercepted(&me(), id, Some(edited.into_bytes()), true)
+        .unwrap();
+    let (status, _, body) = client.await.unwrap();
+    assert_eq!(
+        (status, body.as_str()),
+        (200, "hello edited secret world /resp")
+    );
+    let f = flow_at(&h, "/resp").await;
+    assert_eq!(
+        text(&f.original_response.unwrap().body.data),
+        "hello secret world /resp"
+    );
+
+    // Stopping the daemon forwards what is held, unchanged, before the proxy closes.
+    let client = send("/r2");
+    held(&mut h).await;
+    h.engine.drain_intercept(&Origin::System).await;
+    h.engine.shutting_down(&Origin::System);
+    let (status, _, body) = tokio::time::timeout(WAIT, client).await.unwrap().unwrap();
+    assert_eq!((status, body.as_str()), (200, "hello secret world /r2"));
+    assert!(!h.engine.intercept_settings().enabled);
 }

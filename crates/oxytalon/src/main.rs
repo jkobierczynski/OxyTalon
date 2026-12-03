@@ -856,10 +856,9 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                 .into_inner()
                 .items
                 .len();
-            out.ok(
-                &serde_json::json!({ "settings": r, "held": held }),
-                || human_intercept(&r, Some(held)),
-            );
+            out.ok(&serde_json::json!({ "settings": r, "held": held }), || {
+                human_intercept(&r, Some(held))
+            });
         }
         InterceptCmd::List => {
             let r = c
@@ -960,14 +959,15 @@ async fn rules(cmd: RulesCmd, c: &mut Client, out: &Output) -> Result<(), Error>
             })
     };
     let update = async |c: &mut Client, id: i64, spec| -> Result<pb::MatchReplaceRule, Error> {
-        Ok(c
-            .update_match_replace_rule(pb::UpdateMatchReplaceRuleRequest {
+        Ok(
+            c.update_match_replace_rule(pb::UpdateMatchReplaceRuleRequest {
                 id,
                 spec: Some(spec),
             })
             .await
             .map_err(st)?
-            .into_inner())
+            .into_inner(),
+        )
     };
     match cmd {
         RulesCmd::List => {
@@ -990,7 +990,11 @@ async fn rules(cmd: RulesCmd, c: &mut Client, out: &Output) -> Result<(), Error>
                 ..Default::default()
             };
             rule.apply(&mut spec);
-            let r = c.add_match_replace_rule(spec).await.map_err(st)?.into_inner();
+            let r = c
+                .add_match_replace_rule(spec)
+                .await
+                .map_err(st)?
+                .into_inner();
             out.ok(&r, || human_rules(std::slice::from_ref(&r)));
         }
         RulesCmd::Edit { id, rule } => {
@@ -1138,8 +1142,9 @@ async fn write_raw(c: &mut Client, id: i64, part: RawPart) -> Result<(), Error> 
                 RawPart::OriginalRequest => (flow.original_request, "original request"),
                 RawPart::OriginalResponse => (flow.original_response, "original response"),
             };
-            let msg = msg
-                .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("flow {id} has no {what}")))?;
+            let msg = msg.ok_or_else(|| {
+                Error::new(ErrorCode::NotFound, format!("flow {id} has no {what}"))
+            })?;
             if msg.body_capture_truncated {
                 note = Some(
                     "note: the body was cut at the capture limit; these are the captured bytes",

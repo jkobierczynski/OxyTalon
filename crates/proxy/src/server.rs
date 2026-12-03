@@ -19,11 +19,9 @@ use std::time::Instant;
 use bytes::{Buf, BytesMut};
 use oxytalon_http::capture::{captured, model_version, request_summary};
 use oxytalon_http::io::{forward_body, read_request_head, read_response_head, tunnel};
-use oxytalon_http::{
-    BodyDecoder, Framing, Limits, RequestHead, request_framing, response_framing,
-};
-use oxytalon_model::{Error, ErrorCode, NewFlow, Origin, Scheme, TlsInfo};
+use oxytalon_http::{BodyDecoder, Framing, Limits, RequestHead, request_framing, response_framing};
 use oxytalon_http::{Parsed, ResponseHead};
+use oxytalon_model::{Error, ErrorCode, NewFlow, Origin, Scheme, TlsInfo};
 use oxytalon_net::Connector;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
@@ -505,9 +503,18 @@ impl Session {
                     if !self.upstream_fresh() {
                         self.upstream = None;
                         if let Err(e) = self.ensure_upstream(&dest).await {
-                            let code = if e.code == ErrorCode::OutOfScope { 403 } else { 502 };
-                            let reason = if code == 403 { "Forbidden" } else { "Bad Gateway" };
-                            return fail(&inner, client, f, code, reason, "refused", e.message).await;
+                            let code = if e.code == ErrorCode::OutOfScope {
+                                403
+                            } else {
+                                502
+                            };
+                            let reason = if code == 403 {
+                                "Forbidden"
+                            } else {
+                                "Bad Gateway"
+                            };
+                            return fail(&inner, client, f, code, reason, "refused", e.message)
+                                .await;
                         }
                     }
                     let ip = self.upstream.as_ref().expect("connected").ip;
@@ -710,7 +717,10 @@ impl Session {
             }
         }
         for name in &names {
-            let d = self.inner.connector.decide(name, ip, dest.port, Some(&path));
+            let d = self
+                .inner
+                .connector
+                .decide(name, ip, dest.port, Some(&path));
             if !d.allowed {
                 let layer = d.layer.map(|l| format!("{l} scope: ")).unwrap_or_default();
                 return Err(format!("out of scope: {name} ({ip}): {layer}{}", d.reason));
@@ -731,7 +741,10 @@ impl Session {
         let mut cx = Context::from_waker(Waker::noop());
         let mut byte = [0u8; 1];
         let mut rb = ReadBuf::new(&mut byte);
-        matches!(Pin::new(&mut up.io).poll_read(&mut cx, &mut rb), Poll::Pending)
+        matches!(
+            Pin::new(&mut up.io).poll_read(&mut cx, &mut rb),
+            Poll::Pending
+        )
     }
 
     fn destination(&self, head: &RequestHead) -> Result<Dest, String> {
@@ -782,7 +795,7 @@ impl Session {
                         scheme: Scheme::Http,
                         host,
                         port,
-                                head: head.raw().to_vec(),
+                        head: head.raw().to_vec(),
                     })
                 } else {
                     Err("this proxy forwards http:// requests; use CONNECT for https".into())
@@ -941,8 +954,7 @@ where
     U: AsyncWrite + Unpin,
 {
     up.write_all(head).await?;
-    send_body(client, cbuf, up, body, over, framing, capture, limit)
-        .await
+    send_body(client, cbuf, up, body, over, framing, capture, limit).await
 }
 
 /// Write a response body to the client (see [`send_request`]).

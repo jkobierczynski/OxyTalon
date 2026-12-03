@@ -152,7 +152,11 @@ impl CompiledRule {
                 let mut changed = false;
                 let mut keep = Vec::with_capacity(lines.lines.len());
                 for (i, line) in lines.lines.iter().enumerate() {
-                    let start = if h2 { line.first() == Some(&b':') } else { i == 0 };
+                    let start = if h2 {
+                        line.first() == Some(&b':')
+                    } else {
+                        i == 0
+                    };
                     let new = match self.part {
                         RulePart::StartLine if start => self.replace(line),
                         RulePart::HeaderLine if !start => self.replace(line),
@@ -249,7 +253,10 @@ impl Stage for MatchReplaceStage {
         let mut body = msg.body.clone();
         let mut applied = Vec::new();
         for r in rules.iter().filter(|r| r.direction == msg.direction) {
-            if r.filter.as_ref().is_some_and(|q| !q.matches_flow(None, &view)) {
+            if r.filter
+                .as_ref()
+                .is_some_and(|q| !q.matches_flow(None, &view))
+            {
                 continue;
             }
             if r.apply(msg.is_h2(), &mut head, &mut body) {
@@ -389,8 +396,7 @@ impl Intercept {
     }
 
     fn wants(&self, msg: &Message) -> bool {
-        self.settings.enabled
-            && (msg.direction == Direction::Request || self.settings.responses)
+        self.settings.enabled && (msg.direction == Direction::Request || self.settings.responses)
     }
 }
 
@@ -558,137 +564,6 @@ impl Stage for InterceptStage {
             outcome: Outcome::Hold(Box::pin(decided)),
             event: None,
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use oxytalon_model::{HttpVersion, Scheme};
-    use oxytalon_store::RuleSpec;
-
-    fn rule(part: RulePart, kind: MatchKind, pattern: &str, replacement: &str) -> CompiledRule {
-        compile_rule(&MatchReplaceRule {
-            id: 1,
-            position: 1,
-            spec: RuleSpec {
-                enabled: true,
-                name: "r".into(),
-                direction: RuleDirection::Request,
-                part,
-                header_name: (part == RulePart::Header).then(|| "user-agent".into()),
-                match_kind: kind,
-                pattern: pattern.into(),
-                replacement: replacement.into(),
-                filter: None,
-                update_content_length: false,
-            },
-        })
-        .unwrap()
-    }
-
-    fn run(r: &CompiledRule, head: &str, body: Option<&str>) -> (String, Option<String>, bool) {
-        let mut h = head.as_bytes().to_vec();
-        let mut b = body.map(|b| b.as_bytes().to_vec());
-        let changed = r.apply(head.starts_with(':'), &mut h, &mut b);
-        (
-            String::from_utf8(h).unwrap(),
-            b.map(|b| String::from_utf8(b).unwrap()),
-            changed,
-        )
-    }
-
-    const HEAD: &str = "GET /a?x=1 HTTP/1.1\r\nHost: a.test\r\nUser-Agent: curl/8\r\nX-Drop: me\r\n\r\n";
-
-    #[test]
-    fn parts_and_kinds() {
-        use MatchKind::*;
-        use RulePart::*;
-        let r = rule(StartLine, Literal, "/a?x=1", "/b");
-        assert_eq!(
-            run(&r, HEAD, None).0,
-            HEAD.replace("GET /a?x=1", "GET /b")
-        );
-        let r = rule(Header, Regex, r"^curl/(\d+)$", "oxy/$1");
-        assert_eq!(
-            run(&r, HEAD, None).0,
-            HEAD.replace("curl/8", "oxy/8")
-        );
-        // A header rule only looks at values of that header.
-        let r = rule(Header, Literal, "a.test", "b.test");
-        assert!(!run(&r, HEAD, None).2);
-        let r = rule(HeaderLine, Regex, r"(?i)^x-drop:.*$", "");
-        assert_eq!(run(&r, HEAD, None).0, HEAD.replace("X-Drop: me\r\n", ""));
-        let r = rule(Head, Regex, "$", "\r\nX-Added: 1");
-        assert_eq!(
-            run(&r, HEAD, None).0,
-            HEAD.replace("me\r\n\r\n", "me\r\nX-Added: 1\r\n\r\n")
-        );
-        let r = rule(Body, Literal, "$1", "x");
-        assert_eq!(run(&r, HEAD, Some("a$1b")).1.unwrap(), "axb");
-        assert!(!run(&r, HEAD, None).2, "no body buffered");
-        let r = rule(Body, Regex, "(a)(b)", "$2$1");
-        assert_eq!(run(&r, HEAD, Some("abab")).1.unwrap(), "baba");
-        // HTTP/2: the start line is the pseudo-header lines.
-        let r = rule(StartLine, Regex, "^:path: /old", ":path: /new");
-        let h2 = ":method: GET\r\n:path: /old\r\nuser-agent: x\r\n\r\n";
-        assert_eq!(run(&r, h2, None).0, h2.replace("/old", "/new"));
-        let r = rule(Header, Literal, "x", "y");
-        assert_eq!(run(&r, h2, None).0, h2.replace("agent: x", "agent: y"));
-        // Unchanged messages keep their exact bytes.
-        let odd = "GET / HTTP/1.1\nHost: a\r\n\r\n";
-        let r = rule(Header, Literal, "zzz", "y");
-        assert_eq!(run(&r, odd, None), (odd.to_string(), None, false));
-    }
-
-    #[test]
-    fn invalid_patterns_are_refused() {
-        let mut r = MatchReplaceRule {
-            id: 1,
-            position: 1,
-            spec: RuleSpec {
-                enabled: true,
-                name: "bad".into(),
-                direction: RuleDirection::Request,
-                part: RulePart::Body,
-                header_name: None,
-                match_kind: MatchKind::Regex,
-                pattern: "(".into(),
-                replacement: String::new(),
-                filter: None,
-                update_content_length: false,
-            },
-        };
-        assert_eq!(
-            compile_rule(&r).unwrap_err().code,
-            ErrorCode::InvalidArgument
-        );
-        r.spec.match_kind = MatchKind::Literal;
-        assert!(compile_rule(&r).is_ok(), "a literal ( is fine");
-    }
-
-    #[test]
-    fn filters_see_the_flow() {
-        let msg = Message {
-            direction: Direction::Response,
-            version: HttpVersion::Http11,
-            scheme: Scheme::Https,
-            host: "api.acme.test".into(),
-            port: 443,
-            ip: None,
-            method: "GET".into(),
-            target: "/x".into(),
-            request: Some(CapturedMessage {
-                head: b"GET /x HTTP/1.1\r\nHost: api.acme.test\r\n\r\n".to_vec(),
-                ..Default::default()
-            }),
-            head: b"HTTP/1.1 500 Oops\r\n\r\n".to_vec(),
-            body: Some(b"stack trace".to_vec()),
-        };
-        let v = flow_view(&msg);
-        let q = |s: &str| Query::parse(s).unwrap().matches_flow(None, &v);
-        assert!(q("host:*.acme.test status>=500 resp.body~stack path:/x"));
-        assert!(!q("status<500"));
     }
 }
 
@@ -990,4 +865,130 @@ fn check_rule(spec: &oxytalon_store::RuleSpec) -> Result<(), Error> {
         spec: spec.clone(),
     })
     .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxytalon_model::{HttpVersion, Scheme};
+    use oxytalon_store::RuleSpec;
+
+    fn rule(part: RulePart, kind: MatchKind, pattern: &str, replacement: &str) -> CompiledRule {
+        compile_rule(&MatchReplaceRule {
+            id: 1,
+            position: 1,
+            spec: RuleSpec {
+                enabled: true,
+                name: "r".into(),
+                direction: RuleDirection::Request,
+                part,
+                header_name: (part == RulePart::Header).then(|| "user-agent".into()),
+                match_kind: kind,
+                pattern: pattern.into(),
+                replacement: replacement.into(),
+                filter: None,
+                update_content_length: false,
+            },
+        })
+        .unwrap()
+    }
+
+    fn run(r: &CompiledRule, head: &str, body: Option<&str>) -> (String, Option<String>, bool) {
+        let mut h = head.as_bytes().to_vec();
+        let mut b = body.map(|b| b.as_bytes().to_vec());
+        let changed = r.apply(head.starts_with(':'), &mut h, &mut b);
+        (
+            String::from_utf8(h).unwrap(),
+            b.map(|b| String::from_utf8(b).unwrap()),
+            changed,
+        )
+    }
+
+    const HEAD: &str =
+        "GET /a?x=1 HTTP/1.1\r\nHost: a.test\r\nUser-Agent: curl/8\r\nX-Drop: me\r\n\r\n";
+
+    #[test]
+    fn parts_and_kinds() {
+        use MatchKind::*;
+        use RulePart::*;
+        let r = rule(StartLine, Literal, "/a?x=1", "/b");
+        assert_eq!(run(&r, HEAD, None).0, HEAD.replace("GET /a?x=1", "GET /b"));
+        let r = rule(Header, Regex, r"^curl/(\d+)$", "oxy/$1");
+        assert_eq!(run(&r, HEAD, None).0, HEAD.replace("curl/8", "oxy/8"));
+        // A header rule only looks at values of that header.
+        let r = rule(Header, Literal, "a.test", "b.test");
+        assert!(!run(&r, HEAD, None).2);
+        let r = rule(HeaderLine, Regex, r"(?i)^x-drop:.*$", "");
+        assert_eq!(run(&r, HEAD, None).0, HEAD.replace("X-Drop: me\r\n", ""));
+        let r = rule(Head, Regex, "$", "\r\nX-Added: 1");
+        assert_eq!(
+            run(&r, HEAD, None).0,
+            HEAD.replace("me\r\n\r\n", "me\r\nX-Added: 1\r\n\r\n")
+        );
+        let r = rule(Body, Literal, "$1", "x");
+        assert_eq!(run(&r, HEAD, Some("a$1b")).1.unwrap(), "axb");
+        assert!(!run(&r, HEAD, None).2, "no body buffered");
+        let r = rule(Body, Regex, "(a)(b)", "$2$1");
+        assert_eq!(run(&r, HEAD, Some("abab")).1.unwrap(), "baba");
+        // HTTP/2: the start line is the pseudo-header lines.
+        let r = rule(StartLine, Regex, "^:path: /old", ":path: /new");
+        let h2 = ":method: GET\r\n:path: /old\r\nuser-agent: x\r\n\r\n";
+        assert_eq!(run(&r, h2, None).0, h2.replace("/old", "/new"));
+        let r = rule(Header, Literal, "x", "y");
+        assert_eq!(run(&r, h2, None).0, h2.replace("agent: x", "agent: y"));
+        // Unchanged messages keep their exact bytes.
+        let odd = "GET / HTTP/1.1\nHost: a\r\n\r\n";
+        let r = rule(Header, Literal, "zzz", "y");
+        assert_eq!(run(&r, odd, None), (odd.to_string(), None, false));
+    }
+
+    #[test]
+    fn invalid_patterns_are_refused() {
+        let mut r = MatchReplaceRule {
+            id: 1,
+            position: 1,
+            spec: RuleSpec {
+                enabled: true,
+                name: "bad".into(),
+                direction: RuleDirection::Request,
+                part: RulePart::Body,
+                header_name: None,
+                match_kind: MatchKind::Regex,
+                pattern: "(".into(),
+                replacement: String::new(),
+                filter: None,
+                update_content_length: false,
+            },
+        };
+        assert_eq!(
+            compile_rule(&r).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+        r.spec.match_kind = MatchKind::Literal;
+        assert!(compile_rule(&r).is_ok(), "a literal ( is fine");
+    }
+
+    #[test]
+    fn filters_see_the_flow() {
+        let msg = Message {
+            direction: Direction::Response,
+            version: HttpVersion::Http11,
+            scheme: Scheme::Https,
+            host: "api.acme.test".into(),
+            port: 443,
+            ip: None,
+            method: "GET".into(),
+            target: "/x".into(),
+            request: Some(CapturedMessage {
+                head: b"GET /x HTTP/1.1\r\nHost: api.acme.test\r\n\r\n".to_vec(),
+                ..Default::default()
+            }),
+            head: b"HTTP/1.1 500 Oops\r\n\r\n".to_vec(),
+            body: Some(b"stack trace".to_vec()),
+        };
+        let v = flow_view(&msg);
+        let q = |s: &str| Query::parse(s).unwrap().matches_flow(None, &v);
+        assert!(q("host:*.acme.test status>=500 resp.body~stack path:/x"));
+        assert!(!q("status<500"));
+    }
 }

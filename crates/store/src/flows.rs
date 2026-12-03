@@ -562,8 +562,9 @@ impl FlowReader {
                         original_request: original(r, 31)?,
                         original_response: original(r, 35)?,
                         hooks: match r.get::<_, Option<String>>(39)? {
-                            Some(j) => serde_json::from_str(&j)
-                                .map_err(|_| corrupt("hooks", &j))?,
+                            Some(j) => {
+                                serde_json::from_str(&j).map_err(|_| corrupt("hooks", &j))?
+                            }
                             None => Vec::new(),
                         },
                     })
@@ -835,7 +836,10 @@ mod tests {
     fn original_messages_and_hooks_round_trip() {
         let (_dir, mut s) = store();
         let mut f = flow("a.test", "/", Some(200), Some(("text/plain", b"sent")));
-        f.original_request = Some(msg("GET /orig HTTP/1.1\r\nContent-Type: text/x\r\n\r\n", b"orig"));
+        f.original_request = Some(msg(
+            "GET /orig HTTP/1.1\r\nContent-Type: text/x\r\n\r\n",
+            b"orig",
+        ));
         f.hooks = vec![HookEvent {
             stage: "intercept".into(),
             action: "forwarded_edited".into(),
@@ -1046,10 +1050,16 @@ mod tests {
         f.response.as_mut().unwrap().head = b"HTTP/1.1 302 Found\r\nLocation: /\r\n\r\n".to_vec();
         flows.push(f);
         // 8: no ip, gzip-encoded text response (never indexed).
-        let mut f = flow("gz.test", "/", Some(200), Some(("text/html", b"zipped words")));
+        let mut f = flow(
+            "gz.test",
+            "/",
+            Some(200),
+            Some(("text/html", b"zipped words")),
+        );
         f.ip = None;
         f.response.as_mut().unwrap().head =
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n\r\n".to_vec();
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n\r\n"
+                .to_vec();
         flows.push(f);
         let mut s = s;
         for f in &flows[6..] {

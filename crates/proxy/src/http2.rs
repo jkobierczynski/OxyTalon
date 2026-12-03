@@ -908,7 +908,10 @@ impl Connection {
                     decoder = BodyDecoder::new(Framing::Empty);
                     rmsg.body = Some(std::mem::take(&mut pending));
                 }
-                Ok(Buffered::Over { partial, decoder: d }) => {
+                Ok(Buffered::Over {
+                    partial,
+                    decoder: d,
+                }) => {
                     resp_cap.push(&partial);
                     decoder = d;
                     complete = false;
@@ -1480,13 +1483,13 @@ async fn buffer_h2(stream: Option<RecvStream>, max: usize) -> Result<(Source, bo
     ))
 }
 
-fn header_map(pairs: Vec<(Vec<u8>, Vec<u8>)>) -> Result<HeaderMap, String> {
+fn header_map(pairs: Vec<crate::pipeline::HeaderPair>) -> Result<HeaderMap, String> {
     let mut map = HeaderMap::new();
     for (n, v) in pairs {
         let name = HeaderName::from_bytes(&n)
             .map_err(|_| format!("invalid header name {:?}", String::from_utf8_lossy(&n)))?;
-        let value = HeaderValue::from_bytes(&v)
-            .map_err(|_| format!("invalid value for header {name}"))?;
+        let value =
+            HeaderValue::from_bytes(&v).map_err(|_| format!("invalid value for header {name}"))?;
         map.append(name, value);
     }
     Ok(map)
@@ -1569,7 +1572,9 @@ mod tests {
         assert_eq!(back.method, p.method);
         assert_eq!(back.uri, p.uri);
         assert_eq!(back.headers, p.headers);
-        let edited = String::from_utf8(head).unwrap().replace("x-a: 2", "X-New: v");
+        let edited = String::from_utf8(head)
+            .unwrap()
+            .replace("x-a: 2", "X-New: v");
         let back = h2_request_parts(edited.as_bytes()).unwrap();
         assert_eq!(back.headers.get("x-new").unwrap(), "v");
         assert!(h2_request_parts(b":method: GET\r\n\r\n").is_err());

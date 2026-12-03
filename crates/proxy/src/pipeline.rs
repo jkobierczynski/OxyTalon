@@ -128,7 +128,9 @@ pub enum Outcome {
     /// away first the future is dropped.
     Hold(BoxFuture<'static, Verdict>),
     /// Do not forward. The proxy answers the client with `reason`.
-    Drop { reason: String },
+    Drop {
+        reason: String,
+    },
 }
 
 /// An outcome and what to note on the flow about it.
@@ -410,14 +412,21 @@ pub fn set_content_length(head: &[u8], len: usize) -> Vec<u8> {
         }
     }
     if !found && !chunked && len > 0 {
-        let name = if h2 { "content-length" } else { "Content-Length" };
+        let name = if h2 {
+            "content-length"
+        } else {
+            "Content-Length"
+        };
         h.lines.push(format!("{name}: {len}").into_bytes());
     }
     h.render()
 }
 
+/// A header name and value.
+pub type HeaderPair = (Vec<u8>, Vec<u8>);
+
 /// Parse a rendered HTTP/2 header block into `(name, value)` pairs, in order.
-pub fn parse_h2_head(head: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+pub fn parse_h2_head(head: &[u8]) -> Result<Vec<HeaderPair>, String> {
     let mut out = Vec::new();
     for line in HeadLines::parse(head).lines {
         let name = HeadLines::name(&line);

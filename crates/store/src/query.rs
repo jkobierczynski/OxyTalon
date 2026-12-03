@@ -930,10 +930,15 @@ impl<'a> View<'a> {
             path: crate::flows::path_of(&f.target),
             origin: f.origin.to_string(),
             ip: f.ip.map(|ip| ip.to_string()),
-            req_indexed: crate::flows::indexable(&f.request.head, req_ct.as_deref(), &f.request.body),
-            resp_indexed: f.response.as_ref().is_some_and(|r| {
-                crate::flows::indexable(&r.head, resp_ct.as_deref(), &r.body)
-            }),
+            req_indexed: crate::flows::indexable(
+                &f.request.head,
+                req_ct.as_deref(),
+                &f.request.body,
+            ),
+            resp_indexed: f
+                .response
+                .as_ref()
+                .is_some_and(|r| crate::flows::indexable(&r.head, resp_ct.as_deref(), &r.body)),
             content_type: resp_ct,
             f,
         }
@@ -1027,14 +1032,17 @@ fn eval_cond(v: &View<'_>, field: Field, op: Op, value: &Value) -> bool {
                     std::borrow::Cow::Borrowed(c)
                 }
             });
-            let t = if ci { t.to_ascii_lowercase() } else { t.clone() };
+            let t = if ci {
+                t.to_ascii_lowercase()
+            } else {
+                t.clone()
+            };
             let hit = col.is_some_and(|c| match op {
                 Op::Glob if t.contains('*') => glob_match(c.as_bytes(), t.as_bytes()),
                 Op::Glob | Op::Eq | Op::Ne => *c == *t,
-                Op::Contains | Op::NotContains => contains_ci(
-                    c.as_bytes(),
-                    t.to_ascii_lowercase().as_bytes(),
-                ),
+                Op::Contains | Op::NotContains => {
+                    contains_ci(c.as_bytes(), t.to_ascii_lowercase().as_bytes())
+                }
                 Op::Gt | Op::Ge | Op::Lt | Op::Le => false,
             });
             if matches!(op, Op::Ne | Op::NotContains) {

@@ -86,9 +86,7 @@ impl RuleSpec {
         }
         match (&self.part, &self.header_name) {
             (RulePart::Header, Some(h))
-                if !h.is_empty()
-                    && h.bytes()
-                        .all(|b| b.is_ascii_graphic() && b != b':') => {}
+                if !h.is_empty() && h.bytes().all(|b| b.is_ascii_graphic() && b != b':') => {}
             (RulePart::Header, _) => {
                 return Err(Error::invalid(
                     "a header rule needs a header name (no spaces or colons)",
@@ -113,7 +111,10 @@ impl RuleSpec {
 }
 
 fn not_found(id: i64) -> Error {
-    Error::new(ErrorCode::NotFound, format!("no match-and-replace rule {id}"))
+    Error::new(
+        ErrorCode::NotFound,
+        format!("no match-and-replace rule {id}"),
+    )
 }
 
 impl Store {
@@ -121,18 +122,26 @@ impl Store {
     pub fn match_replace_rules(&self) -> Result<Vec<MatchReplaceRule>, Error> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, position, rule_json FROM match_replace_rules ORDER BY position, id")
+            .prepare(
+                "SELECT id, position, rule_json FROM match_replace_rules ORDER BY position, id",
+            )
             .map_err(db_err)?;
         let rows = stmt
             .query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
             })
             .map_err(db_err)?;
         let mut out = Vec::new();
         for row in rows {
             let (id, position, json) = row.map_err(db_err)?;
             let spec = serde_json::from_str(&json).map_err(|e| {
-                Error::internal(format!("stored match-and-replace rule {id} is corrupt: {e}"))
+                Error::internal(format!(
+                    "stored match-and-replace rule {id} is corrupt: {e}"
+                ))
             })?;
             out.push(MatchReplaceRule {
                 id,
@@ -235,7 +244,10 @@ impl Store {
             .into_iter()
             .map(|r| r.id)
             .collect();
-        let at = ids.iter().position(|i| *i == id).ok_or_else(|| not_found(id))?;
+        let at = ids
+            .iter()
+            .position(|i| *i == id)
+            .ok_or_else(|| not_found(id))?;
         ids.remove(at);
         let to = (position as usize - 1).min(ids.len());
         ids.insert(to, id);
@@ -352,7 +364,10 @@ mod tests {
         assert!(s.add_match_replace_rule(&me, bad).is_err());
         let mut bad = spec("x");
         bad.part = RulePart::Body;
-        assert!(s.add_match_replace_rule(&me, bad).is_err(), "header name on a body rule");
+        assert!(
+            s.add_match_replace_rule(&me, bad).is_err(),
+            "header name on a body rule"
+        );
         assert_eq!(s.match_replace_rules().unwrap().len(), 2);
     }
 }

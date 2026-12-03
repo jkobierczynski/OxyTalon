@@ -426,7 +426,10 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::MatchReplaceRule>, Status> {
         let actor = self.actor(&req);
         let spec = convert::rule_spec_from_pb(req.into_inner()).map_err(to_status)?;
-        let rule = blocking(&self.engine, move |e| e.add_match_replace_rule(&actor, spec)).await?;
+        let rule = blocking(&self.engine, move |e| {
+            e.add_match_replace_rule(&actor, spec)
+        })
+        .await?;
         Ok(Response::new(convert::rule_to_pb(rule)))
     }
 
@@ -463,7 +466,10 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::DeleteMatchReplaceRuleReply>, Status> {
         let actor = self.actor(&req);
         let id = req.into_inner().id;
-        blocking(&self.engine, move |e| e.delete_match_replace_rule(&actor, id)).await?;
+        blocking(&self.engine, move |e| {
+            e.delete_match_replace_rule(&actor, id)
+        })
+        .await?;
         Ok(Response::new(pb::DeleteMatchReplaceRuleReply {}))
     }
 }
