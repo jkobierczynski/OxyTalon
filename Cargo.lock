@@ -958,6 +958,7 @@ dependencies = [
  "oxytalon-model",
  "oxytalon-net",
  "oxytalon-proxy",
+ "oxytalon-replay",
  "oxytalon-store",
  "serde",
  "serde_json",

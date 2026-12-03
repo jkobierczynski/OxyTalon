@@ -16,6 +16,7 @@ use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
 pub mod proxy;
+pub mod replay;
 
 /// The administrator-owned system scope file. Deliberately not configurable by
 /// flag or environment variable: nothing a tester or agent controls can move it.
