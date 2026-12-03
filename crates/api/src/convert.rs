@@ -130,6 +130,27 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             responses,
         }),
         EventKind::MatchReplaceChanged => Kind::MatchReplaceChanged(pb::MatchReplaceChanged {}),
+        EventKind::ApprovalRequested {
+            id,
+            action,
+            summary,
+        } => Kind::ApprovalRequested(pb::ApprovalRequested {
+            id,
+            action,
+            summary,
+        }),
+        EventKind::ApprovalDecided { id, state, reason } => {
+            Kind::ApprovalDecided(pb::ApprovalDecided { id, state, reason })
+        }
+        EventKind::AgentPolicyChanged {
+            mode,
+            max_requests_per_hour,
+            stopped,
+        } => Kind::AgentPolicyChanged(pb::AgentPolicyChanged {
+            mode,
+            max_requests_per_hour,
+            stopped,
+        }),
         EventKind::FlowRecorded {
             id,
             method,
@@ -509,5 +530,56 @@ mod tests {
         assert_eq!(json["data"]["base64"], "/wBhYg==");
         assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(super::base64(b"f"), "Zg==");
+    }
+}
+
+pub fn agent_policy_to_pb(v: oxytalon_core::agent::PolicyView) -> pb::AgentPolicy {
+    let p = v.policy;
+    pb::AgentPolicy {
+        mode: p.mode.as_str().to_string(),
+        max_requests_per_hour: p.max_requests_per_hour,
+        stopped: p.stopped,
+        stopped_by: p.stopped_by,
+        stopped_ms: p.stopped_ms,
+        stop_reason: p.stop_reason,
+        usage: v
+            .usage
+            .into_iter()
+            .map(|(agent, n)| pb::AgentUsage {
+                agent,
+                requests_last_hour: n,
+            })
+            .collect(),
+    }
+}
+
+pub fn approval_to_pb(a: oxytalon_core::agent::Approval) -> pb::Approval {
+    use oxytalon_core::agent::ActionClass;
+    pb::Approval {
+        id: a.id,
+        actor: a.actor,
+        action: a.action,
+        class: match a.class {
+            ActionClass::Send => "send",
+            ActionClass::Change => "change",
+        }
+        .into(),
+        summary: a.summary,
+        args_json: a.args.to_string(),
+        target: a.target,
+        request: a.request.unwrap_or_default(),
+        request_len: a.request_len,
+        state: a.state.as_str().into(),
+        created_ms: a.created_ms,
+        decided_ms: a.decided_ms,
+        decided_by: a.decided_by,
+        reason: a.reason,
+        outcome: a.outcome.map(|o| pb::ApprovalOutcome {
+            ok: o.ok,
+            code: o.code,
+            message: o.message,
+            flow_id: o.flow_id,
+            result_json: o.result.to_string(),
+        }),
     }
 }

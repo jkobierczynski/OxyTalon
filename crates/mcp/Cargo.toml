@@ -1,0 +1,25 @@
+[package]
+name = "oxytalon-mcp"
+description = "OxyTalon MCP server: Model Context Protocol tools mapped onto the gRPC API, with no engine logic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxytalon-api.workspace = true
+oxytalon-model.workspace = true
+serde_json.workspace = true
+# io-std: the stdio transport.
+tokio = { workspace = true, features = ["io-std"] }
+tokio-stream.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+oxytalon-core.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

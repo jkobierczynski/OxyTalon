@@ -18,6 +18,7 @@ mod flows;
 pub mod query;
 mod replay;
 pub mod rules;
+mod settings;
 
 pub use blob::BlobStore;
 pub use flows::{

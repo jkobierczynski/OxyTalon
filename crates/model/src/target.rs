@@ -1,7 +1,7 @@
 //! Parse a target given on the command line: `host`, `host:port`, `[v6]:port`
 //! or a URL (`https://user@host:8443/path?q`).
 
-use oxytalon_model::Error;
+use crate::Error;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Target {

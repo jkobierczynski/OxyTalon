@@ -72,6 +72,7 @@ impl Engine {
         listen: SocketAddr,
         allow_remote: bool,
     ) -> Result<SocketAddr, Error> {
+        crate::agent::human_only(actor, "start the proxy")?;
         if !listen.ip().is_loopback() && !allow_remote {
             return Err(Error::new(
                 ErrorCode::PermissionDenied,
@@ -133,6 +134,7 @@ impl Engine {
 
     /// Stop the proxy listener and close its connections. Returns whether it was running.
     pub fn stop_proxy(&self, actor: &Origin) -> Result<bool, Error> {
+        crate::agent::human_only(actor, "stop the proxy")?;
         let running = self.proxy.lock().unwrap_or_else(|p| p.into_inner()).take();
         let Some(running) = running else {
             return Ok(false);

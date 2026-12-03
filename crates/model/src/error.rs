@@ -9,6 +9,9 @@ pub enum ErrorCode {
     OutOfScope,
     PermissionDenied,
     Conflict,
+    /// An agent's action waits in the approval queue; it runs when a person
+    /// approves it. Not a failure: the reply names the approval.
+    PendingApproval,
 }
 
 impl ErrorCode {
@@ -19,6 +22,7 @@ impl ErrorCode {
             ErrorCode::InvalidArgument => 2,
             ErrorCode::NotFound => 3,
             ErrorCode::OutOfScope => 4,
+            ErrorCode::PendingApproval => 5,
         }
     }
 
@@ -30,6 +34,7 @@ impl ErrorCode {
             ErrorCode::OutOfScope => "out_of_scope",
             ErrorCode::PermissionDenied => "permission_denied",
             ErrorCode::Conflict => "conflict",
+            ErrorCode::PendingApproval => "pending_approval",
         }
     }
 }
@@ -53,6 +58,9 @@ impl Error {
     }
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::InvalidArgument, message)
+    }
+    pub fn permission_denied(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::PermissionDenied, message)
     }
     pub fn out_of_scope(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::OutOfScope, message)

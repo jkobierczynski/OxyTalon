@@ -17,6 +17,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
         )
         .field_attribute(
+            ".oxytalon.v1.Approval.request",
+            "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
+        )
+        .field_attribute(
             ".oxytalon.v1.ReplaySession.request",
             "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
         )

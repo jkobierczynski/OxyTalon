@@ -2991,6 +2991,7 @@ dependencies = [
  "oxytalon-api",
  "oxytalon-core",
  "oxytalon-desktop",
+ "oxytalon-mcp",
  "oxytalon-model",
  "oxytalon-net",
  "serde",
@@ -3043,6 +3044,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -3075,6 +3077,21 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "oxytalon-mcp"
+version = "0.1.0"
+dependencies = [
+ "oxytalon-api",
+ "oxytalon-core",
+ "oxytalon-model",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tracing",
 ]
 
 [[package]]

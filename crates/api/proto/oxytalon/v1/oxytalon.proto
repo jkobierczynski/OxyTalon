@@ -72,6 +72,125 @@ service OxyTalon {
   rpc SendReplay(SendReplayRequest) returns (SendReplayReply);
   // Line diff of the responses (or requests) of two flows.
   rpc DiffFlows(DiffFlowsRequest) returns (DiffFlowsReply);
+
+  // Agents. A caller names itself an agent with the request metadata
+  // `x-oxytalon-actor: agent:NAME` (the MCP server does). Calls by an agent
+  // that send traffic or change state (SendReplay, DeleteReplaySession,
+  // SetIntercept, ForwardIntercepted, DropIntercepted and the match-and-replace
+  // changes) pass the project's agent policy: with mode "ask" they are held
+  // as pending approvals and the call fails with ABORTED, error code
+  // `pending_approval` and the approval id in the metadata key
+  // `x-oxytalon-approval`; the action runs, exactly as requested, when a
+  // person approves it. Agents cannot open engagements, change scope, start
+  // or stop the proxy, stop the daemon, change the policy or decide
+  // approvals (PERMISSION_DENIED). The kill switch refuses every agent call.
+  // The actor is self-declared on the local socket: attribution is for the
+  // record, not a security boundary, until tokens arrive.
+  rpc GetAgentPolicy(GetAgentPolicyRequest) returns (AgentPolicy);
+  rpc SetAgentPolicy(SetAgentPolicyRequest) returns (AgentPolicy);
+  // The kill switch: refuse every agent call and reject everything pending.
+  rpc StopAgents(StopAgentsRequest) returns (AgentPolicy);
+  rpc ResumeAgents(ResumeAgentsRequest) returns (AgentPolicy);
+  // Newest first; request bytes are left out (see GetApproval).
+  rpc ListApprovals(ListApprovalsRequest) returns (ListApprovalsReply);
+  rpc GetApproval(GetApprovalRequest) returns (Approval);
+  // Run the pending action as its agent requested it; returns when it has
+  // run, with its outcome. Scope still applies: an out-of-scope send is
+  // refused and recorded.
+  rpc Approve(ApproveRequest) returns (Approval);
+  // The reason is shown to the agent.
+  rpc Reject(RejectRequest) returns (Approval);
+}
+
+message GetAgentPolicyRequest {}
+message SetAgentPolicyRequest {
+  // "ask" or "auto"; unset keeps the mode.
+  optional string mode = 1;
+  // Sends per agent per rolling hour; 0 means no limit; unset keeps it.
+  optional uint32 max_requests_per_hour = 2;
+}
+message StopAgentsRequest { string reason = 1; }
+message ResumeAgentsRequest {}
+message AgentPolicy {
+  // "ask": every sending or state-changing agent action waits for a person.
+  // "auto": allowed within scope and budget.
+  string mode = 1;
+  uint32 max_requests_per_hour = 2;
+  // The kill switch is on.
+  bool stopped = 3;
+  optional string stopped_by = 4;
+  optional int64 stopped_ms = 5;
+  optional string stop_reason = 6;
+  // Sends in the last hour, per agent that made any.
+  repeated AgentUsage usage = 7;
+}
+message AgentUsage {
+  // "agent:NAME".
+  string agent = 1;
+  uint32 requests_last_hour = 2;
+}
+message ListApprovalsRequest {
+  // Leave out decided approvals.
+  bool pending_only = 1;
+}
+message ListApprovalsReply { repeated Approval approvals = 1; }
+message GetApprovalRequest { uint64 id = 1; }
+message ApproveRequest { uint64 id = 1; }
+message RejectRequest {
+  uint64 id = 1;
+  string reason = 2;
+}
+message Approval {
+  uint64 id = 1;
+  // "agent:NAME".
+  string actor = 2;
+  // "replay.send", "intercept.forward", "intercept.forward_edited",
+  // "intercept.drop", "intercept.set", "replay.delete",
+  // "match_replace.add|update|move|delete".
+  string action = 3;
+  // "send" (counts against the budget) or "change".
+  string class = 4;
+  string summary = 5;
+  string args_json = 6;
+  // For sends and held messages: "scheme://host:port" (sends add the HTTP version).
+  optional string target = 7;
+  // The exact bytes that would be sent or forwarded. Empty in listings.
+  bytes request = 8;
+  uint64 request_len = 9;
+  // "pending", "approved" or "rejected".
+  string state = 10;
+  int64 created_ms = 11;
+  optional int64 decided_ms = 12;
+  optional string decided_by = 13;
+  optional string reason = 14;
+  // Set once an approved action has run.
+  optional ApprovalOutcome outcome = 15;
+}
+message ApprovalOutcome {
+  bool ok = 1;
+  // The error code when it failed ("out_of_scope", "not_found", ...).
+  optional string code = 2;
+  string message = 3;
+  // The flow a send produced (also when scope refused it).
+  optional int64 flow_id = 4;
+  string result_json = 5;
+}
+// An agent action waits for a person. The event's actor is the agent.
+message ApprovalRequested {
+  uint64 id = 1;
+  string action = 2;
+  string summary = 3;
+}
+// "approved" (the action has run) or "rejected". The event's actor decided.
+message ApprovalDecided {
+  uint64 id = 1;
+  string state = 2;
+  optional string reason = 3;
+}
+message AgentPolicyChanged {
+  string mode = 1;
+  uint32 max_requests_per_hour = 2;
+  bool stopped = 3;
 }
 
 message StatusRequest {}
@@ -194,6 +313,9 @@ message Event {
     InterceptReleased intercept_released = 31;
     InterceptChanged intercept_changed = 32;
     MatchReplaceChanged match_replace_changed = 33;
+    ApprovalRequested approval_requested = 40;
+    ApprovalDecided approval_decided = 41;
+    AgentPolicyChanged agent_policy_changed = 42;
   }
 }
 message InterceptHeld {

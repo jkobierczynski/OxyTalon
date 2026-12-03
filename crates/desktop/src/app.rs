@@ -388,6 +388,7 @@ impl App {
                 self.backend.list_intercepted();
             }
             K::MatchReplaceChanged(_) => {}
+            K::ApprovalRequested(_) | K::ApprovalDecided(_) | K::AgentPolicyChanged(_) => {}
         }
     }
 
