@@ -79,6 +79,17 @@ jobs:
           Try-Forward "pipe-local" "\\.\pipe\oxyfwd:/home/u/proj/run/daemon.sock" {
             "local pipe exists: " + [bool](Get-ChildItem \\.\pipe\ | Where-Object Name -eq 'oxyfwd')
           }
+          "==== stdio : ssh -W /home/u/proj/run/daemon.sock (no local listener)"
+          $psi = New-Object System.Diagnostics.ProcessStartInfo("ssh")
+          foreach ($a in ($common | Where-Object { $_ -ne "-N" }) + @("-W","/home/u/proj/run/daemon.sock","probe@127.0.0.1")) { $psi.ArgumentList.Add($a) }
+          $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false
+          $w = [System.Diagnostics.Process]::Start($psi)
+          $w.StandardInput.Write("ping"); $w.StandardInput.Flush()
+          $buf = New-Object char[] 256
+          $t = $w.StandardOutput.ReadAsync($buf, 0, 256)
+          if ($t.Wait(8000)) { "ssh -W reply: " + (New-Object string($buf, 0, $t.Result)) } else { "ssh -W: no reply in 8 s" }
+          if (-not $w.HasExited) { $w.Kill() }
+          $w.StandardError.ReadToEnd() | Select-String -Pattern "stream|unix|error|not supported|Bad" | Select-Object -First 5
           "==== sshd log"
           Get-Content "$env:RUNNER_TEMP\sshd.out","$env:RUNNER_TEMP\sshd.err"
           Stop-Process $srv -Force
