@@ -43,7 +43,7 @@
 
 use std::fmt;
 
-use oxytalon_model::Error;
+use oxytalon_model::{Error, NewFlow};
 use rusqlite::types::Value as SqlValue;
 
 /// Nesting limit for parentheses and `NOT`, so a hostile query cannot overflow the stack.
@@ -872,6 +872,206 @@ pub(crate) fn compile(q: &Query) -> Result<Compiled, Error> {
         c.plan = c.expr(e)?;
     }
     Ok(c)
+}
+
+// ---------------------------------------------------------------------------
+// In-memory evaluation
+
+impl Query {
+    /// Whether a flow that is not (or not yet) stored matches: an in-flight
+    /// message in the hook pipeline. Same parser and the same semantics as
+    /// the SQL compiler, including missing values (no `id` before the flow
+    /// is stored, no status or response before one arrives) and the
+    /// full-text rules for bare words. Bodies are the captured bytes.
+    pub fn matches_flow(&self, id: Option<i64>, flow: &NewFlow) -> bool {
+        let Some(e) = &self.expr else {
+            return true;
+        };
+        let view = View::new(id, flow);
+        eval(e, &view)
+    }
+}
+
+/// The values the SQL columns would hold for a flow.
+struct View<'a> {
+    id: Option<i64>,
+    f: &'a NewFlow,
+    path: &'a str,
+    origin: String,
+    ip: Option<String>,
+    content_type: Option<String>,
+    req_indexed: bool,
+    resp_indexed: bool,
+}
+
+impl<'a> View<'a> {
+    fn new(id: Option<i64>, f: &'a NewFlow) -> Self {
+        let req_ct = crate::flows::content_type(&f.request.head);
+        let resp_ct = f
+            .response
+            .as_ref()
+            .and_then(|r| crate::flows::content_type(&r.head));
+        Self {
+            id,
+            path: crate::flows::path_of(&f.target),
+            origin: f.origin.to_string(),
+            ip: f.ip.map(|ip| ip.to_string()),
+            req_indexed: crate::flows::indexable(&f.request.head, req_ct.as_deref(), &f.request.body),
+            resp_indexed: f.response.as_ref().is_some_and(|r| {
+                crate::flows::indexable(&r.head, resp_ct.as_deref(), &r.body)
+            }),
+            content_type: resp_ct,
+            f,
+        }
+    }
+
+    fn int(&self, name: &str) -> Option<i64> {
+        match name {
+            "id" => self.id,
+            "port" => Some(i64::from(self.f.port)),
+            "status" => self.f.status.map(i64::from),
+            _ => None,
+        }
+    }
+
+    fn text(&self, name: &str) -> Option<&str> {
+        match name {
+            "host" => Some(&self.f.host),
+            "scheme" => Some(self.f.scheme.as_str()),
+            "method" => Some(&self.f.method),
+            "path" => Some(self.path),
+            "target" => Some(&self.f.target),
+            "origin" => Some(&self.origin),
+            "ip" => self.ip.as_deref(),
+            "content_type" => self.content_type.as_deref(),
+            "error" => self.f.error.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn head(&self, side: Side) -> &[u8] {
+        match side {
+            Side::Request => &self.f.request.head,
+            Side::Response => self.f.response.as_ref().map_or(&[][..], |r| &r.head),
+        }
+    }
+
+    fn body(&self, side: Side) -> &[u8] {
+        match side {
+            Side::Request => &self.f.request.body,
+            Side::Response => self.f.response.as_ref().map_or(&[][..], |r| &r.body),
+        }
+    }
+
+    fn indexed(&self, side: Side) -> bool {
+        match side {
+            Side::Request => self.req_indexed,
+            Side::Response => self.resp_indexed,
+        }
+    }
+
+    /// Mirrors [`Compiled::contains`].
+    fn contains(&self, bytes: Bytes, needle: &str) -> bool {
+        let needle = needle.as_bytes().to_ascii_lowercase();
+        match bytes {
+            Bytes::Head(s) => contains_ci(self.head(s), &needle),
+            Bytes::Body(s) => contains_ci(self.body(s), &needle),
+            Bytes::TextBody(s) => self.indexed(s) && contains_ci(self.body(s), &needle),
+        }
+    }
+}
+
+/// Mirrors [`Compiled::cond`]: SQL's `COALESCE(..., 0)` makes a missing value
+/// false, and `!=` / `!~` are the negations.
+fn eval_cond(v: &View<'_>, field: Field, op: Op, value: &Value) -> bool {
+    match (field.kind, value) {
+        (Kind::Head(s), Value::Text(t)) | (Kind::Body(s), Value::Text(t)) => {
+            let bytes = if matches!(field.kind, Kind::Head(_)) {
+                Bytes::Head(s)
+            } else {
+                Bytes::Body(s)
+            };
+            let hit = v.contains(bytes, t);
+            if op == Op::NotContains { !hit } else { hit }
+        }
+        (Kind::Int, Value::Int(n)) => {
+            let hit = v.int(field.name).is_some_and(|x| match op {
+                Op::Glob | Op::Eq | Op::Ne => x == *n,
+                Op::Gt => x > *n,
+                Op::Ge => x >= *n,
+                Op::Lt => x < *n,
+                Op::Le => x <= *n,
+                Op::Contains | Op::NotContains => false,
+            });
+            if op == Op::Ne { !hit } else { hit }
+        }
+        (Kind::Text(ci), Value::Text(t)) => {
+            let col = v.text(field.name).map(|c| {
+                if ci {
+                    std::borrow::Cow::Owned(c.to_ascii_lowercase())
+                } else {
+                    std::borrow::Cow::Borrowed(c)
+                }
+            });
+            let t = if ci { t.to_ascii_lowercase() } else { t.clone() };
+            let hit = col.is_some_and(|c| match op {
+                Op::Glob if t.contains('*') => glob_match(c.as_bytes(), t.as_bytes()),
+                Op::Glob | Op::Eq | Op::Ne => *c == *t,
+                Op::Contains | Op::NotContains => contains_ci(
+                    c.as_bytes(),
+                    t.to_ascii_lowercase().as_bytes(),
+                ),
+                Op::Gt | Op::Ge | Op::Lt | Op::Le => false,
+            });
+            if matches!(op, Op::Ne | Op::NotContains) {
+                !hit
+            } else {
+                hit
+            }
+        }
+        _ => false,
+    }
+}
+
+fn eval(e: &Expr, v: &View<'_>) -> bool {
+    match e {
+        Expr::And(a, b) => eval(a, v) && eval(b, v),
+        Expr::Or(a, b) => eval(a, v) || eval(b, v),
+        Expr::Not(a) => !eval(a, v),
+        Expr::Cond { field, op, value } => eval_cond(v, *field, *op, value),
+        Expr::Search(w) => {
+            let field = |n: &str| *FIELDS.iter().find(|f| f.name == n).expect("field");
+            let t = Value::Text(w.clone());
+            ["host", "target", "error"]
+                .iter()
+                .any(|n| eval_cond(v, field(n), Op::Contains, &t))
+                || v.contains(Bytes::Head(Side::Request), w)
+                || v.contains(Bytes::Head(Side::Response), w)
+                || v.contains(Bytes::TextBody(Side::Request), w)
+                || v.contains(Bytes::TextBody(Side::Response), w)
+        }
+    }
+}
+
+/// SQLite `GLOB` for the patterns [`glob_pattern`] produces: `*` matches any
+/// run of bytes, everything else is literal.
+fn glob_match(text: &[u8], pattern: &[u8]) -> bool {
+    let parts: Vec<&[u8]> = pattern.split(|b| *b == b'*').collect();
+    let (first, rest) = parts.split_first().expect("split yields one part");
+    let Some(mut tail) = text.strip_prefix(*first) else {
+        return false;
+    };
+    let Some((last, middle)) = rest.split_last() else {
+        return tail.is_empty();
+    };
+    for part in middle {
+        match tail.windows(part.len().max(1)).position(|w| w == *part) {
+            Some(i) if !part.is_empty() => tail = &tail[i + part.len()..],
+            _ if part.is_empty() => {}
+            _ => return false,
+        }
+    }
+    tail.len() >= last.len() && tail.ends_with(last)
 }
 
 /// Case-insensitive (ASCII) substring search; `needle` must already be lower case.

@@ -280,6 +280,9 @@ impl Connection {
             duration_ms: None,
             tls: None,
             error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
         };
         if let Err(msg) = self.exchange(&parts, body, &mut respond, &mut f, t0).await {
             f.error = Some(msg);

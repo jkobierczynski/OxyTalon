@@ -353,6 +353,9 @@ impl Session {
             duration_ms: None,
             tls: None,
             error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
         };
 
         let dest = match self.destination(&head) {
@@ -661,6 +664,9 @@ fn record_refusal(
         duration_ms: None,
         tls: None,
         error: Some(reason),
+        original_request: None,
+        original_response: None,
+        hooks: Vec::new(),
     });
 }
 

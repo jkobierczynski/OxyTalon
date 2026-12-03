@@ -203,7 +203,7 @@ fn is_text_type(ct: &str) -> bool {
 
 /// Whether a body goes into the full-text index: text-like content type (or
 /// none, and the body is clean UTF-8), no content encoding, at most [`FTS_BODY_MAX`].
-fn indexable(head: &[u8], ct: Option<&str>, body: &[u8]) -> bool {
+pub(crate) fn indexable(head: &[u8], ct: Option<&str>, body: &[u8]) -> bool {
     if body.is_empty() || body.len() > FTS_BODY_MAX {
         return false;
     }
@@ -663,6 +663,9 @@ mod tests {
                 alpn: Some("http/1.1".into()),
             }),
             error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
         }
     }
 
@@ -853,6 +856,13 @@ mod tests {
 
     fn corpus() -> (tempfile::TempDir, Store) {
         let (dir, mut s) = store();
+        for f in &corpus_flows() {
+            s.insert_flow(f).unwrap();
+        }
+        (dir, s)
+    }
+
+    fn corpus_flows() -> Vec<NewFlow> {
         let big = {
             let mut b = vec![b'x'; FTS_BODY_MAX + 10];
             b.extend_from_slice(b"needle-in-big");
@@ -903,10 +913,143 @@ mod tests {
                 Some(("text/plain", b"it's 100% _done_")),
             ),
         ];
-        for f in &flows {
+        flows
+    }
+
+    /// The in-memory evaluator used by the hook pipeline gives the same
+    /// answers as the SQL compiler.
+    #[test]
+    fn in_memory_evaluation_agrees_with_sql() {
+        let (_dir, s) = corpus();
+        let r = s.flow_reader().unwrap();
+        let mut flows = corpus_flows();
+        // 7: a JSON request body, no Content-Type on the response, IPv6.
+        let mut f = flow(
+            "API.Acme.test",
+            "http://api.acme.test:8080/x?q=[a]*b",
+            Some(302),
+            Some(("", b"plain words here")),
+        );
+        f.request.body = b"{\"user\":\"Admin\"}".to_vec();
+        f.request.head = b"POST /x HTTP/1.1\r\nContent-Type: application/json\r\n\r\n".to_vec();
+        f.ip = Some("::1".parse().unwrap());
+        f.origin = Origin::Agent("recon".into());
+        f.scheme = Scheme::Http;
+        f.response.as_mut().unwrap().head = b"HTTP/1.1 302 Found\r\nLocation: /\r\n\r\n".to_vec();
+        flows.push(f);
+        // 8: no ip, gzip-encoded text response (never indexed).
+        let mut f = flow("gz.test", "/", Some(200), Some(("text/html", b"zipped words")));
+        f.ip = None;
+        f.response.as_mut().unwrap().head =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n\r\n".to_vec();
+        flows.push(f);
+        let mut s = s;
+        for f in &flows[6..] {
             s.insert_flow(f).unwrap();
         }
-        (dir, s)
+        let queries = [
+            "",
+            "id=3",
+            "id!=3",
+            "id>=5 AND id<8",
+            "host:api.acme.test",
+            "host:API.ACME.TEST",
+            "host:*.acme.test",
+            "host:*acme*",
+            "host:*.test",
+            "host:a*e*t",
+            "host:*cme.t*",
+            "host=*.acme.test",
+            "host~ACME",
+            "host!~acme",
+            "status>=500",
+            "status>200",
+            "status<300",
+            "status<=200",
+            "status:404",
+            "status=302",
+            "status!=200",
+            "NOT status=200",
+            "port=8443",
+            "port!=443",
+            "method:POST",
+            "method:post",
+            "method~pos",
+            "scheme:HTTPS",
+            "scheme=http",
+            "path:/login",
+            "path=/q",
+            "path=/x",
+            "path:/x?*",
+            "path~\"\"",
+            "target~next=",
+            "target:*[a]*",
+            "target:*?q=*",
+            "target~\"%_\"",
+            "origin:user:tester",
+            "origin:agent:*",
+            "origin=agent:recon",
+            "ip:93.184.*",
+            "ip=::1",
+            "ip!=::1",
+            "ip~\"\"",
+            "content_type:application/json",
+            "content_type:text/*",
+            "content_type!~text",
+            "content_type=\"\"",
+            "error~timeout",
+            "error!~timeout",
+            "error:*",
+            "error=\"\"",
+            "resp.body~\"stack trace\"",
+            "resp.body~\"STACK TRACE: null\"",
+            "resp.body!~\"stack trace\"",
+            "NOT resp.body~\"stack trace\"",
+            "resp.body~needle-in-big",
+            "resp.body~pn",
+            "resp.body~\"\"",
+            "resp.body!~\"\"",
+            "req.body~x",
+            "req.body~admin",
+            "req.head~\"session=abc\"",
+            "req.head~\"Host: db.\"",
+            "req.head!~\"\"",
+            "resp.head~\"image/png\"",
+            "resp.head!~png",
+            "resp.head~\"\"",
+            "resp.head~http",
+            "welcome",
+            "\"stack trace\"",
+            "needle-in-big",
+            "acme",
+            "admin",
+            "zipped",
+            "words",
+            "location",
+            "\"\"",
+            "db.internal timeout",
+            "host:cdn.acme.test OR status=500 AND path:/v1/err",
+            "(host:cdn.acme.test OR status=500) path:/v1/err",
+            "host:*.acme.test AND status>=500 AND resp.body~\"stack trace\"",
+            "resp.body~\"stack trace\" OR error~timeout",
+            "NOT (resp.body~stack OR host:*.acme.test)",
+            "NOT (NOT status=200 OR NOT words)",
+        ];
+        for q in queries {
+            let parsed = Query::parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
+            let in_memory: Vec<i64> = flows
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (i as i64 + 1, f))
+                .filter(|(id, f)| parsed.matches_flow(Some(*id), f))
+                .map(|(id, _)| id)
+                .collect();
+            assert_eq!(in_memory, ids(&r, q), "{q}");
+        }
+        // Before it is stored a flow has no id: `id` conditions are false.
+        let f = &flows[0];
+        assert!(!Query::parse("id>0").unwrap().matches_flow(None, f));
+        assert!(Query::parse("id!=1").unwrap().matches_flow(None, f));
     }
 
     #[test]

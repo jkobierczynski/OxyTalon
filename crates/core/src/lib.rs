@@ -707,6 +707,9 @@ mod tests {
             duration_ms: None,
             tls: None,
             error: status.is_none().then(|| "refused".to_string()),
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
         }
     }
 

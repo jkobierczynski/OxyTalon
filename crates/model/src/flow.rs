@@ -115,6 +115,34 @@ pub struct NewFlow {
     pub tls: Option<TlsInfo>,
     /// Why the flow did not complete, if it did not.
     pub error: Option<String>,
+    /// The request as received from the client, when a hook stage changed
+    /// it; `request` is then what was sent to the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_request: Option<CapturedMessage>,
+    /// The response as received from the target, when a hook stage changed
+    /// it; `response` is then what was sent to the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_response: Option<CapturedMessage>,
+    /// What the hook pipeline did to this flow, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<HookEvent>,
+}
+
+/// One thing a hook stage did to a flow: changed, held, forwarded or dropped
+/// a message, or skipped it (for example because its body was too large).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookEvent {
+    /// The stage, for example `match_replace` or `intercept`.
+    pub stage: String,
+    /// What it did, for example `modified`, `forwarded_edited`, `dropped`.
+    pub action: String,
+    /// `request` or `response`.
+    pub direction: String,
+    /// Who decided, for actions taken by a person or agent (intercept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<Origin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Raw bytes serialise as a string when they are UTF-8, otherwise as

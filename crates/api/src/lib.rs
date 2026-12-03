@@ -532,6 +532,9 @@ mod tests {
             duration_ms: Some(3),
             tls: None,
             error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
         }
     }
 

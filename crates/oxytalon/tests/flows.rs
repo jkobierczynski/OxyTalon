@@ -78,6 +78,9 @@ fn flow(host: &str, target: &str, req_body: &[u8], resp: Option<(u16, &str, &[u8
         duration_ms: Some(2),
         tls: None,
         error: resp.is_none().then(|| "connection reset".into()),
+        original_request: None,
+        original_response: None,
+        hooks: Vec::new(),
     }
 }
 
