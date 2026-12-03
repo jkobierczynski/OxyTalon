@@ -79,6 +79,35 @@ impl ByteEditor {
         self.sel.clone()
     }
 
+    /// Put `start` before and `end` after the selection (or at the cursor),
+    /// then select what they enclose. Returns false when read-only.
+    pub fn wrap_selection(&mut self, start: &[u8], end: &[u8]) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let n = self.buf.len();
+        let (a, b) = (self.sel.start.min(n), self.sel.end.min(n));
+        self.buf.splice(b..b, end);
+        self.buf.splice(a..a, start);
+        self.sel = a + start.len()..b + start.len();
+        self.push_cursor = true;
+        true
+    }
+
+    /// Remove every occurrence of `marker`; the cursor goes to the start.
+    pub fn remove_all(&mut self, marker: &[u8]) -> usize {
+        if self.read_only || marker.is_empty() {
+            return 0;
+        }
+        let (out, removed) = remove_all(self.buf.bytes(), marker);
+        if removed > 0 {
+            self.buf = ByteBuffer::new(out);
+            self.sel = 0..0;
+            self.push_cursor = true;
+        }
+        removed
+    }
+
     /// The toolbar line, then the text and hex panes side by side, filling
     /// the available space. Returns true when the bytes changed.
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
@@ -473,6 +502,22 @@ impl ByteEditor {
         }
         changed
     }
+}
+
+/// `b` without any `marker`, and how many were removed.
+pub fn remove_all(b: &[u8], marker: &[u8]) -> (Vec<u8>, usize) {
+    let mut out = Vec::with_capacity(b.len());
+    let (mut i, mut n) = (0, 0);
+    while i < b.len() {
+        if !marker.is_empty() && b[i..].starts_with(marker) {
+            i += marker.len();
+            n += 1;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    (out, n)
 }
 
 pub fn hex_string(b: &[u8]) -> String {
