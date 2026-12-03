@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# One run per branch or PR: a newer push or PR event cancels the older run,
+# so duplicate runs cannot leave a stale required check behind.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
