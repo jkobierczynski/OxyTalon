@@ -71,15 +71,17 @@ The same filter language is used by the CLI, the API (`QueryFlows`, `Subscribe`)
 | `id`, `port`, `status` | integers | `:` `=` `!=` `>` `>=` `<` `<=` |
 | `host`, `scheme`, `content_type` | text, compared case-insensitively; `content_type` is the response media type (`application/json`) | `:` `=` `!=` `~` `!~` |
 | `method`, `path`, `target`, `origin`, `ip`, `error` | text; `path` is the target before `?`; `origin` is `user:NAME`, `agent:NAME` or `system` | `:` `=` `!=` `~` `!~` |
-| `req.head`, `resp.head`, `req.body`, `resp.body` | raw bytes | `~` `!~` |
+| `req.head`, `resp.head`, `req.body`, `resp.body` | bytes; bodies decoded (below) | `~` `!~` |
 
 - `:` is equality where `*` matches anything (`host:*.acme.test`); `=` is exact equality.
 - `~` is "contains", case-insensitive (`path~admin`); `!~` and `!=` are the negations of `~` and `=`.
 - A missing value (no status, no response, no error) fails every comparison, so `status!=200` includes flows with no response.
 - Combine with `AND`, `OR`, `NOT` and parentheses. `AND` binds tighter than `OR`; terms next to each other are ANDed. Keywords are upper case.
 - Quote values with spaces or special characters: `resp.body~"stack trace"`, `target~"a \"quoted\" word"`.
-- A bare word or quoted string is a full-text search over host, target, error, heads and text bodies (text-like content type, up to 1 MiB, no content encoding): `password`, `"internal server error"`. Use `req.body~` or `resp.body~` to search any body, binary included.
-- Body and head searches use an SQLite FTS5 trigram index to narrow and then check the stored bytes, so results are exact. Bodies are searched as captured: chunked framing and gzip are not undone yet.
+- A bare word or quoted string is a full-text search over host, target, error, heads and text bodies (text-like content type, up to 1 MiB once decoded): `password`, `"internal server error"`. Use `req.body~` or `resp.body~` to search any body, binary included.
+- Body and head searches use an SQLite FTS5 trigram index to narrow and then check the stored bytes, so results are exact.
+- Bodies are searched **decoded**: chunked framing, then the `Content-Encoding` chain (`gzip`, `x-gzip`, `deflate`, `br`, `zstd`, `identity`), are undone, so `resp.body~password` finds the word in a gzip or brotli response. A coding that cannot be undone (unknown, or corrupt data) leaves the body searched as captured. Decoded output is capped at 10 MiB per body. The raw bytes stay what is stored, shown and sent.
+- Flows recorded before this existed are searched as captured until `oxytalon flows reindex` decodes them (in batches; safe to interrupt and run again).
 - A syntax error names its position: `invalid query at position 16: unknown field "hots"`.
 
 ### Hook pipeline
@@ -87,6 +89,10 @@ The same filter language is used by the CLI, the API (`QueryFlows`, `Subscribe`)
 Every proxied request passes, before it is sent, and every response, before it reaches the client, through ordered stages: **match-and-replace**, then **intercept**. Scope is checked before the stages run and again on what they produce, as it is at that moment: no rule or edit can send a request to an out-of-scope host (a changed `Host` header, `:authority` or absolute-form target is refused with a 403 and recorded).
 
 Stages see HTTP/1.x messages as the exact bytes (bodies as on the wire, chunked framing and content coding in place) and HTTP/2 messages as a rendered header block (`:method: GET` lines, pseudo-headers first) plus the DATA payload; an edited HTTP/2 head is parsed back into headers. Bodies a stage needs are buffered up to 10 MiB; a larger body is forwarded unmodified and the flow notes that it was not processed. When a stage changes a message, the flow keeps both: `flows show` lists the hooks that ran, and `--raw original-request` / `--raw original-response` give the message as received.
+
+### Decoded views
+
+`oxytalon flows show 12 --decoded` shows each body with chunked framing and content codings undone, and says what was undone (or left in place, and why: an unknown coding, corrupt data, a body cut at the capture limit, the 10 MiB decode limit). `flows show 12 --raw response --decoded > resp.txt` writes the original head followed by the decoded body. Nothing is decoded by default, and the stored bytes never change. The desktop app's flow view has a **Decoded** toggle next to Sent/Original.
 
 ### Match and replace
 
@@ -102,6 +108,8 @@ oxytalon rules edit 2 --replace 'display:block'      # options not given keep th
 oxytalon rules disable 2 / enable 2 / move 3 1 / rm 3
 ```
 
+**Encoded bodies.** A `body` rule on a message with chunked framing or a content coding (`gzip`, `deflate`, `br`, `zstd`) matches against the decoded body. When it changes it, the message is sent decoded: `Content-Encoding` (and on HTTP/1.x `Transfer-Encoding`) is removed and `Content-Length` set, and the flow's hook note says so (`body decoded (gzip) to apply rules, ...`). A message no rule changes is forwarded exactly as received. If the body cannot be fully decoded (unknown coding, corrupt or cut data), rules see the raw bytes as before and the note says why.
+
 Parts: `start-line` (HTTP/2: each pseudo-header line), `header` (the value of `--header`), `header-line` (each `Name: value` line; replaced by nothing it is removed), `head` (the head without its final empty line; `--regex --match '$' --replace '\r\nX-Added: 1'` adds a header) and `body`. Patterns are literal unless `--regex` (`regex` crate syntax, linear time; `$1` and `${name}` in the replacement). `--filter` takes a flow query, evaluated on the message in flight. `--update-content-length` sets `Content-Length` to the new body length after a change.
 
 ### Intercept
@@ -114,6 +122,8 @@ oxytalon intercept list                               # held messages, oldest fi
 oxytalon intercept show 7 --raw > req.txt             # exactly the bytes that would be sent
 oxytalon intercept forward 7                          # unchanged
 oxytalon intercept forward 7 --raw req.txt --update-content-length   # edited (`-` reads stdin)
+oxytalon intercept show 7 --raw --decoded > resp.txt  # head as held, body decoded (gzip, br, ... undone)
+oxytalon intercept forward 7 --raw resp.txt --decoded # sent without Content-Encoding, Content-Length set
 oxytalon intercept drop 7                             # the proxy answers the client with a 403
 oxytalon intercept off
 ```
@@ -143,7 +153,7 @@ oxytalon diff 1234 1240 --request
 - `--update-content-length` rewrites only the value of existing `Content-Length` headers to the body length; it adds nothing.
 - A send that fails on the wire (connection refused, invalid response, `--timeout`, default 30 s) is recorded with its error and exits with code 1; the message names the flow.
 - HTTP/2 sessions (from HTTP/2 flows, or `--http-version 2`) hold the request in the capture format, `:method: POST` lines with pseudo-headers first, then a blank line and the body, and are sent with an HTTP/2 client. Header names are lower-cased and repeated names grouped, so HTTP/2 sends are not byte-exact.
-- `diff` compares heads and bodies line by line (Myers), with 3 lines of context per hunk; chunked bodies are compared without their framing, and binary bodies get a byte-level summary. `--json` gives hunks of `keep`, `add` and `remove` lines for other tools.
+- `diff` compares heads and bodies line by line (Myers), with 3 lines of context per hunk. Bodies are decoded first (chunked framing and content codings undone, each body on its own, listed in the output); `--raw` compares the captured bytes. Binary bodies get a byte-level summary. `--json` gives hunks of `keep`, `add` and `remove` lines for other tools.
 
 For CI and containers, `--oneshot` runs the engine inside the CLI process for one command and exits, with the same API and the same checks: `oxytalon --oneshot scope check https://www.acme.test`. Only one engine (daemon or one-shot) can own a project at a time.
 

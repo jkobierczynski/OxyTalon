@@ -1006,6 +1006,15 @@ impl App {
                     self.backend.export_ca(PathBuf::from(self.ca_path_input.trim()));
                 }
             });
+            ui.horizontal(|ui| {
+                if ui.button("Reindex decoded bodies").clicked() {
+                    self.backend.reindex_flows();
+                }
+                ui.label(
+                    RichText::new("Decode the bodies of flows recorded before decoded search (gzip, br, chunked), so body search finds words in them.")
+                        .weak(),
+                );
+            });
             ui.separator();
             ui.heading("Managed browser");
             ui.horizontal(|ui| {

@@ -604,6 +604,28 @@ impl Backend {
         });
     }
 
+    /// Decode the bodies of flows recorded before decoded search, batch by
+    /// batch until none is left (`ReindexFlows`).
+    pub fn reindex_flows(&self) {
+        self.call("ReindexFlows", |mut c| async move {
+            let (mut processed, mut reindexed) = (0, 0);
+            loop {
+                let r = c
+                    .reindex_flows(pb::ReindexFlowsRequest { max_flows: 0 })
+                    .await?
+                    .into_inner();
+                processed += r.processed;
+                reindexed += r.reindexed;
+                if r.remaining == 0 || r.processed == 0 {
+                    return Ok(Reply::Info(format!(
+                        "reindex: {processed} flows decoded, {reindexed} full-text entries updated, {} remaining",
+                        r.remaining
+                    )));
+                }
+            }
+        });
+    }
+
     pub fn diff(&self, a: i64, b: i64, request: bool) {
         self.call("DiffFlows", move |mut c| async move {
             let r = c
