@@ -14,45 +14,59 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked
-      - name: whoami
-        run: whoami /user /groups | Select-Object -First 30
-      - name: start daemon, list pipe, read its ACL
+      - name: pipe security descriptor, and access from another (non-admin) local user
+        continue-on-error: true
         shell: pwsh
         run: |
           $exe = "$PWD\target\debug\oxytalon.exe"
           $proj = "$env:RUNNER_TEMP\oxyprobe"
           & $exe --project $proj init > $null
-          # Not `& $exe status > file`: pwsh reads native output through a pipe,
-          # which an auto-started daemon would inherit (that is the next step).
           Start-Process -FilePath $exe -ArgumentList "--project",$proj,"daemon" -WindowStyle Hidden -RedirectStandardError "$env:RUNNER_TEMP\d.err" -RedirectStandardOutput "$env:RUNNER_TEMP\d.out"
           Start-Sleep 3
-          $pipes = Get-ChildItem \\.\pipe\ | Where-Object Name -like 'oxytalon-*'
-          $pipes | Format-Table Name
-          foreach ($p in $pipes) {
-            $path = "\\.\pipe\$($p.Name)"
-            "== pwsh Get-Acl $path"
-            try { $acl = Get-Acl $path; $acl.Sddl; $acl.Owner; $acl.Access | Format-Table IdentityReference,FileSystemRights,AccessControlType -AutoSize | Out-String -Width 200 } catch { "Get-Acl failed: $_" }
-            "== Windows PowerShell 5.1 Get-Acl"
-            powershell.exe -NoProfile -Command "`$a = Get-Acl '$path'; `$a.Sddl; `$a.Access | Format-Table IdentityReference,FileSystemRights,AccessControlType -AutoSize | Out-String -Width 200"
+          $name = (Get-ChildItem \\.\pipe\ | Where-Object Name -like 'oxytalon-*' | Select-Object -First 1).Name
+          "pipe: $name"
+          $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, [System.IO.Pipes.PipeDirection]::InOut)
+          $c.Connect(3000)
+          $sd = [System.IO.Pipes.PipesAclExtensions]::GetAccessControl($c)
+          "SDDL: " + $sd.GetSecurityDescriptorSddlForm('All')
+          $sd.GetAccessRules($true, $true, [System.Security.Principal.NTAccount]) | Format-Table IdentityReference,PipeAccessRights,AccessControlType -AutoSize | Out-String -Width 200
+          $c.Dispose()
+
+          $pw = "P@ss-" + [guid]::NewGuid().ToString("N").Substring(0,12) + "!"
+          $sec = ConvertTo-SecureString $pw -AsPlainText -Force
+          New-LocalUser -Name oxyother -Password $sec -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group Users -Member oxyother
+          $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\oxyother", $sec)
+          $out = "C:\Users\Public\oxyprobe.txt"
+          $script = "C:\Users\Public\oxyprobe.ps1"
+          @"
+          `$name = '$name'
+          `$r = @("whoami: " + (whoami))
+          foreach (`$d in 'InOut','Out','In') {
+            `$c = New-Object System.IO.Pipes.NamedPipeClientStream('.', `$name, [System.IO.Pipes.PipeDirection]::`$d)
+            try { `$c.Connect(3000); `$r += "`$d : CONNECTED" } catch { `$r += "`$d : " + `$_.Exception.InnerException.Message + `$_.Exception.Message }
+            `$c.Dispose()
           }
-          "== project dir ACL"
-          (Get-Acl $proj).Access | Format-Table IdentityReference,FileSystemRights,IsInherited -AutoSize | Out-String -Width 200
-          "== CA key ACL"
-          & $exe --project $proj proxy start --listen 127.0.0.1:0
-          & $exe --project $proj proxy stop
-          Get-ChildItem "$proj\ca" | Format-Table Name
-          (Get-Acl "$proj\ca\ca.key.pem").Access | Format-Table IdentityReference,FileSystemRights,IsInherited -AutoSize | Out-String -Width 200
+          `$r | Set-Content $out
+          "@ | Set-Content $script
+          try {
+            $p = Start-Process -FilePath powershell.exe -ArgumentList "-NoProfile","-ExecutionPolicy","Bypass","-File",$script -Credential $cred -WorkingDirectory C:\Users\Public -PassThru -WindowStyle Hidden
+            $p.WaitForExit(60000) | Out-Null
+            "== as another local user (member of Users only):"
+            Get-Content $out
+          } catch { "Start-Process -Credential failed: $_" }
           & $exe --project $proj stop
-          "== daemon log"
-          Get-Content "$proj\run\daemon.log" -Tail 20
       - name: does an auto-start through a pipe hang the reader?
+        continue-on-error: true
         shell: pwsh
         run: |
           $exe = "$PWD\target\debug\oxytalon.exe"
           $proj = "$env:RUNNER_TEMP\oxyprobe2"
           & $exe --project $proj init > $null
           $job = Start-Job -ScriptBlock { param($e, $p) cmd /c "`"$e`" --project `"$p`" status | findstr pid" } -ArgumentList $exe, $proj
-          if (Wait-Job $job -Timeout 30) { "piped auto-start returned:"; Receive-Job $job } else { "piped auto-start did NOT return within 30 s (reader blocked by the daemon's inherited handle)" }
-          & $exe --project $proj stop
+          if (Wait-Job $job -Timeout 30) { "piped auto-start returned:"; Receive-Job $job } else { "piped auto-start did NOT return within 30 s" }
+          Start-Process -FilePath $exe -ArgumentList "--project",$proj,"stop" -RedirectStandardOutput "$env:RUNNER_TEMP\stop.out" -Wait -WindowStyle Hidden
+          Get-Content "$env:RUNNER_TEMP\stop.out"
           if (Wait-Job $job -Timeout 15) { "after stop, job finished:"; Receive-Job $job } else { "still blocked after stop" }
           Stop-Job $job -ErrorAction SilentlyContinue
+          Get-Content "$proj\run\daemon.log" -Tail 5
