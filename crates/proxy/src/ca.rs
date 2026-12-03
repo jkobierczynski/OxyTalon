@@ -3,12 +3,16 @@
 //! Each project gets its own CA, so trusting one engagement's CA in a managed
 //! browser never lets another engagement intercept. The CA lives in
 //! `<project>/ca/`: `ca.pem` (certificate, safe to export), `ca.key.pem`
-//! (private key, owner-only permissions) and `ca.name` (the subject name, used
-//! to rebuild the issuer without parsing the certificate).
+//! (private key, owner-only permissions), `ca.name` (the subject name, used
+//! to rebuild the issuer without parsing the certificate) and `leaf.key.pem`
+//! (the leaf key, owner-only).
 //!
 //! Leaf certificates are minted on demand for each host and cached. All leaves
-//! share one key pair generated per process: key generation is the expensive
-//! step, and a leaf key is only as sensitive as the CA that signs it.
+//! share one key pair, kept per project: key generation is the expensive step,
+//! a leaf key is only as sensitive as the CA that signs it, and a stable key
+//! gives a stable SubjectPublicKeyInfo hash ([`CertificateAuthority::leaf_spki_sha256`]).
+//! The managed browser trusts exactly that hash, so it accepts OxyTalon's
+//! leaves (whose private key never leaves the project) and nothing else.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -19,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use oxytalon_model::Error;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose, SanType,
+    KeyUsagePurpose, PublicKeyData, SanType,
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -64,7 +68,7 @@ impl CertificateAuthority {
         let cert_der =
             CertificateDer::from_pem_slice(cert_pem.as_bytes()).map_err(|e| io(&cert_path, e))?;
         let issuer = Issuer::new(ca_params(name.trim())?, key);
-        let leaf_key = KeyPair::generate().map_err(tls)?;
+        let leaf_key = load_or_create_leaf_key(&dir)?;
         let leaf_key_der = PrivatePkcs8KeyDer::from(leaf_key.serialize_der());
         Ok(Self {
             dir,
@@ -88,6 +92,15 @@ impl CertificateAuthority {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// SHA-256 of the DER SubjectPublicKeyInfo that every leaf of this
+    /// project carries. Stable for the life of the project (the leaf key is
+    /// stored next to the CA key). Chromium's
+    /// `--ignore-certificate-errors-spki-list` takes it, base64-encoded.
+    pub fn leaf_spki_sha256(&self) -> [u8; 32] {
+        use sha2::Digest;
+        sha2::Sha256::digest(self.leaf_key.subject_public_key_info()).into()
     }
 
     /// A certificate and key for `host` (a DNS name or an IP address), minted
@@ -138,6 +151,23 @@ impl CertificateAuthority {
             signing,
         ))
     }
+}
+
+/// The leaf key, created (owner-only) on first use. Projects made before it
+/// was stored get one on their next load.
+fn load_or_create_leaf_key(dir: &Path) -> Result<KeyPair, Error> {
+    let path = dir.join("leaf.key.pem");
+    if !path.exists() {
+        let key = KeyPair::generate().map_err(tls)?;
+        match write_private(&path, key.serialize_pem().as_bytes()) {
+            Ok(()) => return Ok(key),
+            // Created concurrently: use that one.
+            Err(_) if path.exists() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let pem = std::fs::read_to_string(&path).map_err(|e| io(&path, e))?;
+    KeyPair::from_pem(&pem).map_err(tls)
 }
 
 fn paths(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
@@ -285,6 +315,60 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         let c = CertificateAuthority::load_or_create(other.path()).unwrap();
         assert_ne!(a.cert_pem(), c.cert_pem(), "each project has its own CA");
+    }
+
+    #[test]
+    fn leaf_key_is_stored_per_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = CertificateAuthority::load_or_create(dir.path()).unwrap();
+        let b = CertificateAuthority::load_or_create(dir.path()).unwrap();
+        assert_eq!(
+            a.leaf_spki_sha256(),
+            b.leaf_spki_sha256(),
+            "stable across loads"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join("ca/leaf.key.pem"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // An older project without a stored leaf key gets one.
+        std::fs::remove_file(dir.path().join("ca/leaf.key.pem")).unwrap();
+        let c = CertificateAuthority::load_or_create(dir.path()).unwrap();
+        assert_ne!(a.leaf_spki_sha256(), c.leaf_spki_sha256());
+        assert_eq!(a.cert_pem(), c.cert_pem(), "the CA is unchanged");
+        let other = tempfile::tempdir().unwrap();
+        let d = CertificateAuthority::load_or_create(other.path()).unwrap();
+        assert_ne!(
+            a.leaf_spki_sha256(),
+            d.leaf_spki_sha256(),
+            "one leaf key per project"
+        );
+    }
+
+    /// The hash covers the SubjectPublicKeyInfo inside every minted leaf.
+    #[test]
+    fn leaf_spki_hash_matches_minted_leaves() {
+        use sha2::Digest;
+        let dir = tempfile::tempdir().unwrap();
+        let ca = CertificateAuthority::load_or_create(dir.path()).unwrap();
+        let spki = ca.leaf_key.subject_public_key_info();
+        for host in ["example.com", "10.0.0.1"] {
+            let leaf = ca.leaf(host).unwrap();
+            let der = leaf.cert[0].as_ref();
+            assert!(
+                der.windows(spki.len()).any(|w| w == spki.as_slice()),
+                "{host}: leaf carries the stored key's SPKI"
+            );
+        }
+        assert_eq!(
+            ca.leaf_spki_sha256(),
+            <[u8; 32]>::from(sha2::Sha256::digest(&spki))
+        );
     }
 
     #[test]
