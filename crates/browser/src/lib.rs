@@ -269,10 +269,12 @@ async fn ensure_proxy(client: &mut Client) -> Result<(String, bool), Error> {
 /// The address the browser should use for the proxy the daemon reports.
 ///
 /// The browser runs on this machine, so the proxy must be reachable here at
-/// loopback. A loopback address is used as is. An unspecified address
-/// (`0.0.0.0`, `[::]`, the proxy started with `--allow-remote`) is reached at
-/// loopback, but only when the daemon is local. Anything else is refused:
-/// it may be an address on another host (a remote daemon) and guessing
+/// loopback. With a local daemon, a loopback address is used as is and an
+/// unspecified one (`0.0.0.0`, `[::]`, the proxy started with
+/// `--allow-remote`) is reached at loopback. With a remote daemon (the
+/// `ssh -W` path in docs/design.md) every address is refused, loopback
+/// included: it is the remote host's loopback, reached here only through a
+/// forwarded port (`ssh -L`) that this function cannot know, and guessing
 /// could send the tester's traffic somewhere unintended.
 pub fn proxy_addr(reported: &str, daemon_is_local: bool) -> Result<SocketAddr, Error> {
     let addr: SocketAddr = reported.parse().map_err(|_| {
@@ -285,11 +287,21 @@ pub fn proxy_addr(reported: &str, daemon_is_local: bool) -> Result<SocketAddr, E
             "the daemon reported port 0 for the proxy ({reported})"
         )));
     }
+    if !daemon_is_local {
+        return Err(Error::new(
+            ErrorCode::PermissionDenied,
+            format!(
+                "the proxy listens on {addr} on the daemon's host, not on this machine; \
+                 the managed browser runs here and cannot reach it without a forwarded port. \
+                 Forward the proxy port (ssh -L) and point a browser at it, or run the browser on the daemon's host"
+            ),
+        ));
+    }
     let ip = addr.ip();
     if ip.is_loopback() {
         return Ok(addr);
     }
-    if ip.is_unspecified() && daemon_is_local {
+    if ip.is_unspecified() {
         let lo = match ip {
             IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
             IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
@@ -351,13 +363,19 @@ mod tests {
     #[test]
     fn proxy_address_must_be_loopback_here() {
         assert_eq!(
-            proxy_addr("127.0.0.1:41000", false).unwrap(),
+            proxy_addr("127.0.0.1:41000", true).unwrap(),
             "127.0.0.1:41000".parse().unwrap()
         );
         assert_eq!(
-            proxy_addr("[::1]:41000", false).unwrap(),
+            proxy_addr("[::1]:41000", true).unwrap(),
             "[::1]:41000".parse().unwrap()
         );
+        // A remote daemon's loopback is not this machine's: refused.
+        for addr in ["127.0.0.1:41000", "[::1]:41000", "0.0.0.0:41000"] {
+            let e = proxy_addr(addr, false).unwrap_err();
+            assert_eq!(e.code, ErrorCode::PermissionDenied, "{addr}");
+            assert!(e.message.contains("daemon's host"), "{}", e.message);
+        }
         // All interfaces, local daemon: reached at loopback.
         assert_eq!(
             proxy_addr("0.0.0.0:41000", true).unwrap(),
@@ -368,12 +386,8 @@ mod tests {
             "[::1]:41000".parse().unwrap()
         );
         // Not reachable as loopback here: refused, never guessed.
-        for (addr, local) in [
-            ("0.0.0.0:41000", false),
-            ("10.1.2.3:8081", true),
-            ("192.168.1.5:41000", false),
-        ] {
-            let e = proxy_addr(addr, local).unwrap_err();
+        for addr in ["10.1.2.3:8081", "192.168.1.5:41000"] {
+            let e = proxy_addr(addr, true).unwrap_err();
             assert_eq!(e.code, ErrorCode::PermissionDenied, "{addr}");
             assert!(e.message.contains("not a loopback address"));
         }
