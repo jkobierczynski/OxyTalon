@@ -17,7 +17,18 @@ cargo build --release
 cargo test
 ```
 
-Linux and macOS for now. Windows (named pipe transport) comes later.
+Linux, macOS and Windows (x86_64, MSVC toolchain; CI runs all three).
+
+### Windows
+
+The commands are the same; use `$env:OXYTALON_PROJECT = "$HOME\engagements\acme"` (PowerShell) or `--project`. Differences:
+
+- The control channel is a named pipe, `\\.\pipe\oxytalon-<hash>`, one per project (16 hex digits of the SHA-256 of the canonical project path). Remote (SMB) clients are rejected, and a daemon refuses to start if another process already holds the name.
+- `oxytalon status` (or any command) starts the daemon detached: no console, no window, and closing the terminal does not stop it. Stop it with `oxytalon stop`. A daemon run in the foreground (`oxytalon daemon`) stops on Ctrl-C, Ctrl-Break or when its console closes.
+- **Who can reach the daemon.** The pipe has Windows' default named-pipe security descriptor. Only the user who started the daemon, administrators and SYSTEM can open it for writing, and every API call needs that, so other local users cannot drive the daemon (checked on a CI runner with a second, non-admin account). But Everyone can open it for *reading*. Such a client sees only the HTTP/2 preface of its own connection, never another client's traffic or project data. It can still hold pipe instances open, a local denial of service. The fix is an explicit owner-only DACL (`D:P(A;;GA;;;<owner SID>)(A;;GA;;;SY)`) when the pipe is created, plus a check in the client that the server process belongs to the same user. That needs Win32 calls that are `unsafe`, so it waits for a maintainer decision.
+- **Project files.** On Unix the project's `run/` and `ca/` directories are created mode 0700 and the CA key 0600. On Windows they keep the permissions inherited from the parent directory. Under your profile (`%USERPROFILE%`) only you, administrators and SYSTEM can read them. In other places, such as `C:\work`, `D:\` or `C:\Users\Public`, local users can usually read them, including the CA private key. Keep projects under your profile.
+- **Pipes and auto-start.** A daemon started by the CLI inherits the CLI's inheritable handles: std's `Command` on Windows passes all of them, and turning that off needs `unsafe` or an unstable API. If the command that starts the daemon writes into a pipe (`$s = oxytalon status`, `oxytalon status | ...`, an agent capturing output), the reader does not get end-of-file until the daemon stops, so it hangs. Redirection to a file is fine. Workaround until this is fixed: start the daemon first without piping, either `oxytalon status` typed at an interactive prompt or `Start-Process oxytalon -ArgumentList daemon -WindowStyle Hidden`. Later commands only connect, so they can be piped.
+- The system scope file is `C:\ProgramData\OxyTalon\scope.json`.
 
 ## Use
 
@@ -173,7 +184,7 @@ Scope file format (`--scope-file`, `-` for stdin):
 | `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language (in SQL and in memory), match-and-replace rules. |
 | `crates/replay` | Replay: byte-exact resend through the connector, HTTP/2 sends, message diff. |
 | `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue). Knows nothing about interfaces. |
-| `crates/api` | gRPC schema (`proto/`), server on a Unix socket, client. Translation only. |
+| `crates/api` | gRPC schema (`proto/`), server on a Unix socket (named pipe on Windows), client. Translation only. |
 | `crates/oxytalon` | The binary: daemon and CLI. |
 
 More crates arrive with each phase (`http`, `proxy`, `replay`, `fuzz`, `scan`, `mcp`, `agent`, `desktop`, ...). See [docs/design.md](docs/design.md#crate-layout-and-technology-choices).

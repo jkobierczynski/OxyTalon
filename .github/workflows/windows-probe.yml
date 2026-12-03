@@ -124,3 +124,19 @@ jobs:
           if (Wait-Job $job -Timeout 15) { "after stop, job finished:"; Receive-Job $job } else { "still blocked after stop" }
           Stop-Job $job -ErrorAction SilentlyContinue
           Get-Content "$proj\run\daemon.log" -Tail 5
+      - name: workaround - Start-Process first, then piped commands
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $exe = "$PWD\target\debug\oxytalon.exe"
+          $proj = "$env:RUNNER_TEMP\oxyprobe3"
+          & $exe --project $proj init > $null
+          $job = Start-Job -ScriptBlock { param($e, $p)
+            Start-Process -FilePath $e -ArgumentList "--project",$p,"daemon" -WindowStyle Hidden
+            Start-Sleep 3
+            & $e --project $p status | Select-String pid
+          } -ArgumentList $exe, $proj
+          if (Wait-Job $job -Timeout 30) { "Start-Process then piped status returned:"; Receive-Job $job } else { "Start-Process workaround did NOT return within 30 s" }
+          Start-Process -FilePath $exe -ArgumentList "--project",$proj,"stop" -RedirectStandardOutput "$env:RUNNER_TEMP\stop3.out" -Wait -WindowStyle Hidden
+          Get-Content "$env:RUNNER_TEMP\stop3.out"
+          Stop-Job $job -ErrorAction SilentlyContinue
