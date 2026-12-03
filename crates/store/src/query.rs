@@ -1,0 +1,1116 @@
+//! The flow query language, shared by the CLI, the desktop app and agents.
+//!
+//! ```text
+//! query    = [ or_expr ] EOF
+//! or_expr  = and_expr { "OR" and_expr }
+//! and_expr = unary { [ "AND" ] unary }        adjacent terms mean AND
+//! unary    = "NOT" unary | primary
+//! primary  = "(" or_expr ")" | term
+//! term     = FIELD OP value                   status>=500, host:*.acme.test
+//!          | WORD | STRING                    full-text search
+//! value    = WORD | STRING
+//! OP       = ":" | "=" | "!=" | ">" | ">=" | "<" | "<=" | "~" | "!~"
+//! WORD     = run of characters other than whitespace, "(" and ")"
+//! STRING   = '"' { any character except '"' and '\', or '\' any character } '"'
+//! ```
+//!
+//! `AND` binds tighter than `OR`. Keywords are upper case; a lower-case `and`
+//! is a search word. Fields:
+//!
+//! | Field | Type | Operators |
+//! | --- | --- | --- |
+//! | `id`, `port`, `status` | integer | `:` `=` `!=` `>` `>=` `<` `<=` |
+//! | `host`, `scheme`, `content_type` | text, case-insensitive | `:` `=` `!=` `~` `!~` |
+//! | `method`, `path`, `target`, `origin`, `ip`, `error` | text | `:` `=` `!=` `~` `!~` |
+//! | `req.head`, `resp.head`, `req.body`, `resp.body` | bytes | `~` `!~` |
+//!
+//! `:` is equality where `*` matches any run of characters; `=` is exact
+//! equality. `~` is "contains", case-insensitive for ASCII letters. `!=` and
+//! `!~` are the negations of `=` and `~`, so a flow with no status matches
+//! `status!=200`. Comparisons with a missing value (no status, no response,
+//! no error) are false. `content_type` is the response media type without
+//! parameters (`application/json`). `origin` reads `user:NAME`, `agent:NAME`
+//! or `system`.
+//!
+//! A bare word or quoted string matches when the host, target, error, either
+//! head or either *text* body contains it (case-insensitive). Text bodies are the ones
+//! the full-text index holds (text-like content type, at most 1 MiB, no
+//! content encoding); use `req.body~` / `resp.body~` to search any body.
+//!
+//! Queries compile to parameterised SQL; values are never interpolated. Head
+//! and body conditions are narrowed with the FTS5 trigram index and then
+//! confirmed against the stored bytes, so results are exact.
+
+use std::fmt;
+
+use oxytalon_model::Error;
+use rusqlite::types::Value as SqlValue;
+
+/// Nesting limit for parentheses and `NOT`, so a hostile query cannot overflow the stack.
+const MAX_DEPTH: usize = 64;
+/// Limit on conditions in one query (each bare word counts as seven).
+const MAX_ATOMS: usize = 512;
+/// FTS5 trigram search needs at least three characters.
+const TRIGRAM: usize = 3;
+
+/// A syntax or type error, with the character position it refers to (0-based).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryError {
+    pub pos: usize,
+    pub message: String,
+}
+
+impl fmt::Display for QueryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "invalid query at position {}: {}",
+            self.pos, self.message
+        )
+    }
+}
+
+impl From<QueryError> for Error {
+    fn from(e: QueryError) -> Self {
+        Error::invalid(e.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    Request,
+    Response,
+}
+
+impl Side {
+    fn prefix(self) -> &'static str {
+        match self {
+            Side::Request => "req",
+            Side::Response => "resp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Int,
+    /// Text column; `true` means case-insensitive equality.
+    Text(bool),
+    Head(Side),
+    Body(Side),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Field {
+    name: &'static str,
+    column: &'static str,
+    kind: Kind,
+}
+
+const FIELDS: &[Field] = &[
+    Field {
+        name: "id",
+        column: "id",
+        kind: Kind::Int,
+    },
+    Field {
+        name: "host",
+        column: "host",
+        kind: Kind::Text(true),
+    },
+    Field {
+        name: "port",
+        column: "port",
+        kind: Kind::Int,
+    },
+    Field {
+        name: "scheme",
+        column: "scheme",
+        kind: Kind::Text(true),
+    },
+    Field {
+        name: "method",
+        column: "method",
+        kind: Kind::Text(false),
+    },
+    Field {
+        name: "path",
+        column: "path",
+        kind: Kind::Text(false),
+    },
+    Field {
+        name: "target",
+        column: "target",
+        kind: Kind::Text(false),
+    },
+    Field {
+        name: "status",
+        column: "status",
+        kind: Kind::Int,
+    },
+    Field {
+        name: "origin",
+        column: "origin",
+        kind: Kind::Text(false),
+    },
+    Field {
+        name: "ip",
+        column: "ip",
+        kind: Kind::Text(false),
+    },
+    Field {
+        name: "content_type",
+        column: "resp_content_type",
+        kind: Kind::Text(true),
+    },
+    Field {
+        name: "req.head",
+        column: "req_head",
+        kind: Kind::Head(Side::Request),
+    },
+    Field {
+        name: "resp.head",
+        column: "resp_head",
+        kind: Kind::Head(Side::Response),
+    },
+    Field {
+        name: "req.body",
+        column: "req_body",
+        kind: Kind::Body(Side::Request),
+    },
+    Field {
+        name: "resp.body",
+        column: "resp_body",
+        kind: Kind::Body(Side::Response),
+    },
+    Field {
+        name: "error",
+        column: "error",
+        kind: Kind::Text(false),
+    },
+];
+
+impl Field {
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    /// `:` equality, `*` is a wildcard.
+    Glob,
+    Eq,
+    Ne,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+    Contains,
+    NotContains,
+}
+
+impl Op {
+    fn as_str(self) -> &'static str {
+        match self {
+            Op::Glob => ":",
+            Op::Eq => "=",
+            Op::Ne => "!=",
+            Op::Gt => ">",
+            Op::Ge => ">=",
+            Op::Lt => "<",
+            Op::Le => "<=",
+            Op::Contains => "~",
+            Op::NotContains => "!~",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Int(i64),
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expr {
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+    Not(Box<Expr>),
+    /// `field op value`.
+    Cond {
+        field: Field,
+        op: Op,
+        value: Value,
+    },
+    /// Bare word or quoted string.
+    Search(String),
+}
+
+/// A parsed query. The empty query matches every flow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Query {
+    pub expr: Option<Expr>,
+}
+
+impl Query {
+    pub fn parse(input: &str) -> Result<Self, QueryError> {
+        let tokens = lex(input)?;
+        let mut p = Parser {
+            tokens,
+            at: 0,
+            depth: 0,
+            end: input.chars().count(),
+        };
+        let expr = if p.peek().is_none() {
+            None
+        } else {
+            Some(p.or_expr()?)
+        };
+        if let Some(t) = p.peek() {
+            let what = match t.tok {
+                Tok::RParen => "unmatched `)`".to_string(),
+                _ => "unexpected input".to_string(),
+            };
+            return Err(QueryError {
+                pos: t.pos,
+                message: what,
+            });
+        }
+        Ok(Self { expr })
+    }
+
+    /// Match every flow.
+    pub fn all() -> Self {
+        Self { expr: None }
+    }
+}
+
+impl std::str::FromStr for Query {
+    type Err = QueryError;
+    fn from_str(s: &str) -> Result<Self, QueryError> {
+        Self::parse(s)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lexer
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Tok {
+    LParen,
+    RParen,
+    And,
+    Or,
+    Not,
+    Cond { field: Field, op: Op, value: Value },
+    Search(String),
+}
+
+#[derive(Debug, Clone)]
+struct Token {
+    tok: Tok,
+    pos: usize,
+}
+
+fn err<T>(pos: usize, message: impl Into<String>) -> Result<T, QueryError> {
+    Err(QueryError {
+        pos,
+        message: message.into(),
+    })
+}
+
+fn is_ident(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '.'
+}
+
+fn ends_word(c: char) -> bool {
+    c.is_whitespace() || c == '(' || c == ')'
+}
+
+fn lex(input: &str) -> Result<Vec<Token>, QueryError> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    let mut out = Vec::new();
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let tok = match c {
+            '(' => {
+                i += 1;
+                Tok::LParen
+            }
+            ')' => {
+                i += 1;
+                Tok::RParen
+            }
+            '"' => Tok::Search(quoted(&chars, &mut i)?),
+            _ => {
+                let mut j = i;
+                while j < chars.len() && is_ident(chars[j]) {
+                    j += 1;
+                }
+                match (j > i).then(|| operator(&chars, j)).flatten() {
+                    Some((op, op_len)) => {
+                        let name: String = chars[i..j].iter().collect();
+                        let Some(field) = FIELDS.iter().find(|f| f.name == name).copied() else {
+                            let names: Vec<&str> = FIELDS.iter().map(|f| f.name).collect();
+                            return err(
+                                start,
+                                format!(
+                                    "unknown field {name:?} (fields: {}; quote text that contains an operator to search for it)",
+                                    names.join(", ")
+                                ),
+                            );
+                        };
+                        i = j + op_len;
+                        let vpos = i;
+                        let raw = if chars.get(i) == Some(&'"') {
+                            quoted(&chars, &mut i)?
+                        } else {
+                            let s = i;
+                            while i < chars.len() && !ends_word(chars[i]) {
+                                i += 1;
+                            }
+                            if s == i {
+                                return err(
+                                    vpos,
+                                    format!("expected a value after `{}{}`", name, op.as_str()),
+                                );
+                            }
+                            chars[s..i].iter().collect()
+                        };
+                        let value = typed(field, op, raw, start, vpos)?;
+                        Tok::Cond { field, op, value }
+                    }
+                    None => {
+                        while i < chars.len() && !ends_word(chars[i]) {
+                            i += 1;
+                        }
+                        let word: String = chars[start..i].iter().collect();
+                        match word.as_str() {
+                            "AND" => Tok::And,
+                            "OR" => Tok::Or,
+                            "NOT" => Tok::Not,
+                            _ => Tok::Search(word),
+                        }
+                    }
+                }
+            }
+        };
+        out.push(Token { tok, pos: start });
+    }
+    Ok(out)
+}
+
+/// The operator at `chars[at..]`, if any, and its length.
+fn operator(chars: &[char], at: usize) -> Option<(Op, usize)> {
+    let c0 = *chars.get(at)?;
+    let c1 = chars.get(at + 1).copied();
+    Some(match (c0, c1) {
+        ('!', Some('=')) => (Op::Ne, 2),
+        ('!', Some('~')) => (Op::NotContains, 2),
+        ('>', Some('=')) => (Op::Ge, 2),
+        ('<', Some('=')) => (Op::Le, 2),
+        (':', _) => (Op::Glob, 1),
+        ('=', _) => (Op::Eq, 1),
+        ('>', _) => (Op::Gt, 1),
+        ('<', _) => (Op::Lt, 1),
+        ('~', _) => (Op::Contains, 1),
+        _ => return None,
+    })
+}
+
+/// Read a double-quoted string starting at `chars[*i] == '"'`.
+fn quoted(chars: &[char], i: &mut usize) -> Result<String, QueryError> {
+    let start = *i;
+    *i += 1;
+    let mut s = String::new();
+    while let Some(&c) = chars.get(*i) {
+        *i += 1;
+        match c {
+            '"' => return Ok(s),
+            '\\' => match chars.get(*i) {
+                Some(&n) => {
+                    s.push(n);
+                    *i += 1;
+                }
+                None => break,
+            },
+            _ => s.push(c),
+        }
+    }
+    err(start, "unterminated string")
+}
+
+fn typed(field: Field, op: Op, raw: String, fpos: usize, vpos: usize) -> Result<Value, QueryError> {
+    let ops_err = |allowed: &str| {
+        err(
+            fpos,
+            format!(
+                "`{}` does not support `{}` (use {allowed})",
+                field.name,
+                op.as_str()
+            ),
+        )
+    };
+    match field.kind {
+        Kind::Int => {
+            if matches!(op, Op::Contains | Op::NotContains) {
+                return ops_err(": = != > >= < <=");
+            }
+            raw.parse::<i64>().map(Value::Int).or_else(|_| {
+                err(
+                    vpos,
+                    format!("`{}` needs an integer, not {raw:?}", field.name),
+                )
+            })
+        }
+        Kind::Text(_) => {
+            if matches!(op, Op::Gt | Op::Ge | Op::Lt | Op::Le) {
+                return ops_err(": = != ~ !~");
+            }
+            Ok(Value::Text(raw))
+        }
+        Kind::Head(_) | Kind::Body(_) => {
+            if !matches!(op, Op::Contains | Op::NotContains) {
+                return ops_err("~ !~");
+            }
+            Ok(Value::Text(raw))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parser
+
+struct Parser {
+    tokens: Vec<Token>,
+    at: usize,
+    depth: usize,
+    end: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.at)
+    }
+
+    fn next(&mut self) -> Option<Token> {
+        let t = self.tokens.get(self.at).cloned();
+        self.at += 1;
+        t
+    }
+
+    fn here(&self) -> usize {
+        self.peek().map_or(self.end, |t| t.pos)
+    }
+
+    fn enter(&mut self) -> Result<(), QueryError> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return err(
+                self.here(),
+                format!("nested deeper than {MAX_DEPTH} levels"),
+            );
+        }
+        Ok(())
+    }
+
+    fn or_expr(&mut self) -> Result<Expr, QueryError> {
+        let mut left = self.and_expr()?;
+        while matches!(self.peek(), Some(Token { tok: Tok::Or, .. })) {
+            self.next();
+            let right = self.and_expr()?;
+            left = Expr::Or(Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    fn and_expr(&mut self) -> Result<Expr, QueryError> {
+        let mut left = self.unary()?;
+        loop {
+            match self.peek().map(|t| &t.tok) {
+                Some(Tok::And) => {
+                    self.next();
+                }
+                Some(Tok::Not | Tok::LParen | Tok::Cond { .. } | Tok::Search(_)) => {}
+                _ => return Ok(left),
+            }
+            let right = self.unary()?;
+            left = Expr::And(Box::new(left), Box::new(right));
+        }
+    }
+
+    fn unary(&mut self) -> Result<Expr, QueryError> {
+        if matches!(self.peek(), Some(Token { tok: Tok::Not, .. })) {
+            self.next();
+            self.enter()?;
+            let inner = self.unary()?;
+            self.depth -= 1;
+            return Ok(Expr::Not(Box::new(inner)));
+        }
+        self.primary()
+    }
+
+    fn primary(&mut self) -> Result<Expr, QueryError> {
+        let pos = self.here();
+        match self.next() {
+            Some(Token {
+                tok: Tok::LParen, ..
+            }) => {
+                self.enter()?;
+                let inner = self.or_expr()?;
+                self.depth -= 1;
+                match self.next() {
+                    Some(Token {
+                        tok: Tok::RParen, ..
+                    }) => Ok(inner),
+                    _ => err(pos, "`(` is never closed"),
+                }
+            }
+            Some(Token {
+                tok: Tok::Cond { field, op, value },
+                ..
+            }) => Ok(Expr::Cond { field, op, value }),
+            Some(Token {
+                tok: Tok::Search(s),
+                ..
+            }) => Ok(Expr::Search(s)),
+            Some(Token {
+                tok: Tok::RParen, ..
+            }) => err(pos, "unexpected `)`"),
+            Some(Token { tok, .. }) => err(
+                pos,
+                format!(
+                    "expected a condition, found `{}` (quote it to search for the word)",
+                    match tok {
+                        Tok::And => "AND",
+                        Tok::Or => "OR",
+                        _ => "NOT",
+                    }
+                ),
+            ),
+            None => err(pos, "expected a condition at the end of the query"),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Compiler
+
+/// Where a byte-level condition looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bytes {
+    Head(Side),
+    Body(Side),
+    /// The body, but only if it is in the full-text index (bare-word search).
+    TextBody(Side),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Atom {
+    /// An SQL boolean that is never NULL and exact.
+    Sql(String),
+    /// "`bytes` contains `needle`" (needle already ASCII-lower-cased), checked
+    /// in Rust. `candidates` is SQL true for every row that might match.
+    Contains {
+        bytes: Bytes,
+        needle: Vec<u8>,
+        candidates: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Plan {
+    And(Box<Plan>, Box<Plan>),
+    Or(Box<Plan>, Box<Plan>),
+    Not(Box<Plan>),
+    Atom(usize),
+    True,
+}
+
+/// A query ready to run. SQL refers to parameters as `?N` (1-based index into `params`).
+#[derive(Debug, Clone)]
+pub(crate) struct Compiled {
+    pub plan: Plan,
+    pub atoms: Vec<Atom>,
+    pub params: Vec<SqlValue>,
+}
+
+impl Compiled {
+    /// True when the SQL alone decides the result.
+    pub fn exact(&self) -> bool {
+        self.atoms.iter().all(|a| matches!(a, Atom::Sql(_)))
+    }
+
+    /// SQL true for every row that might match (exactly the matches when [`Self::exact`]).
+    pub fn candidates(&self) -> String {
+        self.bound(&self.plan, true)
+    }
+
+    fn bound(&self, plan: &Plan, upper: bool) -> String {
+        match plan {
+            Plan::True => "1".into(),
+            Plan::And(a, b) => format!("({} AND {})", self.bound(a, upper), self.bound(b, upper)),
+            Plan::Or(a, b) => format!("({} OR {})", self.bound(a, upper), self.bound(b, upper)),
+            Plan::Not(a) => format!("(NOT {})", self.bound(a, !upper)),
+            Plan::Atom(i) => match &self.atoms[*i] {
+                Atom::Sql(s) => s.clone(),
+                Atom::Contains { candidates, .. } if upper => candidates.clone(),
+                Atom::Contains { .. } => "0".into(),
+            },
+        }
+    }
+
+    /// Evaluate the plan given each atom's value.
+    pub fn eval(&self, atom: &mut impl FnMut(usize) -> Result<bool, Error>) -> Result<bool, Error> {
+        fn go(
+            p: &Plan,
+            atom: &mut impl FnMut(usize) -> Result<bool, Error>,
+        ) -> Result<bool, Error> {
+            Ok(match p {
+                Plan::True => true,
+                Plan::And(a, b) => go(a, atom)? && go(b, atom)?,
+                Plan::Or(a, b) => go(a, atom)? || go(b, atom)?,
+                Plan::Not(a) => !go(a, atom)?,
+                Plan::Atom(i) => atom(*i)?,
+            })
+        }
+        go(&self.plan, atom)
+    }
+
+    fn param(&mut self, v: SqlValue) -> String {
+        self.params.push(v);
+        format!("?{}", self.params.len())
+    }
+
+    fn atom(&mut self, a: Atom) -> Result<Plan, Error> {
+        if self.atoms.len() >= MAX_ATOMS {
+            return Err(Error::invalid(format!(
+                "query has more than {MAX_ATOMS} conditions"
+            )));
+        }
+        self.atoms.push(a);
+        Ok(Plan::Atom(self.atoms.len() - 1))
+    }
+
+    /// `id IN (rows whose FTS column contains the phrase)`, or `None` when the
+    /// needle is too short for the trigram index.
+    fn fts(&mut self, column: &str, needle: &str) -> Option<String> {
+        if needle.chars().count() < TRIGRAM {
+            return None;
+        }
+        let phrase = format!("{{{column}}} : \"{}\"", needle.replace('"', "\"\""));
+        let p = self.param(SqlValue::Text(phrase));
+        Some(format!(
+            "id IN (SELECT rowid FROM flows_fts WHERE flows_fts MATCH {p})"
+        ))
+    }
+
+    fn contains(&mut self, bytes: Bytes, needle: &str) -> Result<Plan, Error> {
+        if needle.is_empty() {
+            return match bytes {
+                Bytes::TextBody(s) => {
+                    let sql = format!("{}_body_indexed", s.prefix());
+                    self.atom(Atom::Sql(sql))
+                }
+                _ => Ok(Plan::True),
+            };
+        }
+        let (side, column) = match bytes {
+            Bytes::Head(s) => (s, "head"),
+            Bytes::Body(s) | Bytes::TextBody(s) => (s, "body"),
+        };
+        let col = format!("{}_{column}", side.prefix());
+        let fts = self.fts(&col, needle);
+        let candidates = match bytes {
+            Bytes::Head(_) => fts.unwrap_or_else(|| "1".into()),
+            Bytes::TextBody(_) => match fts {
+                Some(f) => format!("({col}_indexed AND {f})"),
+                None => format!("{col}_indexed"),
+            },
+            Bytes::Body(_) => {
+                let len = self.param(SqlValue::Integer(needle.len() as i64));
+                match fts {
+                    Some(f) => format!(
+                        "(({col}_indexed AND {f}) OR (NOT {col}_indexed AND {col}_len >= {len}))"
+                    ),
+                    None => format!("{col}_len >= {len}"),
+                }
+            }
+        };
+        self.atom(Atom::Contains {
+            bytes,
+            needle: needle.as_bytes().to_ascii_lowercase(),
+            candidates,
+        })
+    }
+
+    fn cond(&mut self, field: Field, op: Op, value: &Value) -> Result<Plan, Error> {
+        let col = field.column;
+        match (field.kind, value) {
+            (Kind::Head(s), Value::Text(t)) | (Kind::Body(s), Value::Text(t)) => {
+                let bytes = if matches!(field.kind, Kind::Head(_)) {
+                    Bytes::Head(s)
+                } else {
+                    Bytes::Body(s)
+                };
+                let plan = self.contains(bytes, t)?;
+                Ok(match op {
+                    Op::NotContains => Plan::Not(Box::new(plan)),
+                    _ => plan,
+                })
+            }
+            (Kind::Int, Value::Int(n)) => {
+                let p = self.param(SqlValue::Integer(*n));
+                let (sym, negate) = match op {
+                    Op::Glob | Op::Eq => ("=", false),
+                    Op::Ne => ("=", true),
+                    Op::Gt => (">", false),
+                    Op::Ge => (">=", false),
+                    Op::Lt => ("<", false),
+                    Op::Le => ("<=", false),
+                    Op::Contains | Op::NotContains => unreachable!("rejected by the lexer"),
+                };
+                let plan = self.atom(Atom::Sql(format!("COALESCE({col} {sym} {p}, 0)")))?;
+                Ok(if negate {
+                    Plan::Not(Box::new(plan))
+                } else {
+                    plan
+                })
+            }
+            (Kind::Text(ci), Value::Text(t)) => {
+                let (col, t) = if ci {
+                    (format!("lower({col})"), t.to_ascii_lowercase())
+                } else {
+                    (col.to_string(), t.clone())
+                };
+                let (sql, negate) = match op {
+                    Op::Glob if t.contains('*') => {
+                        let p = self.param(SqlValue::Text(glob_pattern(&t)));
+                        (format!("COALESCE({col} GLOB {p}, 0)"), false)
+                    }
+                    Op::Glob | Op::Eq | Op::Ne => {
+                        let p = self.param(SqlValue::Text(t));
+                        (format!("COALESCE({col} = {p}, 0)"), op == Op::Ne)
+                    }
+                    Op::Contains | Op::NotContains => {
+                        // `instr`, not LIKE: no wildcard characters to escape.
+                        let p = self.param(SqlValue::Text(t.to_ascii_lowercase()));
+                        let lc = if ci { col } else { format!("lower({col})") };
+                        (
+                            format!("COALESCE(instr({lc}, {p}) > 0, 0)"),
+                            op == Op::NotContains,
+                        )
+                    }
+                    Op::Gt | Op::Ge | Op::Lt | Op::Le => unreachable!("rejected by the lexer"),
+                };
+                let plan = self.atom(Atom::Sql(sql))?;
+                Ok(if negate {
+                    Plan::Not(Box::new(plan))
+                } else {
+                    plan
+                })
+            }
+            _ => unreachable!("values are typed by the lexer"),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) -> Result<Plan, Error> {
+        Ok(match e {
+            Expr::And(a, b) => Plan::And(Box::new(self.expr(a)?), Box::new(self.expr(b)?)),
+            Expr::Or(a, b) => Plan::Or(Box::new(self.expr(a)?), Box::new(self.expr(b)?)),
+            Expr::Not(a) => Plan::Not(Box::new(self.expr(a)?)),
+            Expr::Cond { field, op, value } => self.cond(*field, *op, value)?,
+            Expr::Search(w) => {
+                let field = |n: &str| *FIELDS.iter().find(|f| f.name == n).expect("field");
+                let v = Value::Text(w.clone());
+                let parts = [
+                    self.cond(field("host"), Op::Contains, &v)?,
+                    self.cond(field("target"), Op::Contains, &v)?,
+                    self.cond(field("error"), Op::Contains, &v)?,
+                    self.contains(Bytes::Head(Side::Request), w)?,
+                    self.contains(Bytes::Head(Side::Response), w)?,
+                    self.contains(Bytes::TextBody(Side::Request), w)?,
+                    self.contains(Bytes::TextBody(Side::Response), w)?,
+                ];
+                parts
+                    .into_iter()
+                    .reduce(|a, b| Plan::Or(Box::new(a), Box::new(b)))
+                    .expect("seven parts")
+            }
+        })
+    }
+}
+
+/// Turn a `:` value into an SQLite GLOB pattern: `*` stays a wildcard, every
+/// other GLOB metacharacter is literal.
+fn glob_pattern(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for c in v.chars() {
+        match c {
+            '?' => out.push_str("[?]"),
+            '[' => out.push_str("[[]"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+pub(crate) fn compile(q: &Query) -> Result<Compiled, Error> {
+    let mut c = Compiled {
+        plan: Plan::True,
+        atoms: Vec::new(),
+        params: Vec::new(),
+    };
+    if let Some(e) = &q.expr {
+        c.plan = c.expr(e)?;
+    }
+    Ok(c)
+}
+
+/// Case-insensitive (ASCII) substring search; `needle` must already be lower case.
+pub(crate) fn contains_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|w| {
+        w.iter()
+            .zip(needle)
+            .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> Expr {
+        Query::parse(s)
+            .unwrap_or_else(|e| panic!("{s}: {e}"))
+            .expr
+            .unwrap()
+    }
+
+    fn f(name: &str) -> Field {
+        *FIELDS.iter().find(|f| f.name == name).unwrap()
+    }
+
+    fn c(name: &str, op: Op, v: Value) -> Expr {
+        Expr::Cond {
+            field: f(name),
+            op,
+            value: v,
+        }
+    }
+
+    fn t(s: &str) -> Value {
+        Value::Text(s.into())
+    }
+
+    fn and(a: Expr, b: Expr) -> Expr {
+        Expr::And(Box::new(a), Box::new(b))
+    }
+
+    fn or(a: Expr, b: Expr) -> Expr {
+        Expr::Or(Box::new(a), Box::new(b))
+    }
+
+    fn not(a: Expr) -> Expr {
+        Expr::Not(Box::new(a))
+    }
+
+    #[test]
+    fn parses_every_operator() {
+        let cases = [
+            ("status:200", c("status", Op::Glob, Value::Int(200))),
+            ("status=200", c("status", Op::Eq, Value::Int(200))),
+            ("status!=200", c("status", Op::Ne, Value::Int(200))),
+            ("status>499", c("status", Op::Gt, Value::Int(499))),
+            ("status>=500", c("status", Op::Ge, Value::Int(500))),
+            ("port<1024", c("port", Op::Lt, Value::Int(1024))),
+            ("id<=-1", c("id", Op::Le, Value::Int(-1))),
+            ("host:*.acme.test", c("host", Op::Glob, t("*.acme.test"))),
+            ("path~admin", c("path", Op::Contains, t("admin"))),
+            ("error!~timeout", c("error", Op::NotContains, t("timeout"))),
+            (
+                r#"resp.body~"stack trace""#,
+                c("resp.body", Op::Contains, t("stack trace")),
+            ),
+            ("origin:agent:*", c("origin", Op::Glob, t("agent:*"))),
+            ("ip=10.0.0.1", c("ip", Op::Eq, t("10.0.0.1"))),
+            (
+                r#"target="a \"b\" \\c""#,
+                c("target", Op::Eq, t(r#"a "b" \c"#)),
+            ),
+            (
+                "content_type:application/json",
+                c("content_type", Op::Glob, t("application/json")),
+            ),
+            ("req.head~cookie", c("req.head", Op::Contains, t("cookie"))),
+            ("password", Expr::Search("password".into())),
+            (r#""stack trace""#, Expr::Search("stack trace".into())),
+            ("and", Expr::Search("and".into())),
+            ("/admin?x=1", Expr::Search("/admin?x=1".into())),
+        ];
+        for (input, want) in cases {
+            assert_eq!(p(input), want, "{input}");
+        }
+        assert_eq!(Query::parse("  ").unwrap().expr, None);
+    }
+
+    #[test]
+    fn precedence_and_grouping() {
+        let a = || c("host", Op::Glob, t("a"));
+        let b = || c("host", Op::Glob, t("b"));
+        let s = || c("status", Op::Eq, Value::Int(500));
+        assert_eq!(p("host:a OR host:b AND status=500"), or(a(), and(b(), s())));
+        assert_eq!(p("host:a AND host:b OR status=500"), or(and(a(), b()), s()));
+        assert_eq!(p("(host:a OR host:b) status=500"), and(or(a(), b()), s()));
+        assert_eq!(p("NOT host:a host:b"), and(not(a()), b()));
+        assert_eq!(p("NOT (host:a OR host:b)"), not(or(a(), b())));
+        assert_eq!(p("NOT NOT host:a"), not(not(a())));
+        assert_eq!(p("host:a OR host:b OR status=500"), or(or(a(), b()), s()));
+        assert_eq!(p("((host:a))"), a());
+    }
+
+    #[test]
+    fn errors_point_at_the_problem() {
+        let cases = [
+            ("hots:a", 0, "unknown field"),
+            ("status>=500 AND hots:a", 16, "unknown field"),
+            ("status:abc", 7, "integer"),
+            ("status~5", 0, "does not support"),
+            ("host>a", 0, "does not support"),
+            ("resp.body:x", 0, "does not support"),
+            ("host:", 5, "expected a value"),
+            ("(host:a", 0, "never closed"),
+            ("host:a)", 6, "unmatched"),
+            ("host:a OR", 9, "end of the query"),
+            ("AND host:a", 0, "found `AND`"),
+            ("host:a AND OR host:b", 11, "found `OR`"),
+            (r#"path~"abc"#, 5, "unterminated"),
+            ("()", 1, "unexpected `)`"),
+            ("é é hots:a", 4, "unknown field"),
+            ("http://x", 0, "quote text"),
+        ];
+        for (input, pos, msg) in cases {
+            let e = Query::parse(input).expect_err(input);
+            assert_eq!(e.pos, pos, "{input}: {e}");
+            assert!(e.message.contains(msg), "{input}: {e}");
+        }
+        let deep = "(".repeat(100) + "a" + &")".repeat(100);
+        assert!(Query::parse(&deep).unwrap_err().message.contains("nested"));
+        let nots = "NOT ".repeat(100) + "a";
+        assert!(Query::parse(&nots).is_err());
+        let e: Error = Query::parse("hots:a").unwrap_err().into();
+        assert_eq!(e.code, oxytalon_model::ErrorCode::InvalidArgument);
+        assert!(e.message.starts_with("invalid query at position 0:"));
+    }
+
+    fn sql(q: &str) -> (String, Vec<SqlValue>) {
+        let c = compile(&Query::parse(q).unwrap()).unwrap();
+        (c.candidates(), c.params)
+    }
+
+    fn txt(s: &str) -> SqlValue {
+        SqlValue::Text(s.into())
+    }
+
+    #[test]
+    fn compiles_to_parameterised_sql() {
+        use SqlValue::Integer as I;
+        let cases: Vec<(&str, &str, Vec<SqlValue>)> = vec![
+            ("", "1", vec![]),
+            ("status>=500", "COALESCE(status >= ?1, 0)", vec![I(500)]),
+            (
+                "status!=200",
+                "(NOT COALESCE(status = ?1, 0))",
+                vec![I(200)],
+            ),
+            (
+                "host:API.acme.test",
+                "COALESCE(lower(host) = ?1, 0)",
+                vec![txt("api.acme.test")],
+            ),
+            (
+                "host:*.Acme.test",
+                "COALESCE(lower(host) GLOB ?1, 0)",
+                vec![txt("*.acme.test")],
+            ),
+            (
+                "path:/a?b[c]*",
+                "COALESCE(path GLOB ?1, 0)",
+                vec![txt("/a[?]b[[]c]*")],
+            ),
+            ("method=get", "COALESCE(method = ?1, 0)", vec![txt("get")]),
+            (
+                "path~ADM",
+                "COALESCE(instr(lower(path), ?1) > 0, 0)",
+                vec![txt("adm")],
+            ),
+            (
+                "error!~x",
+                "(NOT COALESCE(instr(lower(error), ?1) > 0, 0))",
+                vec![txt("x")],
+            ),
+            (
+                "host:a OR status=1 AND port=2",
+                "(COALESCE(lower(host) = ?1, 0) OR (COALESCE(status = ?2, 0) AND COALESCE(port = ?3, 0)))",
+                vec![txt("a"), I(1), I(2)],
+            ),
+            (
+                r#"resp.body~"Stack \"""#,
+                "((resp_body_indexed AND id IN (SELECT rowid FROM flows_fts WHERE flows_fts MATCH ?1)) OR (NOT resp_body_indexed AND resp_body_len >= ?2))",
+                vec![txt(r#"{resp_body} : "Stack """"#), I(7)],
+            ),
+            ("req.body~ab", "req_body_len >= ?1", vec![I(2)]),
+            // A negated byte condition cannot be narrowed: every row is a candidate.
+            (
+                "NOT resp.body~abc",
+                "(NOT 0)",
+                vec![txt("{resp_body} : \"abc\""), I(3)],
+            ),
+            (
+                "resp.head!~abc",
+                "(NOT 0)",
+                vec![txt("{resp_head} : \"abc\"")],
+            ),
+            ("resp.body~\"\"", "1", vec![]),
+        ];
+        for (q, want_sql, want_params) in cases {
+            let (s, params) = sql(q);
+            assert_eq!(s, want_sql, "{q}");
+            assert_eq!(params, want_params, "{q}");
+        }
+        // A bare word searches seven places; the SQL keeps values out of the text.
+        let (s, params) = sql(r#""'; DROP TABLE flows; --""#);
+        assert!(!s.contains("DROP"), "{s}");
+        assert!(params.iter().any(|v| *v == txt("'; drop table flows; --")));
+    }
+
+    #[test]
+    fn exactness() {
+        let c = |q: &str| compile(&Query::parse(q).unwrap()).unwrap();
+        assert!(c("host:a status>=500").exact());
+        assert!(!c("resp.body~x").exact());
+        assert!(!c("word").exact());
+        assert!(c("resp.body~\"\"").exact());
+    }
+
+    #[test]
+    fn contains_is_ascii_case_insensitive() {
+        assert!(contains_ci(b"xx Stack TRACE yy", b"stack trace"));
+        assert!(!contains_ci(b"stack", b"stack trace"));
+        assert!(contains_ci(b"\xff\x00ABC", b"abc"));
+        assert!(contains_ci(b"", b""));
+    }
+}
