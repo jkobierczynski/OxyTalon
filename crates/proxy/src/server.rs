@@ -5,6 +5,9 @@
 //! every request is checked again before it is sent (path rules, the `Host`
 //! header, and scope changes made while a connection is open). Refused
 //! requests get a 403 from the proxy and are recorded with the reason.
+//!
+//! Intercepted TLS offers `h2` and `http/1.1`; HTTP/2 connections are handled
+//! in [`crate::http2`], HTTP/1.1 ones here.
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -23,8 +26,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::ca::CertificateAuthority;
+use crate::http2;
 use crate::socks5;
-use crate::tls::{self, ALPN_HTTP11};
+use crate::tls::{self, ALPN_H2, ALPN_HTTP11};
 
 /// Where captured flows go. The engine implements this with its flow store.
 pub trait FlowSink: Send + Sync + 'static {
@@ -47,12 +51,16 @@ impl Default for ProxyConfig {
     }
 }
 
-struct Inner {
-    ca: Arc<CertificateAuthority>,
-    connector: Connector,
-    sink: Arc<dyn FlowSink>,
-    config: ProxyConfig,
-    upstream_tls: Arc<rustls::ClientConfig>,
+pub(crate) struct Inner {
+    pub(crate) ca: Arc<CertificateAuthority>,
+    pub(crate) connector: Connector,
+    pub(crate) sink: Arc<dyn FlowSink>,
+    pub(crate) config: ProxyConfig,
+    /// Offers only `http/1.1`: for HTTP/1.1 clients, and for extra
+    /// connections once a target is known to speak only HTTP/1.1.
+    pub(crate) upstream_tls: Arc<rustls::ClientConfig>,
+    /// Offers `h2` and `http/1.1`: the first connection for an HTTP/2 client.
+    pub(crate) upstream_tls_h2: Arc<rustls::ClientConfig>,
 }
 
 #[derive(Clone)]
@@ -60,10 +68,10 @@ pub struct Proxy {
     inner: Arc<Inner>,
 }
 
-trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -77,8 +85,10 @@ impl Proxy {
         sink: Arc<dyn FlowSink>,
         config: ProxyConfig,
     ) -> Result<Self, Error> {
-        // HTTP/1.1 only for now: clients and targets fall back from HTTP/2.
+        // HTTP/1.1 clients are forwarded as HTTP/1.1, so their targets are
+        // offered only that; HTTP/2 clients may get either upstream.
         let upstream_tls = tls::upstream_config(&[ALPN_HTTP11])?;
+        let upstream_tls_h2 = tls::upstream_config(&[ALPN_H2, ALPN_HTTP11])?;
         Ok(Self {
             inner: Arc::new(Inner {
                 ca,
@@ -86,6 +96,7 @@ impl Proxy {
                 sink,
                 config,
                 upstream_tls,
+                upstream_tls_h2,
             }),
         })
     }
@@ -215,8 +226,11 @@ async fn tunnel_target(
             prefix: buf,
             inner: client,
         };
-        let (tls, hello) = tls::accept(&inner.ca, stream, &host, &[ALPN_HTTP11]).await?;
+        let (tls, hello) = tls::accept(&inner.ca, stream, &host, &[ALPN_H2, ALPN_HTTP11]).await?;
         let sni = hello.sni.clone().unwrap_or_else(|| host.clone());
+        if tls.get_ref().1.alpn_protocol() == Some(ALPN_H2) {
+            return http2::serve(inner, tls, host, port, sni).await;
+        }
         let mode = Mode::Fixed {
             scheme: Scheme::Https,
             host,
@@ -670,7 +684,7 @@ fn strip_prefix_ci<'a>(s: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
 }
 
 /// `host`, `host:port`, `[v6]` or `[v6]:port`; userinfo is dropped.
-fn parse_authority(a: &[u8], default_port: u16) -> Option<(String, u16)> {
+pub(crate) fn parse_authority(a: &[u8], default_port: u16) -> Option<(String, u16)> {
     let a = std::str::from_utf8(a).ok()?.trim();
     let a = a.rsplit_once('@').map_or(a, |(_, h)| h);
     let (host, port) = if let Some(v6) = a.strip_prefix('[') {

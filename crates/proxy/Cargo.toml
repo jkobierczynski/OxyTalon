@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 bytes.workspace = true
+h2.workspace = true
+http.workspace = true
 oxytalon-http.workspace = true
 oxytalon-net.workspace = true
 oxytalon-model.workspace = true
