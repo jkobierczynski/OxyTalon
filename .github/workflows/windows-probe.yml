@@ -56,6 +56,60 @@ jobs:
             Get-Content $out
           } catch { "Start-Process -Credential failed: $_" }
           & $exe --project $proj stop
+      - name: a non-admin user's daemon - its pipe's security descriptor and who can open it
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $dir = "C:\Users\Public\oxy"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item "$PWD\target\debug\oxytalon.exe" $dir
+          icacls $dir /grant "Users:(OI)(CI)M" | Out-Null
+          function New-ProbeUser($n) {
+            $pw = "P@ss-" + [guid]::NewGuid().ToString("N").Substring(0,12) + "!"
+            $sec = ConvertTo-SecureString $pw -AsPlainText -Force
+            New-LocalUser -Name $n -Password $sec -AccountNeverExpires | Out-Null
+            Add-LocalGroupMember -Group Users -Member $n
+            New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$n", $sec)
+          }
+          $owner = New-ProbeUser oxyowner
+          $other = New-ProbeUser oxyother2
+          # The owner (a plain user) creates a project and runs the daemon.
+          $p = Start-Process -FilePath "$dir\oxytalon.exe" -ArgumentList "--project","$dir\proj","init" -Credential $owner -WorkingDirectory $dir -PassThru -WindowStyle Hidden
+          $p.WaitForExit(30000) | Out-Null
+          Start-Process -FilePath "$dir\oxytalon.exe" -ArgumentList "--project","$dir\proj","daemon" -Credential $owner -WorkingDirectory $dir -WindowStyle Hidden -RedirectStandardError "$dir\d.err" -RedirectStandardOutput "$dir\d.out"
+          Start-Sleep 5
+          Get-Content "$dir\d.err" -ErrorAction SilentlyContinue
+          $name = (Get-ChildItem \\.\pipe\ | Where-Object Name -like 'oxytalon-*' | Select-Object -First 1).Name
+          "pipe: $name"
+          $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, [System.IO.Pipes.PipeDirection]::In)
+          $c.Connect(3000)
+          $sd = [System.IO.Pipes.PipesAclExtensions]::GetAccessControl($c)
+          "SDDL of a plain user's pipe: " + $sd.GetSecurityDescriptorSddlForm('All')
+          $sd.GetAccessRules($true, $true, [System.Security.Principal.NTAccount]) | Format-Table IdentityReference,PipeAccessRights,AccessControlType -AutoSize | Out-String -Width 200
+          $c.Dispose()
+          $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, [System.IO.Pipes.PipeDirection]::InOut)
+          try { $c.Connect(3000); "elevated admin InOut: CONNECTED" } catch { "elevated admin InOut: " + $_.Exception.Message }
+          $c.Dispose()
+          $script = "$dir\try.ps1"
+          @"
+          `$r = @("whoami: " + (whoami))
+          foreach (`$d in 'InOut','Out','In') {
+            `$c = New-Object System.IO.Pipes.NamedPipeClientStream('.', '$name', [System.IO.Pipes.PipeDirection]::`$d)
+            try { `$c.Connect(3000); `$r += "`$d : CONNECTED" } catch { `$r += "`$d : " + `$_.Exception.Message }
+            `$c.Dispose()
+          }
+          `$r | Set-Content "$dir\try-`$env:USERNAME.txt"
+          "@ | Set-Content $script
+          foreach ($cred in $other, $owner) {
+            $p = Start-Process -FilePath powershell.exe -ArgumentList "-NoProfile","-ExecutionPolicy","Bypass","-File",$script -Credential $cred -WorkingDirectory $dir -PassThru -WindowStyle Hidden
+            $p.WaitForExit(60000) | Out-Null
+          }
+          Get-Content "$dir\try-oxyother2.txt"
+          Get-Content "$dir\try-oxyowner.txt"
+          "== project dir and CA-less key dir ACL (owner's project under C:\Users\Public)"
+          (Get-Acl "$dir\proj").Access | Format-Table IdentityReference,FileSystemRights,IsInherited -AutoSize | Out-String -Width 200
+          $p = Start-Process -FilePath "$dir\oxytalon.exe" -ArgumentList "--project","$dir\proj","stop" -Credential $owner -WorkingDirectory $dir -PassThru -WindowStyle Hidden
+          $p.WaitForExit(30000) | Out-Null
       - name: does an auto-start through a pipe hang the reader?
         continue-on-error: true
         shell: pwsh

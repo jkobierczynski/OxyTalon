@@ -224,24 +224,37 @@ mod windows {
             let (tx, rx) = mpsc::channel(4);
             let Listener { name, first } = self;
             let task = tokio::spawn(async move {
-                let mut server = first;
+                let mut waiting = Some(first);
                 loop {
+                    let server = match waiting.take() {
+                        Some(server) => server,
+                        // Creating the previous one failed (for example all
+                        // instances are in use): retry instead of stopping.
+                        None => match server_options().create(&name) {
+                            Ok(server) => server,
+                            Err(e) => {
+                                tracing::warn!(pipe = %name, error = %e, "cannot create pipe instance");
+                                tokio::select! {
+                                    _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
+                                    _ = tx.closed() => return,
+                                }
+                            }
+                        },
+                    };
                     let connected = tokio::select! {
                         r = server.connect() => r,
                         _ = tx.closed() => return,
                     };
-                    let next = match server_options().create(&name) {
-                        Ok(next) => next,
+                    // The next instance first, so the name does not lapse.
+                    match server_options().create(&name) {
+                        Ok(next) => waiting = Some(next),
                         Err(e) => {
-                            // Ends the stream, which stops the server.
-                            tracing::error!(pipe = %name, error = %e, "cannot create pipe instance");
-                            return;
+                            tracing::warn!(pipe = %name, error = %e, "cannot create pipe instance")
                         }
-                    };
-                    let current = std::mem::replace(&mut server, next);
+                    }
                     match connected {
                         Ok(()) => {
-                            if tx.send(Ok(Pipe(current))).await.is_err() {
+                            if tx.send(Ok(Pipe(server))).await.is_err() {
                                 return;
                             }
                         }
