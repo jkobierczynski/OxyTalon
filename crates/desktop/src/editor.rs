@@ -203,6 +203,9 @@ impl ByteEditor {
             .id_salt(("raw-scroll", self.salt))
             .auto_shrink(false)
             .show(ui, |ui| {
+                if !read_only && self.exact_paste(ui, id) {
+                    changed = true;
+                }
                 let mut edit_text = self.buf.text().to_string();
                 let mut view_text: &str = self.buf.text();
                 let widget = if read_only {
@@ -290,6 +293,33 @@ impl ByteEditor {
                 }
             });
         changed
+    }
+
+    /// Paste with the clipboard's exact text. egui-winit turns CRLF into LF
+    /// before the text widget sees a paste, which breaks raw HTTP/1 heads, so
+    /// a paste into the focused text pane is taken over: the clipboard is read
+    /// directly and spliced into the bytes over the selection. If the
+    /// clipboard can't be read this way, egui's own paste goes ahead.
+    fn exact_paste(&mut self, ui: &egui::Ui, id: egui::Id) -> bool {
+        if !ui.memory(|m| m.has_focus(id)) {
+            return false;
+        }
+        let pasting = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
+        if !pasting {
+            return false;
+        }
+        let Some(text) = arboard::Clipboard::new()
+            .and_then(|mut c| c.get_text())
+            .ok()
+        else {
+            return false;
+        };
+        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+        let at = self.buf.paste(self.sel.clone(), &text);
+        self.sel = at..at;
+        self.push_cursor = true;
+        ui.ctx().request_repaint();
+        true
     }
 
     fn hex_pane(&mut self, ui: &mut egui::Ui, cw: f32) -> bool {
