@@ -18,8 +18,9 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, GetSecurityInfo,
-    SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SetNamedSecurityInfoW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+    GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
+    SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
@@ -107,6 +108,28 @@ unsafe fn sid_string(sid: PSID) -> io::Result<String> {
     check(unsafe { ConvertSidToStringSidW(sid, &mut s) })?;
     // SAFETY: on success `s` is a NUL-terminated LocalAlloc string we own.
     Ok(unsafe { take_local_string(s) })
+}
+
+/// The `S-1-...` form of a SID written as in SDDL, which may be an alias
+/// such as `LA` (the built-in Administrator) or `SY`.
+pub fn resolve_sid(sid: &str) -> io::Result<String> {
+    let text = wide(OsStr::new(sid));
+    let mut psid: PSID = ptr::null_mut();
+    // SAFETY: `text` is NUL-terminated and outlives the call; `psid` is a
+    // valid out pointer.
+    check(unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut psid) })?;
+    let _owner = LocalBox(psid);
+    // SAFETY: on success `psid` is a valid SID, freed by `_owner` after this.
+    unsafe { sid_string(psid) }
+}
+
+/// Whether `sddl` grants access to nobody but the current user and SYSTEM
+/// ([`crate::owner_only_by`], with SDDL aliases resolved).
+pub fn grants_only_me(sddl: &str, protected: bool) -> io::Result<bool> {
+    let me = current_user_sid()?;
+    Ok(crate::owner_only_by(sddl, protected, |sid| {
+        sid == me || (!sid.starts_with("S-") && resolve_sid(sid).is_ok_and(|s| s == me))
+    }))
 }
 
 /// A security descriptor allocated by Win32 (`LocalFree` on drop).
@@ -363,7 +386,7 @@ pub fn path_dacl(path: &Path) -> io::Result<String> {
 pub fn restrict_to_owner(path: &Path, container: bool) -> io::Result<Option<String>> {
     let user = current_user_sid()?;
     let before = path_dacl(path)?;
-    if crate::is_owner_only(&before, &user, container) {
+    if grants_only_me(&before, container)? {
         return Ok(None);
     }
     let sd = SecurityDescriptor::from_sddl(&crate::owner_only_dacl(&user, container))?;
@@ -538,7 +561,6 @@ mod tests {
 
     #[test]
     fn restrict_a_directory_and_read_it_back() {
-        let user = current_user_sid().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path().join("ca");
         std::fs::create_dir(&d).unwrap();
@@ -548,15 +570,15 @@ mod tests {
         assert_eq!(changed.as_deref(), Some(before.as_str()));
         let after = path_dacl(&d).unwrap();
         // Windows may add the auto-inherited flag (`D:PAI`).
-        assert!(crate::is_owner_only(&after, &user, true), "{after}");
-        assert!(after.contains(&format!("(A;OICI;FA;;;{user})")), "{after}");
+        assert!(grants_only_me(&after, true).unwrap(), "{after}");
+        assert!(after.contains("(A;OICI;FA;;;"), "{after}");
         // Existing files now inherit only these entries.
         let file = path_dacl(&d.join("key.pem")).unwrap();
-        assert!(crate::is_owner_only(&file, &user, false), "{file}");
+        assert!(grants_only_me(&file, false).unwrap(), "{file}");
         // New files too.
         std::fs::write(d.join("new.pem"), b"x").unwrap();
         let file = path_dacl(&d.join("new.pem")).unwrap();
-        assert!(crate::is_owner_only(&file, &user, false), "{file}");
+        assert!(grants_only_me(&file, false).unwrap(), "{file}");
         // Idempotent.
         assert_eq!(restrict_to_owner(&d, true).unwrap(), None);
         // Still ours to use and delete.
@@ -566,14 +588,13 @@ mod tests {
 
     #[test]
     fn restrict_a_file() {
-        let user = current_user_sid().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("f");
         std::fs::write(&f, b"x").unwrap();
         restrict_to_owner(&f, false).unwrap();
         let after = path_dacl(&f).unwrap();
-        assert!(crate::is_owner_only(&after, &user, true), "{after}");
-        assert!(after.contains(&format!("(A;;FA;;;{user})")), "{after}");
+        assert!(grants_only_me(&after, true).unwrap(), "{after}");
+        assert!(after.contains("(A;;FA;;;SY)"), "{after}");
     }
 
     #[tokio::test]
@@ -584,9 +605,9 @@ mod tests {
         let server = create_pipe(ServerOptions::new().first_pipe_instance(true), &name).unwrap();
         let sddl = handle_sddl(server.as_handle()).unwrap();
         eprintln!("pipe security descriptor: {sddl}");
-        assert!(sddl.starts_with(&format!("O:{user}D:P")), "{sddl}");
-        assert!(crate::is_owner_only(&sddl, &user, true), "{sddl}");
-        assert!(sddl.contains(&format!("(A;;FA;;;{user})")), "{sddl}");
+        assert_eq!(handle_owner(server.as_handle()).unwrap(), user);
+        assert!(sddl.contains("D:P("), "{sddl}");
+        assert!(grants_only_me(&sddl, true).unwrap(), "{sddl}");
         let client = ClientOptions::new().open(&name).unwrap();
         assert_eq!(handle_owner(client.as_handle()).unwrap(), user);
         assert_eq!(

@@ -68,6 +68,14 @@ pub fn pipe_descriptor(user: &str) -> String {
 /// (including `CREATOR OWNER` and `OWNER RIGHTS`), or an entry type it does
 /// not know makes it `false`. Deny entries are fine.
 pub fn is_owner_only(sddl: &str, user: &str, protected: bool) -> bool {
+    owner_only_by(sddl, protected, |sid| sid == user)
+}
+
+/// [`is_owner_only`] with a predicate for "this SID is the user". Windows
+/// renders some account SIDs as aliases (the built-in Administrator, RID
+/// 500, is `LA`; Guest is `LG`), so on Windows the predicate resolves them
+/// (see `grants_only_me`).
+pub fn owner_only_by(sddl: &str, protected: bool, is_user: impl Fn(&str) -> bool) -> bool {
     let Some(start) = sddl.find("D:") else {
         return false;
     };
@@ -93,7 +101,7 @@ pub fn is_owner_only(sddl: &str, user: &str, protected: bool) -> bool {
         match fields[0] {
             "D" | "OD" | "XD" => {}
             "A" | "OA" | "XA" | "ZA" => {
-                if sid != user && sid != "SY" && sid != SYSTEM_SID {
+                if sid != "SY" && sid != SYSTEM_SID && !is_user(sid) {
                     return false;
                 }
             }
@@ -258,6 +266,16 @@ mod tests {
         }
         // Everyone with no entries at all: nobody has access, which is fine.
         assert!(is_owner_only("D:P", ME, true));
+    }
+
+    #[test]
+    fn owner_only_with_an_alias_for_the_user() {
+        // As measured for the built-in Administrator on a CI runner.
+        let sddl = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;LA)";
+        let admin = "S-1-5-21-9-9-9-500";
+        assert!(!is_owner_only(sddl, admin, true));
+        assert!(owner_only_by(sddl, true, |s| s == admin || s == "LA"));
+        assert!(!owner_only_by(sddl, true, |s| s == admin));
     }
 
     #[test]

@@ -1491,8 +1491,13 @@ mod tests {
         let sddl =
             oxytalon_winsec::handle_sddl(std::os::windows::io::AsHandle::as_handle(&pipe)).unwrap();
         eprintln!("daemon pipe: {sddl}");
-        assert!(sddl.starts_with(&format!("O:{user}D:P")), "{sddl}");
-        assert!(oxytalon_winsec::is_owner_only(&sddl, &user, true), "{sddl}");
+        let handle = std::os::windows::io::AsHandle::as_handle(&pipe);
+        assert_eq!(oxytalon_winsec::handle_owner(handle).unwrap(), user);
+        assert!(sddl.contains("D:P("), "{sddl}");
+        assert!(
+            oxytalon_winsec::grants_only_me(&sddl, true).unwrap(),
+            "{sddl}"
+        );
         assert!(!sddl.contains(";WD)") && !sddl.contains(";AN)") && !sddl.contains(";BA)"));
         oxytalon_winsec::verify_pipe_server(&pipe).unwrap();
         drop(pipe);

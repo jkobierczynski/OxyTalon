@@ -229,7 +229,7 @@ fn piped_status_returns_when_it_starts_the_daemon() {
 #[cfg(windows)]
 #[test]
 fn project_files_are_owner_only() {
-    use oxytalon_winsec::{current_user_sid, is_owner_only, path_dacl};
+    use oxytalon_winsec::{grants_only_me, path_dacl};
     let dir = tempdir();
     let p = dir.path().join("p");
     assert_eq!(oxy(&p, &["init"]).0, 0);
@@ -238,7 +238,6 @@ fn project_files_are_owner_only() {
     let out = dir.path().join("ca.pem");
     let (code, v) = oxy(&p, &["ca", "export", "--out", out.to_str().unwrap()]);
     assert_eq!(code, 0, "{v}");
-    let user = current_user_sid().unwrap();
     for (path, protected) in [
         (p.clone(), true),
         (p.join("run"), true),
@@ -251,7 +250,7 @@ fn project_files_are_owner_only() {
         let dacl = path_dacl(&path).unwrap();
         eprintln!("{}: {dacl}", path.display());
         assert!(
-            is_owner_only(&dacl, &user, protected),
+            grants_only_me(&dacl, protected).unwrap(),
             "{}: {dacl}",
             path.display()
         );
@@ -264,7 +263,7 @@ fn project_files_are_owner_only() {
 #[cfg(windows)]
 #[test]
 fn existing_project_is_tightened_on_daemon_start() {
-    use oxytalon_winsec::{current_user_sid, is_owner_only, path_dacl};
+    use oxytalon_winsec::{grants_only_me, path_dacl};
     let dir = tempdir();
     let p = dir.path().join("p");
     assert_eq!(oxy(&p, &["init"]).0, 0);
@@ -275,7 +274,6 @@ fn existing_project_is_tightened_on_daemon_start() {
     );
     assert_eq!(code, 0, "{v}");
     // Let local users (BUILTIN\Users) read the project and the CA key.
-    let user = current_user_sid().unwrap();
     for (path, grant) in [
         (p.clone(), "*S-1-5-32-545:(OI)(CI)R"),
         (p.join("ca"), "*S-1-5-32-545:(OI)(CI)R"),
@@ -289,7 +287,7 @@ fn existing_project_is_tightened_on_daemon_start() {
             .unwrap();
         assert!(st.success());
         let dacl = path_dacl(&path).unwrap();
-        assert!(!is_owner_only(&dacl, &user, false), "{dacl}");
+        assert!(!grants_only_me(&dacl, false).unwrap(), "{dacl}");
     }
     let _stop = StopOnDrop(&p);
     assert_eq!(oxy(&p, &["status"]).0, 0);
@@ -301,7 +299,7 @@ fn existing_project_is_tightened_on_daemon_start() {
     ] {
         let dacl = path_dacl(&path).unwrap();
         assert!(
-            is_owner_only(&dacl, &user, protected),
+            grants_only_me(&dacl, protected).unwrap(),
             "{}: {dacl}",
             path.display()
         );
