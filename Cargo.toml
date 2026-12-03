@@ -22,6 +22,8 @@ oxytalon-proxy = { path = "crates/proxy" }
 anyhow = "1"
 bytes = "1"
 h2 = "0.4"
+# Request and response types used by h2's API.
+http = "1"
 lz4_flex = "0.14"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 # ring, not aws-lc-rs: no CMake or NASM needed, static musl builds stay simple.
