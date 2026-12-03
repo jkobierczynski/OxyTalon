@@ -189,6 +189,8 @@ pub struct App {
     diff_a: String,
     diff_b: String,
     diff_request: bool,
+    /// Compare bodies as captured instead of decoded.
+    diff_raw: bool,
     diff_rows: Vec<DiffRow>,
     diff_title: String,
 }
@@ -253,6 +255,7 @@ impl App {
             diff_a: String::new(),
             diff_b: String::new(),
             diff_request: false,
+            diff_raw: false,
             diff_rows: Vec::new(),
             diff_title: String::new(),
         };
@@ -1860,6 +1863,8 @@ impl App {
             ui.add(egui::TextEdit::singleline(&mut self.diff_b).desired_width(70.0));
             ui.selectable_value(&mut self.diff_request, false, "Responses");
             ui.selectable_value(&mut self.diff_request, true, "Requests");
+            ui.checkbox(&mut self.diff_raw, "Raw bytes")
+                .on_hover_text("Compare bodies as captured. By default chunked framing and content codings (gzip, br, ...) are undone first.");
             let (a, b) = (
                 self.diff_a.trim().parse::<i64>(),
                 self.diff_b.trim().parse::<i64>(),
@@ -1869,7 +1874,8 @@ impl App {
                 .clicked()
                 && let (Ok(a), Ok(b)) = (a, b)
             {
-                self.backend.diff(a, b, self.diff_request);
+                self.backend
+                    .diff_with(a, b, self.diff_request, self.diff_raw);
             }
             ui.label(RichText::new("pick sends with A/B, or flows in History").weak());
         });

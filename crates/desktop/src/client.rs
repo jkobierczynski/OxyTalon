@@ -627,14 +627,15 @@ impl Backend {
     }
 
     pub fn diff(&self, a: i64, b: i64, request: bool) {
+        self.diff_with(a, b, request, false);
+    }
+
+    /// Diff two flows; with `raw`, bodies byte for byte as captured instead
+    /// of decoded.
+    pub fn diff_with(&self, a: i64, b: i64, request: bool, raw: bool) {
         self.call("DiffFlows", move |mut c| async move {
             let r = c
-                .diff_flows(pb::DiffFlowsRequest {
-                    a,
-                    b,
-                    request,
-                    raw: false,
-                })
+                .diff_flows(pb::DiffFlowsRequest { a, b, request, raw })
                 .await?;
             Ok(Reply::Diff(r.into_inner()))
         });
