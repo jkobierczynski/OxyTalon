@@ -1,5 +1,9 @@
 //! Conversions between core types and the wire schema.
 
+use oxytalon_core::jobs::{
+    Attack, AutoKind, FuzzSpec, Grep, GrepKind, Job, JobLimits, JobResultRow, JobSource, Markers,
+    PayloadSet, PointSpec, Processor, RaceSpec, StopOn,
+};
 use oxytalon_core::replay::{
     BodyDiff, DiffSide, FlowDiff, LineOp, ReplaySend, ReplaySendResult, ReplaySession, TextDiff,
 };
@@ -165,6 +169,25 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             path,
             status: status.map(u32::from),
             origin,
+        }),
+        EventKind::JobUpdated {
+            id,
+            kind,
+            state,
+            total,
+            sent,
+            refused,
+            errors,
+            message,
+        } => Kind::JobUpdated(pb::JobUpdated {
+            id,
+            kind,
+            state,
+            total,
+            sent,
+            refused,
+            errors,
+            message,
         }),
     };
     pb::Event {
@@ -562,8 +585,10 @@ pub fn approval_to_pb(a: oxytalon_core::agent::Approval) -> pb::Approval {
         class: match a.class {
             ActionClass::Send => "send",
             ActionClass::Change => "change",
+            ActionClass::Halt => "halt",
         }
         .into(),
+        cost: a.cost,
         summary: a.summary,
         args_json: a.args.to_string(),
         target: a.target,
@@ -582,6 +607,209 @@ pub fn approval_to_pb(a: oxytalon_core::agent::Approval) -> pb::Approval {
             result_json: o.result.to_string(),
         }),
     }
+}
+
+pub fn job_to_pb(j: Job) -> pb::Job {
+    pb::Job {
+        id: j.id,
+        kind: j.kind,
+        actor: j.actor,
+        state: j.state,
+        target: j.target,
+        request: j.request,
+        request_len: j.request_len,
+        config_json: j.config.to_string(),
+        total: j.total,
+        sent: j.sent,
+        refused: j.refused,
+        errors: j.errors,
+        created_ms: j.created_ms,
+        started_ms: j.started_ms,
+        finished_ms: j.finished_ms,
+        message: j.message,
+        summary_json: j.summary.map(|s| s.to_string()),
+    }
+}
+
+fn texts(v: Vec<Option<String>>) -> Vec<pb::OptionalText> {
+    v.into_iter()
+        .map(|value| pb::OptionalText { value })
+        .collect()
+}
+
+pub fn job_result_to_pb(r: JobResultRow) -> pb::JobResult {
+    pb::JobResult {
+        seq: r.seq,
+        flow_id: r.flow_id,
+        payloads: texts(r.payloads),
+        status: r.status.map(u32::from),
+        length: r.length,
+        time_ms: r.time_ms,
+        words: r.words,
+        lines: r.lines,
+        matches: texts(r.matches),
+        anomalies: r.anomalies,
+        error: r.error,
+        refused: r.refused,
+        extra_json: r.extra.map(|e| e.to_string()),
+    }
+}
+
+pub fn job_source_from_pb(s: Option<pb::JobSource>) -> Result<JobSource, Error> {
+    use pb::job_source::Source;
+    match s.and_then(|s| s.source) {
+        Some(Source::FlowId(id)) => Ok(JobSource::Flow(id)),
+        Some(Source::Session(name)) => Ok(JobSource::Session(name)),
+        Some(Source::Raw(raw)) => Ok(JobSource::Raw {
+            url: raw.url,
+            request: raw.request,
+            sni: raw.sni.filter(|s| !s.is_empty()),
+            http_version: raw
+                .http_version
+                .as_deref()
+                .map(http_version_from_str)
+                .transpose()?,
+        }),
+        None => Err(Error::invalid(
+            "give a source: a flow id, a replay session, or a raw request with a target URL",
+        )),
+    }
+}
+
+pub fn payload_set_from_pb(s: pb::PayloadSet) -> Result<PayloadSet, Error> {
+    use pb::payload_source::Source as S;
+    let sources = s
+        .sources
+        .into_iter()
+        .map(|src| match src.source {
+            Some(S::List(l)) => Ok(oxytalon_core::jobs::Source::List { items: l.items }),
+            Some(S::Numbers(n)) => Ok(oxytalon_core::jobs::Source::Numbers {
+                from: n.from,
+                to: n.to,
+                step: n.step,
+                width: n.width as usize,
+                hex: n.hex,
+            }),
+            None => Err(Error::invalid(
+                "a payload source needs a list or a number range",
+            )),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let processors = s
+        .processors
+        .iter()
+        .map(|p| Processor::parse(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(PayloadSet {
+        sources,
+        processors,
+    })
+}
+
+fn markers(start: Vec<u8>, end: Vec<u8>) -> Markers {
+    let d = Markers::default();
+    match (start.is_empty(), end.is_empty()) {
+        (true, true) => d,
+        (false, true) => Markers {
+            end: start.clone(),
+            start,
+        },
+        (true, false) => Markers {
+            start: end.clone(),
+            end,
+        },
+        (false, false) => Markers { start, end },
+    }
+}
+
+pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
+    let defaults = JobLimits::default();
+    let l = r.limits.unwrap_or_default();
+    let limits = JobLimits {
+        concurrency: if l.concurrency == 0 {
+            defaults.concurrency
+        } else {
+            l.concurrency
+        },
+        rate_per_s: if l.rate_per_s == 0.0 {
+            defaults.rate_per_s
+        } else {
+            l.rate_per_s
+        },
+        max_requests: if l.max_requests == 0 {
+            defaults.max_requests
+        } else {
+            l.max_requests
+        },
+        timeout_ms: if l.timeout_ms == 0 {
+            defaults.timeout_ms
+        } else {
+            u64::from(l.timeout_ms)
+        },
+        stop: StopOn {
+            statuses: l
+                .stop_on_status
+                .iter()
+                .map(|s| u16::try_from(*s).map_err(|_| Error::invalid(format!("bad status {s}"))))
+                .collect::<Result<_, _>>()?,
+            error_rate: l.stop_error_rate,
+            max_time_ms: l.stop_time_ms,
+        },
+    };
+    let points = if r.auto_points {
+        PointSpec::Auto(
+            r.auto_kinds
+                .iter()
+                .map(|k| AutoKind::parse(k))
+                .collect::<Result<_, _>>()?,
+        )
+    } else {
+        PointSpec::Markers(markers(r.marker_start, r.marker_end))
+    };
+    Ok(FuzzSpec {
+        source: job_source_from_pb(r.source)?,
+        points,
+        attack: if r.attack.is_empty() {
+            Attack::default()
+        } else {
+            Attack::parse(&r.attack)?
+        },
+        sets: r
+            .sets
+            .into_iter()
+            .map(payload_set_from_pb)
+            .collect::<Result<_, _>>()?,
+        limits,
+        grep: r
+            .grep
+            .into_iter()
+            .map(|g| Grep {
+                kind: if g.regex {
+                    GrepKind::Regex
+                } else {
+                    GrepKind::Literal
+                },
+                pattern: g.pattern,
+            })
+            .collect(),
+        update_content_length: r.update_content_length,
+        baseline: r.baseline,
+    })
+}
+
+pub fn race_spec_from_pb(r: pb::StartRaceRequest) -> Result<RaceSpec, Error> {
+    Ok(RaceSpec {
+        source: job_source_from_pb(r.source)?,
+        count: r.count,
+        markers: markers(r.marker_start, r.marker_end),
+        payloads: r.variants.map(payload_set_from_pb).transpose()?,
+        update_content_length: r.update_content_length,
+        timeout_ms: if r.timeout_ms == 0 {
+            oxytalon_core::jobs::DEFAULT_JOB_TIMEOUT_MS
+        } else {
+            u64::from(r.timeout_ms)
+        },
+    })
 }
 
 #[cfg(test)]

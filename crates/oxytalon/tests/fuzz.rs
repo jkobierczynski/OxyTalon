@@ -1,0 +1,319 @@
+//! `oxytalon fuzz ...` and `oxytalon race` end to end: the test serves an
+//! engine on the project socket and drives the real binary against a local
+//! origin that records what it received.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+use oxytalon_core::{Engine, SystemScopeSource};
+use oxytalon_model::scope::SystemScope;
+use oxytalon_model::{Origin, Scope};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn oxy(project: &Path, args: &[&str]) -> (i32, serde_json::Value) {
+    let out = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+        .arg("--project")
+        .arg(project)
+        .arg("--no-start")
+        .args(args)
+        .env("OXYTALON_LOG", "warn")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run oxytalon");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let json = serde_json::from_str(stdout.lines().last().unwrap_or("null")).unwrap_or_else(|e| {
+        panic!(
+            "{args:?}: not JSON ({e}): {stdout}\nstderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (out.status.code().unwrap_or(-1), json)
+}
+
+/// Answers each request with its request line and keeps what arrived.
+async fn origin(received: Arc<Mutex<Vec<Vec<u8>>>>) -> u16 {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            let received = received.clone();
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let line = got.split(|b| *b == b'\r').next().unwrap_or_default();
+                let status = if line.windows(3).any(|w| w == b"404") {
+                    404
+                } else {
+                    200
+                };
+                let body = [b"you sent ".as_slice(), line].concat();
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                received.lock().unwrap().push(got);
+                let _ = s.write_all(&[head.as_bytes(), &body].concat()).await;
+            });
+        }
+    });
+    port
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fuzz_and_race_from_the_cli() {
+    // Short: Unix socket paths are limited to about 100 bytes.
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let port = origin(received.clone()).await;
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    let server = tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+
+    let request = dir.path().join("req.txt");
+    std::fs::write(
+        &request,
+        b"GET /item/\xc2\xa71\xc2\xa7 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .unwrap();
+    let words = dir.path().join("words.txt");
+    std::fs::write(&words, b"a b\r\n404\n").unwrap();
+    let url = format!("http://127.0.0.1:{port}");
+    let pp = p.clone();
+    let (req, w, u) = (
+        request.to_str().unwrap().to_string(),
+        format!("file:{}", words.display()),
+        url.clone(),
+    );
+
+    // Dry run: what would be sent, nothing sent.
+    let (code, v) = blocking({
+        let (pp, req, w, u) = (pp.clone(), req.clone(), w.clone(), u.clone());
+        move || {
+            oxy(
+                &pp,
+                &[
+                    "fuzz",
+                    "start",
+                    "--target",
+                    &u,
+                    "--raw",
+                    &req,
+                    "--payloads",
+                    &w,
+                    "--process",
+                    "url",
+                    "--dry-run",
+                ],
+            )
+        }
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["state"], "preview");
+    assert_eq!(v["data"]["total"], 2);
+    assert!(received.lock().unwrap().is_empty());
+
+    // A real run, waited for: file payloads, URL-encoded, a baseline.
+    let (code, v) = blocking({
+        let (pp, req, w, u) = (pp.clone(), req.clone(), w.clone(), u.clone());
+        move || {
+            oxy(
+                &pp,
+                &[
+                    "fuzz",
+                    "start",
+                    "--target",
+                    &u,
+                    "--raw",
+                    &req,
+                    "--payloads",
+                    &w,
+                    "--process",
+                    "url",
+                    "--baseline",
+                    "--rate",
+                    "100",
+                    "--wait",
+                    "--grep",
+                    "sent",
+                ],
+            )
+        }
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let job = v["data"]["id"].as_i64().unwrap();
+    assert_eq!(v["data"]["state"], "done", "{v}");
+    assert_eq!(v["data"]["sent"], 3);
+    let mut got: Vec<String> = received
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "GET /item/1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            "GET /item/404 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            "GET /item/a%20b HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        ]
+    );
+
+    // Results: sorted, filtered with the flow query language, hints.
+    let job_s = job.to_string();
+    let (code, v) = blocking({
+        let (pp, j) = (pp.clone(), job_s.clone());
+        move || oxy(&pp, &["fuzz", "results", &j, "--sort", "status", "--desc"])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let results = v["data"]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0]["status"], 404);
+    assert_eq!(
+        results[0]["anomalies"],
+        serde_json::json!(["status", "length"])
+    );
+    assert_eq!(results[0]["matches"][0]["value"], "sent");
+    let (_, v) = blocking({
+        let (pp, j) = (pp.clone(), job_s.clone());
+        move || {
+            oxy(
+                &pp,
+                &[
+                    "fuzz",
+                    "results",
+                    &j,
+                    "--filter",
+                    "status:200 AND resp.body~a%20b",
+                ],
+            )
+        }
+    })
+    .await;
+    assert_eq!(v["data"]["results"].as_array().unwrap().len(), 1, "{v}");
+    let (_, v) = blocking({
+        let (pp, j) = (pp.clone(), job_s.clone());
+        move || oxy(&pp, &["fuzz", "results", &j, "--anomalies"])
+    })
+    .await;
+    // Both payloads change the echoed length; only 404 changes the status.
+    assert_eq!(v["data"]["results"].as_array().unwrap().len(), 2, "{v}");
+
+    // Status, list, and control of a finished job.
+    let (code, v) = blocking({
+        let (pp, j) = (pp.clone(), job_s.clone());
+        move || oxy(&pp, &["fuzz", "status", &j])
+    })
+    .await;
+    assert_eq!((code, v["data"]["kind"].as_str()), (0, Some("fuzz")));
+    let (code, v) = blocking({
+        let (pp, j) = (pp.clone(), job_s.clone());
+        move || oxy(&pp, &["fuzz", "cancel", &j])
+    })
+    .await;
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "conflict");
+
+    // Race: five copies, timing per request.
+    received.lock().unwrap().clear();
+    let (code, v) = blocking({
+        let (pp, req, u) = (pp.clone(), req.clone(), u.clone());
+        move || oxy(&pp, &["race", "--target", &u, "--raw", &req, "-n", "5"])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["job"]["state"], "done", "{v}");
+    assert_eq!(v["data"]["job"]["sent"], 5);
+    let summary: serde_json::Value =
+        serde_json::from_str(v["data"]["job"]["summary_json"].as_str().unwrap()).unwrap();
+    assert_eq!(summary["mode"], "last_byte");
+    assert_eq!(v["data"]["results"]["results"].as_array().unwrap().len(), 5);
+    assert_eq!(received.lock().unwrap().len(), 5);
+    assert!(
+        received
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| r == b"GET /item/1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    );
+
+    let (code, v) = blocking({
+        let pp = pp.clone();
+        move || oxy(&pp, &["fuzz", "list"])
+    })
+    .await;
+    assert_eq!(code, 0);
+    let kinds: Vec<&str> = v["data"]["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| j["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["race", "fuzz"]);
+
+    // Bad input is an invalid-argument error, before anything is sent.
+    let (code, v) = blocking({
+        let (pp, req, u) = (pp.clone(), req.clone(), u.clone());
+        move || {
+            oxy(
+                &pp,
+                &[
+                    "fuzz",
+                    "start",
+                    "--target",
+                    &u,
+                    "--raw",
+                    &req,
+                    "--payloads",
+                    "list:a",
+                    "--attack",
+                    "zigzag",
+                ],
+            )
+        }
+    })
+    .await;
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (2, Some("invalid_argument")),
+        "{v}"
+    );
+
+    engine.shutting_down(&Origin::System);
+    server.abort();
+    engine.verify_audit().unwrap();
+}

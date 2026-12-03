@@ -423,6 +423,7 @@ impl App {
             K::MatchReplaceChanged(_) => {}
             // See `agent_event`.
             K::ApprovalRequested(_) | K::ApprovalDecided(_) | K::AgentPolicyChanged(_) => {}
+            K::JobUpdated(_) => {}
         }
     }
 

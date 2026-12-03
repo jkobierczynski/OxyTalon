@@ -578,6 +578,59 @@ impl Engine {
         Ok(job)
     }
 
+    /// What [`Self::start_fuzz`] would start, without sending or storing
+    /// anything: id 0, state `preview`.
+    pub fn preview_fuzz(&self, actor: &Origin, spec: &FuzzSpec) -> Result<JobRecord, Error> {
+        let prep = self.prepare_fuzz(spec)?;
+        let request = prep.marked();
+        Ok(JobRecord {
+            id: 0,
+            kind: "fuzz".into(),
+            actor: actor.to_string(),
+            state: "preview".into(),
+            target: target_text(&prep.target),
+            request_len: request.len() as u64,
+            request,
+            config: prep.config(spec),
+            total: prep.planned,
+            sent: 0,
+            refused: 0,
+            errors: 0,
+            created_ms: now_ms(),
+            started_ms: None,
+            finished_ms: None,
+            message: Some(prep.summary(spec)),
+            summary: None,
+        })
+    }
+
+    /// What [`Self::start_race`] would start, without sending or storing anything.
+    pub fn preview_race(&self, actor: &Origin, spec: &RaceSpec) -> Result<JobRecord, Error> {
+        let prep = self.prepare_race(spec)?;
+        Ok(JobRecord {
+            id: 0,
+            kind: "race".into(),
+            actor: actor.to_string(),
+            state: "preview".into(),
+            target: target_text(&prep.target),
+            request_len: prep.request.len() as u64,
+            config: serde_json::json!({
+                "requests": prep.requests.len(),
+                "mode": if prep.target.http_version == HttpVersion::Http2 { "single_packet" } else { "last_byte" },
+            }),
+            request: prep.request,
+            total: prep.requests.len() as u64,
+            sent: 0,
+            refused: 0,
+            errors: 0,
+            created_ms: now_ms(),
+            started_ms: None,
+            finished_ms: None,
+            message: None,
+            summary: None,
+        })
+    }
+
     /// Jobs, newest first. `limit` 0 means [`DEFAULT_JOB_LIMIT`].
     pub fn list_jobs(&self, limit: usize) -> Result<Vec<JobRecord>, Error> {
         let limit = match limit {

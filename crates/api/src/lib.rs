@@ -866,6 +866,121 @@ impl OxyTalon for Service {
         let a = blocking(&self.engine, move |e| e.reject(&actor, r.id, &r.reason)).await?;
         Ok(Response::new(convert::approval_to_pb(a)))
     }
+
+    async fn start_fuzz(
+        &self,
+        req: Request<pb::StartFuzzRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dry_run = r.dry_run;
+        let spec = convert::fuzz_spec_from_pb(r).map_err(to_status)?;
+        if dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_fuzz(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::FuzzStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn start_race(
+        &self,
+        req: Request<pb::StartRaceRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dry_run = r.dry_run;
+        let spec = convert::race_spec_from_pb(r).map_err(to_status)?;
+        if dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_race(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::RaceStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn list_jobs(
+        &self,
+        req: Request<pb::ListJobsRequest>,
+    ) -> Result<Response<pb::ListJobsReply>, Status> {
+        let limit = req.into_inner().limit as usize;
+        let jobs = blocking(&self.engine, move |e| e.list_jobs(limit)).await?;
+        Ok(Response::new(pb::ListJobsReply {
+            jobs: jobs.into_iter().map(convert::job_to_pb).collect(),
+        }))
+    }
+
+    async fn get_job(&self, req: Request<pb::GetJobRequest>) -> Result<Response<pb::Job>, Status> {
+        let id = req.into_inner().id;
+        let job = blocking(&self.engine, move |e| e.get_job(id)).await?;
+        Ok(Response::new(convert::job_to_pb(job)))
+    }
+
+    async fn control_job(
+        &self,
+        req: Request<pb::ControlJobRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        use oxytalon_core::jobs::JobOp;
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let op = match r.op.as_str() {
+            "pause" => JobOp::Pause,
+            "resume" => JobOp::Resume,
+            "cancel" => JobOp::Cancel,
+            o => {
+                return Err(to_status(Error::invalid(format!(
+                    "unknown job operation {o:?}; use pause, resume or cancel"
+                ))));
+            }
+        };
+        match self
+            .perform(&actor, Action::JobControl { id: r.id, op })
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn list_job_results(
+        &self,
+        req: Request<pb::ListJobResultsRequest>,
+    ) -> Result<Response<pb::ListJobResultsReply>, Status> {
+        use oxytalon_core::jobs::{JobResultQuery, ResultSort};
+        let r = req.into_inner();
+        let q = JobResultQuery {
+            filter: Some(r.filter.trim())
+                .filter(|f| !f.is_empty())
+                .map(oxytalon_core::parse_query)
+                .transpose()
+                .map_err(to_status)?,
+            sort: ResultSort::parse(&r.sort).map_err(to_status)?,
+            descending: r.descending,
+            offset: r.offset,
+            limit: r.limit as usize,
+            anomalies_only: r.anomalies_only,
+            matched_only: r.matched_only,
+        };
+        let page = blocking(&self.engine, move |e| e.job_results(r.job_id, q)).await?;
+        Ok(Response::new(pb::ListJobResultsReply {
+            results: page
+                .results
+                .into_iter()
+                .map(convert::job_result_to_pb)
+                .collect(),
+            total_matching: page.total_matching,
+        }))
+    }
 }
 
 /// Run a daemon for `project` until Ctrl-C, SIGTERM (Ctrl-Break or console

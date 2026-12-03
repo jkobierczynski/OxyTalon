@@ -28,6 +28,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ".oxytalon.v1.ReplaySession.request",
             "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
         )
+        .field_attribute(
+            ".oxytalon.v1.Job.request",
+            "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
+        )
         .compile_fds(fds)?;
     Ok(())
 }

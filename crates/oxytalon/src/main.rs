@@ -19,6 +19,8 @@ use tokio_stream::StreamExt;
 
 use oxytalon_model::target;
 
+mod fuzz;
+
 #[derive(Parser)]
 #[command(
     name = "oxytalon",
@@ -152,6 +154,14 @@ enum Command {
     /// Agent policy, budget and kill switch.
     #[command(subcommand)]
     Agent(AgentCmd),
+    /// Fuzz jobs: insertion points, payloads, attack types; status, results,
+    /// pause, resume, cancel. `fuzz list` shows every job, races included.
+    #[command(subcommand)]
+    Fuzz(fuzz::FuzzCmd),
+    /// Race: send N copies (or variants) of a request so they arrive
+    /// together (HTTP/1.x last-byte sync, HTTP/2 single packet) and print
+    /// the timing.
+    Race(fuzz::RaceArgs),
 }
 
 #[derive(Subcommand)]
@@ -738,6 +748,9 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail, intercept, mcp, approvals or browser",
         ));
     }
+    // The engine ends with this process: a job must finish before it does.
+    let mut cli = cli;
+    fuzz::wait_in_oneshot(&mut cli.command);
     let oneshot = oxytalon_api::in_process(&cli.project, system_scope()).await?;
     let result = dispatch(cli, out, Some(oneshot.client.clone())).await;
     oneshot.finish().await;
@@ -1141,6 +1154,8 @@ waiting for the browser to exit..."
         Command::Agent(cmd) => agent(cmd, &mut client().await?, out).await?,
         Command::Rules(cmd) => rules(cmd, &mut client().await?, out).await?,
         Command::Replay(cmd) => replay(cmd, &mut client().await?, out).await?,
+        Command::Fuzz(cmd) => fuzz::fuzz(cmd, &mut client().await?, out).await?,
+        Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
         Command::Diff { a, b, request, raw } => {
             let r = client()
                 .await?
