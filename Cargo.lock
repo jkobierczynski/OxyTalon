@@ -3022,6 +3022,7 @@ dependencies = [
  "oxytalon-model",
  "oxytalon-net",
  "oxytalon-proxy",
+ "oxytalon-winsec",
  "rustls",
  "serde",
  "serde_json",
@@ -3042,6 +3043,7 @@ dependencies = [
  "oxytalon-core",
  "oxytalon-model",
  "oxytalon-net",
+ "oxytalon-winsec",
  "prost",
  "protox",
  "serde",
@@ -3063,6 +3065,7 @@ version = "0.1.0"
 dependencies = [
  "oxytalon-api",
  "oxytalon-model",
+ "oxytalon-winsec",
  "serde",
  "serde_json",
  "tempfile",
@@ -3083,6 +3086,7 @@ dependencies = [
  "oxytalon-proxy",
  "oxytalon-replay",
  "oxytalon-store",
+ "oxytalon-winsec",
  "regex",
  "rustls",
  "serde",
@@ -3172,6 +3176,7 @@ dependencies = [
  "oxytalon-http",
  "oxytalon-model",
  "oxytalon-net",
+ "oxytalon-winsec",
  "rcgen",
  "rustls",
  "serde_json",
@@ -3214,6 +3219,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "oxytalon-winsec"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

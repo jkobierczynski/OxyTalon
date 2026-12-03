@@ -22,6 +22,7 @@ oxytalon-replay = { path = "crates/replay" }
 oxytalon-desktop = { path = "crates/desktop" }
 oxytalon-mcp = { path = "crates/mcp" }
 oxytalon-browser = { path = "crates/browser" }
+oxytalon-winsec = { path = "crates/winsec" }
 
 anyhow = "1"
 bytes = "1"
@@ -62,6 +63,15 @@ tonic-prost-build = { version = "0.14", default-features = false, features = ["t
 tower = "0.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Win32 security and process calls, used only by crates/winsec (approved
+# 2026-12-03). The version tokio already uses; only the features we call.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
