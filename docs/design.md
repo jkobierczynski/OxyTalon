@@ -95,6 +95,8 @@ The engine keeps two views of every message: the raw bytes as seen on the wire, 
 
 **Fuzzer.** Marked insertion points, payload sources (lists, generators, pipes from other commands), processors (encode, hash, case), and a rate-limited worker pool. Race mode sends N requests on one HTTP/2 connection with the final frames released together.
 
+*Built (phase 4, first version):* `crates/fuzz` holds the pure parts (insertion points marked or automatic, the four attack types computed per request index so the total is known up front, payload lists and number ranges, processors, grep, a token-bucket rate limiter); `crates/replay/src/race.rs` holds race mode, with HTTP/1.x last-byte sync and HTTP/2 single-packet sync (an I/O gate under `h2` holds every stream's final DATA frame and releases them in one write). Generators from other commands and hashing processors are not built yet.
+
 **Scanner.** Passive rules run on every flow in the pipeline. Active rules run as jobs against chosen flows or insertion points. Rules come from three sources: built-in Rust rules, declarative YAML checks (including Nuclei-format templates), and plugins. An out-of-band callback listener (HTTP, DNS) supports blind checks.
 
 **Crawler.** An HTTP crawler for links, forms, robots and sitemaps, and an optional headless-browser crawler over the Chrome DevTools Protocol for JavaScript-heavy applications. API definitions (OpenAPI, Postman, GraphQL introspection) import as seed requests.
@@ -106,6 +108,8 @@ The engine keeps two views of every message: the raw bytes as seen on the wire, 
 **Plugins.** WebAssembly components run in an embedded runtime with no ambient access: a plugin gets only the capabilities its manifest declares (read flows, modify flows, send in-scope requests, add findings, register a UI panel). Any language that compiles to a WebAssembly component can be used. A faulty or hostile plugin cannot read the file system or reach hosts outside scope.
 
 **Job manager and event bus.** Scans, fuzz runs and crawls are jobs with state, progress and cancel. Every state change is published on an in-process event bus, which the API layer forwards to subscribers. This is what lets a desktop window, a terminal `tail` and an agent all watch the same scan live.
+
+*Built (phase 4):* fuzz and race jobs run in the engine's job manager (`crates/core/src/jobs.rs`), persisted in the `jobs` and `job_results` tables (results link to flows and hold metadata only). States are queued, running, paused, done, cancelled, failed and interrupted (a daemon that stops or restarts marks its live jobs interrupted; they are not resumed). Changes are `JobUpdated` events. An agent's job is one approval whose cost is its planned request count.
 
 ## Interfaces
 

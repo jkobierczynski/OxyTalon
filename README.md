@@ -6,7 +6,7 @@ One long-running daemon owns all state and exposes one typed gRPC API. The CLI, 
 
 The full design is in [docs/design.md](docs/design.md).
 
-> **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) brought match-and-replace, the intercept queue, replay, decoded bodies, the desktop app and the managed browser. Phase 3 (AI surface) adds an MCP server for external agents, with attribution, an approval queue, budgets and a kill switch (see [AI agents](#ai-agents-mcp)).
+> **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) brought match-and-replace, the intercept queue, replay, decoded bodies, the desktop app and the managed browser. Phase 3 (AI surface) adds an MCP server for external agents, with attribution, an approval queue, budgets and a kill switch (see [AI agents](#ai-agents-mcp)). Phase 4 (automation) has begun with the [fuzzer and race mode](#fuzzer-and-race-mode), run as jobs from the CLI, the desktop app and MCP.
 
 ## Build
 
@@ -156,6 +156,43 @@ oxytalon diff 1234 1240 --request
 - HTTP/2 sessions (from HTTP/2 flows, or `--http-version 2`) hold the request in the capture format, `:method: POST` lines with pseudo-headers first, then a blank line and the body, and are sent with an HTTP/2 client. Header names are lower-cased and repeated names grouped, so HTTP/2 sends are not byte-exact.
 - `diff` compares heads and bodies line by line (Myers), with 3 lines of context per hunk. Bodies are decoded first (chunked framing and content codings undone, each body on its own, listed in the output); `--raw` compares the captured bytes. Binary bodies get a byte-level summary. `--json` gives hunks of `keep`, `add` and `remove` lines for other tools.
 
+### Fuzzer and race mode
+
+A fuzz job takes a base request (a replay session, a flow, or a raw request with a target), finds its insertion points, and sends one request per combination of payloads. Points are marked in the bytes (`§value§`; `--marker` changes the markers, `--marker '{{,}}'` for a pair) or found automatically (`--auto`: query, form and JSON values and cookies; `--auto=query,header` to choose, headers included). The marked value is the point's default. HTTP/1.x requests are sent byte for byte with only the payload changed (`--update-content-length` is opt-in); HTTP/2 requests go through the replay HTTP/2 path.
+
+| Attack | Payload sets | Requests |
+| --- | --- | --- |
+| `sniper` | 1 | each point in turn, the others keep their default: points x payloads |
+| `battering_ram` | 1 | the same payload in every point |
+| `pitchfork` | 1 per point (or 1 for all) | sets in step: the shortest set |
+| `cluster_bomb` | 1 per point (or 1 for all) | every combination (the last point changes fastest) |
+
+```
+oxytalon replay show login --raw > req.txt                         # mark points: user=§admin§
+oxytalon fuzz start --session login --payloads file:users.txt --dry-run   # points, count, limits; nothing sent
+oxytalon fuzz start --session login --payloads file:users.txt --process url --baseline --grep error
+oxytalon fuzz start --from-flow 1234 --auto --payloads "list:',\",<x>" --attack battering_ram
+oxytalon fuzz start --target https://api.acme.test --raw req.txt --attack pitchfork \
+    --payloads file:users.txt --payloads range:1000:1999 --rate 5 --stop-on-status 429 --wait
+oxytalon fuzz list                                                  # every job, races included
+oxytalon fuzz status 3 --wait
+oxytalon fuzz results 3 --sort length --desc --limit 50
+oxytalon fuzz results 3 --filter 'status>=500 OR resp.body~"syntax error"' --anomalies
+oxytalon fuzz pause 3 ; oxytalon fuzz resume 3 ; oxytalon fuzz cancel 3
+oxytalon race --session redeem -n 20                                # 20 copies, arriving together
+oxytalon race --session redeem --payloads list:A1,B2,C3             # one variant per payload
+```
+
+- **Payloads**: `file:PATH` (one per line, read by the client), `list:a,b,c`, `range:FROM:TO[:STEP[:WIDTH]]`, `hex:...`, `-` for stdin; join sources with `+`. **Processors**, in order: `url`, `url_all`, `base64`, `hex`, `upper`, `lower`, `prefix:TEXT`, `suffix:TEXT`.
+- **Safety**: every request goes through the scope-checked connector. A payload that would take a request out of scope (in the `Host` header, the path's authority, an SNI) is refused and counted (`refused`), never sent, and gets no flow. Defaults are conservative: 4 requests in flight, 10 per second, at most 10 000 requests per job (`--max-requests`, up to 1 000 000), 15 s per request. Stop conditions: `--stop-on-status`, `--stop-error-rate` (after 20 requests), `--stop-time-ms`. Cancel stops at once: requests in flight are aborted. The agent kill switch stops agent jobs.
+- **Results** keep metadata only, linked to each request's flow (no copied bytes): payloads, status, body length, time, words, lines, grep matches (`--grep` is a case-insensitive literal; `--grep-regex` extracts its first group) and anomaly hints (`status`, `length`) against the `--baseline`. Sort on `seq`, `status`, `length`, `time`, `words` or `lines`; `--filter` takes the [query language](#query-language) and applies it to each result's flow.
+- **Race**: HTTP/1.x targets get last-byte sync (N connections, all but the last byte sent, then the last bytes back to back); HTTP/2 targets get single-packet sync (N streams on one connection, every stream's final DATA frame released in one TCP write). The report gives the release spread, the number of writes the final frames took, and per request the release offset, time to first byte and completion, in microseconds. On loopback, measured in the tests: HTTP/2 10 streams released in 1 write, 85 µs between the first and last stream reaching the origin; HTTP/1.1 10 connections (10 variants) released within 68 µs, arriving within about 260 µs. Run `cargo test -p oxytalon-core --test jobs -- --nocapture race` to measure on your machine.
+- **Jobs** have a state: `queued`, `running`, `paused`, `done`, `cancelled`, `failed`, or `interrupted` (the daemon stopped or restarted while the job ran; it is not resumed). Every change is a `JobUpdated` event (`oxytalon events`), throttled to about four a second while running. Flows carry the job's actor as their origin. Audit: `fuzz.start`, `race.start`, `job.pause`, `job.resume`, `job.cancel`, `job.finish`, `job.interrupted`.
+
+The desktop app's **Fuzzer** view (Ctrl+6) loads a replay session or flow (or **Fuzz** in History and Replay), marks points in the exact-bytes editor (select, then **Mark §…§**), sets payloads, attack, limits and grep, previews and starts. The jobs list and the results table update live; the table is virtualised, sorted by the daemon when you click a sortable header, filtered with the query language, and selecting a row shows its request and response. Race jobs show their timing. Screenshots: `docs/screenshots/desktop/fuzzer-*.png`.
+
+**Agents** start jobs with the MCP tools `fuzz_start` and `race_start`. Under policy `ask` the whole job is one approval showing the base request with its points marked, the payload counts, the planned request count and the limits; the budget counts the planned requests, so a job larger than what is left of the budget is refused. `jobs_list`, `job_status` (with `wait_s`), `job_results` (20 rows by default, at most 100, with `next_offset`) and `job_cancel` follow it; reading needs no approval, and an agent may pause or cancel its own jobs without asking (it cannot touch other jobs).
+
 ### AI agents (MCP)
 
 `oxytalon mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin/stdout. Like the CLI and the desktop app it is only a client of the daemon's API (it starts the daemon if none runs; `--no-start` to refuse), so an agent gets the same capabilities and the same limits as a person: scope is enforced on every send, and everything it sends is recorded and audited under its name.
@@ -185,7 +222,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check`, `flows_query`, `flow_get`, `flow_diff`, `replay_create`, `replay_list`, `replay_get`, `replay_edit`, `replay_send`, `intercept_list`, `intercept_get`, `intercept_forward`, `intercept_drop`, `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove`, `audit_tail`, `approval_status`. Each carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (only `replay_send` and `intercept_forward` put traffic on the wire, so only they are open-world). Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
+**Tools.** `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check`, `flows_query`, `flow_get`, `flow_diff`, `replay_create`, `replay_list`, `replay_get`, `replay_edit`, `replay_send`, `intercept_list`, `intercept_get`, `intercept_forward`, `intercept_drop`, `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove`, `audit_tail`, `approval_status`, and for jobs `fuzz_start`, `race_start`, `jobs_list`, `job_status`, `job_results`, `job_cancel` (see [Fuzzer and race mode](#fuzzer-and-race-mode)). Each carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (only `replay_send`, `intercept_forward`, `fuzz_start` and `race_start` put traffic on the wire, so only they are open-world). Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
 
 **Sizes.** No result is unbounded. A tool result is at most 24 KiB of JSON text; long strings and lists are cut with explicit markers (`...[cut: N bytes in all]`, `{"truncated": "N more items not shown; ..."}`). Heads and bodies come in slices of 4 KiB by default (`max_bytes` up to 16 KiB), each saying `truncated`, which bytes are shown and the call that reads on (`flow_get with id=12, part=response, offset=4096`). Flow pages hold 20 rows by default (`limit` up to 100), audit tails 20 (up to 100), diffs up to 300 lines. Message bytes are marked as untrusted data from the target.
 
@@ -195,7 +232,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 
 Every API call can name its caller an agent (`x-oxytalon-actor: agent:NAME`; the MCP server always does, with `--agent-name` or the MCP client's own name). The daemon records that actor: flows the agent sends have origin `agent:NAME` (`oxytalon flows query 'origin~"agent:"'`), and its calls appear under that actor in the audit log.
 
-Calls by an agent that send traffic or change state (replay send, replay delete, intercept forward, drop and on/off, every match-and-replace change) pass the project's agent policy:
+Calls by an agent that send traffic or change state (replay send, replay delete, intercept forward, drop and on/off, every match-and-replace change, fuzz and race jobs, resuming a job) pass the project's agent policy:
 
 - **ask** (the default): the action is held as a *pending approval* until a person approves or rejects it. Sends are held with a copy of the exact bytes and target; the approved send uses that copy, whatever happened to the session since.
 - **auto**: allowed without asking, within scope and budget.
@@ -286,9 +323,10 @@ Scope file format (`--scope-file`, `-` for stdin):
 | `crates/model` | Scope, origin and error types. No I/O. |
 | `crates/net` | The one outbound connector: resolve, check scope per address, dial only checked addresses. |
 | `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language (in SQL and in memory), match-and-replace rules. |
-| `crates/replay` | Replay: byte-exact resend through the connector, HTTP/2 sends, message diff. |
+| `crates/replay` | Replay: byte-exact resend through the connector, HTTP/2 sends, message diff, race mode (last-byte and single-packet sync). |
+| `crates/fuzz` | Fuzzer building blocks, no I/O: insertion points (marked and automatic), attack plans, payload sources and processors, grep, rate limiter. |
 | `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
-| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue), agent policy and the approval queue. Knows nothing about interfaces. |
+| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue), agent policy and the approval queue, the job manager (fuzz and race jobs). Knows nothing about interfaces. |
 | `crates/api` | gRPC schema (`proto/`), server on a Unix socket (named pipe on Windows), client. Translation only. |
 | `crates/mcp` | The MCP server (`oxytalon mcp`): JSON-RPC over stdio, tools mapped onto the API. Translation only. |
 | `crates/desktop` | The desktop app (egui): a gRPC client of the daemon. |

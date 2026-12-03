@@ -126,7 +126,7 @@ impl Default for Form {
             stop_time_ms: String::new(),
             grep: String::new(),
             grep_regex: false,
-            update_cl: true,
+            update_cl: false,
             baseline: true,
             race_count: "10".into(),
             race_variants: false,
@@ -1839,7 +1839,8 @@ mod tests {
         assert_eq!(l.stop_time_ms, None);
         assert_eq!(r.grep.len(), 2);
         assert!(r.grep.iter().all(|g| g.regex));
-        assert!(r.dry_run && r.baseline && r.update_content_length);
+        // Content-Length updates are opt-in, as in the CLI.
+        assert!(r.dry_run && r.baseline && !r.update_content_length);
     }
 
     #[test]
