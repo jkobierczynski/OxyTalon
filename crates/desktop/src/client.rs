@@ -168,6 +168,15 @@ pub enum Reply {
     ReplaySent(Box<pb::SendReplayReply>),
     Diff(pb::DiffFlowsReply),
     Info(String),
+    /// All approvals the daemon keeps, newest first (no bytes).
+    Approvals(Vec<pb::Approval>),
+    /// One approval with its exact bytes.
+    Approval(Box<pb::Approval>),
+    /// Approve or reject succeeded; the approval as decided.
+    Decided(Box<pb::Approval>),
+    AgentPolicy(pb::AgentPolicy),
+    /// What agents did: their flows (newest first) and the audit tail.
+    AgentFeed(Vec<pb::FlowSummary>, Vec<pb::AuditEntry>),
 }
 
 pub enum Msg {
@@ -594,6 +603,100 @@ impl Backend {
         self.call("DiffFlows", move |mut c| async move {
             let r = c.diff_flows(pb::DiffFlowsRequest { a, b, request }).await?;
             Ok(Reply::Diff(r.into_inner()))
+        });
+    }
+}
+
+impl Backend {
+    pub fn list_approvals(&self) {
+        self.call("ListApprovals", |mut c| async move {
+            let r = c
+                .list_approvals(pb::ListApprovalsRequest {
+                    pending_only: false,
+                })
+                .await?;
+            Ok(Reply::Approvals(r.into_inner().approvals))
+        });
+    }
+
+    pub fn get_approval(&self, id: u64) {
+        self.call("GetApproval", move |mut c| async move {
+            let r = c.get_approval(pb::GetApprovalRequest { id }).await?;
+            Ok(Reply::Approval(Box::new(r.into_inner())))
+        });
+    }
+
+    /// Approve: the daemon runs the action and answers when it has run.
+    pub fn approve(&self, id: u64) {
+        self.call("Approve", move |mut c| async move {
+            let r = c.approve(pb::ApproveRequest { id }).await?;
+            Ok(Reply::Decided(Box::new(r.into_inner())))
+        });
+    }
+
+    pub fn reject(&self, id: u64, reason: String) {
+        self.call("Reject", move |mut c| async move {
+            let r = c.reject(pb::RejectRequest { id, reason }).await?;
+            Ok(Reply::Decided(Box::new(r.into_inner())))
+        });
+    }
+
+    pub fn get_agent_policy(&self) {
+        self.call("GetAgentPolicy", |mut c| async move {
+            let r = c.get_agent_policy(pb::GetAgentPolicyRequest {}).await?;
+            Ok(Reply::AgentPolicy(r.into_inner()))
+        });
+    }
+
+    pub fn set_agent_policy(&self, mode: Option<String>, max_requests_per_hour: Option<u32>) {
+        self.call("SetAgentPolicy", move |mut c| async move {
+            let r = c
+                .set_agent_policy(pb::SetAgentPolicyRequest {
+                    mode,
+                    max_requests_per_hour,
+                })
+                .await?;
+            Ok(Reply::AgentPolicy(r.into_inner()))
+        });
+    }
+
+    /// The kill switch.
+    pub fn stop_agents(&self, reason: String) {
+        self.call("StopAgents", move |mut c| async move {
+            let r = c.stop_agents(pb::StopAgentsRequest { reason }).await?;
+            Ok(Reply::AgentPolicy(r.into_inner()))
+        });
+    }
+
+    pub fn resume_agents(&self) {
+        self.call("ResumeAgents", |mut c| async move {
+            let r = c.resume_agents(pb::ResumeAgentsRequest {}).await?;
+            Ok(Reply::AgentPolicy(r.into_inner()))
+        });
+    }
+
+    /// The agents' recent flows and the audit tail, for the live feed.
+    pub fn agent_feed(&self) {
+        self.call("AgentFeed", |mut c| async move {
+            let flows = c
+                .query_flows(pb::QueryFlowsRequest {
+                    query: crate::state::AGENT_FLOWS_QUERY.into(),
+                    limit: 100,
+                    after_id: None,
+                    oldest_first: false,
+                })
+                .await?
+                .into_inner()
+                .flows;
+            let audit = c
+                .audit(pb::AuditRequest {
+                    limit: 300,
+                    verify: false,
+                })
+                .await?
+                .into_inner()
+                .entries;
+            Ok(Reply::AgentFeed(flows, audit))
         });
     }
 }

@@ -280,6 +280,145 @@ impl InterceptQueue {
     }
 }
 
+/// Flows sent by agents.
+pub const AGENT_FLOWS_QUERY: &str = "origin~\"agent:\"";
+
+/// One line of the agent feed: a flow an agent sent, or an audit entry by
+/// or about an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedEntry {
+    pub ts_ms: i64,
+    pub actor: String,
+    pub text: String,
+    pub flow_id: Option<i64>,
+}
+
+/// The Agent view: policy, approvals and what agents did.
+#[derive(Debug, Default)]
+pub struct Agents {
+    pub policy: Option<pb::AgentPolicy>,
+    /// Newest first.
+    pub approvals: Vec<pb::Approval>,
+    /// Newest first.
+    pub feed: Vec<FeedEntry>,
+}
+
+impl Agents {
+    /// Pending approvals, oldest first (the order to work through them).
+    pub fn pending(&self) -> Vec<&pb::Approval> {
+        let mut v: Vec<&pb::Approval> = self
+            .approvals
+            .iter()
+            .filter(|a| a.state == "pending")
+            .collect();
+        v.sort_by_key(|a| a.id);
+        v
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.approvals
+            .iter()
+            .filter(|a| a.state == "pending")
+            .count()
+    }
+
+    /// Decided approvals, newest first.
+    pub fn decided(&self) -> impl Iterator<Item = &pb::Approval> {
+        self.approvals.iter().filter(|a| a.state != "pending")
+    }
+
+    pub fn on_list(&mut self, mut list: Vec<pb::Approval>) {
+        list.sort_by(|a, b| b.id.cmp(&a.id));
+        self.approvals = list;
+    }
+
+    /// An approval came back decided (or with its bytes): replace it,
+    /// keeping the bytes we already have when the new copy has none.
+    pub fn on_approval(&mut self, a: pb::Approval) {
+        match self.approvals.iter_mut().find(|x| x.id == a.id) {
+            Some(x) => {
+                let bytes = std::mem::take(&mut x.request);
+                *x = a;
+                if x.request.is_empty() {
+                    x.request = bytes;
+                }
+            }
+            None => {
+                self.approvals.push(a);
+                self.approvals.sort_by(|a, b| b.id.cmp(&a.id));
+            }
+        }
+    }
+
+    /// The pending approval to show after `id` is decided: the next one
+    /// (by id), else the one before.
+    pub fn next_pending(&self, id: u64) -> Option<u64> {
+        let p = self.pending();
+        p.iter()
+            .find(|a| a.id > id)
+            .or_else(|| p.iter().rev().find(|a| a.id < id))
+            .map(|a| a.id)
+    }
+
+    /// Merge agent flows and the audit entries by or about agents.
+    pub fn set_feed(&mut self, flows: &[pb::FlowSummary], audit: &[pb::AuditEntry]) {
+        let mut feed: Vec<FeedEntry> = flows
+            .iter()
+            .filter(|f| f.origin.starts_with("agent:"))
+            .map(|f| FeedEntry {
+                ts_ms: f.started_ms,
+                actor: f.origin.clone(),
+                text: format!(
+                    "flow #{} {} {}://{}:{}{} → {}",
+                    f.id,
+                    f.method,
+                    f.scheme,
+                    f.host,
+                    f.port,
+                    f.path,
+                    match (&f.status, &f.error) {
+                        (Some(s), _) => s.to_string(),
+                        (None, Some(e)) => e.clone(),
+                        (None, None) => "no response".into(),
+                    }
+                ),
+                flow_id: Some(f.id),
+            })
+            .collect();
+        feed.extend(
+            audit
+                .iter()
+                .filter(|e| {
+                    e.actor.starts_with("agent:")
+                        || e.action.starts_with("approval.")
+                        || e.action.starts_with("agent.")
+                })
+                // The flow line already says what a send did.
+                .filter(|e| e.action != "replay.send")
+                .map(|e| FeedEntry {
+                    ts_ms: e.ts_ms,
+                    actor: e.actor.clone(),
+                    text: format!("{} {} {}", e.action, e.result, clip_text(&e.args_json, 160)),
+                    flow_id: None,
+                }),
+        );
+        feed.sort_by(|a, b| b.ts_ms.cmp(&a.ts_ms));
+        feed.truncate(300);
+        self.feed = feed;
+    }
+}
+
+fn clip_text(s: &str, n: usize) -> String {
+    if s.len() <= n {
+        return s.to_string();
+    }
+    let mut end = n;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
 /// Errors and notices for the status bar, newest last.
 #[derive(Debug, Default)]
 pub struct Log {
@@ -527,6 +666,74 @@ mod tests {
         q.on_released(5);
         q.on_held(&held(5));
         assert!(!q.contains(5), "a released id never comes back");
+    }
+
+    #[test]
+    fn approvals_and_feed() {
+        let ap = |id: u64, state: &str| pb::Approval {
+            id,
+            state: state.into(),
+            actor: "agent:a".into(),
+            ..Default::default()
+        };
+        let mut a = Agents::default();
+        a.on_list(vec![ap(1, "pending"), ap(3, "pending"), ap(2, "rejected")]);
+        assert_eq!(
+            a.approvals.iter().map(|x| x.id).collect::<Vec<_>>(),
+            [3, 2, 1]
+        );
+        assert_eq!(a.pending().iter().map(|x| x.id).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(a.pending_count(), 2);
+        assert_eq!(a.next_pending(1), Some(3));
+        assert_eq!(a.next_pending(3), Some(1));
+        // Bytes fetched earlier survive a listing copy without them.
+        let mut with_bytes = ap(1, "pending");
+        with_bytes.request = b"GET /".to_vec();
+        a.on_approval(with_bytes);
+        a.on_approval(ap(1, "approved"));
+        assert_eq!(a.approvals[2].state, "approved");
+        assert_eq!(a.approvals[2].request, b"GET /");
+        assert_eq!(a.pending_count(), 1);
+        assert_eq!(a.decided().count(), 2);
+        a.on_approval(ap(9, "pending"));
+        assert_eq!(a.approvals[0].id, 9);
+
+        let flow = pb::FlowSummary {
+            id: 5,
+            origin: "agent:a".into(),
+            scheme: "http".into(),
+            host: "h".into(),
+            port: 80,
+            method: "GET".into(),
+            path: "/x".into(),
+            status: Some(200),
+            started_ms: 20,
+            ..Default::default()
+        };
+        let entry = |ts: i64, actor: &str, action: &str| pb::AuditEntry {
+            ts_ms: ts,
+            actor: actor.into(),
+            action: action.into(),
+            result: "ok".into(),
+            args_json: "{}".into(),
+            ..Default::default()
+        };
+        a.set_feed(
+            &[flow],
+            &[
+                entry(10, "agent:a", "approval.request"),
+                entry(15, "user:me", "approval.approve"),
+                entry(16, "agent:a", "replay.send"),
+                entry(17, "user:me", "scope.working.set"),
+                entry(30, "user:me", "agent.stop"),
+            ],
+        );
+        let texts: Vec<&str> = a.feed.iter().map(|f| f.text.as_str()).collect();
+        assert_eq!(texts.len(), 4, "{texts:?}");
+        assert!(texts[0].starts_with("agent.stop"));
+        assert_eq!(texts[1], "flow #5 GET http://h:80/x → 200");
+        assert!(texts[2].starts_with("approval.approve"));
+        assert_eq!(a.feed[1].flow_id, Some(5));
     }
 
     #[test]
