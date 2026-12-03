@@ -7,7 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
+use oxytalon_core::replay::{DiffSide, ReplayEdit, ReplaySendOptions, ReplaySource};
 use oxytalon_core::{Engine, EventKind, SystemScopeSource};
 use oxytalon_model::{Error, ErrorCode, Origin};
 use tokio::sync::Notify;
@@ -113,7 +115,9 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::ShutdownRequest>,
     ) -> Result<Response<pb::ShutdownReply>, Status> {
-        self.engine.shutting_down(&self.actor(&req));
+        let actor = self.actor(&req);
+        self.engine.drain_intercept(&actor).await;
+        self.engine.shutting_down(&actor);
         self.shutdown.notify_one();
         Ok(Response::new(pb::ShutdownReply {}))
     }
@@ -342,6 +346,274 @@ impl OxyTalon for Service {
             flow: Some(convert::flow_detail_to_pb(flow)),
         }))
     }
+
+    async fn get_intercept(
+        &self,
+        _req: Request<pb::GetInterceptRequest>,
+    ) -> Result<Response<pb::InterceptSettings>, Status> {
+        Ok(Response::new(convert::intercept_settings_to_pb(
+            self.engine.intercept_settings(),
+        )))
+    }
+
+    async fn set_intercept(
+        &self,
+        req: Request<pb::InterceptSettings>,
+    ) -> Result<Response<pb::InterceptSettings>, Status> {
+        let actor = self.actor(&req);
+        let settings = convert::intercept_settings_from_pb(req.into_inner());
+        let s = blocking(&self.engine, move |e| e.set_intercept(&actor, settings)).await?;
+        Ok(Response::new(convert::intercept_settings_to_pb(s)))
+    }
+
+    async fn list_intercepted(
+        &self,
+        _req: Request<pb::ListInterceptedRequest>,
+    ) -> Result<Response<pb::ListInterceptedReply>, Status> {
+        Ok(Response::new(pb::ListInterceptedReply {
+            items: self
+                .engine
+                .intercepted()
+                .into_iter()
+                .map(convert::held_item_to_pb)
+                .collect(),
+        }))
+    }
+
+    async fn get_intercepted(
+        &self,
+        req: Request<pb::GetInterceptedRequest>,
+    ) -> Result<Response<pb::InterceptedItem>, Status> {
+        let item = self
+            .engine
+            .intercepted_item(req.into_inner().id)
+            .map_err(to_status)?;
+        Ok(Response::new(convert::held_item_to_pb(item)))
+    }
+
+    async fn forward_intercepted(
+        &self,
+        req: Request<pb::ForwardInterceptedRequest>,
+    ) -> Result<Response<pb::InterceptedItem>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let item = blocking(&self.engine, move |e| {
+            e.forward_intercepted(&actor, r.id, r.raw, r.update_content_length)
+        })
+        .await?;
+        Ok(Response::new(convert::held_item_to_pb(item)))
+    }
+
+    async fn drop_intercepted(
+        &self,
+        req: Request<pb::DropInterceptedRequest>,
+    ) -> Result<Response<pb::InterceptedItem>, Status> {
+        let actor = self.actor(&req);
+        let id = req.into_inner().id;
+        let item = blocking(&self.engine, move |e| e.drop_intercepted(&actor, id)).await?;
+        Ok(Response::new(convert::held_item_to_pb(item)))
+    }
+
+    async fn list_match_replace_rules(
+        &self,
+        _req: Request<pb::ListMatchReplaceRulesRequest>,
+    ) -> Result<Response<pb::MatchReplaceRules>, Status> {
+        let rules = blocking(&self.engine, |e| e.match_replace_rules()).await?;
+        Ok(Response::new(convert::rules_to_pb(rules)))
+    }
+
+    async fn add_match_replace_rule(
+        &self,
+        req: Request<pb::MatchReplaceRuleSpec>,
+    ) -> Result<Response<pb::MatchReplaceRule>, Status> {
+        let actor = self.actor(&req);
+        let spec = convert::rule_spec_from_pb(req.into_inner()).map_err(to_status)?;
+        let rule = blocking(&self.engine, move |e| {
+            e.add_match_replace_rule(&actor, spec)
+        })
+        .await?;
+        Ok(Response::new(convert::rule_to_pb(rule)))
+    }
+
+    async fn update_match_replace_rule(
+        &self,
+        req: Request<pb::UpdateMatchReplaceRuleRequest>,
+    ) -> Result<Response<pb::MatchReplaceRule>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let spec = convert::rule_spec_from_pb(r.spec.unwrap_or_default()).map_err(to_status)?;
+        let rule = blocking(&self.engine, move |e| {
+            e.update_match_replace_rule(&actor, r.id, spec)
+        })
+        .await?;
+        Ok(Response::new(convert::rule_to_pb(rule)))
+    }
+
+    async fn move_match_replace_rule(
+        &self,
+        req: Request<pb::MoveMatchReplaceRuleRequest>,
+    ) -> Result<Response<pb::MatchReplaceRules>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let rules = blocking(&self.engine, move |e| {
+            e.move_match_replace_rule(&actor, r.id, r.position)
+        })
+        .await?;
+        Ok(Response::new(convert::rules_to_pb(rules)))
+    }
+
+    async fn delete_match_replace_rule(
+        &self,
+        req: Request<pb::DeleteMatchReplaceRuleRequest>,
+    ) -> Result<Response<pb::DeleteMatchReplaceRuleReply>, Status> {
+        let actor = self.actor(&req);
+        let id = req.into_inner().id;
+        blocking(&self.engine, move |e| {
+            e.delete_match_replace_rule(&actor, id)
+        })
+        .await?;
+        Ok(Response::new(pb::DeleteMatchReplaceRuleReply {}))
+    }
+
+    async fn create_replay_session(
+        &self,
+        req: Request<pb::CreateReplaySessionRequest>,
+    ) -> Result<Response<pb::ReplaySessionReply>, Status> {
+        use pb::create_replay_session_request::Source;
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let source = match r.source {
+            Some(Source::FlowId(id)) => ReplaySource::Flow(id),
+            Some(Source::Raw(raw)) => ReplaySource::Raw {
+                url: raw.url,
+                request: raw.request,
+                sni: raw.sni,
+                http_version: raw
+                    .http_version
+                    .as_deref()
+                    .map(convert::http_version_from_str)
+                    .transpose()
+                    .map_err(to_status)?,
+            },
+            None => {
+                return Err(to_status(Error::invalid(
+                    "give a source: a flow id or a raw request with a target URL",
+                )));
+            }
+        };
+        let name = (!r.name.is_empty()).then_some(r.name);
+        let session = blocking(&self.engine, move |e| {
+            e.create_replay_session(&actor, name.as_deref(), source)
+        })
+        .await?;
+        Ok(Response::new(pb::ReplaySessionReply {
+            session: Some(convert::replay_session_to_pb(session)),
+        }))
+    }
+
+    async fn list_replay_sessions(
+        &self,
+        _req: Request<pb::ListReplaySessionsRequest>,
+    ) -> Result<Response<pb::ListReplaySessionsReply>, Status> {
+        let sessions = blocking(&self.engine, |e| e.list_replay_sessions()).await?;
+        Ok(Response::new(pb::ListReplaySessionsReply {
+            sessions: sessions
+                .into_iter()
+                .map(convert::replay_session_to_pb)
+                .collect(),
+        }))
+    }
+
+    async fn get_replay_session(
+        &self,
+        req: Request<pb::GetReplaySessionRequest>,
+    ) -> Result<Response<pb::GetReplaySessionReply>, Status> {
+        let r = req.into_inner();
+        let d = blocking(&self.engine, move |e| e.get_replay_session(&r.session)).await?;
+        Ok(Response::new(pb::GetReplaySessionReply {
+            session: Some(convert::replay_session_to_pb(d.session)),
+            sends: d
+                .sends
+                .into_iter()
+                .map(convert::replay_send_to_pb)
+                .collect(),
+        }))
+    }
+
+    async fn update_replay_session(
+        &self,
+        req: Request<pb::UpdateReplaySessionRequest>,
+    ) -> Result<Response<pb::ReplaySessionReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let edit = ReplayEdit {
+            name: r.name,
+            request: r.request,
+            url: r.url,
+            sni: r.sni.map(|s| (!s.is_empty()).then_some(s)),
+            http_version: r
+                .http_version
+                .as_deref()
+                .map(convert::http_version_from_str)
+                .transpose()
+                .map_err(to_status)?,
+        };
+        let session = blocking(&self.engine, move |e| {
+            e.update_replay_session(&actor, &r.session, edit)
+        })
+        .await?;
+        Ok(Response::new(pb::ReplaySessionReply {
+            session: Some(convert::replay_session_to_pb(session)),
+        }))
+    }
+
+    async fn delete_replay_session(
+        &self,
+        req: Request<pb::DeleteReplaySessionRequest>,
+    ) -> Result<Response<pb::ReplaySessionReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let session = blocking(&self.engine, move |e| {
+            e.delete_replay_session(&actor, &r.session)
+        })
+        .await?;
+        Ok(Response::new(pb::ReplaySessionReply {
+            session: Some(convert::replay_session_to_pb(session)),
+        }))
+    }
+
+    async fn send_replay(
+        &self,
+        req: Request<pb::SendReplayRequest>,
+    ) -> Result<Response<pb::SendReplayReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let opts = ReplaySendOptions {
+            update_content_length: r.update_content_length,
+            timeout: (r.timeout_ms != 0).then(|| Duration::from_millis(r.timeout_ms.into())),
+            max_bytes: r.max_bytes as usize,
+        };
+        let result = self
+            .engine
+            .send_replay(&actor, &r.session, opts)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(convert::send_result_to_pb(result)))
+    }
+
+    async fn diff_flows(
+        &self,
+        req: Request<pb::DiffFlowsRequest>,
+    ) -> Result<Response<pb::DiffFlowsReply>, Status> {
+        let r = req.into_inner();
+        let side = if r.request {
+            DiffSide::Request
+        } else {
+            DiffSide::Response
+        };
+        let diff = blocking(&self.engine, move |e| e.diff_flows(r.a, r.b, side)).await?;
+        Ok(Response::new(convert::flow_diff_to_pb(diff)))
+    }
 }
 
 /// Run a daemon for `project` until Ctrl-C, SIGTERM or a Shutdown call.
@@ -402,10 +674,12 @@ pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .expect("SIGTERM handler");
             tokio::select! {
-                _ = shutdown.notified() => {}
-                _ = tokio::signal::ctrl_c() => engine.shutting_down(&Origin::System),
-                _ = term.recv() => engine.shutting_down(&Origin::System),
+                _ = shutdown.notified() => return,
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
             }
+            engine.drain_intercept(&Origin::System).await;
+            engine.shutting_down(&Origin::System);
         }
     };
     let result = tonic::transport::Server::builder()
@@ -468,6 +742,7 @@ pub struct OneShot {
 impl OneShot {
     /// Record the stop in the audit log and release the project lock.
     pub async fn finish(self) {
+        self.engine.drain_intercept(&Origin::System).await;
         self.engine.shutting_down(&Origin::System);
         drop(self.client);
         self.server.abort();
@@ -532,6 +807,9 @@ mod tests {
             duration_ms: Some(3),
             tls: None,
             error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
         }
     }
 
@@ -663,6 +941,202 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(missing.code(), tonic::Code::NotFound);
+        one.finish().await;
+    }
+
+    #[tokio::test]
+    async fn replay_over_grpc() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+        let one = in_process(&project, SystemScopeSource::Fixed(SystemScope::Absent))
+            .await
+            .unwrap();
+        let mut c = one.client.clone();
+
+        // An origin that echoes the request line.
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let line = buf[..n].split(|b| *b == b'\r').next().unwrap().to_vec();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", line.len());
+                let _ = s.write_all(&[head.as_bytes(), &line].concat()).await;
+            }
+        });
+        c.new_engagement(pb::NewEngagementRequest {
+            name: "lab".into(),
+            scope: Some(pb::Scope {
+                allow: vec![pb::Rule {
+                    cidr: Some("127.0.0.1/32".into()),
+                    ports: vec![port.to_string()],
+                    ..Default::default()
+                }],
+                deny: vec![],
+            }),
+        })
+        .await
+        .unwrap();
+
+        use pb::create_replay_session_request::Source;
+        let raw = |url: String, request: &[u8]| {
+            Some(Source::Raw(pb::RawReplaySource {
+                url,
+                request: request.to_vec(),
+                sni: None,
+                http_version: None,
+            }))
+        };
+        let s = c
+            .create_replay_session(pb::CreateReplaySessionRequest {
+                name: "probe".into(),
+                source: raw(
+                    format!("http://127.0.0.1:{port}"),
+                    b"GET /one HTTP/1.1\r\n\r\n",
+                ),
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .session
+            .unwrap();
+        assert_eq!(s.target.as_ref().unwrap().http_version, "HTTP/1.1");
+        let err = c
+            .create_replay_session(pb::CreateReplaySessionRequest {
+                name: "probe".into(),
+                source: raw(format!("http://127.0.0.1:{port}"), b"x"),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(from_status(&err).code, ErrorCode::Conflict);
+
+        let send = |c: &mut Client| {
+            let mut c = c.clone();
+            async move {
+                c.send_replay(pb::SendReplayRequest {
+                    session: "probe".into(),
+                    ..Default::default()
+                })
+                .await
+            }
+        };
+        let r1 = send(&mut c).await.unwrap().into_inner();
+        let resp = r1.response.unwrap();
+        assert_eq!(resp.body.unwrap().data, b"GET /one HTTP/1.1");
+        c.update_replay_session(pb::UpdateReplaySessionRequest {
+            session: s.id.to_string(),
+            request: Some(b"GET /two HTTP/1.1\r\n\r\n".to_vec()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let r2 = send(&mut c).await.unwrap().into_inner();
+        let (a, b) = (r1.flow.unwrap().id, r2.flow.unwrap().id);
+
+        let d = c
+            .diff_flows(pb::DiffFlowsRequest {
+                a,
+                b,
+                request: false,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(!d.identical);
+        let Some(pb::body_diff::Kind::Text(t)) = d.body.unwrap().kind else {
+            panic!("text diff expected")
+        };
+        let ops: Vec<(&str, &str)> = t.hunks[0]
+            .lines
+            .iter()
+            .map(|l| (l.op.as_str(), l.text.as_str()))
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                ("remove", "GET /one HTTP/1.1"),
+                ("add", "GET /two HTTP/1.1")
+            ]
+        );
+
+        // Out of scope: the error code survives the wire; the send is on record.
+        c.update_replay_session(pb::UpdateReplaySessionRequest {
+            session: "probe".into(),
+            url: Some(format!("http://127.0.0.1:{}", port.wrapping_add(1).max(1))),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let err = send(&mut c).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(from_status(&err).code, ErrorCode::OutOfScope);
+
+        let g = c
+            .get_replay_session(pb::GetReplaySessionRequest {
+                session: "probe".into(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(g.sends.len(), 3);
+        assert_eq!(g.session.unwrap().request, b"GET /two HTTP/1.1\r\n\r\n");
+        assert!(
+            g.sends[2]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("out of scope")
+        );
+        let list = c
+            .list_replay_sessions(pb::ListReplaySessionsRequest {})
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(list.sessions.len(), 1);
+        assert!(list.sessions[0].request.is_empty());
+        assert_eq!(list.sessions[0].send_count, 3);
+
+        c.delete_replay_session(pb::DeleteReplaySessionRequest {
+            session: "probe".into(),
+        })
+        .await
+        .unwrap();
+        let err = c
+            .get_replay_session(pb::GetReplaySessionRequest {
+                session: "probe".into(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::NotFound);
+        let audit = c
+            .audit(pb::AuditRequest {
+                limit: 100,
+                verify: true,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        let actions: Vec<&str> = audit
+            .entries
+            .iter()
+            .map(|e| e.action.as_str())
+            .filter(|a| a.starts_with("replay."))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                "replay.create",
+                "replay.send",
+                "replay.update",
+                "replay.send",
+                "replay.update",
+                "replay.send",
+                "replay.delete"
+            ]
+        );
         one.finish().await;
     }
 }

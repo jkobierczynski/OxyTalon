@@ -18,6 +18,7 @@ oxytalon-core = { path = "crates/core" }
 oxytalon-api = { path = "crates/api" }
 oxytalon-http = { path = "crates/http" }
 oxytalon-proxy = { path = "crates/proxy" }
+oxytalon-replay = { path = "crates/replay" }
 
 anyhow = "1"
 bytes = "1"
@@ -25,6 +26,8 @@ h2 = "0.4"
 # Request and response types used by h2's API.
 http = "1"
 lz4_flex = "0.14"
+# Match-and-replace patterns (approved for phase 2): linear-time matching on bytes.
+regex = "1"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 # ring, not aws-lc-rs: no CMake or NASM needed, static musl builds stay simple.
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }

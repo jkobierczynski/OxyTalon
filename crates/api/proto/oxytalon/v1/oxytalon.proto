@@ -36,6 +36,42 @@ service OxyTalon {
   // One flow with its raw heads and bodies, each cut at a byte cap. Read a
   // large message in pieces by raising `offset`.
   rpc GetFlow(GetFlowRequest) returns (GetFlowReply);
+
+  // Intercept queue. Off when the daemon starts. When on, requests (and
+  // optionally responses) of flows matching the filter are held until
+  // forwarded or dropped. Turning it off, or stopping the daemon, forwards
+  // everything held unchanged.
+  rpc GetIntercept(GetInterceptRequest) returns (InterceptSettings);
+  rpc SetIntercept(InterceptSettings) returns (InterceptSettings);
+  rpc ListIntercepted(ListInterceptedRequest) returns (ListInterceptedReply);
+  rpc GetIntercepted(GetInterceptedRequest) returns (InterceptedItem);
+  // Forward a held message, unchanged or as edited raw bytes.
+  rpc ForwardIntercepted(ForwardInterceptedRequest) returns (InterceptedItem);
+  // Drop a held message; the proxy answers the client itself.
+  rpc DropIntercepted(DropInterceptedRequest) returns (InterceptedItem);
+
+  // Match-and-replace rules, applied in order to every proxied message.
+  rpc ListMatchReplaceRules(ListMatchReplaceRulesRequest) returns (MatchReplaceRules);
+  rpc AddMatchReplaceRule(MatchReplaceRuleSpec) returns (MatchReplaceRule);
+  // Replace a rule's settings (enable and disable included).
+  rpc UpdateMatchReplaceRule(UpdateMatchReplaceRuleRequest) returns (MatchReplaceRule);
+  rpc MoveMatchReplaceRule(MoveMatchReplaceRuleRequest) returns (MatchReplaceRules);
+  rpc DeleteMatchReplaceRule(DeleteMatchReplaceRuleRequest) returns (DeleteMatchReplaceRuleReply);
+
+  // Replay: named sessions holding a target, a raw request and its send
+  // history. `session` fields take a session name or its numeric id.
+  rpc CreateReplaySession(CreateReplaySessionRequest) returns (ReplaySessionReply);
+  rpc ListReplaySessions(ListReplaySessionsRequest) returns (ListReplaySessionsReply);
+  rpc GetReplaySession(GetReplaySessionRequest) returns (GetReplaySessionReply);
+  rpc UpdateReplaySession(UpdateReplaySessionRequest) returns (ReplaySessionReply);
+  rpc DeleteReplaySession(DeleteReplaySessionRequest) returns (ReplaySessionReply);
+  // Send the session's request exactly as written, through the scope-checked
+  // connector. Each send is recorded as a flow and audited. Out of scope is
+  // FAILED_PRECONDITION (`out_of_scope`) and is recorded too; connection
+  // errors and timeouts are not errors: the flow carries them.
+  rpc SendReplay(SendReplayRequest) returns (SendReplayReply);
+  // Line diff of the responses (or requests) of two flows.
+  rpc DiffFlows(DiffFlowsRequest) returns (DiffFlowsReply);
 }
 
 message StatusRequest {}
@@ -154,8 +190,27 @@ message Event {
     ProxyStarted proxy_started = 20;
     ProxyStopped proxy_stopped = 21;
     FlowRecorded flow_recorded = 15;
+    InterceptHeld intercept_held = 30;
+    InterceptReleased intercept_released = 31;
+    InterceptChanged intercept_changed = 32;
+    MatchReplaceChanged match_replace_changed = 33;
   }
 }
+message InterceptHeld {
+  uint64 id = 1;
+  // "request" or "response".
+  string direction = 2;
+  string method = 3;
+  string host = 4;
+  uint32 port = 5;
+  string target = 6;
+  string http_version = 7;
+}
+// action: "forwarded", "forwarded_edited", "dropped", or "abandoned" (the
+// client went away first). The event's actor is who decided.
+message InterceptReleased { uint64 id = 1; string action = 2; }
+message InterceptChanged { bool enabled = 1; optional string filter = 2; bool responses = 3; }
+message MatchReplaceChanged {}
 message EngagementOpened { int64 id = 1; string name = 2; }
 message WorkingScopeChanged {}
 // "absent", "present" or "unreadable".
@@ -257,6 +312,23 @@ message Flow {
   FlowMessage request = 17;
   // Unset when no response arrived.
   optional FlowMessage response = 18;
+  // The request as received from the client, when a hook stage changed it
+  // (`request` is then what was sent to the target).
+  optional FlowMessage original_request = 19;
+  // The response as received from the target, when a hook stage changed it.
+  optional FlowMessage original_response = 20;
+  // What the hook pipeline did, in order.
+  repeated HookEvent hooks = 21;
+}
+message HookEvent {
+  // "match_replace", "intercept" or "pipeline".
+  string stage = 1;
+  // For example "modified", "forwarded", "forwarded_edited", "dropped", "not_processed".
+  string action = 2;
+  // "request" or "response".
+  string direction = 3;
+  optional string actor = 4;
+  optional string detail = 5;
 }
 message TlsInfo {
   optional string sni = 1;
@@ -283,4 +355,219 @@ message Part {
   uint64 offset = 2;
   uint64 total_len = 3;
   bool truncated = 4;
+}
+
+message GetInterceptRequest {}
+message InterceptSettings {
+  bool enabled = 1;
+  // A flow query; only matching messages are held. Unset holds everything.
+  optional string filter = 2;
+  // Hold responses too.
+  bool responses = 3;
+}
+message ListInterceptedRequest {}
+message ListInterceptedReply { repeated InterceptedItem items = 1; }
+message GetInterceptedRequest { uint64 id = 1; }
+// A held message. `raw` is empty in listings.
+message InterceptedItem {
+  uint64 id = 1;
+  // "request" or "response".
+  string direction = 2;
+  string scheme = 3;
+  string host = 4;
+  uint32 port = 5;
+  string method = 6;
+  string target = 7;
+  // "HTTP/1.1": raw HTTP/1.x bytes. "HTTP/2": a rendered header block
+  // (`:method: GET` lines) and the DATA payload.
+  string http_version = 8;
+  optional uint32 status = 9;
+  int64 held_ms = 10;
+  // Head and body, exactly as they would be forwarded.
+  bytes raw = 11;
+  uint64 raw_len = 12;
+}
+message ForwardInterceptedRequest {
+  uint64 id = 1;
+  // Forward these bytes (head and body) instead. Audited, and recorded on
+  // the flow next to the original.
+  optional bytes raw = 2;
+  // With `raw`: set Content-Length to the edited body's length.
+  bool update_content_length = 3;
+}
+message DropInterceptedRequest { uint64 id = 1; }
+
+message ListMatchReplaceRulesRequest {}
+message MatchReplaceRules { repeated MatchReplaceRule rules = 1; }
+message MatchReplaceRuleSpec {
+  bool enabled = 1;
+  string name = 2;
+  // "request" or "response".
+  string direction = 3;
+  // "start_line" (HTTP/2: each pseudo-header line), "header" (the value of
+  // header_name), "header_line" (each header line; replaced by nothing it is
+  // removed), "head" (the whole head without its final empty line) or "body"
+  // (wire bytes).
+  string part = 4;
+  optional string header_name = 5;
+  // Pattern is a regex (`regex` crate syntax, `$1` in the replacement)
+  // instead of a literal.
+  bool regex = 6;
+  string pattern = 7;
+  string replacement = 8;
+  // A flow query: the rule applies only to matching flows.
+  optional string filter = 9;
+  // After a change, set Content-Length to the body length.
+  bool update_content_length = 10;
+}
+message MatchReplaceRule {
+  int64 id = 1;
+  // 1-based; rules apply in this order.
+  uint32 position = 2;
+  MatchReplaceRuleSpec spec = 3;
+}
+message UpdateMatchReplaceRuleRequest { int64 id = 1; MatchReplaceRuleSpec spec = 2; }
+message MoveMatchReplaceRuleRequest { int64 id = 1; uint32 position = 2; }
+message DeleteMatchReplaceRuleRequest { int64 id = 1; }
+message DeleteMatchReplaceRuleReply {}
+
+message ReplayTarget {
+  // "http" or "https".
+  string scheme = 1;
+  string host = 2;
+  uint32 port = 3;
+  // TLS server name sent instead of the host.
+  optional string sni = 4;
+  // "HTTP/1.0", "HTTP/1.1" or "HTTP/2".
+  string http_version = 5;
+}
+message ReplaySession {
+  int64 id = 1;
+  string name = 2;
+  ReplayTarget target = 3;
+  // The raw request. HTTP/1.x: sent byte for byte. HTTP/2: the header block
+  // as `name: value` lines, pseudo-headers first, a blank line, the body.
+  // Empty in listings.
+  bytes request = 4;
+  uint64 request_len = 5;
+  optional int64 source_flow_id = 6;
+  int64 created_ms = 7;
+  int64 updated_ms = 8;
+  uint64 send_count = 9;
+}
+message ReplaySend {
+  int64 flow_id = 1;
+  int64 sent_ms = 2;
+  optional uint32 status = 3;
+  optional int64 duration_ms = 4;
+  optional string error = 5;
+}
+message CreateReplaySessionRequest {
+  // Empty: "flow-ID" or "replay", with "-2", "-3"... added when taken.
+  // Otherwise 1-64 of A-Z a-z 0-9 . _ -, not only digits.
+  string name = 1;
+  oneof source {
+    // Copy this flow's target and request bytes.
+    int64 flow_id = 2;
+    RawReplaySource raw = 3;
+  }
+}
+message RawReplaySource {
+  // "https://host[:port]"; a path is ignored (the request holds the target).
+  string url = 1;
+  bytes request = 2;
+  optional string sni = 3;
+  // "HTTP/1.1" when unset.
+  optional string http_version = 4;
+}
+message ReplaySessionReply { ReplaySession session = 1; }
+message ListReplaySessionsRequest {}
+message ListReplaySessionsReply { repeated ReplaySession sessions = 1; }
+message GetReplaySessionRequest { string session = 1; }
+message GetReplaySessionReply {
+  ReplaySession session = 1;
+  // Oldest first.
+  repeated ReplaySend sends = 2;
+}
+// Unset fields are left as they are.
+message UpdateReplaySessionRequest {
+  string session = 1;
+  optional string name = 2;
+  optional bytes request = 3;
+  // New "scheme://host[:port]".
+  optional string url = 4;
+  // Empty clears the override.
+  optional string sni = 5;
+  optional string http_version = 6;
+}
+message DeleteReplaySessionRequest { string session = 1; }
+message SendReplayRequest {
+  string session = 1;
+  // Rewrite the value of each Content-Length header to the body length.
+  bool update_content_length = 2;
+  // 0 means 30 000; at most 600 000.
+  uint32 timeout_ms = 3;
+  // Cap on the returned response head and body, as in GetFlow.
+  uint32 max_bytes = 4;
+}
+message SendReplayReply {
+  int64 session_id = 1;
+  FlowSummary flow = 2;
+  // Unset when no response arrived (see flow.error).
+  optional FlowMessage response = 3;
+}
+
+message DiffFlowsRequest {
+  int64 a = 1;
+  int64 b = 2;
+  // Compare the requests instead of the responses.
+  bool request = 3;
+}
+message DiffFlowsReply {
+  int64 a = 1;
+  int64 b = 2;
+  // "request" or "response".
+  string side = 3;
+  bool identical = 4;
+  TextDiff head = 5;
+  BodyDiff body = 6;
+}
+message TextDiff {
+  bool identical = 1;
+  uint64 added = 2;
+  uint64 removed = 3;
+  repeated DiffHunk hunks = 4;
+  // Over 10 000 lines: the hunks stop there.
+  bool truncated = 5;
+}
+// Starts are 1-based line numbers in A and B, as in a unified diff; each
+// hunk has up to 3 unchanged lines around its changes.
+message DiffHunk {
+  uint64 a_start = 1;
+  uint64 a_len = 2;
+  uint64 b_start = 3;
+  uint64 b_len = 4;
+  repeated DiffLine lines = 5;
+}
+message DiffLine {
+  // "keep", "add" or "remove".
+  string op = 1;
+  // Without the line ending; invalid UTF-8 replaced.
+  string text = 2;
+}
+message BodyDiff {
+  oneof kind {
+    TextDiff text = 1;
+    // Either body is not text: a byte-level summary.
+    BinaryDiff binary = 2;
+  }
+  // Chunked framing was removed from both bodies before comparing.
+  bool dechunked = 3;
+}
+message BinaryDiff {
+  bool identical = 1;
+  uint64 a_len = 2;
+  uint64 b_len = 3;
+  uint64 common_prefix = 4;
+  uint64 common_suffix = 5;
 }

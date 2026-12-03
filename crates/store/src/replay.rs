@@ -1,0 +1,613 @@
+//! Replay sessions: a named request (raw bytes) with its target, and the
+//! history of its sends. Each send is a flow; `replay_sends` links them.
+//! Creating, changing and deleting a session, and every send, are audited.
+
+use oxytalon_model::{Error, ErrorCode, HttpVersion, Origin, Scheme};
+use rusqlite::{OptionalExtension, Row, params};
+use serde::Serialize;
+
+use crate::{Store, append_audit_tx, db_err, now_ms};
+
+pub(crate) const MIGRATION: &str = r#"
+CREATE TABLE replay_sessions (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    scheme        TEXT NOT NULL,
+    host          TEXT NOT NULL,
+    port          INTEGER NOT NULL,
+    sni           TEXT,
+    http_version  TEXT NOT NULL,
+    request       BLOB NOT NULL,
+    source_flow   INTEGER,
+    created_ms    INTEGER NOT NULL,
+    updated_ms    INTEGER NOT NULL
+);
+CREATE TABLE replay_sends (
+    id          INTEGER PRIMARY KEY,
+    session_id  INTEGER NOT NULL REFERENCES replay_sessions (id) ON DELETE CASCADE,
+    flow_id     INTEGER NOT NULL REFERENCES flows (id),
+    sent_ms     INTEGER NOT NULL
+);
+CREATE INDEX replay_sends_session ON replay_sends (session_id, id);
+"#;
+
+/// Longest session name.
+pub const SESSION_NAME_MAX: usize = 64;
+
+/// A session by id or by name. Names are never all digits, so a string of
+/// digits is always an id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionRef {
+    Id(i64),
+    Name(String),
+}
+
+impl SessionRef {
+    pub fn parse(s: &str) -> Result<Self, Error> {
+        let s = s.trim();
+        if s.is_empty() {
+            return Err(Error::invalid("name a replay session (its name or id)"));
+        }
+        Ok(match s.parse::<i64>() {
+            Ok(id) if s.bytes().all(|b| b.is_ascii_digit()) => SessionRef::Id(id),
+            _ => SessionRef::Name(s.to_string()),
+        })
+    }
+}
+
+impl std::fmt::Display for SessionRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SessionRef::Id(id) => write!(f, "{id}"),
+            SessionRef::Name(n) => f.write_str(n),
+        }
+    }
+}
+
+/// Check a session name: 1 to 64 of `A-Z a-z 0-9 . _ -`, not all digits.
+pub fn validate_session_name(name: &str) -> Result<(), Error> {
+    let ok = !name.is_empty()
+        && name.len() <= SESSION_NAME_MAX
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !name.bytes().all(|b| b.is_ascii_digit());
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::invalid(format!(
+            "invalid session name {name:?}: use 1-{SESSION_NAME_MAX} letters, digits, '.', '_' or '-', not only digits"
+        )))
+    }
+}
+
+/// Where a session's request goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionTarget {
+    pub scheme: Scheme,
+    pub host: String,
+    pub port: u16,
+    pub sni: Option<String>,
+    pub http_version: HttpVersion,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReplaySession {
+    pub id: i64,
+    pub name: String,
+    pub target: SessionTarget,
+    /// The request as raw bytes. Empty in listings; see `request_len`.
+    #[serde(skip)]
+    pub request: Vec<u8>,
+    pub request_len: u64,
+    /// The flow the session was created from.
+    pub source_flow: Option<i64>,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+    pub send_count: u64,
+}
+
+/// One send of a session: the flow it produced, with its outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReplaySend {
+    pub flow_id: i64,
+    pub sent_ms: i64,
+    pub status: Option<u16>,
+    pub duration_ms: Option<i64>,
+    pub error: Option<String>,
+}
+
+/// Changes to a session; `None` leaves a field as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplayUpdate {
+    pub name: Option<String>,
+    pub request: Option<Vec<u8>>,
+    pub target: Option<SessionTarget>,
+}
+
+fn scheme_from(s: &str) -> rusqlite::Result<Scheme> {
+    match s {
+        "http" => Ok(Scheme::Http),
+        "https" => Ok(Scheme::Https),
+        _ => Err(corrupt("scheme", s)),
+    }
+}
+
+fn version_from(s: &str) -> rusqlite::Result<HttpVersion> {
+    match s {
+        "HTTP/1.0" => Ok(HttpVersion::Http10),
+        "HTTP/1.1" => Ok(HttpVersion::Http11),
+        "HTTP/2" => Ok(HttpVersion::Http2),
+        _ => Err(corrupt("http version", s)),
+    }
+}
+
+fn corrupt(what: &str, v: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        0,
+        rusqlite::types::Type::Text,
+        format!("stored {what} {v:?} is not valid").into(),
+    )
+}
+
+const COLS: &str = "s.id, s.name, s.scheme, s.host, s.port, s.sni, s.http_version, \
+    s.source_flow, s.created_ms, s.updated_ms, length(s.request), \
+    (SELECT count(*) FROM replay_sends r WHERE r.session_id = s.id)";
+
+fn session(r: &Row<'_>) -> rusqlite::Result<ReplaySession> {
+    Ok(ReplaySession {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        target: SessionTarget {
+            scheme: scheme_from(&r.get::<_, String>(2)?)?,
+            host: r.get(3)?,
+            port: r.get(4)?,
+            sni: r.get(5)?,
+            http_version: version_from(&r.get::<_, String>(6)?)?,
+        },
+        request: Vec::new(),
+        source_flow: r.get(7)?,
+        created_ms: r.get(8)?,
+        updated_ms: r.get(9)?,
+        request_len: r.get::<_, i64>(10)?.max(0) as u64,
+        send_count: r.get::<_, i64>(11)?.max(0) as u64,
+    })
+}
+
+fn target_url(t: &SessionTarget) -> String {
+    let host = if t.host.contains(':') {
+        format!("[{}]", t.host)
+    } else {
+        t.host.clone()
+    };
+    format!("{}://{host}:{}", t.scheme.as_str(), t.port)
+}
+
+fn not_found(r: &SessionRef) -> Error {
+    Error::new(ErrorCode::NotFound, format!("no replay session {r}"))
+}
+
+fn name_taken(e: rusqlite::Error, name: &str) -> Error {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _)
+            if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+        {
+            Error::new(
+                ErrorCode::Conflict,
+                format!("a replay session named {name:?} already exists"),
+            )
+        }
+        e => db_err(e),
+    }
+}
+
+impl Store {
+    /// `base` if no session has that name, otherwise `base-2`, `base-3`, ...
+    pub fn unique_replay_name(&self, base: &str) -> Result<String, Error> {
+        let taken = |n: &str| -> Result<bool, Error> {
+            self.conn
+                .query_row("SELECT 1 FROM replay_sessions WHERE name = ?1", [n], |_| {
+                    Ok(())
+                })
+                .optional()
+                .map(|r| r.is_some())
+                .map_err(db_err)
+        };
+        if !taken(base)? {
+            return Ok(base.to_string());
+        }
+        for i in 2.. {
+            let n = format!("{base}-{i}");
+            if !taken(&n)? {
+                return Ok(n);
+            }
+        }
+        unreachable!("an unused name exists")
+    }
+
+    pub fn create_replay_session(
+        &mut self,
+        actor: &Origin,
+        name: &str,
+        target: &SessionTarget,
+        request: &[u8],
+        source_flow: Option<i64>,
+    ) -> Result<ReplaySession, Error> {
+        validate_session_name(name)?;
+        let now = now_ms();
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO replay_sessions (name, scheme, host, port, sni, http_version, request,
+                source_flow, created_ms, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+            params![
+                name,
+                target.scheme.as_str(),
+                target.host,
+                target.port,
+                target.sni,
+                target.http_version.as_str(),
+                request,
+                source_flow,
+                now
+            ],
+        )
+        .map_err(|e| name_taken(e, name))?;
+        let id = tx.last_insert_rowid();
+        append_audit_tx(
+            &tx,
+            actor,
+            "replay.create",
+            &serde_json::json!({
+                "session_id": id,
+                "name": name,
+                "target": target_url(target),
+                "http_version": target.http_version,
+                "source_flow": source_flow,
+                "request_len": request.len(),
+            }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        self.replay_session(&SessionRef::Id(id))
+    }
+
+    /// All sessions, oldest first, without their request bytes.
+    pub fn replay_sessions(&self) -> Result<Vec<ReplaySession>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {COLS} FROM replay_sessions s ORDER BY s.id"
+            ))
+            .map_err(db_err)?;
+        let rows = stmt.query_map([], session).map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// One session with its request bytes.
+    pub fn replay_session(&self, r: &SessionRef) -> Result<ReplaySession, Error> {
+        let (cond, arg) = match r {
+            SessionRef::Id(id) => ("s.id = ?1", rusqlite::types::Value::Integer(*id)),
+            SessionRef::Name(n) => ("s.name = ?1", rusqlite::types::Value::Text(n.clone())),
+        };
+        self.conn
+            .query_row(
+                &format!("SELECT {COLS}, s.request FROM replay_sessions s WHERE {cond}"),
+                [arg],
+                |row| {
+                    let mut s = session(row)?;
+                    s.request = row.get(12)?;
+                    Ok(s)
+                },
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| not_found(r))
+    }
+
+    /// A session's sends, oldest first.
+    pub fn replay_sends(&self, session_id: i64) -> Result<Vec<ReplaySend>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT r.flow_id, r.sent_ms, f.status, f.duration_ms, f.error
+                 FROM replay_sends r JOIN flows f ON f.id = r.flow_id
+                 WHERE r.session_id = ?1 ORDER BY r.id",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([session_id], |r| {
+                Ok(ReplaySend {
+                    flow_id: r.get(0)?,
+                    sent_ms: r.get(1)?,
+                    status: r.get(2)?,
+                    duration_ms: r.get(3)?,
+                    error: r.get(4)?,
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    pub fn update_replay_session(
+        &mut self,
+        actor: &Origin,
+        r: &SessionRef,
+        u: &ReplayUpdate,
+    ) -> Result<ReplaySession, Error> {
+        if let Some(n) = &u.name {
+            validate_session_name(n)?;
+        }
+        let before = self.replay_session(r)?;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let mut changed = Vec::new();
+        if let Some(n) = &u.name {
+            tx.execute(
+                "UPDATE replay_sessions SET name = ?1 WHERE id = ?2",
+                params![n, before.id],
+            )
+            .map_err(|e| name_taken(e, n))?;
+            changed.push("name");
+        }
+        if let Some(req) = &u.request {
+            tx.execute(
+                "UPDATE replay_sessions SET request = ?1 WHERE id = ?2",
+                params![req, before.id],
+            )
+            .map_err(db_err)?;
+            changed.push("request");
+        }
+        if let Some(t) = &u.target {
+            tx.execute(
+                "UPDATE replay_sessions SET scheme = ?1, host = ?2, port = ?3, sni = ?4,
+                    http_version = ?5 WHERE id = ?6",
+                params![
+                    t.scheme.as_str(),
+                    t.host,
+                    t.port,
+                    t.sni,
+                    t.http_version.as_str(),
+                    before.id
+                ],
+            )
+            .map_err(db_err)?;
+            changed.push("target");
+        }
+        tx.execute(
+            "UPDATE replay_sessions SET updated_ms = ?1 WHERE id = ?2",
+            params![now_ms(), before.id],
+        )
+        .map_err(db_err)?;
+        append_audit_tx(
+            &tx,
+            actor,
+            "replay.update",
+            &serde_json::json!({
+                "session_id": before.id,
+                "name": u.name.as_deref().unwrap_or(&before.name),
+                "previous_name": u.name.as_ref().map(|_| &before.name),
+                "changed": changed,
+                "target": u.target.as_ref().map(target_url),
+                "request_len": u.request.as_ref().map(Vec::len),
+            }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        self.replay_session(&SessionRef::Id(before.id))
+    }
+
+    /// Delete a session and its send links. The flows stay in history.
+    pub fn delete_replay_session(
+        &mut self,
+        actor: &Origin,
+        r: &SessionRef,
+    ) -> Result<ReplaySession, Error> {
+        let s = self.replay_session(r)?;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute("DELETE FROM replay_sessions WHERE id = ?1", [s.id])
+            .map_err(db_err)?;
+        append_audit_tx(
+            &tx,
+            actor,
+            "replay.delete",
+            &serde_json::json!({ "session_id": s.id, "name": s.name, "sends": s.send_count }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        Ok(s)
+    }
+
+    /// Link a send's flow to its session and audit the send. `result` is
+    /// `ok`, or the error code when the send did not complete.
+    pub fn record_replay_send(
+        &mut self,
+        actor: &Origin,
+        session: &ReplaySession,
+        flow_id: i64,
+        result: &str,
+    ) -> Result<(), Error> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO replay_sends (session_id, flow_id, sent_ms) VALUES (?1, ?2, ?3)",
+            params![session.id, flow_id, now_ms()],
+        )
+        .map_err(db_err)?;
+        append_audit_tx(
+            &tx,
+            actor,
+            "replay.send",
+            &serde_json::json!({
+                "session_id": session.id,
+                "name": session.name,
+                "flow_id": flow_id,
+                "target": target_url(&session.target),
+                "http_version": session.target.http_version,
+            }),
+            result,
+        )?;
+        tx.commit().map_err(db_err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxytalon_model::{CapturedMessage, NewFlow};
+
+    fn target() -> SessionTarget {
+        SessionTarget {
+            scheme: Scheme::Https,
+            host: "a.test".into(),
+            port: 443,
+            sni: None,
+            http_version: HttpVersion::Http11,
+        }
+    }
+
+    fn flow() -> NewFlow {
+        NewFlow {
+            origin: Origin::User("t".into()),
+            scheme: Scheme::Https,
+            host: "a.test".into(),
+            port: 443,
+            ip: None,
+            http_version: HttpVersion::Http11,
+            method: "GET".into(),
+            target: "/".into(),
+            request: CapturedMessage {
+                head: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
+                ..Default::default()
+            },
+            response: None,
+            status: None,
+            started_ms: 1,
+            ttfb_ms: None,
+            duration_ms: Some(5),
+            tls: None,
+            error: Some("refused".into()),
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn session_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let me = Origin::User("t".into());
+        let raw = b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n";
+
+        assert_eq!(s.unique_replay_name("login").unwrap(), "login");
+        let a = s
+            .create_replay_session(&me, "login", &target(), raw, Some(7))
+            .unwrap();
+        assert_eq!(
+            (a.id, a.name.as_str(), a.request_len),
+            (1, "login", raw.len() as u64)
+        );
+        assert_eq!(a.request, raw);
+        assert_eq!(a.source_flow, Some(7));
+        assert_eq!(s.unique_replay_name("login").unwrap(), "login-2");
+        let e = s
+            .create_replay_session(&me, "login", &target(), raw, None)
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Conflict);
+        for bad in ["", "12", "has space", &"x".repeat(65)] {
+            let e = s
+                .create_replay_session(&me, bad, &target(), raw, None)
+                .unwrap_err();
+            assert_eq!(e.code, ErrorCode::InvalidArgument, "{bad:?}");
+        }
+        s.create_replay_session(&me, "other", &target(), b"x", None)
+            .unwrap();
+
+        // By name or id; digits are always an id.
+        assert_eq!(SessionRef::parse("12").unwrap(), SessionRef::Id(12));
+        assert_eq!(
+            SessionRef::parse("v2").unwrap(),
+            SessionRef::Name("v2".into())
+        );
+        assert_eq!(s.replay_session(&SessionRef::Id(1)).unwrap().name, "login");
+        assert_eq!(
+            s.replay_session(&SessionRef::Name("nope".into()))
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+
+        // Edit, rename, retarget.
+        let mut t = target();
+        t.port = 8443;
+        t.http_version = HttpVersion::Http2;
+        let u = s
+            .update_replay_session(
+                &me,
+                &SessionRef::Name("login".into()),
+                &ReplayUpdate {
+                    name: Some("login-v2".into()),
+                    request: Some(b"POST / HTTP/1.1\r\n\r\n".to_vec()),
+                    target: Some(t.clone()),
+                },
+            )
+            .unwrap();
+        assert_eq!(u.name, "login-v2");
+        assert_eq!(u.request, b"POST / HTTP/1.1\r\n\r\n");
+        assert_eq!(u.target, t);
+        let e = s
+            .update_replay_session(
+                &me,
+                &SessionRef::Id(1),
+                &ReplayUpdate {
+                    name: Some("other".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Conflict);
+
+        // Sends link flows; the listing counts them.
+        let f = s.insert_flow(&flow()).unwrap();
+        s.record_replay_send(&me, &u, f.0, "out_of_scope").unwrap();
+        let sends = s.replay_sends(u.id).unwrap();
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0].flow_id, f.0);
+        assert_eq!(sends[0].error.as_deref(), Some("refused"));
+        let list = s.replay_sessions().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].send_count, 1);
+        assert!(list[0].request.is_empty(), "listings leave out the bytes");
+
+        // Delete drops the session and its links, not the flow.
+        let d = s
+            .delete_replay_session(&me, &SessionRef::Name("login-v2".into()))
+            .unwrap();
+        assert_eq!(d.id, 1);
+        assert!(s.replay_sends(1).unwrap().is_empty());
+        assert_eq!(s.replay_sessions().unwrap().len(), 1);
+        assert!(s.flow_reader().unwrap().flow(f.0).is_ok());
+
+        let actions: Vec<(String, String)> = s
+            .audit_entries(20)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.action, e.result))
+            .collect();
+        let replay: Vec<(&str, &str)> = actions
+            .iter()
+            .filter(|(a, _)| a.starts_with("replay."))
+            .map(|(a, r)| (a.as_str(), r.as_str()))
+            .collect();
+        assert_eq!(
+            replay,
+            [
+                ("replay.create", "ok"),
+                ("replay.create", "ok"),
+                ("replay.update", "ok"),
+                ("replay.send", "out_of_scope"),
+                ("replay.delete", "ok"),
+            ]
+        );
+        s.verify_audit().unwrap();
+    }
+}

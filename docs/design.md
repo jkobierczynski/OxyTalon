@@ -175,12 +175,12 @@ A Cargo workspace. The rule: `core` crates know nothing about any interface, and
 | `oxytalon-model` | Flow, finding, scope and job types; API schema; error types |
 | `oxytalon-net` | Scope-checked connector, DNS, TLS, upstream proxies |
 | `oxytalon-http` | Tolerant HTTP/1.1 codec, HTTP/2 framing, WebSocket, raw and parsed views |
-| `oxytalon-proxy` | Listeners, CA and certificate minting, hook pipeline, intercept queue |
+| `oxytalon-proxy` | Listeners, CA and certificate minting, hook pipeline (stage interface; scope is checked around it, not in it) |
 | `oxytalon-store` | SQLite schema and migrations, blob store, full-text index, query language |
 | `oxytalon-replay`, `-fuzz`, `-scan`, `-crawl`, `-auth` | One crate per tool, each a library over `net`, `http` and `store` |
 | `oxytalon-workflow` | Workflow graph model and interpreter |
 | `oxytalon-plugin` | WebAssembly host, capability manifest, plugin interface definition |
-| `oxytalon-core` | Wires the above together: job manager, event bus, policy, audit log |
+| `oxytalon-core` | Wires the above together: job manager, event bus, policy, audit log, hook stages (match-and-replace, intercept queue) |
 | `oxytalon-api` | gRPC services, event streams, auth |
 | `oxytalon-mcp` | MCP tool definitions mapped onto the API |
 | `oxytalon-agent` | Built-in agent loop, provider adapters, context shaping, notebook |

@@ -7,7 +7,8 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use oxytalon_model::{
-    CapturedMessage, Error, ErrorCode, FlowId, HttpVersion, NewFlow, Origin, Scheme, TlsInfo,
+    CapturedMessage, Error, ErrorCode, FlowId, HookEvent, HttpVersion, NewFlow, Origin, Scheme,
+    TlsInfo,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -69,6 +70,26 @@ CREATE VIRTUAL TABLE flows_fts USING fts5 (
 );
 "#;
 
+/// Phase 2: what the hook pipeline did. `orig_*` hold the message as
+/// received when a stage changed it (the regular columns hold what was sent
+/// on); `hooks_json` is the list of [`HookEvent`]s.
+pub(crate) const MIGRATION_HOOKS: &str = r#"
+ALTER TABLE flows ADD COLUMN orig_req_head BLOB;
+ALTER TABLE flows ADD COLUMN orig_req_body_len INTEGER;
+ALTER TABLE flows ADD COLUMN orig_req_body_hash TEXT;
+ALTER TABLE flows ADD COLUMN orig_req_body_truncated INTEGER;
+ALTER TABLE flows ADD COLUMN orig_resp_head BLOB;
+ALTER TABLE flows ADD COLUMN orig_resp_body_len INTEGER;
+ALTER TABLE flows ADD COLUMN orig_resp_body_hash TEXT;
+ALTER TABLE flows ADD COLUMN orig_resp_body_truncated INTEGER;
+ALTER TABLE flows ADD COLUMN hooks_json TEXT;
+CREATE TABLE match_replace_rules (
+    id          INTEGER PRIMARY KEY,
+    position    INTEGER NOT NULL,
+    rule_json   TEXT NOT NULL
+);
+"#;
+
 /// One row of a flow listing. Text fields are cut to [`SUMMARY_TEXT_MAX`]
 /// bytes; `truncated` says whether any was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -126,6 +147,12 @@ pub struct FlowRecord {
     pub error: Option<String>,
     pub request: StoredMessage,
     pub response: Option<StoredMessage>,
+    /// The request as received, when a hook stage changed it.
+    pub original_request: Option<StoredMessage>,
+    /// The response as received, when a hook stage changed it.
+    pub original_response: Option<StoredMessage>,
+    /// What the hook pipeline did, in order.
+    pub hooks: Vec<HookEvent>,
 }
 
 /// Which page of results to return.
@@ -203,7 +230,7 @@ fn is_text_type(ct: &str) -> bool {
 
 /// Whether a body goes into the full-text index: text-like content type (or
 /// none, and the body is clean UTF-8), no content encoding, at most [`FTS_BODY_MAX`].
-fn indexable(head: &[u8], ct: Option<&str>, body: &[u8]) -> bool {
+pub(crate) fn indexable(head: &[u8], ct: Option<&str>, body: &[u8]) -> bool {
     if body.is_empty() || body.len() > FTS_BODY_MAX {
         return false;
     }
@@ -251,6 +278,24 @@ impl Store {
             .as_ref()
             .map(|m| prepare(&blobs, m))
             .transpose()?;
+        fn original<'m>(
+            blobs: &BlobStore,
+            m: Option<&'m CapturedMessage>,
+        ) -> Result<Option<(&'m CapturedMessage, Option<String>)>, Error> {
+            m.map(|m| {
+                let hash = (!m.body.is_empty())
+                    .then(|| blobs.put(&m.body))
+                    .transpose()?;
+                Ok((m, hash))
+            })
+            .transpose()
+        }
+        let orig_req = original(&blobs, f.original_request.as_ref())?;
+        let orig_resp = original(&blobs, f.original_response.as_ref())?;
+        let hooks = (!f.hooks.is_empty())
+            .then(|| serde_json::to_string(&f.hooks))
+            .transpose()
+            .map_err(|e| Error::internal(e.to_string()))?;
         let tls = f.tls.as_ref();
         let tx = self.conn.transaction().map_err(db_err)?;
         tx.execute(
@@ -258,9 +303,13 @@ impl Store {
                 status, started_ms, ttfb_ms, duration_ms, tls, tls_sni, tls_version, tls_cipher,
                 tls_alpn, error, req_head, req_content_type, req_body_len, req_body_hash,
                 req_body_truncated, req_body_indexed, has_response, resp_head, resp_content_type,
-                resp_body_len, resp_body_hash, resp_body_truncated, resp_body_indexed)
+                resp_body_len, resp_body_hash, resp_body_truncated, resp_body_indexed,
+                orig_req_head, orig_req_body_len, orig_req_body_hash, orig_req_body_truncated,
+                orig_resp_head, orig_resp_body_len, orig_resp_body_hash, orig_resp_body_truncated,
+                hooks_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
+                ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
+                ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41)",
             params![
                 f.origin.to_string(),
                 f.scheme.as_str(),
@@ -294,6 +343,15 @@ impl Store {
                 resp.as_ref().and_then(|r| r.hash.as_deref()),
                 resp.as_ref().is_some_and(|r| r.msg.body_truncated),
                 resp.as_ref().is_some_and(|r| r.text.is_some()),
+                orig_req.as_ref().map(|(m, _)| &m.head),
+                orig_req.as_ref().map(|(m, _)| m.body.len() as i64),
+                orig_req.as_ref().and_then(|(_, h)| h.as_deref()),
+                orig_req.as_ref().map(|(m, _)| m.body_truncated),
+                orig_resp.as_ref().map(|(m, _)| &m.head),
+                orig_resp.as_ref().map(|(m, _)| m.body.len() as i64),
+                orig_resp.as_ref().and_then(|(_, h)| h.as_deref()),
+                orig_resp.as_ref().map(|(m, _)| m.body_truncated),
+                hooks,
             ],
         )
         .map_err(db_err)?;
@@ -374,6 +432,20 @@ fn len(r: &Row<'_>, i: usize) -> rusqlite::Result<u64> {
     Ok(r.get::<_, i64>(i)?.max(0) as u64)
 }
 
+/// An `orig_*` message starting at column `i`, if one was stored.
+fn original(r: &Row<'_>, i: usize) -> rusqlite::Result<Option<StoredMessage>> {
+    let Some(head) = r.get::<_, Option<Vec<u8>>>(i)? else {
+        return Ok(None);
+    };
+    Ok(Some(StoredMessage {
+        content_type: content_type(&head),
+        head,
+        body_len: r.get::<_, Option<i64>>(i + 1)?.unwrap_or(0).max(0) as u64,
+        body_hash: r.get(i + 2)?,
+        body_truncated: r.get::<_, Option<bool>>(i + 3)?.unwrap_or(false),
+    }))
+}
+
 fn parse_origin(s: &str) -> Origin {
     match s.split_once(':') {
         Some(("user", n)) => Origin::User(n.into()),
@@ -421,7 +493,9 @@ impl FlowReader {
                     status, started_ms, ttfb_ms, duration_ms, tls, tls_sni, tls_version, tls_cipher,
                     tls_alpn, error, req_head, req_content_type, req_body_len, req_body_hash,
                     req_body_truncated, has_response, resp_head, resp_content_type, resp_body_len,
-                    resp_body_hash, resp_body_truncated
+                    resp_body_hash, resp_body_truncated, orig_req_head, orig_req_body_len,
+                    orig_req_body_hash, orig_req_body_truncated, orig_resp_head,
+                    orig_resp_body_len, orig_resp_body_hash, orig_resp_body_truncated, hooks_json
                  FROM flows WHERE id = ?1",
                 [id],
                 |r| {
@@ -485,6 +559,14 @@ impl FlowReader {
                                 })
                             })
                             .transpose()?,
+                        original_request: original(r, 31)?,
+                        original_response: original(r, 35)?,
+                        hooks: match r.get::<_, Option<String>>(39)? {
+                            Some(j) => {
+                                serde_json::from_str(&j).map_err(|_| corrupt("hooks", &j))?
+                            }
+                            None => Vec::new(),
+                        },
                     })
                 },
             )
@@ -663,6 +745,9 @@ mod tests {
                 alpn: Some("http/1.1".into()),
             }),
             error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
         }
     }
 
@@ -745,6 +830,36 @@ mod tests {
         assert_eq!(list[0].response_body_len, Some(11));
         assert_eq!(list[1].response_body_len, None);
         assert_eq!(list[1].error.as_deref(), Some("connection refused"));
+    }
+
+    #[test]
+    fn original_messages_and_hooks_round_trip() {
+        let (_dir, mut s) = store();
+        let mut f = flow("a.test", "/", Some(200), Some(("text/plain", b"sent")));
+        f.original_request = Some(msg(
+            "GET /orig HTTP/1.1\r\nContent-Type: text/x\r\n\r\n",
+            b"orig",
+        ));
+        f.hooks = vec![HookEvent {
+            stage: "intercept".into(),
+            action: "forwarded_edited".into(),
+            direction: "request".into(),
+            actor: Some(Origin::User("t".into())),
+            detail: None,
+        }];
+        let id = s.insert_flow(&f).unwrap();
+        let plain = s.insert_flow(&flow("a.test", "/", None, None)).unwrap();
+        let r = s.flow_reader().unwrap();
+        let got = r.flow(id.0).unwrap();
+        let orig = got.original_request.unwrap();
+        assert_eq!(orig.head, f.original_request.as_ref().unwrap().head);
+        assert_eq!(orig.content_type.as_deref(), Some("text/x"));
+        assert_eq!(r.body(orig.body_hash.as_deref()).unwrap(), b"orig");
+        assert_eq!(orig.body_len, 4);
+        assert!(got.original_response.is_none());
+        assert_eq!(got.hooks, f.hooks);
+        let got = r.flow(plain.0).unwrap();
+        assert!(got.original_request.is_none() && got.hooks.is_empty());
     }
 
     #[test]
@@ -853,6 +968,13 @@ mod tests {
 
     fn corpus() -> (tempfile::TempDir, Store) {
         let (dir, mut s) = store();
+        for f in &corpus_flows() {
+            s.insert_flow(f).unwrap();
+        }
+        (dir, s)
+    }
+
+    fn corpus_flows() -> Vec<NewFlow> {
         let big = {
             let mut b = vec![b'x'; FTS_BODY_MAX + 10];
             b.extend_from_slice(b"needle-in-big");
@@ -903,10 +1025,149 @@ mod tests {
                 Some(("text/plain", b"it's 100% _done_")),
             ),
         ];
-        for f in &flows {
+        flows
+    }
+
+    /// The in-memory evaluator used by the hook pipeline gives the same
+    /// answers as the SQL compiler.
+    #[test]
+    fn in_memory_evaluation_agrees_with_sql() {
+        let (_dir, s) = corpus();
+        let r = s.flow_reader().unwrap();
+        let mut flows = corpus_flows();
+        // 7: a JSON request body, no Content-Type on the response, IPv6.
+        let mut f = flow(
+            "API.Acme.test",
+            "http://api.acme.test:8080/x?q=[a]*b",
+            Some(302),
+            Some(("", b"plain words here")),
+        );
+        f.request.body = b"{\"user\":\"Admin\"}".to_vec();
+        f.request.head = b"POST /x HTTP/1.1\r\nContent-Type: application/json\r\n\r\n".to_vec();
+        f.ip = Some("::1".parse().unwrap());
+        f.origin = Origin::Agent("recon".into());
+        f.scheme = Scheme::Http;
+        f.response.as_mut().unwrap().head = b"HTTP/1.1 302 Found\r\nLocation: /\r\n\r\n".to_vec();
+        flows.push(f);
+        // 8: no ip, gzip-encoded text response (never indexed).
+        let mut f = flow(
+            "gz.test",
+            "/",
+            Some(200),
+            Some(("text/html", b"zipped words")),
+        );
+        f.ip = None;
+        f.response.as_mut().unwrap().head =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n\r\n"
+                .to_vec();
+        flows.push(f);
+        let mut s = s;
+        for f in &flows[6..] {
             s.insert_flow(f).unwrap();
         }
-        (dir, s)
+        let queries = [
+            "",
+            "id=3",
+            "id!=3",
+            "id>=5 AND id<8",
+            "host:api.acme.test",
+            "host:API.ACME.TEST",
+            "host:*.acme.test",
+            "host:*acme*",
+            "host:*.test",
+            "host:a*e*t",
+            "host:*cme.t*",
+            "host=*.acme.test",
+            "host~ACME",
+            "host!~acme",
+            "status>=500",
+            "status>200",
+            "status<300",
+            "status<=200",
+            "status:404",
+            "status=302",
+            "status!=200",
+            "NOT status=200",
+            "port=8443",
+            "port!=443",
+            "method:POST",
+            "method:post",
+            "method~pos",
+            "scheme:HTTPS",
+            "scheme=http",
+            "path:/login",
+            "path=/q",
+            "path=/x",
+            "path:/x?*",
+            "path~\"\"",
+            "target~next=",
+            "target:*[a]*",
+            "target:*?q=*",
+            "target~\"%_\"",
+            "origin:user:tester",
+            "origin:agent:*",
+            "origin=agent:recon",
+            "ip:93.184.*",
+            "ip=::1",
+            "ip!=::1",
+            "ip~\"\"",
+            "content_type:application/json",
+            "content_type:text/*",
+            "content_type!~text",
+            "content_type=\"\"",
+            "error~timeout",
+            "error!~timeout",
+            "error:*",
+            "error=\"\"",
+            "resp.body~\"stack trace\"",
+            "resp.body~\"STACK TRACE: null\"",
+            "resp.body!~\"stack trace\"",
+            "NOT resp.body~\"stack trace\"",
+            "resp.body~needle-in-big",
+            "resp.body~pn",
+            "resp.body~\"\"",
+            "resp.body!~\"\"",
+            "req.body~x",
+            "req.body~admin",
+            "req.head~\"session=abc\"",
+            "req.head~\"Host: db.\"",
+            "req.head!~\"\"",
+            "resp.head~\"image/png\"",
+            "resp.head!~png",
+            "resp.head~\"\"",
+            "resp.head~http",
+            "welcome",
+            "\"stack trace\"",
+            "needle-in-big",
+            "acme",
+            "admin",
+            "zipped",
+            "words",
+            "location",
+            "\"\"",
+            "db.internal timeout",
+            "host:cdn.acme.test OR status=500 AND path:/v1/err",
+            "(host:cdn.acme.test OR status=500) path:/v1/err",
+            "host:*.acme.test AND status>=500 AND resp.body~\"stack trace\"",
+            "resp.body~\"stack trace\" OR error~timeout",
+            "NOT (resp.body~stack OR host:*.acme.test)",
+            "NOT (NOT status=200 OR NOT words)",
+        ];
+        for q in queries {
+            let parsed = Query::parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
+            let in_memory: Vec<i64> = flows
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (i as i64 + 1, f))
+                .filter(|(id, f)| parsed.matches_flow(Some(*id), f))
+                .map(|(id, _)| id)
+                .collect();
+            assert_eq!(in_memory, ids(&r, q), "{q}");
+        }
+        // Before it is stored a flow has no id: `id` conditions are false.
+        let f = &flows[0];
+        assert!(!Query::parse("id>0").unwrap().matches_flow(None, f));
+        assert!(Query::parse("id!=1").unwrap().matches_flow(None, f));
     }
 
     #[test]

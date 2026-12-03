@@ -1,10 +1,15 @@
 //! Conversions between core types and the wire schema.
 
+use oxytalon_core::replay::{
+    BodyDiff, DiffSide, FlowDiff, LineOp, ReplaySend, ReplaySendResult, ReplaySession, TextDiff,
+};
 use oxytalon_core::{
-    EngagementInfo, Event, EventKind, FlowDetail, FlowPage, FlowSummary, MessageDetail, Part,
+    EngagementInfo, Event, EventKind, FlowDetail, FlowPage, FlowSummary, HeldItem,
+    InterceptSettings, MatchKind, MatchReplaceRule, MessageDetail, Part, RuleDirection, RulePart,
+    RuleSpec,
 };
 use oxytalon_model::scope::SystemScope;
-use oxytalon_model::{Error, Rule, Scope, ScopeLayers};
+use oxytalon_model::{Error, HttpVersion, Rule, Scope, ScopeLayers};
 use oxytalon_net::AddressDecision;
 
 use crate::pb;
@@ -95,6 +100,36 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         EventKind::ProxyStarted { listen } => Kind::ProxyStarted(pb::ProxyStarted { listen }),
         EventKind::ProxyStopped => Kind::ProxyStopped(pb::ProxyStopped {}),
         EventKind::ShuttingDown => Kind::ShuttingDown(pb::ShuttingDown {}),
+        EventKind::InterceptHeld {
+            id,
+            direction,
+            method,
+            host,
+            port,
+            target,
+            http_version,
+        } => Kind::InterceptHeld(pb::InterceptHeld {
+            id,
+            direction,
+            method,
+            host,
+            port: port.into(),
+            target,
+            http_version,
+        }),
+        EventKind::InterceptReleased { id, action } => {
+            Kind::InterceptReleased(pb::InterceptReleased { id, action })
+        }
+        EventKind::InterceptChanged {
+            enabled,
+            filter,
+            responses,
+        } => Kind::InterceptChanged(pb::InterceptChanged {
+            enabled,
+            filter,
+            responses,
+        }),
+        EventKind::MatchReplaceChanged => Kind::MatchReplaceChanged(pb::MatchReplaceChanged {}),
         EventKind::FlowRecorded {
             id,
             method,
@@ -191,6 +226,236 @@ pub fn flow_detail_to_pb(d: FlowDetail) -> pb::Flow {
         error: f.error,
         request: Some(message_to_pb(d.request)),
         response: d.response.map(message_to_pb),
+        original_request: d.original_request.map(message_to_pb),
+        original_response: d.original_response.map(message_to_pb),
+        hooks: f
+            .hooks
+            .into_iter()
+            .map(|h| pb::HookEvent {
+                stage: h.stage,
+                action: h.action,
+                direction: h.direction,
+                actor: h.actor.map(|a| a.to_string()),
+                detail: h.detail,
+            })
+            .collect(),
+    }
+}
+
+pub fn intercept_settings_to_pb(s: InterceptSettings) -> pb::InterceptSettings {
+    pb::InterceptSettings {
+        enabled: s.enabled,
+        filter: s.filter,
+        responses: s.responses,
+    }
+}
+
+pub fn intercept_settings_from_pb(s: pb::InterceptSettings) -> InterceptSettings {
+    InterceptSettings {
+        enabled: s.enabled,
+        filter: s.filter,
+        responses: s.responses,
+    }
+}
+
+pub fn held_item_to_pb(i: HeldItem) -> pb::InterceptedItem {
+    pb::InterceptedItem {
+        id: i.id,
+        direction: i.direction,
+        scheme: i.scheme,
+        host: i.host,
+        port: i.port.into(),
+        method: i.method,
+        target: i.target,
+        http_version: i.http_version,
+        status: i.status.map(u32::from),
+        held_ms: i.held_ms,
+        raw: i.raw,
+        raw_len: i.raw_len,
+    }
+}
+
+fn enum_text<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn enum_from<T: serde::de::DeserializeOwned>(
+    what: &str,
+    v: &str,
+    allowed: &str,
+) -> Result<T, Error> {
+    serde_json::from_value(serde_json::Value::String(v.to_string()))
+        .map_err(|_| Error::invalid(format!("{what} must be one of {allowed}, not {v:?}")))
+}
+
+pub fn rule_spec_to_pb(s: RuleSpec) -> pb::MatchReplaceRuleSpec {
+    pb::MatchReplaceRuleSpec {
+        enabled: s.enabled,
+        name: s.name,
+        direction: enum_text(&s.direction),
+        part: enum_text(&s.part),
+        header_name: s.header_name,
+        regex: s.match_kind == MatchKind::Regex,
+        pattern: s.pattern,
+        replacement: s.replacement,
+        filter: s.filter,
+        update_content_length: s.update_content_length,
+    }
+}
+
+pub fn rule_spec_from_pb(s: pb::MatchReplaceRuleSpec) -> Result<RuleSpec, Error> {
+    Ok(RuleSpec {
+        enabled: s.enabled,
+        name: s.name,
+        direction: enum_from::<RuleDirection>("direction", &s.direction, "request, response")?,
+        part: enum_from::<RulePart>(
+            "part",
+            &s.part,
+            "start_line, header, header_line, head, body",
+        )?,
+        header_name: s.header_name,
+        match_kind: if s.regex {
+            MatchKind::Regex
+        } else {
+            MatchKind::Literal
+        },
+        pattern: s.pattern,
+        replacement: s.replacement,
+        filter: s.filter,
+        update_content_length: s.update_content_length,
+    })
+}
+
+pub fn rule_to_pb(r: MatchReplaceRule) -> pb::MatchReplaceRule {
+    pb::MatchReplaceRule {
+        id: r.id,
+        position: r.position,
+        spec: Some(rule_spec_to_pb(r.spec)),
+    }
+}
+
+pub fn rules_to_pb(rules: Vec<MatchReplaceRule>) -> pb::MatchReplaceRules {
+    pb::MatchReplaceRules {
+        rules: rules.into_iter().map(rule_to_pb).collect(),
+    }
+}
+
+/// `HTTP/1.0`, `HTTP/1.1` or `HTTP/2` (also `1.0`, `1.1`, `2`, `h2`, any case).
+pub fn http_version_from_str(s: &str) -> Result<HttpVersion, Error> {
+    let v = s.trim().to_ascii_uppercase();
+    match v.strip_prefix("HTTP/").unwrap_or(&v) {
+        "1.0" => Ok(HttpVersion::Http10),
+        "1.1" => Ok(HttpVersion::Http11),
+        "2" | "2.0" | "H2" => Ok(HttpVersion::Http2),
+        _ => Err(Error::invalid(format!(
+            "invalid HTTP version {s:?}: use HTTP/1.1 or HTTP/2"
+        ))),
+    }
+}
+
+pub fn replay_session_to_pb(s: ReplaySession) -> pb::ReplaySession {
+    pb::ReplaySession {
+        id: s.id,
+        name: s.name,
+        target: Some(pb::ReplayTarget {
+            scheme: s.target.scheme.as_str().into(),
+            host: s.target.host,
+            port: s.target.port.into(),
+            sni: s.target.sni,
+            http_version: s.target.http_version.as_str().into(),
+        }),
+        request: s.request,
+        request_len: s.request_len,
+        source_flow_id: s.source_flow,
+        created_ms: s.created_ms,
+        updated_ms: s.updated_ms,
+        send_count: s.send_count,
+    }
+}
+
+pub fn replay_send_to_pb(s: ReplaySend) -> pb::ReplaySend {
+    pb::ReplaySend {
+        flow_id: s.flow_id,
+        sent_ms: s.sent_ms,
+        status: s.status.map(u32::from),
+        duration_ms: s.duration_ms,
+        error: s.error,
+    }
+}
+
+pub fn send_result_to_pb(r: ReplaySendResult) -> pb::SendReplayReply {
+    pb::SendReplayReply {
+        session_id: r.session_id,
+        flow: Some(flow_summary_to_pb(r.flow)),
+        response: r.response.map(message_to_pb),
+    }
+}
+
+fn text_diff_to_pb(d: TextDiff) -> pb::TextDiff {
+    pb::TextDiff {
+        identical: d.identical,
+        added: d.added as u64,
+        removed: d.removed as u64,
+        hunks: d
+            .hunks
+            .into_iter()
+            .map(|h| pb::DiffHunk {
+                a_start: h.a_start as u64,
+                a_len: h.a_len as u64,
+                b_start: h.b_start as u64,
+                b_len: h.b_len as u64,
+                lines: h
+                    .lines
+                    .into_iter()
+                    .map(|l| pb::DiffLine {
+                        op: match l.op {
+                            LineOp::Keep => "keep",
+                            LineOp::Add => "add",
+                            LineOp::Remove => "remove",
+                        }
+                        .into(),
+                        text: l.text,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        truncated: d.truncated,
+    }
+}
+
+pub fn flow_diff_to_pb(d: FlowDiff) -> pb::DiffFlowsReply {
+    let (kind, dechunked) = match d.diff.body {
+        BodyDiff::Text { diff, dechunked } => {
+            (pb::body_diff::Kind::Text(text_diff_to_pb(diff)), dechunked)
+        }
+        BodyDiff::Binary(b) => (
+            pb::body_diff::Kind::Binary(pb::BinaryDiff {
+                identical: b.identical,
+                a_len: b.a_len as u64,
+                b_len: b.b_len as u64,
+                common_prefix: b.common_prefix as u64,
+                common_suffix: b.common_suffix as u64,
+            }),
+            false,
+        ),
+    };
+    pb::DiffFlowsReply {
+        a: d.a,
+        b: d.b,
+        side: match d.side {
+            DiffSide::Request => "request",
+            DiffSide::Response => "response",
+        }
+        .into(),
+        identical: d.diff.identical,
+        head: Some(text_diff_to_pb(d.diff.head)),
+        body: Some(pb::BodyDiff {
+            kind: Some(kind),
+            dechunked,
+        }),
     }
 }
 
