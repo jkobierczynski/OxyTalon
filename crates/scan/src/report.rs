@@ -1,0 +1,746 @@
+//! Reports over findings: Markdown, a self-contained HTML file, JSON and
+//! SARIF 2.1.0. Hand-written: every value from the target or the store is
+//! escaped for its format ([`escape_html`], [`escape_md`]); JSON and SARIF
+//! go through serde_json. Evidence excerpts are redacted again here, so a
+//! report never holds a secret in full even if a stored excerpt did.
+
+use std::fmt::Write as _;
+
+use oxytalon_model::{FindingStatus, Severity};
+use oxytalon_store::Finding;
+use serde::Serialize;
+use serde_json::json;
+
+use crate::redact::redact_secrets;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    Markdown,
+    Html,
+    Json,
+    Sarif,
+}
+
+impl Format {
+    pub fn parse(s: &str) -> Result<Self, oxytalon_model::Error> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "md" | "markdown" => Ok(Format::Markdown),
+            "html" => Ok(Format::Html),
+            "json" => Ok(Format::Json),
+            "sarif" => Ok(Format::Sarif),
+            other => Err(oxytalon_model::Error::invalid(format!(
+                "unknown report format {other:?}; use md, html, json or sarif"
+            ))),
+        }
+    }
+
+    pub fn media_type(self) -> &'static str {
+        match self {
+            Format::Markdown => "text/markdown; charset=utf-8",
+            Format::Html => "text/html; charset=utf-8",
+            Format::Json => "application/json",
+            Format::Sarif => "application/sarif+json",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Markdown => "md",
+            Format::Html => "html",
+            Format::Json => "json",
+            Format::Sarif => "sarif",
+        }
+    }
+}
+
+/// The audit log's hash chain, checked when the report was made.
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditCheck {
+    pub ok: bool,
+    /// Entries checked (when ok).
+    pub entries: u64,
+    /// Why it failed (when not ok).
+    pub error: Option<String>,
+}
+
+/// Everything a report shows.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReportInput {
+    pub tool_version: String,
+    pub project: String,
+    pub engagement: Option<String>,
+    pub engagement_opened_ms: Option<i64>,
+    /// One line per scope layer and rule.
+    pub scope: Vec<String>,
+    pub generated_ms: i64,
+    pub generated_by: String,
+    /// Human-readable filters applied (empty: all findings).
+    pub filters: Vec<String>,
+    pub audit: AuditCheck,
+    /// Most severe first.
+    pub findings: Vec<Finding>,
+}
+
+/// Render a report.
+pub fn render(input: &ReportInput, format: Format) -> String {
+    match format {
+        Format::Markdown => markdown(input),
+        Format::Html => html(input),
+        Format::Json => serde_json::to_string_pretty(&json_report(input)).unwrap_or_default(),
+        Format::Sarif => serde_json::to_string_pretty(&sarif(input)).unwrap_or_default(),
+    }
+}
+
+/// `2026-12-03 14:05:09 UTC`.
+pub fn utc(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// RFC 3339 (`2026-12-03T14:05:09Z`), for SARIF.
+pub fn rfc3339(ms: i64) -> String {
+    utc(ms).replace(" UTC", "Z").replacen(' ', "T", 1)
+}
+
+/// Days since 1970-01-01 to (year, month, day); Howard Hinnant's algorithm.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Escape text for HTML element content and quoted attribute values.
+pub fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 16);
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            // Control characters other than tab and newline are shown, not passed on.
+            c if c.is_control() && c != '\n' && c != '\t' => {
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Escape text for Markdown prose (inline HTML included: `<` becomes `&lt;`).
+pub fn escape_md(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 16);
+    for c in s.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '\\' | '`' | '*' | '_' | '[' | ']' | '(' | ')' | '#' | '|' | '!' | '{' | '}' | '~' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' | '\r' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A fenced code block that the content cannot close.
+fn md_code(s: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for c in s.chars() {
+        if c == '`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat((longest + 1).max(3));
+    let body: String = s.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect();
+    format!("{fence}text\n{body}\n{fence}")
+}
+
+fn excerpt(f: &Finding) -> String {
+    redact_secrets(&f.evidence.excerpt).into_owned()
+}
+
+fn counts(findings: &[Finding]) -> [usize; 5] {
+    let mut c = [0; 5];
+    for f in findings {
+        c[f.severity.rank() as usize] += 1;
+    }
+    c
+}
+
+fn summary_line(input: &ReportInput) -> String {
+    let c = counts(&input.findings);
+    Severity::ALL
+        .iter()
+        .rev()
+        .map(|s| format!("{} {}", c[s.rank() as usize], s.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn audit_line(a: &AuditCheck) -> String {
+    if a.ok {
+        format!("verified: hash chain intact over {} entries", a.entries)
+    } else {
+        format!(
+            "FAILED: {}",
+            a.error.as_deref().unwrap_or("the hash chain does not verify")
+        )
+    }
+}
+
+fn status_label(s: FindingStatus) -> &'static str {
+    match s {
+        FindingStatus::Open => "open",
+        FindingStatus::Confirmed => "confirmed",
+        FindingStatus::FalsePositive => "false positive",
+        FindingStatus::Fixed => "fixed",
+    }
+}
+
+fn markdown(r: &ReportInput) -> String {
+    let mut o = String::new();
+    let title = r.engagement.as_deref().unwrap_or("(no engagement)");
+    let _ = writeln!(o, "# OxyTalon findings report: {}\n", escape_md(title));
+    let _ = writeln!(o, "| | |\n| --- | --- |");
+    let _ = writeln!(o, "| Engagement | {} |", escape_md(title));
+    if let Some(ms) = r.engagement_opened_ms {
+        let _ = writeln!(o, "| Engagement opened | {} |", utc(ms));
+    }
+    let _ = writeln!(o, "| Generated | {} by {} |", utc(r.generated_ms), escape_md(&r.generated_by));
+    let _ = writeln!(o, "| Tool | OxyTalon {} |", escape_md(&r.tool_version));
+    let _ = writeln!(o, "| Audit log | {} |", escape_md(&audit_line(&r.audit)));
+    let _ = writeln!(
+        o,
+        "| Filters | {} |",
+        if r.filters.is_empty() { "none (all findings)".to_string() } else { escape_md(&r.filters.join("; ")) }
+    );
+    let _ = writeln!(o, "| Findings | {} ({}) |\n", r.findings.len(), summary_line(r));
+    let _ = writeln!(o, "## Scope\n");
+    if r.scope.is_empty() {
+        let _ = writeln!(o, "No scope recorded.\n");
+    }
+    for line in &r.scope {
+        let _ = writeln!(o, "- {}", escape_md(line));
+    }
+    let _ = writeln!(o, "\n## Summary\n\n| # | Severity | Status | Finding | URL | Seen |\n| --- | --- | --- | --- | --- | --- |");
+    for f in &r.findings {
+        let _ = writeln!(
+            o,
+            "| {} | {} | {} | {} | {} | {} |",
+            f.id,
+            f.severity.as_str(),
+            status_label(f.status),
+            escape_md(&f.title),
+            escape_md(&f.url),
+            f.occurrences
+        );
+    }
+    let _ = writeln!(o, "\n## Findings\n");
+    for f in &r.findings {
+        let _ = writeln!(o, "### {}. {}\n", f.id, escape_md(&f.title));
+        let _ = writeln!(o, "- **Severity:** {} (confidence {})", f.severity.as_str(), f.confidence.as_str());
+        let _ = writeln!(o, "- **Status:** {}{}", status_label(f.status), f.status_by.as_deref().map(|b| format!(" (by {})", escape_md(b))).unwrap_or_default());
+        if let Some(n) = &f.status_note {
+            let _ = writeln!(o, "- **Note:** {}", escape_md(n));
+        }
+        let _ = writeln!(o, "- **Check:** `{}`", f.check_id.replace('`', ""));
+        let _ = writeln!(o, "- **URL:** {}", escape_md(&f.url));
+        if let Some(p) = &f.param {
+            let _ = writeln!(o, "- **Parameter:** {}", escape_md(p));
+        }
+        let _ = writeln!(
+            o,
+            "- **Occurrences:** {} (flows {}-{}), first seen {}, last updated {}\n",
+            f.occurrences,
+            f.first_flow_id.unwrap_or(0),
+            f.last_flow_id.unwrap_or(0),
+            utc(f.created_ms),
+            utc(f.updated_ms)
+        );
+        let _ = writeln!(o, "{}\n", escape_md(&f.description));
+        let _ = writeln!(
+            o,
+            "**Evidence** (flow {}, {}):\n\n{}\n",
+            f.evidence.flow_id.unwrap_or(0),
+            f.evidence.location.as_str(),
+            md_code(&excerpt(f))
+        );
+        let _ = writeln!(o, "**Remediation:** {}\n", escape_md(&f.remediation));
+    }
+    o
+}
+
+const CSS: &str = "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:1100px;margin:2em auto;padding:0 1em;color:#1b1f24;line-height:1.45}\
+h1{font-size:1.6em}h2{border-bottom:1px solid #d0d7de;padding-bottom:.2em;margin-top:1.6em}\
+table{border-collapse:collapse;width:100%;margin:.5em 0}td,th{border:1px solid #d0d7de;padding:.3em .5em;text-align:left;vertical-align:top}th{background:#f6f8fa}\
+pre{background:#f6f8fa;border:1px solid #d0d7de;padding:.6em;white-space:pre-wrap;word-break:break-all;font-size:.9em}\
+.sev{display:inline-block;padding:0 .5em;border-radius:.6em;color:#fff;font-weight:600;font-size:.85em}\
+.critical{background:#7d1a1a}.high{background:#c62828}.medium{background:#d9730d}.low{background:#2f6fb5}.info{background:#6b7280}\
+.finding{border:1px solid #d0d7de;border-radius:6px;padding:.2em 1em 1em;margin:1em 0}.bad{color:#c62828;font-weight:600}.ok{color:#1a7f37;font-weight:600}\
+dl{display:grid;grid-template-columns:max-content auto;gap:.2em 1em}dt{font-weight:600}dd{margin:0}";
+
+fn html(r: &ReportInput) -> String {
+    let e = escape_html;
+    let mut o = String::new();
+    let title = r.engagement.as_deref().unwrap_or("(no engagement)");
+    let _ = write!(
+        o,
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n\
+         <meta name=\"referrer\" content=\"no-referrer\">\n\
+         <title>OxyTalon findings report: {}</title>\n<style>{CSS}</style>\n</head>\n<body>\n",
+        e(title)
+    );
+    let _ = writeln!(o, "<h1>OxyTalon findings report: {}</h1>", e(title));
+    let _ = writeln!(o, "<table>");
+    let row = |o: &mut String, k: &str, v: &str| {
+        let _ = writeln!(o, "<tr><th>{}</th><td>{}</td></tr>", e(k), v);
+    };
+    row(&mut o, "Engagement", &e(title));
+    if let Some(ms) = r.engagement_opened_ms {
+        row(&mut o, "Engagement opened", &e(&utc(ms)));
+    }
+    row(&mut o, "Generated", &e(&format!("{} by {}", utc(r.generated_ms), r.generated_by)));
+    row(&mut o, "Tool", &e(&format!("OxyTalon {}", r.tool_version)));
+    row(
+        &mut o,
+        "Audit log",
+        &format!(
+            "<span class=\"{}\">{}</span>",
+            if r.audit.ok { "ok" } else { "bad" },
+            e(&audit_line(&r.audit))
+        ),
+    );
+    row(
+        &mut o,
+        "Filters",
+        &e(&if r.filters.is_empty() { "none (all findings)".to_string() } else { r.filters.join("; ") }),
+    );
+    row(&mut o, "Findings", &e(&format!("{} ({})", r.findings.len(), summary_line(r))));
+    let _ = writeln!(o, "</table>\n<h2>Scope</h2>");
+    if r.scope.is_empty() {
+        let _ = writeln!(o, "<p>No scope recorded.</p>");
+    } else {
+        let _ = writeln!(o, "<ul>");
+        for line in &r.scope {
+            let _ = writeln!(o, "<li>{}</li>", e(line));
+        }
+        let _ = writeln!(o, "</ul>");
+    }
+    let _ = writeln!(
+        o,
+        "<h2>Summary</h2>\n<table>\n<tr><th>#</th><th>Severity</th><th>Status</th><th>Finding</th><th>URL</th><th>Seen</th></tr>"
+    );
+    for f in &r.findings {
+        let _ = writeln!(
+            o,
+            "<tr><td><a href=\"#f{id}\">{id}</a></td><td><span class=\"sev {s}\">{s}</span></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            e(status_label(f.status)),
+            e(&f.title),
+            e(&f.url),
+            f.occurrences,
+            id = f.id,
+            s = f.severity.as_str(),
+        );
+    }
+    let _ = writeln!(o, "</table>\n<h2>Findings</h2>");
+    for f in &r.findings {
+        let _ = writeln!(
+            o,
+            "<div class=\"finding\" id=\"f{}\">\n<h3>{}. {} <span class=\"sev {s}\">{s}</span></h3>\n<dl>",
+            f.id,
+            f.id,
+            e(&f.title),
+            s = f.severity.as_str()
+        );
+        let dl = |o: &mut String, k: &str, v: String| {
+            let _ = writeln!(o, "<dt>{}</dt><dd>{}</dd>", e(k), e(&v));
+        };
+        dl(&mut o, "Status", match &f.status_by {
+            Some(b) => format!("{} (by {b})", status_label(f.status)),
+            None => status_label(f.status).to_string(),
+        });
+        if let Some(n) = &f.status_note {
+            dl(&mut o, "Note", n.clone());
+        }
+        dl(&mut o, "Confidence", f.confidence.as_str().to_string());
+        dl(&mut o, "Check", f.check_id.clone());
+        dl(&mut o, "URL", f.url.clone());
+        if let Some(p) = &f.param {
+            dl(&mut o, "Parameter", p.clone());
+        }
+        dl(
+            &mut o,
+            "Occurrences",
+            format!(
+                "{} (flows {}-{}), first seen {}",
+                f.occurrences,
+                f.first_flow_id.unwrap_or(0),
+                f.last_flow_id.unwrap_or(0),
+                utc(f.created_ms)
+            ),
+        );
+        let _ = writeln!(o, "</dl>\n<p>{}</p>", e(&f.description));
+        let _ = writeln!(
+            o,
+            "<p><strong>Evidence</strong> (flow {}, {}):</p>\n<pre>{}</pre>",
+            f.evidence.flow_id.unwrap_or(0),
+            e(f.evidence.location.as_str()),
+            e(&excerpt(f))
+        );
+        let _ = writeln!(o, "<p><strong>Remediation:</strong> {}</p>\n</div>", e(&f.remediation));
+    }
+    let _ = writeln!(o, "</body>\n</html>");
+    o
+}
+
+fn finding_json(f: &Finding) -> serde_json::Value {
+    let mut v = serde_json::to_value(f).unwrap_or_default();
+    if let Some(ev) = v.get_mut("evidence").and_then(|e| e.get_mut("excerpt")) {
+        *ev = json!(excerpt(f));
+    }
+    v
+}
+
+fn json_report(r: &ReportInput) -> serde_json::Value {
+    let c = counts(&r.findings);
+    json!({
+        "report": {
+            "tool": "OxyTalon",
+            "tool_version": r.tool_version,
+            "project": r.project,
+            "engagement": r.engagement,
+            "engagement_opened_ms": r.engagement_opened_ms,
+            "scope": r.scope,
+            "generated_ms": r.generated_ms,
+            "generated": utc(r.generated_ms),
+            "generated_by": r.generated_by,
+            "filters": r.filters,
+            "audit": r.audit,
+            "counts": Severity::ALL.iter().map(|s| (s.as_str().to_string(), json!(c[s.rank() as usize]))).collect::<serde_json::Map<_, _>>(),
+        },
+        "findings": r.findings.iter().map(finding_json).collect::<Vec<_>>(),
+    })
+}
+
+fn sarif_level(s: Severity) -> &'static str {
+    match s {
+        Severity::Critical | Severity::High => "error",
+        Severity::Medium => "warning",
+        Severity::Low | Severity::Info => "note",
+    }
+}
+
+/// GitHub's numeric `security-severity` (0-10).
+fn security_severity(s: Severity) -> &'static str {
+    match s {
+        Severity::Critical => "9.5",
+        Severity::High => "8.0",
+        Severity::Medium => "5.5",
+        Severity::Low => "3.0",
+        Severity::Info => "0.0",
+    }
+}
+
+fn sarif(r: &ReportInput) -> serde_json::Value {
+    // One rule per check, in order of first appearance.
+    let mut rules: Vec<&Finding> = Vec::new();
+    for f in &r.findings {
+        if !rules.iter().any(|x| x.check_id == f.check_id) {
+            rules.push(f);
+        }
+    }
+    let rule_index = |id: &str| rules.iter().position(|x| x.check_id == id).unwrap_or(0);
+    let rules_json: Vec<_> = rules
+        .iter()
+        .map(|f| {
+            json!({
+                "id": f.check_id,
+                "name": f.check_id,
+                "shortDescription": { "text": f.title },
+                "fullDescription": { "text": f.description },
+                "help": { "text": f.remediation },
+                "defaultConfiguration": { "level": sarif_level(f.severity) },
+                "properties": { "tags": ["security"], "security-severity": security_severity(f.severity) },
+            })
+        })
+        .collect();
+    let results: Vec<_> = r
+        .findings
+        .iter()
+        .map(|f| {
+            let mut result = json!({
+                "ruleId": f.check_id,
+                "ruleIndex": rule_index(&f.check_id),
+                "level": sarif_level(f.severity),
+                "kind": if f.status == FindingStatus::Fixed { "pass" } else { "fail" },
+                "message": { "text": format!("{} at {}", f.title, f.url) },
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": f.url },
+                        "region": { "snippet": { "text": excerpt(f) } },
+                    },
+                    "logicalLocations": [{ "name": f.host, "kind": "host" }],
+                }],
+                "partialFingerprints": { "oxytalon/finding/v1": format!("{}|{}|{}|{}", f.check_id, f.host, f.path, f.param.as_deref().unwrap_or("")) },
+                "properties": {
+                    "findingId": f.id,
+                    "severity": f.severity.as_str(),
+                    "confidence": f.confidence.as_str(),
+                    "status": f.status.as_str(),
+                    "occurrences": f.occurrences,
+                    "evidenceFlowId": f.evidence.flow_id,
+                    "evidenceLocation": f.evidence.location.as_str(),
+                    "security-severity": security_severity(f.severity),
+                },
+            });
+            if f.status == FindingStatus::FalsePositive {
+                result["suppressions"] = json!([{
+                    "kind": "external",
+                    "status": "accepted",
+                    "justification": f.status_note.clone().unwrap_or_else(|| "marked false positive".into()),
+                }]);
+            }
+            result
+        })
+        .collect();
+    json!({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "OxyTalon",
+                    "version": r.tool_version,
+                    "semanticVersion": r.tool_version,
+                    "informationUri": "https://github.com/jkobierczynski/OxyTalon",
+                    "rules": rules_json,
+                }
+            },
+            "invocations": [{
+                "executionSuccessful": true,
+                "endTimeUtc": rfc3339(r.generated_ms),
+            }],
+            "results": results,
+            "properties": {
+                "engagement": r.engagement,
+                "scope": r.scope,
+                "filters": r.filters,
+                "audit": r.audit,
+                "generatedBy": r.generated_by,
+            },
+        }],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxytalon_model::{Confidence, Dedup, Evidence, Location};
+
+    const XSS: &str = "<script>alert(1)</script>\"><img src=x onerror=alert(2)>";
+
+    fn finding(id: i64, sev: Severity, check: &str) -> Finding {
+        Finding {
+            id,
+            check_id: check.into(),
+            title: format!("Title {XSS}"),
+            severity: sev,
+            confidence: Confidence::High,
+            scheme: "https".into(),
+            host: "www.acme.test".into(),
+            port: 443,
+            path: "/a".into(),
+            param: Some(format!("p{XSS}")),
+            url: format!("https://www.acme.test/a?{XSS}"),
+            dedup: Dedup::Path,
+            description: format!("desc {XSS}"),
+            remediation: format!("fix `it` {XSS}"),
+            evidence: Evidence {
+                flow_id: Some(7),
+                location: Location::ResponseBody,
+                start: Some(1),
+                end: Some(2),
+                excerpt: format!("```\n{XSS}\nkey AKIAIOSFODNN7EXAMPLE"),
+            },
+            status: FindingStatus::FalsePositive,
+            status_by: Some("user:t".into()),
+            status_ms: Some(1),
+            status_note: Some(format!("note {XSS}")),
+            raised_by: "system".into(),
+            occurrences: 3,
+            first_flow_id: Some(7),
+            last_flow_id: Some(9),
+            created_ms: 1_796_300_000_000,
+            updated_ms: 1_796_300_000_000,
+        }
+    }
+
+    fn input() -> ReportInput {
+        ReportInput {
+            tool_version: "0.1.0".into(),
+            project: "/p".into(),
+            engagement: Some(format!("acme {XSS}")),
+            engagement_opened_ms: Some(0),
+            scope: vec![format!("engagement allow host=*.acme.test {XSS}")],
+            generated_ms: 1_796_300_000_000,
+            generated_by: "user:t".into(),
+            filters: vec![],
+            audit: AuditCheck { ok: true, entries: 12, error: None },
+            findings: vec![
+                finding(2, Severity::High, "secret-in-response"),
+                finding(1, Severity::Low, "hsts"),
+                finding(3, Severity::Info, "hsts"),
+            ],
+        }
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(utc(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(utc(951_782_400_000), "2000-02-29 00:00:00 UTC");
+        assert_eq!(rfc3339(1_796_300_000_000), "2026-12-03T12:13:20Z");
+    }
+
+    #[test]
+    fn html_is_self_contained_and_inert() {
+        let h = render(&input(), Format::Html);
+        assert!(h.starts_with("<!DOCTYPE html>"));
+        // Nothing from the data becomes markup: every tag is one of the
+        // template's, and none carries an event handler.
+        const TAGS: &[&str] = &[
+            "!doctype", "html", "head", "meta", "title", "style", "body", "h1", "h2", "h3", "table",
+            "tr", "th", "td", "ul", "li", "a", "span", "div", "dl", "dt", "dd", "p", "pre", "strong",
+        ];
+        for tag in h.split('<').skip(1) {
+            let tag = &tag[..tag.find('>').expect("every < is a closed tag")];
+            let name = tag.trim_start_matches('/').split([' ', '>']).next().unwrap().to_ascii_lowercase();
+            assert!(TAGS.contains(&name.as_str()), "unexpected tag <{tag}>");
+            assert!(
+                !tag.split_whitespace().any(|w| w.to_ascii_lowercase().starts_with("on") && w.contains('=')),
+                "event handler in <{tag}>"
+            );
+        }
+        assert!(h.contains("&lt;script&gt;alert(1)&lt;/script&gt;&quot;&gt;&lt;img src=x onerror=alert(2)&gt;"));
+        // No external assets.
+        for needle in ["src=\"http", "href=\"http", "<link", "@import", "url("] {
+            assert!(!h.contains(needle), "{needle}");
+        }
+        assert!(h.contains("default-src 'none'"));
+        // Secrets are redacted even if a stored excerpt held one.
+        assert!(!h.contains("AKIAIOSFODNN7EXAMPLE"));
+        assert!(h.contains("verified: hash chain intact over 12 entries"));
+        assert!(h.contains("1 high, 0 medium, 1 low, 1 info") || h.contains("0 critical, 1 high"));
+        assert_eq!(escape_html("a<b>&\"'"), "a&lt;b&gt;&amp;&quot;&#39;");
+        assert_eq!(escape_html("\u{1b}[31m"), "\\u{1b}[31m");
+    }
+
+    #[test]
+    fn markdown_escapes_and_fences() {
+        let m = render(&input(), Format::Markdown);
+        // Outside code blocks (which renderers show as text) no markup.
+        let mut in_code = None::<String>;
+        for line in m.lines() {
+            match &in_code {
+                Some(f) if line == f => in_code = None,
+                Some(_) => continue,
+                None if line.starts_with("```") => {
+                    in_code = Some(line.trim_end_matches("text").to_string());
+                    continue;
+                }
+                None => {}
+            }
+            assert!(!line.contains('<'), "markup outside a code block: {line}");
+        }
+        assert!(m.contains("&lt;script&gt;"));
+        // The excerpt holds ``` itself; the fence is longer.
+        assert!(m.contains("````text\n```\n"), "{m}");
+        assert!(!m.contains("AKIAIOSFODNN7EXAMPLE"));
+        assert!(m.contains("## Scope") && m.contains("Audit log | verified"));
+        assert_eq!(escape_md("a|b*c_[x](y)"), "a\\|b\\*c\\_\\[x\\]\\(y\\)");
+    }
+
+    #[test]
+    fn json_report() {
+        let v: serde_json::Value = serde_json::from_str(&render(&input(), Format::Json)).unwrap();
+        assert_eq!(v["report"]["audit"]["ok"], true);
+        assert_eq!(v["report"]["counts"]["high"], 1);
+        assert_eq!(v["findings"].as_array().unwrap().len(), 3);
+        assert_eq!(v["findings"][0]["status"], "false_positive");
+        assert!(!v.to_string().contains("AKIAIOSFODNN7EXAMPLE"));
+    }
+
+    /// The required parts of SARIF 2.1.0 (sarifLog, run, tool, toolComponent,
+    /// result, message, location, reportingDescriptor) and their enums.
+    #[test]
+    fn sarif_shape() {
+        let v: serde_json::Value = serde_json::from_str(&render(&input(), Format::Sarif)).unwrap();
+        assert_eq!(v["version"], "2.1.0");
+        assert!(v["$schema"].as_str().unwrap().contains("sarif-2.1.0"));
+        let runs = v["runs"].as_array().expect("runs is an array");
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        let driver = &run["tool"]["driver"];
+        assert!(driver["name"].is_string(), "toolComponent.name is required");
+        let rules = driver["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 2, "one rule per check");
+        for r in rules {
+            assert!(r["id"].is_string(), "reportingDescriptor.id is required");
+            assert!(["none", "note", "warning", "error"].contains(&r["defaultConfiguration"]["level"].as_str().unwrap()));
+            assert!(r["shortDescription"]["text"].is_string());
+        }
+        let results = run["results"].as_array().unwrap();
+        assert_eq!(results.len(), 3);
+        for res in results {
+            assert!(res["message"]["text"].is_string(), "result.message.text is required");
+            assert!(["none", "note", "warning", "error"].contains(&res["level"].as_str().unwrap()));
+            assert!(["notApplicable", "pass", "fail", "review", "open", "informational"].contains(&res["kind"].as_str().unwrap()));
+            let idx = res["ruleIndex"].as_u64().unwrap() as usize;
+            assert_eq!(rules[idx]["id"], res["ruleId"], "ruleIndex points at ruleId");
+            let loc = &res["locations"][0]["physicalLocation"];
+            assert!(loc["artifactLocation"]["uri"].is_string());
+            assert!(!loc["region"]["snippet"]["text"].as_str().unwrap().contains("AKIAIOSFODNN7EXAMPLE"));
+            let sup = &res["suppressions"][0];
+            assert!(["inSource", "external"].contains(&sup["kind"].as_str().unwrap()));
+            assert!(["accepted", "underReview", "rejected"].contains(&sup["status"].as_str().unwrap()));
+        }
+        assert_eq!(results[0]["level"], "error");
+        assert_eq!(results[1]["level"], "note");
+        assert_eq!(run["invocations"][0]["executionSuccessful"], true);
+        assert_eq!(run["invocations"][0]["endTimeUtc"], "2026-12-03T12:13:20Z");
+    }
+
+    #[test]
+    fn failed_audit_is_shown() {
+        let mut i = input();
+        i.audit = AuditCheck { ok: false, entries: 0, error: Some("audit log chain breaks at entry 4".into()) };
+        assert!(render(&i, Format::Html).contains("<span class=\"bad\">FAILED: audit log chain breaks at entry 4</span>"));
+        assert!(render(&i, Format::Markdown).contains("FAILED: audit log chain breaks at entry 4"));
+    }
+}

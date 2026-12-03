@@ -3202,6 +3202,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-scan"
+version = "0.1.0"
+dependencies = [
+ "oxytalon-model",
+ "oxytalon-store",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "oxytalon-store"
 version = "0.1.0"
 dependencies = [
