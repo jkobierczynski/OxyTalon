@@ -24,7 +24,7 @@ jobs:
           # sshd serves for `ssh -L ...:/remote/daemon.sock`) and echoes, naming the socket path.
           @'
           import asyncio, asyncssh, sys
-          class Echo(asyncssh.SSHUnixSession):
+          class Echo(asyncssh.SSHUNIXSession):
               def __init__(self, path): self.path = path
               def connection_made(self, chan): self.chan = chan
               def data_received(self, data, datatype):
@@ -63,8 +63,18 @@ jobs:
             $s.ReadTimeout = 5000; $buf = New-Object byte[] 256; $n = $s.Read($buf,0,256)
             "TCP local side reply: " + [Text.Encoding]::ASCII.GetString($buf,0,$n); $c.Close()
           }
-          Try-Forward "unix-local" "$env:RUNNER_TEMP\fwd.sock:/home/u/proj/run/daemon.sock" {
+          Set-Location $env:RUNNER_TEMP
+          Try-Forward "unix-local" "./fwd.sock:/home/u/proj/run/daemon.sock" {
             "local unix socket file exists: " + (Test-Path "$env:RUNNER_TEMP\fwd.sock")
+            Get-Item "$env:RUNNER_TEMP\fwd.sock" -ErrorAction SilentlyContinue | Format-List Name,Attributes,LinkType | Out-String
+            # Connect with .NET's AF_UNIX support (Windows 10 1803+).
+            $sock = New-Object System.Net.Sockets.Socket([System.Net.Sockets.AddressFamily]::Unix, [System.Net.Sockets.SocketType]::Stream, [System.Net.Sockets.ProtocolType]::Unspecified)
+            $sock.Connect((New-Object System.Net.Sockets.UnixDomainSocketEndPoint("$env:RUNNER_TEMP\fwd.sock")))
+            $null = $sock.Send([Text.Encoding]::ASCII.GetBytes("ping")); $sock.ReceiveTimeout = 5000
+            $buf = New-Object byte[] 256; $n = $sock.Receive($buf); "AF_UNIX local side reply: " + [Text.Encoding]::ASCII.GetString($buf,0,$n); $sock.Close()
+          }
+          Try-Forward "pipe-local-slashes" "//./pipe/oxyfwd2:/home/u/proj/run/daemon.sock" {
+            "local pipe exists: " + [bool](Get-ChildItem \\.\pipe\ | Where-Object Name -eq 'oxyfwd2')
           }
           Try-Forward "pipe-local" "\\.\pipe\oxyfwd:/home/u/proj/run/daemon.sock" {
             "local pipe exists: " + [bool](Get-ChildItem \\.\pipe\ | Where-Object Name -eq 'oxyfwd')
