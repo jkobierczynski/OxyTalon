@@ -351,6 +351,49 @@ pub fn size(n: u64) -> String {
     }
 }
 
+// ---- Decoded views ------------------------------------------------------
+
+/// A message with its decoded body in place of the raw one, for the
+/// "Decoded" toggle. Without a decoded body (the daemon was not asked, or
+/// is older) the message is returned unchanged.
+pub fn decoded_message(m: pb::FlowMessage) -> pb::FlowMessage {
+    match m.decoded_body.clone() {
+        Some(body) if m.decoding.is_some() => pb::FlowMessage {
+            body: Some(body),
+            ..m
+        },
+        _ => m,
+    }
+}
+
+/// What decoding did, for a label next to the view: `decoded: gzip undone`.
+pub fn decoding_label(d: &pb::Decoding) -> String {
+    let mut s = if d.undone.is_empty() {
+        "decoded: no coding to undo".to_string()
+    } else {
+        format!("decoded: {} undone", d.undone.join(", "))
+    };
+    if !d.remaining.is_empty() {
+        s.push_str(&format!(" · still encoded: {}", d.remaining.join(", ")));
+    }
+    if d.limited {
+        s.push_str(" · cut at the decode limit");
+    }
+    for n in &d.notes {
+        s.push_str(&format!(" · {n}"));
+    }
+    s
+}
+
+/// The bytes the intercept editor shows: as held, or with the body decoded.
+pub fn held_bytes(item: &pb::InterceptedItem, decoded: bool) -> &[u8] {
+    if decoded && item.decoding.is_some() {
+        &item.decoded_raw
+    } else {
+        &item.raw
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,6 +14,8 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
+use oxytalon_http::decode::{DecodeLimits, Decoded, decode_message};
+
 use crate::blob::BlobStore;
 use crate::query::{self, Atom, Bytes, Compiled, Query, Side};
 use crate::{DB_FILE, Store, db_err};
@@ -88,6 +90,24 @@ CREATE TABLE match_replace_rules (
     position    INTEGER NOT NULL,
     rule_json   TEXT NOT NULL
 );
+"#;
+
+/// Phase 2: decoded bodies for search. When undoing chunked framing or a
+/// content coding changes a body, `*_decoded_len` is set and the decoded
+/// body goes in the blob store too (`*_decoded_hash`, unset when empty);
+/// `*_decoding` is the [`DecodeInfo`] as JSON. Body search and the full-text
+/// index use the decoded body; the raw body stays what is shown and sent.
+/// `decoded` is 0 for flows stored before this migration, until
+/// [`Store::reindex_decoded`] has processed them.
+pub(crate) const MIGRATION_DECODED: &str = r#"
+ALTER TABLE flows ADD COLUMN req_decoded_len INTEGER;
+ALTER TABLE flows ADD COLUMN req_decoded_hash TEXT;
+ALTER TABLE flows ADD COLUMN req_decoding TEXT;
+ALTER TABLE flows ADD COLUMN resp_decoded_len INTEGER;
+ALTER TABLE flows ADD COLUMN resp_decoded_hash TEXT;
+ALTER TABLE flows ADD COLUMN resp_decoding TEXT;
+ALTER TABLE flows ADD COLUMN decoded INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX flows_not_decoded ON flows (id) WHERE decoded = 0;
 "#;
 
 /// One row of a flow listing. Text fields are cut to [`SUMMARY_TEXT_MAX`]
@@ -231,12 +251,11 @@ fn is_text_type(ct: &str) -> bool {
 }
 
 /// Whether a body goes into the full-text index: text-like content type (or
-/// none, and the body is clean UTF-8), no content encoding, at most [`FTS_BODY_MAX`].
-pub(crate) fn indexable(head: &[u8], ct: Option<&str>, body: &[u8]) -> bool {
-    if body.is_empty() || body.len() > FTS_BODY_MAX {
-        return false;
-    }
-    if header(head, "content-encoding").is_some_and(|v| !v.eq_ignore_ascii_case(b"identity")) {
+/// none, and the body is clean UTF-8), every coding undone, at most
+/// [`FTS_BODY_MAX`]. `body` is the decoded body.
+pub(crate) fn indexable(ct: Option<&str>, decoded: &Decoded) -> bool {
+    let body = &decoded.body;
+    if body.is_empty() || body.len() > FTS_BODY_MAX || !decoded.remaining.is_empty() {
         return false;
     }
     match ct {
@@ -245,27 +264,70 @@ pub(crate) fn indexable(head: &[u8], ct: Option<&str>, body: &[u8]) -> bool {
     }
 }
 
+/// The body that search sees: chunked framing and content codings undone
+/// as far as possible.
+pub fn search_body(msg: &CapturedMessage, limits: &DecodeLimits) -> Decoded {
+    decode_message(&msg.head, &msg.body, msg.body_truncated, limits)
+}
+
+/// The decoded-body columns of one message.
+struct DecodedCols {
+    len: Option<i64>,
+    hash: Option<String>,
+    info: Option<String>,
+}
+
+fn decoded_cols(blobs: &BlobStore, d: &Decoded) -> Result<DecodedCols, Error> {
+    let info = d
+        .noteworthy()
+        .then(|| serde_json::to_string(&d.info()))
+        .transpose()
+        .map_err(|e| Error::internal(e.to_string()))?;
+    if !d.changed() {
+        return Ok(DecodedCols {
+            len: None,
+            hash: None,
+            info,
+        });
+    }
+    let hash = (!d.body.is_empty())
+        .then(|| blobs.put(&d.body))
+        .transpose()?;
+    Ok(DecodedCols {
+        len: Some(d.body.len() as i64),
+        hash,
+        info,
+    })
+}
+
 struct Prepared<'a> {
     msg: &'a CapturedMessage,
     content_type: Option<String>,
     hash: Option<String>,
     text: Option<String>,
+    decoded: DecodedCols,
 }
 
-fn prepare<'a>(blobs: &BlobStore, msg: &'a CapturedMessage) -> Result<Prepared<'a>, Error> {
+fn prepare<'a>(
+    blobs: &BlobStore,
+    msg: &'a CapturedMessage,
+    limits: &DecodeLimits,
+) -> Result<Prepared<'a>, Error> {
     let content_type = content_type(&msg.head);
     let hash = if msg.body.is_empty() {
         None
     } else {
         Some(blobs.put(&msg.body)?)
     };
-    let text = indexable(&msg.head, content_type.as_deref(), &msg.body)
-        .then(|| String::from_utf8_lossy(&msg.body).into_owned());
+    let d = search_body(msg, limits);
+    let text = indexable(content_type.as_deref(), &d)
+        .then(|| String::from_utf8_lossy(&d.body).into_owned());
     Ok(Prepared {
         msg,
         content_type,
         hash,
         text,
+        decoded: decoded_cols(blobs, &d)?,
     })
 }
 
@@ -274,11 +336,12 @@ impl Store {
     /// index entries in one transaction.
     pub fn insert_flow(&mut self, f: &NewFlow) -> Result<FlowId, Error> {
         let blobs = BlobStore::new(&self.dir);
-        let req = prepare(&blobs, &f.request)?;
+        let limits = self.decode_limits;
+        let req = prepare(&blobs, &f.request, &limits)?;
         let resp = f
             .response
             .as_ref()
-            .map(|m| prepare(&blobs, m))
+            .map(|m| prepare(&blobs, m, &limits))
             .transpose()?;
         fn original<'m>(
             blobs: &BlobStore,
@@ -308,10 +371,11 @@ impl Store {
                 resp_body_len, resp_body_hash, resp_body_truncated, resp_body_indexed,
                 orig_req_head, orig_req_body_len, orig_req_body_hash, orig_req_body_truncated,
                 orig_resp_head, orig_resp_body_len, orig_resp_body_hash, orig_resp_body_truncated,
-                hooks_json)
+                hooks_json, req_decoded_len, req_decoded_hash, req_decoding, resp_decoded_len,
+                resp_decoded_hash, resp_decoding, decoded)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
-                ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41)",
+                ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47, 1)",
             params![
                 f.origin.to_string(),
                 f.scheme.as_str(),
@@ -354,6 +418,12 @@ impl Store {
                 orig_resp.as_ref().and_then(|(_, h)| h.as_deref()),
                 orig_resp.as_ref().map(|(m, _)| m.body_truncated),
                 hooks,
+                req.decoded.len,
+                req.decoded.hash,
+                req.decoded.info,
+                resp.as_ref().and_then(|r| r.decoded.len),
+                resp.as_ref().and_then(|r| r.decoded.hash.as_deref()),
+                resp.as_ref().and_then(|r| r.decoded.info.as_deref()),
             ],
         )
         .map_err(db_err)?;
@@ -376,11 +446,153 @@ impl Store {
         Ok(FlowId(id))
     }
 
+    /// Decode the bodies of up to `max_flows` flows stored before decoded
+    /// search existed (migration 5), oldest first, and update their
+    /// decoded-body columns and full-text entries. Each call is one
+    /// transaction and marks the flows it did, so it can be repeated until
+    /// `remaining` is 0 and resumed after an interruption.
+    pub fn reindex_decoded(&mut self, max_flows: usize) -> Result<ReindexProgress, Error> {
+        let blobs = BlobStore::new(&self.dir);
+        let limits = self.decode_limits;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let rows: Vec<OldRow> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, host, target, req_head, req_body_hash, req_body_truncated,
+                        req_body_indexed, req_content_type, has_response, resp_head,
+                        resp_body_hash, resp_body_truncated, resp_body_indexed, resp_content_type
+                     FROM flows WHERE decoded = 0 ORDER BY id LIMIT ?1",
+                )
+                .map_err(db_err)?;
+            stmt.query_map([max_flows as i64], |r| {
+                Ok(OldRow {
+                    id: r.get(0)?,
+                    host: r.get(1)?,
+                    target: r.get(2)?,
+                    req: (r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?),
+                    resp: if r.get::<_, bool>(8)? {
+                        Some((r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?, r.get(13)?))
+                    } else {
+                        None
+                    },
+                })
+            })
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)?
+        };
+        let mut changed = 0;
+        for row in &rows {
+            // (raw message, old index text, new decoded columns, new index text)
+            let side = |m: &OldMsg| -> Result<(String, Option<String>, DecodedCols, Option<String>), Error> {
+                let (head, hash, truncated, indexed, ct) = m;
+                let body = match hash {
+                    Some(h) => blobs.get(h).map_err(|e| {
+                        Error::internal(format!("flow {}: {}", row.id, e.message))
+                    })?,
+                    None => Vec::new(),
+                };
+                let old = indexed.then(|| String::from_utf8_lossy(&body).into_owned());
+                let msg = CapturedMessage {
+                    head: head.clone(),
+                    body,
+                    body_truncated: *truncated,
+                };
+                let d = search_body(&msg, &limits);
+                let text = indexable(ct.as_deref(), &d)
+                    .then(|| String::from_utf8_lossy(&d.body).into_owned());
+                Ok((
+                    String::from_utf8_lossy(head).into_owned(),
+                    old,
+                    decoded_cols(&blobs, &d)?,
+                    text,
+                ))
+            };
+            let req = side(&row.req)?;
+            let resp = row.resp.as_ref().map(side).transpose()?;
+            tx.execute(
+                "UPDATE flows SET req_decoded_len = ?2, req_decoded_hash = ?3, req_decoding = ?4,
+                    resp_decoded_len = ?5, resp_decoded_hash = ?6, resp_decoding = ?7,
+                    req_body_indexed = ?8, resp_body_indexed = ?9, decoded = 1
+                 WHERE id = ?1",
+                params![
+                    row.id,
+                    req.2.len,
+                    req.2.hash,
+                    req.2.info,
+                    resp.as_ref().and_then(|r| r.2.len),
+                    resp.as_ref().and_then(|r| r.2.hash.as_deref()),
+                    resp.as_ref().and_then(|r| r.2.info.as_deref()),
+                    req.3.is_some(),
+                    resp.as_ref().is_some_and(|r| r.3.is_some()),
+                ],
+            )
+            .map_err(db_err)?;
+            let resp_old = resp.as_ref().and_then(|r| r.1.as_deref());
+            let resp_new = resp.as_ref().and_then(|r| r.3.as_deref());
+            if req.1 == req.3 && resp_old == resp_new {
+                continue;
+            }
+            changed += 1;
+            // A contentless FTS5 row is removed by repeating exactly what was inserted.
+            let resp_head = resp.as_ref().map(|r| r.0.as_str());
+            tx.execute(
+                "INSERT INTO flows_fts (flows_fts, rowid, host, target, req_head, resp_head,
+                    req_body, resp_body) VALUES ('delete', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    row.id, row.host, row.target, req.0, resp_head, req.1, resp_old
+                ],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "INSERT INTO flows_fts (rowid, host, target, req_head, resp_head, req_body,
+                    resp_body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    row.id, row.host, row.target, req.0, resp_head, req.3, resp_new
+                ],
+            )
+            .map_err(db_err)?;
+        }
+        let remaining: i64 = tx
+            .query_row("SELECT count(*) FROM flows WHERE decoded = 0", [], |r| {
+                r.get(0)
+            })
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(ReindexProgress {
+            processed: rows.len() as u64,
+            reindexed: changed,
+            remaining: remaining as u64,
+        })
+    }
+
     /// A read-only view of flows on its own connection, so long queries do
     /// not hold up writers (the database is in WAL mode).
     pub fn flow_reader(&self) -> Result<FlowReader, Error> {
         FlowReader::open(&self.dir)
     }
+}
+
+/// The result of one [`Store::reindex_decoded`] call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ReindexProgress {
+    /// Flows decoded by this call.
+    pub processed: u64,
+    /// Of those, flows whose full-text entry changed.
+    pub reindexed: u64,
+    /// Flows still waiting.
+    pub remaining: u64,
+}
+
+/// (head, body hash, truncated, indexed, content type) of a stored message.
+type OldMsg = (Vec<u8>, Option<String>, bool, bool, Option<String>);
+
+struct OldRow {
+    id: i64,
+    host: String,
+    target: String,
+    req: OldMsg,
+    resp: Option<OldMsg>,
 }
 
 /// Reads and queries flows.
@@ -392,8 +604,12 @@ pub struct FlowReader {
 const SUMMARY_COLS: &str = "id, origin, scheme, host, port, method, path, target, status, \
     started_ms, duration_ms, resp_content_type, has_response, resp_body_len, error, http_version";
 const N_SUMMARY: usize = 16;
-const CONFIRM_COLS: &str =
-    "req_head, resp_head, req_body_hash, resp_body_hash, req_body_indexed, resp_body_indexed";
+/// The body hashes are those of the body search sees: the decoded body when
+/// decoding changed it (NULL when that is empty), else the raw body.
+const CONFIRM_COLS: &str = "req_head, resp_head, \
+    CASE WHEN req_decoded_len IS NULL THEN req_body_hash ELSE req_decoded_hash END, \
+    CASE WHEN resp_decoded_len IS NULL THEN resp_body_hash ELSE resp_decoded_hash END, \
+    req_body_indexed, resp_body_indexed";
 
 fn cut(s: String, truncated: &mut bool) -> String {
     if s.len() <= SUMMARY_TEXT_MAX {
@@ -1363,14 +1579,26 @@ mod tests {
             content_type(b":status: 200\r\ncontent-type: application/json\r\n\r\n").as_deref(),
             Some("application/json")
         );
-        assert!(indexable(b"", Some("application/vnd.api+json"), b"{}"));
-        assert!(!indexable(
-            b"Content-Encoding: gzip\r\n\r\n",
+        let ix = |head: &[u8], ct: Option<&str>, body: &[u8]| {
+            let m = msg(std::str::from_utf8(head).unwrap(), body);
+            indexable(ct, &search_body(&m, &DecodeLimits::default()))
+        };
+        let h = b"HTTP/1.1 200 OK\r\n\r\n";
+        assert!(ix(h, Some("application/vnd.api+json"), b"{}"));
+        // A coding that cannot be undone keeps a body out of the index.
+        assert!(!ix(
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: snappy\r\n\r\n",
             Some("text/html"),
             b"x"
         ));
-        assert!(!indexable(b"", Some("image/png"), b"x"));
-        assert!(indexable(b"", None, b"plain"));
-        assert!(!indexable(b"", None, b"\xff"));
+        assert!(!ix(h, Some("image/png"), b"x"));
+        assert!(ix(h, None, b"plain"));
+        assert!(!ix(h, None, b"\xff"));
+        // Chunked framing is removed first.
+        assert!(ix(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+            Some("text/plain"),
+            b"2\r\nhi\r\n0\r\n\r\n"
+        ));
     }
 }

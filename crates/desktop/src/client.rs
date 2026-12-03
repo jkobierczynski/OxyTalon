@@ -441,6 +441,8 @@ impl Backend {
                     id,
                     max_bytes,
                     offset,
+                    // The detail view can show bodies decoded.
+                    decoded: purpose == FlowPurpose::Detail,
                 })
                 .await?
                 .into_inner();
@@ -476,13 +478,24 @@ impl Backend {
 
     pub fn get_intercepted(&self, id: u64) {
         self.call("GetIntercepted", move |mut c| async move {
-            let r = c.get_intercepted(pb::GetInterceptedRequest { id }).await?;
+            // With the decoded view, so the editor can switch to it.
+            let r = c
+                .get_intercepted(pb::GetInterceptedRequest { id, decoded: true })
+                .await?;
             Ok(Reply::InterceptItem(r.into_inner()))
         });
     }
 
     /// Forward a held message: unchanged (`raw` unset) or as edited bytes.
-    pub fn forward(&self, id: u64, raw: Option<Vec<u8>>, update_content_length: bool) {
+    /// With `decoded`, `raw` holds a decoded body: the daemon removes
+    /// Content-Encoding and Transfer-Encoding and sets Content-Length.
+    pub fn forward(
+        &self,
+        id: u64,
+        raw: Option<Vec<u8>>,
+        update_content_length: bool,
+        decoded: bool,
+    ) {
         self.call("ForwardIntercepted", move |mut c| async move {
             let edited = raw.is_some();
             let r = c
@@ -490,6 +503,7 @@ impl Backend {
                     id,
                     raw,
                     update_content_length,
+                    decoded: decoded && edited,
                 })
                 .await?;
             Ok(Reply::Released(
@@ -592,7 +606,14 @@ impl Backend {
 
     pub fn diff(&self, a: i64, b: i64, request: bool) {
         self.call("DiffFlows", move |mut c| async move {
-            let r = c.diff_flows(pb::DiffFlowsRequest { a, b, request }).await?;
+            let r = c
+                .diff_flows(pb::DiffFlowsRequest {
+                    a,
+                    b,
+                    request,
+                    raw: false,
+                })
+                .await?;
             Ok(Reply::Diff(r.into_inner()))
         });
     }

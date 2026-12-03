@@ -3141,6 +3141,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "lz4_flex",
+ "oxytalon-http",
  "oxytalon-model",
  "rusqlite",
  "serde",

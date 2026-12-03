@@ -100,6 +100,10 @@ enum Command {
         /// Compare the requests instead of the responses.
         #[arg(long)]
         request: bool,
+        /// Compare bodies byte for byte as captured. By default chunked
+        /// framing and content codings (gzip, br, ...) are undone first.
+        #[arg(long)]
+        raw: bool,
     },
 }
 
@@ -194,6 +198,11 @@ enum InterceptCmd {
         /// Write exactly the held bytes to stdout (to edit and pass to `forward --raw`).
         #[arg(long)]
         raw: bool,
+        /// Show the body with chunked framing and content codings undone
+        /// (with --raw: write the head as held and the decoded body, to edit
+        /// and pass to `forward --raw FILE --decoded`).
+        #[arg(long)]
+        decoded: bool,
     },
     /// Forward a held message, unchanged or edited.
     Forward {
@@ -204,6 +213,11 @@ enum InterceptCmd {
         /// With --raw: set Content-Length to the edited body's length.
         #[arg(long, requires = "raw")]
         update_content_length: bool,
+        /// With --raw: the body is decoded (from `show --raw --decoded`). It
+        /// is sent without Content-Encoding and Transfer-Encoding, with
+        /// Content-Length set.
+        #[arg(long, requires = "raw")]
+        decoded: bool,
     },
     /// Drop a held message; the proxy answers the client itself.
     Drop { id: u64 },
@@ -364,6 +378,19 @@ enum FlowsCmd {
         /// Cap per head and body in the normal view (at most 524288).
         #[arg(long, default_value_t = 65536, conflicts_with = "raw")]
         max_bytes: u32,
+        /// Show bodies with chunked framing and content codings (gzip,
+        /// deflate, br, zstd) undone, and what was undone. With --raw: write
+        /// the original head followed by the decoded body.
+        #[arg(long)]
+        decoded: bool,
+    },
+    /// Decode the bodies of flows recorded before decoded search existed,
+    /// so `resp.body~` and full-text search see them decoded. Resumable:
+    /// run it again after an interruption.
+    Reindex {
+        /// Flows per request to the daemon (at most 5000).
+        #[arg(long, default_value_t = 500)]
+        batch: u32,
     },
     /// Print FlowRecorded events, one JSON object per line, for flows
     /// matching the query (all flows if none is given).
@@ -839,15 +866,17 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
         Command::Flows(FlowsCmd::Show {
             id,
             raw: Some(part),
+            decoded,
             ..
         }) => {
             let mut c = client().await?;
-            write_raw(&mut c, id, part).await?;
+            write_raw(&mut c, id, part, decoded).await?;
         }
         Command::Flows(FlowsCmd::Show {
             id,
             raw: None,
             max_bytes,
+            decoded,
         }) => {
             let mut c = client().await?;
             let f = c
@@ -855,6 +884,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                     id,
                     max_bytes,
                     offset: 0,
+                    decoded,
                 })
                 .await
                 .map_err(st)?
@@ -862,6 +892,35 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 .flow
                 .unwrap_or_default();
             out.ok(&f, || human_flow(&f));
+        }
+        Command::Flows(FlowsCmd::Reindex { batch }) => {
+            let mut c = client().await?;
+            let mut total = pb::ReindexFlowsReply::default();
+            loop {
+                let r = c
+                    .reindex_flows(pb::ReindexFlowsRequest { max_flows: batch })
+                    .await
+                    .map_err(st)?
+                    .into_inner();
+                total.processed += r.processed;
+                total.reindexed += r.reindexed;
+                total.remaining = r.remaining;
+                if !out.json && r.processed > 0 {
+                    eprintln!(
+                        "decoded {} flows ({} reindexed), {} to go",
+                        total.processed, total.reindexed, r.remaining
+                    );
+                }
+                if r.remaining == 0 || r.processed == 0 {
+                    break;
+                }
+            }
+            out.ok(&total, || {
+                format!(
+                    "{} flows decoded, {} full-text entries updated, {} remaining",
+                    total.processed, total.reindexed, total.remaining
+                )
+            });
         }
         Command::Flows(FlowsCmd::Tail { expr }) => {
             let query = expr.join(" ");
@@ -890,10 +949,10 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
         Command::Intercept(cmd) => intercept(cmd, &mut client().await?, out).await?,
         Command::Rules(cmd) => rules(cmd, &mut client().await?, out).await?,
         Command::Replay(cmd) => replay(cmd, &mut client().await?, out).await?,
-        Command::Diff { a, b, request } => {
+        Command::Diff { a, b, request, raw } => {
             let r = client()
                 .await?
-                .diff_flows(pb::DiffFlowsRequest { a, b, request })
+                .diff_flows(pb::DiffFlowsRequest { a, b, request, raw })
                 .await
                 .map_err(st)?
                 .into_inner();
@@ -960,9 +1019,9 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                 .into_inner();
             out.ok(&r, || human_held(&r.items));
         }
-        InterceptCmd::Show { id, raw } => {
+        InterceptCmd::Show { id, raw, decoded } => {
             let item = c
-                .get_intercepted(pb::GetInterceptedRequest { id })
+                .get_intercepted(pb::GetInterceptedRequest { id, decoded })
                 .await
                 .map_err(st)?
                 .into_inner();
@@ -970,15 +1029,26 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                 use std::io::Write;
                 let mut stdout = std::io::stdout().lock();
                 stdout
-                    .write_all(&item.raw)
+                    .write_all(if decoded {
+                        &item.decoded_raw
+                    } else {
+                        &item.raw
+                    })
                     .and_then(|_| stdout.flush())
                     .map_err(|e| Error::internal(format!("stdout: {e}")))?;
             } else {
                 out.ok(&item, || {
+                    let (bytes, marker) = match &item.decoding {
+                        Some(d) if decoded => (
+                            &item.decoded_raw,
+                            format!("\n[body decoded: {}]", decoding_summary(d)),
+                        ),
+                        _ => (&item.raw, String::new()),
+                    };
                     format!(
-                        "{}\n\n{}",
+                        "{}{marker}\n\n{}",
                         human_held(std::slice::from_ref(&item)),
-                        String::from_utf8_lossy(&item.raw)
+                        String::from_utf8_lossy(bytes)
                     )
                 });
             }
@@ -987,6 +1057,7 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
             id,
             raw,
             update_content_length,
+            decoded,
         } => {
             let raw = match raw {
                 None => None,
@@ -1009,6 +1080,7 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                     id,
                     raw,
                     update_content_length,
+                    decoded,
                 })
                 .await
                 .map_err(st)?
@@ -1410,7 +1482,7 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                 )));
             }
             if raw {
-                return write_raw(c, flow.id, RawPart::Response).await;
+                return write_raw(c, flow.id, RawPart::Response, false).await;
             }
             out.ok(&r, || {
                 let mut text = format!(
@@ -1493,28 +1565,47 @@ fn human_diff(d: &pb::DiffFlowsReply) -> String {
     let body = d.body.clone().unwrap_or_default();
     match &body.kind {
         Some(pb::body_diff::Kind::Text(t)) => {
-            let what = if body.dechunked {
-                "body (dechunked)"
-            } else {
-                "body"
-            };
-            text(&mut out, what, t);
+            let what = body_label(&body);
+            text(&mut out, &what, t);
         }
         Some(pb::body_diff::Kind::Binary(b)) if b.identical => {
-            out.push(format!("body: identical ({} bytes, binary)", b.a_len));
+            out.push(format!(
+                "{}: identical ({} bytes, binary)",
+                body_label(&body),
+                b.a_len
+            ));
         }
         Some(pb::body_diff::Kind::Binary(b)) => out.push(format!(
-            "body: binary, differs: {} vs {} bytes, first {} and last {} bytes equal",
-            b.a_len, b.b_len, b.common_prefix, b.common_suffix
+            "{}: binary, differs: {} vs {} bytes, first {} and last {} bytes equal",
+            body_label(&body),
+            b.a_len,
+            b.b_len,
+            b.common_prefix,
+            b.common_suffix
         )),
         None => {}
+    }
+    for n in &body.decode_notes {
+        out.push(format!("note: {n}"));
     }
     out.join("\n")
 }
 
-/// Write one captured message to stdout exactly as stored, fetching it in
-/// capped pieces so no single reply is unbounded.
-async fn write_raw(c: &mut Client, id: i64, part: RawPart) -> Result<(), Error> {
+/// `body`, `body (raw)` or `body (decoded: chunked, gzip)`.
+fn body_label(b: &pb::BodyDiff) -> String {
+    if b.raw {
+        "body (raw)".into()
+    } else if b.undone.is_empty() {
+        "body".into()
+    } else {
+        format!("body (decoded: {})", b.undone.join(", "))
+    }
+}
+
+/// Write one captured message to stdout exactly as stored (with `decoded`,
+/// the head as stored and the decoded body), fetching it in capped pieces so
+/// no single reply is unbounded.
+async fn write_raw(c: &mut Client, id: i64, part: RawPart, decoded: bool) -> Result<(), Error> {
     use std::io::Write;
     const CHUNK: u32 = 512 << 10;
     let mut stdout = std::io::stdout().lock();
@@ -1528,6 +1619,8 @@ async fn write_raw(c: &mut Client, id: i64, part: RawPart) -> Result<(), Error> 
                     id,
                     max_bytes: CHUNK,
                     offset,
+                    // Decoding is only needed for the body.
+                    decoded: decoded && body,
                 })
                 .await
                 .map_err(st)?
@@ -1545,10 +1638,22 @@ async fn write_raw(c: &mut Client, id: i64, part: RawPart) -> Result<(), Error> 
             })?;
             if msg.body_capture_truncated {
                 note = Some(
-                    "note: the body was cut at the capture limit; these are the captured bytes",
+                    "note: the body was cut at the capture limit; these are the captured bytes"
+                        .to_string(),
                 );
             }
-            let p = if body { msg.body } else { msg.head }.unwrap_or_default();
+            if body && decoded && offset == 0 {
+                let d = msg.decoding.clone().unwrap_or_default();
+                if !d.complete || !d.remaining.is_empty() {
+                    note = Some(format!("note: body decoded: {}", decoding_summary(&d)));
+                }
+            }
+            let p = match (body, decoded) {
+                (false, _) => msg.head,
+                (true, false) => msg.body,
+                (true, true) => msg.decoded_body,
+            }
+            .unwrap_or_default();
             stdout.write_all(&p.data).map_err(io)?;
             offset += p.data.len() as u64;
             if !p.truncated || p.data.is_empty() {
@@ -1750,6 +1855,25 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
+/// `gzip undone`, `chunked, br undone; incomplete: ...`, `nothing to undo`.
+fn decoding_summary(d: &pb::Decoding) -> String {
+    let mut s = if d.undone.is_empty() {
+        "nothing undone".to_string()
+    } else {
+        format!("{} undone", d.undone.join(", "))
+    };
+    if !d.remaining.is_empty() {
+        s += &format!("; still encoded: {}", d.remaining.join(", "));
+    }
+    if d.limited {
+        s += "; cut at the decode limit";
+    }
+    for n in &d.notes {
+        s += &format!("; {n}");
+    }
+    s
+}
+
 fn human_flow(f: &pb::Flow) -> String {
     let mut s = format!(
         "flow {}  {} {}://{}:{}{}  {}\norigin {}  started {}  ip {}  ttfb {}  total {}",
@@ -1780,7 +1904,17 @@ fn human_flow(f: &pb::Flow) -> String {
     }
     let message = |title: &str, m: &pb::FlowMessage| {
         let mut out = format!("\n--- {title} ---\n");
-        for p in [&m.head, &m.body].into_iter().flatten() {
+        let body = match &m.decoding {
+            Some(d) => {
+                out = format!(
+                    "\n--- {title} (body decoded: {}) ---\n",
+                    decoding_summary(d)
+                );
+                &m.decoded_body
+            }
+            None => &m.body,
+        };
+        for p in [&m.head, body].into_iter().flatten() {
             out += &String::from_utf8_lossy(&p.data);
             if p.truncated {
                 out += &format!(

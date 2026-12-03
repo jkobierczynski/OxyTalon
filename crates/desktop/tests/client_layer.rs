@@ -269,7 +269,7 @@ fn history_intercept_and_replay_through_the_client_layer() {
     let mut raw = buf.bytes().to_vec();
     raw.splice(0..3, b"POST".iter().copied());
     raw.extend_from_slice(b"a\rb\x00");
-    h.backend.forward(held, Some(raw), true);
+    h.backend.forward(held, Some(raw), true, false);
     h.reply("forwarded", |r| match r {
         Reply::Released(i, "forwarded_edited") if i.id == held => Some(()),
         _ => None,

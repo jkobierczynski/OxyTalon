@@ -45,6 +45,9 @@ pub struct ProxyConfig {
     /// Bytes of each body kept in history; the rest is forwarded but not stored.
     pub capture_limit: usize,
     pub limits: Limits,
+    /// Caps decoded (decompressed) bodies: for search, decoded views and
+    /// body rules on encoded messages.
+    pub decode: oxytalon_http::DecodeLimits,
 }
 
 impl Default for ProxyConfig {
@@ -52,6 +55,7 @@ impl Default for ProxyConfig {
         Self {
             capture_limit: 10 * 1024 * 1024,
             limits: Limits::default(),
+            decode: oxytalon_http::DecodeLimits::default(),
         }
     }
 }
