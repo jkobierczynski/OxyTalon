@@ -40,6 +40,10 @@ struct Cli {
     /// Do not start a daemon if none is running.
     #[arg(long, global = true)]
     no_start: bool,
+    /// Run the engine inside this process for this one command, then exit
+    /// (CI and containers). Fails if a daemon holds the project.
+    #[arg(long, global = true, conflicts_with = "no_start")]
+    oneshot: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -236,8 +240,36 @@ fn st(s: tonic::Status) -> Error {
     oxytalon_api::from_status(&s)
 }
 
+fn system_scope() -> oxytalon_core::SystemScopeSource {
+    oxytalon_core::SystemScopeSource::File(PathBuf::from(oxytalon_core::SYSTEM_SCOPE_PATH))
+}
+
 async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
+    if !cli.oneshot {
+        return dispatch(cli, out, None).await;
+    }
+    if matches!(
+        cli.command,
+        Command::Init | Command::Daemon | Command::Stop | Command::Events(_)
+    ) {
+        return Err(Error::invalid(
+            "--oneshot works with commands that query or change the project, not with init, daemon, stop or events",
+        ));
+    }
+    let oneshot = oxytalon_api::in_process(&cli.project, system_scope()).await?;
+    let result = dispatch(cli, out, Some(oneshot.client.clone())).await;
+    oneshot.finish().await;
+    result
+}
+
+/// Run one command. `oneshot` is an in-process client; otherwise the daemon is used.
+async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<ExitCode, Error> {
     let project = cli.project.clone();
+    let start = !cli.no_start;
+    let client = async || match oneshot {
+        Some(c) => Ok(c),
+        None => client(&project, start).await,
+    };
     match cli.command {
         Command::Init => {
             let store = oxytalon_core::create_project(&project)?;
@@ -246,12 +278,10 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             });
         }
         Command::Daemon => {
-            let system =
-                oxytalon_core::load_system_scope(Path::new(oxytalon_core::SYSTEM_SCOPE_PATH));
-            oxytalon_api::serve(&project, system).await?;
+            oxytalon_api::serve(&project, system_scope()).await?;
         }
         Command::Status => {
-            let s = client(&project, !cli.no_start)
+            let s = client()
                 .await?
                 .status(pb::StatusRequest {})
                 .await
@@ -272,7 +302,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
         },
         Command::Engagement(EngagementCmd::New { name, scope }) => {
             let scope = oxytalon_api::convert::scope_to_pb(&scope.load()?);
-            let mut c = client(&project, !cli.no_start).await?;
+            let mut c = client().await?;
             let r = c
                 .new_engagement(pb::NewEngagementRequest {
                     name,
@@ -289,7 +319,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             });
         }
         Command::Scope(ScopeCmd::Show) => {
-            let s = client(&project, !cli.no_start)
+            let s = client()
                 .await?
                 .status(pb::StatusRequest {})
                 .await
@@ -300,7 +330,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
         }
         Command::Scope(ScopeCmd::Check { target, port }) => {
             let t = target::parse(&target, port)?;
-            let mut c = client(&project, !cli.no_start).await?;
+            let mut c = client().await?;
             let r = c
                 .check_scope(pb::CheckScopeRequest {
                     host: t.host.clone(),
@@ -327,21 +357,21 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
         }
         Command::Scope(ScopeCmd::SetWorking { scope }) => {
             let scope = oxytalon_api::convert::scope_to_pb(&scope.load()?);
-            let mut c = client(&project, !cli.no_start).await?;
+            let mut c = client().await?;
             c.set_working_scope(pb::SetWorkingScopeRequest { scope: Some(scope) })
                 .await
                 .map_err(st)?;
             out.ok(&serde_json::json!({}), || "working scope set".into());
         }
         Command::Scope(ScopeCmd::ClearWorking) => {
-            let mut c = client(&project, !cli.no_start).await?;
+            let mut c = client().await?;
             c.set_working_scope(pb::SetWorkingScopeRequest { scope: None })
                 .await
                 .map_err(st)?;
             out.ok(&serde_json::json!({}), || "working scope cleared".into());
         }
         Command::Audit { limit, verify } => {
-            let mut c = client(&project, !cli.no_start).await?;
+            let mut c = client().await?;
             let r = c
                 .audit(pb::AuditRequest { limit, verify })
                 .await
@@ -365,7 +395,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             });
         }
         Command::Events(EventsCmd::Tail) => {
-            let mut c = client(&project, !cli.no_start).await?;
+            let mut c = client().await?;
             let mut stream = c
                 .subscribe(pb::SubscribeRequest {})
                 .await

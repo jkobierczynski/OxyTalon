@@ -4,10 +4,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 
 use oxytalon_model::scope::SystemScope;
-use oxytalon_model::{Error, Origin, Scope, ScopeLayers};
+use oxytalon_model::{Error, ErrorCode, Origin, Scope, ScopeLayers};
 use oxytalon_net::{Connector, Resolution, Resolver};
 use oxytalon_store::{AuditEntry, Engagement, Store, now_ms};
 use serde::Serialize;
@@ -34,8 +35,15 @@ pub fn create_project(dir: &Path) -> Result<PathBuf, Error> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventKind {
-    EngagementOpened { id: i64, name: String },
+    EngagementOpened {
+        id: i64,
+        name: String,
+    },
     WorkingScopeChanged,
+    /// The system scope file was added, changed, removed or became unreadable.
+    SystemScopeChanged {
+        state: String,
+    },
     ShuttingDown,
 }
 
@@ -77,8 +85,26 @@ impl From<&Engagement> for EngagementInfo {
     }
 }
 
+/// Where the system scope layer comes from.
+pub enum SystemScopeSource {
+    /// Read from a file and re-read every [`SYSTEM_SCOPE_POLL`] while the engine runs.
+    File(PathBuf),
+    /// A fixed value (tests and embedding).
+    Fixed(SystemScope),
+}
+
+/// How often the system scope file is re-read.
+pub const SYSTEM_SCOPE_POLL: Duration = Duration::from_secs(2);
+
+/// The lock file that makes one engine (daemon or one-shot) own a project.
+pub fn lock_path(project: &Path) -> PathBuf {
+    project.join("run").join("engine.lock")
+}
+
 pub struct Engine {
     store: Mutex<Store>,
+    /// Held for the engine's lifetime; the OS releases it if the process dies.
+    _lock: std::fs::File,
     scope_tx: watch::Sender<Arc<ScopeLayers>>,
     events: broadcast::Sender<Event>,
     seq: AtomicU64,
@@ -101,13 +127,59 @@ pub fn load_system_scope(path: &Path) -> SystemScope {
     }
 }
 
+fn system_state(s: &SystemScope) -> &'static str {
+    match s {
+        SystemScope::Absent => "absent",
+        SystemScope::Present(_) => "present",
+        SystemScope::Unreadable(_) => "unreadable",
+    }
+}
+
+/// Take the project's engine lock, or fail if another engine holds it.
+fn lock_project(project: &Path) -> Result<std::fs::File, Error> {
+    let path = lock_path(project);
+    let dir = path.parent().expect("lock has a parent");
+    std::fs::create_dir_all(dir).map_err(|e| Error::internal(format!("{}: {e}", dir.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| Error::internal(format!("{}: {e}", dir.display())))?;
+    }
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| Error::internal(format!("{}: {e}", path.display())))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Error::new(
+            ErrorCode::Conflict,
+            "another OxyTalon engine (a daemon or a --oneshot command) is using this project",
+        )),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(Error::internal(format!("{}: {e}", path.display())))
+        }
+    }
+}
+
 impl Engine {
+    /// Open a project and take its lock. `mode` is recorded in the audit log
+    /// (`daemon` or `oneshot`). Must be called inside a Tokio runtime when the
+    /// system scope comes from a file, so it can be watched.
     pub fn open(
         project: &Path,
-        system_scope: SystemScope,
+        system: SystemScopeSource,
         resolver: Resolver,
+        mode: &str,
     ) -> Result<Arc<Self>, Error> {
         let store = Store::open(project)?;
+        let lock = lock_project(project)?;
+        let (system_scope, watch_path) = match system {
+            SystemScopeSource::File(p) => (load_system_scope(&p), Some(p)),
+            SystemScopeSource::Fixed(s) => (s, None),
+        };
         let layers = ScopeLayers {
             system: system_scope,
             engagement: store.current_engagement()?.map(|e| e.scope),
@@ -117,6 +189,7 @@ impl Engine {
         let (events, _) = broadcast::channel(1024);
         let engine = Arc::new(Self {
             store: Mutex::new(store),
+            _lock: lock,
             scope_tx,
             events,
             seq: AtomicU64::new(0),
@@ -125,11 +198,38 @@ impl Engine {
         });
         engine.store().append_audit(
             &Origin::System,
-            "daemon.start",
-            &serde_json::json!({ "pid": std::process::id() }),
+            "engine.start",
+            &serde_json::json!({ "pid": std::process::id(), "mode": mode }),
             "ok",
         )?;
+        if let Some(path) = watch_path {
+            tokio::spawn(watch_system_scope(Arc::downgrade(&engine), path));
+        }
         Ok(engine)
+    }
+
+    /// Replace the system layer if it differs from the current one.
+    fn update_system_scope(&self, next: SystemScope) {
+        let changed = self.scope_tx.send_if_modified(|l| {
+            if l.system == next {
+                return false;
+            }
+            let mut layers = (**l).clone();
+            layers.system = next.clone();
+            *l = Arc::new(layers);
+            true
+        });
+        if changed {
+            let state = system_state(&next).to_string();
+            tracing::warn!(%state, "system scope changed");
+            let _ = self.store().append_audit(
+                &Origin::System,
+                "scope.system.changed",
+                &serde_json::json!({ "system": next }),
+                "ok",
+            );
+            self.publish(&Origin::System, EventKind::SystemScopeChanged { state });
+        }
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -237,8 +337,25 @@ impl Engine {
     pub fn shutting_down(&self, actor: &Origin) {
         let _ = self
             .store()
-            .append_audit(actor, "daemon.stop", &serde_json::json!({}), "ok");
+            .append_audit(actor, "engine.stop", &serde_json::json!({}), "ok");
         self.publish(actor, EventKind::ShuttingDown);
+    }
+}
+
+async fn watch_system_scope(engine: Weak<Engine>, path: PathBuf) {
+    let mut tick = tokio::time::interval(SYSTEM_SCOPE_POLL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let p = path.clone();
+        let next = match tokio::task::spawn_blocking(move || load_system_scope(&p)).await {
+            Ok(s) => s,
+            Err(e) => SystemScope::Unreadable(e.to_string()),
+        };
+        match engine.upgrade() {
+            Some(engine) => engine.update_system_scope(next),
+            None => return,
+        }
     }
 }
 
@@ -257,7 +374,13 @@ mod tests {
             )]
             .into(),
         );
-        let engine = Engine::open(dir.path(), SystemScope::Absent, resolver).unwrap();
+        let engine = Engine::open(
+            dir.path(),
+            SystemScopeSource::Fixed(SystemScope::Absent),
+            resolver,
+            "test",
+        )
+        .unwrap();
         let mut events = engine.subscribe();
         let me = Origin::User("t".into());
 
@@ -298,6 +421,53 @@ mod tests {
             EventKind::WorkingScopeChanged
         ));
         assert_eq!(engine.verify_audit().unwrap(), 4);
+    }
+
+    #[tokio::test]
+    async fn one_engine_per_project() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::create(dir.path()).unwrap());
+        let open = || {
+            Engine::open(
+                dir.path(),
+                SystemScopeSource::Fixed(SystemScope::Absent),
+                Resolver::System,
+                "test",
+            )
+        };
+        let first = open().unwrap();
+        assert_eq!(open().err().unwrap().code, ErrorCode::Conflict);
+        drop(first);
+        open().unwrap();
+    }
+
+    #[tokio::test]
+    async fn system_scope_file_is_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p");
+        drop(Store::create(&project).unwrap());
+        let file = dir.path().join("scope.json");
+        let engine = Engine::open(
+            &project,
+            SystemScopeSource::File(file.clone()),
+            Resolver::System,
+            "test",
+        )
+        .unwrap();
+        let mut events = engine.subscribe();
+        assert_eq!(engine.status().unwrap().scope.system, SystemScope::Absent);
+        std::fs::write(&file, "{broken").unwrap();
+        let event = tokio::time::timeout(SYSTEM_SCOPE_POLL * 3, events.recv())
+            .await
+            .expect("change noticed")
+            .unwrap();
+        assert!(
+            matches!(event.kind, EventKind::SystemScopeChanged { ref state } if state == "unreadable")
+        );
+        assert!(matches!(
+            engine.status().unwrap().scope.system,
+            SystemScope::Unreadable(_)
+        ));
     }
 
     #[test]

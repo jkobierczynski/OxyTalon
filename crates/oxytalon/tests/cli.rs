@@ -103,5 +103,40 @@ fn spine_end_to_end() {
     assert_eq!(code, 0);
     assert_eq!(v["data"]["verified"], 5, "{v}");
 
+    // While the daemon owns the project, a one-shot engine is refused.
+    let (code, v) = oxy(&p, &["--oneshot", "status"]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (1, Some("conflict")),
+        "{v}"
+    );
+
     assert_eq!(oxy(&p, &["stop"]).1["data"]["stopped"], true);
+
+    // One-shot runs the same API in-process, with no daemon left behind.
+    let (code, v) = oxy(&p, &["--oneshot", "scope", "check", "93.184.216.34"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = oxy(&p, &["--oneshot", "audit", "--verify"]);
+    assert_eq!(code, 0, "{v}");
+    let actions: Vec<&str> = v["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    // Daemon stop, first one-shot start and stop, this one-shot start.
+    assert_eq!(
+        &actions[actions.len() - 4..],
+        ["engine.stop", "engine.start", "engine.stop", "engine.start"]
+    );
+    assert!(
+        oxytalon_not_running(&p),
+        "no daemon after one-shot commands"
+    );
+    let (code, _) = oxy(&p, &["--oneshot", "events", "tail"]);
+    assert_eq!(code, 2);
+}
+
+fn oxytalon_not_running(p: &Path) -> bool {
+    oxy(p, &["stop"]).1["data"]["stopped"] == false
 }

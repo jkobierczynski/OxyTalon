@@ -6,7 +6,7 @@ One long-running daemon owns all state and exposes one typed gRPC API. The CLI, 
 
 The full design is in [docs/design.md](docs/design.md).
 
-> **Status:** phase 0 ("Spine") of the [roadmap](docs/design.md#roadmap-and-open-questions). There is no proxy yet. What works today is the structure everything else builds on: project store, three-layer scope engine, scope-checked outbound connector, daemon, gRPC API over a Unix socket, CLI client, event bus and a hash-chained audit log.
+> **Status:** phase 0 ("Spine") of the [roadmap](docs/design.md#roadmap-and-open-questions). There is no proxy yet. What works today is the structure everything else builds on: project store, three-layer scope engine, scope-checked outbound connector, daemon, gRPC API over a Unix socket, CLI client with one-shot mode, event bus and a hash-chained audit log.
 
 ## Build
 
@@ -33,6 +33,8 @@ oxytalon audit --verify                         # the engagement record, hash ch
 oxytalon stop
 ```
 
+For CI and containers, `--oneshot` runs the engine inside the CLI process for one command and exits, with the same API and the same checks: `oxytalon --oneshot scope check https://www.acme.test`. Only one engine (daemon or one-shot) can own a project at a time.
+
 Every command prints a JSON envelope when stdout is not a terminal (or with `--json`): `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. Exit codes: `0` success, `1` error, `2` invalid arguments, `3` not found, `4` out of scope.
 
 ### Scope
@@ -40,6 +42,7 @@ Every command prints a JSON envelope when stdout is not a terminal (or with `--j
 Three layers; a target must pass every layer that is present.
 
 1. **System:** `/etc/oxytalon/scope.json`, owned by an administrator. No flag, environment variable or API call can move or override it. Present but unreadable means all traffic is refused.
+   The daemon re-reads this file every 2 seconds, so an administrator's change applies without a restart.
 2. **Engagement:** set when an engagement opens, then locked (SQLite triggers refuse edits). Widening it means opening a new engagement, which is logged.
 3. **Working:** the tester's day-to-day focus inside the engagement. Freely editable.
 

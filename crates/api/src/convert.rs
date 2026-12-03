@@ -87,6 +87,9 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             Kind::EngagementOpened(pb::EngagementOpened { id, name })
         }
         EventKind::WorkingScopeChanged => Kind::WorkingScopeChanged(pb::WorkingScopeChanged {}),
+        EventKind::SystemScopeChanged { state } => {
+            Kind::SystemScopeChanged(pb::SystemScopeChanged { state })
+        }
         EventKind::ShuttingDown => Kind::ShuttingDown(pb::ShuttingDown {}),
     };
     pb::Event {

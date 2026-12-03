@@ -36,13 +36,8 @@ Manual check: `export OXYTALON_PROJECT=/tmp/oxy && cargo run -- init && cargo ru
 - Tests live next to the code (`#[cfg(test)]`); the binary has an end-to-end test in `crates/oxytalon/tests/`. Every safety rule (scope, append-only, audit) needs a test that tries to break it.
 - Short commits, one topic each. Work on a branch and open a pull request into `main`.
 
-## Phase 0 status and known gaps
+## Status
 
-Done: model, store, scope engine, connector, daemon, gRPC API on a Unix socket, CLI with daemon auto-start, event bus, audit log.
+Phase 0 (Spine) is complete: model, store, scope engine, connector, daemon, gRPC API on a Unix socket, CLI with daemon auto-start, `--oneshot` (same API, in-process engine), one engine per project (lock file `run/engine.lock`), system scope file re-read every 2 s, event bus, audit log.
 
-Open (good next tasks, in order):
-
-1. A per-project lock file so two daemons can never start for one project at the same time (today the second fails on bind, but there is a race).
-2. `--oneshot`: run the engine inside the CLI process for CI, no daemon.
-3. Re-read the system scope file when it changes, not only at daemon start.
-4. Then phase 1: `oxytalon-http` (tolerant HTTP/1.1 codec, raw and parsed views), `oxytalon-proxy` (listeners, CA, minting), flows and blob store, the flow query language, `flows tail`.
+Next is phase 1 (see docs/design.md): `oxytalon-http` (tolerant HTTP/1.1 codec, raw and parsed views), `oxytalon-proxy` (listeners, CA, certificate minting, hook pipeline), flows and the content-addressed blob store, the flow query language, `oxytalon flows tail`.

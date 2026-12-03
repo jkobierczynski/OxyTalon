@@ -129,9 +129,12 @@ message Event {
     ShuttingDown shutting_down = 12;
     // Sent when a slow subscriber missed events.
     Lagged lagged = 13;
+    SystemScopeChanged system_scope_changed = 14;
   }
 }
 message EngagementOpened { int64 id = 1; string name = 2; }
 message WorkingScopeChanged {}
+// "absent", "present" or "unreadable".
+message SystemScopeChanged { string state = 1; }
 message ShuttingDown {}
 message Lagged { uint64 missed = 1; }

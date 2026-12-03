@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use oxytalon_core::{Engine, EventKind};
-use oxytalon_model::scope::SystemScope;
+use oxytalon_core::{Engine, EventKind, SystemScopeSource};
 use oxytalon_model::{Error, ErrorCode, Origin};
 use tokio::sync::Notify;
 use tokio_stream::Stream;
@@ -229,13 +228,12 @@ impl OxyTalon for Service {
 
 /// Run a daemon for `project` until Ctrl-C, SIGTERM or a Shutdown call.
 #[cfg(unix)]
-pub async fn serve(project: &Path, system_scope: SystemScope) -> Result<(), Error> {
+pub async fn serve(project: &Path, system: SystemScopeSource) -> Result<(), Error> {
     use oxytalon_net::Resolver;
     use std::os::unix::fs::PermissionsExt;
 
     let project = std::fs::canonicalize(project)
         .map_err(|e| Error::new(ErrorCode::NotFound, format!("{}: {e}", project.display())))?;
-    let engine = Engine::open(&project, system_scope, Resolver::System)?;
     let sock = socket_path(&project);
     if sock.as_os_str().len() > 100 {
         return Err(Error::invalid(format!(
@@ -243,18 +241,10 @@ pub async fn serve(project: &Path, system_scope: SystemScope) -> Result<(), Erro
             sock.display()
         )));
     }
-    let run_dir = sock.parent().expect("socket has a parent");
-    std::fs::create_dir_all(run_dir)
-        .map_err(|e| Error::internal(format!("{}: {e}", run_dir.display())))?;
-    std::fs::set_permissions(run_dir, std::fs::Permissions::from_mode(0o700))
-        .map_err(|e| Error::internal(format!("{}: {e}", run_dir.display())))?;
+    // Takes the project lock: from here on no other engine can run, so a
+    // socket file left behind by a crash is safe to remove.
+    let engine = Engine::open(&project, system, Resolver::System, "daemon")?;
     if sock.exists() {
-        if tokio::net::UnixStream::connect(&sock).await.is_ok() {
-            return Err(Error::new(
-                ErrorCode::Conflict,
-                "a daemon is already running for this project",
-            ));
-        }
         std::fs::remove_file(&sock).map_err(|e| Error::internal(format!("stale socket: {e}")))?;
     }
     let listener = tokio::net::UnixListener::bind(&sock)
@@ -294,6 +284,60 @@ pub async fn serve(project: &Path, system_scope: SystemScope) -> Result<(), Erro
 }
 
 pub type Client = pb::oxy_talon_client::OxyTalonClient<tonic::transport::Channel>;
+
+/// Run the engine inside this process and return a client for it, for
+/// one-shot use (CI, containers). The client speaks the same API over an
+/// in-memory stream, so one-shot commands behave exactly like daemon ones.
+/// The engine holds the project lock until the returned [`OneShot`] is dropped.
+pub async fn in_process(project: &Path, system: SystemScopeSource) -> Result<OneShot, Error> {
+    let project = std::fs::canonicalize(project)
+        .map_err(|e| Error::new(ErrorCode::NotFound, format!("{}: {e}", project.display())))?;
+    let engine = Engine::open(&project, system, oxytalon_net::Resolver::System, "oneshot")?;
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<tokio::io::DuplexStream, std::io::Error>>(4);
+    let service = Service {
+        engine: engine.clone(),
+        shutdown: Arc::new(Notify::new()),
+    };
+    let server = tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(OxyTalonServer::new(service))
+            .serve_with_incoming(tokio_stream::wrappers::ReceiverStream::new(rx)),
+    );
+    let channel = tonic::transport::Endpoint::from_static("http://oxytalon.local")
+        .connect_with_connector(tower::service_fn(move |_| {
+            let tx = tx.clone();
+            async move {
+                let (client, server) = tokio::io::duplex(1 << 16);
+                tx.send(Ok(server))
+                    .await
+                    .map_err(|_| std::io::Error::other("in-process engine stopped"))?;
+                Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(client))
+            }
+        }))
+        .await
+        .map_err(|e| Error::internal(format!("in-process engine: {e}")))?;
+    Ok(OneShot {
+        client: pb::oxy_talon_client::OxyTalonClient::new(channel),
+        engine,
+        server,
+    })
+}
+
+pub struct OneShot {
+    pub client: Client,
+    engine: Arc<Engine>,
+    server: tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
+}
+
+impl OneShot {
+    /// Record the stop in the audit log and release the project lock.
+    pub async fn finish(self) {
+        self.engine.shutting_down(&Origin::System);
+        drop(self.client);
+        self.server.abort();
+        let _ = self.server.await;
+    }
+}
 
 /// Connect to a project's daemon over its Unix socket.
 #[cfg(unix)]
