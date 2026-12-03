@@ -10,7 +10,8 @@ use std::time::Duration;
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{Error, ErrorCode, Origin, Scope, ScopeLayers};
 use oxytalon_net::{Connector, Resolution, Resolver};
-use oxytalon_store::{AuditEntry, Engagement, Store, now_ms};
+use oxytalon_store::{AuditEntry, Engagement, FlowReader, Store, now_ms};
+pub use oxytalon_store::{FlowRecord, FlowSummary, Query, StoredMessage};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
@@ -45,6 +46,15 @@ pub enum EventKind {
         state: String,
     },
     ShuttingDown,
+    /// A flow was stored. Text fields are cut to [`oxytalon_store::SUMMARY_TEXT_MAX`] bytes.
+    FlowRecorded {
+        id: i64,
+        method: String,
+        host: String,
+        path: String,
+        status: Option<u16>,
+        origin: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -101,8 +111,88 @@ pub fn lock_path(project: &Path) -> PathBuf {
     project.join("run").join("engine.lock")
 }
 
+/// Flow listing limits: the default page size and the most one call returns.
+pub const DEFAULT_FLOW_LIMIT: usize = 50;
+pub const MAX_FLOW_LIMIT: usize = 1000;
+/// Byte cap per head or body returned by [`Engine::get_flow`], and its ceiling.
+pub const DEFAULT_FLOW_BYTES: usize = 64 << 10;
+pub const MAX_FLOW_BYTES: usize = 512 << 10;
+
+/// One page of a flow listing.
+#[derive(Debug, Clone, Serialize)]
+pub struct FlowPage {
+    pub flows: Vec<FlowSummary>,
+    /// Pass as `after` to get the next page; `None` when this page was not full.
+    pub next_after: Option<i64>,
+}
+
+/// A slice of a head or body: `data` is `total_len` bytes from `offset` on,
+/// cut at the byte cap. `truncated` means more bytes follow `data`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Part {
+    #[serde(skip)]
+    pub data: Vec<u8>,
+    pub offset: u64,
+    pub total_len: u64,
+    pub truncated: bool,
+}
+
+impl Part {
+    fn slice(bytes: &[u8], offset: u64, max: usize) -> Self {
+        let start = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
+        let end = start.saturating_add(max).min(bytes.len());
+        Self {
+            data: bytes[start..end].to_vec(),
+            offset,
+            total_len: bytes.len() as u64,
+            truncated: end < bytes.len(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MessageDetail {
+    pub head: Part,
+    pub body: Part,
+    /// Response or request media type, lower case, without parameters.
+    pub content_type: Option<String>,
+    pub body_hash: Option<String>,
+    /// The producer cut the body at its capture limit, before it was stored.
+    pub body_capture_truncated: bool,
+}
+
+/// A stored flow with (capped) raw heads and bodies.
+#[derive(Debug, Clone, Serialize)]
+pub struct FlowDetail {
+    /// Metadata. Its `request` and `response` heads are moved into the parts below.
+    pub flow: FlowRecord,
+    pub request: MessageDetail,
+    pub response: Option<MessageDetail>,
+}
+
+/// Parse a flow query, for interfaces that want to validate one up front.
+pub fn parse_query(q: &str) -> Result<Query, Error> {
+    Ok(Query::parse(q)?)
+}
+
+fn cut(mut s: String) -> String {
+    let max = oxytalon_store::SUMMARY_TEXT_MAX;
+    if s.len() > max {
+        let mut end = max;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+    s
+}
+
 pub struct Engine {
     store: Mutex<Store>,
+    /// Separate read connection, so slow flow queries never block recording.
+    reader: Mutex<FlowReader>,
     /// Held for the engine's lifetime; the OS releases it if the process dies.
     _lock: std::fs::File,
     scope_tx: watch::Sender<Arc<ScopeLayers>>,
@@ -176,6 +266,7 @@ impl Engine {
     ) -> Result<Arc<Self>, Error> {
         let store = Store::open(project)?;
         let lock = lock_project(project)?;
+        let reader = store.flow_reader()?;
         let (system_scope, watch_path) = match system {
             SystemScopeSource::File(p) => (load_system_scope(&p), Some(p)),
             SystemScopeSource::Fixed(s) => (s, None),
@@ -189,6 +280,7 @@ impl Engine {
         let (events, _) = broadcast::channel(1024);
         let engine = Arc::new(Self {
             store: Mutex::new(store),
+            reader: Mutex::new(reader),
             _lock: lock,
             scope_tx,
             events,
@@ -236,6 +328,10 @@ impl Engine {
         // A panic while holding the lock leaves SQLite consistent (transactions
         // roll back), so a poisoned lock is safe to reuse.
         self.store.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn reader(&self) -> MutexGuard<'_, FlowReader> {
+        self.reader.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn publish(&self, actor: &Origin, kind: EventKind) {
@@ -316,17 +412,101 @@ impl Engine {
         Ok(())
     }
 
-    /// Store a captured flow and publish it on the event bus.
+    /// Store a captured flow and publish a [`EventKind::FlowRecorded`] summary.
     ///
-    /// Phase 1 contract: producers (the proxy first) call this for every
-    /// completed or failed exchange. The store implementation lands with the
-    /// flows work; until then this refuses.
+    /// Producers (the proxy first) call this for every completed or failed
+    /// exchange. Flows are records of traffic, not state changes by a caller,
+    /// so they are not written to the audit log; each carries its origin.
     pub fn record_flow(
         &self,
         flow: oxytalon_model::NewFlow,
     ) -> Result<oxytalon_model::FlowId, Error> {
-        let _ = flow;
-        Err(Error::internal("flow storage is not implemented yet"))
+        let id = self.store().insert_flow(&flow)?;
+        let path = oxytalon_store::path_of(&flow.target).to_string();
+        self.publish(
+            &flow.origin,
+            EventKind::FlowRecorded {
+                id: id.0,
+                method: cut(flow.method),
+                host: cut(flow.host),
+                path: cut(path),
+                status: flow.status,
+                origin: flow.origin.to_string(),
+            },
+        );
+        Ok(id)
+    }
+
+    /// Flows matching `query`, newest first unless `oldest_first`. `limit` 0
+    /// means [`DEFAULT_FLOW_LIMIT`]; at most [`MAX_FLOW_LIMIT`] are returned.
+    /// `after` continues from a previous page's `next_after`.
+    pub fn query_flows(
+        &self,
+        query: &str,
+        limit: usize,
+        after: Option<i64>,
+        oldest_first: bool,
+    ) -> Result<FlowPage, Error> {
+        let q = parse_query(query)?;
+        let limit = match limit {
+            0 => DEFAULT_FLOW_LIMIT,
+            n => n.min(MAX_FLOW_LIMIT),
+        };
+        let flows = self.reader().query(
+            &q,
+            oxytalon_store::Page {
+                after,
+                limit,
+                oldest_first,
+            },
+        )?;
+        let next_after = (flows.len() == limit)
+            .then(|| flows.last().map(|f| f.id))
+            .flatten();
+        Ok(FlowPage { flows, next_after })
+    }
+
+    /// Whether flow `id` matches `query` (for filtered live tails).
+    pub fn flow_matches(&self, query: &Query, id: i64) -> Result<bool, Error> {
+        self.reader().matches(query, id)
+    }
+
+    /// One flow with its raw heads and bodies. Each head and body is returned
+    /// from byte `offset` on, at most `max_bytes` of it (0 means
+    /// [`DEFAULT_FLOW_BYTES`]; never more than [`MAX_FLOW_BYTES`]); call again
+    /// with a larger offset to read the rest.
+    pub fn get_flow(&self, id: i64, max_bytes: usize, offset: u64) -> Result<FlowDetail, Error> {
+        let max = match max_bytes {
+            0 => DEFAULT_FLOW_BYTES,
+            n => n.min(MAX_FLOW_BYTES),
+        };
+        let reader = self.reader();
+        let mut flow = reader.flow(id)?;
+        let detail = |m: &mut StoredMessage| -> Result<MessageDetail, Error> {
+            let head = std::mem::take(&mut m.head);
+            // Only read the blob if the requested range reaches into it.
+            let body = if offset < m.body_len {
+                reader.body(m.body_hash.as_deref())?
+            } else {
+                Vec::new()
+            };
+            let mut body_part = Part::slice(&body, offset, max);
+            body_part.total_len = m.body_len.max(body.len() as u64);
+            Ok(MessageDetail {
+                head: Part::slice(&head, offset, max),
+                body: body_part,
+                content_type: m.content_type.clone(),
+                body_hash: m.body_hash.clone(),
+                body_capture_truncated: m.body_truncated,
+            })
+        };
+        let request = detail(&mut flow.request)?;
+        let response = flow.response.as_mut().map(detail).transpose()?;
+        Ok(FlowDetail {
+            flow,
+            request,
+            response,
+        })
     }
 
     /// Resolve and check a target without connecting.
@@ -375,6 +555,7 @@ async fn watch_system_scope(engine: Weak<Engine>, path: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxytalon_model::{CapturedMessage, HttpVersion, NewFlow, Scheme};
 
     #[tokio::test]
     async fn engagement_changes_live_scope_and_publishes() {
@@ -481,6 +662,191 @@ mod tests {
             engine.status().unwrap().scope.system,
             SystemScope::Unreadable(_)
         ));
+    }
+
+    fn new_flow(host: &str, target: &str, status: Option<u16>, body: &[u8]) -> NewFlow {
+        NewFlow {
+            origin: Origin::Agent("recon".into()),
+            scheme: Scheme::Https,
+            host: host.into(),
+            port: 443,
+            ip: None,
+            http_version: HttpVersion::Http11,
+            method: "GET".into(),
+            target: target.into(),
+            request: CapturedMessage {
+                head: format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n").into_bytes(),
+                body: vec![],
+                body_truncated: false,
+            },
+            response: status.map(|s| CapturedMessage {
+                head: format!("HTTP/1.1 {s} X\r\nContent-Type: application/octet-stream\r\n\r\n")
+                    .into_bytes(),
+                body: body.to_vec(),
+                body_truncated: true,
+            }),
+            status,
+            started_ms: now_ms(),
+            ttfb_ms: None,
+            duration_ms: None,
+            tls: None,
+            error: status.is_none().then(|| "refused".to_string()),
+        }
+    }
+
+    fn test_engine(dir: &Path) -> Arc<Engine> {
+        drop(Store::create(dir).unwrap());
+        Engine::open(
+            dir,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+            Resolver::System,
+            "test",
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn record_publish_query_and_get() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine(dir.path());
+        let mut events = engine.subscribe();
+        let body: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 256) as u8).collect();
+
+        let id = engine
+            .record_flow(new_flow("a.test", "/x?y=1", Some(500), &body))
+            .unwrap();
+        let event = events.recv().await.unwrap();
+        assert_eq!(event.actor, "agent:recon");
+        match event.kind {
+            EventKind::FlowRecorded {
+                id: eid,
+                method,
+                host,
+                path,
+                status,
+                origin,
+            } => {
+                assert_eq!(eid, id.0);
+                assert_eq!(
+                    (
+                        method.as_str(),
+                        host.as_str(),
+                        path.as_str(),
+                        status,
+                        origin.as_str()
+                    ),
+                    ("GET", "a.test", "/x", Some(500), "agent:recon")
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        for i in 0..4 {
+            engine
+                .record_flow(new_flow("b.test", &format!("/{i}"), Some(200), b"ok"))
+                .unwrap();
+        }
+        engine
+            .record_flow(new_flow("c.test", "/", None, b""))
+            .unwrap();
+
+        // Query, newest first, paged.
+        let page = engine.query_flows("host:b.test", 3, None, false).unwrap();
+        let got: Vec<i64> = page.flows.iter().map(|f| f.id).collect();
+        assert_eq!(got, [5, 4, 3]);
+        assert_eq!(page.next_after, Some(3));
+        let page = engine
+            .query_flows("host:b.test", 3, page.next_after, false)
+            .unwrap();
+        assert_eq!(page.flows.iter().map(|f| f.id).collect::<Vec<_>>(), [2]);
+        assert_eq!(page.next_after, None);
+        let all = engine.query_flows("", 0, None, true).unwrap();
+        assert_eq!(all.flows.len(), 6);
+        assert_eq!(all.flows[0].id, 1);
+        assert_eq!(
+            engine
+                .query_flows("status>=500 OR error~refused", 0, None, true)
+                .unwrap()
+                .flows
+                .iter()
+                .map(|f| f.id)
+                .collect::<Vec<_>>(),
+            [1, 6]
+        );
+        let e = engine.query_flows("status>=", 0, None, false).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidArgument);
+        assert!(e.message.contains("position 8"), "{}", e.message);
+        assert!(
+            engine
+                .flow_matches(&parse_query("host:a.test").unwrap(), 1)
+                .unwrap()
+        );
+        assert!(
+            !engine
+                .flow_matches(&parse_query("host:a.test").unwrap(), 2)
+                .unwrap()
+        );
+
+        // Get: capped by default, explicit markers, the rest by offset.
+        let d = engine.get_flow(id.0, 0, 0).unwrap();
+        let resp = d.response.as_ref().unwrap();
+        assert_eq!(resp.body.data.len(), DEFAULT_FLOW_BYTES);
+        assert!(resp.body.truncated);
+        assert_eq!(resp.body.total_len, body.len() as u64);
+        assert!(resp.body_capture_truncated);
+        assert!(!resp.head.truncated);
+        assert!(resp.head.data.starts_with(b"HTTP/1.1 500"));
+        assert_eq!(
+            d.request.head.data,
+            b"GET /x?y=1 HTTP/1.1\r\nHost: a.test\r\n\r\n"
+        );
+        assert_eq!(d.request.body.total_len, 0);
+        assert_eq!(d.flow.path, "/x");
+        assert!(
+            d.flow.request.head.is_empty(),
+            "heads are moved into the parts"
+        );
+
+        let mut rebuilt = Vec::new();
+        loop {
+            let d = engine
+                .get_flow(id.0, usize::MAX, rebuilt.len() as u64)
+                .unwrap();
+            let part = d.response.unwrap().body;
+            assert!(part.data.len() <= MAX_FLOW_BYTES);
+            rebuilt.extend_from_slice(&part.data);
+            if !part.truncated {
+                break;
+            }
+        }
+        assert_eq!(rebuilt, body);
+        let past = engine.get_flow(id.0, 10, 10_000_000).unwrap();
+        let resp = past.response.unwrap();
+        assert!(resp.body.data.is_empty() && !resp.body.truncated);
+        assert_eq!(resp.body.total_len, body.len() as u64);
+        let small = engine.get_flow(id.0, 4, 2).unwrap();
+        assert_eq!(small.request.head.data, b"T /x");
+        assert!(small.request.head.truncated);
+        assert!(engine.get_flow(6, 0, 0).unwrap().response.is_none());
+        assert_eq!(
+            engine.get_flow(99, 0, 0).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn queries_do_not_wait_for_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine(dir.path());
+        engine
+            .record_flow(new_flow("a.test", "/", Some(200), b"x"))
+            .unwrap();
+        // Hold the writer's lock; reads go through their own connection.
+        let _writer = engine.store();
+        assert_eq!(
+            engine.query_flows("", 0, None, false).unwrap().flows.len(),
+            1
+        );
+        assert!(engine.get_flow(1, 0, 0).is_ok());
     }
 
     #[test]
