@@ -955,14 +955,21 @@ dependencies = [
 name = "oxytalon-core"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "h2",
+ "http",
+ "oxytalon-http",
  "oxytalon-model",
  "oxytalon-net",
  "oxytalon-proxy",
  "oxytalon-store",
+ "regex",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tracing",
 ]
 

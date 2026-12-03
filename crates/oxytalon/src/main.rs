@@ -84,6 +84,178 @@ enum Command {
     /// Captured flows: query, show and tail.
     #[command(subcommand)]
     Flows(FlowsCmd),
+    /// The intercept queue: hold proxied messages until forwarded or dropped.
+    #[command(subcommand)]
+    Intercept(InterceptCmd),
+    /// Match-and-replace rules, applied in order to every proxied message.
+    #[command(subcommand)]
+    Rules(RulesCmd),
+}
+
+#[derive(Subcommand)]
+enum InterceptCmd {
+    /// Hold requests of flows matching FILTER (a flow query; all when omitted).
+    On {
+        /// Query expression; several arguments are joined with spaces (AND).
+        filter: Vec<String>,
+        /// Hold responses too.
+        #[arg(long)]
+        responses: bool,
+    },
+    /// Stop holding; everything held is forwarded unchanged.
+    Off,
+    /// Show the intercept settings and how many messages are held.
+    Status,
+    /// List held messages, oldest first.
+    List,
+    /// Show one held message.
+    Show {
+        id: u64,
+        /// Write exactly the held bytes to stdout (to edit and pass to `forward --raw`).
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Forward a held message, unchanged or edited.
+    Forward {
+        id: u64,
+        /// Forward these bytes (head and body) instead, from a file or `-` for stdin.
+        #[arg(long, value_name = "FILE")]
+        raw: Option<PathBuf>,
+        /// With --raw: set Content-Length to the edited body's length.
+        #[arg(long, requires = "raw")]
+        update_content_length: bool,
+    },
+    /// Drop a held message; the proxy answers the client itself.
+    Drop { id: u64 },
+}
+
+#[derive(Subcommand)]
+enum RulesCmd {
+    /// List rules in the order they apply.
+    List,
+    /// Add a rule at the end.
+    Add {
+        #[command(flatten)]
+        rule: RuleArgs,
+    },
+    /// Change a rule; options not given keep their value.
+    Edit {
+        id: i64,
+        #[command(flatten)]
+        rule: RuleArgs,
+    },
+    /// Enable a rule.
+    Enable { id: i64 },
+    /// Disable a rule.
+    Disable { id: i64 },
+    /// Move a rule to a position (1 is first).
+    Move { id: i64, position: u32 },
+    /// Delete a rule.
+    Rm { id: i64 },
+}
+
+#[derive(Args)]
+struct RuleArgs {
+    #[arg(long)]
+    name: Option<String>,
+    /// Which message the rule changes [default for add: request].
+    #[arg(long, value_enum)]
+    direction: Option<RuleDirectionArg>,
+    /// Where to match: start-line (HTTP/2: each pseudo-header line), header
+    /// (the value of --header), header-line (each header line; replaced by
+    /// nothing it is removed), head (without its final empty line) or body.
+    #[arg(long, value_enum)]
+    part: Option<RulePartArg>,
+    /// Header name, for --part header.
+    #[arg(long)]
+    header: Option<String>,
+    /// The text to find.
+    #[arg(long = "match", value_name = "PATTERN")]
+    pattern: Option<String>,
+    /// The replacement (empty when omitted on add). With --regex, `$1` and
+    /// `${name}` refer to capture groups.
+    #[arg(long = "replace", value_name = "TEXT")]
+    replacement: Option<String>,
+    /// PATTERN is a regular expression (`regex` crate syntax).
+    #[arg(long, conflicts_with = "literal")]
+    regex: bool,
+    /// PATTERN is literal text (the default).
+    #[arg(long)]
+    literal: bool,
+    /// Apply only to flows matching this query. An empty string removes the filter.
+    #[arg(long)]
+    filter: Option<String>,
+    /// After a change, set Content-Length to the body length.
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    update_content_length: Option<bool>,
+    /// Add the rule disabled.
+    #[arg(long)]
+    disabled: bool,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RuleDirectionArg {
+    Request,
+    Response,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RulePartArg {
+    StartLine,
+    Header,
+    HeaderLine,
+    Head,
+    Body,
+}
+
+impl RuleArgs {
+    /// Apply the options given to `spec`.
+    fn apply(self, spec: &mut pb::MatchReplaceRuleSpec) {
+        if let Some(n) = self.name {
+            spec.name = n;
+        }
+        if let Some(d) = self.direction {
+            spec.direction = match d {
+                RuleDirectionArg::Request => "request",
+                RuleDirectionArg::Response => "response",
+            }
+            .into();
+        }
+        if let Some(p) = self.part {
+            spec.part = match p {
+                RulePartArg::StartLine => "start_line",
+                RulePartArg::Header => "header",
+                RulePartArg::HeaderLine => "header_line",
+                RulePartArg::Head => "head",
+                RulePartArg::Body => "body",
+            }
+            .into();
+            if spec.part != "header" {
+                spec.header_name = None;
+            }
+        }
+        if let Some(h) = self.header {
+            spec.header_name = Some(h);
+        }
+        if let Some(p) = self.pattern {
+            spec.pattern = p;
+        }
+        if let Some(r) = self.replacement {
+            spec.replacement = r;
+        }
+        if self.regex {
+            spec.regex = true;
+        }
+        if self.literal {
+            spec.regex = false;
+        }
+        if let Some(f) = self.filter {
+            spec.filter = (!f.trim().is_empty()).then_some(f);
+        }
+        if let Some(u) = self.update_content_length {
+            spec.update_content_length = u;
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -125,6 +297,10 @@ enum FlowsCmd {
 enum RawPart {
     Request,
     Response,
+    /// The request as received, when a hook stage changed it.
+    OriginalRequest,
+    /// The response as received, when a hook stage changed it.
+    OriginalResponse,
 }
 
 #[derive(Subcommand)]
@@ -290,6 +466,7 @@ fn main() -> ExitCode {
     let raw = matches!(
         cli.command,
         Command::Flows(FlowsCmd::Show { raw: Some(_), .. })
+            | Command::Intercept(InterceptCmd::Show { raw: true, .. })
     );
     let out = Output {
         json: (cli.json || !std::io::stdout().is_terminal()) && !raw,
@@ -338,9 +515,10 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             | Command::Events(_)
             | Command::Proxy(ProxyCmd::Start { .. })
             | Command::Flows(FlowsCmd::Tail { .. })
+            | Command::Intercept(_)
     ) {
         return Err(Error::invalid(
-            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events or flows tail",
+            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail or intercept",
         ));
     }
     let oneshot = oxytalon_api::in_process(&cli.project, system_scope()).await?;
@@ -627,8 +805,313 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 }
             }
         }
+        Command::Intercept(cmd) => intercept(cmd, &mut client().await?, out).await?,
+        Command::Rules(cmd) => rules(cmd, &mut client().await?, out).await?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    match cmd {
+        InterceptCmd::On { filter, responses } => {
+            let filter = filter.join(" ");
+            let r = c
+                .set_intercept(pb::InterceptSettings {
+                    enabled: true,
+                    filter: (!filter.trim().is_empty()).then_some(filter),
+                    responses,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_intercept(&r, None));
+        }
+        InterceptCmd::Off => {
+            let held = c
+                .list_intercepted(pb::ListInterceptedRequest {})
+                .await
+                .map_err(st)?
+                .into_inner()
+                .items
+                .len();
+            let r = c
+                .set_intercept(pb::InterceptSettings::default())
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                format!("intercept off; {held} held message(s) forwarded unchanged")
+            });
+        }
+        InterceptCmd::Status => {
+            let r = c
+                .get_intercept(pb::GetInterceptRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            let held = c
+                .list_intercepted(pb::ListInterceptedRequest {})
+                .await
+                .map_err(st)?
+                .into_inner()
+                .items
+                .len();
+            out.ok(&serde_json::json!({ "settings": r, "held": held }), || {
+                human_intercept(&r, Some(held))
+            });
+        }
+        InterceptCmd::List => {
+            let r = c
+                .list_intercepted(pb::ListInterceptedRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_held(&r.items));
+        }
+        InterceptCmd::Show { id, raw } => {
+            let item = c
+                .get_intercepted(pb::GetInterceptedRequest { id })
+                .await
+                .map_err(st)?
+                .into_inner();
+            if raw {
+                use std::io::Write;
+                let mut stdout = std::io::stdout().lock();
+                stdout
+                    .write_all(&item.raw)
+                    .and_then(|_| stdout.flush())
+                    .map_err(|e| Error::internal(format!("stdout: {e}")))?;
+            } else {
+                out.ok(&item, || {
+                    format!(
+                        "{}\n\n{}",
+                        human_held(std::slice::from_ref(&item)),
+                        String::from_utf8_lossy(&item.raw)
+                    )
+                });
+            }
+        }
+        InterceptCmd::Forward {
+            id,
+            raw,
+            update_content_length,
+        } => {
+            let raw = match raw {
+                None => None,
+                Some(p) if p.as_os_str() == "-" => {
+                    use std::io::Read;
+                    let mut buf = Vec::new();
+                    std::io::stdin()
+                        .read_to_end(&mut buf)
+                        .map_err(|e| Error::invalid(format!("stdin: {e}")))?;
+                    Some(buf)
+                }
+                Some(p) => Some(
+                    std::fs::read(&p)
+                        .map_err(|e| Error::invalid(format!("{}: {e}", p.display())))?,
+                ),
+            };
+            let edited = raw.is_some();
+            let item = c
+                .forward_intercepted(pb::ForwardInterceptedRequest {
+                    id,
+                    raw,
+                    update_content_length,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&item, || {
+                if edited {
+                    format!("{} {id} forwarded with your edits", item.direction)
+                } else {
+                    format!("{} {id} forwarded", item.direction)
+                }
+            });
+        }
+        InterceptCmd::Drop { id } => {
+            let item = c
+                .drop_intercepted(pb::DropInterceptedRequest { id })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&item, || format!("{} {id} dropped", item.direction));
+        }
+    }
+    Ok(())
+}
+
+async fn rules(cmd: RulesCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let find = async |c: &mut Client, id: i64| -> Result<pb::MatchReplaceRuleSpec, Error> {
+        c.list_match_replace_rules(pb::ListMatchReplaceRulesRequest {})
+            .await
+            .map_err(st)?
+            .into_inner()
+            .rules
+            .into_iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.spec)
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::NotFound,
+                    format!("no match-and-replace rule {id}"),
+                )
+            })
+    };
+    let update = async |c: &mut Client, id: i64, spec| -> Result<pb::MatchReplaceRule, Error> {
+        Ok(
+            c.update_match_replace_rule(pb::UpdateMatchReplaceRuleRequest {
+                id,
+                spec: Some(spec),
+            })
+            .await
+            .map_err(st)?
+            .into_inner(),
+        )
+    };
+    match cmd {
+        RulesCmd::List => {
+            let r = c
+                .list_match_replace_rules(pb::ListMatchReplaceRulesRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_rules(&r.rules));
+        }
+        RulesCmd::Add { rule } => {
+            if rule.name.is_none() || rule.part.is_none() || rule.pattern.is_none() {
+                return Err(Error::invalid(
+                    "a new rule needs --name, --part and --match",
+                ));
+            }
+            let mut spec = pb::MatchReplaceRuleSpec {
+                enabled: !rule.disabled,
+                direction: "request".into(),
+                ..Default::default()
+            };
+            rule.apply(&mut spec);
+            let r = c
+                .add_match_replace_rule(spec)
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_rules(std::slice::from_ref(&r)));
+        }
+        RulesCmd::Edit { id, rule } => {
+            let mut spec = find(c, id).await?;
+            if rule.disabled {
+                spec.enabled = false;
+            }
+            rule.apply(&mut spec);
+            let r = update(c, id, spec).await?;
+            out.ok(&r, || human_rules(std::slice::from_ref(&r)));
+        }
+        RulesCmd::Enable { id } | RulesCmd::Disable { id } => {
+            let mut spec = find(c, id).await?;
+            spec.enabled = matches!(cmd, RulesCmd::Enable { .. });
+            let r = update(c, id, spec).await?;
+            out.ok(&r, || human_rules(std::slice::from_ref(&r)));
+        }
+        RulesCmd::Move { id, position } => {
+            let r = c
+                .move_match_replace_rule(pb::MoveMatchReplaceRuleRequest { id, position })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_rules(&r.rules));
+        }
+        RulesCmd::Rm { id } => {
+            c.delete_match_replace_rule(pb::DeleteMatchReplaceRuleRequest { id })
+                .await
+                .map_err(st)?;
+            out.ok(&serde_json::json!({ "deleted": id }), || {
+                format!("rule {id} deleted")
+            });
+        }
+    }
+    Ok(())
+}
+
+fn human_intercept(s: &pb::InterceptSettings, held: Option<usize>) -> String {
+    let mut text = if s.enabled {
+        format!(
+            "intercept on: holding requests{} of {}",
+            if s.responses { " and responses" } else { "" },
+            s.filter
+                .as_deref()
+                .map_or("all flows".to_string(), |f| format!("flows matching `{f}`"))
+        )
+    } else {
+        "intercept off".to_string()
+    };
+    if let Some(n) = held {
+        text += &format!("\n{n} held");
+    }
+    text
+}
+
+fn human_held(items: &[pb::InterceptedItem]) -> String {
+    if items.is_empty() {
+        return "nothing held".into();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let mut lines = vec![format!(
+        "{:>5}  {:<8} {:<7} {:<30} {:<40} {:>6}",
+        "ID", "DIR", "METHOD", "HOST", "TARGET", "HELD"
+    )];
+    for i in items {
+        let what = match (i.direction.as_str(), i.status) {
+            ("response", Some(s)) => format!("resp {s}"),
+            (d, _) => d.to_string(),
+        };
+        lines.push(format!(
+            "{:>5}  {:<8} {:<7} {:<30} {:<40} {:>5}s",
+            i.id,
+            what,
+            clip(&i.method, 7),
+            clip(&format!("{}:{}", i.host, i.port), 30),
+            clip(&i.target, 40),
+            (now - i.held_ms).max(0) / 1000
+        ));
+    }
+    lines.join("\n")
+}
+
+fn human_rules(rules: &[pb::MatchReplaceRule]) -> String {
+    if rules.is_empty() {
+        return "no rules".into();
+    }
+    let mut lines = Vec::new();
+    for r in rules {
+        let s = r.spec.clone().unwrap_or_default();
+        let part = match &s.header_name {
+            Some(h) => format!("{} {h}", s.part),
+            None => s.part.clone(),
+        };
+        let mut line = format!(
+            "{:>3}. #{:<4} {:<3} {:<8} {:<20} {} {:?} -> {:?}",
+            r.position,
+            r.id,
+            if s.enabled { "on" } else { "off" },
+            s.direction,
+            clip(&part, 20),
+            if s.regex { "regex" } else { "literal" },
+            s.pattern,
+            s.replacement
+        );
+        if let Some(f) = &s.filter {
+            line += &format!("  where `{f}`");
+        }
+        if s.update_content_length {
+            line += "  (updates Content-Length)";
+        }
+        line += &format!("  \"{}\"", s.name);
+        lines.push(line);
+    }
+    lines.join("\n")
 }
 
 /// Write one captured message to stdout exactly as stored, fetching it in
@@ -653,11 +1136,15 @@ async fn write_raw(c: &mut Client, id: i64, part: RawPart) -> Result<(), Error> 
                 .into_inner()
                 .flow
                 .unwrap_or_default();
-            let msg = match part {
-                RawPart::Request => flow.request,
-                RawPart::Response => flow.response,
-            }
-            .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("flow {id} has no response")))?;
+            let (msg, what) = match part {
+                RawPart::Request => (flow.request, "request"),
+                RawPart::Response => (flow.response, "response"),
+                RawPart::OriginalRequest => (flow.original_request, "original request"),
+                RawPart::OriginalResponse => (flow.original_response, "original response"),
+            };
+            let msg = msg.ok_or_else(|| {
+                Error::new(ErrorCode::NotFound, format!("flow {id} has no {what}"))
+            })?;
             if msg.body_capture_truncated {
                 note = Some(
                     "note: the body was cut at the capture limit; these are the captured bytes",
@@ -892,8 +1379,28 @@ fn human_flow(f: &pb::Flow) -> String {
         }
         out
     };
+    for h in &f.hooks {
+        s += &format!(
+            "\nhook {} {} {}{}{}",
+            h.stage,
+            h.action,
+            h.direction,
+            h.actor
+                .as_deref()
+                .map_or(String::new(), |a| format!(" by {a}")),
+            h.detail
+                .as_deref()
+                .map_or(String::new(), |d| format!(" ({d})"))
+        );
+    }
+    if let Some(r) = &f.original_request {
+        s += &message("request as received (changed by a hook)", r);
+    }
     if let Some(r) = &f.request {
         s += &message("request", r);
+    }
+    if let Some(r) = &f.original_response {
+        s += &message("response as received (changed by a hook)", r);
     }
     match &f.response {
         Some(r) => s += &message("response", r),

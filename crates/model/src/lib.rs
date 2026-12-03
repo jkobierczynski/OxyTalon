@@ -5,7 +5,7 @@ pub mod flow;
 pub mod scope;
 
 pub use error::{Error, ErrorCode};
-pub use flow::{CapturedMessage, FlowId, HttpVersion, NewFlow, Scheme, TlsInfo};
+pub use flow::{CapturedMessage, FlowId, HookEvent, HttpVersion, NewFlow, Scheme, TlsInfo};
 pub use scope::{
     Decision, HostPattern, Layer, PortRange, Rule, Scope, ScopeLayers, SystemScope, Target,
 };

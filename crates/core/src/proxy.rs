@@ -86,11 +86,12 @@ impl Engine {
                 format!("the proxy is already listening on {addr}"),
             ));
         }
-        let proxy = Proxy::new(
+        let proxy = Proxy::with_pipeline(
             self.ca()?,
             self.connector.clone(),
             Arc::new(Sink(Arc::downgrade(self))),
             ProxyConfig::default(),
+            self.stages(),
         )?;
         let listener = oxytalon_proxy::bind(listen).await?;
         let addr = listener

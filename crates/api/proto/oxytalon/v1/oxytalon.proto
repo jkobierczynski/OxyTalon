@@ -36,6 +36,27 @@ service OxyTalon {
   // One flow with its raw heads and bodies, each cut at a byte cap. Read a
   // large message in pieces by raising `offset`.
   rpc GetFlow(GetFlowRequest) returns (GetFlowReply);
+
+  // Intercept queue. Off when the daemon starts. When on, requests (and
+  // optionally responses) of flows matching the filter are held until
+  // forwarded or dropped. Turning it off, or stopping the daemon, forwards
+  // everything held unchanged.
+  rpc GetIntercept(GetInterceptRequest) returns (InterceptSettings);
+  rpc SetIntercept(InterceptSettings) returns (InterceptSettings);
+  rpc ListIntercepted(ListInterceptedRequest) returns (ListInterceptedReply);
+  rpc GetIntercepted(GetInterceptedRequest) returns (InterceptedItem);
+  // Forward a held message, unchanged or as edited raw bytes.
+  rpc ForwardIntercepted(ForwardInterceptedRequest) returns (InterceptedItem);
+  // Drop a held message; the proxy answers the client itself.
+  rpc DropIntercepted(DropInterceptedRequest) returns (InterceptedItem);
+
+  // Match-and-replace rules, applied in order to every proxied message.
+  rpc ListMatchReplaceRules(ListMatchReplaceRulesRequest) returns (MatchReplaceRules);
+  rpc AddMatchReplaceRule(MatchReplaceRuleSpec) returns (MatchReplaceRule);
+  // Replace a rule's settings (enable and disable included).
+  rpc UpdateMatchReplaceRule(UpdateMatchReplaceRuleRequest) returns (MatchReplaceRule);
+  rpc MoveMatchReplaceRule(MoveMatchReplaceRuleRequest) returns (MatchReplaceRules);
+  rpc DeleteMatchReplaceRule(DeleteMatchReplaceRuleRequest) returns (DeleteMatchReplaceRuleReply);
 }
 
 message StatusRequest {}
@@ -154,8 +175,27 @@ message Event {
     ProxyStarted proxy_started = 20;
     ProxyStopped proxy_stopped = 21;
     FlowRecorded flow_recorded = 15;
+    InterceptHeld intercept_held = 30;
+    InterceptReleased intercept_released = 31;
+    InterceptChanged intercept_changed = 32;
+    MatchReplaceChanged match_replace_changed = 33;
   }
 }
+message InterceptHeld {
+  uint64 id = 1;
+  // "request" or "response".
+  string direction = 2;
+  string method = 3;
+  string host = 4;
+  uint32 port = 5;
+  string target = 6;
+  string http_version = 7;
+}
+// action: "forwarded", "forwarded_edited", "dropped", or "abandoned" (the
+// client went away first). The event's actor is who decided.
+message InterceptReleased { uint64 id = 1; string action = 2; }
+message InterceptChanged { bool enabled = 1; optional string filter = 2; bool responses = 3; }
+message MatchReplaceChanged {}
 message EngagementOpened { int64 id = 1; string name = 2; }
 message WorkingScopeChanged {}
 // "absent", "present" or "unreadable".
@@ -257,6 +297,23 @@ message Flow {
   FlowMessage request = 17;
   // Unset when no response arrived.
   optional FlowMessage response = 18;
+  // The request as received from the client, when a hook stage changed it
+  // (`request` is then what was sent to the target).
+  optional FlowMessage original_request = 19;
+  // The response as received from the target, when a hook stage changed it.
+  optional FlowMessage original_response = 20;
+  // What the hook pipeline did, in order.
+  repeated HookEvent hooks = 21;
+}
+message HookEvent {
+  // "match_replace", "intercept" or "pipeline".
+  string stage = 1;
+  // For example "modified", "forwarded", "forwarded_edited", "dropped", "not_processed".
+  string action = 2;
+  // "request" or "response".
+  string direction = 3;
+  optional string actor = 4;
+  optional string detail = 5;
 }
 message TlsInfo {
   optional string sni = 1;
@@ -284,3 +341,77 @@ message Part {
   uint64 total_len = 3;
   bool truncated = 4;
 }
+
+message GetInterceptRequest {}
+message InterceptSettings {
+  bool enabled = 1;
+  // A flow query; only matching messages are held. Unset holds everything.
+  optional string filter = 2;
+  // Hold responses too.
+  bool responses = 3;
+}
+message ListInterceptedRequest {}
+message ListInterceptedReply { repeated InterceptedItem items = 1; }
+message GetInterceptedRequest { uint64 id = 1; }
+// A held message. `raw` is empty in listings.
+message InterceptedItem {
+  uint64 id = 1;
+  // "request" or "response".
+  string direction = 2;
+  string scheme = 3;
+  string host = 4;
+  uint32 port = 5;
+  string method = 6;
+  string target = 7;
+  // "HTTP/1.1": raw HTTP/1.x bytes. "HTTP/2": a rendered header block
+  // (`:method: GET` lines) and the DATA payload.
+  string http_version = 8;
+  optional uint32 status = 9;
+  int64 held_ms = 10;
+  // Head and body, exactly as they would be forwarded.
+  bytes raw = 11;
+  uint64 raw_len = 12;
+}
+message ForwardInterceptedRequest {
+  uint64 id = 1;
+  // Forward these bytes (head and body) instead. Audited, and recorded on
+  // the flow next to the original.
+  optional bytes raw = 2;
+  // With `raw`: set Content-Length to the edited body's length.
+  bool update_content_length = 3;
+}
+message DropInterceptedRequest { uint64 id = 1; }
+
+message ListMatchReplaceRulesRequest {}
+message MatchReplaceRules { repeated MatchReplaceRule rules = 1; }
+message MatchReplaceRuleSpec {
+  bool enabled = 1;
+  string name = 2;
+  // "request" or "response".
+  string direction = 3;
+  // "start_line" (HTTP/2: each pseudo-header line), "header" (the value of
+  // header_name), "header_line" (each header line; replaced by nothing it is
+  // removed), "head" (the whole head without its final empty line) or "body"
+  // (wire bytes).
+  string part = 4;
+  optional string header_name = 5;
+  // Pattern is a regex (`regex` crate syntax, `$1` in the replacement)
+  // instead of a literal.
+  bool regex = 6;
+  string pattern = 7;
+  string replacement = 8;
+  // A flow query: the rule applies only to matching flows.
+  optional string filter = 9;
+  // After a change, set Content-Length to the body length.
+  bool update_content_length = 10;
+}
+message MatchReplaceRule {
+  int64 id = 1;
+  // 1-based; rules apply in this order.
+  uint32 position = 2;
+  MatchReplaceRuleSpec spec = 3;
+}
+message UpdateMatchReplaceRuleRequest { int64 id = 1; MatchReplaceRuleSpec spec = 2; }
+message MoveMatchReplaceRuleRequest { int64 id = 1; uint32 position = 2; }
+message DeleteMatchReplaceRuleRequest { int64 id = 1; }
+message DeleteMatchReplaceRuleReply {}

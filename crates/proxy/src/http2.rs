@@ -63,7 +63,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::server::{Inner, Io, now_ms, parse_authority};
+use crate::pipeline::{
+    BODY_LIMIT, Buffered, Direction, Interest, Message, Ran, buffer_body, parse_h2_head,
+};
+use crate::server::{Inner, Io, now_ms, over_limit, parse_authority};
 use crate::tls::{self, ALPN_H2};
 
 /// Concurrent streams a client may open on one connection.
@@ -280,8 +283,11 @@ impl Connection {
             duration_ms: None,
             tls: None,
             error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
         };
-        if let Err(msg) = self.exchange(&parts, body, &mut respond, &mut f, t0).await {
+        if let Err(msg) = self.exchange(parts, body, &mut respond, &mut f, t0).await {
             f.error = Some(msg);
         }
         if f.ip.is_some() {
@@ -290,11 +296,12 @@ impl Connection {
         self.inner.sink.record(f);
     }
 
-    /// Check scope, pick the upstream, forward. Errors are the flow's error;
-    /// the client has been answered (or the stream reset) by then.
+    /// Check scope, run the request stages, pick the upstream, forward.
+    /// Errors are the flow's error; the client has been answered (or the
+    /// stream reset) by then.
     async fn exchange(
         &self,
-        parts: &Parts,
+        mut parts: Parts,
         body: RecvStream,
         respond: &mut SendResponse<Bytes>,
         f: &mut NewFlow,
@@ -305,7 +312,118 @@ impl Connection {
             refuse(respond, 501, &msg);
             return Err(msg);
         }
-        // Connect (or reuse); the connector checks scope.
+        let mut lease = self.checked_lease(&parts, respond, f).await?;
+
+        // Like HTTP/1.1, the proxy answers `Expect: 100-continue` itself.
+        if !body.is_end_stream()
+            && parts
+                .headers
+                .get(http::header::EXPECT)
+                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"100-continue"))
+        {
+            let _ = respond
+                .send_informational(Response::builder().status(100).body(()).unwrap_or_default());
+        }
+
+        // Request stages see the client's header block, rendered.
+        let mut body = Source::stream(body);
+        let mut msg = Message {
+            direction: Direction::Request,
+            version: HttpVersion::Http2,
+            scheme: Scheme::Https,
+            host: self.host.clone(),
+            port: self.port,
+            ip: Some(lease.ip()),
+            method: f.method.clone(),
+            target: f.target.clone(),
+            request: None,
+            head: render_request(&parts.method, &parts.uri, &parts.headers),
+            body: None,
+        };
+        let interest = self.inner.pipeline.interest(&msg);
+        if interest != Interest::None {
+            // A pooled HTTP/1.1 connection is not kept while stages run (or hold).
+            if let Lease::H1 { conn, .. } = lease {
+                self.give_back(conn).await;
+            }
+            let mut complete = true;
+            if interest == Interest::Body {
+                let (src, all) = buffer_h2(body.rest.take(), BODY_LIMIT)
+                    .await
+                    .map_err(|e| format!("client: {e}"))?;
+                body = src;
+                complete = all;
+                if all {
+                    msg.body = Some(body.prefix.as_ref().map(|b| b.to_vec()).unwrap_or_default());
+                } else {
+                    f.hooks.push(over_limit(Direction::Request));
+                }
+            }
+            if complete {
+                let original = msg.clone();
+                let ran = tokio::select! {
+                    r = self.inner.pipeline.run(&mut msg, &mut f.hooks) => r,
+                    r = poll_fn(|cx| respond.poll_reset(cx)) => {
+                        return Err(format!("client: {} while hook stages ran", reset_text(r)));
+                    }
+                };
+                match ran {
+                    Ran::Dropped(reason) => {
+                        f.request = CapturedMessage {
+                            head: original.head,
+                            body: original.body.unwrap_or_default(),
+                            body_truncated: false,
+                        };
+                        refuse_tagged(respond, 403, "dropped", &reason);
+                        return Err(reason);
+                    }
+                    Ran::Forward { changed: false } => {}
+                    Ran::Forward { changed: true } => {
+                        parts = match h2_request_parts(&msg.head) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                let e = format!("a hook stage produced an invalid request: {e}");
+                                refuse(respond, 400, &e);
+                                return Err(e);
+                            }
+                        };
+                        if let Some(b) = msg.body.take() {
+                            body.prefix = Some(Bytes::from(b));
+                        }
+                        f.method = parts.method.as_str().to_string();
+                        f.target = path_of(&parts.uri).to_string();
+                        f.original_request = Some(CapturedMessage {
+                            head: original.head,
+                            body: original.body.unwrap_or_default(),
+                            body_truncated: false,
+                        });
+                    }
+                }
+            }
+            // Connect again and check scope again, on what will be sent and as it is now.
+            lease = self.checked_lease(&parts, respond, f).await?;
+        }
+
+        match lease {
+            Lease::H2 { send, .. } => self.forward_h2(send, &parts, body, respond, f, t0).await,
+            Lease::H1 { conn, _permit } => {
+                let reusable = self.forward_h1(conn, &parts, body, respond, f, t0).await?;
+                if let Some(conn) = reusable {
+                    self.give_back(conn).await;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Lease an upstream (the connector checks scope) and check this
+    /// stream's scope on it. Refusals answer the client.
+    async fn checked_lease(
+        &self,
+        parts: &Parts,
+        respond: &mut SendResponse<Bytes>,
+        f: &mut NewFlow,
+    ) -> Result<Lease, String> {
         let lease = match self.lease().await {
             Ok(l) => l,
             Err(e) => {
@@ -320,7 +438,6 @@ impl Connection {
         };
         f.ip = Some(lease.ip());
         f.tls = Some(lease.tls());
-
         // Per-stream scope: path rules, `:authority`, `Host`, and live scope changes.
         if let Err(msg) = self.check_scope(lease.ip(), parts) {
             refuse(respond, 403, &msg);
@@ -329,28 +446,7 @@ impl Connection {
             }
             return Err(msg);
         }
-
-        // Like HTTP/1.1, the proxy answers `Expect: 100-continue` itself.
-        if !body.is_end_stream()
-            && parts
-                .headers
-                .get(http::header::EXPECT)
-                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"100-continue"))
-        {
-            let _ = respond
-                .send_informational(Response::builder().status(100).body(()).unwrap_or_default());
-        }
-
-        match lease {
-            Lease::H2 { send, .. } => self.forward_h2(send, parts, body, respond, f, t0).await,
-            Lease::H1 { conn, _permit } => {
-                let reusable = self.forward_h1(conn, parts, body, respond, f, t0).await?;
-                if let Some(conn) = reusable {
-                    self.give_back(conn).await;
-                }
-                Ok(())
-            }
-        }
+        Ok(lease)
     }
 
     fn check_scope(&self, ip: IpAddr, parts: &Parts) -> Result<(), String> {
@@ -485,7 +581,7 @@ impl Connection {
         &self,
         mut send: SendRequest<Bytes>,
         parts: &Parts,
-        mut body: RecvStream,
+        mut body: Source,
         respond: &mut SendResponse<Bytes>,
         f: &mut NewFlow,
         t0: Instant,
@@ -523,6 +619,18 @@ impl Connection {
         let mut resp_cap = Capture::new(limit);
         let mut resp_head = None;
         let mut ttfb = None;
+        let mut hooks = Vec::new();
+        let mut original = None;
+        let mut dropped = None;
+        let meta = (
+            f.ip,
+            f.method.clone(),
+            f.target.clone(),
+            CapturedMessage {
+                head: f.request.head.clone(),
+                ..Default::default()
+            },
+        );
         let response_side = async {
             let resp = tokio::select! {
                 r = response => r,
@@ -539,31 +647,102 @@ impl Connection {
                 }
             };
             ttfb = Some(t0.elapsed().as_millis() as i64);
-            let (rparts, mut rbody) = resp.into_parts();
-            resp_head = Some((
-                rparts.status,
-                render_response(rparts.status, &rparts.headers),
-            ));
+            let (rparts, rbody) = resp.into_parts();
+            let (mut status, mut headers) = (rparts.status, rparts.headers);
+            let mut src = Source::stream(rbody);
+
+            // Response stages.
+            let mut rmsg = Message {
+                direction: Direction::Response,
+                version: HttpVersion::Http2,
+                scheme: Scheme::Https,
+                host: self.host.clone(),
+                port: self.port,
+                ip: meta.0,
+                method: meta.1,
+                target: meta.2,
+                request: Some(meta.3),
+                head: render_response(status, &headers),
+                body: None,
+            };
+            let interest = self.inner.pipeline.interest(&rmsg);
+            let mut complete = true;
+            if interest == Interest::Body {
+                let (buffered, all) = buffer_h2(src.rest.take(), BODY_LIMIT)
+                    .await
+                    .map_err(|e| format!("target: {e}"))?;
+                src = buffered;
+                complete = all;
+                if all {
+                    rmsg.body = Some(src.prefix.as_ref().map(|b| b.to_vec()).unwrap_or_default());
+                } else {
+                    hooks.push(over_limit(Direction::Response));
+                }
+            }
+            if interest != Interest::None && complete {
+                let before = rmsg.clone();
+                let ran = tokio::select! {
+                    r = self.inner.pipeline.run(&mut rmsg, &mut hooks) => r,
+                    r = poll_fn(|cx| respond.poll_reset(cx)) => {
+                        return Err(format!("client: {} while hook stages ran", reset_text(r)));
+                    }
+                };
+                match ran {
+                    Ran::Dropped(reason) => {
+                        resp_head = Some((status, before.head));
+                        dropped = before.body;
+                        refuse_tagged(respond, 403, "dropped", &reason);
+                        return Err(reason);
+                    }
+                    Ran::Forward { changed: false } => {}
+                    Ran::Forward { changed: true } => {
+                        (status, headers) = match h2_response_parts(&rmsg.head) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                let e = format!("a hook stage produced an invalid response: {e}");
+                                refuse(respond, 502, &e);
+                                return Err(e);
+                            }
+                        };
+                        if let Some(b) = rmsg.body.take() {
+                            src.prefix = Some(Bytes::from(b));
+                        }
+                        original = Some(CapturedMessage {
+                            head: before.head,
+                            body: before.body.unwrap_or_default(),
+                            body_truncated: false,
+                        });
+                    }
+                }
+            }
+
+            resp_head = Some((status, render_response(status, &headers)));
             let mut out = Response::new(());
-            *out.status_mut() = rparts.status;
-            *out.headers_mut() = rparts.headers;
-            let rend = rbody.is_end_stream();
+            *out.status_mut() = status;
+            *out.headers_mut() = headers;
+            let rend = src.is_end_stream();
             let to_client = respond
                 .send_response(out, rend)
                 .map_err(|e| format!("client: {e}"))?;
             if rend {
                 return Ok(());
             }
-            pump(&mut rbody, to_client, &mut resp_cap, "target", "client").await
+            pump(&mut src, to_client, &mut resp_cap, "target", "client").await
         };
 
         let (req_res, resp_res) = tokio::join!(request_side, response_side);
         f.request.body = req_cap.body;
         f.request.body_truncated = req_cap.truncated;
         f.ttfb_ms = ttfb;
+        f.hooks.append(&mut hooks);
+        f.original_response = original;
         if let Some((status, head)) = resp_head {
             f.status = Some(status.as_u16());
-            f.response = Some(resp_cap.into_message(head));
+            let mut msg = resp_cap.into_message(head);
+            if let Some(b) = dropped {
+                msg.body = b;
+            }
+            f.response = Some(msg);
         }
         // The request side's error names the cause; the response side then
         // only sees the reset that followed.
@@ -591,12 +770,13 @@ impl Connection {
     ///
     /// The request is sent completely before the response is read, as on the
     /// HTTP/1.1 path. The captured messages are the HTTP/1.1 bytes on the
-    /// wire to the target.
+    /// wire to the target. Response stages see the response as it will be
+    /// sent to the client: the translated header block and the decoded body.
     async fn forward_h1(
         &self,
         mut conn: H1Conn,
         parts: &Parts,
-        mut body: RecvStream,
+        mut body: Source,
         respond: &mut SendResponse<Bytes>,
         f: &mut NewFlow,
         t0: Instant,
@@ -675,27 +855,128 @@ impl Connection {
         f.status = Some(resp.status());
         let rframing = response_framing(&resp, parts.method.as_str().as_bytes())
             .unwrap_or(Framing::CloseDelimited);
+        if rframing == Framing::Tunnel {
+            let msg = "the target switched protocols, which HTTP/2 cannot carry".to_string();
+            refuse(respond, 502, &msg);
+            f.response = Some(CapturedMessage {
+                head: resp.raw().to_vec(),
+                ..Default::default()
+            });
+            return Err(msg);
+        }
+        let Some(mut out) = h1_response_to_h2(&resp) else {
+            let msg = format!("invalid status {} from target", resp.status());
+            refuse(respond, 502, &msg);
+            f.response = Some(CapturedMessage {
+                head: resp.raw().to_vec(),
+                ..Default::default()
+            });
+            return Err(msg);
+        };
+
+        // Response stages.
         let mut resp_cap = Capture::new(limit);
-        let result = async {
-            if rframing == Framing::Tunnel {
-                let msg = "the target switched protocols, which HTTP/2 cannot carry".to_string();
-                refuse(respond, 502, &msg);
-                return Err(msg);
+        let mut decoder = BodyDecoder::new(rframing);
+        let mut pending = Vec::new();
+        let mut rmsg = Message {
+            direction: Direction::Response,
+            version: HttpVersion::Http2,
+            scheme: Scheme::Https,
+            host: self.host.clone(),
+            port: self.port,
+            ip: f.ip,
+            method: f.method.clone(),
+            target: f.target.clone(),
+            request: Some(f.request.clone()),
+            head: render_response(out.status(), out.headers()),
+            body: None,
+        };
+        let interest = self.inner.pipeline.interest(&rmsg);
+        let mut complete = true;
+        if interest == Interest::Body {
+            let read = buffer_body(
+                &mut conn.io,
+                &mut conn.buf,
+                rframing,
+                BODY_LIMIT,
+                Some(&mut pending),
+            )
+            .await;
+            match read {
+                Ok(Buffered::Complete(wire)) => {
+                    resp_cap.push(&wire);
+                    decoder = BodyDecoder::new(Framing::Empty);
+                    rmsg.body = Some(std::mem::take(&mut pending));
+                }
+                Ok(Buffered::Over {
+                    partial,
+                    decoder: d,
+                }) => {
+                    resp_cap.push(&partial);
+                    decoder = d;
+                    complete = false;
+                    f.hooks.push(over_limit(Direction::Response));
+                }
+                Err(e) => {
+                    let msg = format!("target: {e}");
+                    refuse(respond, 502, &msg);
+                    f.response = Some(resp_cap.into_message(resp.raw().to_vec()));
+                    return Err(msg);
+                }
             }
-            let Some(out) = h1_response_to_h2(&resp) else {
-                let msg = format!("invalid status {} from target", resp.status());
-                refuse(respond, 502, &msg);
-                return Err(msg);
+        }
+        let mut changed = false;
+        if interest != Interest::None && complete {
+            let ran = tokio::select! {
+                r = self.inner.pipeline.run(&mut rmsg, &mut f.hooks) => r,
+                r = poll_fn(|cx| respond.poll_reset(cx)) => {
+                    f.response = Some(resp_cap.into_message(resp.raw().to_vec()));
+                    return Err(format!("client: {} while hook stages ran", reset_text(r)));
+                }
             };
-            let end = rframing == Framing::Empty;
+            match ran {
+                Ran::Dropped(reason) => {
+                    refuse_tagged(respond, 403, "dropped", &reason);
+                    f.response = Some(resp_cap.into_message(resp.raw().to_vec()));
+                    return Err(reason);
+                }
+                Ran::Forward { changed: c } => changed = c,
+            }
+            if changed {
+                let (status, headers) = match h2_response_parts(&rmsg.head) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let e = format!("a hook stage produced an invalid response: {e}");
+                        refuse(respond, 502, &e);
+                        f.response = Some(resp_cap.into_message(resp.raw().to_vec()));
+                        return Err(e);
+                    }
+                };
+                *out.status_mut() = status;
+                *out.headers_mut() = headers;
+                f.status = Some(status.as_u16());
+            }
+            pending = rmsg.body.take().unwrap_or_default();
+        }
+        let sent_body = changed.then(|| pending.clone());
+
+        let result = async {
+            let end = decoder.is_done() && pending.is_empty();
             let mut to_client = respond
                 .send_response(out, end)
                 .map_err(|e| format!("client: {e}"))?;
             if end {
                 return Ok(());
             }
-            let mut decoder = BodyDecoder::new(rframing);
+            if !pending.is_empty() {
+                send_all(&mut to_client, Bytes::from(std::mem::take(&mut pending)))
+                    .await
+                    .map_err(|e| format!("client: {e}"))?;
+            }
             loop {
+                if decoder.is_done() {
+                    break;
+                }
                 if !conn.buf.is_empty() {
                     let mut decoded = Vec::new();
                     let p = decoder
@@ -708,9 +989,9 @@ impl Connection {
                             .await
                             .map_err(|e| format!("client: {e}"))?;
                     }
-                }
-                if decoder.is_done() {
-                    break;
+                    if decoder.is_done() {
+                        break;
+                    }
                 }
                 conn.buf.reserve(READ_CHUNK);
                 let n = tokio::select! {
@@ -729,7 +1010,19 @@ impl Connection {
                 .map_err(|e| format!("client: {e}"))
         }
         .await;
-        f.response = Some(resp_cap.into_message(resp.raw().to_vec()));
+        let received = resp_cap.into_message(resp.raw().to_vec());
+        match sent_body {
+            // What the client got, and what the target sent.
+            Some(body) => {
+                f.response = Some(CapturedMessage {
+                    head: rmsg.head,
+                    body,
+                    body_truncated: false,
+                });
+                f.original_response = Some(received);
+            }
+            None => f.response = Some(received),
+        }
         result?;
         let reusable =
             rframing != Framing::CloseDelimited && !resp.header_has_token("connection", "close");
@@ -777,7 +1070,7 @@ enum ReqBody {
 async fn send_h1_body(
     io: &mut Box<dyn Io>,
     head: &[u8],
-    body: &mut RecvStream,
+    body: &mut Source,
     framing: ReqBody,
     mut first: Option<Bytes>,
     mut trailers: Option<HeaderMap>,
@@ -818,7 +1111,7 @@ async fn send_h1_body(
             io.write_all(b"\r\n").await.map_err(target)?;
         }
         io.flush().await.map_err(target)?;
-        let _ = body.flow_control().release_capacity(n);
+        body.release(n);
     }
     if framing == ReqBody::Chunked {
         // Trailers go in the chunked trailer section; with Content-Length they are dropped.
@@ -935,7 +1228,7 @@ fn h1_response_to_h2(resp: &oxytalon_http::ResponseHead) -> Option<Response<()>>
 /// Trailers are forwarded but not captured. A reset on either side is
 /// passed on to the other.
 async fn pump(
-    src: &mut RecvStream,
+    src: &mut Source,
     mut dst: SendStream<Bytes>,
     cap: &mut Capture,
     from: &str,
@@ -972,7 +1265,7 @@ async fn pump(
                         Err(format!("{to}: {e}"))
                     };
                 }
-                let _ = src.flow_control().release_capacity(n);
+                src.release(n);
             }
         }
     }
@@ -1028,11 +1321,16 @@ fn reset_text(r: Result<Reason, h2::Error>) -> String {
 
 /// A response the proxy itself sends on one stream.
 fn refuse(respond: &mut SendResponse<Bytes>, code: u16, message: &str) {
+    refuse_tagged(respond, code, "refused", message);
+}
+
+/// A response the proxy itself sends; `tag` is the `x-oxytalon` value.
+fn refuse_tagged(respond: &mut SendResponse<Bytes>, code: u16, tag: &str, message: &str) {
     let body = Bytes::from(format!("OxyTalon: {message}\n"));
     let resp = Response::builder()
         .status(code)
         .header("content-type", "text/plain; charset=utf-8")
-        .header("x-oxytalon", "refused")
+        .header("x-oxytalon", tag)
         .header("content-length", body.len())
         .body(());
     if let Ok(resp) = resp
@@ -1075,9 +1373,217 @@ fn render_response(status: StatusCode, headers: &HeaderMap) -> Vec<u8> {
     render_h2_head(pairs)
 }
 
+/// A body to forward: bytes a hook stage already read (their flow-control
+/// window is released), then whatever is left of the stream.
+struct Source {
+    prefix: Option<Bytes>,
+    rest: Option<RecvStream>,
+    /// Trailers read while buffering.
+    trailers: Option<HeaderMap>,
+    /// The last chunk came from `rest`, so its window must be released.
+    from_stream: bool,
+}
+
+impl Source {
+    fn stream(s: RecvStream) -> Self {
+        Self {
+            prefix: None,
+            rest: Some(s),
+            trailers: None,
+            from_stream: false,
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.prefix.as_ref().is_none_or(Bytes::is_empty)
+            && self.rest.as_ref().is_none_or(RecvStream::is_end_stream)
+            && self.trailers.is_none()
+    }
+
+    fn poll_data(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, h2::Error>>> {
+        if let Some(p) = self.prefix.take()
+            && !p.is_empty()
+        {
+            self.from_stream = false;
+            return Poll::Ready(Some(Ok(p)));
+        }
+        match &mut self.rest {
+            Some(r) => {
+                self.from_stream = true;
+                r.poll_data(cx)
+            }
+            None => Poll::Ready(None),
+        }
+    }
+
+    async fn data(&mut self) -> Option<Result<Bytes, h2::Error>> {
+        poll_fn(|cx| self.poll_data(cx)).await
+    }
+
+    /// Release the window for `n` bytes just forwarded.
+    fn release(&mut self, n: usize) {
+        if self.from_stream
+            && let Some(r) = &mut self.rest
+        {
+            let _ = r.flow_control().release_capacity(n);
+        }
+    }
+
+    async fn trailers(&mut self) -> Result<Option<HeaderMap>, h2::Error> {
+        if let Some(t) = self.trailers.take() {
+            return Ok(Some(t));
+        }
+        match &mut self.rest {
+            Some(r) => r.trailers().await,
+            None => Ok(None),
+        }
+    }
+}
+
+/// Read a body into memory, up to `max` bytes. Returns the source to
+/// forward from and whether it holds the whole body (with its trailers).
+async fn buffer_h2(stream: Option<RecvStream>, max: usize) -> Result<(Source, bool), h2::Error> {
+    let Some(mut s) = stream else {
+        return Ok((
+            Source {
+                prefix: None,
+                rest: None,
+                trailers: None,
+                from_stream: false,
+            },
+            true,
+        ));
+    };
+    let mut buf = BytesMut::new();
+    while let Some(d) = s.data().await {
+        let d = d?;
+        buf.extend_from_slice(&d);
+        let _ = s.flow_control().release_capacity(d.len());
+        if buf.len() > max {
+            return Ok((
+                Source {
+                    prefix: Some(buf.freeze()),
+                    rest: Some(s),
+                    trailers: None,
+                    from_stream: false,
+                },
+                false,
+            ));
+        }
+    }
+    let trailers = s.trailers().await?;
+    Ok((
+        Source {
+            prefix: Some(buf.freeze()),
+            rest: None,
+            trailers,
+            from_stream: false,
+        },
+        true,
+    ))
+}
+
+fn header_map(pairs: Vec<crate::pipeline::HeaderPair>) -> Result<HeaderMap, String> {
+    let mut map = HeaderMap::new();
+    for (n, v) in pairs {
+        let name = HeaderName::from_bytes(&n)
+            .map_err(|_| format!("invalid header name {:?}", String::from_utf8_lossy(&n)))?;
+        let value =
+            HeaderValue::from_bytes(&v).map_err(|_| format!("invalid value for header {name}"))?;
+        map.append(name, value);
+    }
+    Ok(map)
+}
+
+/// A request header block in the capture format, parsed back into parts.
+fn h2_request_parts(head: &[u8]) -> Result<Parts, String> {
+    let (mut method, mut scheme, mut authority, mut path) = (None, None, None, None);
+    let mut regular = Vec::new();
+    for (n, v) in parse_h2_head(head)? {
+        let text = || String::from_utf8(v.clone()).map_err(|_| "pseudo-header is not UTF-8");
+        match n.as_slice() {
+            b":method" => method = Some(v.clone()),
+            b":scheme" => scheme = Some(text()?),
+            b":authority" => authority = Some(text()?),
+            b":path" => path = Some(text()?),
+            p if p.starts_with(b":") => {
+                return Err(format!(
+                    "unknown pseudo-header {}",
+                    String::from_utf8_lossy(p)
+                ));
+            }
+            _ => regular.push((n, v)),
+        }
+    }
+    let method = Method::from_bytes(&method.ok_or(":method is missing")?)
+        .map_err(|_| "invalid :method".to_string())?;
+    let path = path.ok_or(":path is missing")?;
+    let uri = match (scheme, authority) {
+        (Some(s), Some(a)) => format!("{s}://{a}{path}"),
+        (None, None) => path,
+        _ => return Err(":scheme and :authority go together".into()),
+    };
+    let mut req = Request::new(());
+    *req.method_mut() = method;
+    *req.uri_mut() = uri
+        .parse::<Uri>()
+        .map_err(|e| format!("invalid request target: {e}"))?;
+    *req.headers_mut() = header_map(regular)?;
+    Ok(req.into_parts().0)
+}
+
+/// A response header block in the capture format, parsed back.
+fn h2_response_parts(head: &[u8]) -> Result<(StatusCode, HeaderMap), String> {
+    let mut status = None;
+    let mut regular = Vec::new();
+    for (n, v) in parse_h2_head(head)? {
+        match n.as_slice() {
+            b":status" => {
+                status = Some(StatusCode::from_bytes(&v).map_err(|_| "invalid :status")?);
+            }
+            p if p.starts_with(b":") => {
+                return Err(format!(
+                    "unknown pseudo-header {}",
+                    String::from_utf8_lossy(p)
+                ));
+            }
+            _ => regular.push((n, v)),
+        }
+    }
+    Ok((status.ok_or(":status is missing")?, header_map(regular)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendered_heads_parse_back() {
+        let req = Request::builder()
+            .method("POST")
+            .uri("https://a.test:8443/x?y=1")
+            .header("x-a", "1")
+            .header("x-a", "2")
+            .body(())
+            .unwrap();
+        let (p, _) = req.into_parts();
+        let head = render_request(&p.method, &p.uri, &p.headers);
+        let back = h2_request_parts(&head).unwrap();
+        assert_eq!(back.method, p.method);
+        assert_eq!(back.uri, p.uri);
+        assert_eq!(back.headers, p.headers);
+        let edited = String::from_utf8(head)
+            .unwrap()
+            .replace("x-a: 2", "X-New: v");
+        let back = h2_request_parts(edited.as_bytes()).unwrap();
+        assert_eq!(back.headers.get("x-new").unwrap(), "v");
+        assert!(h2_request_parts(b":method: GET\r\n\r\n").is_err());
+        assert!(h2_request_parts(b":method: GET\r\n:path: /\r\n:bogus: 1\r\n\r\n").is_err());
+        let (status, headers) =
+            h2_response_parts(b":status: 404\r\ncontent-length: 0\r\n\r\n").unwrap();
+        assert_eq!((status.as_u16(), headers.len()), (404, 1));
+        assert!(h2_response_parts(b"x: y\r\n\r\n").is_err());
+    }
 
     fn parts(req: Request<()>) -> Parts {
         req.into_parts().0
