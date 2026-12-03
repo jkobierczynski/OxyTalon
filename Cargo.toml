@@ -18,6 +18,7 @@ oxytalon-core = { path = "crates/core" }
 oxytalon-api = { path = "crates/api" }
 oxytalon-http = { path = "crates/http" }
 oxytalon-proxy = { path = "crates/proxy" }
+oxytalon-replay = { path = "crates/replay" }
 
 anyhow = "1"
 bytes = "1"

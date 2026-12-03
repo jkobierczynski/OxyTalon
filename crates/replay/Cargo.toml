@@ -1,0 +1,27 @@
+[package]
+name = "oxytalon-replay"
+description = "OxyTalon replay: send a raw request again, byte-exact, through the scope-checked connector; diff messages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+h2.workspace = true
+http.workspace = true
+oxytalon-http.workspace = true
+oxytalon-model.workspace = true
+oxytalon-net.workspace = true
+oxytalon-proxy.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

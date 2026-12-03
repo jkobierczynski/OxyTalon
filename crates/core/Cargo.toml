@@ -11,6 +11,7 @@ publish.workspace = true
 oxytalon-model.workspace = true
 oxytalon-net.workspace = true
 oxytalon-proxy.workspace = true
+oxytalon-replay.workspace = true
 oxytalon-store.workspace = true
 regex.workspace = true
 serde.workspace = true

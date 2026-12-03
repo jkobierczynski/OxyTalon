@@ -109,6 +109,31 @@ oxytalon intercept off
 
 Turning intercept off forwards everything held, unchanged; so does stopping the daemon (it waits up to 5 s for those exchanges to finish). A held HTTP/2 stream that its client resets leaves the queue; an HTTP/1.1 client that disconnects is noticed when its message is released. An edited forward changes what was sent, so it is recorded on the flow (original and sent request) and in the audit log as `intercept.forward_edited` with the actor and the flow id; plain forwards and drops are audited as `intercept.forward` and `intercept.drop`. Intercept settings are not saved: every daemon starts with intercept off.
 
+### Replay
+
+A replay session holds a target (scheme, host, port, optional SNI override, HTTP version) and a request as raw bytes, plus the history of its sends. HTTP/1.x requests are sent byte for byte: nothing is normalised, so malformed requests, bare LF, duplicate headers and odd spacing reach the target as written. Every send goes through the scope-checked connector (the path, the `Host` header and an SNI override are checked too), is stored as a flow with you as its origin, and is written to the audit log as `replay.send`. An out-of-scope send is refused, recorded and audited, and exits with code 4.
+
+```
+oxytalon replay new --from-flow 1234 --name login     # copy a flow's target and request bytes
+oxytalon flows show 1234 --raw request | oxytalon replay new --target https://api.acme.test --raw -
+oxytalon replay show login --raw > req.txt            # edit the bytes in any editor ...
+oxytalon replay edit login --raw req.txt              # ... and load them back
+oxytalon replay edit login --target https://staging.acme.test:8443 --sni api.acme.test
+oxytalon replay send login                            # status, timing and the response
+oxytalon replay send login --update-content-length --timeout 10
+oxytalon replay send login --raw > resp.bin           # exactly the response bytes
+oxytalon replay list
+oxytalon replay show login                            # target, request and send history
+oxytalon replay rm login                              # the sent flows stay in history
+oxytalon diff 1234 1240                               # responses of any two flows, line by line
+oxytalon diff 1234 1240 --request
+```
+
+- `--update-content-length` rewrites only the value of existing `Content-Length` headers to the body length; it adds nothing.
+- A send that fails on the wire (connection refused, invalid response, `--timeout`, default 30 s) is recorded with its error and exits with code 1; the message names the flow.
+- HTTP/2 sessions (from HTTP/2 flows, or `--http-version 2`) hold the request in the capture format, `:method: POST` lines with pseudo-headers first, then a blank line and the body, and are sent with an HTTP/2 client. Header names are lower-cased and repeated names grouped, so HTTP/2 sends are not byte-exact.
+- `diff` compares heads and bodies line by line (Myers), with 3 lines of context per hunk; chunked bodies are compared without their framing, and binary bodies get a byte-level summary. `--json` gives hunks of `keep`, `add` and `remove` lines for other tools.
+
 For CI and containers, `--oneshot` runs the engine inside the CLI process for one command and exits, with the same API and the same checks: `oxytalon --oneshot scope check https://www.acme.test`. Only one engine (daemon or one-shot) can own a project at a time.
 
 Every command prints a JSON envelope when stdout is not a terminal (or with `--json`): `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. Exit codes: `0` success, `1` error, `2` invalid arguments, `3` not found, `4` out of scope.
@@ -146,6 +171,7 @@ Scope file format (`--scope-file`, `-` for stdin):
 | `crates/model` | Scope, origin and error types. No I/O. |
 | `crates/net` | The one outbound connector: resolve, check scope per address, dial only checked addresses. |
 | `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language (in SQL and in memory), match-and-replace rules. |
+| `crates/replay` | Replay: byte-exact resend through the connector, HTTP/2 sends, message diff. |
 | `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue). Knows nothing about interfaces. |
 | `crates/api` | gRPC schema (`proto/`), server on a Unix socket, client. Translation only. |
 | `crates/oxytalon` | The binary: daemon and CLI. |

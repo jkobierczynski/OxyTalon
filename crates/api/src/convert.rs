@@ -1,12 +1,15 @@
 //! Conversions between core types and the wire schema.
 
+use oxytalon_core::replay::{
+    BodyDiff, DiffSide, FlowDiff, LineOp, ReplaySend, ReplaySendResult, ReplaySession, TextDiff,
+};
 use oxytalon_core::{
     EngagementInfo, Event, EventKind, FlowDetail, FlowPage, FlowSummary, HeldItem,
     InterceptSettings, MatchKind, MatchReplaceRule, MessageDetail, Part, RuleDirection, RulePart,
     RuleSpec,
 };
 use oxytalon_model::scope::SystemScope;
-use oxytalon_model::{Error, Rule, Scope, ScopeLayers};
+use oxytalon_model::{Error, HttpVersion, Rule, Scope, ScopeLayers};
 use oxytalon_net::AddressDecision;
 
 use crate::pb;
@@ -337,6 +340,122 @@ pub fn rule_to_pb(r: MatchReplaceRule) -> pb::MatchReplaceRule {
 pub fn rules_to_pb(rules: Vec<MatchReplaceRule>) -> pb::MatchReplaceRules {
     pb::MatchReplaceRules {
         rules: rules.into_iter().map(rule_to_pb).collect(),
+    }
+}
+
+/// `HTTP/1.0`, `HTTP/1.1` or `HTTP/2` (also `1.0`, `1.1`, `2`, `h2`, any case).
+pub fn http_version_from_str(s: &str) -> Result<HttpVersion, Error> {
+    let v = s.trim().to_ascii_uppercase();
+    match v.strip_prefix("HTTP/").unwrap_or(&v) {
+        "1.0" => Ok(HttpVersion::Http10),
+        "1.1" => Ok(HttpVersion::Http11),
+        "2" | "2.0" | "H2" => Ok(HttpVersion::Http2),
+        _ => Err(Error::invalid(format!(
+            "invalid HTTP version {s:?}: use HTTP/1.1 or HTTP/2"
+        ))),
+    }
+}
+
+pub fn replay_session_to_pb(s: ReplaySession) -> pb::ReplaySession {
+    pb::ReplaySession {
+        id: s.id,
+        name: s.name,
+        target: Some(pb::ReplayTarget {
+            scheme: s.target.scheme.as_str().into(),
+            host: s.target.host,
+            port: s.target.port.into(),
+            sni: s.target.sni,
+            http_version: s.target.http_version.as_str().into(),
+        }),
+        request: s.request,
+        request_len: s.request_len,
+        source_flow_id: s.source_flow,
+        created_ms: s.created_ms,
+        updated_ms: s.updated_ms,
+        send_count: s.send_count,
+    }
+}
+
+pub fn replay_send_to_pb(s: ReplaySend) -> pb::ReplaySend {
+    pb::ReplaySend {
+        flow_id: s.flow_id,
+        sent_ms: s.sent_ms,
+        status: s.status.map(u32::from),
+        duration_ms: s.duration_ms,
+        error: s.error,
+    }
+}
+
+pub fn send_result_to_pb(r: ReplaySendResult) -> pb::SendReplayReply {
+    pb::SendReplayReply {
+        session_id: r.session_id,
+        flow: Some(flow_summary_to_pb(r.flow)),
+        response: r.response.map(message_to_pb),
+    }
+}
+
+fn text_diff_to_pb(d: TextDiff) -> pb::TextDiff {
+    pb::TextDiff {
+        identical: d.identical,
+        added: d.added as u64,
+        removed: d.removed as u64,
+        hunks: d
+            .hunks
+            .into_iter()
+            .map(|h| pb::DiffHunk {
+                a_start: h.a_start as u64,
+                a_len: h.a_len as u64,
+                b_start: h.b_start as u64,
+                b_len: h.b_len as u64,
+                lines: h
+                    .lines
+                    .into_iter()
+                    .map(|l| pb::DiffLine {
+                        op: match l.op {
+                            LineOp::Keep => "keep",
+                            LineOp::Add => "add",
+                            LineOp::Remove => "remove",
+                        }
+                        .into(),
+                        text: l.text,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        truncated: d.truncated,
+    }
+}
+
+pub fn flow_diff_to_pb(d: FlowDiff) -> pb::DiffFlowsReply {
+    let (kind, dechunked) = match d.diff.body {
+        BodyDiff::Text { diff, dechunked } => {
+            (pb::body_diff::Kind::Text(text_diff_to_pb(diff)), dechunked)
+        }
+        BodyDiff::Binary(b) => (
+            pb::body_diff::Kind::Binary(pb::BinaryDiff {
+                identical: b.identical,
+                a_len: b.a_len as u64,
+                b_len: b.b_len as u64,
+                common_prefix: b.common_prefix as u64,
+                common_suffix: b.common_suffix as u64,
+            }),
+            false,
+        ),
+    };
+    pb::DiffFlowsReply {
+        a: d.a,
+        b: d.b,
+        side: match d.side {
+            DiffSide::Request => "request",
+            DiffSide::Response => "response",
+        }
+        .into(),
+        identical: d.diff.identical,
+        head: Some(text_diff_to_pb(d.diff.head)),
+        body: Some(pb::BodyDiff {
+            kind: Some(kind),
+            dechunked,
+        }),
     }
 }
 

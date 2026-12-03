@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 pub mod blob;
 mod flows;
 pub mod query;
+mod replay;
 pub mod rules;
 
 pub use blob::BlobStore;
@@ -24,6 +25,10 @@ pub use flows::{
     content_type, path_of,
 };
 pub use query::{Query, QueryError};
+pub use replay::{
+    ReplaySend, ReplaySession, ReplayUpdate, SESSION_NAME_MAX, SessionRef, SessionTarget,
+    validate_session_name,
+};
 pub use rules::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
 
 pub const DB_FILE: &str = "project.db";
@@ -71,6 +76,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
 "#,
     flows::MIGRATION,
     flows::MIGRATION_HOOKS,
+    replay::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

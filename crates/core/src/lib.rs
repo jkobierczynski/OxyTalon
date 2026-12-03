@@ -17,6 +17,7 @@ use tokio::sync::{broadcast, watch};
 
 mod hooks;
 pub mod proxy;
+pub mod replay;
 
 pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};
 pub use oxytalon_store::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
