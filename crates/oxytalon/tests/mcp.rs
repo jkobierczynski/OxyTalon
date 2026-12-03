@@ -469,9 +469,9 @@ async fn an_agent_works_under_supervision() {
                 .collect()
         };
         let me = format!("agent:{AGENT}");
-        assert_eq!(by("approval.request"), [me.clone()]);
-        assert_eq!(by("approval.approve"), [approver.clone()]);
-        assert_eq!(by("replay.send"), [me.clone()]);
+        assert_eq!(by("approval.request"), std::slice::from_ref(&me));
+        assert_eq!(by("approval.approve"), std::slice::from_ref(&approver));
+        assert_eq!(by("replay.send"), std::slice::from_ref(&me));
 
         // --- Rejection with a reason the agent sees.
         let held = m.ok("replay_send", json!({ "session": "login", "wait_s": 0 }));

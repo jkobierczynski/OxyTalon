@@ -6,7 +6,7 @@ One long-running daemon owns all state and exposes one typed gRPC API. The CLI, 
 
 The full design is in [docs/design.md](docs/design.md).
 
-> **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) is under way: the hook pipeline with match-and-replace rules and the intercept queue is in; replay and the desktop app are next.
+> **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) brought match-and-replace, the intercept queue, replay and the desktop app. Phase 3 (AI surface) adds an MCP server for external agents, with attribution, an approval queue, budgets and a kill switch (see [AI agents](#ai-agents-mcp)).
 
 ## Build
 
@@ -145,9 +145,77 @@ oxytalon diff 1234 1240 --request
 - HTTP/2 sessions (from HTTP/2 flows, or `--http-version 2`) hold the request in the capture format, `:method: POST` lines with pseudo-headers first, then a blank line and the body, and are sent with an HTTP/2 client. Header names are lower-cased and repeated names grouped, so HTTP/2 sends are not byte-exact.
 - `diff` compares heads and bodies line by line (Myers), with 3 lines of context per hunk; chunked bodies are compared without their framing, and binary bodies get a byte-level summary. `--json` gives hunks of `keep`, `add` and `remove` lines for other tools.
 
+### AI agents (MCP)
+
+`oxytalon mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin/stdout. Like the CLI and the desktop app it is only a client of the daemon's API (it starts the daemon if none runs; `--no-start` to refuse), so an agent gets the same capabilities and the same limits as a person: scope is enforced on every send, and everything it sends is recorded and audited under its name.
+
+Claude Code:
+
+```
+claude mcp add oxytalon -- oxytalon --project ~/engagements/acme mcp
+claude mcp add oxytalon -- oxytalon --project ~/engagements/acme mcp --agent-name recon-1   # a fixed name
+```
+
+Hermes Agent (`~/.hermes/config.yaml`; Hermes passes a filtered environment to MCP servers, so give the project as an argument, and allow for approvals in `timeout`):
+
+```yaml
+mcp_servers:
+  oxytalon:
+    command: oxytalon
+    args: ["--project", "/home/me/engagements/acme", "mcp", "--agent-name", "hermes"]
+    timeout: 180
+```
+
+Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServers` form:
+
+```json
+{ "mcpServers": { "oxytalon": { "command": "oxytalon", "args": ["--project", "/home/me/engagements/acme", "mcp"] } } }
+```
+
+The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
+
+**Tools.** `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check`, `flows_query`, `flow_get`, `flow_diff`, `replay_create`, `replay_list`, `replay_get`, `replay_edit`, `replay_send`, `intercept_list`, `intercept_get`, `intercept_forward`, `intercept_drop`, `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove`, `audit_tail`, `approval_status`. Each carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (only `replay_send` and `intercept_forward` put traffic on the wire, so only they are open-world). Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
+
+**Sizes.** No result is unbounded. A tool result is at most 24 KiB of JSON text; long strings and lists are cut with explicit markers (`...[cut: N bytes in all]`, `{"truncated": "N more items not shown; ..."}`). Heads and bodies come in slices of 4 KiB by default (`max_bytes` up to 16 KiB), each saying `truncated`, which bytes are shown and the call that reads on (`flow_get with id=12, part=response, offset=4096`). Flow pages hold 20 rows by default (`limit` up to 100), audit tails 20 (up to 100), diffs up to 300 lines. Message bytes are marked as untrusted data from the target.
+
+**Errors** are tool results with `isError: true` and the OxyTalon error code: `{"error":{"code":"out_of_scope","message":"...","hint":"..."}}`. Codes: `invalid_argument`, `not_found`, `out_of_scope`, `permission_denied` (kill switch, budget, or a person-only action), `conflict`, `internal`, and `rejected` (a person rejected the action; the result carries the reason).
+
+### Approvals and agent policy
+
+Every API call can name its caller an agent (`x-oxytalon-actor: agent:NAME`; the MCP server always does, with `--agent-name` or the MCP client's own name). The daemon records that actor: flows the agent sends have origin `agent:NAME` (`oxytalon flows query 'origin~"agent:"'`), and its calls appear under that actor in the audit log.
+
+Calls by an agent that send traffic or change state (replay send, replay delete, intercept forward, drop and on/off, every match-and-replace change) pass the project's agent policy:
+
+- **ask** (the default): the action is held as a *pending approval* until a person approves or rejects it. Sends are held with a copy of the exact bytes and target; the approved send uses that copy, whatever happened to the session since.
+- **auto**: allowed without asking, within scope and budget.
+- **Budget**: at most N requests (sends) per agent name per rolling hour (default 100; 0 is no limit). An exhausted budget refuses further sends with `permission_denied` in both modes. Counts are kept in memory and reset when the daemon restarts.
+- **Kill switch**: refuses every agent call, reads included, and rejects everything pending. It is stored in the project, so a restarted daemon keeps agents stopped.
+
+Reads never need approval. Creating and editing replay sessions do not either: they send nothing, and the send that follows shows the bytes for approval. Agents can never open engagements, change scope, start or stop the proxy, stop the daemon, change the policy or decide approvals. An approval never widens scope: an approved out-of-scope send is still refused by the connector, recorded as a flow and audited.
+
+While an action waits, the MCP tool call blocks (with progress notifications when the client sent a `progressToken`) for up to `--approval-wait` seconds (default 60; a call's `wait_s` can shorten it), then returns `{"status":"pending","approval_id":7,...}`; the agent polls with `approval_status`. When approved, the call returns the action's result (for a send, the response); when rejected, an error with code `rejected` and the person's reason.
+
+```
+oxytalon approvals list [--all]                     # pending (and decided) approvals
+oxytalon approvals show 7                           # summary, arguments and the exact bytes
+oxytalon approvals show 7 --raw > req.bin           # exactly the bytes it would send
+oxytalon approvals approve 7                        # runs it now, as the agent; prints the outcome
+oxytalon approvals reject 7 --reason "too noisy, use HEAD"
+oxytalon agent policy show
+oxytalon agent policy set --mode auto --max-requests-per-hour 30
+oxytalon agent stop --reason "client asked to pause"   # kill switch
+oxytalon agent resume
+```
+
+The desktop app's **Agent** view (Ctrl+5) shows the same: pending approvals with the exact bytes in the hex view, Approve (Ctrl+Enter) and Reject with a reason (Ctrl+D), the policy and budget with each agent's use, the kill switch (Ctrl+Shift+K from any view) and a live feed of the flows agents sent and the audit entries by or about agents. Screenshots: `docs/screenshots/desktop/agent-*.png`.
+
+Every decision is audited: `approval.request` (by the agent, with the bytes' SHA-256), `approval.approve` or `approval.reject` (by the person, with the reason), the action itself (by the agent, for example `replay.send`), `approval.result`, and `agent.policy.set`, `agent.stop`, `agent.resume`, `agent.refused`. Pending approvals live in the daemon's memory; stopping the daemon rejects them (audited).
+
+> **Attribution is for the record, not a security boundary.** On the local socket the actor is self-declared: anything that can open the socket already has the owner's rights, and could leave the header out or approve its own actions with the CLI. The policy, approvals and kill switch keep an honest agent (and its prompt-injected instructions, which cannot reach the socket by themselves) under supervision; they do not contain a hostile local process. Tokens with roles (phase 6) make the actor authenticated.
+
 For CI and containers, `--oneshot` runs the engine inside the CLI process for one command and exits, with the same API and the same checks: `oxytalon --oneshot scope check https://www.acme.test`. Only one engine (daemon or one-shot) can own a project at a time.
 
-Every command prints a JSON envelope when stdout is not a terminal (or with `--json`): `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. Exit codes: `0` success, `1` error, `2` invalid arguments, `3` not found, `4` out of scope.
+Every command prints a JSON envelope when stdout is not a terminal (or with `--json`): `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. Exit codes: `0` success, `1` error, `2` invalid arguments, `3` not found, `4` out of scope, `5` held for approval (`pending_approval`).
 
 ### Scope
 
@@ -185,8 +253,10 @@ Scope file format (`--scope-file`, `-` for stdin):
 | `crates/net` | The one outbound connector: resolve, check scope per address, dial only checked addresses. |
 | `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language (in SQL and in memory), match-and-replace rules. |
 | `crates/replay` | Replay: byte-exact resend through the connector, HTTP/2 sends, message diff. |
-| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue). Knows nothing about interfaces. |
+| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue), agent policy and the approval queue. Knows nothing about interfaces. |
 | `crates/api` | gRPC schema (`proto/`), server on a Unix socket (named pipe on Windows), client. Translation only. |
+| `crates/mcp` | The MCP server (`oxytalon mcp`): JSON-RPC over stdio, tools mapped onto the API. Translation only. |
+| `crates/desktop` | The desktop app (egui): a gRPC client of the daemon. |
 | `crates/oxytalon` | The binary: daemon and CLI. |
 
 More crates arrive with each phase (`http`, `proxy`, `replay`, `fuzz`, `scan`, `mcp`, `agent`, `desktop`, ...). See [docs/design.md](docs/design.md#crate-layout-and-technology-choices).

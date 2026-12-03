@@ -516,23 +516,6 @@ fn base64(input: &[u8]) -> String {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn bytes_print_as_text_or_base64() {
-        let part = |data: &[u8]| crate::pb::Part {
-            data: data.to_vec(),
-            ..Default::default()
-        };
-        let json = serde_json::to_value(part(b"GET / HTTP/1.1")).unwrap();
-        assert_eq!(json["data"], "GET / HTTP/1.1");
-        let json = serde_json::to_value(part(b"\xff\x00ab")).unwrap();
-        assert_eq!(json["data"]["base64"], "/wBhYg==");
-        assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
-        assert_eq!(super::base64(b"f"), "Zg==");
-    }
-}
-
 pub fn agent_policy_to_pb(v: oxytalon_core::agent::PolicyView) -> pb::AgentPolicy {
     let p = v.policy;
     pb::AgentPolicy {
@@ -581,5 +564,22 @@ pub fn approval_to_pb(a: oxytalon_core::agent::Approval) -> pb::Approval {
             flow_id: o.flow_id,
             result_json: o.result.to_string(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bytes_print_as_text_or_base64() {
+        let part = |data: &[u8]| crate::pb::Part {
+            data: data.to_vec(),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(part(b"GET / HTTP/1.1")).unwrap();
+        assert_eq!(json["data"], "GET / HTTP/1.1");
+        let json = serde_json::to_value(part(b"\xff\x00ab")).unwrap();
+        assert_eq!(json["data"]["base64"], "/wBhYg==");
+        assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(super::base64(b"f"), "Zg==");
     }
 }

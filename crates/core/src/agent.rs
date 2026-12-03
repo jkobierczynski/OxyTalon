@@ -398,6 +398,14 @@ pub(crate) fn load_policy(store: &oxytalon_store::Store) -> Result<AgentPolicy, 
     })
 }
 
+/// The serde name of a unit enum value (`response`, `header_line`).
+fn serde_name<T: Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => "?".into(),
+    }
+}
+
 fn hex_sha256(b: &[u8]) -> String {
     let d = Sha256::digest(b);
     d.iter().map(|x| format!("{x:02x}")).collect()
@@ -700,8 +708,12 @@ impl Engine {
             }
             Action::RuleAdd(spec) => (
                 format!(
-                    "add match-and-replace rule {:?} ({:?} {:?}: {:?} -> {:?})",
-                    spec.name, spec.direction, spec.part, spec.pattern, spec.replacement
+                    "add match-and-replace rule {:?} ({} {}: {:?} -> {:?})",
+                    spec.name,
+                    serde_name(&spec.direction),
+                    serde_name(&spec.part),
+                    spec.pattern,
+                    spec.replacement
                 ),
                 serde_json::json!({ "spec": spec }),
             ),
@@ -956,6 +968,7 @@ impl Engine {
     }
 
     /// Run an action now, as `actor`.
+    #[allow(clippy::type_complexity)]
     async fn execute(self: &Arc<Self>, actor: &Origin, action: Action) -> Result<Outcome, Error> {
         let blocking = |f: Box<dyn FnOnce(&Engine) -> Result<Outcome, Error> + Send>| {
             let engine = self.clone();

@@ -849,13 +849,15 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new("⌨ Shortcuts").weak()).on_hover_text(
-                    "Ctrl+1 to Ctrl+4: views\n\
+                    "Ctrl+1 to Ctrl+5: views\n\
                      Ctrl+F: focus the filter\n\
                      Ctrl+I: intercept on/off\n\
                      Intercept: Ctrl+Enter forward (edited bytes if changed), \
                      Ctrl+Shift+Enter forward unchanged, Ctrl+D drop\n\
                      Replay: Ctrl+Enter send, Ctrl+S save\n\
-                     History: Up/Down select, Ctrl+R send to Replay",
+                     History: Up/Down select, Ctrl+R send to Replay\n\
+                     Agent: Ctrl+Enter approve, Ctrl+D reject, Ctrl+R reason\n\
+                     Ctrl+Shift+K: stop all agents (kill switch)",
                 );
             });
         });

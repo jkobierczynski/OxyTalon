@@ -328,7 +328,7 @@ impl Agents {
     }
 
     pub fn on_list(&mut self, mut list: Vec<pb::Approval>) {
-        list.sort_by(|a, b| b.id.cmp(&a.id));
+        list.sort_by_key(|a| std::cmp::Reverse(a.id));
         self.approvals = list;
     }
 
@@ -345,7 +345,7 @@ impl Agents {
             }
             None => {
                 self.approvals.push(a);
-                self.approvals.sort_by(|a, b| b.id.cmp(&a.id));
+                self.approvals.sort_by_key(|a| std::cmp::Reverse(a.id));
             }
         }
     }
@@ -402,7 +402,7 @@ impl Agents {
                     flow_id: None,
                 }),
         );
-        feed.sort_by(|a, b| b.ts_ms.cmp(&a.ts_ms));
+        feed.sort_by_key(|a| std::cmp::Reverse(a.ts_ms));
         feed.truncate(300);
         self.feed = feed;
     }
