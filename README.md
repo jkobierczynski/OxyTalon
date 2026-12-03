@@ -80,7 +80,7 @@ The same filter language is used by the CLI, the API (`QueryFlows`, `Subscribe`)
 - Quote values with spaces or special characters: `resp.body~"stack trace"`, `target~"a \"quoted\" word"`.
 - A bare word or quoted string is a full-text search over host, target, error, heads and text bodies (text-like content type, up to 1 MiB once decoded): `password`, `"internal server error"`. Use `req.body~` or `resp.body~` to search any body, binary included.
 - Body and head searches use an SQLite FTS5 trigram index to narrow and then check the stored bytes, so results are exact.
-- Bodies are searched **decoded**: chunked framing, then the `Content-Encoding` chain (`gzip`, `x-gzip`, `deflate`, `br`, `zstd`, `identity`), are undone, so `resp.body~password` finds the word in a gzip or brotli response. A coding that cannot be undone (unknown, or corrupt data) leaves the body searched as captured. Decoded output is capped at 10 MiB per body. The raw bytes stay what is stored, shown and sent.
+- Bodies are searched **decoded**: chunked framing, then the `Content-Encoding` chain (`gzip`, `x-gzip`, `deflate`, `br`, `zstd`, `identity`), are undone, so `resp.body~password` finds the word in a gzip or brotli response. A coding that cannot be undone (unknown, or corrupt data) leaves the body searched as captured. Decoding is bounded: 10 MiB of output per step, at most 4 codings undone per message (a longer chain is left in place and noted), 40 MiB of decoding work per message. The raw bytes stay what is stored, shown and sent.
 - Flows recorded before this existed are searched as captured until `oxytalon flows reindex` decodes them (in batches; safe to interrupt and run again).
 - A syntax error names its position: `invalid query at position 16: unknown field "hots"`.
 

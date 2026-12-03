@@ -252,9 +252,14 @@ impl Stage for MatchReplaceStage {
         let mut head = msg.head.clone();
         // Body rules see the decoded body when the message has chunked
         // framing or a content coding that can be undone completely.
-        let has_body_rule = rules
-            .iter()
-            .any(|r| r.direction == msg.direction && r.part == RulePart::Body);
+        // Only decode when a body rule applies to this message.
+        let has_body_rule = rules.iter().any(|r| {
+            r.direction == msg.direction
+                && r.part == RulePart::Body
+                && r.filter
+                    .as_ref()
+                    .is_none_or(|q| q.matches_flow(None, &view))
+        });
         let decoded = match (&msg.body, has_body_rule) {
             (Some(b), true) => {
                 let d = oxytalon_http::decode_message(&msg.head, b, false, &self.limits());

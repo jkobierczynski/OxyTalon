@@ -24,6 +24,9 @@ use crate::framing::Framing;
 
 /// Default cap on decoded output: 10 MiB, the same as the capture limit.
 pub const DECODE_LIMIT: usize = 10 * 1024 * 1024;
+/// Default cap on codings undone per message (chunked framing not counted).
+/// Real traffic uses one, rarely two.
+pub const MAX_CODINGS: usize = 4;
 
 const READ_CHUNK: usize = 16 * 1024;
 
@@ -31,12 +34,35 @@ const READ_CHUNK: usize = 16 * 1024;
 pub struct DecodeLimits {
     /// Most bytes any decoding step may produce.
     pub max_decoded: usize,
+    /// Most content or transfer codings undone per message; the rest of a
+    /// longer chain is left in place. Chunked framing does not count.
+    pub max_codings: usize,
+    /// Most bytes all decoding steps of one message may produce together,
+    /// so a chain of layers that each expand to `max_decoded` stays bounded.
+    pub max_total: usize,
 }
 
 impl Default for DecodeLimits {
     fn default() -> Self {
         Self {
             max_decoded: DECODE_LIMIT,
+            max_codings: MAX_CODINGS,
+            max_total: MAX_CODINGS * DECODE_LIMIT,
+        }
+    }
+}
+
+/// What is left of a message's [`DecodeLimits`] while its chain is undone.
+struct Budget {
+    codings: usize,
+    bytes: usize,
+}
+
+impl Budget {
+    fn new(limits: &DecodeLimits) -> Self {
+        Self {
+            codings: limits.max_codings,
+            bytes: limits.max_total,
         }
     }
 }
@@ -164,7 +190,7 @@ pub fn decode(
     if bytes.is_empty() {
         return Ok(d);
     }
-    undo_chain(&mut d, &chain, limits);
+    undo_chain(&mut d, &chain, limits, &mut Budget::new(limits));
     if d.undone.is_empty() && !d.remaining.is_empty() {
         let outer = d.remaining.last().cloned().unwrap_or_default();
         return Err(match d.notes.pop() {
@@ -179,7 +205,7 @@ pub fn decode(
 }
 
 /// Undo `chain` (header order) on `d.body`, outermost first.
-fn undo_chain(d: &mut Decoded, chain: &[String], limits: &DecodeLimits) {
+fn undo_chain(d: &mut Decoded, chain: &[String], limits: &DecodeLimits, budget: &mut Budget) {
     for (i, coding) in chain.iter().enumerate().rev() {
         if coding == "identity" {
             continue;
@@ -197,7 +223,27 @@ fn undo_chain(d: &mut Decoded, chain: &[String], limits: &DecodeLimits) {
             d.remaining.extend(rest());
             return;
         }
-        let step = match undo_one(coding, &d.body, limits) {
+        if budget.codings == 0 {
+            d.complete = false;
+            d.notes.push(format!(
+                "chain longer than {} codings; the rest left as is",
+                limits.max_codings
+            ));
+            d.remaining.extend(rest());
+            return;
+        }
+        if budget.bytes == 0 {
+            d.complete = false;
+            d.notes.push(format!(
+                "{}-byte decode limit for the whole message reached; the rest left as is",
+                limits.max_total
+            ));
+            d.remaining.extend(rest());
+            return;
+        }
+        budget.codings -= 1;
+        let cap = limits.max_decoded.min(budget.bytes);
+        let step = match undo_one(coding, &d.body, cap) {
             Ok(s) => s,
             Err(e) => {
                 d.notes.push(format!("{coding}: {e}"));
@@ -211,15 +257,23 @@ fn undo_chain(d: &mut Decoded, chain: &[String], limits: &DecodeLimits) {
             d.remaining.extend(rest());
             return;
         }
+        budget.bytes -= step.out.len();
         d.body = step.out;
         d.undone.push(coding.clone());
         if step.limited {
             d.limited = true;
             d.complete = false;
-            d.notes.push(format!(
-                "{coding}: output cut at the {}-byte decode limit",
-                limits.max_decoded
-            ));
+            d.notes.push(if cap < limits.max_decoded {
+                format!(
+                    "{coding}: output cut at the {}-byte decode limit for the whole message",
+                    limits.max_total
+                )
+            } else {
+                format!(
+                    "{coding}: output cut at the {}-byte decode limit",
+                    limits.max_decoded
+                )
+            });
         } else if let Some(e) = step.error {
             d.complete = false;
             d.notes.push(format!(
@@ -239,8 +293,8 @@ pub fn is_supported(coding: &str) -> bool {
     matches!(coding, "identity" | "gzip" | "deflate" | "br" | "zstd")
 }
 
-fn undo_one(coding: &str, input: &[u8], limits: &DecodeLimits) -> Result<Step, String> {
-    let max = limits.max_decoded;
+/// Undo one coding, producing at most `max` bytes.
+fn undo_one(coding: &str, input: &[u8], max: usize) -> Result<Step, String> {
     Ok(match coding {
         "gzip" => read_capped(flate2::read::MultiGzDecoder::new(input), max),
         "deflate" => {
@@ -399,14 +453,16 @@ pub fn decode_message(head: &[u8], body: &[u8], truncated: bool, limits: &Decode
         d.body = out;
         d.undone.push("chunked".into());
     }
-    // Any other transfer codings, then the content codings.
-    undo_chain(&mut d, &transfer, limits);
+    // Any other transfer codings, then the content codings, sharing one budget.
+    let mut budget = Budget::new(limits);
+    undo_chain(&mut d, &transfer, limits, &mut budget);
     if d.remaining.is_empty() {
         let ce = header_tokens(head, "content-encoding");
         undo_chain(
             &mut d,
             &ce.iter().map(|c| canonical(c)).collect::<Vec<_>>(),
             limits,
+            &mut budget,
         );
     } else {
         d.remaining.extend(
@@ -429,6 +485,8 @@ mod tests {
 
     const L: DecodeLimits = DecodeLimits {
         max_decoded: 1 << 20,
+        max_codings: MAX_CODINGS,
+        max_total: 4 << 20,
     };
 
     #[test]
@@ -505,7 +563,10 @@ mod tests {
     #[test]
     fn dechunk_respects_the_limit() {
         let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
-        let small = DecodeLimits { max_decoded: 4 };
+        let small = DecodeLimits {
+            max_decoded: 4,
+            ..DecodeLimits::default()
+        };
         let d = decode_message(head, b"8\r\nabcdefgh\r\n0\r\n\r\n", false, &small);
         assert_eq!(d.body, b"abcd");
         assert!(d.limited && !d.complete);
@@ -682,6 +743,7 @@ mod tests {
     fn bombs_stop_at_the_limit() {
         let cap = DecodeLimits {
             max_decoded: 1 << 20,
+            ..DecodeLimits::default()
         };
         let zeros = vec![0u8; 64 << 20];
         let gz = gzip_real(&zeros);
@@ -735,5 +797,76 @@ mod tests {
             assert!(text.starts_with(&d.body), "{c}: decoded prefix");
             assert!(!d.notes.is_empty(), "{c}");
         }
+    }
+
+    /// A head can list thousands of codings: at most `max_codings` are
+    /// undone, and the layers together stay within `max_total`.
+    #[test]
+    fn long_chains_are_capped() {
+        let layers = 6;
+        let mut body = TEXT.to_vec();
+        for _ in 0..layers {
+            body = stored::gzip(&body);
+        }
+        let chain = vec!["gzip"; 3000].join(", ");
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Encoding: {chain}\r\n\r\n");
+        let started = std::time::Instant::now();
+        let d = decode_message(head.as_bytes(), &body, false, &DecodeLimits::default());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(d.undone.len(), MAX_CODINGS);
+        assert_eq!(d.remaining.len(), 3000 - MAX_CODINGS);
+        assert!(!d.complete);
+        assert!(
+            d.notes
+                .iter()
+                .any(|n| n.contains("chain longer than 4 codings")),
+            "{:?}",
+            d.notes
+        );
+        // Two layers are still gzip around the text.
+        let mut rest = d.body;
+        for _ in 0..layers - MAX_CODINGS {
+            rest = decode(&["gzip"], &rest, &L).unwrap().body;
+        }
+        assert_eq!(rest, TEXT);
+        // The same through `decode`, and chunked framing does not count.
+        let tokens = vec!["gzip"; 10];
+        let d = decode(&tokens, &body, &L).unwrap();
+        assert_eq!(d.undone.len(), MAX_CODINGS);
+        let mut chunked = format!("{:x}\r\n", body.len()).into_bytes();
+        chunked.extend_from_slice(&body);
+        chunked.extend_from_slice(b"\r\n0\r\n\r\n");
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Encoding: {chain}\r\n\r\n"
+        );
+        let d = decode_message(head.as_bytes(), &chunked, false, &L);
+        assert_eq!(d.undone.len(), MAX_CODINGS + 1);
+        assert_eq!(d.undone[0], "chunked");
+
+        // Total work: three layers that each fit `max_decoded` but not together.
+        let data = vec![b'a'; 900];
+        let wire = stored::gzip(&stored::gzip(&stored::gzip(&data)));
+        let limits = DecodeLimits {
+            max_decoded: 1000,
+            max_codings: MAX_CODINGS,
+            max_total: 2000,
+        };
+        let d = decode(&["gzip", "gzip", "gzip"], &wire, &limits).unwrap();
+        assert_eq!(d.undone.len(), 3);
+        assert!(d.limited && !d.complete);
+        assert_eq!(d.body.len(), 2000 - 946 - 923);
+        assert!(
+            d.notes.iter().any(|n| n.contains("for the whole message")),
+            "{:?}",
+            d.notes
+        );
+        // With the budget spent, further layers are left in place.
+        let limits = DecodeLimits {
+            max_total: 946 + 923,
+            ..limits
+        };
+        let d = decode(&["gzip", "gzip", "gzip"], &wire, &limits).unwrap();
+        assert_eq!(d.undone.len(), 2);
+        assert_eq!(d.remaining, ["gzip"]);
     }
 }
