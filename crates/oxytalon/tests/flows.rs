@@ -90,10 +90,13 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn flows_end_to_end() {
-    let dir = tempfile::Builder::new()
-        .prefix("oxy")
-        .tempdir_in("/tmp")
-        .unwrap();
+    // Short: Unix socket paths are limited to about 100 bytes.
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
     let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
     let engine = Engine::open(
         &p,
@@ -131,9 +134,8 @@ async fn flows_end_to_end() {
         engine.record_flow(f.clone()).unwrap();
     }
     let server = tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
-    let sock = oxytalon_api::socket_path(&p);
     for _ in 0..100 {
-        if sock.exists() {
+        if oxytalon_api::connect(&p).await.is_ok() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;

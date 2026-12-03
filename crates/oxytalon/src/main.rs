@@ -1596,9 +1596,13 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
     )))
 }
 
-#[cfg(unix)]
+/// Start a daemon for `project` in the background, logging to `run/daemon.log`.
+///
+/// On Windows the child inherits every inheritable handle of this process
+/// (std spawns with `bInheritHandles`, and turning that off needs an unstable
+/// API or `unsafe`). If this command's stdout is a pipe, its reader sees end
+/// of file only when the daemon stops. See the README (Windows).
 fn start_daemon(project: &Path) -> Result<(), Error> {
-    use std::os::unix::process::CommandExt;
     let run_dir = project.join("run");
     std::fs::create_dir_all(&run_dir).map_err(|e| Error::internal(e.to_string()))?;
     let log = std::fs::OpenOptions::new()
@@ -1607,8 +1611,8 @@ fn start_daemon(project: &Path) -> Result<(), Error> {
         .open(run_dir.join("daemon.log"))
         .map_err(|e| Error::internal(e.to_string()))?;
     let exe = std::env::current_exe().map_err(|e| Error::internal(e.to_string()))?;
-    std::process::Command::new(exe)
-        .arg("--project")
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--project")
         .arg(project)
         .arg("daemon")
         .stdin(std::process::Stdio::null())
@@ -1616,10 +1620,23 @@ fn start_daemon(project: &Path) -> Result<(), Error> {
             log.try_clone()
                 .map_err(|e| Error::internal(e.to_string()))?,
         )
-        .stderr(log)
+        .stderr(log);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
         // Own process group, so the daemon outlives this terminal's Ctrl-C.
-        .process_group(0)
-        .spawn()
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        // No console (so no window, and closing this console or its Ctrl-C
+        // and Ctrl-Break do not reach it) and its own process group.
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    cmd.spawn()
         .map_err(|e| Error::internal(format!("cannot start daemon: {e}")))?;
     tracing::debug!("started daemon");
     Ok(())

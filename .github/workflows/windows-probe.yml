@@ -1,0 +1,56 @@
+# TEMPORARY: facts for the Windows port (pipe ACL, handle inheritance). Removed before merge.
+name: windows-probe
+on:
+  push:
+    branches: [phase2/windows]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked
+      - name: whoami
+        run: whoami /user /groups | Select-Object -First 30
+      - name: start daemon, list pipe, read its ACL
+        shell: pwsh
+        run: |
+          $exe = "$PWD\target\debug\oxytalon.exe"
+          $proj = "$env:RUNNER_TEMP\oxyprobe"
+          & $exe --project $proj init > $null
+          & $exe --project $proj status > "$env:RUNNER_TEMP\status.json"
+          Get-Content "$env:RUNNER_TEMP\status.json"
+          $pipes = Get-ChildItem \\.\pipe\ | Where-Object Name -like 'oxytalon-*'
+          $pipes | Format-Table Name
+          foreach ($p in $pipes) {
+            $path = "\\.\pipe\$($p.Name)"
+            "== pwsh Get-Acl $path"
+            try { $acl = Get-Acl $path; $acl.Sddl; $acl.Owner; $acl.Access | Format-Table IdentityReference,FileSystemRights,AccessControlType -AutoSize | Out-String -Width 200 } catch { "Get-Acl failed: $_" }
+            "== Windows PowerShell 5.1 Get-Acl"
+            powershell.exe -NoProfile -Command "`$a = Get-Acl '$path'; `$a.Sddl; `$a.Access | Format-Table IdentityReference,FileSystemRights,AccessControlType -AutoSize | Out-String -Width 200"
+          }
+          "== project dir ACL"
+          (Get-Acl $proj).Access | Format-Table IdentityReference,FileSystemRights,IsInherited -AutoSize | Out-String -Width 200
+          "== CA key ACL"
+          & $exe --project $proj proxy start --listen 127.0.0.1:0
+          & $exe --project $proj proxy stop
+          Get-ChildItem "$proj\ca" | Format-Table Name
+          (Get-Acl "$proj\ca\ca.key.pem").Access | Format-Table IdentityReference,FileSystemRights,IsInherited -AutoSize | Out-String -Width 200
+          & $exe --project $proj stop
+          "== daemon log"
+          Get-Content "$proj\run\daemon.log" -Tail 20
+      - name: does an auto-start through a pipe hang the reader?
+        shell: pwsh
+        run: |
+          $exe = "$PWD\target\debug\oxytalon.exe"
+          $proj = "$env:RUNNER_TEMP\oxyprobe2"
+          & $exe --project $proj init > $null
+          $job = Start-Job -ScriptBlock { param($e, $p) cmd /c "`"$e`" --project `"$p`" status | findstr pid" } -ArgumentList $exe, $proj
+          if (Wait-Job $job -Timeout 30) { "piped auto-start returned:"; Receive-Job $job } else { "piped auto-start did NOT return within 30 s (reader blocked by the daemon's inherited handle)" }
+          & $exe --project $proj stop
+          if (Wait-Job $job -Timeout 15) { "after stop, job finished:"; Receive-Job $job } else { "still blocked after stop" }
+          Stop-Job $job -ErrorAction SilentlyContinue
