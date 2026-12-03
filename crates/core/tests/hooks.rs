@@ -1,0 +1,738 @@
+//! The hook pipeline end to end: the engine's proxy over real sockets, with
+//! match-and-replace rules and the intercept queue, for HTTP/1.1 and HTTP/2.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use h2::client::SendRequest;
+use http::{Request, Response};
+use oxytalon_core::{
+    Engine, EventKind, InterceptSettings, MatchKind, RuleDirection, RulePart, RuleSpec,
+    SystemScopeSource,
+};
+use oxytalon_model::scope::SystemScope;
+use oxytalon_model::{Origin, Scope};
+use oxytalon_net::Resolver;
+use oxytalon_proxy::CertificateAuthority;
+use oxytalon_store::Store;
+use rustls::pki_types::ServerName;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+/// What an origin received: each request's raw bytes (HTTP/1.1) or its
+/// rendered header list and body (HTTP/2).
+type Seen = Arc<Mutex<Vec<Vec<u8>>>>;
+
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+fn acceptor(alpn: &[&[u8]]) -> (tokio_rustls::TlsAcceptor, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let ca = CertificateAuthority::load_or_create(dir.path()).unwrap();
+    let key = ca.leaf("localhost").unwrap();
+    #[derive(Debug)]
+    struct Fixed(Arc<rustls::sign::CertifiedKey>);
+    impl rustls::server::ResolvesServerCert for Fixed {
+        fn resolve(
+            &self,
+            _: rustls::server::ClientHello<'_>,
+        ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+            Some(self.0.clone())
+        }
+    }
+    let mut config = rustls::ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(Fixed(key)));
+    config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    (tokio_rustls::TlsAcceptor::from(Arc::new(config)), dir)
+}
+
+/// HTTP/1.1 origin: records each request's exact bytes and answers
+/// `hello secret world <path>` with a Content-Length.
+async fn h1_serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, seen: Seen) {
+    let mut buf = bytes::BytesMut::new();
+    let limits = oxytalon_http::Limits::default();
+    while let Ok(Some(head)) = oxytalon_http::io::read_request_head(&mut s, &mut buf, limits).await
+    {
+        let framing = oxytalon_http::request_framing(&head).unwrap();
+        let mut wire = Vec::new();
+        oxytalon_http::io::forward_body(
+            &mut s,
+            &mut buf,
+            &mut tokio::io::sink(),
+            framing,
+            &mut wire,
+            1 << 20,
+        )
+        .await
+        .unwrap();
+        seen.lock().unwrap().push([head.raw().as_ref(), &wire].concat());
+        let body = format!(
+            "hello secret world {}",
+            String::from_utf8_lossy(head.target())
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nX-Origin: h1\r\n\r\n{body}",
+            body.len()
+        );
+        if s.write_all(resp.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn plain_origin() -> (SocketAddr, Seen) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen = Seen::default();
+    let s2 = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            tokio::spawn(h1_serve(s, s2.clone()));
+        }
+    });
+    (addr, seen)
+}
+
+/// TLS origin offering only `alpn`: `h2` answers like [`h1_serve`] over HTTP/2.
+async fn tls_origin(alpn: &'static [u8]) -> (SocketAddr, Seen) {
+    let (acceptor, dir) = acceptor(&[alpn]);
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen = Seen::default();
+    let s2 = seen.clone();
+    tokio::spawn(async move {
+        let _dir = dir;
+        while let Ok((s, _)) = l.accept().await {
+            let acceptor = acceptor.clone();
+            let seen = s2.clone();
+            tokio::spawn(async move {
+                let Ok(tls) = acceptor.accept(s).await else {
+                    return;
+                };
+                if alpn != b"h2" {
+                    return h1_serve(tls, seen).await;
+                }
+                let mut conn = h2::server::handshake(tls).await.unwrap();
+                while let Some(Ok((req, respond))) = conn.accept().await {
+                    tokio::spawn(h2_answer(req, respond, seen.clone()));
+                }
+            });
+        }
+    });
+    (addr, seen)
+}
+
+async fn h2_answer(
+    req: Request<h2::RecvStream>,
+    mut respond: h2::server::SendResponse<Bytes>,
+    seen: Seen,
+) {
+    let (parts, mut body) = req.into_parts();
+    let mut data = Vec::new();
+    while let Some(Ok(d)) = body.data().await {
+        data.extend_from_slice(&d);
+        let _ = body.flow_control().release_capacity(d.len());
+    }
+    let mut record = format!(
+        ":method: {}\r\n:path: {}\r\n",
+        parts.method,
+        parts.uri.path()
+    )
+    .into_bytes();
+    for (n, v) in &parts.headers {
+        record.extend_from_slice(format!("{n}: ").as_bytes());
+        record.extend_from_slice(v.as_bytes());
+        record.extend_from_slice(b"\r\n");
+    }
+    record.extend_from_slice(b"\r\n");
+    record.extend_from_slice(&data);
+    seen.lock().unwrap().push(record);
+    let resp = Response::builder()
+        .status(200)
+        .header("x-origin", "h2")
+        .body(())
+        .unwrap();
+    let mut s = respond.send_response(resp, false).unwrap();
+    let text = format!("hello secret world {}", parts.uri.path());
+    s.send_data(Bytes::from(text), true).unwrap();
+}
+
+struct Harness {
+    engine: Arc<Engine>,
+    proxy: SocketAddr,
+    events: broadcast::Receiver<oxytalon_core::Event>,
+    _dir: tempfile::TempDir,
+}
+
+fn me() -> Origin {
+    Origin::User("tester".into())
+}
+
+/// An engine whose engagement allows `localhost` (by name) on 127.0.0.1.
+/// `internal-admin` resolves to the same address but is out of scope.
+async fn start() -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let project: &Path = dir.path();
+    drop(Store::create(project).unwrap());
+    let ip = "127.0.0.1".parse().unwrap();
+    let resolver = Resolver::Static(
+        [
+            ("localhost".to_string(), vec![ip]),
+            ("internal-admin".to_string(), vec![ip]),
+        ]
+        .into(),
+    );
+    let engine = Engine::open(
+        project,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        resolver,
+        "test",
+    )
+    .unwrap();
+    let scope: Scope =
+        serde_json::from_str(r#"{"allow":[{"host":"localhost","cidr":"127.0.0.1/32"}]}"#).unwrap();
+    engine.new_engagement(&me(), "hooks", scope).unwrap();
+    let proxy = engine
+        .start_proxy(&me(), "127.0.0.1:0".parse().unwrap(), false)
+        .await
+        .unwrap();
+    let events = engine.subscribe();
+    Harness {
+        engine,
+        proxy,
+        events,
+        _dir: dir,
+    }
+}
+
+fn rule(
+    direction: RuleDirection,
+    part: RulePart,
+    header: Option<&str>,
+    kind: MatchKind,
+    pattern: &str,
+    replacement: &str,
+) -> RuleSpec {
+    RuleSpec {
+        enabled: true,
+        name: format!("{pattern} -> {replacement}"),
+        direction,
+        part,
+        header_name: header.map(str::to_string),
+        match_kind: kind,
+        pattern: pattern.into(),
+        replacement: replacement.into(),
+        filter: None,
+        update_content_length: false,
+    }
+}
+
+/// The two rules of the match-and-replace tests.
+fn add_rules(h: &Harness) {
+    h.engine
+        .add_match_replace_rule(
+            &me(),
+            rule(
+                RuleDirection::Request,
+                RulePart::Header,
+                Some("user-agent"),
+                MatchKind::Regex,
+                "^.*$",
+                "oxytalon-test",
+            ),
+        )
+        .unwrap();
+    let mut body = rule(
+        RuleDirection::Response,
+        RulePart::Body,
+        None,
+        MatchKind::Literal,
+        "secret",
+        "public!",
+    );
+    body.update_content_length = true;
+    h.engine.add_match_replace_rule(&me(), body).unwrap();
+}
+
+/// Read one response (any framing) from a stream.
+async fn read_response<S: AsyncRead + Unpin>(s: &mut S) -> (u16, String, String) {
+    let mut buf = bytes::BytesMut::new();
+    let head = oxytalon_http::io::read_response_head(s, &mut buf, oxytalon_http::Limits::default())
+        .await
+        .unwrap()
+        .expect("a response");
+    let framing = oxytalon_http::response_framing(&head, b"GET").unwrap();
+    let mut body = Vec::new();
+    oxytalon_http::io::forward_body(
+        s,
+        &mut buf,
+        &mut tokio::io::sink(),
+        framing,
+        &mut body,
+        1 << 20,
+    )
+    .await
+    .unwrap();
+    (
+        head.status(),
+        String::from_utf8_lossy(head.raw()).into_owned(),
+        String::from_utf8(body).unwrap(),
+    )
+}
+
+/// CONNECT through the proxy and complete TLS, trusting only the project CA.
+async fn tunnel(
+    h: &Harness,
+    port: u16,
+    alpn: &[&[u8]],
+) -> tokio_rustls::client::TlsStream<TcpStream> {
+    let mut c = TcpStream::connect(h.proxy).await.unwrap();
+    c.write_all(format!("CONNECT localhost:{port} HTTP/1.1\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut buf = [0u8; 39];
+    c.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"HTTP/1.1 200 Connection established\r\n\r\n");
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(h.engine.ca().unwrap().cert_der().clone()).unwrap();
+    let mut config = rustls::ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), c)
+        .await
+        .unwrap()
+}
+
+async fn h2_client(h: &Harness, port: u16) -> SendRequest<Bytes> {
+    let tls = tunnel(h, port, &[b"h2"]).await;
+    let (send, conn) = h2::client::handshake(tls).await.unwrap();
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    send
+}
+
+/// Send a request and read the whole response.
+async fn fetch(send: &SendRequest<Bytes>, req: Request<()>) -> (u16, http::HeaderMap, String) {
+    let mut send = send.clone().ready().await.unwrap();
+    let (resp, _) = send.send_request(req, true).unwrap();
+    let (parts, mut body) = resp.await.unwrap().into_parts();
+    let mut out = Vec::new();
+    while let Some(d) = body.data().await {
+        let d = d.unwrap();
+        out.extend_from_slice(&d);
+        let _ = body.flow_control().release_capacity(d.len());
+    }
+    (
+        parts.status.as_u16(),
+        parts.headers,
+        String::from_utf8(out).unwrap(),
+    )
+}
+
+fn get(uri: &str, ua: &str) -> Request<()> {
+    Request::builder()
+        .uri(uri)
+        .header("user-agent", ua)
+        .body(())
+        .unwrap()
+}
+
+/// The stored flow whose path is `path`, once it is recorded.
+async fn flow_at(h: &Harness, path: &str) -> oxytalon_core::FlowDetail {
+    for _ in 0..500 {
+        let page = h
+            .engine
+            .query_flows(&format!("path={path}"), 1, None, false)
+            .unwrap();
+        if let Some(f) = page.flows.first() {
+            return h.engine.get_flow(f.id, 0, 0).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no flow for {path}");
+}
+
+/// The next InterceptHeld event's item id.
+async fn held(h: &mut Harness) -> u64 {
+    loop {
+        let e = tokio::time::timeout(WAIT, h.events.recv())
+            .await
+            .expect("a message is held")
+            .unwrap();
+        if let EventKind::InterceptHeld { id, .. } = e.kind {
+            return id;
+        }
+    }
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rules_rewrite_http1_request_header_and_response_body() {
+    let (origin, seen) = plain_origin().await;
+    let h = start().await;
+    add_rules(&h);
+    let port = origin.port();
+    let mut c = TcpStream::connect(h.proxy).await.unwrap();
+    c.write_all(
+        format!(
+            "GET http://localhost:{port}/one HTTP/1.1\r\nHost: localhost:{port}\r\nUser-Agent: curl/8\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let (status, head, body) = read_response(&mut c).await;
+    assert_eq!(status, 200);
+    assert_eq!(body, "hello public! world /one");
+    assert!(head.contains("Content-Length: 24\r\n"), "{head}");
+    // Keep-alive still works after a changed response.
+    c.write_all(
+        format!("GET http://localhost:{port}/two HTTP/1.1\r\nHost: localhost:{port}\r\nUser-Agent: x\r\n\r\n").as_bytes(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read_response(&mut c).await.2, "hello public! world /two");
+
+    let got = text(&seen.lock().unwrap()[0]);
+    assert_eq!(
+        got,
+        format!("GET /one HTTP/1.1\r\nHost: localhost:{port}\r\nUser-Agent: oxytalon-test\r\n\r\n")
+    );
+    let f = flow_at(&h, "/one").await;
+    assert!(text(&f.request.head.data).contains("User-Agent: oxytalon-test"));
+    let orig = f.original_request.expect("original request kept");
+    assert!(text(&orig.head.data).contains("User-Agent: curl/8"));
+    assert_eq!(
+        text(&f.response.unwrap().body.data),
+        "hello public! world /one"
+    );
+    let orig = f.original_response.expect("original response kept");
+    assert_eq!(text(&orig.body.data), "hello secret world /one");
+    let hooks: Vec<_> = f
+        .flow
+        .hooks
+        .iter()
+        .map(|h| format!("{} {} {}", h.stage, h.action, h.direction))
+        .collect();
+    assert_eq!(
+        hooks,
+        [
+            "match_replace modified request",
+            "match_replace modified response"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rules_rewrite_http2_request_header_and_response_body() {
+    let (h2_origin, h2_seen) = tls_origin(b"h2").await;
+    let (h1_origin, h1_seen) = tls_origin(b"http/1.1").await;
+    let h = start().await;
+    add_rules(&h);
+
+    // HTTP/2 client to an HTTP/2 target.
+    let send = h2_client(&h, h2_origin.port()).await;
+    let (status, _, body) = fetch(&send, get("https://localhost/h2", "curl/8")).await;
+    assert_eq!((status, body.as_str()), (200, "hello public! world /h2"));
+    let seen = text(&h2_seen.lock().unwrap()[0]);
+    assert!(seen.contains("user-agent: oxytalon-test\r\n"), "{seen}");
+    let f = flow_at(&h, "/h2").await;
+    assert!(text(&f.original_request.unwrap().head.data).contains("user-agent: curl/8"));
+    assert!(text(&f.request.head.data).contains("user-agent: oxytalon-test"));
+    assert_eq!(
+        text(&f.original_response.unwrap().body.data),
+        "hello secret world /h2"
+    );
+
+    // HTTP/2 client to an HTTP/1.1 target (translated).
+    let send = h2_client(&h, h1_origin.port()).await;
+    let (status, headers, body) = fetch(&send, get("https://localhost/h1", "curl/8")).await;
+    assert_eq!((status, body.as_str()), (200, "hello public! world /h1"));
+    assert_eq!(headers.get("content-length").unwrap(), "23");
+    let seen = text(&h1_seen.lock().unwrap()[0]);
+    assert!(seen.contains("user-agent: oxytalon-test\r\n"), "{seen}");
+    let f = flow_at(&h, "/h1").await;
+    // Sent to the target: HTTP/1.1 bytes. Sent to the client: the changed HTTP/2 response.
+    assert!(text(&f.request.head.data).starts_with("GET /h1 HTTP/1.1\r\n"));
+    let resp = f.response.unwrap();
+    assert!(text(&resp.head.data).starts_with(":status: 200\r\n"));
+    assert_eq!(text(&resp.body.data), "hello public! world /h1");
+    let orig = f.original_response.unwrap();
+    assert!(text(&orig.head.data).starts_with("HTTP/1.1 200 OK\r\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn intercept_forward_edit_and_drop() {
+    let (origin, seen) = plain_origin().await;
+    let mut h = start().await;
+    let port = origin.port();
+    h.engine
+        .set_intercept(
+            &me(),
+            InterceptSettings {
+                enabled: true,
+                filter: Some("path:/held*".into()),
+                responses: false,
+            },
+        )
+        .unwrap();
+    let proxy = h.proxy;
+    let send = |path: &str| {
+        let req = format!(
+            "POST http://localhost:{port}{path} HTTP/1.1\r\nHost: localhost:{port}\r\nContent-Length: 3\r\n\r\nabc"
+        );
+        tokio::spawn(async move {
+            let mut c = TcpStream::connect(proxy).await.unwrap();
+            c.write_all(req.as_bytes()).await.unwrap();
+            read_response(&mut c).await
+        })
+    };
+
+    // Not matching the filter: not held.
+    let free = send("/free").await.unwrap();
+    assert_eq!(free.0, 200);
+
+    // Forward unchanged.
+    let client = send("/held1");
+    let id = held(&mut h).await;
+    let item = h.engine.intercepted_item(id).unwrap();
+    assert_eq!(item.direction, "request");
+    assert_eq!(
+        text(&item.raw),
+        format!("POST /held1 HTTP/1.1\r\nHost: localhost:{port}\r\nContent-Length: 3\r\n\r\nabc")
+    );
+    assert_eq!(h.engine.intercepted().len(), 1);
+    h.engine.forward_intercepted(&me(), id, None, false).unwrap();
+    assert_eq!(client.await.unwrap().0, 200);
+    assert_eq!(seen.lock().unwrap().last().unwrap(), &item.raw);
+
+    // Forward edited: the target receives exactly the edited bytes.
+    let client = send("/held2");
+    let id = held(&mut h).await;
+    let raw = text(&h.engine.intercepted_item(id).unwrap().raw)
+        .replace("/held2", "/edited")
+        .replace("abc", "a longer body");
+    h.engine
+        .forward_intercepted(&me(), id, Some(raw.clone().into_bytes()), true)
+        .unwrap();
+    let (status, _, body) = client.await.unwrap();
+    assert_eq!((status, body.as_str()), (200, "hello secret world /edited"));
+    let expected = raw.replace("Content-Length: 3", "Content-Length: 13");
+    assert_eq!(text(seen.lock().unwrap().last().unwrap()), expected);
+    let f = flow_at(&h, "/edited").await;
+    let orig = f.original_request.expect("original kept");
+    assert!(text(&orig.head.data).starts_with("POST /held2 "));
+    assert_eq!(orig.body.data, b"abc");
+    assert_eq!(
+        text(&[f.request.head.data.clone(), f.request.body.data.clone()].concat()),
+        expected
+    );
+    let hook = &f.flow.hooks[0];
+    assert_eq!(
+        (hook.stage.as_str(), hook.action.as_str(), hook.actor.clone()),
+        ("intercept", "forwarded_edited", Some(me()))
+    );
+    // Written when the flow is stored, with its id.
+    let mut entry = None;
+    for _ in 0..500 {
+        entry = h
+            .engine
+            .audit(100)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.action == "intercept.forward_edited");
+        if entry.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let entry = entry.expect("audited");
+    assert_eq!(entry.actor, "user:tester");
+    assert_eq!(entry.args["flow"], f.flow.id.0);
+
+    // Drop: the client gets the proxy's answer, the target nothing.
+    let before = seen.lock().unwrap().len();
+    let client = send("/held3");
+    let id = held(&mut h).await;
+    h.engine.drop_intercepted(&me(), id).unwrap();
+    let (status, head, body) = client.await.unwrap();
+    assert_eq!(status, 403);
+    assert!(head.contains("X-OxyTalon: dropped"), "{head}");
+    assert!(body.contains("dropped by intercept (user:tester)"), "{body}");
+    assert_eq!(seen.lock().unwrap().len(), before);
+    let f = flow_at(&h, "/held3").await;
+    assert!(f.flow.error.unwrap().contains("dropped by intercept"));
+    assert!(f.response.is_none());
+
+    let actions: Vec<String> = h
+        .engine
+        .audit(100)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.action)
+        .filter(|a| a.starts_with("intercept."))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "intercept.set",
+            "intercept.forward",
+            "intercept.forward_edited",
+            "intercept.drop"
+        ]
+    );
+    assert!(h.engine.verify_audit().is_ok());
+    assert!(h.engine.intercepted().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn holding_does_not_block_other_connections_or_streams() {
+    let (origin, _) = plain_origin().await;
+    let (h2_origin, _) = tls_origin(b"h2").await;
+    let mut h = start().await;
+    h.engine
+        .set_intercept(
+            &me(),
+            InterceptSettings {
+                enabled: true,
+                filter: Some("path:/hold".into()),
+                responses: false,
+            },
+        )
+        .unwrap();
+    let port = origin.port();
+    let request = move |path: &str| {
+        format!("GET http://localhost:{port}{path} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n")
+    };
+
+    // HTTP/1.1: one connection is held, another goes through.
+    let mut held_conn = TcpStream::connect(h.proxy).await.unwrap();
+    held_conn
+        .write_all(request("/hold").as_bytes())
+        .await
+        .unwrap();
+    let first = held(&mut h).await;
+    let mut other = TcpStream::connect(h.proxy).await.unwrap();
+    other.write_all(request("/free").as_bytes()).await.unwrap();
+    let (status, _, _) = tokio::time::timeout(WAIT, read_response(&mut other))
+        .await
+        .expect("not blocked by the held request");
+    assert_eq!(status, 200);
+
+    // HTTP/2: one stream is held, another on the same connection goes through.
+    let send = h2_client(&h, h2_origin.port()).await;
+    let s2 = send.clone();
+    let held_stream = tokio::spawn(async move { fetch(&s2, get("https://localhost/hold", "t")).await });
+    let second = held(&mut h).await;
+    let (status, _, body) = tokio::time::timeout(WAIT, fetch(&send, get("https://localhost/free", "t")))
+        .await
+        .expect("not blocked by the held stream");
+    assert_eq!((status, body.as_str()), (200, "hello secret world /free"));
+    assert_eq!(h.engine.intercepted().len(), 2);
+
+    // Turning intercept off forwards everything held, unchanged.
+    h.engine
+        .set_intercept(&me(), InterceptSettings::default())
+        .unwrap();
+    assert!(h.engine.intercepted().is_empty());
+    let (status, _, body) = tokio::time::timeout(WAIT, read_response(&mut held_conn))
+        .await
+        .unwrap();
+    assert_eq!((status, body.as_str()), (200, "hello secret world /hold"));
+    let (status, _, _) = tokio::time::timeout(WAIT, held_stream)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, 200);
+    assert_ne!(first, second);
+    let f = flow_at(&h, "/hold").await;
+    assert!(
+        f.flow
+            .hooks
+            .iter()
+            .any(|e| e.action == "forwarded" && e.actor == Some(me()))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stages_cannot_send_traffic_out_of_scope() {
+    let (origin, seen) = plain_origin().await;
+    let (h2_origin, h2_seen) = tls_origin(b"h2").await;
+    let h = start().await;
+    let port = origin.port();
+    // A Host header rewrite, and an absolute-form target, towards a host
+    // that resolves to the same in-scope address but is out of scope by name.
+    let mut host = rule(
+        RuleDirection::Request,
+        RulePart::Header,
+        Some("host"),
+        MatchKind::Literal,
+        "localhost",
+        "internal-admin",
+    );
+    host.filter = Some("path:/vhost".into());
+    h.engine.add_match_replace_rule(&me(), host).unwrap();
+    let mut target = rule(
+        RuleDirection::Request,
+        RulePart::StartLine,
+        None,
+        MatchKind::Regex,
+        "^GET /absolute",
+        "GET http://internal-admin/absolute",
+    );
+    target.filter = Some("path:/absolute".into());
+    h.engine.add_match_replace_rule(&me(), target).unwrap();
+    let authority = rule(
+        RuleDirection::Request,
+        RulePart::StartLine,
+        None,
+        MatchKind::Regex,
+        "^:authority: localhost",
+        ":authority: internal-admin",
+    );
+    h.engine.add_match_replace_rule(&me(), authority).unwrap();
+
+    for path in ["/vhost", "/absolute"] {
+        let mut c = TcpStream::connect(h.proxy).await.unwrap();
+        c.write_all(
+            format!("GET http://localhost:{port}{path} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let (status, _, body) = read_response(&mut c).await;
+        assert_eq!(status, 403, "{path}: {body}");
+        assert!(body.contains("out of scope: internal-admin"), "{body}");
+    }
+    assert!(seen.lock().unwrap().is_empty(), "nothing reached the target");
+
+    let send = h2_client(&h, h2_origin.port()).await;
+    let (status, _, body) = fetch(
+        &send,
+        get(&format!("https://localhost:{}/h2", h2_origin.port()), "t"),
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("out of scope: internal-admin"), "{body}");
+    assert!(h2_seen.lock().unwrap().is_empty());
+    let f = flow_at(&h, "/h2").await;
+    assert!(f.flow.error.unwrap().contains("out of scope"));
+}
