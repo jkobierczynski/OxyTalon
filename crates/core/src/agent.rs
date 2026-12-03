@@ -1,0 +1,1153 @@
+//! Agents: the policy that decides what an `agent:*` actor may do, its
+//! budgets, the kill switch, and the approval queue.
+//!
+//! Every call that sends traffic or changes state goes through
+//! [`Engine::perform`], whoever the actor is. For people it runs at once. For
+//! an agent the project's policy decides: `ask` holds the action as a
+//! pending [`Approval`] until a person approves or rejects it; `auto` runs it
+//! if the agent is within its budget. The kill switch refuses every agent
+//! call. Read-only calls never need approval.
+//!
+//! Approval never widens scope: an approved action runs through the same
+//! code as a person's, so an out-of-scope send is still refused by the
+//! connector, and recorded.
+//!
+//! The actor is self-declared on the local socket (which already grants the
+//! owner's rights). Attribution is for the record, not a security boundary,
+//! until tokens with roles arrive (phase 6).
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
+
+use oxytalon_model::{Error, ErrorCode, Origin};
+use oxytalon_store::{MatchReplaceRule, ReplaySession, RuleSpec, SessionRef, now_ms};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::replay::{ReplaySendOptions, ReplaySendResult};
+use crate::{Engine, EventKind, HeldItem, InterceptSettings};
+
+/// Settings key of the agent policy.
+pub const POLICY_KEY: &str = "agent.policy";
+/// The default hourly budget of sends per agent.
+pub const DEFAULT_MAX_REQUESTS_PER_HOUR: u32 = 100;
+/// How many decided approvals are kept in memory for `ListApprovals`.
+pub const KEEP_DECIDED: usize = 500;
+const HOUR_MS: i64 = 3_600_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyMode {
+    /// Every sending or state-changing action waits for a person.
+    #[default]
+    Ask,
+    /// Allowed without asking, within scope and budget.
+    Auto,
+}
+
+impl PolicyMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PolicyMode::Ask => "ask",
+            PolicyMode::Auto => "auto",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, Error> {
+        match s {
+            "ask" => Ok(PolicyMode::Ask),
+            "auto" => Ok(PolicyMode::Auto),
+            other => Err(Error::invalid(format!(
+                "unknown agent policy mode {other:?}; use ask or auto"
+            ))),
+        }
+    }
+}
+
+/// The project's agent policy, stored in the project (setting
+/// [`POLICY_KEY`]). Only a person can change it; every change is audited.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPolicy {
+    pub mode: PolicyMode,
+    /// Sends (requests put on the wire) per agent name in any rolling hour.
+    /// 0 means no limit.
+    pub max_requests_per_hour: u32,
+    /// The kill switch: every agent call is refused.
+    pub stopped: bool,
+    pub stopped_by: Option<String>,
+    pub stopped_ms: Option<i64>,
+    pub stop_reason: Option<String>,
+}
+
+impl Default for AgentPolicy {
+    fn default() -> Self {
+        Self {
+            mode: PolicyMode::Ask,
+            max_requests_per_hour: DEFAULT_MAX_REQUESTS_PER_HOUR,
+            stopped: false,
+            stopped_by: None,
+            stopped_ms: None,
+            stop_reason: None,
+        }
+    }
+}
+
+/// The policy with each agent's use of its budget.
+#[derive(Debug, Clone, Serialize)]
+pub struct PolicyView {
+    #[serde(flatten)]
+    pub policy: AgentPolicy,
+    /// Sends per agent in the last hour, by actor (`agent:NAME`), sorted.
+    pub usage: Vec<(String, u32)>,
+}
+
+/// How an action is treated for agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionClass {
+    /// Puts a request on the wire; counts against the budget.
+    Send,
+    /// Changes state (rules, the intercept queue, sessions).
+    Change,
+}
+
+/// What the policy says about one agent action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Run it now.
+    Run,
+    /// Hold it for a person.
+    Ask,
+    /// Refuse it, with the reason the agent sees.
+    Refuse(String),
+}
+
+/// The policy decision, without side effects. `used` is how many sends the
+/// agent made in the last hour.
+pub fn verdict(policy: &AgentPolicy, class: ActionClass, used: u32) -> Verdict {
+    if policy.stopped {
+        return Verdict::Refuse(stopped_message(policy));
+    }
+    if class == ActionClass::Send
+        && policy.max_requests_per_hour != 0
+        && used >= policy.max_requests_per_hour
+    {
+        return Verdict::Refuse(format!(
+            "budget exhausted: {used} of {} requests in the last hour; wait, or ask the tester to raise the budget",
+            policy.max_requests_per_hour
+        ));
+    }
+    match policy.mode {
+        PolicyMode::Ask => Verdict::Ask,
+        PolicyMode::Auto => Verdict::Run,
+    }
+}
+
+fn stopped_message(p: &AgentPolicy) -> String {
+    let mut m = String::from("agents are stopped (kill switch)");
+    if let Some(by) = &p.stopped_by {
+        m.push_str(&format!(" by {by}"));
+    }
+    if let Some(r) = p.stop_reason.as_deref().filter(|r| !r.is_empty()) {
+        m.push_str(&format!(": {r}"));
+    }
+    m
+}
+
+/// Refuse a call that only a person may make (scope, engagements, the
+/// proxy listener, the daemon, the agent policy, approval decisions).
+pub fn human_only(actor: &Origin, what: &str) -> Result<(), Error> {
+    match actor {
+        Origin::Agent(_) => Err(Error::permission_denied(format!(
+            "agents cannot {what}; ask the tester"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// A sending or state-changing call, as data, so it can wait for approval
+/// and then run exactly as requested.
+#[derive(Debug, Clone)]
+pub enum Action {
+    /// Send a replay session. When held for approval, the session's target
+    /// and request bytes are copied: the approved send uses that copy, not
+    /// whatever the session holds by then.
+    ReplaySend {
+        session: String,
+        opts: ReplaySendOptions,
+        snapshot: Option<Box<ReplaySession>>,
+    },
+    ReplayDelete {
+        session: String,
+    },
+    InterceptSet(InterceptSettings),
+    InterceptForward {
+        id: u64,
+        raw: Option<Vec<u8>>,
+        update_content_length: bool,
+        /// `raw` holds a decoded body: it is sent without
+        /// `Content-Encoding` and with `Content-Length` set.
+        decoded: bool,
+    },
+    InterceptDrop {
+        id: u64,
+    },
+    RuleAdd(RuleSpec),
+    RuleUpdate {
+        id: i64,
+        spec: RuleSpec,
+    },
+    RuleMove {
+        id: i64,
+        position: u32,
+    },
+    RuleDelete {
+        id: i64,
+    },
+}
+
+impl Action {
+    pub fn class(&self) -> ActionClass {
+        match self {
+            Action::ReplaySend { .. } => ActionClass::Send,
+            _ => ActionClass::Change,
+        }
+    }
+
+    /// The audit-style name: `replay.send`, `rule.add`...
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Action::ReplaySend { .. } => "replay.send",
+            Action::ReplayDelete { .. } => "replay.delete",
+            Action::InterceptSet(_) => "intercept.set",
+            Action::InterceptForward { raw: Some(_), .. } => "intercept.forward_edited",
+            Action::InterceptForward { .. } => "intercept.forward",
+            Action::InterceptDrop { .. } => "intercept.drop",
+            Action::RuleAdd(_) => "match_replace.add",
+            Action::RuleUpdate { .. } => "match_replace.update",
+            Action::RuleMove { .. } => "match_replace.move",
+            Action::RuleDelete { .. } => "match_replace.delete",
+        }
+    }
+}
+
+/// The result of an action that ran.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Outcome {
+    ReplaySent(Box<ReplaySendResult>),
+    ReplayDeleted(ReplaySession),
+    Intercept(InterceptSettings),
+    /// A held message was forwarded or dropped.
+    Released(HeldItem),
+    Rule(MatchReplaceRule),
+    Rules {
+        rules: Vec<MatchReplaceRule>,
+    },
+    RuleDeleted {
+        id: i64,
+    },
+}
+
+/// What [`Engine::perform`] did.
+#[derive(Debug, Clone)]
+pub enum Performed {
+    Done(Outcome),
+    /// Held for a person; the action runs when approved.
+    Pending(Approval),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalState {
+    Pending,
+    /// Approved and run (see `outcome`), or running.
+    Approved,
+    Rejected,
+}
+
+impl ApprovalState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApprovalState::Pending => "pending",
+            ApprovalState::Approved => "approved",
+            ApprovalState::Rejected => "rejected",
+        }
+    }
+}
+
+/// How an approved action ended.
+#[derive(Debug, Clone, Serialize)]
+pub struct ApprovalOutcome {
+    pub ok: bool,
+    /// The error code when it failed (`out_of_scope`, `not_found`...).
+    pub code: Option<String>,
+    pub message: String,
+    /// The flow a send produced (also when scope refused it).
+    pub flow_id: Option<i64>,
+    /// The action's result as JSON (see [`Outcome`]).
+    pub result: serde_json::Value,
+}
+
+/// An agent action waiting for (or decided by) a person.
+#[derive(Debug, Clone, Serialize)]
+pub struct Approval {
+    pub id: u64,
+    /// `agent:NAME`.
+    pub actor: String,
+    /// `replay.send`, `intercept.forward`, `match_replace.add`...
+    pub action: String,
+    pub class: ActionClass,
+    /// One line for lists.
+    pub summary: String,
+    /// The action's arguments (bytes are in `request`).
+    pub args: serde_json::Value,
+    /// For sends: `scheme://host:port` (and HTTP version).
+    pub target: Option<String>,
+    /// The exact bytes that would be sent or forwarded, when there are any.
+    #[serde(skip)]
+    pub request: Option<Vec<u8>>,
+    pub request_len: u64,
+    pub state: ApprovalState,
+    pub created_ms: i64,
+    pub decided_ms: Option<i64>,
+    pub decided_by: Option<String>,
+    /// The rejection reason, shown to the agent.
+    pub reason: Option<String>,
+    pub outcome: Option<ApprovalOutcome>,
+}
+
+struct Entry {
+    approval: Approval,
+    /// Taken when the action runs.
+    action: Option<Action>,
+}
+
+/// In-memory agent state: the policy (also persisted), the queue and the
+/// budget ledger. Approvals are not persisted: a stopping daemon rejects
+/// whatever is pending (audited).
+#[derive(Default)]
+pub(crate) struct AgentState {
+    policy: AgentPolicy,
+    next_id: u64,
+    queue: BTreeMap<u64, Entry>,
+    /// Send times (Unix ms) per actor, the last hour.
+    ledger: HashMap<String, VecDeque<i64>>,
+}
+
+impl AgentState {
+    pub(crate) fn new(policy: AgentPolicy) -> Self {
+        Self {
+            policy,
+            next_id: 0,
+            queue: BTreeMap::new(),
+            ledger: HashMap::new(),
+        }
+    }
+
+    fn used(&mut self, actor: &str, now: i64) -> u32 {
+        let Some(times) = self.ledger.get_mut(actor) else {
+            return 0;
+        };
+        while times.front().is_some_and(|t| *t <= now - HOUR_MS) {
+            times.pop_front();
+        }
+        times.len() as u32
+    }
+
+    /// Check the policy for an action that runs now, and take a budget slot
+    /// for a send (so concurrent sends cannot overshoot).
+    fn admit_run(&mut self, actor: &str, class: ActionClass) -> Result<(), Error> {
+        let now = now_ms();
+        let used = self.used(actor, now);
+        let mut policy = self.policy.clone();
+        // An approved action runs whatever the mode; budget and kill switch still apply.
+        policy.mode = PolicyMode::Auto;
+        match verdict(&policy, class, used) {
+            Verdict::Refuse(m) => Err(Error::permission_denied(m)),
+            _ => {
+                if class == ActionClass::Send {
+                    self.ledger
+                        .entry(actor.to_string())
+                        .or_default()
+                        .push_back(now);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn trim_decided(&mut self) {
+        let decided: Vec<u64> = self
+            .queue
+            .iter()
+            .filter(|(_, e)| e.approval.state != ApprovalState::Pending)
+            .map(|(id, _)| *id)
+            .collect();
+        if decided.len() > KEEP_DECIDED {
+            for id in &decided[..decided.len() - KEEP_DECIDED] {
+                self.queue.remove(id);
+            }
+        }
+    }
+}
+
+/// Load the stored policy (the default when none is stored).
+pub(crate) fn load_policy(store: &oxytalon_store::Store) -> Result<AgentPolicy, Error> {
+    Ok(match store.setting(POLICY_KEY)? {
+        Some(v) => serde_json::from_value(v)
+            .map_err(|e| Error::internal(format!("stored agent policy is corrupt: {e}")))?,
+        None => AgentPolicy::default(),
+    })
+}
+
+/// The serde name of a unit enum value (`response`, `header_line`).
+fn serde_name<T: Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => "?".into(),
+    }
+}
+
+fn hex_sha256(b: &[u8]) -> String {
+    let d = Sha256::digest(b);
+    d.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.len() <= n {
+        return s.to_string();
+    }
+    let mut end = n;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &s[..end])
+}
+
+/// The first line of some bytes, for summaries.
+fn first_line(b: &[u8]) -> String {
+    let line = b.split(|c| *c == b'\n').next().unwrap_or_default();
+    clip(String::from_utf8_lossy(line).trim_end(), 200)
+}
+
+fn outcome_of(r: &Result<Outcome, Error>) -> ApprovalOutcome {
+    match r {
+        Ok(o) => ApprovalOutcome {
+            ok: true,
+            code: None,
+            message: "ok".into(),
+            flow_id: match o {
+                Outcome::ReplaySent(s) => Some(s.flow.id),
+                _ => None,
+            },
+            result: serde_json::to_value(o).unwrap_or_default(),
+        },
+        Err(e) => ApprovalOutcome {
+            ok: false,
+            code: Some(e.code.as_str().to_string()),
+            message: e.message.clone(),
+            // A refused send is recorded as a flow; the message names it.
+            flow_id: e
+                .message
+                .rsplit("recorded as flow ")
+                .next()
+                .filter(|_| e.message.contains("recorded as flow "))
+                .and_then(|s| {
+                    s.trim_end_matches(')')
+                        .split(|c: char| !c.is_ascii_digit())
+                        .next()
+                })
+                .and_then(|s| s.parse().ok()),
+            result: serde_json::Value::Null,
+        },
+    }
+}
+
+impl Engine {
+    fn agents(&self) -> std::sync::MutexGuard<'_, AgentState> {
+        self.agents.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Refuse every call by an agent while the kill switch is on. Interfaces
+    /// call this for each request, reads included.
+    pub fn admit(&self, actor: &Origin) -> Result<(), Error> {
+        if matches!(actor, Origin::Agent(_)) {
+            let a = self.agents();
+            if a.policy.stopped {
+                return Err(Error::permission_denied(stopped_message(&a.policy)));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn agent_policy(&self) -> PolicyView {
+        let mut a = self.agents();
+        let now = now_ms();
+        let actors: Vec<String> = a.ledger.keys().cloned().collect();
+        let mut usage: Vec<(String, u32)> = actors
+            .into_iter()
+            .map(|k| {
+                let n = a.used(&k, now);
+                (k, n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        usage.sort();
+        PolicyView {
+            policy: a.policy.clone(),
+            usage,
+        }
+    }
+
+    fn store_policy(
+        &self,
+        actor: &Origin,
+        next: AgentPolicy,
+        action: &str,
+        args: serde_json::Value,
+    ) -> Result<PolicyView, Error> {
+        let value = serde_json::to_value(&next).map_err(|e| Error::internal(e.to_string()))?;
+        self.store()
+            .set_setting(actor, POLICY_KEY, &value, action, &args)?;
+        self.agents().policy = next.clone();
+        self.publish(
+            actor,
+            EventKind::AgentPolicyChanged {
+                mode: next.mode.as_str().to_string(),
+                max_requests_per_hour: next.max_requests_per_hour,
+                stopped: next.stopped,
+            },
+        );
+        Ok(self.agent_policy())
+    }
+
+    /// Change the mode and/or the budget. People only.
+    pub fn set_agent_policy(
+        &self,
+        actor: &Origin,
+        mode: Option<PolicyMode>,
+        max_requests_per_hour: Option<u32>,
+    ) -> Result<PolicyView, Error> {
+        human_only(actor, "change the agent policy")?;
+        let mut next = self.agents().policy.clone();
+        if let Some(m) = mode {
+            next.mode = m;
+        }
+        if let Some(n) = max_requests_per_hour {
+            next.max_requests_per_hour = n;
+        }
+        let args = serde_json::json!({
+            "mode": next.mode,
+            "max_requests_per_hour": next.max_requests_per_hour,
+        });
+        self.store_policy(actor, next, "agent.policy.set", args)
+    }
+
+    /// The kill switch: refuse every agent call from now on and reject
+    /// everything pending. People only. Persisted: a restarted daemon keeps
+    /// agents stopped.
+    pub fn stop_agents(&self, actor: &Origin, reason: &str) -> Result<PolicyView, Error> {
+        human_only(actor, "use the kill switch")?;
+        let mut next = self.agents().policy.clone();
+        next.stopped = true;
+        next.stopped_by = Some(actor.to_string());
+        next.stopped_ms = Some(now_ms());
+        next.stop_reason = Some(reason.trim().to_string()).filter(|r| !r.is_empty());
+        let view = self.store_policy(
+            actor,
+            next,
+            "agent.stop",
+            serde_json::json!({ "reason": reason }),
+        )?;
+        let why = match reason.trim() {
+            "" => "agents were stopped (kill switch)".to_string(),
+            r => format!("agents were stopped (kill switch): {r}"),
+        };
+        self.reject_all_pending(actor, &why);
+        Ok(view)
+    }
+
+    pub fn resume_agents(&self, actor: &Origin) -> Result<PolicyView, Error> {
+        human_only(actor, "resume agents")?;
+        let mut next = self.agents().policy.clone();
+        next.stopped = false;
+        next.stopped_by = None;
+        next.stopped_ms = None;
+        next.stop_reason = None;
+        self.store_policy(actor, next, "agent.resume", serde_json::json!({}))
+    }
+
+    /// Run a sending or state-changing action, or hold it for approval when
+    /// an agent asks and the policy says so.
+    pub async fn perform(
+        self: &Arc<Self>,
+        actor: &Origin,
+        mut action: Action,
+    ) -> Result<Performed, Error> {
+        let Origin::Agent(_) = actor else {
+            return self.execute(actor, action).await.map(Performed::Done);
+        };
+        let who = actor.to_string();
+        let class = action.class();
+        let verdict = {
+            let mut a = self.agents();
+            let used = a.used(&who, now_ms());
+            verdict(&a.policy, class, used)
+        };
+        match verdict {
+            Verdict::Refuse(m) => {
+                let _ = self.store().append_audit(
+                    actor,
+                    "agent.refused",
+                    &serde_json::json!({ "action": action.kind(), "reason": m }),
+                    "permission_denied",
+                );
+                Err(Error::permission_denied(m))
+            }
+            Verdict::Run => {
+                self.agents().admit_run(&who, class)?;
+                self.execute(actor, action).await.map(Performed::Done)
+            }
+            Verdict::Ask => {
+                // Copy what a send would send now, so the person approves
+                // these exact bytes.
+                if let Action::ReplaySend {
+                    session, snapshot, ..
+                } = &mut action
+                {
+                    let r = SessionRef::parse(session)?;
+                    *snapshot = Some(Box::new(self.store().replay_session(&r)?));
+                }
+                let approval = self.describe(actor, &action)?;
+                let approval = self.enqueue(approval, action)?;
+                Ok(Performed::Pending(approval))
+            }
+        }
+    }
+
+    /// Build the approval record for an action (state pending, no id yet).
+    fn describe(&self, actor: &Origin, action: &Action) -> Result<Approval, Error> {
+        let mut target = None;
+        let mut request = None;
+        let (summary, args) = match action {
+            Action::ReplaySend { opts, snapshot, .. } => {
+                let s = snapshot.as_ref().expect("snapshot taken before describing");
+                let t = &s.target;
+                let url = format!("{}://{}:{}", t.scheme.as_str(), t.host, t.port);
+                target = Some(format!("{url} {}", t.http_version.as_str()));
+                request = Some(s.request.clone());
+                (
+                    format!(
+                        "send replay {:?} to {url}: {}",
+                        s.name,
+                        first_line(&s.request)
+                    ),
+                    serde_json::json!({
+                        "session_id": s.id,
+                        "session": s.name,
+                        "sni": t.sni,
+                        "update_content_length": opts.update_content_length,
+                        "timeout_ms": opts.timeout.map(|d| d.as_millis() as u64),
+                    }),
+                )
+            }
+            Action::ReplayDelete { session } => (
+                format!("delete replay session {session:?}"),
+                serde_json::json!({ "session": session }),
+            ),
+            Action::InterceptSet(s) => (
+                format!(
+                    "turn intercept {}{}",
+                    if s.enabled { "on" } else { "off" },
+                    s.filter
+                        .as_deref()
+                        .map(|f| format!(" for {f}"))
+                        .unwrap_or_default()
+                ),
+                serde_json::json!({ "settings": s }),
+            ),
+            Action::InterceptForward {
+                id,
+                raw,
+                update_content_length,
+                decoded,
+            } => {
+                if *decoded && raw.is_none() {
+                    return Err(Error::invalid(
+                        "forwarding decoded needs the edited message (head and decoded body)",
+                    ));
+                }
+                let item = self.intercepted_item(*id)?;
+                target = Some(format!("{}://{}:{}", item.scheme, item.host, item.port));
+                let bytes = raw.clone().unwrap_or_else(|| item.raw.clone());
+                let what = match (raw.is_some(), decoded) {
+                    (true, true) => "forward edited (decoded body, re-framed)",
+                    (true, false) => "forward edited",
+                    _ => "forward",
+                };
+                let s = format!(
+                    "{what} held {} #{id} to {}: {}",
+                    item.direction,
+                    item.host,
+                    first_line(&bytes)
+                );
+                request = Some(bytes);
+                (
+                    s,
+                    serde_json::json!({
+                        "item": id,
+                        "direction": item.direction,
+                        "edited": raw.is_some(),
+                        "update_content_length": update_content_length,
+                        "decoded": decoded,
+                    }),
+                )
+            }
+            Action::InterceptDrop { id } => {
+                let item = self.intercepted_item(*id)?;
+                target = Some(format!("{}://{}:{}", item.scheme, item.host, item.port));
+                let s = format!(
+                    "drop held {} #{id} to {}: {}",
+                    item.direction,
+                    item.host,
+                    first_line(&item.raw)
+                );
+                request = Some(item.raw);
+                (s, serde_json::json!({ "item": id }))
+            }
+            Action::RuleAdd(spec) => (
+                format!(
+                    "add match-and-replace rule {:?} ({} {}: {:?} -> {:?})",
+                    spec.name,
+                    serde_name(&spec.direction),
+                    serde_name(&spec.part),
+                    spec.pattern,
+                    spec.replacement
+                ),
+                serde_json::json!({ "spec": spec }),
+            ),
+            Action::RuleUpdate { id, spec } => (
+                format!(
+                    "{} match-and-replace rule {id} {:?}",
+                    if spec.enabled {
+                        "update (enabled)"
+                    } else {
+                        "update (disabled)"
+                    },
+                    spec.name
+                ),
+                serde_json::json!({ "id": id, "spec": spec }),
+            ),
+            Action::RuleMove { id, position } => (
+                format!("move match-and-replace rule {id} to position {position}"),
+                serde_json::json!({ "id": id, "position": position }),
+            ),
+            Action::RuleDelete { id } => (
+                format!("delete match-and-replace rule {id}"),
+                serde_json::json!({ "id": id }),
+            ),
+        };
+        Ok(Approval {
+            id: 0,
+            actor: actor.to_string(),
+            action: action.kind().to_string(),
+            class: action.class(),
+            summary: clip(&summary, 400),
+            args,
+            target,
+            request_len: request.as_ref().map_or(0, |r| r.len() as u64),
+            request,
+            state: ApprovalState::Pending,
+            created_ms: now_ms(),
+            decided_ms: None,
+            decided_by: None,
+            reason: None,
+            outcome: None,
+        })
+    }
+
+    fn enqueue(&self, mut approval: Approval, action: Action) -> Result<Approval, Error> {
+        {
+            let mut a = self.agents();
+            a.next_id += 1;
+            approval.id = a.next_id;
+        }
+        let actor = Origin::Agent(approval.actor.trim_start_matches("agent:").to_string());
+        self.store().append_audit(
+            &actor,
+            "approval.request",
+            &serde_json::json!({
+                "id": approval.id,
+                "action": approval.action,
+                "summary": approval.summary,
+                "args": approval.args,
+                "target": approval.target,
+                "request_len": approval.request.as_ref().map(|r| r.len()),
+                "request_sha256": approval.request.as_deref().map(hex_sha256),
+            }),
+            "pending",
+        )?;
+        self.agents().queue.insert(
+            approval.id,
+            Entry {
+                approval: approval.clone(),
+                action: Some(action),
+            },
+        );
+        tracing::info!(id = approval.id, actor = %approval.actor, action = %approval.action, "approval requested");
+        self.publish(
+            &actor,
+            EventKind::ApprovalRequested {
+                id: approval.id,
+                action: approval.action.clone(),
+                summary: approval.summary.clone(),
+            },
+        );
+        Ok(approval)
+    }
+
+    /// Approvals, newest first, without request bytes. `pending_only`
+    /// leaves out decided ones (the last [`KEEP_DECIDED`] are kept).
+    pub fn approvals(&self, pending_only: bool) -> Vec<Approval> {
+        self.agents()
+            .queue
+            .values()
+            .rev()
+            .filter(|e| !pending_only || e.approval.state == ApprovalState::Pending)
+            .map(|e| {
+                let mut a = e.approval.clone();
+                a.request = None;
+                a
+            })
+            .collect()
+    }
+
+    /// One approval with its request bytes.
+    pub fn approval(&self, id: u64) -> Result<Approval, Error> {
+        self.agents()
+            .queue
+            .get(&id)
+            .map(|e| e.approval.clone())
+            .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("no approval {id}")))
+    }
+
+    /// Approve a pending action and run it exactly as requested, as its
+    /// agent (the agent stays the actor of what it causes; the approval is
+    /// audited with the approver). Budget and kill switch still apply, and
+    /// scope is checked as for any send. Returns the decided approval with
+    /// its outcome.
+    pub async fn approve(self: &Arc<Self>, actor: &Origin, id: u64) -> Result<Approval, Error> {
+        human_only(actor, "approve actions")?;
+        let (approval, action) = {
+            let mut a = self.agents();
+            let e = a
+                .queue
+                .get_mut(&id)
+                .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("no approval {id}")))?;
+            if e.approval.state != ApprovalState::Pending {
+                return Err(Error::new(
+                    ErrorCode::Conflict,
+                    format!("approval {id} is already {}", e.approval.state.as_str()),
+                ));
+            }
+            e.approval.state = ApprovalState::Approved;
+            e.approval.decided_ms = Some(now_ms());
+            e.approval.decided_by = Some(actor.to_string());
+            let action = e
+                .action
+                .take()
+                .expect("pending approvals hold their action");
+            (e.approval.clone(), action)
+        };
+        let agent = Origin::Agent(approval.actor.trim_start_matches("agent:").to_string());
+        self.store().append_audit(
+            actor,
+            "approval.approve",
+            &serde_json::json!({
+                "id": id,
+                "agent": approval.actor,
+                "action": approval.action,
+                "summary": approval.summary,
+                "request_sha256": approval.request.as_deref().map(hex_sha256),
+            }),
+            "ok",
+        )?;
+        let admitted = self.agents().admit_run(&approval.actor, approval.class);
+        let result = match admitted {
+            Ok(()) => self.execute(&agent, action).await,
+            Err(e) => Err(e),
+        };
+        let outcome = outcome_of(&result);
+        let _ = self.store().append_audit(
+            &agent,
+            "approval.result",
+            &serde_json::json!({
+                "id": id,
+                "action": approval.action,
+                "code": outcome.code,
+                "message": outcome.message,
+                "flow_id": outcome.flow_id,
+            }),
+            outcome.code.as_deref().unwrap_or("ok"),
+        );
+        let done = {
+            let mut a = self.agents();
+            let e = a.queue.get_mut(&id).expect("approval stays while it runs");
+            e.approval.outcome = Some(outcome);
+            let done = e.approval.clone();
+            a.trim_decided();
+            done
+        };
+        self.publish(
+            actor,
+            EventKind::ApprovalDecided {
+                id,
+                state: done.state.as_str().to_string(),
+                reason: None,
+            },
+        );
+        Ok(done)
+    }
+
+    /// Reject a pending action; `reason` is shown to the agent.
+    pub fn reject(&self, actor: &Origin, id: u64, reason: &str) -> Result<Approval, Error> {
+        human_only(actor, "reject actions")?;
+        let done = {
+            let mut a = self.agents();
+            let e = a
+                .queue
+                .get_mut(&id)
+                .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("no approval {id}")))?;
+            if e.approval.state != ApprovalState::Pending {
+                return Err(Error::new(
+                    ErrorCode::Conflict,
+                    format!("approval {id} is already {}", e.approval.state.as_str()),
+                ));
+            }
+            e.approval.state = ApprovalState::Rejected;
+            e.approval.decided_ms = Some(now_ms());
+            e.approval.decided_by = Some(actor.to_string());
+            e.approval.reason = Some(reason.trim().to_string()).filter(|r| !r.is_empty());
+            e.action = None;
+            let done = e.approval.clone();
+            a.trim_decided();
+            done
+        };
+        self.store().append_audit(
+            actor,
+            "approval.reject",
+            &serde_json::json!({
+                "id": id,
+                "agent": done.actor,
+                "action": done.action,
+                "summary": done.summary,
+                "reason": done.reason,
+            }),
+            "ok",
+        )?;
+        self.publish(
+            actor,
+            EventKind::ApprovalDecided {
+                id,
+                state: "rejected".into(),
+                reason: done.reason.clone(),
+            },
+        );
+        Ok(done)
+    }
+
+    /// Reject everything pending (kill switch, daemon stop).
+    pub(crate) fn reject_all_pending(&self, actor: &Origin, reason: &str) {
+        let ids: Vec<u64> = self
+            .agents()
+            .queue
+            .values()
+            .filter(|e| e.approval.state == ApprovalState::Pending)
+            .map(|e| e.approval.id)
+            .collect();
+        for id in ids {
+            // A person stopping agents, or the daemon itself.
+            let by = if matches!(actor, Origin::Agent(_)) {
+                &Origin::System
+            } else {
+                actor
+            };
+            let _ = self.reject(by, id, reason);
+        }
+    }
+
+    /// Run an action now, as `actor`.
+    #[allow(clippy::type_complexity)]
+    async fn execute(self: &Arc<Self>, actor: &Origin, action: Action) -> Result<Outcome, Error> {
+        let blocking = |f: Box<dyn FnOnce(&Engine) -> Result<Outcome, Error> + Send>| {
+            let engine = self.clone();
+            async move {
+                tokio::task::spawn_blocking(move || f(&engine))
+                    .await
+                    .map_err(|e| Error::internal(e.to_string()))?
+            }
+        };
+        let a = actor.clone();
+        match action {
+            Action::ReplaySend {
+                session,
+                opts,
+                snapshot,
+            } => {
+                let r = match snapshot {
+                    Some(s) => self.send_replay_snapshot(actor, *s, opts).await?,
+                    None => self.send_replay(actor, &session, opts).await?,
+                };
+                Ok(Outcome::ReplaySent(Box::new(r)))
+            }
+            Action::ReplayDelete { session } => {
+                blocking(Box::new(move |e| {
+                    e.delete_replay_session(&a, &session)
+                        .map(Outcome::ReplayDeleted)
+                }))
+                .await
+            }
+            Action::InterceptSet(s) => {
+                blocking(Box::new(move |e| {
+                    e.set_intercept(&a, s).map(Outcome::Intercept)
+                }))
+                .await
+            }
+            Action::InterceptForward {
+                id,
+                raw,
+                update_content_length,
+                decoded,
+            } => {
+                blocking(Box::new(move |e| {
+                    e.forward_intercepted_as(&a, id, raw, update_content_length, decoded)
+                        .map(Outcome::Released)
+                }))
+                .await
+            }
+            Action::InterceptDrop { id } => {
+                blocking(Box::new(move |e| {
+                    e.drop_intercepted(&a, id).map(Outcome::Released)
+                }))
+                .await
+            }
+            Action::RuleAdd(spec) => {
+                blocking(Box::new(move |e| {
+                    e.add_match_replace_rule(&a, spec).map(Outcome::Rule)
+                }))
+                .await
+            }
+            Action::RuleUpdate { id, spec } => {
+                blocking(Box::new(move |e| {
+                    e.update_match_replace_rule(&a, id, spec).map(Outcome::Rule)
+                }))
+                .await
+            }
+            Action::RuleMove { id, position } => {
+                blocking(Box::new(move |e| {
+                    e.move_match_replace_rule(&a, id, position)
+                        .map(|rules| Outcome::Rules { rules })
+                }))
+                .await
+            }
+            Action::RuleDelete { id } => {
+                blocking(Box::new(move |e| {
+                    e.delete_match_replace_rule(&a, id)
+                        .map(|()| Outcome::RuleDeleted { id })
+                }))
+                .await
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(mode: PolicyMode, max: u32) -> AgentPolicy {
+        AgentPolicy {
+            mode,
+            max_requests_per_hour: max,
+            ..AgentPolicy::default()
+        }
+    }
+
+    #[test]
+    fn verdicts() {
+        use ActionClass::*;
+        let ask = policy(PolicyMode::Ask, 2);
+        assert_eq!(verdict(&ask, Send, 0), Verdict::Ask);
+        assert_eq!(verdict(&ask, Change, 99), Verdict::Ask);
+        assert!(
+            matches!(verdict(&ask, Send, 2), Verdict::Refuse(m) if m.contains("budget exhausted"))
+        );
+        let auto = policy(PolicyMode::Auto, 2);
+        assert_eq!(verdict(&auto, Send, 1), Verdict::Run);
+        assert!(matches!(verdict(&auto, Send, 2), Verdict::Refuse(_)));
+        // The budget counts sends only.
+        assert_eq!(verdict(&auto, Change, 2), Verdict::Run);
+        // 0 means no limit.
+        assert_eq!(
+            verdict(&policy(PolicyMode::Auto, 0), Send, 10_000),
+            Verdict::Run
+        );
+        let mut stopped = auto.clone();
+        stopped.stopped = true;
+        stopped.stopped_by = Some("user:t".into());
+        stopped.stop_reason = Some("lunch".into());
+        assert_eq!(
+            verdict(&stopped, Change, 0),
+            Verdict::Refuse("agents are stopped (kill switch) by user:t: lunch".into())
+        );
+    }
+
+    #[test]
+    fn default_policy_asks() {
+        let p = AgentPolicy::default();
+        assert_eq!(p.mode, PolicyMode::Ask);
+        assert_eq!(p.max_requests_per_hour, DEFAULT_MAX_REQUESTS_PER_HOUR);
+        assert!(!p.stopped);
+        assert_eq!(PolicyMode::parse("auto").unwrap(), PolicyMode::Auto);
+        assert!(PolicyMode::parse("yolo").is_err());
+    }
+
+    #[test]
+    fn ledger_is_a_rolling_hour() {
+        let mut s = AgentState::new(policy(PolicyMode::Auto, 2));
+        s.admit_run("agent:a", ActionClass::Send).unwrap();
+        s.admit_run("agent:a", ActionClass::Send).unwrap();
+        let e = s.admit_run("agent:a", ActionClass::Send).unwrap_err();
+        assert_eq!(e.code, ErrorCode::PermissionDenied);
+        // Per agent.
+        s.admit_run("agent:b", ActionClass::Send).unwrap();
+        // Changes are not counted.
+        s.admit_run("agent:a", ActionClass::Change).unwrap();
+        // Age the entries past the hour.
+        for t in s.ledger.get_mut("agent:a").unwrap().iter_mut() {
+            *t -= HOUR_MS + 1;
+        }
+        assert_eq!(s.used("agent:a", now_ms()), 0);
+        s.admit_run("agent:a", ActionClass::Send).unwrap();
+    }
+
+    #[test]
+    fn agents_cannot_do_human_only_things() {
+        assert!(human_only(&Origin::User("t".into()), "x").is_ok());
+        assert!(human_only(&Origin::System, "x").is_ok());
+        let e = human_only(&Origin::Agent("a".into()), "approve actions").unwrap_err();
+        assert_eq!(e.code, ErrorCode::PermissionDenied);
+    }
+
+    #[test]
+    fn refused_send_outcome_names_its_flow() {
+        let o = outcome_of(&Err(Error::out_of_scope(
+            "evil.test is not in scope (recorded as flow 12)",
+        )));
+        assert!(!o.ok);
+        assert_eq!(o.code.as_deref(), Some("out_of_scope"));
+        assert_eq!(o.flow_id, Some(12));
+        assert_eq!(outcome_of(&Err(Error::invalid("x"))).flow_id, None);
+    }
+}

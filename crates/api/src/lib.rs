@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode};
 use oxytalon_core::replay::{DiffSide, ReplayEdit, ReplaySendOptions, ReplaySource};
 use oxytalon_core::{Engine, EventKind, SystemScopeSource};
 use oxytalon_model::{Error, ErrorCode, Origin};
@@ -32,6 +33,71 @@ use pb::oxy_talon_server::{OxyTalon, OxyTalonServer};
 /// Metadata key that carries the [`ErrorCode`] so clients map errors exactly.
 pub const ERROR_CODE_KEY: &str = "x-oxytalon-code";
 
+/// Request metadata key naming the caller as an agent: `agent:NAME`. Without
+/// it the caller is the local user. Self-declared: the local socket already
+/// grants the owner's rights, so this is attribution for the record, not a
+/// security boundary (tokens with roles arrive in phase 6).
+pub const ACTOR_KEY: &str = "x-oxytalon-actor";
+
+/// Reply metadata key with the approval id of a `pending_approval` error.
+pub const APPROVAL_KEY: &str = "x-oxytalon-approval";
+
+/// Agent names: 1-64 of `A-Z a-z 0-9 . _ -`.
+pub fn validate_agent_name(name: &str) -> Result<(), Error> {
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::invalid(format!(
+            "invalid agent name {name:?}: use 1-64 of A-Z a-z 0-9 . _ -"
+        )))
+    }
+}
+
+/// The actor a request declares in [`ACTOR_KEY`], if any.
+pub fn declared_actor(md: &tonic::metadata::MetadataMap) -> Result<Option<Origin>, Error> {
+    let Some(v) = md.get(ACTOR_KEY) else {
+        return Ok(None);
+    };
+    let v = v
+        .to_str()
+        .map_err(|_| Error::invalid(format!("{ACTOR_KEY} must be ASCII")))?;
+    let name = v.strip_prefix("agent:").ok_or_else(|| {
+        Error::invalid(format!(
+            "{ACTOR_KEY} must be agent:NAME (a person needs no header)"
+        ))
+    })?;
+    validate_agent_name(name)?;
+    Ok(Some(Origin::Agent(name.to_string())))
+}
+
+/// The approval id of a `pending_approval` error.
+pub fn approval_id(s: &Status) -> Option<u64> {
+    s.metadata().get(APPROVAL_KEY)?.to_str().ok()?.parse().ok()
+}
+
+fn pending_status(a: &oxytalon_core::agent::Approval) -> Status {
+    let mut status = to_status(Error::new(
+        ErrorCode::PendingApproval,
+        format!(
+            "held for approval #{} ({}): a person must approve it; it runs when approved",
+            a.id, a.action
+        ),
+    ));
+    if let Ok(v) = a.id.to_string().parse() {
+        status.metadata_mut().insert(APPROVAL_KEY, v);
+    }
+    status
+}
+
+fn unexpected(o: Outcome) -> Status {
+    Status::internal(format!("unexpected outcome {o:?}"))
+}
+
 pub fn to_status(e: Error) -> Status {
     let code = match e.code {
         ErrorCode::Internal => tonic::Code::Internal,
@@ -40,6 +106,7 @@ pub fn to_status(e: Error) -> Status {
         ErrorCode::OutOfScope => tonic::Code::FailedPrecondition,
         ErrorCode::PermissionDenied => tonic::Code::PermissionDenied,
         ErrorCode::Conflict => tonic::Code::AlreadyExists,
+        ErrorCode::PendingApproval => tonic::Code::Aborted,
     };
     let mut status = Status::new(code, e.message);
     if let Ok(v) = e.code.as_str().parse() {
@@ -74,12 +141,44 @@ impl Service {
     /// Who is calling. Only the project owner (and administrators) can open
     /// the local socket or pipe (see `transport`), so a local caller is the user
     /// running the daemon; remote callers will be identified by token (phase 6).
-    fn actor<T>(&self, _req: &Request<T>) -> Origin {
+    fn actor<T>(&self, req: &Request<T>) -> Origin {
+        // Validated by `admission` before the call got here.
+        if let Ok(Some(agent)) = declared_actor(req.metadata()) {
+            return agent;
+        }
         Origin::User(
             std::env::var("USER")
                 .or_else(|_| std::env::var("USERNAME"))
                 .unwrap_or_else(|_| "local".into()),
         )
+    }
+}
+
+impl Service {
+    /// Run a sending or state-changing call through the agent policy.
+    async fn perform(&self, actor: &Origin, action: Action) -> Result<Outcome, Status> {
+        match self
+            .engine
+            .perform(actor, action)
+            .await
+            .map_err(to_status)?
+        {
+            Performed::Done(o) => Ok(o),
+            Performed::Pending(a) => Err(pending_status(&a)),
+        }
+    }
+}
+
+/// Checks every request before it reaches the service: a declared actor must
+/// be well formed, and the kill switch refuses every agent call.
+fn admission(
+    engine: Arc<Engine>,
+) -> impl FnMut(Request<()>) -> Result<Request<()>, Status> + Clone {
+    move |req: Request<()>| {
+        if let Some(actor) = declared_actor(req.metadata()).map_err(to_status)? {
+            engine.admit(&actor).map_err(to_status)?;
+        }
+        Ok(req)
     }
 }
 
@@ -120,6 +219,7 @@ impl OxyTalon for Service {
         req: Request<pb::ShutdownRequest>,
     ) -> Result<Response<pb::ShutdownReply>, Status> {
         let actor = self.actor(&req);
+        oxytalon_core::agent::human_only(&actor, "stop the daemon").map_err(to_status)?;
         self.engine.drain_intercept(&actor).await;
         self.engine.shutting_down(&actor);
         self.shutdown.notify_one();
@@ -402,8 +502,10 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::InterceptSettings>, Status> {
         let actor = self.actor(&req);
         let settings = convert::intercept_settings_from_pb(req.into_inner());
-        let s = blocking(&self.engine, move |e| e.set_intercept(&actor, settings)).await?;
-        Ok(Response::new(convert::intercept_settings_to_pb(s)))
+        match self.perform(&actor, Action::InterceptSet(settings)).await? {
+            Outcome::Intercept(s) => Ok(Response::new(convert::intercept_settings_to_pb(s))),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn list_intercepted(
@@ -438,11 +540,16 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::InterceptedItem>, Status> {
         let actor = self.actor(&req);
         let r = req.into_inner();
-        let item = blocking(&self.engine, move |e| {
-            e.forward_intercepted_as(&actor, r.id, r.raw, r.update_content_length, r.decoded)
-        })
-        .await?;
-        Ok(Response::new(convert::held_item_to_pb(item)))
+        let action = Action::InterceptForward {
+            id: r.id,
+            raw: r.raw,
+            update_content_length: r.update_content_length,
+            decoded: r.decoded,
+        };
+        match self.perform(&actor, action).await? {
+            Outcome::Released(item) => Ok(Response::new(convert::held_item_to_pb(item))),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn drop_intercepted(
@@ -451,8 +558,10 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::InterceptedItem>, Status> {
         let actor = self.actor(&req);
         let id = req.into_inner().id;
-        let item = blocking(&self.engine, move |e| e.drop_intercepted(&actor, id)).await?;
-        Ok(Response::new(convert::held_item_to_pb(item)))
+        match self.perform(&actor, Action::InterceptDrop { id }).await? {
+            Outcome::Released(item) => Ok(Response::new(convert::held_item_to_pb(item))),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn list_match_replace_rules(
@@ -469,11 +578,10 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::MatchReplaceRule>, Status> {
         let actor = self.actor(&req);
         let spec = convert::rule_spec_from_pb(req.into_inner()).map_err(to_status)?;
-        let rule = blocking(&self.engine, move |e| {
-            e.add_match_replace_rule(&actor, spec)
-        })
-        .await?;
-        Ok(Response::new(convert::rule_to_pb(rule)))
+        match self.perform(&actor, Action::RuleAdd(spec)).await? {
+            Outcome::Rule(rule) => Ok(Response::new(convert::rule_to_pb(rule))),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn update_match_replace_rule(
@@ -483,11 +591,13 @@ impl OxyTalon for Service {
         let actor = self.actor(&req);
         let r = req.into_inner();
         let spec = convert::rule_spec_from_pb(r.spec.unwrap_or_default()).map_err(to_status)?;
-        let rule = blocking(&self.engine, move |e| {
-            e.update_match_replace_rule(&actor, r.id, spec)
-        })
-        .await?;
-        Ok(Response::new(convert::rule_to_pb(rule)))
+        match self
+            .perform(&actor, Action::RuleUpdate { id: r.id, spec })
+            .await?
+        {
+            Outcome::Rule(rule) => Ok(Response::new(convert::rule_to_pb(rule))),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn move_match_replace_rule(
@@ -496,11 +606,14 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::MatchReplaceRules>, Status> {
         let actor = self.actor(&req);
         let r = req.into_inner();
-        let rules = blocking(&self.engine, move |e| {
-            e.move_match_replace_rule(&actor, r.id, r.position)
-        })
-        .await?;
-        Ok(Response::new(convert::rules_to_pb(rules)))
+        let action = Action::RuleMove {
+            id: r.id,
+            position: r.position,
+        };
+        match self.perform(&actor, action).await? {
+            Outcome::Rules { rules } => Ok(Response::new(convert::rules_to_pb(rules))),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn delete_match_replace_rule(
@@ -509,11 +622,10 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::DeleteMatchReplaceRuleReply>, Status> {
         let actor = self.actor(&req);
         let id = req.into_inner().id;
-        blocking(&self.engine, move |e| {
-            e.delete_match_replace_rule(&actor, id)
-        })
-        .await?;
-        Ok(Response::new(pb::DeleteMatchReplaceRuleReply {}))
+        match self.perform(&actor, Action::RuleDelete { id }).await? {
+            Outcome::RuleDeleted { .. } => Ok(Response::new(pb::DeleteMatchReplaceRuleReply {})),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn create_replay_session(
@@ -614,13 +726,13 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::ReplaySessionReply>, Status> {
         let actor = self.actor(&req);
         let r = req.into_inner();
-        let session = blocking(&self.engine, move |e| {
-            e.delete_replay_session(&actor, &r.session)
-        })
-        .await?;
-        Ok(Response::new(pb::ReplaySessionReply {
-            session: Some(convert::replay_session_to_pb(session)),
-        }))
+        let action = Action::ReplayDelete { session: r.session };
+        match self.perform(&actor, action).await? {
+            Outcome::ReplayDeleted(session) => Ok(Response::new(pb::ReplaySessionReply {
+                session: Some(convert::replay_session_to_pb(session)),
+            })),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn send_replay(
@@ -634,12 +746,15 @@ impl OxyTalon for Service {
             timeout: (r.timeout_ms != 0).then(|| Duration::from_millis(r.timeout_ms.into())),
             max_bytes: r.max_bytes as usize,
         };
-        let result = self
-            .engine
-            .send_replay(&actor, &r.session, opts)
-            .await
-            .map_err(to_status)?;
-        Ok(Response::new(convert::send_result_to_pb(result)))
+        let action = Action::ReplaySend {
+            session: r.session,
+            opts,
+            snapshot: None,
+        };
+        match self.perform(&actor, action).await? {
+            Outcome::ReplaySent(result) => Ok(Response::new(convert::send_result_to_pb(*result))),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn diff_flows(
@@ -657,6 +772,99 @@ impl OxyTalon for Service {
         })
         .await?;
         Ok(Response::new(convert::flow_diff_to_pb(diff)))
+    }
+
+    async fn get_agent_policy(
+        &self,
+        _req: Request<pb::GetAgentPolicyRequest>,
+    ) -> Result<Response<pb::AgentPolicy>, Status> {
+        Ok(Response::new(convert::agent_policy_to_pb(
+            self.engine.agent_policy(),
+        )))
+    }
+
+    async fn set_agent_policy(
+        &self,
+        req: Request<pb::SetAgentPolicyRequest>,
+    ) -> Result<Response<pb::AgentPolicy>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let mode = r
+            .mode
+            .as_deref()
+            .map(PolicyMode::parse)
+            .transpose()
+            .map_err(to_status)?;
+        let v = blocking(&self.engine, move |e| {
+            e.set_agent_policy(&actor, mode, r.max_requests_per_hour)
+        })
+        .await?;
+        Ok(Response::new(convert::agent_policy_to_pb(v)))
+    }
+
+    async fn stop_agents(
+        &self,
+        req: Request<pb::StopAgentsRequest>,
+    ) -> Result<Response<pb::AgentPolicy>, Status> {
+        let actor = self.actor(&req);
+        let reason = req.into_inner().reason;
+        let v = blocking(&self.engine, move |e| e.stop_agents(&actor, &reason)).await?;
+        Ok(Response::new(convert::agent_policy_to_pb(v)))
+    }
+
+    async fn resume_agents(
+        &self,
+        req: Request<pb::ResumeAgentsRequest>,
+    ) -> Result<Response<pb::AgentPolicy>, Status> {
+        let actor = self.actor(&req);
+        let v = blocking(&self.engine, move |e| e.resume_agents(&actor)).await?;
+        Ok(Response::new(convert::agent_policy_to_pb(v)))
+    }
+
+    async fn list_approvals(
+        &self,
+        req: Request<pb::ListApprovalsRequest>,
+    ) -> Result<Response<pb::ListApprovalsReply>, Status> {
+        let pending_only = req.into_inner().pending_only;
+        Ok(Response::new(pb::ListApprovalsReply {
+            approvals: self
+                .engine
+                .approvals(pending_only)
+                .into_iter()
+                .map(convert::approval_to_pb)
+                .collect(),
+        }))
+    }
+
+    async fn get_approval(
+        &self,
+        req: Request<pb::GetApprovalRequest>,
+    ) -> Result<Response<pb::Approval>, Status> {
+        let a = self
+            .engine
+            .approval(req.into_inner().id)
+            .map_err(to_status)?;
+        Ok(Response::new(convert::approval_to_pb(a)))
+    }
+
+    async fn approve(
+        &self,
+        req: Request<pb::ApproveRequest>,
+    ) -> Result<Response<pb::Approval>, Status> {
+        let actor = self.actor(&req);
+        let id = req.into_inner().id;
+        let a = self.engine.approve(&actor, id).await.map_err(to_status)?;
+        Ok(Response::new(convert::approval_to_pb(a)))
+    }
+
+    async fn reject(
+        &self,
+        req: Request<pb::RejectRequest>,
+    ) -> Result<Response<pb::Approval>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let a = blocking(&self.engine, move |e| e.reject(&actor, r.id, &r.reason)).await?;
+        Ok(Response::new(convert::approval_to_pb(a)))
     }
 }
 
@@ -700,7 +908,10 @@ pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
         }
     };
     tonic::transport::Server::builder()
-        .add_service(OxyTalonServer::new(service))
+        .add_service(OxyTalonServer::with_interceptor(
+            service,
+            admission(engine.clone()),
+        ))
         .serve_with_incoming_shutdown(listener.incoming(), stop)
         .await
         .map_err(|e| Error::internal(format!("server: {e}")))
@@ -723,7 +934,10 @@ pub async fn in_process(project: &Path, system: SystemScopeSource) -> Result<One
     };
     let server = tokio::spawn(
         tonic::transport::Server::builder()
-            .add_service(OxyTalonServer::new(service))
+            .add_service(OxyTalonServer::with_interceptor(
+                service,
+                admission(engine.clone()),
+            ))
             .serve_with_incoming(tokio_stream::wrappers::ReceiverStream::new(rx)),
     );
     let channel = tonic::transport::Endpoint::from_static("http://oxytalon.local")

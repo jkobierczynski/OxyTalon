@@ -3,7 +3,8 @@
 //! Every command is non-interactive. When stdout is not a terminal (or with
 //! `--json`), output is one JSON envelope: `{"ok":true,"data":...}` or
 //! `{"ok":false,"error":{"code":...,"message":...}}`. Exit codes: 0 success,
-//! 1 error, 2 invalid arguments, 3 not found, 4 out of scope.
+//! 1 error, 2 invalid arguments, 3 not found, 4 out of scope, 5 held for
+//! approval.
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use oxytalon_model::{Error, ErrorCode, HostPattern, Rule, Scope};
 use serde::Serialize;
 use tokio_stream::StreamExt;
 
-mod target;
+use oxytalon_model::target;
 
 #[derive(Parser)]
 #[command(
@@ -131,6 +132,80 @@ enum Command {
         /// framing and content codings (gzip, br, ...) are undone first.
         #[arg(long)]
         raw: bool,
+    },
+    /// Run a Model Context Protocol server on stdin/stdout for an AI agent
+    /// (Claude Code, Hermes, ...). Its calls are attributed to agent:NAME and
+    /// pass the project's agent policy and approval queue.
+    Mcp {
+        /// The agent's name in flows and the audit log (`agent:NAME`).
+        /// Default: the MCP client's name.
+        #[arg(long)]
+        agent_name: Option<String>,
+        /// Longest time, in seconds, a tool call waits for a person's
+        /// approval before it returns `pending` with an approval id.
+        #[arg(long, default_value_t = 60)]
+        approval_wait: u64,
+    },
+    /// The approval queue: agent actions waiting for a person.
+    #[command(subcommand)]
+    Approvals(ApprovalsCmd),
+    /// Agent policy, budget and kill switch.
+    #[command(subcommand)]
+    Agent(AgentCmd),
+}
+
+#[derive(Subcommand)]
+enum ApprovalsCmd {
+    /// Pending approvals, newest first (`--all` includes decided ones).
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+    /// One approval with the exact bytes it would send or forward.
+    Show {
+        id: u64,
+        /// Write exactly the request bytes to stdout.
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Approve: the action runs now, exactly as the agent requested it
+    /// (scope still applies).
+    Approve { id: u64 },
+    /// Reject; the agent sees the reason.
+    Reject {
+        id: u64,
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentCmd {
+    /// The agent policy.
+    #[command(subcommand)]
+    Policy(PolicyCmd),
+    /// The kill switch: refuse every agent call and reject everything pending.
+    Stop {
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
+    /// Turn the kill switch off.
+    Resume,
+}
+
+#[derive(Subcommand)]
+enum PolicyCmd {
+    /// Mode, budget, kill switch and use per agent.
+    Show,
+    /// Change the mode and/or the budget.
+    Set {
+        /// `ask`: every sending or state-changing agent action waits for a
+        /// person. `auto`: allowed within scope and budget.
+        #[arg(long, value_parser = ["ask", "auto"])]
+        mode: Option<String>,
+        /// Requests per agent per rolling hour; 0 means no limit.
+        #[arg(long)]
+        max_requests_per_hour: Option<u32>,
     },
 }
 
@@ -603,6 +678,9 @@ fn main() -> ExitCode {
             | Command::Intercept(InterceptCmd::Show { raw: true, .. })
             | Command::Replay(ReplayCmd::Show { raw: true, .. })
             | Command::Replay(ReplayCmd::Send { raw: true, .. })
+            | Command::Approvals(ApprovalsCmd::Show { raw: true, .. })
+            // stdout carries the MCP protocol only.
+            | Command::Mcp { .. }
     );
     let out = Output {
         json: (cli.json || !std::io::stdout().is_terminal()) && !raw,
@@ -652,10 +730,12 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             | Command::Proxy(ProxyCmd::Start { .. })
             | Command::Flows(FlowsCmd::Tail { .. })
             | Command::Intercept(_)
+            | Command::Mcp { .. }
+            | Command::Approvals(_)
             | Command::Browser { .. }
     ) {
         return Err(Error::invalid(
-            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail, intercept or browser",
+            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail, intercept, mcp, approvals or browser",
         ));
     }
     let oneshot = oxytalon_api::in_process(&cli.project, system_scope()).await?;
@@ -1041,6 +1121,24 @@ waiting for the browser to exit..."
             }
         }
         Command::Intercept(cmd) => intercept(cmd, &mut client().await?, out).await?,
+        Command::Mcp {
+            agent_name,
+            approval_wait,
+        } => {
+            let server = oxytalon_mcp::Server::new(
+                client().await?,
+                oxytalon_mcp::Options {
+                    agent_name,
+                    approval_wait: Duration::from_secs(approval_wait),
+                },
+            )?;
+            tracing::info!("MCP server on stdio");
+            oxytalon_mcp::serve_stdio(std::sync::Arc::new(server))
+                .await
+                .map_err(|e| Error::internal(format!("stdio: {e}")))?;
+        }
+        Command::Approvals(cmd) => approvals(cmd, &mut client().await?, out).await?,
+        Command::Agent(cmd) => agent(cmd, &mut client().await?, out).await?,
         Command::Rules(cmd) => rules(cmd, &mut client().await?, out).await?,
         Command::Replay(cmd) => replay(cmd, &mut client().await?, out).await?,
         Command::Diff { a, b, request, raw } => {
@@ -1196,6 +1294,175 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
             out.ok(&item, || format!("{} {id} dropped", item.direction));
         }
     }
+    Ok(())
+}
+
+fn human_approval(a: &pb::Approval) -> String {
+    let mut s = format!(
+        "#{} {} {} by {}: {}",
+        a.id, a.state, a.action, a.actor, a.summary
+    );
+    if let Some(t) = &a.target {
+        s.push_str(&format!("\n  target: {t}"));
+    }
+    if let Some(by) = &a.decided_by {
+        s.push_str(&format!("\n  decided by {by}"));
+    }
+    if let Some(r) = &a.reason {
+        s.push_str(&format!(": {r}"));
+    }
+    if let Some(o) = &a.outcome {
+        s.push_str(&format!(
+            "\n  outcome: {}{}",
+            if o.ok {
+                "ok".into()
+            } else {
+                o.code.clone().unwrap_or_default()
+            },
+            o.flow_id
+                .map(|f| format!(" (flow {f})"))
+                .unwrap_or_default()
+        ));
+        if !o.ok {
+            s.push_str(&format!(": {}", o.message));
+        }
+    }
+    s
+}
+
+async fn approvals(cmd: ApprovalsCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    match cmd {
+        ApprovalsCmd::List { all } => {
+            let r = c
+                .list_approvals(pb::ListApprovalsRequest { pending_only: !all })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                if r.approvals.is_empty() {
+                    return "no approvals".into();
+                }
+                r.approvals
+                    .iter()
+                    .map(|a| {
+                        format!(
+                            "{:>4}  {:<8} {:<16} {:<24} {}",
+                            a.id,
+                            a.state,
+                            clip(&a.actor, 16),
+                            a.action,
+                            clip(&a.summary, 100)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        ApprovalsCmd::Show { id, raw } => {
+            let a = c
+                .get_approval(pb::GetApprovalRequest { id })
+                .await
+                .map_err(st)?
+                .into_inner();
+            if raw {
+                use std::io::Write;
+                let mut so = std::io::stdout().lock();
+                so.write_all(&a.request)
+                    .and_then(|()| so.flush())
+                    .map_err(|e| Error::internal(e.to_string()))?;
+                return Ok(());
+            }
+            out.ok(&a, || {
+                let mut s = human_approval(&a);
+                s.push_str(&format!("\n  args: {}", a.args_json));
+                if !a.request.is_empty() {
+                    s.push_str(&format!(
+                        "\n  bytes ({}):\n{}",
+                        a.request_len,
+                        String::from_utf8_lossy(&a.request)
+                    ));
+                }
+                s
+            });
+        }
+        ApprovalsCmd::Approve { id } => {
+            let a = c
+                .approve(pb::ApproveRequest { id })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&a, || human_approval(&a));
+        }
+        ApprovalsCmd::Reject { id, reason } => {
+            let a = c
+                .reject(pb::RejectRequest { id, reason })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&a, || human_approval(&a));
+        }
+    }
+    Ok(())
+}
+
+fn human_policy(p: &pb::AgentPolicy) -> String {
+    let mut s = format!(
+        "mode: {} ({})\nbudget: {} requests per agent per hour\nkill switch: {}",
+        p.mode,
+        if p.mode == "ask" {
+            "every sending or state-changing agent action waits for approval"
+        } else {
+            "allowed within scope and budget"
+        },
+        if p.max_requests_per_hour == 0 {
+            "unlimited".to_string()
+        } else {
+            p.max_requests_per_hour.to_string()
+        },
+        if p.stopped {
+            format!(
+                "ON (agents stopped by {}{})",
+                p.stopped_by.as_deref().unwrap_or("?"),
+                p.stop_reason
+                    .as_deref()
+                    .map(|r| format!(": {r}"))
+                    .unwrap_or_default()
+            )
+        } else {
+            "off".to_string()
+        }
+    );
+    for u in &p.usage {
+        s.push_str(&format!(
+            "\n  {}: {} requests in the last hour",
+            u.agent, u.requests_last_hour
+        ));
+    }
+    s
+}
+
+async fn agent(cmd: AgentCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let p = match cmd {
+        AgentCmd::Policy(PolicyCmd::Show) => c.get_agent_policy(pb::GetAgentPolicyRequest {}).await,
+        AgentCmd::Policy(PolicyCmd::Set {
+            mode,
+            max_requests_per_hour,
+        }) => {
+            if mode.is_none() && max_requests_per_hour.is_none() {
+                return Err(Error::invalid("give --mode and/or --max-requests-per-hour"));
+            }
+            c.set_agent_policy(pb::SetAgentPolicyRequest {
+                mode,
+                max_requests_per_hour,
+            })
+            .await
+        }
+        AgentCmd::Stop { reason } => c.stop_agents(pb::StopAgentsRequest { reason }).await,
+        AgentCmd::Resume => c.resume_agents(pb::ResumeAgentsRequest {}).await,
+    }
+    .map_err(st)?
+    .into_inner();
+    out.ok(&p, || human_policy(&p));
     Ok(())
 }
 

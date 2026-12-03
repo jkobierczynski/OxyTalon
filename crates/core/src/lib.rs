@@ -15,6 +15,7 @@ pub use oxytalon_store::{FlowRecord, FlowSummary, Query, StoredMessage};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
+pub mod agent;
 mod hooks;
 pub mod proxy;
 pub mod replay;
@@ -84,6 +85,26 @@ pub enum EventKind {
     },
     /// Match-and-replace rules were added, changed, moved or deleted.
     MatchReplaceChanged,
+    /// An agent action waits for a person (see [`agent`]).
+    ApprovalRequested {
+        id: u64,
+        action: String,
+        summary: String,
+    },
+    /// A pending action was approved (and has run) or rejected. The event's
+    /// actor is who decided.
+    ApprovalDecided {
+        id: u64,
+        /// `approved` or `rejected`.
+        state: String,
+        reason: Option<String>,
+    },
+    /// The agent policy, budget or kill switch changed.
+    AgentPolicyChanged {
+        mode: String,
+        max_requests_per_hour: u32,
+        stopped: bool,
+    },
     /// A flow was stored. Text fields are cut to [`oxytalon_store::SUMMARY_TEXT_MAX`] bytes.
     FlowRecorded {
         id: i64,
@@ -258,6 +279,8 @@ pub struct Engine {
     /// Enabled match-and-replace rules, compiled, in order.
     rules: Mutex<hooks::SharedRules>,
     intercept: Mutex<hooks::Intercept>,
+    /// Agent policy, approval queue and budgets.
+    agents: Mutex<agent::AgentState>,
 }
 
 /// Read the system scope file. Absent is fine; present-but-unusable refuses all traffic.
@@ -327,6 +350,7 @@ impl Engine {
         let lock = lock_project(project)?;
         let reader = store.flow_reader()?;
         let rules = hooks::compile_all(&store.match_replace_rules()?);
+        let agent_policy = agent::load_policy(&store)?;
         let (system_scope, watch_path) = match system {
             SystemScopeSource::File(p) => (load_system_scope(&p), Some(p)),
             SystemScopeSource::Fixed(s) => (s, None),
@@ -352,6 +376,7 @@ impl Engine {
             proxy: Mutex::new(None),
             rules: Mutex::new(Arc::new(rules)),
             intercept: Mutex::new(hooks::Intercept::default()),
+            agents: Mutex::new(agent::AgentState::new(agent_policy)),
         });
         engine.store().append_audit(
             &Origin::System,
@@ -441,6 +466,7 @@ impl Engine {
         name: &str,
         scope: Scope,
     ) -> Result<EngagementInfo, Error> {
+        agent::human_only(actor, "open engagements")?;
         if name.trim().is_empty() {
             return Err(Error::invalid("an engagement needs a name"));
         }
@@ -463,6 +489,7 @@ impl Engine {
     }
 
     pub fn set_working_scope(&self, actor: &Origin, scope: Option<Scope>) -> Result<(), Error> {
+        agent::human_only(actor, "change scope")?;
         if self.scope_tx.borrow().engagement.is_none() {
             return Err(Error::invalid(
                 "open an engagement before setting a working scope",
@@ -657,6 +684,7 @@ impl Engine {
     pub fn shutting_down(&self, actor: &Origin) {
         // Normally drained already (see `drain_intercept`); never leave anything held.
         self.release_held(actor, "the daemon is stopping");
+        self.reject_all_pending(actor, "the daemon stopped before a person decided");
         let _ = self.stop_proxy(actor);
         let _ = self
             .store()

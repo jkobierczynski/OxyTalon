@@ -200,7 +200,7 @@ A Cargo workspace. The rule: `core` crates know nothing about any interface, and
 | API | tonic (gRPC); axum only for the MCP HTTP transport | Typed calls and streams for every client, over a local socket or TLS |
 | CLI | clap; ratatui for the terminal UI | Standard, well maintained |
 | Plugins | wasmtime, component model | Capability sandbox; language-neutral |
-| MCP | The official Rust MCP SDK | Avoids hand-rolling the protocol |
+| MCP | Hand-written JSON-RPC 2.0 on serde_json (`crates/mcp`) | The tool surface is small (stdio framing, discovery, tool calls, progress, cancellation); writing it keeps the dependency tree small and lets the server track protocol revisions (2026-07-28 and the earlier `initialize` era) directly. Revisit if HTTP transport or OAuth makes an SDK worth it. |
 | Browser crawl | Chrome DevTools Protocol client | Drives any Chromium build; optional at runtime |
 | Desktop GUI | egui (via eframe), no webview. Decided 3 December 2026 after prototyping; iced is the fallback | One toolchain, and no browser engine whose proxy or certificate handling could interfere. egui exposes laid-out text (line-ending markers, hex-selection mirroring in the exact-bytes editor), an accessibility tree, and visible replacement glyphs. Costs: about 25 fps on machines without GPU acceleration, and its own paste handling to keep CR bytes |
 
@@ -247,7 +247,7 @@ Phases are ordered by dependency, not dated. Each ends with something usable.
 | 0. Spine | Model, store, scope-checked connector, daemon, API skeleton, CLI client | The daemon and one-API structure holds; scope cannot be bypassed |
 | 1. Proxy | HTTP/1.1 and HTTP/2 interception, CA, history, query language, `flows tail` | Byte-exact capture; throughput and memory targets |
 | 2. Manual tools | Intercept, replay, match-and-replace, desktop app for history, intercept and replay | A tester can do a basic assessment in the desktop app |
-| 3. AI surface | MCP server, tool annotations, attribution, approval queue, audit log | An external agent can work an engagement under supervision |
+| 3. AI surface | MCP server, tool annotations, attribution, approval queue, audit log | An external agent can work an engagement under supervision (stdio MCP, attribution, policy, approvals and kill switch done; HTTP transport open) |
 | 4. Automation | Fuzzer, race mode, passive rules, YAML and Nuclei checks, reports, one-shot CI mode | Usable in a pipeline |
 | 5. Depth | Active scanner, crawlers, session handling, access-control replay, callbacks | Parity with the automation core of ZAP |
 | 6. Platform | WebAssembly plugins, workflows, built-in agent, roles and remote access | The shared-workbench claim |

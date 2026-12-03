@@ -13,6 +13,7 @@ clap.workspace = true
 oxytalon-api.workspace = true
 oxytalon-browser.workspace = true
 oxytalon-core.workspace = true
+oxytalon-mcp.workspace = true
 oxytalon-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true

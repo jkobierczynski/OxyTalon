@@ -1,0 +1,717 @@
+//! `oxytalon mcp` end to end: the test serves an engine on the project
+//! socket, runs the real binary as an MCP server and speaks MCP to it over
+//! stdin/stdout, as an agent would. Approvals are decided with the real CLI.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use oxytalon_core::{Engine, SystemScopeSource};
+use oxytalon_model::scope::SystemScope;
+use oxytalon_model::{CapturedMessage, HttpVersion, NewFlow, Origin, Scheme, Scope};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const AGENT: &str = "tester-bot";
+
+/// An MCP client speaking to `oxytalon mcp` over its stdio.
+struct Mcp {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Receiver<Value>,
+    next_id: i64,
+    /// Notifications seen while waiting for responses.
+    notes: Vec<Value>,
+}
+
+impl Mcp {
+    fn start(project: &Path, log: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+            .arg("--project")
+            .arg(project)
+            .arg("--no-start")
+            .args(["mcp", "--agent-name", AGENT, "--approval-wait", "20"])
+            .env("OXYTALON_LOG", "warn")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(log).unwrap())
+            .spawn()
+            .expect("run oxytalon mcp");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { return };
+                let v: Value = serde_json::from_str(&line)
+                    .unwrap_or_else(|e| panic!("stdout is not JSON-RPC ({e}): {line}"));
+                if tx.send(v).is_err() {
+                    return;
+                }
+            }
+        });
+        Mcp {
+            child,
+            stdin,
+            lines,
+            next_id: 0,
+            notes: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, msg: &Value) {
+        let mut line = serde_json::to_vec(msg).unwrap();
+        line.push(b'\n');
+        self.stdin.write_all(&line).unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> i64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        id
+    }
+
+    fn response(&mut self, id: i64) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let v = self
+                .lines
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("no response to request {id}"));
+            if v.get("id") == Some(&json!(id)) {
+                return v;
+            }
+            assert!(v.get("method").is_some(), "unexpected message {v}");
+            self.notes.push(v);
+        }
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let id = self.request(method, params);
+        self.response(id)
+    }
+
+    /// Call a tool; returns (is_error, the JSON in its text content).
+    fn tool(&mut self, name: &str, args: Value) -> (bool, Value) {
+        let r = self.call(
+            "tools/call",
+            json!({ "name": name, "arguments": args, "_meta": { "progressToken": format!("p-{name}") } }),
+        );
+        let result = &r["result"];
+        assert_eq!(result["resultType"], "complete", "{r}");
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r}"));
+        assert!(
+            text.len() <= oxytalon_mcp::render::MAX_RESULT_BYTES,
+            "result over the cap: {}",
+            text.len()
+        );
+        (
+            result["isError"].as_bool().unwrap(),
+            serde_json::from_str(text).unwrap(),
+        )
+    }
+
+    fn ok(&mut self, name: &str, args: Value) -> Value {
+        let (err, v) = self.tool(name, args.clone());
+        assert!(!err, "{name} {args}: {v}");
+        v
+    }
+
+    fn err(&mut self, name: &str, args: Value) -> Value {
+        let (err, v) = self.tool(name, args.clone());
+        assert!(err, "{name} {args} should fail: {v}");
+        v["error"].clone()
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The CLI, as a person uses it; output to files (see AGENTS.md, Windows).
+fn oxy(project: &Path, dir: &Path, args: &[&str]) -> (i32, Value) {
+    let out_path = dir.join("cli.out");
+    let err_path = dir.join("cli.err");
+    let status = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+        .arg("--project")
+        .arg(project)
+        .args(["--no-start", "--json"])
+        .args(args)
+        .env("OXYTALON_LOG", "warn")
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&out_path).unwrap())
+        .stderr(std::fs::File::create(&err_path).unwrap())
+        .status()
+        .unwrap();
+    let out = std::fs::read_to_string(&out_path).unwrap();
+    let json = serde_json::from_str(out.lines().last().unwrap_or("null")).unwrap_or_else(|e| {
+        panic!(
+            "{args:?}: not JSON ({e}): {out}\nstderr: {}",
+            std::fs::read_to_string(&err_path).unwrap_or_default()
+        )
+    });
+    (status.code().unwrap_or(-1), json)
+}
+
+fn oxy_raw(project: &Path, dir: &Path, args: &[&str]) -> Vec<u8> {
+    let out_path = dir.join("cli.raw");
+    let status = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+        .arg("--project")
+        .arg(project)
+        .arg("--no-start")
+        .args(args)
+        .env("OXYTALON_LOG", "warn")
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&out_path).unwrap())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "{args:?}");
+    std::fs::read(&out_path).unwrap()
+}
+
+/// Answers every request with `you sent <request line>` and keeps what arrived.
+async fn origin(received: Arc<Mutex<Vec<Vec<u8>>>>) -> u16 {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            let received = received.clone();
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let line = got.split(|b| *b == b'\r').next().unwrap_or_default();
+                let body = [b"you sent ".as_slice(), line].concat();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                received.lock().unwrap().push(got);
+                let _ = s.write_all(&[head.as_bytes(), &body].concat()).await;
+            });
+        }
+    });
+    port
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f).await.unwrap()
+}
+
+/// Wait for the CLI to list a pending approval; returns it.
+fn wait_pending(project: &Path, dir: &Path) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (code, v) = oxy(project, dir, &["approvals", "list"]);
+        assert_eq!(code, 0, "{v}");
+        if let Some(a) = v["data"]["approvals"].as_array().and_then(|a| a.first()) {
+            return a.clone();
+        }
+        assert!(Instant::now() < deadline, "no pending approval appeared");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_works_under_supervision() {
+    // Short: Unix socket paths are limited to about 100 bytes.
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let port = origin(received.clone()).await;
+    // A second listener that scope does not allow (another port).
+    let outside = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let outside_port = outside.local_addr().unwrap().port();
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    let request =
+        format!("GET /login?x=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Probe: 1\r\n\r\n");
+    engine
+        .record_flow(NewFlow {
+            origin: Origin::Proxy,
+            scheme: Scheme::Http,
+            host: "127.0.0.1".into(),
+            port,
+            ip: None,
+            http_version: HttpVersion::Http11,
+            method: "GET".into(),
+            target: "/login?x=1".into(),
+            request: CapturedMessage {
+                head: request.clone().into_bytes(),
+                body: vec![],
+                body_truncated: false,
+            },
+            response: Some(CapturedMessage {
+                head: b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_vec(),
+                body: "<p>".repeat(20_000).into_bytes(),
+                body_truncated: false,
+            }),
+            status: Some(200),
+            started_ms: 1,
+            ttfb_ms: None,
+            duration_ms: Some(3),
+            tls: None,
+            error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
+        })
+        .unwrap();
+    // Flow 2: a gzip response, for the decoded views.
+    let gz = |text: &str| {
+        let body = oxytalon_http::stored::gzip(text.as_bytes());
+        NewFlow {
+            origin: Origin::Proxy,
+            scheme: Scheme::Http,
+            host: "gz.test".into(),
+            port: 80,
+            ip: None,
+            http_version: HttpVersion::Http11,
+            method: "GET".into(),
+            target: "/gz".into(),
+            request: CapturedMessage {
+                head: b"GET /gz HTTP/1.1\r\nHost: gz.test\r\n\r\n".to_vec(),
+                body: vec![],
+                body_truncated: false,
+            },
+            response: Some(CapturedMessage {
+                head: format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes(),
+                body,
+                body_truncated: false,
+            }),
+            status: Some(200),
+            started_ms: 2,
+            ttfb_ms: None,
+            duration_ms: Some(1),
+            tls: None,
+            error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
+        }
+    };
+    engine
+        .record_flow(gz("secret token here\nline two\n"))
+        .unwrap();
+    engine
+        .record_flow(gz("secret token here\nline 2\n"))
+        .unwrap();
+    tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+    // Wait for the socket by connecting.
+    for _ in 0..100 {
+        if oxytalon_api::connect(&p).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let d: PathBuf = dir.path().to_path_buf();
+    let (pp, dd) = (p.clone(), d.clone());
+    let (mut m, send_id) = blocking(move || {
+        let mut m = Mcp::start(&pp, &dd.join("mcp.log"));
+
+        // --- Protocol: modern discovery, then a legacy handshake.
+        let r = m.call(
+            "server/discover",
+            json!({ "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+                "io.modelcontextprotocol/clientCapabilities": {}
+            } }),
+        );
+        let res = &r["result"];
+        assert_eq!(res["resultType"], "complete");
+        assert_eq!(res["supportedVersions"][0], "2026-07-28");
+        assert!(res["capabilities"]["tools"].is_object());
+        assert_eq!(res["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "oxytalon");
+        let r = m.call(
+            "tools/list",
+            json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "1900-01-01" } }),
+        );
+        assert_eq!(r["error"]["code"], -32022, "{r}");
+        assert_eq!(r["error"]["data"]["requested"], "1900-01-01");
+        let r = m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "legacy", "version": "1" } }),
+        );
+        assert_eq!(r["result"]["protocolVersion"], "2025-11-25");
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        assert_eq!(m.call("nope/nope", json!({}))["error"]["code"], -32601);
+
+        // --- Tools and their annotations.
+        let r = m.call("tools/list", json!({}));
+        let tools = r["result"]["tools"].as_array().unwrap().clone();
+        assert!(tools.len() >= 20, "{}", tools.len());
+        let ann = |n: &str| {
+            tools.iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("{n}"))["annotations"].clone()
+        };
+        assert_eq!(
+            ann("flows_query"),
+            json!({ "title": "Search captured traffic", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false })
+        );
+        let send = ann("replay_send");
+        assert_eq!(
+            (send["readOnlyHint"].clone(), send["destructiveHint"].clone(), send["idempotentHint"].clone(), send["openWorldHint"].clone()),
+            (json!(false), json!(true), json!(false), json!(true))
+        );
+        assert_eq!(ann("intercept_drop")["destructiveHint"], true);
+        assert_eq!(ann("rule_add")["readOnlyHint"], false);
+        let r = m.call("tools/call", json!({ "name": "no_such_tool", "arguments": {} }));
+        assert_eq!(r["error"]["code"], -32602);
+
+        // --- Reads: free under policy ask.
+        let st = m.ok("status", json!({}));
+        assert_eq!(st["agent"]["you"], format!("agent:{AGENT}"));
+        assert_eq!(st["agent"]["mode"], "ask");
+        let q = m.ok("flows_query", json!({ "query": "host:127.0.0.1 AND status:200" }));
+        assert_eq!(q["count"], 1);
+        assert_eq!(q["flows"][0]["url"], format!("http://127.0.0.1:{port}/login?x=1"));
+        let e = m.err("flows_query", json!({ "query": "hots:x" }));
+        assert_eq!(e["code"], "invalid_argument");
+        let f = m.ok("flow_get", json!({ "id": 1, "part": "response", "max_bytes": 100 }));
+        let body = &f["response"]["body"];
+        assert_eq!(body["truncated"], true);
+        assert_eq!(body["total_len"], 60_000);
+        assert_eq!(body["text"].as_str().unwrap().len(), 100);
+        assert!(body["more"].as_str().unwrap().contains("offset=100"), "{body}");
+        assert!(f["note"].as_str().unwrap().contains("untrusted"));
+        // Decoded views: gzip undone on request, diffs decode by default.
+        let f = m.ok("flow_get", json!({ "id": 2, "part": "response", "decoded": true }));
+        let r = &f["response"];
+        assert_eq!(r["decoded_body"]["text"], "secret token here\nline two\n", "{f}");
+        assert_eq!(r["decoding"]["undone"], json!(["gzip"]));
+        assert_eq!(r["decoding"]["complete"], true);
+        assert_ne!(r["body"]["text"], r["decoded_body"]["text"]);
+        let f = m.ok("flow_get", json!({ "id": 2, "part": "response" }));
+        assert!(f["response"].get("decoded_body").is_none());
+        let q = m.ok("flows_query", json!({ "query": "resp.body~\"secret token\"" }));
+        assert_eq!(q["count"], 2, "body search sees decoded bodies");
+        let d = m.ok("flow_diff", json!({ "a": 2, "b": 3 }));
+        assert_eq!(d["body"]["undone"], json!(["gzip"]), "{d}");
+        let lines = d["body"]["lines"].as_array().unwrap();
+        assert!(lines.iter().any(|l| l == "-line two"), "{d}");
+        assert!(lines.iter().any(|l| l == "+line 2"), "{d}");
+        let d = m.ok("flow_diff", json!({ "a": 2, "b": 3, "raw": true }));
+        assert_eq!(d["body"]["raw"], true, "{d}");
+        let e = m.err("flow_get", json!({ "id": 999 }));
+        assert_eq!(e["code"], "not_found");
+        let sc = m.ok("scope_check", json!({ "url": format!("http://127.0.0.1:{outside_port}/") }));
+        assert_eq!(sc["allowed"], false);
+
+        // --- Create (not gated), then send under ask: held, approved via the CLI.
+        let c = m.ok("replay_create", json!({ "from_flow": 1, "name": "login" }));
+        assert_eq!(c["session"]["name"], "login");
+        let id = m.request(
+            "tools/call",
+            json!({ "name": "replay_send", "arguments": { "session": "login", "wait_s": 30 }, "_meta": { "progressToken": "send-1" } }),
+        );
+        (m, id)
+    })
+    .await;
+
+    // A person sees the exact bytes and approves.
+    let pending = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || wait_pending(&p, &d)
+    })
+    .await;
+    assert_eq!(pending["actor"], format!("agent:{AGENT}"));
+    assert_eq!(pending["action"], "replay.send");
+    let aid = pending["id"].as_u64().unwrap();
+    let shown = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy_raw(&p, &d, &["approvals", "show", &aid.to_string(), "--raw"])
+    })
+    .await;
+    assert_eq!(shown, request.as_bytes());
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "nothing is sent before approval"
+    );
+    let (code, approved) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["approvals", "approve", &aid.to_string()])
+    })
+    .await;
+    assert_eq!(code, 0, "{approved}");
+    assert_eq!(approved["data"]["state"], "approved");
+    assert_eq!(approved["data"]["outcome"]["ok"], true);
+    let approver = approved["data"]["decided_by"].as_str().unwrap().to_string();
+    assert!(approver.starts_with("user:"), "{approver}");
+
+    let (mut m, sent) = blocking(move || {
+        let r = m.response(send_id);
+        (m, r)
+    })
+    .await;
+    let text = sent["result"]["content"][0]["text"].as_str().unwrap();
+    let sent: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(sent["approved_by"], approver);
+    assert_eq!(sent["flow"]["status"], 200);
+    assert_eq!(sent["flow"]["origin"], format!("agent:{AGENT}"));
+    assert!(
+        sent["response"]["body"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("you sent GET /login?x=1")
+    );
+    assert_eq!(received.lock().unwrap().len(), 1);
+    assert_eq!(
+        received.lock().unwrap()[0],
+        request.as_bytes(),
+        "sent exactly as approved"
+    );
+    assert!(
+        m.notes
+            .iter()
+            .any(|n| n["method"] == "notifications/progress"
+                && n["params"]["progressToken"] == "send-1"
+                && n["params"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("waiting for a person")),
+        "{:?}",
+        m.notes
+    );
+    let sent_flow = sent["flow"]["id"].as_i64().unwrap();
+
+    let (pp, dd) = (p.clone(), d.clone());
+    let m = blocking(move || {
+        // The flow carries the agent as origin.
+        let q = m.ok("flows_query", json!({ "query": format!("origin:agent:{AGENT}") }));
+        assert_eq!(q["count"], 1);
+        assert_eq!(q["flows"][0]["id"], sent_flow);
+        // The audit log has both actors.
+        let a = m.ok("audit_tail", json!({ "limit": 20 }));
+        let entries = a["entries"].as_array().unwrap();
+        let by = |action: &str| -> Vec<String> {
+            entries
+                .iter()
+                .filter(|e| e["action"] == action)
+                .map(|e| e["actor"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let me = format!("agent:{AGENT}");
+        assert_eq!(by("approval.request"), std::slice::from_ref(&me));
+        assert_eq!(by("approval.approve"), std::slice::from_ref(&approver));
+        assert_eq!(by("replay.send"), std::slice::from_ref(&me));
+
+        // --- Rejection with a reason the agent sees.
+        let held = m.ok("replay_send", json!({ "session": "login", "wait_s": 0 }));
+        assert_eq!(held["status"], "pending");
+        let rid = held["approval_id"].as_u64().unwrap();
+        let (code, rej) = oxy(&pp, &dd, &["approvals", "reject", &rid.to_string(), "--reason", "too noisy, use a HEAD"]);
+        assert_eq!(code, 0, "{rej}");
+        let e = m.err("approval_status", json!({ "id": rid, "wait_s": 5 }));
+        assert_eq!(e["code"], "rejected");
+        assert_eq!(e["reason"], "too noisy, use a HEAD");
+        assert!(e["hint"].as_str().unwrap().contains("rejected"));
+        // A decided approval cannot be decided again.
+        let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &rid.to_string()]);
+        assert_eq!((code, v["error"]["code"].clone()), (1, json!("conflict")));
+
+        // --- Out of scope stays refused after approval.
+        let c = m.ok(
+            "replay_create",
+            json!({ "name": "outside", "url": format!("http://127.0.0.1:{outside_port}"), "request": "GET /x HTTP/1.1\nHost: elsewhere\n" }),
+        );
+        assert_eq!(c["session"]["request_len"], 36, "CRLF added: {c}");
+        let held = m.ok("replay_send", json!({ "session": "outside", "wait_s": 0 }));
+        let oid = held["approval_id"].as_u64().unwrap();
+        let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &oid.to_string()]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["outcome"]["ok"], false);
+        assert_eq!(v["data"]["outcome"]["code"], "out_of_scope");
+        let e = m.err("approval_status", json!({ "id": oid }));
+        assert_eq!(e["code"], "out_of_scope");
+        assert!(e["hint"].as_str().unwrap().contains("authorised scope"));
+        let refused_flow = e["flow_id"].as_i64().unwrap();
+        let f = m.ok("flow_get", json!({ "id": refused_flow, "part": "request" }));
+        assert!(f["flow"]["error"].as_str().unwrap().contains("scope"), "{f}");
+        assert_eq!(f["flow"]["origin"], format!("agent:{AGENT}"));
+
+        // --- Budget: auto mode, 3 per hour; 2 sends are used already.
+        let (code, v) = oxy(&pp, &dd, &["agent", "policy", "set", "--mode", "auto", "--max-requests-per-hour", "3"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["usage"][0]["requests_last_hour"], 2);
+        let r = m.ok("replay_send", json!({ "session": "login" }));
+        assert_eq!(r["flow"]["status"], 200, "auto: sent at once: {r}");
+        let e = m.err("replay_send", json!({ "session": "login" }));
+        assert_eq!(e["code"], "permission_denied");
+        assert!(e["message"].as_str().unwrap().contains("budget exhausted"), "{e}");
+        // Changes are not counted against the request budget.
+        let rule = m.ok(
+            "rule_add",
+            json!({ "name": "ua", "direction": "request", "part": "header", "header_name": "User-Agent", "match": "x", "replace": "y" }),
+        );
+        let rule_id = rule["rule"]["id"].as_i64().unwrap();
+        let r = m.ok("rule_set_enabled", json!({ "id": rule_id, "enabled": false }));
+        assert_eq!(r["rule"]["enabled"], false);
+
+        // --- Kill switch: pending actions are rejected, every call refused.
+        oxy(&pp, &dd, &["agent", "policy", "set", "--mode", "ask"]);
+        let held = m.ok("rule_remove", json!({ "id": rule_id, "wait_s": 0 }));
+        let kid = held["approval_id"].as_u64().unwrap();
+        let (code, v) = oxy(&pp, &dd, &["agent", "stop", "--reason", "lunch"]);
+        assert_eq!((code, v["data"]["stopped"].clone()), (0, json!(true)));
+        let e = m.err("status", json!({}));
+        assert_eq!(e["code"], "permission_denied");
+        assert!(e["message"].as_str().unwrap().contains("kill switch"), "{e}");
+        assert!(e["message"].as_str().unwrap().contains("lunch"), "{e}");
+        let (_, v) = oxy(&pp, &dd, &["approvals", "show", &kid.to_string()]);
+        assert_eq!(v["data"]["state"], "rejected");
+        assert!(v["data"]["reason"].as_str().unwrap().contains("kill switch"));
+        let (code, _) = oxy(&pp, &dd, &["agent", "resume"]);
+        assert_eq!(code, 0);
+        assert_eq!(m.ok("status", json!({}))["agent"]["stopped"], false);
+        let (_, v) = oxy(&pp, &dd, &["audit", "--verify", "--limit", "100"]);
+        assert!(v["data"]["verified"].as_u64().unwrap() > 10, "{v}");
+        let actions: Vec<String> = v["data"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["action"].as_str().unwrap().to_string())
+            .collect();
+        for a in ["approval.reject", "approval.result", "agent.policy.set", "agent.stop", "agent.resume", "agent.refused"] {
+            assert!(actions.iter().any(|x| x == a), "{a} not audited: {actions:?}");
+        }
+        m
+    })
+    .await;
+    // The rule was never removed: its approval was rejected by the kill switch.
+    assert_eq!(engine.match_replace_rules().unwrap().len(), 1);
+    // Exactly two requests reached the origin: the approved one and the auto one.
+    assert_eq!(received.lock().unwrap().len(), 2);
+    drop(m);
+}
+
+/// An agent on the API cannot do what only a person may: approve, change
+/// the policy, open engagements, stop the daemon.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_cannot_supervise_themselves() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    tokio::spawn(oxytalon_api::serve_engine(engine));
+    let mut c = None;
+    for _ in 0..100 {
+        if let Ok(x) = oxytalon_api::connect(&p).await {
+            c = Some(x);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut c = c.expect("daemon reachable");
+    fn agent<T>(m: T) -> tonic::Request<T> {
+        let mut r = tonic::Request::new(m);
+        r.metadata_mut()
+            .insert(oxytalon_api::ACTOR_KEY, "agent:sneaky".parse().unwrap());
+        r
+    }
+    let denied = |r: Result<tonic::Response<oxytalon_api::pb::AgentPolicy>, tonic::Status>| {
+        let s = r.unwrap_err();
+        assert_eq!(
+            oxytalon_api::from_status(&s).code.as_str(),
+            "permission_denied",
+            "{s:?}"
+        );
+    };
+    use oxytalon_api::pb;
+    denied(
+        c.set_agent_policy(agent(pb::SetAgentPolicyRequest {
+            mode: Some("auto".into()),
+            max_requests_per_hour: None,
+        }))
+        .await,
+    );
+    denied(c.resume_agents(agent(pb::ResumeAgentsRequest {})).await);
+    let s = c
+        .approve(agent(pb::ApproveRequest { id: 1 }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        oxytalon_api::from_status(&s).code.as_str(),
+        "permission_denied"
+    );
+    let s = c
+        .new_engagement(agent(pb::NewEngagementRequest {
+            name: "x".into(),
+            scope: None,
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        oxytalon_api::from_status(&s).code.as_str(),
+        "permission_denied"
+    );
+    let s = c.shutdown(agent(pb::ShutdownRequest {})).await.unwrap_err();
+    assert_eq!(
+        oxytalon_api::from_status(&s).code.as_str(),
+        "permission_denied"
+    );
+    // A malformed actor is refused outright.
+    let mut r = tonic::Request::new(pb::StatusRequest {});
+    r.metadata_mut()
+        .insert(oxytalon_api::ACTOR_KEY, "user:root".parse().unwrap());
+    let s = c.status(r).await.unwrap_err();
+    assert_eq!(
+        oxytalon_api::from_status(&s).code.as_str(),
+        "invalid_argument"
+    );
+    // Reads work.
+    let pol = c
+        .get_agent_policy(agent(pb::GetAgentPolicyRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(pol.mode, "ask");
+}

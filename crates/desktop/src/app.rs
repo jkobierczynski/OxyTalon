@@ -17,6 +17,8 @@ use crate::state::{
     self, History, InterceptQueue, Log, VIEW_BYTES, decoded_message, decoding_label, held_bytes,
 };
 
+mod agent;
+
 const ROW_H: f32 = 20.0;
 const RED: Color32 = Color32::from_rgb(235, 90, 80);
 const GREEN: Color32 = Color32::from_rgb(90, 190, 110);
@@ -29,6 +31,7 @@ pub enum View {
     Intercept,
     Replay,
     Project,
+    Agent,
 }
 
 impl View {
@@ -38,6 +41,7 @@ impl View {
             "intercept" => View::Intercept,
             "replay" => View::Replay,
             "project" => View::Project,
+            "agent" => View::Agent,
             _ => return None,
         })
     }
@@ -200,6 +204,8 @@ pub struct App {
     diff_raw: bool,
     diff_rows: Vec<DiffRow>,
     diff_title: String,
+    // Agent.
+    agent: agent::AgentUi,
 }
 
 impl App {
@@ -269,6 +275,7 @@ impl App {
             diff_raw: false,
             diff_rows: Vec::new(),
             diff_title: String::new(),
+            agent: agent::AgentUi::default(),
         };
         let project = project.or_else(|| app.config.recent_projects.first().cloned());
         if let Some(p) = project {
@@ -312,6 +319,7 @@ impl App {
         self.replay = None;
         self.response_shown = None;
         self.diff_rows.clear();
+        self.agent = agent::AgentUi::default();
     }
 
     // ---- Messages from the backend ------------------------------------
@@ -346,11 +354,13 @@ impl App {
         if let Some(id) = self.replay_selected {
             self.backend.get_replay(id);
         }
+        self.agent_reload();
     }
 
     fn on_event(&mut self, e: pb::Event) {
         use pb::event::Kind as K;
         let Some(kind) = e.kind else { return };
+        self.agent_event(&e.actor, &kind);
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
             K::InterceptHeld(h) => {
@@ -408,8 +418,11 @@ impl App {
                     .info(format!("missed {} events; refreshing", l.missed));
                 self.history.mark_stale();
                 self.backend.list_intercepted();
+                self.agent_reload();
             }
             K::MatchReplaceChanged(_) => {}
+            // See `agent_event`.
+            K::ApprovalRequested(_) | K::ApprovalDecided(_) | K::AgentPolicyChanged(_) => {}
         }
     }
 
@@ -572,6 +585,11 @@ impl App {
                 self.log.info(format!("initialised {}", p.display()));
                 self.open_project(p);
             }
+            r @ (Reply::Approvals(_)
+            | Reply::Approval(_)
+            | Reply::Decided(_)
+            | Reply::AgentPolicy(_)
+            | Reply::AgentFeed(..)) => self.agent_reply(r),
         }
     }
 
@@ -584,6 +602,7 @@ impl App {
             }
             self.backend.list_replay();
         }
+        self.agent_error(op);
         self.log.error(op, err);
     }
 
@@ -678,6 +697,7 @@ impl App {
             (Key::Num2, View::Intercept),
             (Key::Num3, View::Replay),
             (Key::Num4, View::Project),
+            (Key::Num5, View::Agent),
         ] {
             if pressed(cmd(k)) {
                 self.view = v;
@@ -692,6 +712,7 @@ impl App {
                 }
             }
         }
+        self.agent_global_shortcuts(ctx);
         if pressed(cmd(Key::I)) {
             let on = !self.queue.settings.enabled;
             self.set_intercept(on);
@@ -753,6 +774,7 @@ impl App {
                 }
             }
             View::Project => {}
+            View::Agent => self.agent_shortcuts(ctx),
         }
     }
 
@@ -778,6 +800,9 @@ impl App {
             ] {
                 ui.selectable_value(&mut self.view, v, label);
             }
+            let agent_label = self.agent_tab_label();
+            ui.selectable_value(&mut self.view, View::Agent, agent_label)
+                .on_hover_text("Agent approvals, policy and kill switch (Ctrl+5)");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = match &self.conn {
                     ConnState::Idle => (Color32::GRAY, "no project".to_string()),
@@ -876,13 +901,15 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new("⌨ Shortcuts").weak()).on_hover_text(
-                    "Ctrl+1 to Ctrl+4: views\n\
+                    "Ctrl+1 to Ctrl+5: views\n\
                      Ctrl+F: focus the filter\n\
                      Ctrl+I: intercept on/off\n\
                      Intercept: Ctrl+Enter forward (edited bytes if changed), \
                      Ctrl+Shift+Enter forward unchanged, Ctrl+D drop\n\
                      Replay: Ctrl+Enter send, Ctrl+S save\n\
-                     History: Up/Down select, Ctrl+R send to Replay",
+                     History: Up/Down select, Ctrl+R send to Replay\n\
+                     Agent: Ctrl+Enter approve, Ctrl+D reject, Ctrl+R reason\n\
+                     Ctrl+Shift+K: stop all agents (kill switch)",
                 );
             });
         });
@@ -2220,6 +2247,7 @@ impl eframe::App for App {
             View::Intercept => self.intercept_view(ui),
             View::Replay => self.replay_view(ui),
             View::Project => self.project_view(ui),
+            View::Agent => self.agent_view(ui),
         });
         if self.show_log {
             self.log_window(&ctx);

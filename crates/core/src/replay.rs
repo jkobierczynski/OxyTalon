@@ -289,6 +289,32 @@ impl Engine {
     ) -> Result<ReplaySendResult, Error> {
         let r = SessionRef::parse(session)?;
         let session = self.store().replay_session(&r)?;
+        self.send_replay_bytes(actor, session, opts).await
+    }
+
+    /// Send a copy of a session taken earlier (an approved agent send): its
+    /// target and request bytes as they were when the send was requested.
+    /// The session must still exist; the send is linked to it.
+    pub async fn send_replay_snapshot(
+        self: &Arc<Self>,
+        actor: &Origin,
+        snapshot: ReplaySession,
+        opts: ReplaySendOptions,
+    ) -> Result<ReplaySendResult, Error> {
+        let current = self.store().replay_session(&SessionRef::Id(snapshot.id))?;
+        let session = ReplaySession {
+            name: current.name,
+            ..snapshot
+        };
+        self.send_replay_bytes(actor, session, opts).await
+    }
+
+    async fn send_replay_bytes(
+        self: &Arc<Self>,
+        actor: &Origin,
+        session: ReplaySession,
+        opts: ReplaySendOptions,
+    ) -> Result<ReplaySendResult, Error> {
         let mut send_opts = SendOptions::new(actor.clone());
         send_opts.update_content_length = opts.update_content_length;
         if let Some(t) = opts.timeout {

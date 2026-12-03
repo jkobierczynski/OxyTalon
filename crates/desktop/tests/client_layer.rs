@@ -506,3 +506,206 @@ fn decoded_bodies_through_the_client_layer() {
     h.backend.close();
     h.backend.block_on(one.finish());
 }
+
+/// The Agent view's calls: an agent's send waits in the queue, the app
+/// sees it live with its exact bytes, approves it (the send happens as the
+/// agent), rejects another with a reason, changes the policy and uses the
+/// kill switch.
+#[test]
+fn agent_approvals_through_the_client_layer() {
+    use oxytalon_desktop::state::Agents;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    let mut raw = one.client.clone();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let (port, seen) = origin();
+    h.backend
+        .block_on(raw.new_engagement(pb::NewEngagementRequest {
+            name: "agents".into(),
+            scope: Some(pb::Scope {
+                allow: vec![pb::Rule {
+                    cidr: Some("127.0.0.1/32".into()),
+                    ..Default::default()
+                }],
+                deny: vec![],
+            }),
+        }))
+        .unwrap();
+    fn as_agent<T>(m: T) -> tonic::Request<T> {
+        let mut r = tonic::Request::new(m);
+        r.metadata_mut()
+            .insert(oxytalon_api::ACTOR_KEY, "agent:helper".parse().unwrap());
+        r
+    }
+    let request = format!("GET /from-agent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    h.backend
+        .block_on(
+            raw.create_replay_session(as_agent(pb::CreateReplaySessionRequest {
+                name: "probe".into(),
+                source: Some(pb::create_replay_session_request::Source::Raw(
+                    pb::RawReplaySource {
+                        url: format!("http://127.0.0.1:{port}"),
+                        request: request.clone().into_bytes(),
+                        sni: None,
+                        http_version: None,
+                    },
+                )),
+            })),
+        )
+        .unwrap();
+    let send = |raw: &mut oxytalon_api::Client, h: &Harness| {
+        let s = h
+            .backend
+            .block_on(raw.send_replay(as_agent(pb::SendReplayRequest {
+                session: "probe".into(),
+                ..Default::default()
+            })))
+            .unwrap_err();
+        assert_eq!(
+            oxytalon_api::from_status(&s).code.as_str(),
+            "pending_approval"
+        );
+        oxytalon_api::approval_id(&s).expect("approval id")
+    };
+    let mut agents = Agents::default();
+
+    // The agent asks; the app hears it and lists it.
+    let first = send(&mut raw, &h);
+    h.wait("approval requested", |_, m| match m {
+        Msg::Event(pb::Event {
+            kind: Some(pb::event::Kind::ApprovalRequested(r)),
+            actor,
+            ..
+        }) if r.id == first => {
+            assert_eq!(actor, "agent:helper");
+            Some(())
+        }
+        _ => None,
+    });
+    h.backend.list_approvals();
+    let list = h.reply("approvals", |r| match r {
+        Reply::Approvals(l) => Some(l.clone()),
+        _ => None,
+    });
+    agents.on_list(list);
+    assert_eq!(agents.pending_count(), 1);
+    assert!(
+        agents.approvals[0].request.is_empty(),
+        "no bytes in listings"
+    );
+    h.backend.get_approval(first);
+    let a = h.reply("approval", |r| match r {
+        Reply::Approval(a) => Some(a.clone()),
+        _ => None,
+    });
+    assert_eq!(a.request, request.as_bytes(), "the exact bytes");
+    assert_eq!(a.action, "replay.send");
+    assert!(seen.lock().unwrap().is_empty());
+
+    // Approve: the send happens, as the agent.
+    h.backend.approve(first);
+    let done = h.reply("approved", |r| match r {
+        Reply::Decided(a) => Some(a.clone()),
+        _ => None,
+    });
+    assert_eq!(done.state, "approved");
+    let outcome = done.outcome.clone().unwrap();
+    assert!(outcome.ok, "{outcome:?}");
+    agents.on_approval(*done);
+    assert_eq!(agents.pending_count(), 0);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    h.backend.agent_feed();
+    let (flows, audit) = h.reply("feed", |r| match r {
+        Reply::AgentFeed(f, a) => Some((f.clone(), a.clone())),
+        _ => None,
+    });
+    assert_eq!(flows.len(), 1);
+    assert_eq!(flows[0].origin, "agent:helper");
+    assert_eq!(Some(flows[0].id), outcome.flow_id);
+    agents.set_feed(&flows, &audit);
+    assert!(agents.feed.iter().any(|e| e.flow_id == outcome.flow_id));
+    assert!(
+        agents
+            .feed
+            .iter()
+            .any(|e| e.text.starts_with("approval.approve"))
+    );
+
+    // Reject with a reason.
+    let second = send(&mut raw, &h);
+    h.backend.reject(second, "not now".into());
+    let rej = h.reply("rejected", |r| match r {
+        Reply::Decided(a) => Some(a.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        (rej.state.as_str(), rej.reason.as_deref()),
+        ("rejected", Some("not now"))
+    );
+    // Deciding twice is an error with its code.
+    h.backend.approve(second);
+    let err = h.wait("conflict error", |_, m| match m {
+        Msg::Error { op: "Approve", err } => Some(err.clone()),
+        _ => None,
+    });
+    assert_eq!(err.code, "conflict");
+
+    // Policy and kill switch.
+    h.backend.set_agent_policy(Some("auto".into()), Some(5));
+    let p = h.reply("policy", |r| match r {
+        Reply::AgentPolicy(p) => Some(p.clone()),
+        _ => None,
+    });
+    assert_eq!((p.mode.as_str(), p.max_requests_per_hour), ("auto", 5));
+    assert_eq!(p.usage[0].requests_last_hour, 1);
+    let third = h
+        .backend
+        .block_on(raw.send_replay(as_agent(pb::SendReplayRequest {
+            session: "probe".into(),
+            ..Default::default()
+        })));
+    assert!(third.is_ok(), "auto: sent without asking");
+    h.backend.stop_agents("checking something".into());
+    let p = h.reply("stopped", |r| match r {
+        Reply::AgentPolicy(p) if p.stopped => Some(p.clone()),
+        _ => None,
+    });
+    assert_eq!(p.stop_reason.as_deref(), Some("checking something"));
+    let s = h
+        .backend
+        .block_on(raw.status(as_agent(pb::StatusRequest {})))
+        .unwrap_err();
+    assert_eq!(
+        oxytalon_api::from_status(&s).code.as_str(),
+        "permission_denied"
+    );
+    h.backend.resume_agents();
+    h.reply("resumed", |r| match r {
+        Reply::AgentPolicy(p) if !p.stopped => Some(()),
+        _ => None,
+    });
+    assert!(
+        h.backend
+            .block_on(raw.status(as_agent(pb::StatusRequest {})))
+            .is_ok()
+    );
+
+    h.backend.close();
+    h.backend.block_on(one.finish());
+}

@@ -3,6 +3,7 @@
 pub mod error;
 pub mod flow;
 pub mod scope;
+pub mod target;
 
 pub use error::{Error, ErrorCode};
 pub use flow::{CapturedMessage, FlowId, HookEvent, HttpVersion, NewFlow, Scheme, TlsInfo};
