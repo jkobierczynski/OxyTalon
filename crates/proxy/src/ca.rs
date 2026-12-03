@@ -201,6 +201,11 @@ fn create(dir: &Path) -> Result<(), Error> {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| io(dir, e))?;
     }
+    // The Windows counterpart: current user and SYSTEM only, inherited by the
+    // keys written below.
+    #[cfg(windows)]
+    oxytalon_winsec::restrict_to_owner(dir, true)
+        .map_err(|e| io(dir, format!("cannot make it owner-only: {e}")))?;
     let (cert_path, key_path, name_path) = paths(dir);
     let serial = random_serial()?;
     let id: String = serial.as_ref()[..4]
