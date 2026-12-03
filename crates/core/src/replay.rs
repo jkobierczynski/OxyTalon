@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oxytalon_model::{Error, ErrorCode, HttpVersion, Origin};
-use oxytalon_replay::diff::{Message, MessageDiff, diff_messages};
+pub use oxytalon_replay::diff::{BodyDiff, LineOp, MessageDiff, TextDiff};
+use oxytalon_replay::diff::{Message, diff_messages};
 use oxytalon_replay::{SendOptions, Target};
 use oxytalon_store::{FlowReader, ReplayUpdate, SessionRef, StoredMessage};
 pub use oxytalon_store::{ReplaySend, ReplaySession, SessionTarget};

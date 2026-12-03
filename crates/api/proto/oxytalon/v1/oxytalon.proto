@@ -36,6 +36,21 @@ service OxyTalon {
   // One flow with its raw heads and bodies, each cut at a byte cap. Read a
   // large message in pieces by raising `offset`.
   rpc GetFlow(GetFlowRequest) returns (GetFlowReply);
+
+  // Replay: named sessions holding a target, a raw request and its send
+  // history. `session` fields take a session name or its numeric id.
+  rpc CreateReplaySession(CreateReplaySessionRequest) returns (ReplaySessionReply);
+  rpc ListReplaySessions(ListReplaySessionsRequest) returns (ListReplaySessionsReply);
+  rpc GetReplaySession(GetReplaySessionRequest) returns (GetReplaySessionReply);
+  rpc UpdateReplaySession(UpdateReplaySessionRequest) returns (ReplaySessionReply);
+  rpc DeleteReplaySession(DeleteReplaySessionRequest) returns (ReplaySessionReply);
+  // Send the session's request exactly as written, through the scope-checked
+  // connector. Each send is recorded as a flow and audited. Out of scope is
+  // FAILED_PRECONDITION (`out_of_scope`) and is recorded too; connection
+  // errors and timeouts are not errors: the flow carries them.
+  rpc SendReplay(SendReplayRequest) returns (SendReplayReply);
+  // Line diff of the responses (or requests) of two flows.
+  rpc DiffFlows(DiffFlowsRequest) returns (DiffFlowsReply);
 }
 
 message StatusRequest {}
@@ -283,4 +298,145 @@ message Part {
   uint64 offset = 2;
   uint64 total_len = 3;
   bool truncated = 4;
+}
+
+message ReplayTarget {
+  // "http" or "https".
+  string scheme = 1;
+  string host = 2;
+  uint32 port = 3;
+  // TLS server name sent instead of the host.
+  optional string sni = 4;
+  // "HTTP/1.0", "HTTP/1.1" or "HTTP/2".
+  string http_version = 5;
+}
+message ReplaySession {
+  int64 id = 1;
+  string name = 2;
+  ReplayTarget target = 3;
+  // The raw request. HTTP/1.x: sent byte for byte. HTTP/2: the header block
+  // as `name: value` lines, pseudo-headers first, a blank line, the body.
+  // Empty in listings.
+  bytes request = 4;
+  uint64 request_len = 5;
+  optional int64 source_flow_id = 6;
+  int64 created_ms = 7;
+  int64 updated_ms = 8;
+  uint64 send_count = 9;
+}
+message ReplaySend {
+  int64 flow_id = 1;
+  int64 sent_ms = 2;
+  optional uint32 status = 3;
+  optional int64 duration_ms = 4;
+  optional string error = 5;
+}
+message CreateReplaySessionRequest {
+  // Empty: "flow-ID" or "replay", with "-2", "-3"... added when taken.
+  // Otherwise 1-64 of A-Z a-z 0-9 . _ -, not only digits.
+  string name = 1;
+  oneof source {
+    // Copy this flow's target and request bytes.
+    int64 flow_id = 2;
+    RawReplaySource raw = 3;
+  }
+}
+message RawReplaySource {
+  // "https://host[:port]"; a path is ignored (the request holds the target).
+  string url = 1;
+  bytes request = 2;
+  optional string sni = 3;
+  // "HTTP/1.1" when unset.
+  optional string http_version = 4;
+}
+message ReplaySessionReply { ReplaySession session = 1; }
+message ListReplaySessionsRequest {}
+message ListReplaySessionsReply { repeated ReplaySession sessions = 1; }
+message GetReplaySessionRequest { string session = 1; }
+message GetReplaySessionReply {
+  ReplaySession session = 1;
+  // Oldest first.
+  repeated ReplaySend sends = 2;
+}
+// Unset fields are left as they are.
+message UpdateReplaySessionRequest {
+  string session = 1;
+  optional string name = 2;
+  optional bytes request = 3;
+  // New "scheme://host[:port]".
+  optional string url = 4;
+  // Empty clears the override.
+  optional string sni = 5;
+  optional string http_version = 6;
+}
+message DeleteReplaySessionRequest { string session = 1; }
+message SendReplayRequest {
+  string session = 1;
+  // Rewrite the value of each Content-Length header to the body length.
+  bool update_content_length = 2;
+  // 0 means 30 000; at most 600 000.
+  uint32 timeout_ms = 3;
+  // Cap on the returned response head and body, as in GetFlow.
+  uint32 max_bytes = 4;
+}
+message SendReplayReply {
+  int64 session_id = 1;
+  FlowSummary flow = 2;
+  // Unset when no response arrived (see flow.error).
+  optional FlowMessage response = 3;
+}
+
+message DiffFlowsRequest {
+  int64 a = 1;
+  int64 b = 2;
+  // Compare the requests instead of the responses.
+  bool request = 3;
+}
+message DiffFlowsReply {
+  int64 a = 1;
+  int64 b = 2;
+  // "request" or "response".
+  string side = 3;
+  bool identical = 4;
+  TextDiff head = 5;
+  BodyDiff body = 6;
+}
+message TextDiff {
+  bool identical = 1;
+  uint64 added = 2;
+  uint64 removed = 3;
+  repeated DiffHunk hunks = 4;
+  // Over 10 000 lines: the hunks stop there.
+  bool truncated = 5;
+}
+// Starts are 1-based line numbers in A and B, as in a unified diff; each
+// hunk has up to 3 unchanged lines around its changes.
+message DiffHunk {
+  uint64 a_start = 1;
+  uint64 a_len = 2;
+  uint64 b_start = 3;
+  uint64 b_len = 4;
+  repeated DiffLine lines = 5;
+}
+message DiffLine {
+  // "keep", "add" or "remove".
+  string op = 1;
+  // Without the line ending; invalid UTF-8 replaced.
+  string text = 2;
+}
+message BodyDiff {
+  oneof kind {
+    TextDiff text = 1;
+    // Either body is not text: a byte-level summary.
+    BinaryDiff binary = 2;
+  }
+  // Chunked framing was removed from both bodies before comparing.
+  bool dechunked = 3;
+}
+message BinaryDiff {
+  bool identical = 1;
+  uint64 a_len = 2;
+  uint64 b_len = 3;
+  uint64 common_prefix = 4;
+  uint64 common_suffix = 5;
 }
