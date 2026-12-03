@@ -50,6 +50,8 @@ Phase 1 (Proxy) is complete:
 
 Known gaps to pick up: body search does not undo chunked or gzip/br encoding; no garbage collection of unreferenced blobs; HTTP/2 header order is grouped by name (h2 `HeaderMap`); HTTP/2 trailers are forwarded but not captured; no idle timeout on pooled upstream connections; no h2c and no CONNECT over HTTP/2.
 
+Phase 2, replay (`oxytalon-replay`): named sessions (migration 3: `replay_sessions`, `replay_sends`) holding a target and raw request bytes; `oxytalon replay new|list|show|edit|rm|send` and `oxytalon diff`. HTTP/1.x sends are byte-exact (only opt-in `update_content_length` touches `Content-Length` values); HTTP/2 sends parse the rendered head and go through `h2`. Sends use the `Connector` (plus path, `Host`/`:authority` and SNI checks), are recorded as flows with the caller as origin, linked to the session, and audited as `replay.send` (refusals included). Replay gaps: no WebSocket re-handshake; HTTP/2 sends are not byte-exact (h2 lower-cases and groups headers, rejects connection-specific ones, no pseudo-header tricks); only the first response is read when the raw bytes hold pipelined requests; interim 1xx responses are not kept; request bodies cut at the capture limit are copied as cut (use `--update-content-length`); diff does not undo gzip/br; HTTP/2 trailers are not captured.
+
 Next is phase 2 (docs/design.md): intercept queue and hook pipeline, replay, match-and-replace, and the desktop app for history, intercept and replay.
 
 ## Workflow on GitHub
