@@ -1,0 +1,290 @@
+//! `oxytalon flows ...` end to end. There is no traffic producer in this
+//! phase, so the test opens the engine itself, records flows through
+//! `Engine::record_flow`, and serves that engine on the project socket; the
+//! real binary then talks to it like any client.
+
+use std::io::BufRead;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+use oxytalon_core::{Engine, SystemScopeSource};
+use oxytalon_model::scope::SystemScope;
+use oxytalon_model::{CapturedMessage, HttpVersion, NewFlow, Origin, Scheme};
+
+fn oxy_raw(project: &Path, args: &[&str]) -> Output {
+    // Never start a daemon of our own: the test serves the engine.
+    let no_start: &[&str] = if args.contains(&"--oneshot") {
+        &[]
+    } else {
+        &["--no-start"]
+    };
+    Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+        .arg("--project")
+        .arg(project)
+        .args(no_start)
+        .args(args)
+        .env("OXYTALON_LOG", "warn")
+        .output()
+        .expect("run oxytalon")
+}
+
+fn oxy(project: &Path, args: &[&str]) -> (i32, serde_json::Value) {
+    let out = oxy_raw(project, args);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let json = serde_json::from_str(stdout.lines().last().unwrap_or("null")).unwrap_or_else(|e| {
+        panic!(
+            "{args:?}: not JSON ({e}): {stdout}\nstderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (out.status.code().unwrap_or(-1), json)
+}
+
+fn message(head: &str, body: &[u8]) -> CapturedMessage {
+    CapturedMessage {
+        head: head.as_bytes().to_vec(),
+        body: body.to_vec(),
+        body_truncated: false,
+    }
+}
+
+fn flow(host: &str, target: &str, req_body: &[u8], resp: Option<(u16, &str, &[u8])>) -> NewFlow {
+    NewFlow {
+        origin: Origin::User("tester".into()),
+        scheme: Scheme::Https,
+        host: host.into(),
+        port: 443,
+        ip: Some("93.184.216.34".parse().unwrap()),
+        http_version: HttpVersion::Http11,
+        method: "POST".into(),
+        target: target.into(),
+        request: message(
+            &format!(
+                "POST {target} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\n\r\n",
+                req_body.len()
+            ),
+            req_body,
+        ),
+        status: resp.map(|r| r.0),
+        response: resp.map(|(status, ct, body)| {
+            message(
+                &format!("HTTP/1.1 {status} X\r\nContent-Type: {ct}\r\n\r\n"),
+                body,
+            )
+        }),
+        started_ms: 1_700_000_000_000,
+        ttfb_ms: Some(1),
+        duration_ms: Some(2),
+        tls: None,
+        error: resp.is_none().then(|| "connection reset".into()),
+    }
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flows_end_to_end() {
+    let dir = tempfile::Builder::new()
+        .prefix("oxy")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+
+    // Every byte value, and a body bigger than one 512 KiB reply.
+    let binary: Vec<u8> = (0..1_300_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe";
+    let f1 = flow(
+        "api.acme.test",
+        "/login",
+        b"user=a&pass=b",
+        Some((200, "text/html", b"<h1>hi</h1>")),
+    );
+    let f2 = flow(
+        "cdn.acme.test",
+        "/upload?x=1",
+        &binary,
+        Some((201, "image/png", png)),
+    );
+    let f3 = flow(
+        "api.acme.test",
+        "/v1/err",
+        b"",
+        Some((500, "application/json", b"{\"e\":\"Stack trace: at Foo\"}")),
+    );
+    let f4 = flow("db.acme.test", "/", b"", None);
+    for f in [&f1, &f2, &f3, &f4] {
+        engine.record_flow(f.clone()).unwrap();
+    }
+    let server = tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+    let sock = oxytalon_api::socket_path(&p);
+    for _ in 0..100 {
+        if sock.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let pp = p.clone();
+    blocking(move || {
+        let p = pp.as_path();
+        // Query: JSON envelope off a terminal, exact body matches, paging.
+        let (code, v) = oxy(
+            p,
+            &[
+                "flows",
+                "query",
+                "host:api.acme.test AND status>=500 AND resp.body~\"stack trace\"",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        let ids: Vec<i64> = v["data"]["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, [3]);
+        assert_eq!(v["data"]["flows"][0]["path"], "/v1/err");
+
+        let (code, v) = oxy(p, &["flows", "query", "--limit", "2"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["flows"][0]["id"], 4);
+        assert_eq!(v["data"]["next_after_id"], 3);
+        let (_, v) = oxy(p, &["flows", "query", "--limit", "2", "--after", "3"]);
+        assert_eq!(v["data"]["flows"][0]["id"], 2);
+        // Several arguments are ANDed.
+        let (_, v) = oxy(p, &["flows", "query", "host:*.acme.test", "status=201"]);
+        assert_eq!(v["data"]["flows"][0]["id"], 2);
+        assert_eq!(v["data"]["flows"].as_array().unwrap().len(), 1);
+
+        let (code, v) = oxy(p, &["flows", "query", "hots:x"]);
+        assert_eq!(
+            (code, v["error"]["code"].as_str()),
+            (2, Some("invalid_argument")),
+            "{v}"
+        );
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("position 0")
+        );
+
+        // Show: capped JSON view with readable text and base64 for binary.
+        let (code, v) = oxy(p, &["flows", "show", "1"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["request"]["body"]["data"], "user=a&pass=b");
+        assert_eq!(v["data"]["response"]["body"]["data"], "<h1>hi</h1>");
+        let (_, v) = oxy(p, &["flows", "show", "2", "--max-bytes", "16"]);
+        let body = &v["data"]["request"]["body"];
+        assert!(body["data"]["base64"].is_string(), "{body}");
+        assert_eq!(body["truncated"], true);
+        assert_eq!(body["total_len"], binary.len());
+
+        // --raw writes exactly the captured bytes.
+        let out = oxy_raw(p, &["flows", "show", "2", "--raw", "request"]);
+        assert!(out.status.success());
+        assert_eq!(out.stdout, [&f2.request.head[..], &binary].concat());
+        let out = oxy_raw(p, &["flows", "show", "2", "--raw", "response"]);
+        let resp = f2.response.as_ref().unwrap();
+        assert_eq!(out.stdout, [&resp.head[..], &png[..]].concat());
+        let out = oxy_raw(p, &["flows", "show", "3", "--raw", "request"]);
+        assert_eq!(out.stdout, f3.request.head);
+
+        // Errors in raw mode never land in the byte stream.
+        let out = oxy_raw(p, &["flows", "show", "4", "--raw", "response"]);
+        assert_eq!(out.status.code(), Some(3));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("no response"));
+        let (code, v) = oxy(p, &["flows", "show", "99"]);
+        assert_eq!((code, v["error"]["code"].as_str()), (3, Some("not_found")));
+    })
+    .await;
+
+    // Tail: only matching flows, as JSON lines.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+        .arg("--project")
+        .arg(&p)
+        .args(["--no-start", "flows", "tail", "host:b.test status>=500"])
+        .env("OXYTALON_LOG", "warn")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            if tx.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    // The tail subscribes asynchronously; keep recording until it reports.
+    let mut lines = Vec::new();
+    for _ in 0..100 {
+        engine
+            .record_flow(flow("a.test", "/", b"", Some((500, "text/plain", b""))))
+            .unwrap();
+        engine
+            .record_flow(flow("b.test", "/ok", b"", Some((200, "text/plain", b""))))
+            .unwrap();
+        engine
+            .record_flow(flow("b.test", "/boom", b"", Some((502, "text/plain", b""))))
+            .unwrap();
+        if let Ok(Some(line)) = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+            lines.push(line);
+            if lines.len() == 2 {
+                break;
+            }
+        }
+    }
+    assert_eq!(lines.len(), 2, "tail printed {lines:?}");
+    for line in &lines {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        let f = &v["kind"]["flow_recorded"];
+        assert_eq!(f["host"], "b.test", "{v}");
+        assert_eq!(f["path"], "/boom", "{v}");
+        assert_eq!(f["status"], 502, "{v}");
+        assert_eq!(f["origin"], "user:tester", "{v}");
+        assert_eq!(f["method"], "POST", "{v}");
+    }
+
+    // Stopping the daemon ends the tail.
+    let pp = p.clone();
+    let (code, v) = blocking(move || oxy(&pp, &["stop"])).await;
+    assert_eq!(
+        (code, v["data"]["stopped"].as_bool()),
+        (0, Some(true)),
+        "{v}"
+    );
+    let status = blocking(move || child.wait().unwrap()).await;
+    assert!(status.success());
+    server.await.unwrap().unwrap();
+    drop(engine);
+
+    // One-shot: queries work, tail is refused.
+    let pp = p.clone();
+    blocking(move || {
+        let (code, v) = oxy(&pp, &["--oneshot", "flows", "query", "status=201"]);
+        assert_eq!(
+            (code, v["data"]["flows"][0]["id"].as_i64()),
+            (0, Some(2)),
+            "{v}"
+        );
+        let (code, _) = oxy(&pp, &["--oneshot", "flows", "tail"]);
+        assert_eq!(code, 2);
+    })
+    .await;
+}
