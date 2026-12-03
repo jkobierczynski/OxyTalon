@@ -489,6 +489,7 @@ impl Session {
                         }
                     };
                     if changed {
+                        (f.method, f.target) = request_summary(&parsed);
                         f.original_request = Some(captured(
                             &original.head,
                             original.body.unwrap_or_default(),
@@ -847,7 +848,7 @@ async fn fail<C: AsyncWrite + Unpin>(
     Ok(Next::Close)
 }
 
-fn over_limit(direction: Direction) -> oxytalon_model::HookEvent {
+pub(crate) fn over_limit(direction: Direction) -> oxytalon_model::HookEvent {
     note(
         "pipeline",
         "not_processed",
