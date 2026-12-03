@@ -29,11 +29,14 @@ pub fn run_cli(project: &Path, args: &[&str]) -> Result<(), ApiError> {
 
 /// [`run_cli`] with an explicit binary.
 ///
-/// The CLI's stdout and stderr go to temporary files, never pipes: on
-/// Windows the daemon that `status` starts inherits the CLI's handles, so a
-/// pipe would stay open, and a read would block, until the daemon exits.
-/// The files live in the system temp directory (never in the project) and
-/// are removed afterwards. One code path on every platform.
+/// The CLI's stdout and stderr go to temporary files, not pipes. That was
+/// needed while the daemon `status` starts inherited the CLI's handles on
+/// Windows (a pipe stayed open, and a read blocked, until the daemon
+/// exited). The CLI now starts the daemon with an explicit handle list, so
+/// pipes would work too; the files are kept because they are harmless and
+/// also cover an older `oxytalon` binary found on `PATH`. They live in the
+/// system temp directory (never in the project) and are removed afterwards.
+/// One code path on every platform.
 pub fn run_cli_with(bin: &Path, project: &Path, args: &[&str]) -> Result<(), ApiError> {
     let local = |e: std::io::Error| ApiError::local(format!("temporary file: {e}"));
     let out = TempFile::new("out").map_err(local)?;
