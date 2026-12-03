@@ -182,23 +182,23 @@ fn history_intercept_and_replay_through_the_client_layer() {
     });
     let (port, seen) = origin();
 
-    // History paging: 5 flows, pages of 2, newest first.
+    // History paging: 5 flows, pages of 2, newest first. Flows are stored
+    // off the proxy's workers, so wait for each one to be recorded before
+    // sending the next: ids then follow the request order.
     for i in 1..=5 {
         let r = get(&proxy, port, &format!("/page/{i}"));
         assert!(String::from_utf8_lossy(&r).ends_with(&format!("ok /page/{i}")));
+        h.wait("flow recorded", |_, m| {
+            matches!(
+                m,
+                Msg::Event(pb::Event {
+                    kind: Some(pb::event::Kind::FlowRecorded(_)),
+                    ..
+                })
+            )
+            .then_some(())
+        });
     }
-    // Let the five FlowRecorded events arrive before listing.
-    let mut recorded = 0;
-    h.wait("five flows recorded", |_, m| {
-        if let Msg::Event(pb::Event {
-            kind: Some(pb::event::Kind::FlowRecorded(_)),
-            ..
-        }) = m
-        {
-            recorded += 1;
-        }
-        (recorded == 5).then_some(())
-    });
     h.history.page_size = 2;
     h.history.reset("", false);
     h.wait("first page", |h, _| (h.history.len() == 2).then_some(()));
@@ -269,7 +269,7 @@ fn history_intercept_and_replay_through_the_client_layer() {
     let mut raw = buf.bytes().to_vec();
     raw.splice(0..3, b"POST".iter().copied());
     raw.extend_from_slice(b"a\rb\x00");
-    h.backend.forward(held, Some(raw), true);
+    h.backend.forward(held, Some(raw), true, false);
     h.reply("forwarded", |r| match r {
         Reply::Released(i, "forwarded_edited") if i.id == held => Some(()),
         _ => None,
@@ -366,6 +366,142 @@ fn history_intercept_and_replay_through_the_client_layer() {
         _ => None,
     });
     assert_eq!(err.code, "out_of_scope", "{err}");
+
+    h.backend.close();
+    h.backend.block_on(one.finish());
+}
+
+/// An origin answering every request with a gzip-encoded text body.
+fn gzip_origin() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { return };
+            std::thread::spawn(move || {
+                if read_message(&mut s).is_none() {
+                    return;
+                }
+                let body = oxytalon_http::stored::gzip(b"decoded for the desktop");
+                let mut resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                resp.extend_from_slice(&body);
+                let _ = s.write_all(&resp);
+            });
+        }
+    });
+    port
+}
+
+/// The flow detail's "Decoded" toggle and the intercept editor's decoded
+/// view get their bytes from the daemon through the client layer.
+#[test]
+fn decoded_bodies_through_the_client_layer() {
+    use oxytalon_desktop::state::{decoded_message, decoding_label, held_bytes};
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    let mut raw_client = one.client.clone();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    h.backend
+        .block_on(raw_client.new_engagement(pb::NewEngagementRequest {
+            name: "decoded".into(),
+            scope: Some(pb::Scope {
+                allow: vec![pb::Rule {
+                    cidr: Some("127.0.0.1/32".into()),
+                    ..Default::default()
+                }],
+                deny: vec![],
+            }),
+        }))
+        .unwrap();
+    h.backend.start_proxy("127.0.0.1:0".into());
+    let proxy = h.reply("proxy", |r| match r {
+        Reply::Proxy(p) if p.running => Some(p.listen.clone()),
+        _ => None,
+    });
+    let port = gzip_origin();
+    let resp = get(&proxy, port, "/gz");
+    // The client gets the gzip stream as the origin sent it.
+    let resp_text = String::from_utf8_lossy(&resp);
+    assert!(resp_text.contains("Content-Encoding: gzip"), "{resp_text}");
+    assert!(resp.windows(2).any(|w| w == b"\x1f\x8b"));
+
+    h.history.reset("path:/gz", false);
+    let id = h.wait("flow listed", |h, _| h.history.rows.front().map(|r| r.id));
+    h.backend.get_flow(id, 0, 65536, FlowPurpose::Detail);
+    let flow = h.reply("flow", |r| match r {
+        Reply::Flow(FlowPurpose::Detail, f) => Some(f.clone()),
+        _ => None,
+    });
+    let m = flow.response.unwrap();
+    // Raw by default: the stored gzip bytes.
+    assert!(m.body.as_ref().unwrap().data.starts_with(b"\x1f\x8b"));
+    let d = m
+        .decoding
+        .clone()
+        .expect("the detail view asks for decoding");
+    assert_eq!(d.undone, ["gzip"]);
+    assert_eq!(decoding_label(&d), "decoded: gzip undone");
+    let shown = decoded_message(m);
+    assert_eq!(shown.body.unwrap().data, b"decoded for the desktop");
+
+    // Intercept a response and switch the editor to the decoded view.
+    h.backend.set_intercept(pb::InterceptSettings {
+        enabled: true,
+        filter: Some("path:/held-gz".into()),
+        responses: true,
+    });
+    h.reply("intercept on", |r| match r {
+        Reply::Intercept(s) if s.enabled => Some(()),
+        _ => None,
+    });
+    let client = std::thread::spawn({
+        let proxy = proxy.clone();
+        move || get(&proxy, port, "/held-gz")
+    });
+    let req = h.wait("request held", |h, _| h.queue.items.first().map(|i| i.id));
+    h.backend.forward(req, None, false, false);
+    let held = h.wait("response held", |h, _| {
+        h.queue.items.iter().find(|i| i.id != req).map(|i| i.id)
+    });
+    h.backend.get_intercepted(held);
+    let item = h.reply("held item", |r| match r {
+        Reply::InterceptItem(i) if i.id == held => Some(i.clone()),
+        _ => None,
+    });
+    assert!(held_bytes(&item, false).ends_with(&item.raw[item.raw.len() - 8..]));
+    let decoded = held_bytes(&item, true).to_vec();
+    assert!(decoded.ends_with(b"\r\n\r\ndecoded for the desktop"));
+    let mut edited = decoded.clone();
+    edited.truncate(edited.len() - "the desktop".len());
+    edited.extend_from_slice(b"an edit");
+    h.backend.forward(held, Some(edited), false, true);
+    h.reply("forwarded", |r| match r {
+        Reply::Released(i, "forwarded_edited") if i.id == held => Some(()),
+        _ => None,
+    });
+    let resp = String::from_utf8(client.join().unwrap()).unwrap();
+    assert!(resp.ends_with("\r\n\r\ndecoded for an edit"), "{resp}");
+    assert!(!resp.contains("Content-Encoding"), "{resp}");
+    h.backend.set_intercept(pb::InterceptSettings::default());
 
     h.backend.close();
     h.backend.block_on(one.finish());

@@ -13,7 +13,9 @@ use crate::client::{ApiError, Backend, ConnState, Endpoint, FlowPurpose, Msg, Re
 use crate::config::{self, Config};
 use crate::diff::{self, DiffRow, Kind};
 use crate::editor::ByteEditor;
-use crate::state::{self, History, InterceptQueue, Log, VIEW_BYTES};
+use crate::state::{
+    self, History, InterceptQueue, Log, VIEW_BYTES, decoded_message, decoding_label, held_bytes,
+};
 
 mod agent;
 
@@ -148,6 +150,13 @@ pub struct App {
     proxy: Option<pb::ProxyStatusReply>,
     listen_input: String,
     ca_path_input: String,
+    // Managed browser.
+    browser_input: String,
+    browser_url_input: String,
+    /// The browser discovery finds (`$OXYTALON_BROWSER` or a standard location).
+    browser_found: Result<oxytalon_browser::Browser, String>,
+    /// Managed browsers launched from this window that are still running.
+    browsers: Vec<oxytalon_browser::Launched>,
     // History.
     history: History,
     filter_input: String,
@@ -158,10 +167,12 @@ pub struct App {
     detail: Option<pb::Flow>,
     detail_side: Side,
     detail_original: bool,
+    /// Show bodies decoded (chunked framing and content codings undone).
+    detail_decoded: bool,
     detail_offset: u64,
     detail_view: ByteEditor,
     /// What the detail view currently shows, to reload it when this changes.
-    detail_key: Option<(i64, Side, bool, u64)>,
+    detail_key: Option<(i64, Side, bool, bool, u64)>,
     scroll_to_selected: bool,
     // Intercept.
     queue: InterceptQueue,
@@ -172,6 +183,8 @@ pub struct App {
     held_item: Option<pb::InterceptedItem>,
     held_editor: ByteEditor,
     held_update_cl: bool,
+    /// The held message is shown (and edited) with its body decoded.
+    held_decoded: bool,
     // Replay.
     sessions: Vec<pb::ReplaySession>,
     replay_selected: Option<i64>,
@@ -187,6 +200,8 @@ pub struct App {
     diff_a: String,
     diff_b: String,
     diff_request: bool,
+    /// Compare bodies as captured instead of decoded.
+    diff_raw: bool,
     diff_rows: Vec<DiffRow>,
     diff_title: String,
     // Agent.
@@ -216,6 +231,10 @@ impl App {
             ca_path_input: config::default_export_path("oxytalon-ca.pem")
                 .display()
                 .to_string(),
+            browser_input: String::new(),
+            browser_url_input: String::new(),
+            browser_found: oxytalon_browser::find(None).map_err(|e| e.message),
+            browsers: Vec::new(),
             history: History::default(),
             filter_input: String::new(),
             focus_filter: false,
@@ -225,6 +244,7 @@ impl App {
             detail: None,
             detail_side: Side::Request,
             detail_original: false,
+            detail_decoded: false,
             detail_offset: 0,
             detail_view: ByteEditor::new("detail", true),
             detail_key: None,
@@ -237,6 +257,7 @@ impl App {
             held_item: None,
             held_editor: ByteEditor::new("held", false),
             held_update_cl: true,
+            held_decoded: false,
             sessions: Vec::new(),
             replay_selected: None,
             replay: None,
@@ -251,6 +272,7 @@ impl App {
             diff_a: String::new(),
             diff_b: String::new(),
             diff_request: false,
+            diff_raw: false,
             diff_rows: Vec::new(),
             diff_title: String::new(),
             agent: agent::AgentUi::default(),
@@ -453,7 +475,8 @@ impl App {
             }
             Reply::InterceptItem(it) => {
                 if Some(it.id) == self.held_selected {
-                    self.held_editor.set(it.raw.clone());
+                    self.held_editor
+                        .set(held_bytes(&it, self.held_decoded).to_vec());
                     self.held_item = Some(it);
                 }
             }
@@ -530,6 +553,34 @@ impl App {
                 self.replay_tab = ReplayTab::Diff;
             }
             Reply::Info(s) => self.log.info(s),
+            Reply::BrowserOpened(l) => {
+                self.log.info(format!(
+                    "opened {} (pid {}) with proxy {}{}; profile {}",
+                    l.browser.name,
+                    l.pid,
+                    l.proxy,
+                    if l.proxy_started {
+                        " (started for it)"
+                    } else {
+                        ""
+                    },
+                    l.profile_dir.display()
+                ));
+                self.browsers.push(*l);
+                self.backend.proxy_status();
+            }
+            Reply::BrowserClosed(pid, r) => {
+                self.browsers.retain(|b| b.pid != pid);
+                match r {
+                    Ok(e) => match e.cleanup_error {
+                        None => self.log.info(format!("browser {pid} exited; its profile was removed")),
+                        Some(why) => self.log.info(format!(
+                            "browser {pid} exited; its profile could not be removed yet (the next launch retries): {why}"
+                        )),
+                    },
+                    Err(e) => self.log.error("OpenBrowser", e),
+                }
+            }
             Reply::Initialised(p) => {
                 self.log.info(format!("initialised {}", p.display()));
                 self.open_project(p);
@@ -581,7 +632,8 @@ impl App {
             return;
         }
         let raw = edited.then(|| self.held_editor.bytes().to_vec());
-        self.backend.forward(id, raw, self.held_update_cl);
+        self.backend
+            .forward(id, raw, self.held_update_cl, self.held_decoded);
     }
 
     fn drop_selected(&mut self) {
@@ -1023,16 +1075,114 @@ impl App {
                     self.backend.export_ca(PathBuf::from(self.ca_path_input.trim()));
                 }
             });
-            ui.separator();
-            ui.heading("Managed browser");
             ui.horizontal(|ui| {
-                ui.add_enabled(false, egui::Button::new("Open managed browser"));
+                if ui.button("Reindex decoded bodies").clicked() {
+                    self.backend.reindex_flows();
+                }
                 ui.label(
-                    RichText::new("Not built yet (next step): a Chromium with a throwaway profile, preconfigured with this proxy and the project CA. Until then, point a browser at the proxy and import the exported CA.")
+                    RichText::new("Decode the bodies of flows recorded before decoded search (gzip, br, chunked), so body search finds words in them.")
                         .weak(),
                 );
             });
+            ui.separator();
+            self.browser_section(ui);
         });
+    }
+
+    fn browser_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Managed browser");
+        ui.label(
+            RichText::new(
+                "A Chromium-family browser with a throwaway profile, using this project's proxy and trusting this \
+                 project's certificates in that profile only. Your own browsers, the system proxy and trust stores \
+                 are not changed; the profile is deleted when the browser exits.",
+            )
+            .weak(),
+        );
+        ui.horizontal(|ui| {
+            let connected = self.conn == ConnState::Connected;
+            let open = ui
+                .add_enabled(
+                    connected,
+                    egui::Button::new(RichText::new("Open browser").strong()),
+                )
+                .on_hover_text("Starts the proxy on a free loopback port if it is not running");
+            if open.clicked() {
+                let path = self.browser_input.trim();
+                let url = self.browser_url_input.trim();
+                let local = self
+                    .project
+                    .as_ref()
+                    .is_some_and(|e| e.local_project().is_some());
+                self.backend.open_browser(
+                    (!path.is_empty()).then(|| PathBuf::from(path)),
+                    (!url.is_empty()).then(|| url.to_string()),
+                    local,
+                );
+            }
+            ui.label("URL");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.browser_url_input)
+                    .desired_width(260.0)
+                    .hint_text(oxytalon_browser::DEFAULT_URL),
+            );
+            ui.label("Browser");
+            let hint = match &self.browser_found {
+                Ok(b) => b.path.display().to_string(),
+                Err(_) => "path to chrome, msedge, brave...".into(),
+            };
+            ui.add(
+                egui::TextEdit::singleline(&mut self.browser_input)
+                    .desired_width(360.0)
+                    .hint_text(hint),
+            )
+            .on_hover_text(
+                "Empty: $OXYTALON_BROWSER, else Google Chrome, Chromium, Microsoft Edge or Brave",
+            );
+        });
+        egui::Grid::new("browser-grid")
+            .num_columns(2)
+            .spacing([16.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Browser");
+                if !self.browser_input.trim().is_empty() {
+                    ui.label(format!("{} (given)", self.browser_input.trim()));
+                } else {
+                    match &self.browser_found {
+                        Ok(b) => ui.label(format!("{} · {}", b.name, b.path.display())),
+                        Err(e) => ui
+                            .label(RichText::new(e.lines().next().unwrap_or("")).color(RED))
+                            .on_hover_text(e.as_str()),
+                    };
+                }
+                ui.end_row();
+                ui.label("Proxy");
+                match self.proxy.as_ref().filter(|p| p.running) {
+                    Some(p) => {
+                        let port = p.listen.rsplit(':').next().unwrap_or("");
+                        ui.label(format!("{} (port {port})", p.listen))
+                    }
+                    None => ui.label(
+                        RichText::new(
+                            "not running: it starts on a free loopback port when the browser opens",
+                        )
+                        .weak(),
+                    ),
+                };
+                ui.end_row();
+            });
+        for b in &self.browsers {
+            ui.label(
+                RichText::new(format!(
+                    "● {} running · pid {} · proxy {} · profile {}",
+                    b.browser.name,
+                    b.pid,
+                    b.proxy,
+                    b.profile_dir.display()
+                ))
+                .color(GREEN),
+            );
+        }
     }
 
     // ---- History view ---------------------------------------------------
@@ -1350,6 +1500,9 @@ impl App {
                 ui.selectable_value(&mut self.detail_original, true, "Original");
                 ui.label(RichText::new("a hook changed this flow").weak());
             }
+            ui.separator();
+            ui.toggle_value(&mut self.detail_decoded, "Decoded")
+                .on_hover_text("Show the body with chunked framing and content codings (gzip, deflate, br, zstd) undone. The stored bytes are not changed.");
         });
         let msg = match (self.detail_side, self.detail_original) {
             (Side::Request, false) => Some(f.request.clone().unwrap_or_default()),
@@ -1373,6 +1526,18 @@ impl App {
         if let Some(n) = unchanged_note {
             ui.label(RichText::new(n).weak());
         }
+        let m = if self.detail_decoded {
+            if let Some(d) = &m.decoding {
+                ui.label(RichText::new(decoding_label(d)).color(if d.complete {
+                    ui.visuals().weak_text_color()
+                } else {
+                    AMBER
+                }));
+            }
+            decoded_message(m)
+        } else {
+            m
+        };
         let mut nav = None;
         for (name, p) in [("head", &m.head), ("body", &m.body)] {
             if let Some(p) = p
@@ -1416,6 +1581,7 @@ impl App {
             f.id,
             self.detail_side,
             self.detail_original,
+            self.detail_decoded,
             self.detail_offset,
         );
         if self.detail_key != Some(key) {
@@ -1576,7 +1742,23 @@ impl App {
             {
                 self.forward_selected(true);
             }
-            ui.checkbox(&mut self.held_update_cl, "update Content-Length");
+            if self.held_decoded {
+                ui.label(RichText::new("sent decoded, Content-Length set").weak());
+            } else {
+                ui.checkbox(&mut self.held_update_cl, "update Content-Length");
+            }
+            ui.separator();
+            let was = self.held_decoded;
+            ui.add_enabled_ui(ready && !modified, |ui| {
+                ui.toggle_value(&mut self.held_decoded, "Decoded")
+                    .on_hover_text("Edit the body with chunked framing and content codings undone. Forward edited then sends it without Content-Encoding (and Transfer-Encoding), with Content-Length set. Undo your edits to switch.");
+            });
+            if was != self.held_decoded
+                && let Some(it) = &self.held_item
+            {
+                self.held_editor
+                    .set(held_bytes(it, self.held_decoded).to_vec());
+            }
             if ui
                 .add_enabled(ready, egui::Button::new(RichText::new("Drop").color(RED)))
                 .on_hover_text("Ctrl+D")
@@ -1594,6 +1776,15 @@ impl App {
             .is_some_and(|i| i.http_version == "HTTP/2")
         {
             ui.label(RichText::new("HTTP/2: a rendered header block (`:method: GET` lines), a blank line, then the DATA payload.").weak());
+        }
+        if self.held_decoded
+            && let Some(d) = self.held_item.as_ref().and_then(|i| i.decoding.as_ref())
+        {
+            ui.label(RichText::new(decoding_label(d)).color(if d.complete {
+                ui.visuals().weak_text_color()
+            } else {
+                AMBER
+            }));
         }
         self.held_editor.show(ui);
     }
@@ -1827,6 +2018,8 @@ impl App {
             ui.add(egui::TextEdit::singleline(&mut self.diff_b).desired_width(70.0));
             ui.selectable_value(&mut self.diff_request, false, "Responses");
             ui.selectable_value(&mut self.diff_request, true, "Requests");
+            ui.checkbox(&mut self.diff_raw, "Raw bytes")
+                .on_hover_text("Compare bodies as captured. By default chunked framing and content codings (gzip, br, ...) are undone first.");
             let (a, b) = (
                 self.diff_a.trim().parse::<i64>(),
                 self.diff_b.trim().parse::<i64>(),
@@ -1836,7 +2029,8 @@ impl App {
                 .clicked()
                 && let (Ok(a), Ok(b)) = (a, b)
             {
-                self.backend.diff(a, b, self.diff_request);
+                self.backend
+                    .diff_with(a, b, self.diff_request, self.diff_raw);
             }
             ui.label(RichText::new("pick sends with A/B, or flows in History").weak());
         });

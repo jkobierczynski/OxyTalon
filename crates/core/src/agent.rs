@@ -185,6 +185,9 @@ pub enum Action {
         id: u64,
         raw: Option<Vec<u8>>,
         update_content_length: bool,
+        /// `raw` holds a decoded body: it is sent without
+        /// `Content-Encoding` and with `Content-Length` set.
+        decoded: bool,
     },
     InterceptDrop {
         id: u64,
@@ -668,14 +671,20 @@ impl Engine {
                 id,
                 raw,
                 update_content_length,
+                decoded,
             } => {
+                if *decoded && raw.is_none() {
+                    return Err(Error::invalid(
+                        "forwarding decoded needs the edited message (head and decoded body)",
+                    ));
+                }
                 let item = self.intercepted_item(*id)?;
                 target = Some(format!("{}://{}:{}", item.scheme, item.host, item.port));
                 let bytes = raw.clone().unwrap_or_else(|| item.raw.clone());
-                let what = if raw.is_some() {
-                    "forward edited"
-                } else {
-                    "forward"
+                let what = match (raw.is_some(), decoded) {
+                    (true, true) => "forward edited (decoded body, re-framed)",
+                    (true, false) => "forward edited",
+                    _ => "forward",
                 };
                 let s = format!(
                     "{what} held {} #{id} to {}: {}",
@@ -691,6 +700,7 @@ impl Engine {
                         "direction": item.direction,
                         "edited": raw.is_some(),
                         "update_content_length": update_content_length,
+                        "decoded": decoded,
                     }),
                 )
             }
@@ -1008,9 +1018,10 @@ impl Engine {
                 id,
                 raw,
                 update_content_length,
+                decoded,
             } => {
                 blocking(Box::new(move |e| {
-                    e.forward_intercepted(&a, id, raw, update_content_length)
+                    e.forward_intercepted_as(&a, id, raw, update_content_length, decoded)
                         .map(Outcome::Released)
                 }))
                 .await

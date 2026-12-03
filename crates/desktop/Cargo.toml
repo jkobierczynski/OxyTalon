@@ -15,6 +15,7 @@ path = "src/main.rs"
 eframe.workspace = true
 egui.workspace = true
 oxytalon-api.workspace = true
+oxytalon-browser.workspace = true
 oxytalon-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -24,6 +25,7 @@ tonic.workspace = true
 
 [dev-dependencies]
 oxytalon-core.workspace = true
+oxytalon-http.workspace = true
 tempfile.workspace = true
 
 [lints]

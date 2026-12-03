@@ -16,6 +16,7 @@ oxytalon-net.workspace = true
 oxytalon-model.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true

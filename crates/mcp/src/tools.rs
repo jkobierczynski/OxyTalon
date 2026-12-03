@@ -109,7 +109,7 @@ pub fn tools() -> Vec<Tool> {
         ro(
             "flows_query",
             "Search captured traffic",
-            "List captured flows (request/response pairs), newest first, as compact rows. Query language: field:value terms joined with AND, OR, NOT, parentheses. Fields: id, port, status (= != > >= < <=), host, scheme, content_type, method, path, target, origin, ip, error (: is equality with * wildcards, ~ is contains, !~ not contains), req.head, resp.head, req.body, resp.body (~ and !~). A bare word is full-text search. Examples: `host:api.acme.test AND status>=500`, `method:POST path~login`, `resp.body~\"stack trace\"`, `origin:agent:*`. Page with after_id = the previous next_after_id.",
+            "List captured flows (request/response pairs), newest first, as compact rows. Query language: field:value terms joined with AND, OR, NOT, parentheses. Fields: id, port, status (= != > >= < <=), host, scheme, content_type, method, path, target, origin, ip, error (: is equality with * wildcards, ~ is contains, !~ not contains), req.head, resp.head, req.body, resp.body (~ and !~; bodies are searched decoded: chunked, gzip, deflate, br, zstd undone). A bare word is full-text search. Examples: `host:api.acme.test AND status>=500`, `method:POST path~login`, `resp.body~\"stack trace\"`, `origin:agent:*`. Page with after_id = the previous next_after_id.",
             obj(
                 json!({
                     "query": { "type": "string", "description": "Flow query; empty matches all." },
@@ -123,14 +123,15 @@ pub fn tools() -> Vec<Tool> {
         ro(
             "flow_get",
             "Read one flow",
-            "One flow's metadata and its raw request and response (heads and bodies, exactly as captured), each cut at max_bytes. Cut parts say truncated, which bytes are shown and how to read on (call again with offset). Bodies are as on the wire: chunked framing and gzip are not undone.",
+            "One flow's metadata and its raw request and response (heads and bodies, exactly as captured), each cut at max_bytes. Cut parts say truncated, which bytes are shown and how to read on (call again with offset). Bodies are as on the wire (chunked framing, gzip, br left in place); with decoded=true each message also has decoded_body (chunked framing and content codings undone, sliced by the same offset and max_bytes) and decoding (what was undone or left in place, and why).",
             obj(
                 json!({
                     "id": { "type": "integer" },
                     "part": { "type": "string", "enum": ["both", "request", "response"], "description": "Which message (default both)." },
                     "offset": { "type": "integer", "minimum": 0, "description": "Start each head and body at this byte (default 0)." },
                     "max_bytes": { "type": "integer", "minimum": 1, "maximum": MAX_PART_BYTES, "description": "Bytes per head and per body (default 4096, max 16384)." },
-                    "original": { "type": "boolean", "description": "Also show the messages as received before match-and-replace or an intercept edit changed them." }
+                    "original": { "type": "boolean", "description": "Also show the messages as received before match-and-replace or an intercept edit changed them." },
+                    "decoded": { "type": "boolean", "description": "Also show each body decoded (chunked, gzip, deflate, br, zstd undone). Use it for compressed responses." }
                 }),
                 &["id"],
             ),
@@ -138,12 +139,13 @@ pub fn tools() -> Vec<Tool> {
         ro(
             "flow_diff",
             "Diff two flows",
-            "Line diff of the responses (or with request=true the requests) of two flows: heads and bodies, as hunks of lines prefixed ' ' (same), '-' (only in a), '+' (only in b). Binary bodies get a byte summary.",
+            "Line diff of the responses (or with request=true the requests) of two flows: heads and bodies, as hunks of lines prefixed ' ' (same), '-' (only in a), '+' (only in b). Bodies are decoded first (chunked framing and content codings undone, listed in undone); raw=true compares the bytes as captured. Binary bodies get a byte summary.",
             obj(
                 json!({
                     "a": { "type": "integer" },
                     "b": { "type": "integer" },
-                    "request": { "type": "boolean" }
+                    "request": { "type": "boolean" },
+                    "raw": { "type": "boolean", "description": "Compare bodies byte for byte as captured, without decoding." }
                 }),
                 &["a", "b"],
             ),
@@ -241,10 +243,11 @@ pub fn tools() -> Vec<Tool> {
         ro(
             "intercept_get",
             "Read a held message",
-            "One held message: where it goes and its exact bytes as they would be forwarded (cut at max_bytes; read on with offset).",
+            "One held message: where it goes and its exact bytes as they would be forwarded (cut at max_bytes; read on with offset). With decoded=true also decoded_raw: the head as held followed by the body with chunked framing and content codings undone, ready to edit and forward with intercept_forward decoded=true.",
             obj(
                 json!({
                     "id": { "type": "integer" },
+                    "decoded": { "type": "boolean", "description": "Also return the message with its body decoded." },
                     "offset": { "type": "integer", "minimum": 0 },
                     "max_bytes": { "type": "integer", "minimum": 1, "maximum": MAX_PART_BYTES }
                 }),
@@ -260,7 +263,8 @@ pub fn tools() -> Vec<Tool> {
                     merge(
                         json!({
                             "id": { "type": "integer" },
-                            "update_content_length": { "type": "boolean", "description": "With request: set Content-Length to the edited body length." }
+                            "update_content_length": { "type": "boolean", "description": "With request: set Content-Length to the edited body length." },
+                            "decoded": { "type": "boolean", "description": "With request: its body is decoded (as from intercept_get decoded=true); it is sent without Content-Encoding (and HTTP/1.x Transfer-Encoding) and with Content-Length set." }
                         }),
                         request_props(),
                     ),
@@ -578,6 +582,31 @@ fn message(m: &pb::FlowMessage, more: impl Fn(u64) -> String) -> Value {
     if m.body_capture_truncated {
         v["body_capture_truncated"] = json!("the proxy stored only the start of this body");
     }
+    if let Some(d) = &m.decoded_body {
+        v["decoded_body"] = render::part(d, &more);
+    }
+    if let Some(d) = &m.decoding {
+        v["decoding"] = decoding_json(d);
+    }
+    v
+}
+
+/// What decoding a body did (empty lists left out).
+fn decoding_json(d: &pb::Decoding) -> Value {
+    let mut v = json!({ "complete": d.complete });
+    if !d.undone.is_empty() {
+        v["undone"] = json!(d.undone);
+    }
+    if !d.remaining.is_empty() {
+        v["remaining"] = json!(d.remaining);
+    }
+    if d.limited {
+        v["limited"] = json!("the decoded body was cut at the decode limit");
+    }
+    if !d.notes.is_empty() {
+        let notes: Vec<String> = d.notes.iter().map(|n| clip(n, MAX_FIELD)).collect();
+        v["notes"] = json!(notes);
+    }
     v
 }
 
@@ -794,12 +823,14 @@ async fn flow_get(ctx: &Ctx, a: &Args<'_>) -> R {
     if !matches!(part.as_str(), "both" | "request" | "response") {
         return Err(ToolError::invalid("part must be both, request or response"));
     }
+    let decoded = a.flag("decoded")?;
     let f = ctx
         .client()
         .get_flow(ctx.req(pb::GetFlowRequest {
             id,
             max_bytes,
             offset,
+            decoded,
         }))
         .await?
         .into_inner()
@@ -807,8 +838,9 @@ async fn flow_get(ctx: &Ctx, a: &Args<'_>) -> R {
         .unwrap_or_default();
     let more = |which: &'static str| {
         move |next: u64| {
+            let d = if decoded { ", decoded=true" } else { "" };
             format!(
-                "call flow_get with id={id}, part={which}, offset={next} (max_bytes up to {MAX_PART_BYTES})"
+                "call flow_get with id={id}, part={which}, offset={next}{d} (max_bytes up to {MAX_PART_BYTES})"
             )
         }
     };
@@ -900,6 +932,7 @@ async fn flow_diff(ctx: &Ctx, a: &Args<'_>) -> R {
             a: a.req_int("a")?,
             b: a.req_int("b")?,
             request: a.flag("request")?,
+            raw: a.flag("raw")?,
         }))
         .await?
         .into_inner();
@@ -911,8 +944,15 @@ async fn flow_diff(ctx: &Ctx, a: &Args<'_>) -> R {
             Some(pb::body_diff::Kind::Binary(x)) => json!({ "binary": x }),
             None => json!(null),
         };
-        if b.dechunked {
-            v["dechunked"] = json!(true);
+        if b.raw {
+            v["raw"] = json!(true);
+        }
+        if !b.undone.is_empty() {
+            v["undone"] = json!(b.undone);
+        }
+        if !b.decode_notes.is_empty() {
+            let notes: Vec<String> = b.decode_notes.iter().map(|n| clip(n, MAX_FIELD)).collect();
+            v["decode_notes"] = json!(notes);
         }
         v
     });
@@ -1157,6 +1197,7 @@ async fn decided_result(ctx: &Ctx, ap: &pb::Approval, max_bytes: u32) -> R {
                 id: flow_id,
                 max_bytes,
                 offset: 0,
+                decoded: false,
             }))
             .await?
             .into_inner()
@@ -1225,12 +1266,13 @@ async fn intercept_get(ctx: &Ctx, a: &Args<'_>) -> R {
     let id = a.req_int("id")? as u64;
     let offset = a.uint("offset")?.unwrap_or(0);
     let max = a.max_bytes()?;
+    let decoded = a.flag("decoded")?;
     let i = ctx
         .client()
-        .get_intercepted(ctx.req(pb::GetInterceptedRequest { id }))
+        .get_intercepted(ctx.req(pb::GetInterceptedRequest { id, decoded }))
         .await?
         .into_inner();
-    Ok(json!({
+    let mut v = json!({
         "id": i.id,
         "direction": i.direction,
         "url": url_of(&i.scheme, &i.host, i.port, &i.target),
@@ -1240,7 +1282,16 @@ async fn intercept_get(ctx: &Ctx, a: &Args<'_>) -> R {
             format!("call intercept_get with id={id}, offset={next}")
         }),
         "note": UNTRUSTED,
-    }))
+    });
+    if decoded {
+        v["decoded_raw"] = render::part(&slice_part(&i.decoded_raw, offset, max), |next| {
+            format!("call intercept_get with id={id}, offset={next}, decoded=true")
+        });
+        if let Some(d) = &i.decoding {
+            v["decoding"] = decoding_json(d);
+        }
+    }
+    Ok(v)
 }
 
 fn released(i: pb::InterceptedItem, action: &str) -> Value {
@@ -1265,6 +1316,7 @@ async fn intercept_forward(ctx: &Ctx, a: &Args<'_>) -> R {
             id: a.req_int("id")? as u64,
             raw,
             update_content_length: a.flag("update_content_length")?,
+            decoded: a.flag("decoded")?,
         }))
         .await;
     match r {

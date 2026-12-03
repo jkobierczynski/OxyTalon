@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use oxytalon_model::{Error, ErrorCode, HttpVersion, Origin};
 pub use oxytalon_replay::diff::{BodyDiff, LineOp, MessageDiff, TextDiff};
-use oxytalon_replay::diff::{Message, diff_messages};
+use oxytalon_replay::diff::{Message, diff_messages_with};
 use oxytalon_replay::{SendOptions, Target};
 use oxytalon_store::{FlowReader, ReplayUpdate, SessionRef, StoredMessage};
 pub use oxytalon_store::{ReplaySend, ReplaySession, SessionTarget};
@@ -363,8 +363,19 @@ impl Engine {
         })
     }
 
-    /// Compare the responses (or the requests) of two flows.
+    /// Compare the responses (or the requests) of two flows, bodies decoded.
     pub fn diff_flows(&self, a: i64, b: i64, side: DiffSide) -> Result<FlowDiff, Error> {
+        self.diff_flows_with(a, b, side, false)
+    }
+
+    /// [`Self::diff_flows`]; with `raw`, bodies are compared as captured.
+    pub fn diff_flows_with(
+        &self,
+        a: i64,
+        b: i64,
+        side: DiffSide,
+        raw: bool,
+    ) -> Result<FlowDiff, Error> {
         let reader = self.reader();
         let load = |id: i64| -> Result<(Vec<u8>, Vec<u8>), Error> {
             let f = reader.flow(id)?;
@@ -378,7 +389,7 @@ impl Engine {
         };
         let (a_head, a_body) = load(a)?;
         let (b_head, b_body) = load(b)?;
-        let diff = diff_messages(
+        let diff = diff_messages_with(
             Message {
                 head: &a_head,
                 body: &a_body,
@@ -387,6 +398,8 @@ impl Engine {
                 head: &b_head,
                 body: &b_body,
             },
+            raw,
+            &self.decode_limits(),
         );
         Ok(FlowDiff { a, b, side, diff })
     }

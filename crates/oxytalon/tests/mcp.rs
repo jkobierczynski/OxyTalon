@@ -291,6 +291,49 @@ async fn an_agent_works_under_supervision() {
             hooks: Vec::new(),
         })
         .unwrap();
+    // Flow 2: a gzip response, for the decoded views.
+    let gz = |text: &str| {
+        let body = oxytalon_http::stored::gzip(text.as_bytes());
+        NewFlow {
+            origin: Origin::Proxy,
+            scheme: Scheme::Http,
+            host: "gz.test".into(),
+            port: 80,
+            ip: None,
+            http_version: HttpVersion::Http11,
+            method: "GET".into(),
+            target: "/gz".into(),
+            request: CapturedMessage {
+                head: b"GET /gz HTTP/1.1\r\nHost: gz.test\r\n\r\n".to_vec(),
+                body: vec![],
+                body_truncated: false,
+            },
+            response: Some(CapturedMessage {
+                head: format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes(),
+                body,
+                body_truncated: false,
+            }),
+            status: Some(200),
+            started_ms: 2,
+            ttfb_ms: None,
+            duration_ms: Some(1),
+            tls: None,
+            error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
+        }
+    };
+    engine
+        .record_flow(gz("secret token here\nline two\n"))
+        .unwrap();
+    engine
+        .record_flow(gz("secret token here\nline 2\n"))
+        .unwrap();
     tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
     // Wait for the socket by connecting.
     for _ in 0..100 {
@@ -370,6 +413,24 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(body["text"].as_str().unwrap().len(), 100);
         assert!(body["more"].as_str().unwrap().contains("offset=100"), "{body}");
         assert!(f["note"].as_str().unwrap().contains("untrusted"));
+        // Decoded views: gzip undone on request, diffs decode by default.
+        let f = m.ok("flow_get", json!({ "id": 2, "part": "response", "decoded": true }));
+        let r = &f["response"];
+        assert_eq!(r["decoded_body"]["text"], "secret token here\nline two\n", "{f}");
+        assert_eq!(r["decoding"]["undone"], json!(["gzip"]));
+        assert_eq!(r["decoding"]["complete"], true);
+        assert_ne!(r["body"]["text"], r["decoded_body"]["text"]);
+        let f = m.ok("flow_get", json!({ "id": 2, "part": "response" }));
+        assert!(f["response"].get("decoded_body").is_none());
+        let q = m.ok("flows_query", json!({ "query": "resp.body~\"secret token\"" }));
+        assert_eq!(q["count"], 2, "body search sees decoded bodies");
+        let d = m.ok("flow_diff", json!({ "a": 2, "b": 3 }));
+        assert_eq!(d["body"]["undone"], json!(["gzip"]), "{d}");
+        let lines = d["body"]["lines"].as_array().unwrap();
+        assert!(lines.iter().any(|l| l == "-line two"), "{d}");
+        assert!(lines.iter().any(|l| l == "+line 2"), "{d}");
+        let d = m.ok("flow_diff", json!({ "a": 2, "b": 3, "raw": true }));
+        assert_eq!(d["body"]["raw"], true, "{d}");
         let e = m.err("flow_get", json!({ "id": 999 }));
         assert_eq!(e["code"], "not_found");
         let sc = m.ok("scope_check", json!({ "url": format!("http://127.0.0.1:{outside_port}/") }));

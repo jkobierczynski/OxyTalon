@@ -177,6 +177,10 @@ pub enum Reply {
     AgentPolicy(pb::AgentPolicy),
     /// What agents did: their flows (newest first) and the audit tail.
     AgentFeed(Vec<pb::FlowSummary>, Vec<pb::AuditEntry>),
+    /// A managed browser was launched.
+    BrowserOpened(Box<oxytalon_browser::Launched>),
+    /// A managed browser exited (process id, how it ended or why waiting failed).
+    BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
 
 pub enum Msg {
@@ -409,6 +413,45 @@ impl Backend {
         });
     }
 
+    /// Launch a managed browser on this machine for the connected daemon's
+    /// project (proxy started on a free loopback port if it is not
+    /// running), then wait for it on a thread of its own and remove its
+    /// profile when it exits. `daemon_is_local`: the endpoint is on this
+    /// machine (see `oxytalon_browser::proxy_addr`).
+    pub fn open_browser(
+        &self,
+        browser: Option<PathBuf>,
+        url: Option<String>,
+        daemon_is_local: bool,
+    ) {
+        let (tx, wake) = self.sender();
+        let opts = oxytalon_browser::Options {
+            browser,
+            url,
+            extra_args: Vec::new(),
+            detach: false,
+            daemon_is_local,
+        };
+        self.call("OpenBrowser", move |mut c| async move {
+            let running = oxytalon_browser::open(&mut c, &opts)
+                .await
+                .map_err(|e| ApiError {
+                    code: e.code.as_str().to_string(),
+                    message: e.message,
+                })?;
+            let launched = running.launched().clone();
+            let pid = launched.pid;
+            // A plain thread, not the runtime's blocking pool: closing the
+            // app must not wait for the browser.
+            std::thread::spawn(move || {
+                let r = running.wait().map_err(|e| ApiError::local(e.message));
+                let _ = tx.send(Msg::Reply(Reply::BrowserClosed(pid, r)));
+                wake();
+            });
+            Ok(Reply::BrowserOpened(Box::new(launched)))
+        });
+    }
+
     pub fn query(&self, req: PageRequest) {
         self.call("QueryFlows", |mut c| async move {
             let r = c
@@ -450,6 +493,8 @@ impl Backend {
                     id,
                     max_bytes,
                     offset,
+                    // The detail view can show bodies decoded.
+                    decoded: purpose == FlowPurpose::Detail,
                 })
                 .await?
                 .into_inner();
@@ -485,13 +530,24 @@ impl Backend {
 
     pub fn get_intercepted(&self, id: u64) {
         self.call("GetIntercepted", move |mut c| async move {
-            let r = c.get_intercepted(pb::GetInterceptedRequest { id }).await?;
+            // With the decoded view, so the editor can switch to it.
+            let r = c
+                .get_intercepted(pb::GetInterceptedRequest { id, decoded: true })
+                .await?;
             Ok(Reply::InterceptItem(r.into_inner()))
         });
     }
 
     /// Forward a held message: unchanged (`raw` unset) or as edited bytes.
-    pub fn forward(&self, id: u64, raw: Option<Vec<u8>>, update_content_length: bool) {
+    /// With `decoded`, `raw` holds a decoded body: the daemon removes
+    /// Content-Encoding and Transfer-Encoding and sets Content-Length.
+    pub fn forward(
+        &self,
+        id: u64,
+        raw: Option<Vec<u8>>,
+        update_content_length: bool,
+        decoded: bool,
+    ) {
         self.call("ForwardIntercepted", move |mut c| async move {
             let edited = raw.is_some();
             let r = c
@@ -499,6 +555,7 @@ impl Backend {
                     id,
                     raw,
                     update_content_length,
+                    decoded: decoded && edited,
                 })
                 .await?;
             Ok(Reply::Released(
@@ -599,9 +656,39 @@ impl Backend {
         });
     }
 
+    /// Decode the bodies of flows recorded before decoded search, batch by
+    /// batch until none is left (`ReindexFlows`).
+    pub fn reindex_flows(&self) {
+        self.call("ReindexFlows", |mut c| async move {
+            let (mut processed, mut reindexed) = (0, 0);
+            loop {
+                let r = c
+                    .reindex_flows(pb::ReindexFlowsRequest { max_flows: 0 })
+                    .await?
+                    .into_inner();
+                processed += r.processed;
+                reindexed += r.reindexed;
+                if r.remaining == 0 || r.processed == 0 {
+                    return Ok(Reply::Info(format!(
+                        "reindex: {processed} flows decoded, {reindexed} full-text entries updated, {} remaining",
+                        r.remaining
+                    )));
+                }
+            }
+        });
+    }
+
     pub fn diff(&self, a: i64, b: i64, request: bool) {
+        self.diff_with(a, b, request, false);
+    }
+
+    /// Diff two flows; with `raw`, bodies byte for byte as captured instead
+    /// of decoded.
+    pub fn diff_with(&self, a: i64, b: i64, request: bool, raw: bool) {
         self.call("DiffFlows", move |mut c| async move {
-            let r = c.diff_flows(pb::DiffFlowsRequest { a, b, request }).await?;
+            let r = c
+                .diff_flows(pb::DiffFlowsRequest { a, b, request, raw })
+                .await?;
             Ok(Reply::Diff(r.into_inner()))
         });
     }
