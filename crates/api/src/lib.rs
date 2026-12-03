@@ -17,9 +17,10 @@ use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
 
 pub mod convert;
-mod local;
+mod signal;
+mod transport;
 
-pub use local::{describe as describe_endpoint, pipe_name, socket_path};
+pub use transport::{pipe_name, socket_path};
 
 #[allow(clippy::all)]
 pub mod pb {
@@ -71,7 +72,7 @@ struct Service {
 
 impl Service {
     /// Who is calling. Only the project owner (and administrators) can open
-    /// the local socket or pipe (see `local`), so a local caller is the user
+    /// the local socket or pipe (see `transport`), so a local caller is the user
     /// running the daemon; remote callers will be identified by token (phase 6).
     fn actor<T>(&self, _req: &Request<T>) -> Origin {
         Origin::User(
@@ -626,7 +627,7 @@ pub async fn serve(project: &Path, system: SystemScopeSource) -> Result<(), Erro
 
     let project = std::fs::canonicalize(project)
         .map_err(|e| Error::new(ErrorCode::NotFound, format!("{}: {e}", project.display())))?;
-    local::check_endpoint(&project)?;
+    transport::check_endpoint(&project)?;
     // Takes the project lock: from here on no other engine can run, so a
     // socket file left behind by a crash is safe to remove.
     let engine = Engine::open(&project, system, Resolver::System, "daemon")?;
@@ -638,21 +639,21 @@ pub async fn serve(project: &Path, system: SystemScopeSource) -> Result<(), Erro
 /// that drive the engine directly while clients use the socket).
 pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
     let project = engine.status()?.project;
-    let listener = local::bind(&project)?;
+    let listener = transport::bind(&project)?;
 
     let shutdown = Arc::new(Notify::new());
     let service = Service {
         engine: engine.clone(),
         shutdown: shutdown.clone(),
     };
-    tracing::info!(endpoint = %local::describe(&project), "daemon listening");
+    tracing::info!(endpoint = %transport::describe(&project), "daemon listening");
 
     let stop = {
         let engine = engine.clone();
         async move {
             tokio::select! {
                 _ = shutdown.notified() => return,
-                _ = local::stop_signal() => {}
+                _ = signal::stop() => {}
             }
             engine.drain_intercept(&Origin::System).await;
             engine.shutting_down(&Origin::System);
@@ -730,7 +731,7 @@ pub async fn connect(project: &Path) -> Result<Client, Error> {
         .connect_with_connector(tower::service_fn(move |_| {
             let project = project.clone();
             async move {
-                let stream = local::dial(&project).await?;
+                let stream = transport::dial(&project).await?;
                 Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(stream))
             }
         }))
@@ -1160,7 +1161,7 @@ mod tests {
         // ... and on Windows nothing can create the pipe name while it is held.
         #[cfg(windows)]
         {
-            let err = local::bind(&p).err().expect("pipe name is taken");
+            let err = transport::bind(&p).err().expect("pipe name is taken");
             assert_eq!(err.code, ErrorCode::Conflict, "{err:?}");
         }
 

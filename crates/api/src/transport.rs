@@ -1,6 +1,20 @@
-//! The local control channel: a Unix socket on Unix, a named pipe on Windows.
-//! Both are reachable only from this machine and only by the project owner
-//! (plus the administrators of the machine); see the platform notes below.
+//! The control channel transport, and the only place it is chosen.
+//!
+//! `serve`/`serve_engine` and `connect` are the only users. Each transport is
+//! a private module with the same listener/connector pair:
+//!
+//! - `check_endpoint(project)`: fail early (before the engine opens) if the
+//!   project cannot have this endpoint;
+//! - `bind(project) -> Listener`, then `Listener::incoming()`: a stream of
+//!   accepted connections (`AsyncRead + AsyncWrite + tonic Connected`); the
+//!   endpoint is cleaned up when the stream is dropped;
+//! - `dial(project)`: one client connection.
+//!
+//! Today that is a Unix socket on Unix and a named pipe on Windows, both
+//! reachable only from this machine and only by the project owner (plus the
+//! machine's administrators); see the platform notes below. A further
+//! transport (for example a remote daemon) is added here, selected in this
+//! module, without changing `serve`, `connect` or their callers.
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +39,7 @@ pub fn pipe_name(project: &Path) -> String {
 }
 
 /// A human-readable name of the local endpoint, for logs and messages.
-pub fn describe(project: &Path) -> String {
+pub(crate) fn describe(project: &Path) -> String {
     #[cfg(windows)]
     {
         match std::fs::canonicalize(project) {
@@ -121,16 +135,6 @@ mod unix {
 
     pub(crate) async fn dial(project: &Path) -> std::io::Result<tokio::net::UnixStream> {
         tokio::net::UnixStream::connect(socket_path(project)).await
-    }
-
-    /// Ctrl-C or SIGTERM.
-    pub(crate) async fn stop_signal() {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("SIGTERM handler");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-        }
     }
 }
 
@@ -358,38 +362,6 @@ mod windows {
                 }
                 r => return r,
             }
-        }
-    }
-
-    /// Ctrl-C, Ctrl-Break or the console window closing. A daemon started by
-    /// the CLI has no console and gets none of these; `oxytalon stop` stops it.
-    pub(crate) async fn stop_signal() {
-        use tokio::signal::windows;
-        let ctrl_c = async {
-            if tokio::signal::ctrl_c().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        };
-        let ctrl_break = async {
-            if let Ok(mut s) = windows::ctrl_break()
-                && s.recv().await.is_some()
-            {
-                return;
-            }
-            std::future::pending::<()>().await
-        };
-        let ctrl_close = async {
-            if let Ok(mut s) = windows::ctrl_close()
-                && s.recv().await.is_some()
-            {
-                return;
-            }
-            std::future::pending::<()>().await
-        };
-        tokio::select! {
-            _ = ctrl_c => {}
-            _ = ctrl_break => {}
-            _ = ctrl_close => {}
         }
     }
 }
