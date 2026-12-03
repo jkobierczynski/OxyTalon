@@ -597,7 +597,7 @@ struct OldRow {
 
 /// Reads and queries flows.
 pub struct FlowReader {
-    conn: Connection,
+    pub(crate) conn: Connection,
     blobs: BlobStore,
 }
 
@@ -809,6 +809,16 @@ impl FlowReader {
             oldest_first: false,
         };
         Ok(!self.run(&c, page, Some(id))?.is_empty())
+    }
+
+    /// Whether flow `id` matches an already compiled query.
+    pub(crate) fn matches_compiled(&self, c: &Compiled, id: i64) -> Result<bool, Error> {
+        let page = Page {
+            after: None,
+            limit: 1,
+            oldest_first: false,
+        };
+        Ok(!self.run(c, page, Some(id))?.is_empty())
     }
 
     fn run(&self, c: &Compiled, page: Page, only: Option<i64>) -> Result<Vec<FlowSummary>, Error> {

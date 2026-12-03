@@ -19,8 +19,8 @@ use crate::{Io, Progress, SendOptions, Target};
 pub(crate) struct H2Request {
     pub(crate) method: Method,
     pub(crate) uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Bytes,
     /// The header block as it is sent.
     head: Vec<u8>,
 }
@@ -167,12 +167,12 @@ fn render(method: &Method, uri: &Uri, headers: &HeaderMap) -> Vec<u8> {
     render_h2_head(pairs)
 }
 
-fn h2_err(what: &str, e: h2::Error) -> Error {
+pub(crate) fn h2_err(what: &str, e: h2::Error) -> Error {
     Error::internal(format!("{what}: {e}"))
 }
 
 /// Stops the connection task when the exchange ends or is cancelled.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+pub(crate) struct AbortOnDrop(pub(crate) tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -202,10 +202,7 @@ pub(crate) async fn exchange(
         .ready()
         .await
         .map_err(|e| h2_err("http/2 connection", e))?;
-    let mut req = http::Request::new(());
-    *req.method_mut() = r.method.clone();
-    *req.uri_mut() = r.uri.clone();
-    *req.headers_mut() = r.headers.clone();
+    let req = request_of(r);
     let end = r.body.is_empty();
     let (response, mut stream) = send
         .send_request(req, end)
@@ -216,10 +213,30 @@ pub(crate) async fn exchange(
             .send_data(r.body.clone(), true)
             .map_err(|e| h2_err("sending request body", e))?;
     }
+    receive(response, opts, p, t0).await
+}
+
+/// The `http::Request` h2 sends for `r` (headers only).
+pub(crate) fn request_of(r: &H2Request) -> http::Request<()> {
+    let mut req = http::Request::new(());
+    *req.method_mut() = r.method.clone();
+    *req.uri_mut() = r.uri.clone();
+    *req.headers_mut() = r.headers.clone();
+    req
+}
+
+/// Read a response (head and body) into `p`.
+pub(crate) async fn receive(
+    response: h2::client::ResponseFuture,
+    opts: &SendOptions,
+    p: &mut Progress,
+    t0: Instant,
+) -> Result<(), Error> {
     let resp = response
         .await
         .map_err(|e| h2_err("receiving response", e))?;
     p.ttfb_ms = Some(t0.elapsed().as_millis() as i64);
+    p.ttfb_at = Some(Instant::now());
     let (parts, mut body) = resp.into_parts();
     p.status = Some(parts.status.as_u16());
     let mut pairs: Vec<(&[u8], &[u8])> = vec![(b":status", parts.status.as_str().as_bytes())];

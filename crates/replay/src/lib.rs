@@ -35,6 +35,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 pub mod diff;
 mod http2;
+pub mod race;
 
 /// How long a send may take, from connecting to the last response byte.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -156,11 +157,24 @@ pub async fn send(
     };
     let started_ms = now_ms();
     let t0 = Instant::now();
-    let (method, request_target, request) = match &prepared {
+    let mut flow = base_flow(target, &prepared, opts, started_ms);
+    let mut p = Progress::default();
+    let result = tokio::time::timeout(
+        opts.timeout,
+        exchange(connector, target, &prepared, opts, &mut p, t0),
+    )
+    .await;
+    let refusal = finish_flow(&mut flow, result, p, opts, t0);
+    Ok(Sent { flow, refusal })
+}
+
+/// The flow of a prepared request, before anything is sent.
+fn base_flow(target: &Target, prepared: &Prepared, opts: &SendOptions, started_ms: i64) -> NewFlow {
+    let (method, request_target, request) = match prepared {
         Prepared::H1(r) => (r.method.clone(), r.target.clone(), r.captured(opts)),
         Prepared::H2(r) => (r.method.to_string(), r.path(), r.captured(opts)),
     };
-    let mut flow = NewFlow {
+    NewFlow {
         origin: opts.origin.clone(),
         scheme: target.scheme,
         host: target.host.clone(),
@@ -181,13 +195,17 @@ pub async fn send(
         original_request: None,
         original_response: None,
         hooks: Vec::new(),
-    };
-    let mut p = Progress::default();
-    let result = tokio::time::timeout(
-        opts.timeout,
-        exchange(connector, target, &prepared, opts, &mut p, t0),
-    )
-    .await;
+    }
+}
+
+/// Fill in what happened; returns the refusal when scope refused the send.
+fn finish_flow(
+    flow: &mut NewFlow,
+    result: Result<Result<(), Error>, tokio::time::error::Elapsed>,
+    p: Progress,
+    opts: &SendOptions,
+    t0: Instant,
+) -> Option<Error> {
     let mut refusal = None;
     match result {
         Ok(Ok(())) => {}
@@ -211,7 +229,7 @@ pub async fn send(
         body: p.body,
         body_truncated: p.body_truncated,
     });
-    Ok(Sent { flow, refusal })
+    refusal
 }
 
 /// What has happened so far; survives a timeout so a partial exchange is recorded.
@@ -220,6 +238,8 @@ struct Progress {
     ip: Option<IpAddr>,
     tls: Option<TlsInfo>,
     ttfb_ms: Option<i64>,
+    /// When the first response byte arrived (race timing).
+    ttfb_at: Option<Instant>,
     status: Option<u16>,
     response_head: Option<Vec<u8>>,
     body: Vec<u8>,
@@ -350,6 +370,30 @@ fn scope_path(target: &str) -> String {
 pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
+/// Request-level scope: path rules, and every name the target will see.
+fn check_request(
+    connector: &Connector,
+    target: &Target,
+    ip: IpAddr,
+    path: &str,
+    names: &[&str],
+) -> Result<(), Error> {
+    let mut checked: Vec<&str> = vec![&target.host];
+    checked.extend(target.sni.as_deref());
+    checked.extend(names.iter().copied());
+    for name in checked {
+        let d = connector.decide(name, ip, target.port, Some(path));
+        if !d.allowed {
+            let layer = d.layer.map(|l| format!("{l} scope: ")).unwrap_or_default();
+            return Err(Error::out_of_scope(format!(
+                "out of scope: {name} ({ip}): {layer}{}",
+                d.reason
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Connect through the connector, check the request against scope, and
 /// complete TLS when the target needs it.
 async fn connect(
@@ -362,21 +406,7 @@ async fn connect(
 ) -> Result<Box<dyn Io>, Error> {
     let (tcp, addr) = connector.connect(&target.host, target.port).await?;
     p.ip = Some(addr.ip());
-    // Request-level scope: path rules, and every name the target will see.
-    let mut checked: Vec<&str> = vec![&target.host];
-    checked.extend(target.sni.as_deref());
-    checked.extend(names.iter().copied());
-    for name in checked {
-        let d = connector.decide(name, addr.ip(), target.port, Some(path));
-        if !d.allowed {
-            let layer = d.layer.map(|l| format!("{l} scope: ")).unwrap_or_default();
-            return Err(Error::out_of_scope(format!(
-                "out of scope: {name} ({}): {layer}{}",
-                addr.ip(),
-                d.reason
-            )));
-        }
-    }
+    check_request(connector, target, addr.ip(), path, names)?;
     let _ = tcp.set_nodelay(true);
     match target.scheme {
         Scheme::Http => Ok(Box::new(tcp)),
@@ -441,10 +471,20 @@ async fn exchange_h1(
         .await
         .map_err(|e| io_err("sending request", e))?;
     io.flush().await.map_err(|e| io_err("sending request", e))?;
+    receive_h1(&mut io, r, opts, p, t0).await
+}
 
+/// Read the response to `r` from `io` into `p`.
+async fn receive_h1(
+    io: &mut Box<dyn Io>,
+    r: &H1Request,
+    opts: &SendOptions,
+    p: &mut Progress,
+    t0: Instant,
+) -> Result<(), Error> {
     let mut buf = BytesMut::new();
     let resp = loop {
-        match read_response_head(&mut io, &mut buf, opts.limits).await {
+        match read_response_head(io, &mut buf, opts.limits).await {
             Ok(Some(h)) if h.is_interim() => continue,
             Ok(Some(h)) => break h,
             Ok(None) => {
@@ -462,6 +502,7 @@ async fn exchange_h1(
         }
     };
     p.ttfb_ms = Some(t0.elapsed().as_millis() as i64);
+    p.ttfb_at = Some(Instant::now());
     p.status = Some(resp.status());
     p.response_head = Some(resp.raw().to_vec());
     let framing = match response_framing(&resp, r.method.as_bytes()) {
@@ -474,7 +515,7 @@ async fn exchange_h1(
     let mut sink = tokio::io::sink();
     // Capture straight into `p`, so a timeout mid-body keeps what arrived.
     let result = forward_body(
-        &mut io,
+        io,
         &mut buf,
         &mut sink,
         framing,
