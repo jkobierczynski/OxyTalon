@@ -53,7 +53,8 @@ fn percent_decode(s: &str) -> String {
     while i < b.len() {
         if b[i] == b'%'
             && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
+            && let Ok(v) =
+                u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
         {
             out.push(v);
             i += 3;
@@ -76,8 +77,8 @@ fn sensitive_url(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
                 continue;
             }
             let by_name = NAMES.contains(&normalise(&name).as_str());
-            let by_value =
-                !find_jwts(value.as_bytes()).is_empty() || !find_secrets(value.as_bytes()).is_empty();
+            let by_value = !find_jwts(value.as_bytes()).is_empty()
+                || !find_secrets(value.as_bytes()).is_empty();
             if by_name || by_value {
                 found.push((name, value));
             }
@@ -124,8 +125,18 @@ mod tests {
         let i = run(&format!("/cb?state=1&access_token={secret}&Api-Key=abc"));
         let params: Vec<_> = i.iter().map(|i| i.param.as_deref().unwrap()).collect();
         assert_eq!(params, ["access_token", "api-key"]);
-        assert!(!i[0].evidence.excerpt.contains(secret), "{}", i[0].evidence.excerpt);
-        assert!(i[0].evidence.excerpt.contains("access_token=s3...[redacted, 23 chars]"), "{}", i[0].evidence.excerpt);
+        assert!(
+            !i[0].evidence.excerpt.contains(secret),
+            "{}",
+            i[0].evidence.excerpt
+        );
+        assert!(
+            i[0].evidence
+                .excerpt
+                .contains("access_token=s3...[redacted, 23 chars]"),
+            "{}",
+            i[0].evidence.excerpt
+        );
         let jwt = run("/x?next=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc");
         assert_eq!(jwt[0].param.as_deref(), Some("next"));
         let path = run("/app;jsessionid=ABCDEF0123456789?x=1");

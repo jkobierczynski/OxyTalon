@@ -204,6 +204,17 @@ pub enum Action {
     RuleDelete {
         id: i64,
     },
+    /// Triage a finding.
+    FindingSetStatus {
+        id: i64,
+        status: oxytalon_model::FindingStatus,
+        note: Option<String>,
+    },
+    /// Enable or disable a passive check.
+    CheckSet {
+        id: String,
+        enabled: bool,
+    },
 }
 
 impl Action {
@@ -227,6 +238,9 @@ impl Action {
             Action::RuleUpdate { .. } => "match_replace.update",
             Action::RuleMove { .. } => "match_replace.move",
             Action::RuleDelete { .. } => "match_replace.delete",
+            Action::FindingSetStatus { .. } => "finding.set_status",
+            Action::CheckSet { enabled: true, .. } => "scan.check.enable",
+            Action::CheckSet { .. } => "scan.check.disable",
         }
     }
 }
@@ -247,6 +261,8 @@ pub enum Outcome {
     RuleDeleted {
         id: i64,
     },
+    Finding(Box<oxytalon_store::Finding>),
+    Check(Box<crate::scan::CheckView>),
 }
 
 /// What [`Engine::perform`] did.
@@ -747,6 +763,28 @@ impl Engine {
                 format!("delete match-and-replace rule {id}"),
                 serde_json::json!({ "id": id }),
             ),
+            Action::FindingSetStatus { id, status, note } => {
+                let f = self.finding(*id)?.finding;
+                (
+                    format!(
+                        "mark finding {id} ({}, {}) as {}{}",
+                        f.title,
+                        f.host,
+                        status.as_str(),
+                        note.as_deref()
+                            .map(|n| format!(": {n}"))
+                            .unwrap_or_default()
+                    ),
+                    serde_json::json!({ "id": id, "from": f.status, "to": status, "note": note }),
+                )
+            }
+            Action::CheckSet { id, enabled } => (
+                format!(
+                    "{} passive check {id:?}",
+                    if *enabled { "enable" } else { "disable" }
+                ),
+                serde_json::json!({ "check": id, "enabled": enabled }),
+            ),
         };
         Ok(Approval {
             id: 0,
@@ -1055,6 +1093,20 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.delete_match_replace_rule(&a, id)
                         .map(|()| Outcome::RuleDeleted { id })
+                }))
+                .await
+            }
+            Action::FindingSetStatus { id, status, note } => {
+                blocking(Box::new(move |e| {
+                    e.set_finding_status(&a, id, status, note.as_deref())
+                        .map(|f| Outcome::Finding(Box::new(f)))
+                }))
+                .await
+            }
+            Action::CheckSet { id, enabled } => {
+                blocking(Box::new(move |e| {
+                    e.set_check_enabled(&a, &id, enabled)
+                        .map(|c| Outcome::Check(Box::new(c)))
                 }))
                 .await
             }

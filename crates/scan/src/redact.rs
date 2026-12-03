@@ -266,7 +266,10 @@ mod tests {
         assert!(!r.contains("MIIEvQ"), "{r}");
         assert!(r.contains("ghp_...[redacted, 40 chars]"), "{r}");
         assert!(r.contains("AKIA...[redacted, 20 chars]"), "{r}");
-        assert!(r.contains("-----BEGIN PRIVATE KEY----- [key material redacted]"), "{r}");
+        assert!(
+            r.contains("-----BEGIN PRIVATE KEY----- [key material redacted]"),
+            "{r}"
+        );
         assert!(r.contains("after"));
         // A key cut off before its END line is still redacted.
         let cut = redact_secrets("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIBkg");

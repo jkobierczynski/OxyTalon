@@ -23,7 +23,10 @@ fn static_type(ct: Option<&str>) -> bool {
             || ct.starts_with("font/")
             || ct.starts_with("audio/")
             || ct.starts_with("video/")
-            || matches!(ct, "text/css" | "application/javascript" | "text/javascript" | "application/font-woff")
+            || matches!(
+                ct,
+                "text/css" | "application/javascript" | "text/javascript" | "application/font-woff"
+            )
     })
 }
 
@@ -102,24 +105,50 @@ mod tests {
     use crate::testing::fixture;
 
     fn run(req: &str, resp: &str) -> Vec<oxytalon_model::Issue> {
-        fixture(Scheme::Https, "/account", req, &format!("HTTP/1.1 200 OK\nContent-Type: application/json\n{resp}"), "{}")
-            .run("cacheable-credentials")
+        fixture(
+            Scheme::Https,
+            "/account",
+            req,
+            &format!("HTTP/1.1 200 OK\nContent-Type: application/json\n{resp}"),
+            "{}",
+        )
+        .run("cacheable-credentials")
     }
 
     #[test]
     fn cacheable() {
-        let public = run("Authorization: Bearer x", "Cache-Control: public, max-age=600");
-        assert_eq!((public[0].param.as_deref(), public[0].severity), (Some("cacheable"), Severity::Low));
-        assert_eq!(run("Cookie: sid=1", "Cache-Control: max-age=600")[0].param.as_deref(), Some("cacheable"));
+        let public = run(
+            "Authorization: Bearer x",
+            "Cache-Control: public, max-age=600",
+        );
+        assert_eq!(
+            (public[0].param.as_deref(), public[0].severity),
+            (Some("cacheable"), Severity::Low)
+        );
+        assert_eq!(
+            run("Cookie: sid=1", "Cache-Control: max-age=600")[0]
+                .param
+                .as_deref(),
+            Some("cacheable")
+        );
         let none = run("Cookie: sid=1", "X: y");
-        assert_eq!((none[0].param.as_deref(), none[0].severity), (Some("no-directives"), Severity::Info));
+        assert_eq!(
+            (none[0].param.as_deref(), none[0].severity),
+            (Some("no-directives"), Severity::Info)
+        );
         // Negative: private/no-store, no credentials, max-age with Authorization only, static content.
         assert!(run("Cookie: sid=1", "Cache-Control: private, max-age=600").is_empty());
         assert!(run("Cookie: sid=1", "Cache-Control: no-store").is_empty());
         assert!(run("", "Cache-Control: public, max-age=600").is_empty());
         assert!(run("Authorization: Bearer x", "Cache-Control: max-age=600").is_empty());
         assert!(run("Cookie: sid=1", "Pragma: no-cache").is_empty());
-        let css = fixture(Scheme::Https, "/a.css", "Cookie: a=1", "HTTP/1.1 200 OK\nContent-Type: text/css\nCache-Control: public, max-age=9", "a{}");
+        let css = fixture(
+            Scheme::Https,
+            "/a.css",
+            "Cookie: a=1",
+            "HTTP/1.1 200 OK\nContent-Type: text/css\nCache-Control: public, max-age=9",
+            "a{}",
+        );
         assert!(css.run("cacheable-credentials").is_empty());
     }
 }

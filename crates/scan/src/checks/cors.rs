@@ -29,17 +29,33 @@ fn cors(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
     let origin = ex.request.header("origin").map(|h| h.value.trim());
     let cross_site = origin.is_some_and(|o| !o.eq_ignore_ascii_case(&ex.origin()) && o != "null");
     let (title, severity, param) = if allow == "*" && credentials {
-        ("CORS allows any origin (*) with credentials", Severity::Low, "wildcard-credentials")
+        (
+            "CORS allows any origin (*) with credentials",
+            Severity::Low,
+            "wildcard-credentials",
+        )
     } else if allow == "*" {
         let authenticated = ex.request.has("cookie") || ex.request.has("authorization");
         if !authenticated {
             return;
         }
-        ("CORS allows any origin (*) on an authenticated response", Severity::Info, "wildcard")
+        (
+            "CORS allows any origin (*) on an authenticated response",
+            Severity::Info,
+            "wildcard",
+        )
     } else if allow.eq_ignore_ascii_case("null") && credentials {
-        ("CORS allows the null origin with credentials", Severity::Medium, "null-credentials")
+        (
+            "CORS allows the null origin with credentials",
+            Severity::Medium,
+            "null-credentials",
+        )
     } else if credentials && cross_site && origin.is_some_and(|o| o == allow) {
-        ("CORS reflects the request origin with credentials", Severity::Medium, "reflected-credentials")
+        (
+            "CORS reflects the request origin with credentials",
+            Severity::Medium,
+            "reflected-credentials",
+        )
     } else {
         return;
     };
@@ -56,7 +72,14 @@ mod tests {
     use crate::testing::fixture;
 
     fn run(req: &str, resp: &str) -> Vec<oxytalon_model::Issue> {
-        fixture(Scheme::Https, "/api", req, &format!("HTTP/1.1 200 OK\n{resp}"), "{}").run("cors")
+        fixture(
+            Scheme::Https,
+            "/api",
+            req,
+            &format!("HTTP/1.1 200 OK\n{resp}"),
+            "{}",
+        )
+        .run("cors")
     }
 
     #[test]
@@ -65,16 +88,31 @@ mod tests {
             "Origin: https://evil.test",
             "Access-Control-Allow-Origin: https://evil.test\nAccess-Control-Allow-Credentials: true",
         );
-        assert_eq!((r[0].param.as_deref(), r[0].severity), (Some("reflected-credentials"), Severity::Medium));
-        let null = run("Origin: null", "Access-Control-Allow-Origin: null\nAccess-Control-Allow-Credentials: true");
+        assert_eq!(
+            (r[0].param.as_deref(), r[0].severity),
+            (Some("reflected-credentials"), Severity::Medium)
+        );
+        let null = run(
+            "Origin: null",
+            "Access-Control-Allow-Origin: null\nAccess-Control-Allow-Credentials: true",
+        );
         assert_eq!(null[0].param.as_deref(), Some("null-credentials"));
-        let star = run("", "Access-Control-Allow-Origin: *\nAccess-Control-Allow-Credentials: true");
+        let star = run(
+            "",
+            "Access-Control-Allow-Origin: *\nAccess-Control-Allow-Credentials: true",
+        );
         assert_eq!(star[0].param.as_deref(), Some("wildcard-credentials"));
         let authed = run("Cookie: sid=1", "Access-Control-Allow-Origin: *");
         assert_eq!(authed[0].severity, Severity::Info);
         // Negatives: same origin, no credentials, public wildcard, no CORS.
         assert!(run("Origin: https://www.acme.test", "Access-Control-Allow-Origin: https://www.acme.test\nAccess-Control-Allow-Credentials: true").is_empty());
-        assert!(run("Origin: https://evil.test", "Access-Control-Allow-Origin: https://evil.test").is_empty());
+        assert!(
+            run(
+                "Origin: https://evil.test",
+                "Access-Control-Allow-Origin: https://evil.test"
+            )
+            .is_empty()
+        );
         assert!(run("", "Access-Control-Allow-Origin: *").is_empty());
         assert!(run("Origin: https://evil.test", "").is_empty());
         assert!(run("Origin: https://evil.test", "Access-Control-Allow-Origin: https://app.acme.test\nAccess-Control-Allow-Credentials: true").is_empty());

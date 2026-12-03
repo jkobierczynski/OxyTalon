@@ -19,7 +19,7 @@
 use std::net::IpAddr;
 
 use oxytalon_model::{
-    Confidence, Dedup, Evidence, EVIDENCE_MAX, Issue, Location, Scheme, Severity, clip,
+    Confidence, Dedup, EVIDENCE_MAX, Evidence, Issue, Location, Scheme, Severity, clip,
 };
 
 pub mod checks;
@@ -305,7 +305,13 @@ pub(crate) mod testing {
     }
 
     /// `req` and `resp` are heads with `\n` line ends (turned into CRLF).
-    pub fn fixture(scheme: Scheme, target: &str, req_headers: &str, resp: &str, body: &str) -> Fixture {
+    pub fn fixture(
+        scheme: Scheme,
+        target: &str,
+        req_headers: &str,
+        resp: &str,
+        body: &str,
+    ) -> Fixture {
         let crlf = |s: &str| s.replace('\n', "\r\n").into_bytes();
         Fixture {
             scheme,
@@ -337,7 +343,11 @@ pub(crate) mod testing {
             Exchange {
                 scheme: self.scheme,
                 host: &self.host,
-                port: if self.scheme == Scheme::Https { 443 } else { 80 },
+                port: if self.scheme == Scheme::Https {
+                    443
+                } else {
+                    80
+                },
                 ip: self.ip,
                 method: "GET",
                 target: &self.target,
@@ -405,7 +415,8 @@ mod tests {
         for c in &all {
             let i = c.info();
             assert!(
-                i.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                i.id.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
                 "{}",
                 i.id
             );

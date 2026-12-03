@@ -531,7 +531,11 @@ impl Store {
             .map_err(db_err)?;
         let rows = stmt
             .query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?, r.get::<_, i64>(2)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
             })
             .map_err(db_err)?;
         for row in rows {
@@ -693,7 +697,13 @@ mod tests {
         assert_eq!(d.occurrences[0].flow_id, 30);
         assert!(d.occurrences[0].evidence.is_none());
         assert_eq!(
-            d.occurrences.last().unwrap().evidence.as_ref().unwrap().flow_id,
+            d.occurrences
+                .last()
+                .unwrap()
+                .evidence
+                .as_ref()
+                .unwrap()
+                .flow_id,
             Some(1)
         );
         assert_eq!(d.finding.evidence.flow_id, Some(1));

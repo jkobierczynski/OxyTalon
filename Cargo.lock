@@ -3082,6 +3082,7 @@ dependencies = [
  "oxytalon-net",
  "oxytalon-proxy",
  "oxytalon-replay",
+ "oxytalon-scan",
  "oxytalon-store",
  "regex",
  "rustls",

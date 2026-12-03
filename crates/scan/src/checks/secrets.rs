@@ -34,7 +34,10 @@ pub(crate) const DEFS: &[Def] = &[
 fn secrets(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
     let r = &ex.response;
     let mut seen: Vec<&str> = Vec::new();
-    for (loc, bytes) in [(Location::ResponseHead, r.head), (Location::ResponseBody, r.body)] {
+    for (loc, bytes) in [
+        (Location::ResponseHead, r.head),
+        (Location::ResponseBody, r.body),
+    ] {
         for m in find_secrets(bytes) {
             if seen.contains(&m.kind.kind) {
                 continue;
@@ -53,7 +56,10 @@ fn secrets(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
 
 fn jwts(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
     let r = &ex.response;
-    for (loc, bytes) in [(Location::ResponseHead, r.head), (Location::ResponseBody, r.body)] {
+    for (loc, bytes) in [
+        (Location::ResponseHead, r.head),
+        (Location::ResponseBody, r.body),
+    ] {
         if let Some((start, end)) = find_jwts(bytes).into_iter().next() {
             let mut i = info.issue(
                 format!("{} in response", JWT_KIND.label),
@@ -87,29 +93,57 @@ mod tests {
         let body = format!(
             "{{\"aws\":\"{key}\",\"gh\":\"{gh}\",\"pem\":\"-----BEGIN RSA PRIVATE KEY-----\\nMIIEowIBAAKCAQEA\\n-----END RSA PRIVATE KEY-----\"}}"
         );
-        let i = https("HTTP/1.1 200 OK\nContent-Type: application/json", &body).run("secret-in-response");
+        let i = https("HTTP/1.1 200 OK\nContent-Type: application/json", &body)
+            .run("secret-in-response");
         let kinds: Vec<_> = i.iter().map(|i| i.param.as_deref().unwrap()).collect();
         assert_eq!(kinds, ["private-key", "aws-access-key-id", "github-token"]);
         assert_eq!(i[0].severity, Severity::High);
         assert_eq!(i[1].severity, Severity::Medium);
         for issue in &i {
             let e = &issue.evidence.excerpt;
-            assert!(!e.contains(key) && !e.contains(gh) && !e.contains("MIIEow"), "{e}");
-            assert!(e.contains("[redacted") || e.contains("[key material redacted]"), "{e}");
+            assert!(
+                !e.contains(key) && !e.contains(gh) && !e.contains("MIIEow"),
+                "{e}"
+            );
+            assert!(
+                e.contains("[redacted") || e.contains("[key material redacted]"),
+                "{e}"
+            );
         }
         // In a header too.
-        let h = https(&format!("HTTP/1.1 200 OK\nX-Debug-Key: {key}"), "").run("secret-in-response");
-        assert_eq!(h[0].evidence.location, oxytalon_model::Location::ResponseHead);
-        assert!(https("HTTP/1.1 200 OK", "AKIA and ghp_ and sk_test_123").run("secret-in-response").is_empty());
+        let h =
+            https(&format!("HTTP/1.1 200 OK\nX-Debug-Key: {key}"), "").run("secret-in-response");
+        assert_eq!(
+            h[0].evidence.location,
+            oxytalon_model::Location::ResponseHead
+        );
+        assert!(
+            https("HTTP/1.1 200 OK", "AKIA and ghp_ and sk_test_123")
+                .run("secret-in-response")
+                .is_empty()
+        );
     }
 
     #[test]
     fn jwts() {
         let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
-        let i = https("HTTP/1.1 200 OK", &format!("{{\"token\":\"{jwt}\"}}")).run("jwt-in-response");
+        let i =
+            https("HTTP/1.1 200 OK", &format!("{{\"token\":\"{jwt}\"}}")).run("jwt-in-response");
         assert_eq!(i.len(), 1);
-        assert!(!i[0].evidence.excerpt.contains("dozjg"), "{}", i[0].evidence.excerpt);
-        assert!(i[0].evidence.excerpt.contains("eyJhbG...[redacted"), "{}", i[0].evidence.excerpt);
-        assert!(https("HTTP/1.1 200 OK", "eyJ not a token").run("jwt-in-response").is_empty());
+        assert!(
+            !i[0].evidence.excerpt.contains("dozjg"),
+            "{}",
+            i[0].evidence.excerpt
+        );
+        assert!(
+            i[0].evidence.excerpt.contains("eyJhbG...[redacted"),
+            "{}",
+            i[0].evidence.excerpt
+        );
+        assert!(
+            https("HTTP/1.1 200 OK", "eyJ not a token")
+                .run("jwt-in-response")
+                .is_empty()
+        );
     }
 }

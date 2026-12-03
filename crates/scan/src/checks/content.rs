@@ -47,7 +47,10 @@ fn mixed(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
     let body = ex.response.body;
     let mut seen = [false, false];
     for c in re.captures_iter(body) {
-        let tag = c.get(1).map(|m| m.as_bytes().to_ascii_lowercase()).unwrap_or_default();
+        let tag = c
+            .get(1)
+            .map(|m| m.as_bytes().to_ascii_lowercase())
+            .unwrap_or_default();
         let active = !matches!(tag.as_slice(), b"img" | b"audio" | b"video" | b"source");
         let slot = usize::from(active);
         if seen[slot] {
@@ -104,13 +107,31 @@ mod tests {
         let body = r#"<img src="http://cdn.test/a.png"><script SRC='http://cdn.test/x.js'></script><img src=http://cdn.test/b.png>"#;
         let i = https(HTML, body).run("mixed-content");
         assert_eq!(i.len(), 2);
-        assert_eq!((i[0].param.as_deref(), i[0].severity), (Some("passive"), Severity::Low));
-        assert_eq!((i[1].param.as_deref(), i[1].severity), (Some("active"), Severity::Medium));
-        let form = https(HTML, r#"<form method=post action="http://x.test/login">"#).run("mixed-content");
+        assert_eq!(
+            (i[0].param.as_deref(), i[0].severity),
+            (Some("passive"), Severity::Low)
+        );
+        assert_eq!(
+            (i[1].param.as_deref(), i[1].severity),
+            (Some("active"), Severity::Medium)
+        );
+        let form =
+            https(HTML, r#"<form method=post action="http://x.test/login">"#).run("mixed-content");
         assert_eq!(form[0].param.as_deref(), Some("active"));
         // Negative: links, HTTPS resources, plain-HTTP pages.
-        assert!(https(HTML, r#"<a href="http://x.test/">x</a><script src="https://x.test/a.js"></script>"#).run("mixed-content").is_empty());
-        assert!(fixture(Scheme::Http, "/", "", HTML, body).run("mixed-content").is_empty());
+        assert!(
+            https(
+                HTML,
+                r#"<a href="http://x.test/">x</a><script src="https://x.test/a.js"></script>"#
+            )
+            .run("mixed-content")
+            .is_empty()
+        );
+        assert!(
+            fixture(Scheme::Http, "/", "", HTML, body)
+                .run("mixed-content")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -120,9 +141,21 @@ mod tests {
             "<h1>Directory listing for /</h1>",
             "<a href=\"/\">[To Parent Directory]</a>",
         ] {
-            assert_eq!(https(HTML, body).run("directory-listing").len(), 1, "{body}");
+            assert_eq!(
+                https(HTML, body).run("directory-listing").len(),
+                1,
+                "{body}"
+            );
         }
-        assert!(https(HTML, "<p>An index of our products</p>").run("directory-listing").is_empty());
-        assert!(https("HTTP/1.1 404 Not Found", "<title>Index of /x</title>").run("directory-listing").is_empty());
+        assert!(
+            https(HTML, "<p>An index of our products</p>")
+                .run("directory-listing")
+                .is_empty()
+        );
+        assert!(
+            https("HTTP/1.1 404 Not Found", "<title>Index of /x</title>")
+                .run("directory-listing")
+                .is_empty()
+        );
     }
 }

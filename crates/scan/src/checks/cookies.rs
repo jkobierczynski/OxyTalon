@@ -135,7 +135,13 @@ fn secure(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
     }
     for c in cookies(ex) {
         if c.attr("secure").is_none() {
-            push(info, &c, format!("Cookie {} without Secure", c.name), Severity::Low, out);
+            push(
+                info,
+                &c,
+                format!("Cookie {} without Secure", c.name),
+                Severity::Low,
+                out,
+            );
         }
     }
 }
@@ -148,7 +154,13 @@ fn httponly(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
             } else {
                 Severity::Info
             };
-            push(info, &c, format!("Cookie {} without HttpOnly", c.name), sev, out);
+            push(
+                info,
+                &c,
+                format!("Cookie {} without HttpOnly", c.name),
+                sev,
+                out,
+            );
         }
     }
 }
@@ -156,7 +168,13 @@ fn httponly(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
 fn samesite(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
     for c in cookies(ex) {
         match c.attr("samesite").map(str::to_ascii_lowercase).as_deref() {
-            None => push(info, &c, format!("Cookie {} without SameSite", c.name), Severity::Info, out),
+            None => push(
+                info,
+                &c,
+                format!("Cookie {} without SameSite", c.name),
+                Severity::Info,
+                out,
+            ),
             Some("none") if c.attr("secure").is_none() => push(
                 info,
                 &c,
@@ -184,18 +202,37 @@ mod tests {
         );
         let f = https(&resp, "");
         let s = f.run("cookie-secure");
-        assert_eq!(s.iter().map(|i| i.param.as_deref().unwrap()).collect::<Vec<_>>(), ["SESSIONID", "track"]);
+        assert_eq!(
+            s.iter()
+                .map(|i| i.param.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            ["SESSIONID", "track"]
+        );
         // The value never appears in evidence.
-        assert!(!s[0].evidence.excerpt.contains(SID), "{}", s[0].evidence.excerpt);
-        assert!(s[0].evidence.excerpt.starts_with("Set-Cookie: SESSIONID=01...[redacted, 32 chars]; Path=/"));
+        assert!(
+            !s[0].evidence.excerpt.contains(SID),
+            "{}",
+            s[0].evidence.excerpt
+        );
+        assert!(
+            s[0].evidence
+                .excerpt
+                .starts_with("Set-Cookie: SESSIONID=01...[redacted, 32 chars]; Path=/")
+        );
         let h = f.run("cookie-httponly");
         assert_eq!(h.len(), 2);
         assert_eq!(h[0].severity, Severity::Low, "session cookie");
         assert_eq!(h[1].severity, Severity::Info, "other cookie");
         let ss = f.run("cookie-samesite");
         assert_eq!(ss.len(), 2);
-        assert_eq!((ss[0].param.as_deref(), ss[0].severity), (Some("SESSIONID"), Severity::Info));
-        assert_eq!((ss[1].param.as_deref(), ss[1].severity), (Some("track"), Severity::Low));
+        assert_eq!(
+            (ss[0].param.as_deref(), ss[0].severity),
+            (Some("SESSIONID"), Severity::Info)
+        );
+        assert_eq!(
+            (ss[1].param.as_deref(), ss[1].severity),
+            (Some("track"), Severity::Low)
+        );
     }
 
     #[test]
@@ -204,10 +241,30 @@ mod tests {
         for id in ["cookie-secure", "cookie-httponly", "cookie-samesite"] {
             assert!(https(good, "").run(id).is_empty(), "{id}");
             // Deletions are not judged.
-            assert!(https("HTTP/1.1 200 OK\nSet-Cookie: sid=; Max-Age=0", "").run(id).is_empty(), "{id}");
-            assert!(https("HTTP/1.1 200 OK\nSet-Cookie: sid=x; Max-Age=0", "").run(id).is_empty(), "{id}");
+            assert!(
+                https("HTTP/1.1 200 OK\nSet-Cookie: sid=; Max-Age=0", "")
+                    .run(id)
+                    .is_empty(),
+                "{id}"
+            );
+            assert!(
+                https("HTTP/1.1 200 OK\nSet-Cookie: sid=x; Max-Age=0", "")
+                    .run(id)
+                    .is_empty(),
+                "{id}"
+            );
         }
         // Secure cannot be set over plain HTTP.
-        assert!(fixture(Scheme::Http, "/", "", "HTTP/1.1 200 OK\nSet-Cookie: sid=abc", "").run("cookie-secure").is_empty());
+        assert!(
+            fixture(
+                Scheme::Http,
+                "/",
+                "",
+                "HTTP/1.1 200 OK\nSet-Cookie: sid=abc",
+                ""
+            )
+            .run("cookie-secure")
+            .is_empty()
+        );
     }
 }

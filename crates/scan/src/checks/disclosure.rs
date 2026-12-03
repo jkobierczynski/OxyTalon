@@ -80,16 +80,31 @@ fn banner(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
             continue;
         }
         let mut i = info.issue(
-            format!("{} header discloses {}", h.name, if versioned { "a version" } else { "the technology" }),
+            format!(
+                "{} header discloses {}",
+                h.name,
+                if versioned {
+                    "a version"
+                } else {
+                    "the technology"
+                }
+            ),
             header_evidence(Location::ResponseHead, h),
         );
-        i.severity = if versioned { Severity::Low } else { Severity::Info };
+        i.severity = if versioned {
+            Severity::Low
+        } else {
+            Severity::Info
+        };
         i.param = Some(name.to_string());
         out.push(i);
     }
 }
 
-fn regex(cell: &'static OnceLock<Vec<(&'static str, Regex)>>, src: &[(&'static str, &str)]) -> &'static [(&'static str, Regex)] {
+fn regex(
+    cell: &'static OnceLock<Vec<(&'static str, Regex)>>,
+    src: &[(&'static str, &str)],
+) -> &'static [(&'static str, Regex)] {
     cell.get_or_init(|| {
         src.iter()
             .map(|(k, p)| (*k, Regex::new(p).expect("valid pattern")))
@@ -98,12 +113,27 @@ fn regex(cell: &'static OnceLock<Vec<(&'static str, Regex)>>, src: &[(&'static s
 }
 
 const TRACES: &[(&str, &str)] = &[
-    ("java", r"(?m-u)^\s*at [A-Za-z_$][\w$]*(?:\.[\w$<>]+)+\((?:[\w$]+\.java:\d+|Native Method|Unknown Source)\)"),
-    ("dotnet", r"(?m-u)^\s*at [\w.`<>\[\],]+\(.*\) in .{1,300}:line \d+"),
+    (
+        "java",
+        r"(?m-u)^\s*at [A-Za-z_$][\w$]*(?:\.[\w$<>]+)+\((?:[\w$]+\.java:\d+|Native Method|Unknown Source)\)",
+    ),
+    (
+        "dotnet",
+        r"(?m-u)^\s*at [\w.`<>\[\],]+\(.*\) in .{1,300}:line \d+",
+    ),
     ("python", r"(?-u)Traceback \(most recent call last\):"),
-    ("php", r"(?-u)(?:Fatal error|Parse error|Warning|Notice|Deprecated)(?:</b>)?:\s.{0,500}? in (?:<b>)?(?:/|[A-Za-z]:\\)[^<\n]{1,300}?(?:</b>)? on line (?:<b>)?\d+"),
-    ("node", r"(?m-u)^\s*at (?:[\w.<>$\[\] ]+ \()?(?:/|[A-Za-z]:\\|node:|file://)[^()\n]{1,300}:\d+:\d+\)?\s*$"),
-    ("ruby", r"(?m-u)^\s*(?:from )?/[\w./-]{1,300}\.rb:\d+:in [`']"),
+    (
+        "php",
+        r"(?-u)(?:Fatal error|Parse error|Warning|Notice|Deprecated)(?:</b>)?:\s.{0,500}? in (?:<b>)?(?:/|[A-Za-z]:\\)[^<\n]{1,300}?(?:</b>)? on line (?:<b>)?\d+",
+    ),
+    (
+        "node",
+        r"(?m-u)^\s*at (?:[\w.<>$\[\] ]+ \()?(?:/|[A-Za-z]:\\|node:|file://)[^()\n]{1,300}:\d+:\d+\)?\s*$",
+    ),
+    (
+        "ruby",
+        r"(?m-u)^\s*(?:from )?/[\w./-]{1,300}\.rb:\d+:in [`']",
+    ),
     ("go", r"(?-u)goroutine \d+ \[running\]:"),
 ];
 
@@ -126,13 +156,31 @@ fn stack_trace(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
 }
 
 const DEBUG_PAGES: &[(&str, &str)] = &[
-    ("django", r"(?-u)You're seeing this error because you have <code>DEBUG = True</code>"),
-    ("werkzeug", r"(?-u)Werkzeug Debugger|The debugger caught an exception in your WSGI application"),
-    ("laravel", r"(?-u)Whoops! There was an error\.|window\.ignite|Illuminate\\[A-Za-z\\]+Exception"),
+    (
+        "django",
+        r"(?-u)You're seeing this error because you have <code>DEBUG = True</code>",
+    ),
+    (
+        "werkzeug",
+        r"(?-u)Werkzeug Debugger|The debugger caught an exception in your WSGI application",
+    ),
+    (
+        "laravel",
+        r"(?-u)Whoops! There was an error\.|window\.ignite|Illuminate\\[A-Za-z\\]+Exception",
+    ),
     ("rails", r"(?-u)Action Controller: Exception caught"),
-    ("aspnet", r"(?-u)Server Error in '[^']{0,200}' Application\."),
-    ("symfony", r#"(?-u)<div id="sfwdt[0-9a-f]*"|class="sf-toolbar"#),
-    ("phpinfo", r"(?-u)<title>phpinfo\(\)</title>|<h1 class=.p.>PHP Version \d"),
+    (
+        "aspnet",
+        r"(?-u)Server Error in '[^']{0,200}' Application\.",
+    ),
+    (
+        "symfony",
+        r#"(?-u)<div id="sfwdt[0-9a-f]*"|class="sf-toolbar"#,
+    ),
+    (
+        "phpinfo",
+        r"(?-u)<title>phpinfo\(\)</title>|<h1 class=.p.>PHP Version \d",
+    ),
 ];
 
 fn debug_page(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
@@ -173,7 +221,10 @@ fn find_private(bytes: &[u8]) -> Option<(usize, usize, Ipv4Addr)> {
         {
             continue;
         }
-        let Ok(ip) = std::str::from_utf8(m.as_bytes()).unwrap_or("").parse::<Ipv4Addr>() else {
+        let Ok(ip) = std::str::from_utf8(m.as_bytes())
+            .unwrap_or("")
+            .parse::<Ipv4Addr>()
+        else {
             continue;
         };
         if private_v4(ip) {
@@ -211,23 +262,51 @@ mod tests {
 
     #[test]
     fn banner() {
-        let f = https("HTTP/1.1 200 OK\nServer: Apache/2.4.41 (Ubuntu)\nX-Powered-By: Express", "");
+        let f = https(
+            "HTTP/1.1 200 OK\nServer: Apache/2.4.41 (Ubuntu)\nX-Powered-By: Express",
+            "",
+        );
         let i = f.run("server-banner");
         assert_eq!(i.len(), 2);
-        assert_eq!((i[0].param.as_deref(), i[0].severity), (Some("server"), Severity::Low));
-        assert_eq!((i[1].param.as_deref(), i[1].severity), (Some("x-powered-by"), Severity::Info));
-        assert!(https("HTTP/1.1 200 OK\nServer: nginx", "").run("server-banner").is_empty());
+        assert_eq!(
+            (i[0].param.as_deref(), i[0].severity),
+            (Some("server"), Severity::Low)
+        );
+        assert_eq!(
+            (i[1].param.as_deref(), i[1].severity),
+            (Some("x-powered-by"), Severity::Info)
+        );
+        assert!(
+            https("HTTP/1.1 200 OK\nServer: nginx", "")
+                .run("server-banner")
+                .is_empty()
+        );
         assert!(https("HTTP/1.1 200 OK", "").run("server-banner").is_empty());
     }
 
     #[test]
     fn stack_traces() {
         let cases = [
-            ("java", "java.lang.NullPointerException\n\tat com.acme.web.Login.check(Login.java:42)\n"),
-            ("dotnet", "System.NullReferenceException\n   at Acme.Web.Login.Check() in C:\\src\\Login.cs:line 42\n"),
-            ("python", "Traceback (most recent call last):\n  File \"app.py\", line 3"),
-            ("php", "<b>Fatal error</b>: Uncaught Error in <b>/var/www/html/index.php</b> on line <b>12</b>"),
-            ("node", "TypeError: x is undefined\n    at Object.<anonymous> (/srv/app/index.js:10:5)\n"),
+            (
+                "java",
+                "java.lang.NullPointerException\n\tat com.acme.web.Login.check(Login.java:42)\n",
+            ),
+            (
+                "dotnet",
+                "System.NullReferenceException\n   at Acme.Web.Login.Check() in C:\\src\\Login.cs:line 42\n",
+            ),
+            (
+                "python",
+                "Traceback (most recent call last):\n  File \"app.py\", line 3",
+            ),
+            (
+                "php",
+                "<b>Fatal error</b>: Uncaught Error in <b>/var/www/html/index.php</b> on line <b>12</b>",
+            ),
+            (
+                "node",
+                "TypeError: x is undefined\n    at Object.<anonymous> (/srv/app/index.js:10:5)\n",
+            ),
             ("ruby", "/app/controllers/login_controller.rb:12:in `check'"),
             ("go", "panic: boom\n\ngoroutine 1 [running]:\nmain.main()"),
         ];
@@ -237,15 +316,28 @@ mod tests {
             assert_eq!(i[0].param.as_deref(), Some(lang));
             assert!(i[0].evidence.start.is_some());
         }
-        for body in ["<p>at the office (call 555:12)</p>", "Traceback is a word", "Warning: low battery", "error at line 3"] {
-            assert!(https("HTTP/1.1 500 Error", body).run("stack-trace").is_empty(), "{body}");
+        for body in [
+            "<p>at the office (call 555:12)</p>",
+            "Traceback is a word",
+            "Warning: low battery",
+            "error at line 3",
+        ] {
+            assert!(
+                https("HTTP/1.1 500 Error", body)
+                    .run("stack-trace")
+                    .is_empty(),
+                "{body}"
+            );
         }
     }
 
     #[test]
     fn debug_pages() {
         let cases = [
-            ("django", "<p>You're seeing this error because you have <code>DEBUG = True</code> in your Django settings file.</p>"),
+            (
+                "django",
+                "<p>You're seeing this error because you have <code>DEBUG = True</code> in your Django settings file.</p>",
+            ),
             ("werkzeug", "<title>Werkzeug Debugger</title>"),
             ("aspnet", "<h1>Server Error in '/' Application.</h1>"),
             ("phpinfo", "<html><head><title>phpinfo()</title></head>"),
@@ -256,7 +348,11 @@ mod tests {
             assert_eq!(i.len(), 1, "{fw}");
             assert_eq!(i[0].param.as_deref(), Some(fw));
         }
-        assert!(https("HTTP/1.1 200 OK", "<p>We fixed DEBUG settings</p>").run("debug-page").is_empty());
+        assert!(
+            https("HTTP/1.1 200 OK", "<p>We fixed DEBUG settings</p>")
+                .run("debug-page")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -265,10 +361,22 @@ mod tests {
         assert_eq!(i.len(), 1);
         assert!(i[0].title.contains("10.1.2.3"));
         let body = https("HTTP/1.1 200 OK", "<!-- upstream 192.168.10.20 -->").run("internal-ip");
-        assert_eq!(body[0].evidence.location, oxytalon_model::Location::ResponseBody);
+        assert_eq!(
+            body[0].evidence.location,
+            oxytalon_model::Location::ResponseBody
+        );
         assert!(body[0].evidence.excerpt.contains("192.168.10.20"));
-        for b in ["version 1.10.0.1.2", "8.8.8.8", "172.32.0.1", "10.0.0.256", "v10.2.3.4.5"] {
-            assert!(https("HTTP/1.1 200 OK", b).run("internal-ip").is_empty(), "{b}");
+        for b in [
+            "version 1.10.0.1.2",
+            "8.8.8.8",
+            "172.32.0.1",
+            "10.0.0.256",
+            "v10.2.3.4.5",
+        ] {
+            assert!(
+                https("HTTP/1.1 200 OK", b).run("internal-ip").is_empty(),
+                "{b}"
+            );
         }
         // An internal target naturally shows internal addresses.
         let mut f = https("HTTP/1.1 200 OK", "10.1.2.3");

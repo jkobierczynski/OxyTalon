@@ -177,7 +177,10 @@ fn md_code(s: &str) -> String {
         }
     }
     let fence = "`".repeat((longest + 1).max(3));
-    let body: String = s.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect();
+    let body: String = s
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .collect();
     format!("{fence}text\n{body}\n{fence}")
 }
 
@@ -209,7 +212,9 @@ fn audit_line(a: &AuditCheck) -> String {
     } else {
         format!(
             "FAILED: {}",
-            a.error.as_deref().unwrap_or("the hash chain does not verify")
+            a.error
+                .as_deref()
+                .unwrap_or("the hash chain does not verify")
         )
     }
 }
@@ -232,15 +237,29 @@ fn markdown(r: &ReportInput) -> String {
     if let Some(ms) = r.engagement_opened_ms {
         let _ = writeln!(o, "| Engagement opened | {} |", utc(ms));
     }
-    let _ = writeln!(o, "| Generated | {} by {} |", utc(r.generated_ms), escape_md(&r.generated_by));
+    let _ = writeln!(
+        o,
+        "| Generated | {} by {} |",
+        utc(r.generated_ms),
+        escape_md(&r.generated_by)
+    );
     let _ = writeln!(o, "| Tool | OxyTalon {} |", escape_md(&r.tool_version));
     let _ = writeln!(o, "| Audit log | {} |", escape_md(&audit_line(&r.audit)));
     let _ = writeln!(
         o,
         "| Filters | {} |",
-        if r.filters.is_empty() { "none (all findings)".to_string() } else { escape_md(&r.filters.join("; ")) }
+        if r.filters.is_empty() {
+            "none (all findings)".to_string()
+        } else {
+            escape_md(&r.filters.join("; "))
+        }
     );
-    let _ = writeln!(o, "| Findings | {} ({}) |\n", r.findings.len(), summary_line(r));
+    let _ = writeln!(
+        o,
+        "| Findings | {} ({}) |\n",
+        r.findings.len(),
+        summary_line(r)
+    );
     let _ = writeln!(o, "## Scope\n");
     if r.scope.is_empty() {
         let _ = writeln!(o, "No scope recorded.\n");
@@ -248,7 +267,10 @@ fn markdown(r: &ReportInput) -> String {
     for line in &r.scope {
         let _ = writeln!(o, "- {}", escape_md(line));
     }
-    let _ = writeln!(o, "\n## Summary\n\n| # | Severity | Status | Finding | URL | Seen |\n| --- | --- | --- | --- | --- | --- |");
+    let _ = writeln!(
+        o,
+        "\n## Summary\n\n| # | Severity | Status | Finding | URL | Seen |\n| --- | --- | --- | --- | --- | --- |"
+    );
     for f in &r.findings {
         let _ = writeln!(
             o,
@@ -264,8 +286,21 @@ fn markdown(r: &ReportInput) -> String {
     let _ = writeln!(o, "\n## Findings\n");
     for f in &r.findings {
         let _ = writeln!(o, "### {}. {}\n", f.id, escape_md(&f.title));
-        let _ = writeln!(o, "- **Severity:** {} (confidence {})", f.severity.as_str(), f.confidence.as_str());
-        let _ = writeln!(o, "- **Status:** {}{}", status_label(f.status), f.status_by.as_deref().map(|b| format!(" (by {})", escape_md(b))).unwrap_or_default());
+        let _ = writeln!(
+            o,
+            "- **Severity:** {} (confidence {})",
+            f.severity.as_str(),
+            f.confidence.as_str()
+        );
+        let _ = writeln!(
+            o,
+            "- **Status:** {}{}",
+            status_label(f.status),
+            f.status_by
+                .as_deref()
+                .map(|b| format!(" (by {})", escape_md(b)))
+                .unwrap_or_default()
+        );
         if let Some(n) = &f.status_note {
             let _ = writeln!(o, "- **Note:** {}", escape_md(n));
         }
@@ -326,7 +361,11 @@ fn html(r: &ReportInput) -> String {
     if let Some(ms) = r.engagement_opened_ms {
         row(&mut o, "Engagement opened", &e(&utc(ms)));
     }
-    row(&mut o, "Generated", &e(&format!("{} by {}", utc(r.generated_ms), r.generated_by)));
+    row(
+        &mut o,
+        "Generated",
+        &e(&format!("{} by {}", utc(r.generated_ms), r.generated_by)),
+    );
     row(&mut o, "Tool", &e(&format!("OxyTalon {}", r.tool_version)));
     row(
         &mut o,
@@ -340,9 +379,17 @@ fn html(r: &ReportInput) -> String {
     row(
         &mut o,
         "Filters",
-        &e(&if r.filters.is_empty() { "none (all findings)".to_string() } else { r.filters.join("; ") }),
+        &e(&if r.filters.is_empty() {
+            "none (all findings)".to_string()
+        } else {
+            r.filters.join("; ")
+        }),
     );
-    row(&mut o, "Findings", &e(&format!("{} ({})", r.findings.len(), summary_line(r))));
+    row(
+        &mut o,
+        "Findings",
+        &e(&format!("{} ({})", r.findings.len(), summary_line(r))),
+    );
     let _ = writeln!(o, "</table>\n<h2>Scope</h2>");
     if r.scope.is_empty() {
         let _ = writeln!(o, "<p>No scope recorded.</p>");
@@ -382,10 +429,14 @@ fn html(r: &ReportInput) -> String {
         let dl = |o: &mut String, k: &str, v: String| {
             let _ = writeln!(o, "<dt>{}</dt><dd>{}</dd>", e(k), e(&v));
         };
-        dl(&mut o, "Status", match &f.status_by {
-            Some(b) => format!("{} (by {b})", status_label(f.status)),
-            None => status_label(f.status).to_string(),
-        });
+        dl(
+            &mut o,
+            "Status",
+            match &f.status_by {
+                Some(b) => format!("{} (by {b})", status_label(f.status)),
+                None => status_label(f.status).to_string(),
+            },
+        );
         if let Some(n) = &f.status_note {
             dl(&mut o, "Note", n.clone());
         }
@@ -414,7 +465,11 @@ fn html(r: &ReportInput) -> String {
             e(f.evidence.location.as_str()),
             e(&excerpt(f))
         );
-        let _ = writeln!(o, "<p><strong>Remediation:</strong> {}</p>\n</div>", e(&f.remediation));
+        let _ = writeln!(
+            o,
+            "<p><strong>Remediation:</strong> {}</p>\n</div>",
+            e(&f.remediation)
+        );
     }
     let _ = writeln!(o, "</body>\n</html>");
     o
@@ -612,7 +667,11 @@ mod tests {
             generated_ms: 1_796_300_000_000,
             generated_by: "user:t".into(),
             filters: vec![],
-            audit: AuditCheck { ok: true, entries: 12, error: None },
+            audit: AuditCheck {
+                ok: true,
+                entries: 12,
+                error: None,
+            },
             findings: vec![
                 finding(2, Severity::High, "secret-in-response"),
                 finding(1, Severity::Low, "hsts"),
@@ -635,19 +694,28 @@ mod tests {
         // Nothing from the data becomes markup: every tag is one of the
         // template's, and none carries an event handler.
         const TAGS: &[&str] = &[
-            "!doctype", "html", "head", "meta", "title", "style", "body", "h1", "h2", "h3", "table",
-            "tr", "th", "td", "ul", "li", "a", "span", "div", "dl", "dt", "dd", "p", "pre", "strong",
+            "!doctype", "html", "head", "meta", "title", "style", "body", "h1", "h2", "h3",
+            "table", "tr", "th", "td", "ul", "li", "a", "span", "div", "dl", "dt", "dd", "p",
+            "pre", "strong",
         ];
         for tag in h.split('<').skip(1) {
             let tag = &tag[..tag.find('>').expect("every < is a closed tag")];
-            let name = tag.trim_start_matches('/').split([' ', '>']).next().unwrap().to_ascii_lowercase();
+            let name = tag
+                .trim_start_matches('/')
+                .split([' ', '>'])
+                .next()
+                .unwrap()
+                .to_ascii_lowercase();
             assert!(TAGS.contains(&name.as_str()), "unexpected tag <{tag}>");
             assert!(
-                !tag.split_whitespace().any(|w| w.to_ascii_lowercase().starts_with("on") && w.contains('=')),
+                !tag.split_whitespace()
+                    .any(|w| w.to_ascii_lowercase().starts_with("on") && w.contains('=')),
                 "event handler in <{tag}>"
             );
         }
-        assert!(h.contains("&lt;script&gt;alert(1)&lt;/script&gt;&quot;&gt;&lt;img src=x onerror=alert(2)&gt;"));
+        assert!(h.contains(
+            "&lt;script&gt;alert(1)&lt;/script&gt;&quot;&gt;&lt;img src=x onerror=alert(2)&gt;"
+        ));
         // No external assets.
         for needle in ["src=\"http", "href=\"http", "<link", "@import", "url("] {
             assert!(!h.contains(needle), "{needle}");
@@ -712,23 +780,49 @@ mod tests {
         assert_eq!(rules.len(), 2, "one rule per check");
         for r in rules {
             assert!(r["id"].is_string(), "reportingDescriptor.id is required");
-            assert!(["none", "note", "warning", "error"].contains(&r["defaultConfiguration"]["level"].as_str().unwrap()));
+            assert!(
+                ["none", "note", "warning", "error"]
+                    .contains(&r["defaultConfiguration"]["level"].as_str().unwrap())
+            );
             assert!(r["shortDescription"]["text"].is_string());
         }
         let results = run["results"].as_array().unwrap();
         assert_eq!(results.len(), 3);
         for res in results {
-            assert!(res["message"]["text"].is_string(), "result.message.text is required");
+            assert!(
+                res["message"]["text"].is_string(),
+                "result.message.text is required"
+            );
             assert!(["none", "note", "warning", "error"].contains(&res["level"].as_str().unwrap()));
-            assert!(["notApplicable", "pass", "fail", "review", "open", "informational"].contains(&res["kind"].as_str().unwrap()));
+            assert!(
+                [
+                    "notApplicable",
+                    "pass",
+                    "fail",
+                    "review",
+                    "open",
+                    "informational"
+                ]
+                .contains(&res["kind"].as_str().unwrap())
+            );
             let idx = res["ruleIndex"].as_u64().unwrap() as usize;
-            assert_eq!(rules[idx]["id"], res["ruleId"], "ruleIndex points at ruleId");
+            assert_eq!(
+                rules[idx]["id"], res["ruleId"],
+                "ruleIndex points at ruleId"
+            );
             let loc = &res["locations"][0]["physicalLocation"];
             assert!(loc["artifactLocation"]["uri"].is_string());
-            assert!(!loc["region"]["snippet"]["text"].as_str().unwrap().contains("AKIAIOSFODNN7EXAMPLE"));
+            assert!(
+                !loc["region"]["snippet"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("AKIAIOSFODNN7EXAMPLE")
+            );
             let sup = &res["suppressions"][0];
             assert!(["inSource", "external"].contains(&sup["kind"].as_str().unwrap()));
-            assert!(["accepted", "underReview", "rejected"].contains(&sup["status"].as_str().unwrap()));
+            assert!(
+                ["accepted", "underReview", "rejected"].contains(&sup["status"].as_str().unwrap())
+            );
         }
         assert_eq!(results[0]["level"], "error");
         assert_eq!(results[1]["level"], "note");
@@ -739,8 +833,15 @@ mod tests {
     #[test]
     fn failed_audit_is_shown() {
         let mut i = input();
-        i.audit = AuditCheck { ok: false, entries: 0, error: Some("audit log chain breaks at entry 4".into()) };
-        assert!(render(&i, Format::Html).contains("<span class=\"bad\">FAILED: audit log chain breaks at entry 4</span>"));
+        i.audit = AuditCheck {
+            ok: false,
+            entries: 0,
+            error: Some("audit log chain breaks at entry 4".into()),
+        };
+        assert!(
+            render(&i, Format::Html)
+                .contains("<span class=\"bad\">FAILED: audit log chain breaks at entry 4</span>")
+        );
         assert!(render(&i, Format::Markdown).contains("FAILED: audit log chain breaks at entry 4"));
     }
 }

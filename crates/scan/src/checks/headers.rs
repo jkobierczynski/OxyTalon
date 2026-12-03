@@ -135,14 +135,20 @@ fn csp(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
     };
     let ev = || header_evidence(Location::ResponseHead, h);
     let Some(sources) = script_sources(&h.value) else {
-        let mut i = info.issue("CSP does not restrict scripts (no script-src or default-src)", ev());
+        let mut i = info.issue(
+            "CSP does not restrict scripts (no script-src or default-src)",
+            ev(),
+        );
         i.param = Some("no-script-src".into());
         out.push(i);
         return;
     };
     let has = |s: &str| sources.iter().any(|v| v == s);
     let nonce_or_hash = sources.iter().any(|v| {
-        v.starts_with("'nonce-") || v.starts_with("'sha256-") || v.starts_with("'sha384-") || v.starts_with("'sha512-")
+        v.starts_with("'nonce-")
+            || v.starts_with("'sha256-")
+            || v.starts_with("'sha384-")
+            || v.starts_with("'sha512-")
     });
     if has("'unsafe-inline'") && !nonce_or_hash && !has("'strict-dynamic'") {
         let mut i = info.issue("CSP allows inline scripts ('unsafe-inline')", ev());
@@ -159,7 +165,10 @@ fn csp(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
         .iter()
         .any(|v| matches!(v.as_str(), "*" | "http:" | "https:" | "data:"))
     {
-        let mut i = info.issue("CSP allows scripts from any host (wildcard or bare scheme)", ev());
+        let mut i = info.issue(
+            "CSP allows scripts from any host (wildcard or bare scheme)",
+            ev(),
+        );
         i.param = Some("wildcard".into());
         out.push(i);
     }
@@ -239,10 +248,12 @@ fn referrer(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
         .value
         .split(',')
         .map(|t| t.trim().to_ascii_lowercase())
-        .filter(|t| POLICIES.contains(&t.as_str()))
-        .next_back();
+        .rfind(|t| POLICIES.contains(&t.as_str()));
     let (title, severity) = match effective.as_deref() {
-        Some("unsafe-url") => ("Referrer-Policy unsafe-url sends full URLs cross-site", Severity::Low),
+        Some("unsafe-url") => (
+            "Referrer-Policy unsafe-url sends full URLs cross-site",
+            Severity::Low,
+        ),
         Some("no-referrer-when-downgrade") => (
             "Referrer-Policy no-referrer-when-downgrade sends full URLs cross-site",
             Severity::Info,
@@ -270,20 +281,38 @@ mod tests {
         assert_eq!(i.len(), 1);
         assert_eq!(i[0].title, "Strict-Transport-Security header missing");
         assert_eq!(i[0].evidence.excerpt, "HTTP/1.1 200 OK");
-        let weak = https(&format!("{HTML}\nStrict-Transport-Security: max-age=3600"), "").run("hsts");
+        let weak = https(
+            &format!("{HTML}\nStrict-Transport-Security: max-age=3600"),
+            "",
+        )
+        .run("hsts");
         assert_eq!(weak[0].severity, Severity::Info);
         assert_eq!(weak[0].param.as_deref(), Some("max-age"));
         assert!(weak[0].evidence.excerpt.contains("max-age=3600"));
         let zero = https(&format!("{HTML}\nStrict-Transport-Security: max-age=0"), "").run("hsts");
         assert_eq!(zero[0].severity, Severity::Low);
         // Negative: a good header; plain HTTP.
-        assert!(https(&format!("{HTML}\nStrict-Transport-Security: max-age=31536000; includeSubDomains"), "").run("hsts").is_empty());
-        assert!(fixture(Scheme::Http, "/", "", HTML, "").run("hsts").is_empty());
+        assert!(
+            https(
+                &format!("{HTML}\nStrict-Transport-Security: max-age=31536000; includeSubDomains"),
+                ""
+            )
+            .run("hsts")
+            .is_empty()
+        );
+        assert!(
+            fixture(Scheme::Http, "/", "", HTML, "")
+                .run("hsts")
+                .is_empty()
+        );
     }
 
     #[test]
     fn csp() {
-        assert_eq!(https(HTML, "<p>").run("csp")[0].title, "Content-Security-Policy header missing");
+        assert_eq!(
+            https(HTML, "<p>").run("csp")[0].title,
+            "Content-Security-Policy header missing"
+        );
         let weak = https(
             &format!("{HTML}\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:"),
             "",
@@ -291,46 +320,128 @@ mod tests {
         .run("csp");
         let params: Vec<_> = weak.iter().map(|i| i.param.clone().unwrap()).collect();
         assert_eq!(params, ["unsafe-inline", "unsafe-eval", "wildcard"]);
-        let no_script = https(&format!("{HTML}\nContent-Security-Policy: frame-ancestors 'none'"), "").run("csp");
+        let no_script = https(
+            &format!("{HTML}\nContent-Security-Policy: frame-ancestors 'none'"),
+            "",
+        )
+        .run("csp");
         assert_eq!(no_script[0].param.as_deref(), Some("no-script-src"));
-        let ro = https(&format!("{HTML}\nContent-Security-Policy-Report-Only: default-src 'self'"), "").run("csp");
+        let ro = https(
+            &format!("{HTML}\nContent-Security-Policy-Report-Only: default-src 'self'"),
+            "",
+        )
+        .run("csp");
         assert_eq!(ro[0].param.as_deref(), Some("report-only"));
         // Negative: strict policy; inline with nonce; not HTML; 304.
-        assert!(https(&format!("{HTML}\nContent-Security-Policy: default-src 'self'"), "").run("csp").is_empty());
-        assert!(https(&format!("{HTML}\nContent-Security-Policy: script-src 'nonce-abc' 'unsafe-inline'"), "").run("csp").is_empty());
-        assert!(https("HTTP/1.1 200 OK\nContent-Type: application/json", "{}").run("csp").is_empty());
-        assert!(https("HTTP/1.1 304 Not Modified\nContent-Type: text/html", "").run("csp").is_empty());
+        assert!(
+            https(
+                &format!("{HTML}\nContent-Security-Policy: default-src 'self'"),
+                ""
+            )
+            .run("csp")
+            .is_empty()
+        );
+        assert!(
+            https(
+                &format!("{HTML}\nContent-Security-Policy: script-src 'nonce-abc' 'unsafe-inline'"),
+                ""
+            )
+            .run("csp")
+            .is_empty()
+        );
+        assert!(
+            https("HTTP/1.1 200 OK\nContent-Type: application/json", "{}")
+                .run("csp")
+                .is_empty()
+        );
+        assert!(
+            https("HTTP/1.1 304 Not Modified\nContent-Type: text/html", "")
+                .run("csp")
+                .is_empty()
+        );
     }
 
     #[test]
     fn xcto() {
-        assert_eq!(https("HTTP/1.1 200 OK", "x").run("x-content-type-options").len(), 1);
-        let wrong = https("HTTP/1.1 200 OK\nX-Content-Type-Options: sniff", "x").run("x-content-type-options");
+        assert_eq!(
+            https("HTTP/1.1 200 OK", "x")
+                .run("x-content-type-options")
+                .len(),
+            1
+        );
+        let wrong = https("HTTP/1.1 200 OK\nX-Content-Type-Options: sniff", "x")
+            .run("x-content-type-options");
         assert!(wrong[0].title.contains("not nosniff"));
-        assert!(https("HTTP/1.1 200 OK\nX-Content-Type-Options: NoSniff", "x").run("x-content-type-options").is_empty());
-        assert!(https("HTTP/1.1 204 No Content", "").run("x-content-type-options").is_empty());
-        assert!(https("HTTP/1.1 200 OK", "").run("x-content-type-options").is_empty());
+        assert!(
+            https("HTTP/1.1 200 OK\nX-Content-Type-Options: NoSniff", "x")
+                .run("x-content-type-options")
+                .is_empty()
+        );
+        assert!(
+            https("HTTP/1.1 204 No Content", "")
+                .run("x-content-type-options")
+                .is_empty()
+        );
+        assert!(
+            https("HTTP/1.1 200 OK", "")
+                .run("x-content-type-options")
+                .is_empty()
+        );
     }
 
     #[test]
     fn frames() {
         assert_eq!(https(HTML, "<p>").run("frame-protection").len(), 1);
-        let allow = https(&format!("{HTML}\nX-Frame-Options: ALLOW-FROM https://x.test"), "").run("frame-protection");
+        let allow = https(
+            &format!("{HTML}\nX-Frame-Options: ALLOW-FROM https://x.test"),
+            "",
+        )
+        .run("frame-protection");
         assert_eq!(allow[0].param.as_deref(), Some("x-frame-options"));
-        assert!(https(&format!("{HTML}\nX-Frame-Options: sameorigin"), "").run("frame-protection").is_empty());
-        assert!(https(&format!("{HTML}\nContent-Security-Policy: frame-ancestors 'none'"), "").run("frame-protection").is_empty());
-        assert!(https("HTTP/1.1 200 OK\nContent-Type: image/png", "x").run("frame-protection").is_empty());
+        assert!(
+            https(&format!("{HTML}\nX-Frame-Options: sameorigin"), "")
+                .run("frame-protection")
+                .is_empty()
+        );
+        assert!(
+            https(
+                &format!("{HTML}\nContent-Security-Policy: frame-ancestors 'none'"),
+                ""
+            )
+            .run("frame-protection")
+            .is_empty()
+        );
+        assert!(
+            https("HTTP/1.1 200 OK\nContent-Type: image/png", "x")
+                .run("frame-protection")
+                .is_empty()
+        );
     }
 
     #[test]
     fn referrer() {
         let missing = https(HTML, "<p>").run("referrer-policy");
         assert_eq!(missing[0].severity, Severity::Info);
-        let unsafe_url = https(&format!("{HTML}\nReferrer-Policy: no-referrer, unsafe-url"), "").run("referrer-policy");
+        let unsafe_url = https(
+            &format!("{HTML}\nReferrer-Policy: no-referrer, unsafe-url"),
+            "",
+        )
+        .run("referrer-policy");
         assert_eq!(unsafe_url[0].severity, Severity::Low);
         assert_eq!(unsafe_url[0].param.as_deref(), Some("unsafe-url"));
         // The last valid token counts; unknown tokens are skipped.
-        assert!(https(&format!("{HTML}\nReferrer-Policy: unsafe-url, strict-origin, bogus"), "").run("referrer-policy").is_empty());
-        assert!(https("HTTP/1.1 200 OK\nContent-Type: text/css", "a{}").run("referrer-policy").is_empty());
+        assert!(
+            https(
+                &format!("{HTML}\nReferrer-Policy: unsafe-url, strict-origin, bogus"),
+                ""
+            )
+            .run("referrer-policy")
+            .is_empty()
+        );
+        assert!(
+            https("HTTP/1.1 200 OK\nContent-Type: text/css", "a{}")
+                .run("referrer-policy")
+                .is_empty()
+        );
     }
 }
