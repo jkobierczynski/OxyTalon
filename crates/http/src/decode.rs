@@ -236,17 +236,40 @@ fn undo_chain(d: &mut Decoded, chain: &[String], limits: &DecodeLimits) {
 
 /// Codings this build can undo.
 pub fn is_supported(coding: &str) -> bool {
-    matches!(coding, "identity")
+    matches!(coding, "identity" | "gzip" | "deflate" | "br" | "zstd")
 }
 
 fn undo_one(coding: &str, input: &[u8], limits: &DecodeLimits) -> Result<Step, String> {
-    let _ = (input, limits);
-    Err(format!("no decoder for {coding} in this build"))
+    let max = limits.max_decoded;
+    Ok(match coding {
+        "gzip" => read_capped(flate2::read::MultiGzDecoder::new(input), max),
+        "deflate" => {
+            // `deflate` means zlib (RFC 9110), but raw DEFLATE is common.
+            if is_zlib(input) {
+                read_capped(flate2::read::ZlibDecoder::new(input), max)
+            } else {
+                read_capped(flate2::read::DeflateDecoder::new(input), max)
+            }
+        }
+        "br" => read_capped(
+            brotli_decompressor::Decompressor::new(input, READ_CHUNK),
+            max,
+        ),
+        "zstd" => match ruzstd::decoding::StreamingDecoder::new(input) {
+            Ok(d) => read_capped(d, max),
+            Err(e) => return Err(e.to_string()),
+        },
+        _ => return Err(format!("no decoder for {coding}")),
+    })
+}
+
+/// A zlib header: compression method 8 and a valid check value.
+fn is_zlib(b: &[u8]) -> bool {
+    b.len() >= 2 && b[0] & 0x0f == 8 && (u16::from(b[0]) << 8 | u16::from(b[1])) % 31 == 0
 }
 
 /// Read `r` to the end, at most `limit` bytes. I/O errors end the read: an
 /// unexpected end of input marks it incomplete, anything else is corrupt data.
-#[allow(dead_code)]
 fn read_capped(mut r: impl Read, limit: usize) -> Step {
     let mut out = Vec::new();
     let mut buf = vec![0u8; READ_CHUNK];
@@ -495,5 +518,222 @@ mod tests {
         assert!(s.limited);
         let s = read_capped(&[7u8; 10][..], 10);
         assert!(!s.limited && s.out.len() == 10);
+    }
+
+    use crate::stored;
+    use std::io::Write;
+
+    const TEXT: &[u8] = b"<html>the quick brown fox, the secret password</html>\n";
+
+    /// Real compression (flate2's encoder), not only stored blocks.
+    fn gzip_real(data: &[u8]) -> Vec<u8> {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    }
+
+    fn zlib_real(data: &[u8]) -> Vec<u8> {
+        let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    }
+
+    fn raw_deflate_real(data: &[u8]) -> Vec<u8> {
+        let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    }
+
+    #[test]
+    fn every_encoding() {
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("gzip", stored::gzip(TEXT)),
+            ("gzip", gzip_real(TEXT)),
+            ("x-gzip", gzip_real(TEXT)),
+            ("GZIP", gzip_real(TEXT)),
+            ("deflate", stored::zlib(TEXT)),
+            ("deflate", zlib_real(TEXT)),
+            ("deflate", stored::deflate_raw(TEXT)),
+            ("deflate", raw_deflate_real(TEXT)),
+            ("br", stored::brotli(TEXT)),
+            ("zstd", stored::zstd(TEXT)),
+            ("zstd", stored::zstd_rle(b'z', 5)),
+            ("identity", TEXT.to_vec()),
+        ];
+        for (coding, bytes) in cases {
+            let d = decode(&[coding], &bytes, &L).unwrap_or_else(|e| panic!("{coding}: {e}"));
+            let want: &[u8] = if bytes.len() < 20 && coding == "zstd" {
+                b"zzzzz"
+            } else {
+                TEXT
+            };
+            assert_eq!(d.body, want, "{coding}");
+            assert!(
+                d.complete && !d.limited && d.notes.is_empty(),
+                "{coding}: {d:?}"
+            );
+            let canonical = super::canonical(coding);
+            if canonical == "identity" {
+                assert!(d.undone.is_empty());
+            } else {
+                assert_eq!(d.undone, [canonical], "{coding}");
+            }
+        }
+        // Several gzip members are one body.
+        let two = [gzip_real(b"one "), gzip_real(b"two")].concat();
+        assert_eq!(decode(&["gzip"], &two, &L).unwrap().body, b"one two");
+        // Large inputs span several stored blocks / meta-blocks.
+        let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        for (c, b) in [
+            ("gzip", stored::gzip(&big)),
+            ("br", stored::brotli(&big)),
+            ("zstd", stored::zstd(&big)),
+        ] {
+            assert_eq!(decode(&[c], &b, &L).unwrap().body, big, "{c}");
+        }
+    }
+
+    #[test]
+    fn chains_undo_in_reverse_order() {
+        // `gzip, br`: gzipped first, then brotli.
+        let wire = stored::brotli(&gzip_real(TEXT));
+        let d = decode(&["gzip", "br"], &wire, &L).unwrap();
+        assert_eq!(d.body, TEXT);
+        assert_eq!(d.undone, ["br", "gzip"]);
+        let wire = stored::zstd(&stored::zlib(&stored::gzip(TEXT)));
+        let d = decode(&["gzip", "identity", "deflate", "zstd"], &wire, &L).unwrap();
+        assert_eq!(d.body, TEXT);
+        assert_eq!(d.undone, ["zstd", "deflate", "gzip"]);
+        // Inside an unknown coding: the outer layers are undone, the rest stays.
+        let wire = gzip_real(b"opaque");
+        let d = decode(&["snappy", "gzip"], &wire, &L).unwrap();
+        assert_eq!(
+            (d.body.as_slice(), d.undone.as_slice()),
+            (&b"opaque"[..], &["gzip".to_string()][..])
+        );
+        assert_eq!(d.remaining, ["snappy"]);
+        assert!(d.notes[0].contains("snappy"));
+        // Chunked framing first, then the content codings, from a head.
+        let br = stored::brotli(TEXT);
+        let mut body = format!("{:x}\r\n", br.len()).into_bytes();
+        body.extend_from_slice(&br);
+        body.extend_from_slice(b"\r\n0\r\n\r\n");
+        let head = b"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let d = decode_message(head, &body, false, &L);
+        assert_eq!(d.body, TEXT);
+        assert_eq!(d.undone, ["chunked", "br"]);
+        // A transfer coding before chunked is undone too.
+        let gz = gzip_real(TEXT);
+        body = [
+            format!("{:x}\r\n", gz.len()).into_bytes(),
+            gz,
+            b"\r\n0\r\n\r\n".to_vec(),
+        ]
+        .concat();
+        let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n";
+        let d = decode_message(head, &body, false, &L);
+        assert_eq!(d.body, TEXT);
+        assert_eq!(d.undone, ["chunked", "gzip"]);
+        // HTTP/2: content coding only.
+        let d = decode_message(
+            b":status: 200\r\ncontent-encoding: gzip\r\n\r\n",
+            &gzip_real(TEXT),
+            false,
+            &L,
+        );
+        assert_eq!(d.body, TEXT);
+    }
+
+    #[test]
+    fn corrupt_data_is_reported() {
+        for (c, junk) in [
+            ("gzip", &b"\x1f\x8b\x08\x00garbage garbage"[..]),
+            ("gzip", b"not gzip at all"),
+            ("deflate", b"\xff\xff\xff\xff\xff"),
+            ("br", b"\xff\xff\xff\xff\xff\xff\xff\xff"),
+            ("zstd", b"not zstd"),
+        ] {
+            match decode(&[c], junk, &L) {
+                Err(DecodeError::Corrupt { coding, .. }) => assert_eq!(coding, c),
+                Ok(d) => assert!(!d.complete && !d.notes.is_empty(), "{c}: {d:?}"),
+                Err(e) => panic!("{c}: {e}"),
+            }
+        }
+        // A bad CRC after good data: the data is kept, the error noted.
+        let mut gz = stored::gzip(TEXT);
+        let n = gz.len();
+        gz[n - 6] ^= 0xff;
+        let d = decode(&["gzip"], &gz, &L).unwrap();
+        assert_eq!(d.body, TEXT);
+        assert!(
+            !d.complete && d.notes[0].contains("corrupt"),
+            "{:?}",
+            d.notes
+        );
+        // decode_message never fails: the raw body is kept with the reason.
+        let head = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n";
+        let d = decode_message(head, b"plain text", false, &L);
+        assert_eq!(d.body, b"plain text");
+        assert!(!d.changed() && d.remaining == ["gzip"] && !d.notes.is_empty());
+    }
+
+    /// Small inputs that expand past the cap stop at the cap.
+    #[test]
+    fn bombs_stop_at_the_limit() {
+        let cap = DecodeLimits {
+            max_decoded: 1 << 20,
+        };
+        let zeros = vec![0u8; 64 << 20];
+        let gz = gzip_real(&zeros);
+        assert!(gz.len() < 100 << 10, "{}", gz.len());
+        let zst = stored::zstd_rle(0, 64 << 20);
+        assert!(zst.len() < 4096, "{}", zst.len());
+        // A chain where only the inner layer explodes.
+        let br = stored::brotli(&gz);
+        for (chain, wire) in [
+            (&["gzip"][..], &gz),
+            (&["zstd"], &zst),
+            (&["gzip", "br"], &br),
+        ] {
+            let d = decode(chain, wire, &cap).unwrap();
+            assert_eq!(d.body.len(), cap.max_decoded, "{chain:?}");
+            assert!(d.limited && !d.complete, "{chain:?}");
+            assert!(
+                d.notes.iter().any(|n| n.contains("decode limit")),
+                "{:?}",
+                d.notes
+            );
+        }
+        // The default limit is 10 MiB.
+        let d = decode(&["zstd"], &zst, &DecodeLimits::default()).unwrap();
+        assert_eq!(d.body.len(), DECODE_LIMIT);
+    }
+
+    /// A body cut at the capture limit decodes as far as it goes.
+    #[test]
+    fn truncated_input_decodes_partially() {
+        let text: Vec<u8> = (0..200_000u32)
+            .flat_map(|i| format!("line {i}\n").into_bytes())
+            .collect();
+        for (c, full) in [
+            ("gzip", gzip_real(&text)),
+            ("gzip", stored::gzip(&text)),
+            ("deflate", zlib_real(&text)),
+            ("br", stored::brotli(&text)),
+            ("zstd", stored::zstd(&text)),
+        ] {
+            let cut = &full[..full.len() / 2];
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Encoding: {c}\r\n\r\n");
+            let d = decode_message(head.as_bytes(), cut, true, &L);
+            assert!(!d.complete, "{c}");
+            assert!(d.changed(), "{c}: {d:?}");
+            assert!(
+                !d.body.is_empty() && d.body.len() < text.len(),
+                "{c}: {}",
+                d.body.len()
+            );
+            assert!(text.starts_with(&d.body), "{c}: decoded prefix");
+            assert!(!d.notes.is_empty(), "{c}");
+        }
     }
 }

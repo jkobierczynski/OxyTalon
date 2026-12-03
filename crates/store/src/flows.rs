@@ -1729,7 +1729,7 @@ mod tests {
         assert_eq!(ids(&r, "secret"), [1, 3, 5], "full-text index");
         assert_eq!(ids(&r, "resp.body~\"hidden word\""), [2, 4]);
         assert_eq!(ids(&r, "hidden"), [2, 4]);
-        assert_eq!(ids(&r, "plain"), [6]);
+        assert_eq!(ids(&r, "\"plain words\""), [6]);
         // Reindexing gives the same columns as storing fresh.
         let fresh = s.insert_flow(&flows[1]).unwrap();
         let cols = |id: i64| -> (Option<i64>, Option<String>, Option<String>, bool) {

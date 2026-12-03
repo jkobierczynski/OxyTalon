@@ -439,7 +439,10 @@ fn decoded_bodies_through_the_client_layer() {
     });
     let port = gzip_origin();
     let resp = get(&proxy, port, "/gz");
-    assert!(!String::from_utf8_lossy(&resp).contains("decoded for"));
+    // The client gets the gzip stream as the origin sent it.
+    let resp_text = String::from_utf8_lossy(&resp);
+    assert!(resp_text.contains("Content-Encoding: gzip"), "{resp_text}");
+    assert!(resp.windows(2).any(|w| w == b"\x1f\x8b"));
 
     h.history.reset("path:/gz", false);
     let id = h.wait("flow listed", |h, _| h.history.rows.front().map(|r| r.id));

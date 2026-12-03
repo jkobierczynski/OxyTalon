@@ -27,6 +27,10 @@ h2 = "0.4"
 # Request and response types used by h2's API.
 http = "1"
 lz4_flex = "0.14"
+# Decoded bodies (approved 2026-12-03): gzip/deflate/zlib, br and zstd decoders, pure Rust.
+brotli-decompressor = "6"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+ruzstd = "0.9"
 # Match-and-replace patterns (approved for phase 2): linear-time matching on bytes.
 regex = "1"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
