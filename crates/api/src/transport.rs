@@ -1,0 +1,367 @@
+//! The control channel transport, and the only place it is chosen.
+//!
+//! `serve`/`serve_engine` and `connect` are the only users. Each transport is
+//! a private module with the same listener/connector pair:
+//!
+//! - `check_endpoint(project)`: fail early (before the engine opens) if the
+//!   project cannot have this endpoint;
+//! - `bind(project) -> Listener`, then `Listener::incoming()`: a stream of
+//!   accepted connections (`AsyncRead + AsyncWrite + tonic Connected`); the
+//!   endpoint is cleaned up when the stream is dropped;
+//! - `dial(project)`: one client connection.
+//!
+//! Today that is a Unix socket on Unix and a named pipe on Windows, both
+//! reachable only from this machine and only by the project owner (plus the
+//! machine's administrators); see the platform notes below. A further
+//! transport (for example a remote daemon) is added here, selected in this
+//! module, without changing `serve`, `connect` or their callers.
+
+use std::path::{Path, PathBuf};
+
+use oxytalon_model::Error;
+#[cfg(windows)]
+use oxytalon_model::ErrorCode;
+use sha2::{Digest, Sha256};
+
+/// Where a project's daemon listens on Unix.
+pub fn socket_path(project: &Path) -> PathBuf {
+    project.join("run").join("daemon.sock")
+}
+
+/// The named pipe a project's daemon listens on under Windows:
+/// `\\.\pipe\oxytalon-<first 16 hex digits of SHA-256(path)>`. `project` must
+/// be canonical (`std::fs::canonicalize`), so every spelling of the same
+/// directory gives the same name and two projects never share one.
+pub fn pipe_name(project: &Path) -> String {
+    let digest = Sha256::digest(project.as_os_str().as_encoded_bytes());
+    let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!(r"\\.\pipe\oxytalon-{hash}")
+}
+
+/// A human-readable name of the local endpoint, for logs and messages.
+pub(crate) fn describe(project: &Path) -> String {
+    #[cfg(windows)]
+    {
+        match std::fs::canonicalize(project) {
+            Ok(p) => pipe_name(&p),
+            Err(_) => format!("named pipe of {}", project.display()),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        socket_path(project).display().to_string()
+    }
+}
+
+#[cfg(unix)]
+pub(crate) use unix::*;
+#[cfg(windows)]
+pub(crate) use windows::*;
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+
+    /// Access control: the socket is created mode 0600 in `run/` (0700), so
+    /// only its owner (and root) can connect. That is why a local caller is
+    /// treated as the project owner.
+    pub(crate) struct Listener {
+        listener: tokio::net::UnixListener,
+        path: PathBuf,
+    }
+
+    pub(crate) fn check_endpoint(project: &Path) -> Result<(), Error> {
+        let sock = socket_path(project);
+        if sock.as_os_str().len() > 100 {
+            return Err(Error::invalid(format!(
+                "socket path {} is too long for a Unix socket; use a shorter project path",
+                sock.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Bind the project's socket. The caller holds the project lock, so a
+    /// socket file left behind by a crash is safe to remove.
+    pub(crate) fn bind(project: &Path) -> Result<Listener, Error> {
+        use std::os::unix::fs::PermissionsExt;
+
+        check_endpoint(project)?;
+        let sock = socket_path(project);
+        if sock.exists() {
+            std::fs::remove_file(&sock)
+                .map_err(|e| Error::internal(format!("stale socket: {e}")))?;
+        }
+        let listener = tokio::net::UnixListener::bind(&sock)
+            .map_err(|e| Error::internal(format!("{}: {e}", sock.display())))?;
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| Error::internal(format!("{}: {e}", sock.display())))?;
+        Ok(Listener {
+            listener,
+            path: sock,
+        })
+    }
+
+    impl Listener {
+        pub(crate) fn incoming(self) -> Incoming {
+            Incoming {
+                stream: tokio_stream::wrappers::UnixListenerStream::new(self.listener),
+                path: self.path,
+            }
+        }
+    }
+
+    /// The accepted connections; removes the socket file when dropped.
+    pub(crate) struct Incoming {
+        stream: tokio_stream::wrappers::UnixListenerStream,
+        path: PathBuf,
+    }
+
+    impl tokio_stream::Stream for Incoming {
+        type Item = std::io::Result<tokio::net::UnixStream>;
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            std::pin::Pin::new(&mut self.stream).poll_next(cx)
+        }
+    }
+
+    impl Drop for Incoming {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    pub(crate) async fn dial(project: &Path) -> std::io::Result<tokio::net::UnixStream> {
+        tokio::net::UnixStream::connect(socket_path(project)).await
+    }
+}
+
+/// Access control on Windows. The pipe is created without a security
+/// descriptor, so it gets the default one. Measured on a `windows-latest`
+/// runner (3 December 2026) for a pipe created by a plain user:
+///
+/// ```text
+/// D:(A;;FR;;;WD)(A;;FR;;;AN)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;<owner SID>)
+/// ```
+///
+/// That matches the CreateNamedPipeW documentation: full control for SYSTEM,
+/// administrators and the creator, read for Everyone and anonymous. (An
+/// elevated creator is not listed; its token's owner is Administrators.)
+///
+/// - Only the owner, administrators and SYSTEM can open the pipe for writing,
+///   and every gRPC call writes. A second, non-admin local user was refused
+///   (`InOut` and `Out`: access denied). This matches the Unix socket (owner
+///   and root), so a local caller is treated as the project owner.
+/// - **Not owner-only for read**: anyone local could open it read-only (that
+///   user's `In` open succeeded). Each client gets its own instance, so such a
+///   client sees only the HTTP/2 preface the server sends on that instance,
+///   never another client's traffic, but it can hold instances open (local
+///   denial of service). The fix is an explicit DACL such as
+///   `D:P(A;;GA;;;<owner SID>)(A;;GA;;;SY)`, which needs `unsafe` Win32 calls
+///   (or a reviewed crate wrapping them); see the README.
+/// - `reject_remote_clients(true)`: never reachable over the network (SMB).
+/// - `first_pipe_instance(true)`: if another process holds the name, the
+///   daemon refuses to start instead of joining that pipe. Later instances
+///   are created before the previous one is handed to tonic, so the name
+///   does not lapse while the daemon runs. Another user cannot add instances
+///   to our pipe: that needs `FILE_CREATE_PIPE_INSTANCE`, which only the
+///   full-control entries grant.
+/// - Not covered: a pipe created under this name by another local user
+///   *before* the daemon starts. The daemon then fails to start (`Conflict`),
+///   but `connect` would talk to that pipe. Closing this needs a server-owner
+///   check in the client (`GetNamedPipeServerProcessId`), also `unsafe`.
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use std::time::Duration;
+
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+    use tokio::net::windows::named_pipe::{
+        ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+    };
+    use tokio::sync::mpsc;
+
+    /// `ERROR_PIPE_BUSY`: every instance is in use; another will be ready soon.
+    const ERROR_PIPE_BUSY: i32 = 231;
+
+    pub(crate) struct Listener {
+        name: String,
+        first: NamedPipeServer,
+    }
+
+    pub(crate) fn check_endpoint(_project: &Path) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn canonical_pipe_name(project: &Path) -> Result<String, Error> {
+        let project = std::fs::canonicalize(project)
+            .map_err(|e| Error::new(ErrorCode::NotFound, format!("{}: {e}", project.display())))?;
+        Ok(pipe_name(&project))
+    }
+
+    fn server_options() -> ServerOptions {
+        let mut o = ServerOptions::new();
+        o.reject_remote_clients(true);
+        o
+    }
+
+    /// Create the first instance of the project's pipe. Fails with
+    /// `Conflict` if any process already holds the name.
+    pub(crate) fn bind(project: &Path) -> Result<Listener, Error> {
+        let name = canonical_pipe_name(project)?;
+        let first = server_options()
+            .first_pipe_instance(true)
+            .create(&name)
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    Error::new(
+                        ErrorCode::Conflict,
+                        format!("named pipe {name} is already in use by another process"),
+                    )
+                } else {
+                    Error::internal(format!("{name}: {e}"))
+                }
+            })?;
+        Ok(Listener { name, first })
+    }
+
+    impl Listener {
+        /// Accept clients until the returned stream is dropped. One instance
+        /// is always waiting: the next one is created before a connected one
+        /// is handed over.
+        pub(crate) fn incoming(self) -> Incoming {
+            let (tx, rx) = mpsc::channel(4);
+            let Listener { name, first } = self;
+            let task = tokio::spawn(async move {
+                let mut waiting = Some(first);
+                loop {
+                    let server = match waiting.take() {
+                        Some(server) => server,
+                        // Creating the previous one failed (for example all
+                        // instances are in use): retry instead of stopping.
+                        None => match server_options().create(&name) {
+                            Ok(server) => server,
+                            Err(e) => {
+                                tracing::warn!(pipe = %name, error = %e, "cannot create pipe instance");
+                                tokio::select! {
+                                    _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
+                                    _ = tx.closed() => return,
+                                }
+                            }
+                        },
+                    };
+                    let connected = tokio::select! {
+                        r = server.connect() => r,
+                        _ = tx.closed() => return,
+                    };
+                    // The next instance first, so the name does not lapse.
+                    match server_options().create(&name) {
+                        Ok(next) => waiting = Some(next),
+                        Err(e) => {
+                            tracing::warn!(pipe = %name, error = %e, "cannot create pipe instance")
+                        }
+                    }
+                    match connected {
+                        Ok(()) => {
+                            if tx.send(Ok(Pipe(server))).await.is_err() {
+                                return;
+                            }
+                        }
+                        Err(e) => tracing::debug!(error = %e, "pipe client left before connecting"),
+                    }
+                }
+            });
+            Incoming {
+                rx: tokio_stream::wrappers::ReceiverStream::new(rx),
+                task,
+            }
+        }
+    }
+
+    /// The accepted connections; closes the waiting instance when dropped.
+    pub(crate) struct Incoming {
+        rx: tokio_stream::wrappers::ReceiverStream<std::io::Result<Pipe>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl tokio_stream::Stream for Incoming {
+        type Item = std::io::Result<Pipe>;
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Pin::new(&mut self.rx).poll_next(cx)
+        }
+    }
+
+    impl Drop for Incoming {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    /// A connected server end, with the `Connected` impl tonic needs.
+    pub(crate) struct Pipe(NamedPipeServer);
+
+    impl tonic::transport::server::Connected for Pipe {
+        type ConnectInfo = ();
+        fn connect_info(&self) -> Self::ConnectInfo {}
+    }
+
+    impl AsyncRead for Pipe {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for Pipe {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, buf)
+        }
+        fn poll_write_vectored(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bufs: &[std::io::IoSlice<'_>],
+        ) -> Poll<std::io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write_vectored(cx, bufs)
+        }
+        fn is_write_vectored(&self) -> bool {
+            self.0.is_write_vectored()
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+
+    /// Open the project's pipe. Tokio's client defaults ask for
+    /// `SECURITY_IDENTIFICATION`, so the server cannot impersonate the caller.
+    pub(crate) async fn dial(project: &Path) -> std::io::Result<NamedPipeClient> {
+        let name = canonical_pipe_name(project)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.message))?;
+        let mut busy = 0;
+        loop {
+            match ClientOptions::new().open(&name) {
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && busy < 100 => {
+                    busy += 1;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                r => return r,
+            }
+        }
+    }
+}

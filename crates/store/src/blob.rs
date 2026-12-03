@@ -64,9 +64,14 @@ impl BlobStore {
             .into_inner()
             .map_err(|e| io("write", e.into_error()))?;
         tmp.as_file().sync_data().map_err(|e| io("sync", e))?;
-        // Content-addressed: if another writer won the race, its file has the same bytes.
-        tmp.persist(&path).map_err(|e| io("rename", e.error))?;
-        Ok(hash)
+        // Content-addressed: if another writer won the race, its file has the
+        // same bytes. Windows cannot replace a file that is open (a reader, or
+        // that writer), so a failed rename onto an existing blob is fine too.
+        match tmp.persist(&path) {
+            Ok(_) => Ok(hash),
+            Err(_) if path.exists() => Ok(hash),
+            Err(e) => Err(io("rename", e.error)),
+        }
     }
 
     /// Read a blob and check it against its name.

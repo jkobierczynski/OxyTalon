@@ -1,3 +1,5 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Normalise text files to LF in the repository and check them out as LF on
+# every platform (Windows too, whatever core.autocrlf says): sources,
+# rustfmt checks and any byte-exact fixtures stay identical everywhere.
+* text=auto eol=lf
 *.sh text eol=lf
