@@ -19,6 +19,13 @@ service OxyTalon {
   // The append-only, hash-chained audit log.
   rpc Audit(AuditRequest) returns (AuditReply);
 
+  // The proxy listener. It listens on loopback unless allow_remote is set.
+  rpc StartProxy(StartProxyRequest) returns (ProxyStatusReply);
+  rpc StopProxy(StopProxyRequest) returns (ProxyStatusReply);
+  rpc ProxyStatus(ProxyStatusRequest) returns (ProxyStatusReply);
+  // The project CA certificate (PEM), to install in a browser or client.
+  rpc CaCertificate(CaCertificateRequest) returns (CaCertificateReply);
+
   // Live events from the daemon's event bus.
   rpc Subscribe(SubscribeRequest) returns (stream Event);
 
@@ -39,6 +46,8 @@ message StatusReply {
   int64 started_ms = 4;
   Scopes scope = 5;
   optional Engagement engagement = 6;
+  // Set when the proxy is running.
+  optional string proxy_listen = 7;
 }
 
 message Scopes {
@@ -142,6 +151,8 @@ message Event {
     // Sent when a slow subscriber missed events.
     Lagged lagged = 13;
     SystemScopeChanged system_scope_changed = 14;
+    ProxyStarted proxy_started = 20;
+    ProxyStopped proxy_stopped = 21;
     FlowRecorded flow_recorded = 15;
   }
 }
@@ -150,6 +161,23 @@ message WorkingScopeChanged {}
 // "absent", "present" or "unreadable".
 message SystemScopeChanged { string state = 1; }
 message ShuttingDown {}
+message ProxyStarted { string listen = 1; }
+message ProxyStopped {}
+
+message StartProxyRequest {
+  // "127.0.0.1:8080" when empty.
+  string listen = 1;
+  // Required to listen on a non-loopback address.
+  bool allow_remote = 2;
+}
+message StopProxyRequest {}
+message ProxyStatusRequest {}
+message ProxyStatusReply {
+  bool running = 1;
+  string listen = 2;
+}
+message CaCertificateRequest {}
+message CaCertificateReply { string pem = 1; }
 message Lagged { uint64 missed = 1; }
 // Text fields are cut to 2048 bytes.
 message FlowRecorded {

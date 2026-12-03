@@ -142,6 +142,20 @@ impl Connector {
         })
     }
 
+    /// Decide one already-resolved target against the live scope, without
+    /// resolving again. Used per request on an open connection, so a scope
+    /// change applies to the next request, and so path rules and the `Host`
+    /// header are checked too.
+    pub fn decide(&self, host: &str, ip: IpAddr, port: u16, path: Option<&str>) -> Decision {
+        let host = normalize_host(host);
+        self.scope.borrow().check(&Target {
+            host: &host,
+            ip,
+            port,
+            path,
+        })
+    }
+
     /// Connect to an in-scope address of `host`. Only addresses that passed the
     /// check are dialled; a name that resolves to both a public and a private
     /// address reaches only the public one.

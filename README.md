@@ -6,7 +6,7 @@ One long-running daemon owns all state and exposes one typed gRPC API. The CLI, 
 
 The full design is in [docs/design.md](docs/design.md).
 
-> **Status:** phase 0 ("Spine") of the [roadmap](docs/design.md#roadmap-and-open-questions). There is no proxy yet. What works today is the structure everything else builds on: project store, three-layer scope engine, scope-checked outbound connector, daemon, gRPC API over a Unix socket, CLI client with one-shot mode, event bus and a hash-chained audit log.
+> **Status:** phase 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) is in progress: the intercepting proxy works (HTTP/1.1, CONNECT with TLS interception, SOCKS5); flow history and HTTP/2 are being added. What works today is the structure everything else builds on: project store, three-layer scope engine, scope-checked outbound connector, daemon, gRPC API over a Unix socket, CLI client with one-shot mode, event bus and a hash-chained audit log.
 
 ## Build
 
@@ -28,6 +28,9 @@ oxytalon status                                 # starts the daemon if none is r
 oxytalon engagement new --name acme --allow '*.acme.test' --deny admin.acme.test
 oxytalon scope check https://www.acme.test/login   # per resolved address: allow or deny, and why
 oxytalon scope set-working --allow api.acme.test   # narrow focus; can never widen the engagement
+oxytalon proxy start                            # HTTP proxy, CONNECT and SOCKS5 on 127.0.0.1:8080
+oxytalon ca export --out ca.pem                 # trust this CA in the browser or client you test with
+curl -x http://127.0.0.1:8080 --cacert ca.pem https://www.acme.test/
 oxytalon events tail                            # live events, one JSON object per line
 oxytalon flows query 'status>=500'              # captured flows (see Flows below)
 oxytalon audit --verify                         # the engagement record, hash chain checked

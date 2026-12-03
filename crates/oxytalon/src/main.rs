@@ -75,6 +75,12 @@ enum Command {
     /// Live events.
     #[command(subcommand)]
     Events(EventsCmd),
+    /// The intercepting proxy (HTTP proxy, CONNECT and SOCKS5 on one port).
+    #[command(subcommand)]
+    Proxy(ProxyCmd),
+    /// The project certificate authority used for TLS interception.
+    #[command(subcommand)]
+    Ca(CaCmd),
     /// Captured flows: query, show and tail.
     #[command(subcommand)]
     Flows(FlowsCmd),
@@ -150,6 +156,33 @@ enum ScopeCmd {
     },
     /// Remove the working scope.
     ClearWorking,
+}
+
+#[derive(Subcommand)]
+enum ProxyCmd {
+    /// Start the proxy in the daemon.
+    Start {
+        /// Address to listen on.
+        #[arg(long, default_value = oxytalon_core::proxy::DEFAULT_LISTEN)]
+        listen: String,
+        /// Allow listening on a non-loopback address. Anyone who can reach it can
+        /// send traffic, within scope, through this project.
+        #[arg(long)]
+        allow_remote: bool,
+    },
+    /// Stop the proxy.
+    Stop,
+    /// Show whether the proxy is running and where.
+    Status,
+}
+
+#[derive(Subcommand)]
+enum CaCmd {
+    /// Print the CA certificate (PEM), or write it to a file.
+    Export {
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -303,6 +336,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             | Command::Daemon
             | Command::Stop
             | Command::Events(_)
+            | Command::Proxy(ProxyCmd::Start { .. })
             | Command::Flows(FlowsCmd::Tail { .. })
     ) {
         return Err(Error::invalid(
@@ -446,6 +480,69 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 }
                 s.join("\n")
             });
+        }
+        Command::Proxy(ProxyCmd::Start {
+            listen,
+            allow_remote,
+        }) => {
+            let r = client()
+                .await?
+                .start_proxy(pb::StartProxyRequest {
+                    listen,
+                    allow_remote,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                format!(
+                    "proxy listening on {} (HTTP proxy, CONNECT and SOCKS5)\ntrust the CA from `oxytalon ca export` in the client",
+                    r.listen
+                )
+            });
+        }
+        Command::Proxy(ProxyCmd::Stop) => {
+            let r = client()
+                .await?
+                .stop_proxy(pb::StopProxyRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || "proxy stopped".into());
+        }
+        Command::Proxy(ProxyCmd::Status) => {
+            let r = client()
+                .await?
+                .proxy_status(pb::ProxyStatusRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                if r.running {
+                    format!("proxy listening on {}", r.listen)
+                } else {
+                    "proxy not running".into()
+                }
+            });
+        }
+        Command::Ca(CaCmd::Export { out: file }) => {
+            let r = client()
+                .await?
+                .ca_certificate(pb::CaCertificateRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            match file {
+                Some(path) => {
+                    std::fs::write(&path, &r.pem)
+                        .map_err(|e| Error::internal(format!("{}: {e}", path.display())))?;
+                    out.ok(&serde_json::json!({ "written": path }), || {
+                        format!("CA certificate written to {}", path.display())
+                    });
+                }
+                // The PEM itself, so it can be piped, even when stdout is not a terminal.
+                None => print!("{}", r.pem),
+            }
         }
         Command::Events(EventsCmd::Tail) => {
             let mut c = client().await?;
@@ -644,16 +741,21 @@ fn start_daemon(project: &Path) -> Result<(), Error> {
 }
 
 fn human_status(s: &pb::StatusReply) -> String {
+    let proxy = match &s.proxy_listen {
+        Some(l) => format!("listening on {l}"),
+        None => "not running".into(),
+    };
     let engagement = match &s.engagement {
         Some(e) => format!("{} \"{}\" (opened by {})", e.id, e.name, e.created_by),
         None => "none (no traffic is allowed until one is opened)".into(),
     };
     format!(
-        "oxytalon {} daemon pid {}\nproject     {}\nengagement  {}\n{}",
+        "oxytalon {} daemon pid {}\nproject     {}\nengagement  {}\nproxy       {}\n{}",
         s.version,
         s.pid,
         s.project,
         engagement,
+        proxy,
         human_scopes(&s.scope.clone().unwrap_or_default())
     )
 }

@@ -20,6 +20,8 @@ pub enum Origin {
     Agent(String),
     /// The daemon itself (startup, migrations).
     System,
+    /// Traffic that arrived through a proxy listener (a browser or other client).
+    Proxy,
 }
 
 impl std::fmt::Display for Origin {
@@ -28,6 +30,7 @@ impl std::fmt::Display for Origin {
             Origin::User(n) => write!(f, "user:{n}"),
             Origin::Agent(n) => write!(f, "agent:{n}"),
             Origin::System => f.write_str("system"),
+            Origin::Proxy => f.write_str("proxy"),
         }
     }
 }

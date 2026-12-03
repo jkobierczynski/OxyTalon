@@ -1,0 +1,18 @@
+[package]
+name = "oxytalon-http"
+description = "OxyTalon HTTP/1.x codec: raw and parsed views, framing, anomaly reporting"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+oxytalon-model.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
