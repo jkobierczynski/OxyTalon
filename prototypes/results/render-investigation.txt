@@ -1,0 +1,16 @@
+Render-cost investigation (release builds, Xvfb + Mesa llvmpipe, 4 vCPU, no GPU).
+Same 18 s scroll benchmark as *-bench-*.txt; only the varied setting differs.
+
+egui default (wgpu Vulkan llvmpipe):
+  steady mean 40.12 ms, idle mean 41.30 ms, process CPU 306% of one core
+  App::ui mean 0.27 ms; eframe frame cpu_usage (ui + tessellate + submit) mean 1.50 ms
+  -> about 38 ms of each frame is llvmpipe executing egui-wgpu's draw/present.
+egui present mode AutoNoVsync: steady mean 39.76 ms, idle 40.89 ms (no change)
+egui dithering off:            steady mean 39.32 ms, idle 41.35 ms (no change)
+egui WGPU_BACKEND=gl (llvmpipe GL): steady mean 43.84 ms, idle 44.25 ms
+
+iced ICED_BACKEND=wgpu (the default choice; Vulkan llvmpipe):
+  same as iced-bench-*.txt (~8 ms per frame, 209% CPU)
+iced ICED_BACKEND=tiny-skia (CPU rasteriser, no GPU driver loaded):
+  steady mean 47.58 ms (21 fps); idle frames skipped by damage tracking (0.2 ms)
+  RSS 29 MB (vs ~180 MB with wgpu on llvmpipe), CPU 106% of one core

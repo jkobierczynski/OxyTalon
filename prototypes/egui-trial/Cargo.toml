@@ -1,0 +1,16 @@
+[package]
+name = "egui-trial"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+eframe = "0.38"
+trial-data = { path = "../trial-data" }
+
+# Own workspace: not a member of the main OxyTalon workspace, not built by CI.
+[workspace]
+
+[profile.release]
+codegen-units = 4

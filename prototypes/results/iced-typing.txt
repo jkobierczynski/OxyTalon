@@ -1,0 +1,5 @@
+262523 bytes in the editor
+iced-typing: wall 8.0s cpu 21.6s (269% of one core) rss 238964 KiB peak 238964 KiB
+  big-idle frames   146  mean  18.27 ms ( 54.7 fps)  p50  17.80  p95  19.56  p99  20.58  max   81.54 ms  placeholder frames 0
+  typing frames   251  mean  20.03 ms ( 49.9 fps)  p50  19.98  p95  22.08  p99  22.92  max   24.76 ms  placeholder frames 0
+

@@ -1,0 +1,6 @@
+egui: wall 18.0s cpu 55.4s (307% of one core) rss 166984 KiB peak 166984 KiB
+  steady frames   150  mean  39.76 ms ( 25.2 fps)  p50  38.88  p95  43.36  p99  49.37  max   59.53 ms  placeholder frames 1  fill p50 105 ms max 105 ms (n=1)
+  jump   frames   152  mean  39.50 ms ( 25.3 fps)  p50  40.81  p95  42.79  p99  43.09  max   44.58 ms  placeholder frames 24  fill p50 40 ms max 43 ms (n=24)
+  idle   frames    48  mean  41.59 ms ( 24.0 fps)  p50  41.41  p95  43.23  p99  44.29  max   44.29 ms  placeholder frames 0
+  resize frames   104  mean  38.55 ms ( 25.9 fps)  p50  38.44  p95  43.04  p99  44.73  max   44.91 ms  placeholder frames 0
+
