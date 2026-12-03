@@ -6,7 +6,7 @@ One long-running daemon owns all state and exposes one typed gRPC API. The CLI, 
 
 The full design is in [docs/design.md](docs/design.md).
 
-> **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Next is phase 2 (manual tools: intercept, replay, match-and-replace, desktop app).
+> **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) is under way: the hook pipeline with match-and-replace rules and the intercept queue is in; replay and the desktop app are next.
 
 ## Build
 
@@ -71,6 +71,44 @@ The same filter language is used by the CLI, the API (`QueryFlows`, `Subscribe`)
 - Body and head searches use an SQLite FTS5 trigram index to narrow and then check the stored bytes, so results are exact. Bodies are searched as captured: chunked framing and gzip are not undone yet.
 - A syntax error names its position: `invalid query at position 16: unknown field "hots"`.
 
+### Hook pipeline
+
+Every proxied request passes, before it is sent, and every response, before it reaches the client, through ordered stages: **match-and-replace**, then **intercept**. Scope is checked before the stages run and again on what they produce, as it is at that moment: no rule or edit can send a request to an out-of-scope host (a changed `Host` header, `:authority` or absolute-form target is refused with a 403 and recorded).
+
+Stages see HTTP/1.x messages as the exact bytes (bodies as on the wire, chunked framing and content coding in place) and HTTP/2 messages as a rendered header block (`:method: GET` lines, pseudo-headers first) plus the DATA payload; an edited HTTP/2 head is parsed back into headers. Bodies a stage needs are buffered up to 10 MiB; a larger body is forwarded unmodified and the flow notes that it was not processed. When a stage changes a message, the flow keeps both: `flows show` lists the hooks that ran, and `--raw original-request` / `--raw original-response` give the message as received.
+
+### Match and replace
+
+Rules are stored in the project and apply in order to every message of their direction:
+
+```
+oxytalon rules add --name ua --part header --header User-Agent --regex --match '^.*$' --replace 'oxytalon'
+oxytalon rules add --name unhide --direction response --part body --match 'display:none' --replace '' \
+    --update-content-length --filter 'host:*.acme.test'
+oxytalon rules add --name drop-csp --direction response --part header-line --regex --match '(?i)^content-security-policy:.*' --replace ''
+oxytalon rules list
+oxytalon rules edit 2 --replace 'display:block'      # options not given keep their value
+oxytalon rules disable 2 / enable 2 / move 3 1 / rm 3
+```
+
+Parts: `start-line` (HTTP/2: each pseudo-header line), `header` (the value of `--header`), `header-line` (each `Name: value` line; replaced by nothing it is removed), `head` (the head without its final empty line; `--regex --match '$' --replace '\r\nX-Added: 1'` adds a header) and `body`. Patterns are literal unless `--regex` (`regex` crate syntax, linear time; `$1` and `${name}` in the replacement). `--filter` takes a flow query, evaluated on the message in flight. `--update-content-length` sets `Content-Length` to the new body length after a change.
+
+### Intercept
+
+Off when the daemon starts. When on, matching requests (and with `--responses`, responses) wait in a queue until someone forwards or drops them, from the CLI, the desktop app or an agent; every client sees the queue live through `InterceptHeld` and `InterceptReleased` events. Holding one message never blocks other connections or other HTTP/2 streams.
+
+```
+oxytalon intercept on 'host:api.acme.test AND method:POST' [--responses]
+oxytalon intercept list                               # held messages, oldest first
+oxytalon intercept show 7 --raw > req.txt             # exactly the bytes that would be sent
+oxytalon intercept forward 7                          # unchanged
+oxytalon intercept forward 7 --raw req.txt --update-content-length   # edited (`-` reads stdin)
+oxytalon intercept drop 7                             # the proxy answers the client with a 403
+oxytalon intercept off
+```
+
+Turning intercept off forwards everything held, unchanged; so does stopping the daemon (it waits up to 5 s for those exchanges to finish). A held HTTP/2 stream that its client resets leaves the queue; an HTTP/1.1 client that disconnects is noticed when its message is released. An edited forward changes what was sent, so it is recorded on the flow (original and sent request) and in the audit log as `intercept.forward_edited` with the actor and the flow id; plain forwards and drops are audited as `intercept.forward` and `intercept.drop`. Intercept settings are not saved: every daemon starts with intercept off.
+
 For CI and containers, `--oneshot` runs the engine inside the CLI process for one command and exits, with the same API and the same checks: `oxytalon --oneshot scope check https://www.acme.test`. Only one engine (daemon or one-shot) can own a project at a time.
 
 Every command prints a JSON envelope when stdout is not a terminal (or with `--json`): `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. Exit codes: `0` success, `1` error, `2` invalid arguments, `3` not found, `4` out of scope.
@@ -107,8 +145,8 @@ Scope file format (`--scope-file`, `-` for stdin):
 | --- | --- |
 | `crates/model` | Scope, origin and error types. No I/O. |
 | `crates/net` | The one outbound connector: resolve, check scope per address, dial only checked addresses. |
-| `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language. |
-| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries. Knows nothing about interfaces. |
+| `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language (in SQL and in memory), match-and-replace rules. |
+| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue). Knows nothing about interfaces. |
 | `crates/api` | gRPC schema (`proto/`), server on a Unix socket, client. Translation only. |
 | `crates/oxytalon` | The binary: daemon and CLI. |
 
