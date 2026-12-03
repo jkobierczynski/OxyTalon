@@ -1290,8 +1290,9 @@ mod tests {
         flows.push(f);
         let mut f = flow("ch.test", "/", Some(200), Some(("text/plain", b"")));
         let m = f.response.as_mut().unwrap();
-        m.head = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n"
-            .to_vec();
+        m.head =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n"
+                .to_vec();
         m.body = b"4\r\npass\r\n4\r\nword\r\n0\r\n\r\n".to_vec();
         flows.push(f);
         let mut f = flow("br.test", "/", Some(200), Some(("application/json", b"")));
@@ -1641,12 +1642,18 @@ mod tests {
     #[test]
     fn reindex_decodes_flows_stored_before_migration_5() {
         let (_dir, mut s) = store();
-        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let head =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n";
         let chunked = b"3\r\nsec\r\n3\r\nret\r\n0\r\n\r\n";
         let gz = oxytalon_http::stored::gzip(b"gzipped hidden word");
         let mut flows = Vec::new();
         for i in 0..5 {
-            let mut f = flow("old.test", &format!("/{i}"), Some(200), Some(("text/plain", b"")));
+            let mut f = flow(
+                "old.test",
+                &format!("/{i}"),
+                Some(200),
+                Some(("text/plain", b"")),
+            );
             let r = f.response.as_mut().unwrap();
             if i % 2 == 0 {
                 r.head = head.as_bytes().to_vec();
@@ -1659,7 +1666,12 @@ mod tests {
             flows.push(f);
         }
         // A plain flow: nothing to decode, its index entry stays.
-        flows.push(flow("old.test", "/plain", Some(200), Some(("text/plain", b"plain words"))));
+        flows.push(flow(
+            "old.test",
+            "/plain",
+            Some(200),
+            Some(("text/plain", b"plain words")),
+        ));
         for f in &flows {
             let id = s.insert_flow(f).unwrap();
             // Put the row back in its pre-migration state: no decoded
@@ -1669,9 +1681,11 @@ mod tests {
                 || resp.head.windows(7).any(|w| w == b"chunked");
             let new_text = s
                 .conn
-                .query_row("SELECT resp_body_indexed FROM flows WHERE id = ?1", [id.0], |r| {
-                    r.get::<_, bool>(0)
-                })
+                .query_row(
+                    "SELECT resp_body_indexed FROM flows WHERE id = ?1",
+                    [id.0],
+                    |r| r.get::<_, bool>(0),
+                )
                 .unwrap()
                 .then(|| {
                     String::from_utf8_lossy(&search_body(resp, &DecodeLimits::default()).body)
