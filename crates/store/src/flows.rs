@@ -1280,6 +1280,29 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n\r\n"
                 .to_vec();
         flows.push(f);
+        // 9: a gzip response that decodes; 10: chunked, the word split
+        // across chunks; 11: br in a chunked response.
+        let mut f = flow("gz.test", "/ok", Some(200), Some(("text/html", b"")));
+        let m = f.response.as_mut().unwrap();
+        m.head = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n\r\n"
+            .to_vec();
+        m.body = oxytalon_http::stored::gzip(b"<p>secret password here</p>");
+        flows.push(f);
+        let mut f = flow("ch.test", "/", Some(200), Some(("text/plain", b"")));
+        let m = f.response.as_mut().unwrap();
+        m.head = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+        m.body = b"4\r\npass\r\n4\r\nword\r\n0\r\n\r\n".to_vec();
+        flows.push(f);
+        let mut f = flow("br.test", "/", Some(200), Some(("application/json", b"")));
+        let m = f.response.as_mut().unwrap();
+        m.head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: br\r\nTransfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+        let br = oxytalon_http::stored::brotli(b"{\"token\":\"Brotli-Token\"}");
+        m.body = format!("{:x}\r\n", br.len()).into_bytes();
+        m.body.extend_from_slice(&br);
+        m.body.extend_from_slice(b"\r\n0\r\n\r\n");
+        flows.push(f);
         let mut s = s;
         for f in &flows[6..] {
             s.insert_flow(f).unwrap();
@@ -1371,6 +1394,14 @@ mod tests {
             "resp.body~\"stack trace\" OR error~timeout",
             "NOT (resp.body~stack OR host:*.acme.test)",
             "NOT (NOT status=200 OR NOT words)",
+            "resp.body~password",
+            "resp.body~\"secret password\"",
+            "resp.body!~password",
+            "password",
+            "resp.body~pass",
+            "brotli-token",
+            "resp.body~brotli",
+            "resp.body~\"\\\"token\"",
         ];
         for q in queries {
             let parsed = Query::parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
@@ -1561,6 +1592,142 @@ mod tests {
         assert!(f.truncated);
         assert!(f.target.len() <= SUMMARY_TEXT_MAX && f.target.starts_with("/é"));
         assert_eq!(r.flow(1).unwrap().target, target);
+    }
+
+    /// Encoded bodies are searched decoded, by `resp.body~` and bare words,
+    /// and the raw bytes stay what is stored.
+    #[test]
+    fn encoded_bodies_are_searched_decoded() {
+        use oxytalon_http::stored;
+        let (_dir, mut s) = store();
+        let page = b"<html>the admin password is hunter2</html>";
+        let mut ids_by = Vec::new();
+        for (enc, body) in [
+            ("gzip", stored::gzip(page)),
+            ("x-gzip", stored::gzip(page)),
+            ("deflate", stored::zlib(page)),
+            ("br", stored::brotli(page)),
+            ("zstd", stored::zstd(page)),
+            ("gzip, br", stored::brotli(&stored::gzip(page))),
+        ] {
+            let mut f = flow("enc.test", "/", Some(200), Some(("text/html", b"")));
+            let r = f.response.as_mut().unwrap();
+            r.head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: {enc}\r\n\r\n"
+            )
+            .into_bytes();
+            r.body = body;
+            let id = s.insert_flow(&f).unwrap();
+            ids_by.push((enc, id.0, f));
+        }
+        let r = s.flow_reader().unwrap();
+        let all: Vec<i64> = ids_by.iter().map(|(_, id, _)| *id).collect();
+        assert_eq!(ids(&r, "resp.body~hunter2"), all);
+        assert_eq!(ids(&r, "\"admin password\""), all, "full-text index");
+        assert!(ids(&r, "resp.body!~hunter2").is_empty());
+        // The stored body is still the raw, encoded one.
+        for (enc, id, f) in &ids_by {
+            let got = r.flow(*id).unwrap().response.unwrap();
+            assert_eq!(
+                r.body(got.body_hash.as_deref()).unwrap(),
+                f.response.as_ref().unwrap().body,
+                "{enc}"
+            );
+        }
+    }
+
+    /// Flows stored before decoded search are decoded by `reindex_decoded`,
+    /// in bounded batches, and their full-text entries replaced.
+    #[test]
+    fn reindex_decodes_flows_stored_before_migration_5() {
+        let (_dir, mut s) = store();
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let chunked = b"3\r\nsec\r\n3\r\nret\r\n0\r\n\r\n";
+        let gz = oxytalon_http::stored::gzip(b"gzipped hidden word");
+        let mut flows = Vec::new();
+        for i in 0..5 {
+            let mut f = flow("old.test", &format!("/{i}"), Some(200), Some(("text/plain", b"")));
+            let r = f.response.as_mut().unwrap();
+            if i % 2 == 0 {
+                r.head = head.as_bytes().to_vec();
+                r.body = chunked.to_vec();
+            } else {
+                r.head = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\n\r\n"
+                    .to_vec();
+                r.body = gz.clone();
+            }
+            flows.push(f);
+        }
+        // A plain flow: nothing to decode, its index entry stays.
+        flows.push(flow("old.test", "/plain", Some(200), Some(("text/plain", b"plain words"))));
+        for f in &flows {
+            let id = s.insert_flow(f).unwrap();
+            // Put the row back in its pre-migration state: no decoded
+            // columns, indexed (or not) on the raw bytes as before.
+            let resp = f.response.as_ref().unwrap();
+            let old_indexed = !resp.head.windows(8).any(|w| w == b"Encoding")
+                || resp.head.windows(7).any(|w| w == b"chunked");
+            let new_text = s
+                .conn
+                .query_row("SELECT resp_body_indexed FROM flows WHERE id = ?1", [id.0], |r| {
+                    r.get::<_, bool>(0)
+                })
+                .unwrap()
+                .then(|| {
+                    String::from_utf8_lossy(&search_body(resp, &DecodeLimits::default()).body)
+                        .into_owned()
+                });
+            let old_text = old_indexed.then(|| String::from_utf8_lossy(&resp.body).into_owned());
+            let req_head = String::from_utf8_lossy(&f.request.head).into_owned();
+            let resp_head = String::from_utf8_lossy(&resp.head).into_owned();
+            s.conn
+                .execute(
+                    "INSERT INTO flows_fts (flows_fts, rowid, host, target, req_head, resp_head, req_body, resp_body) VALUES ('delete', ?1, ?2, ?3, ?4, ?5, NULL, ?6)",
+                    params![id.0, f.host, f.target, req_head, resp_head, new_text],
+                )
+                .unwrap();
+            s.conn
+                .execute(
+                    "INSERT INTO flows_fts (rowid, host, target, req_head, resp_head, req_body, resp_body) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)",
+                    params![id.0, f.host, f.target, req_head, resp_head, old_text],
+                )
+                .unwrap();
+            s.conn
+                .execute(
+                    "UPDATE flows SET decoded = 0, resp_decoded_len = NULL, resp_decoded_hash = NULL, resp_decoding = NULL, resp_body_indexed = ?2 WHERE id = ?1",
+                    params![id.0, old_indexed],
+                )
+                .unwrap();
+        }
+        let r = s.flow_reader().unwrap();
+        // Before: the raw bytes are searched.
+        assert!(ids(&r, "resp.body~secret").is_empty());
+        assert!(ids(&r, "hidden").is_empty());
+        assert_eq!(ids(&r, "resp.body~sec"), [1, 3, 5]);
+
+        let p = s.reindex_decoded(4).unwrap();
+        assert_eq!((p.processed, p.remaining), (4, 2));
+        let p = s.reindex_decoded(4).unwrap();
+        assert_eq!((p.processed, p.remaining), (2, 0));
+        assert_eq!(s.reindex_decoded(4).unwrap().processed, 0);
+
+        assert_eq!(ids(&r, "resp.body~secret"), [1, 3, 5]);
+        assert_eq!(ids(&r, "secret"), [1, 3, 5], "full-text index");
+        assert_eq!(ids(&r, "resp.body~\"hidden word\""), [2, 4]);
+        assert_eq!(ids(&r, "hidden"), [2, 4]);
+        assert_eq!(ids(&r, "plain"), [6]);
+        // Reindexing gives the same columns as storing fresh.
+        let fresh = s.insert_flow(&flows[1]).unwrap();
+        let cols = |id: i64| -> (Option<i64>, Option<String>, Option<String>, bool) {
+            s.conn
+                .query_row(
+                    "SELECT resp_decoded_len, resp_decoded_hash, resp_decoding, resp_body_indexed FROM flows WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(cols(2), cols(fresh.0));
     }
 
     #[test]

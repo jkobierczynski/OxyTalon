@@ -16,6 +16,8 @@
 //!   limit ([`io`]);
 //! - undoes chunked framing and content codings for reading and search,
 //!   bounded and without touching the captured bytes ([`decode`]);
+//! - builds uncompressed but valid gzip/deflate/br/zstd streams for test
+//!   fixtures ([`stored`]);
 //! - converts to the flow model and builds requests from parts ([`capture`]).
 
 pub mod body;
@@ -24,6 +26,7 @@ pub mod decode;
 pub mod framing;
 pub mod head;
 pub mod io;
+pub mod stored;
 
 pub use body::{BodyDecoder, Progress};
 pub use decode::{DecodeInfo, DecodeLimits, Decoded, decode_message};
