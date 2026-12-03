@@ -13,20 +13,27 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::Instant;
 
 use bytes::{Buf, BytesMut};
 use oxytalon_http::capture::{captured, model_version, request_summary};
 use oxytalon_http::io::{forward_body, read_request_head, read_response_head, tunnel};
-use oxytalon_http::{Framing, Limits, RequestHead, request_framing, response_framing};
-use oxytalon_model::{CapturedMessage, Error, ErrorCode, NewFlow, Origin, Scheme, TlsInfo};
+use oxytalon_http::{
+    BodyDecoder, Framing, Limits, RequestHead, request_framing, response_framing,
+};
+use oxytalon_model::{Error, ErrorCode, NewFlow, Origin, Scheme, TlsInfo};
+use oxytalon_http::{Parsed, ResponseHead};
 use oxytalon_net::Connector;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::ca::CertificateAuthority;
 use crate::http2;
+use crate::pipeline::{
+    BODY_LIMIT, Buffered, Direction, Interest, Message, Pipeline, Ran, buffer_body, forward_rest,
+    note,
+};
 use crate::socks5;
 use crate::tls::{self, ALPN_H2, ALPN_HTTP11};
 
@@ -56,6 +63,7 @@ pub(crate) struct Inner {
     pub(crate) connector: Connector,
     pub(crate) sink: Arc<dyn FlowSink>,
     pub(crate) config: ProxyConfig,
+    pub(crate) pipeline: Pipeline,
     /// Offers only `http/1.1`: for HTTP/1.1 clients, and for extra
     /// connections once a target is known to speak only HTTP/1.1.
     pub(crate) upstream_tls: Arc<rustls::ClientConfig>,
@@ -85,6 +93,17 @@ impl Proxy {
         sink: Arc<dyn FlowSink>,
         config: ProxyConfig,
     ) -> Result<Self, Error> {
+        Self::with_pipeline(ca, connector, sink, config, Pipeline::default())
+    }
+
+    /// A proxy whose messages pass through `pipeline` (see [`crate::pipeline`]).
+    pub fn with_pipeline(
+        ca: Arc<CertificateAuthority>,
+        connector: Connector,
+        sink: Arc<dyn FlowSink>,
+        config: ProxyConfig,
+        pipeline: Pipeline,
+    ) -> Result<Self, Error> {
         // HTTP/1.1 clients are forwarded as HTTP/1.1, so their targets are
         // offered only that; HTTP/2 clients may get either upstream.
         let upstream_tls = tls::upstream_config(&[ALPN_HTTP11])?;
@@ -95,6 +114,7 @@ impl Proxy {
                 connector,
                 sink,
                 config,
+                pipeline,
                 upstream_tls,
                 upstream_tls_h2,
             }),
@@ -283,7 +303,6 @@ struct Dest {
     scheme: Scheme,
     host: String,
     port: u16,
-    path: String,
     /// The head to send: the original, or with the request line rewritten to origin-form.
     head: Vec<u8>,
 }
@@ -403,33 +422,13 @@ impl Session {
             inner.sink.record(f);
             return Ok(Next::Close);
         }
-        let up = self.upstream.as_mut().expect("connected");
-        f.ip = Some(up.ip);
-        f.tls = up.tls.clone();
+        let ip = self.upstream.as_ref().expect("connected").ip;
+        f.ip = Some(ip);
+        f.tls = self.upstream.as_ref().expect("connected").tls.clone();
 
         // Per-request scope: path rules, the Host header, and live scope changes.
-        let mut names = vec![dest.host.clone()];
-        if let Some(h) = head.header_value("host")
-            && let Some((name, _)) = parse_authority(&h, dest.port)
-            && !name.eq_ignore_ascii_case(&dest.host)
-        {
-            names.push(name);
-        }
-        for name in &names {
-            let d = inner
-                .connector
-                .decide(name, up.ip, dest.port, Some(&dest.path));
-            if !d.allowed {
-                let layer = d.layer.map(|l| format!("{l} scope: ")).unwrap_or_default();
-                let msg = format!("out of scope: {name} ({}): {layer}{}", up.ip, d.reason);
-                client
-                    .write_all(&refusal(403, "Forbidden", &msg))
-                    .await
-                    .map_err(io_err)?;
-                f.error = Some(msg);
-                inner.sink.record(f);
-                return Ok(Next::Close);
-            }
+        if let Err(msg) = self.request_scope(&dest, ip, &head) {
+            return fail(&inner, client, f, 403, "Forbidden", "refused", msg).await;
         }
 
         if framing != Framing::Empty && head.header_has_token("expect", "100-continue") {
@@ -439,19 +438,108 @@ impl Session {
                 .map_err(io_err)?;
         }
 
-        // Request.
+        // Request stages. What is sent: `send_head`, then a buffered body,
+        // the rest of an over-limit body, or the client's body as it streams.
         let limit = inner.config.capture_limit;
-        let mut req_body = Vec::new();
-        let sent = async {
-            up.io.write_all(&dest.head).await?;
-            forward_body(client, cbuf, &mut up.io, framing, &mut req_body, limit)
-                .await
-                .map_err(std::io::Error::other)
+        let mut send_head = dest.head.clone();
+        let mut send_body: Option<Vec<u8>> = None;
+        let mut over: Option<(Vec<u8>, BodyDecoder)> = None;
+        let mut req_method = head.method().to_vec();
+        let mut close_after = false;
+        let mut msg = Message {
+            direction: Direction::Request,
+            version: model_version(head.version()),
+            scheme: dest.scheme,
+            host: dest.host.clone(),
+            port: dest.port,
+            ip: Some(ip),
+            method: method.clone(),
+            target: target.clone(),
+            request: None,
+            head: dest.head.clone(),
+            body: None,
+        };
+        let interest = inner.pipeline.interest(&msg);
+        if interest == Interest::Body {
+            match buffer_body(client, cbuf, framing, BODY_LIMIT, None).await {
+                Ok(Buffered::Complete(b)) => msg.body = Some(b),
+                Ok(Buffered::Over { partial, decoder }) => {
+                    f.hooks.push(over_limit(Direction::Request));
+                    over = Some((partial, decoder));
+                }
+                Err(e) => {
+                    let msg = format!("reading request body: {e}");
+                    return fail(&inner, client, f, 400, "Bad Request", "refused", msg).await;
+                }
+            }
         }
+        if interest != Interest::None && over.is_none() {
+            let original = msg.clone();
+            match inner.pipeline.run(&mut msg, &mut f.hooks).await {
+                Ran::Dropped(reason) => {
+                    f.request = captured(&original.head, original.body.unwrap_or_default(), false);
+                    return fail(&inner, client, f, 403, "Forbidden", "dropped", reason).await;
+                }
+                Ran::Forward { changed } => {
+                    let parsed = match parse_request(&msg.head, inner.config.limits) {
+                        Ok(h) => h,
+                        Err(e) => {
+                            let e = format!("a hook stage produced an invalid request head: {e}");
+                            return fail(&inner, client, f, 400, "Bad Request", "refused", e).await;
+                        }
+                    };
+                    if changed {
+                        f.original_request = Some(captured(
+                            &original.head,
+                            original.body.unwrap_or_default(),
+                            false,
+                        ));
+                        close_after = !consistent(
+                            request_framing(&parsed).ok(),
+                            msg.body.as_deref(),
+                            framing,
+                        );
+                    }
+                    // The target may have closed the connection while the request was held.
+                    if !self.upstream_fresh() {
+                        self.upstream = None;
+                        if let Err(e) = self.ensure_upstream(&dest).await {
+                            let code = if e.code == ErrorCode::OutOfScope { 403 } else { 502 };
+                            let reason = if code == 403 { "Forbidden" } else { "Bad Gateway" };
+                            return fail(&inner, client, f, code, reason, "refused", e.message).await;
+                        }
+                    }
+                    let ip = self.upstream.as_ref().expect("connected").ip;
+                    f.ip = Some(ip);
+                    // Scope again, on what will actually be sent, and as it is now.
+                    if let Err(e) = self.request_scope(&dest, ip, &parsed) {
+                        return fail(&inner, client, f, 403, "Forbidden", "refused", e).await;
+                    }
+                    req_method = parsed.method().to_vec();
+                    send_head = msg.head;
+                    send_body = msg.body;
+                }
+            }
+        }
+
+        // Request.
+        let up = self.upstream.as_mut().expect("connected");
+        let mut req_body = Vec::new();
+        let sent = send_request(
+            client,
+            cbuf,
+            &mut up.io,
+            &send_head,
+            send_body,
+            over,
+            framing,
+            &mut req_body,
+            limit,
+        )
         .await;
-        f.request = captured(&dest.head, std::mem::take(&mut req_body), false);
+        f.request = captured(&send_head, std::mem::take(&mut req_body), false);
         match sent {
-            Ok(fw) => f.request.body_truncated = fw.truncated,
+            Ok(truncated) => f.request.body_truncated = truncated,
             Err(e) => {
                 f.error = Some(format!("sending request: {e}"));
                 inner.sink.record(f);
@@ -485,27 +573,97 @@ impl Session {
         f.ttfb_ms = Some(t0.elapsed().as_millis() as i64);
         f.status = Some(resp.status());
         // An undelimitable response is read to close; its anomalies are on the head.
-        let rframing = response_framing(&resp, head.method()).unwrap_or(Framing::CloseDelimited);
-        client.write_all(resp.raw()).await.map_err(io_err)?;
+        let rframing = response_framing(&resp, &req_method).unwrap_or(Framing::CloseDelimited);
+
+        // Response stages (not for upgraded connections).
+        let mut out_head = resp.raw().to_vec();
+        let mut out_body: Option<Vec<u8>> = None;
+        let mut rover: Option<(Vec<u8>, BodyDecoder)> = None;
+        let mut rmsg = Message {
+            direction: Direction::Response,
+            version: model_version(resp.version()),
+            request: Some(f.request.clone()),
+            head: out_head.clone(),
+            body: None,
+            ..msg_meta(&f)
+        };
+        let rinterest = if rframing == Framing::Tunnel {
+            Interest::None
+        } else {
+            inner.pipeline.interest(&rmsg)
+        };
+        if rinterest == Interest::Body {
+            match buffer_body(&mut up.io, &mut up.buf, rframing, BODY_LIMIT, None).await {
+                Ok(Buffered::Complete(b)) => rmsg.body = Some(b),
+                Ok(Buffered::Over { partial, decoder }) => {
+                    f.hooks.push(over_limit(Direction::Response));
+                    rover = Some((partial, decoder));
+                }
+                Err(e) => {
+                    self.upstream = None;
+                    f.response = Some(captured(resp.raw(), Vec::new(), false));
+                    let msg = format!("receiving response: {e}");
+                    return fail(&inner, client, f, 502, "Bad Gateway", "refused", msg).await;
+                }
+            }
+        }
+        if rinterest != Interest::None && rover.is_none() {
+            let original = rmsg.clone();
+            match inner.pipeline.run(&mut rmsg, &mut f.hooks).await {
+                Ran::Dropped(reason) => {
+                    self.upstream = None;
+                    f.response = Some(captured(
+                        &original.head,
+                        original.body.unwrap_or_default(),
+                        false,
+                    ));
+                    f.duration_ms = Some(t0.elapsed().as_millis() as i64);
+                    return fail(&inner, client, f, 403, "Forbidden", "dropped", reason).await;
+                }
+                Ran::Forward { changed } => {
+                    if changed {
+                        f.original_response = Some(captured(
+                            &original.head,
+                            original.body.unwrap_or_default(),
+                            false,
+                        ));
+                        match parse_response(&rmsg.head, inner.config.limits) {
+                            Ok(h) => {
+                                f.status = Some(h.status());
+                                close_after |= h.header_has_token("connection", "close")
+                                    || !consistent(
+                                        response_framing(&h, &req_method).ok(),
+                                        rmsg.body.as_deref(),
+                                        rframing,
+                                    );
+                            }
+                            Err(_) => close_after = true,
+                        }
+                    }
+                    out_head = rmsg.head;
+                    out_body = rmsg.body;
+                }
+            }
+        }
+
+        client.write_all(&out_head).await.map_err(io_err)?;
         let mut resp_body = Vec::new();
-        let result = forward_body(
+        let result = send_response(
             &mut up.io,
             &mut up.buf,
             client,
+            out_body,
+            rover,
             rframing,
             &mut resp_body,
             limit,
         )
         .await;
-        let mut response = CapturedMessage {
-            head: resp.raw().to_vec(),
-            body: resp_body,
-            body_truncated: false,
-        };
+        let mut response = captured(&out_head, resp_body, false);
         f.duration_ms = Some(t0.elapsed().as_millis() as i64);
         let next = match result {
-            Ok(fw) => {
-                response.body_truncated = fw.truncated;
+            Ok(truncated) => {
+                response.body_truncated = truncated;
                 f.response = Some(response);
                 inner.sink.record(f);
                 if rframing == Framing::Tunnel {
@@ -513,7 +671,8 @@ impl Session {
                     let up = self.upstream.as_mut().expect("connected");
                     let _ = tunnel(client, cbuf, &mut up.io, &mut up.buf).await;
                     Next::Close
-                } else if rframing == Framing::CloseDelimited
+                } else if close_after
+                    || rframing == Framing::CloseDelimited
                     || resp.header_has_token("connection", "close")
                     || head.header_has_token("connection", "close")
                 {
@@ -535,6 +694,45 @@ impl Session {
         Ok(next)
     }
 
+    /// Check one request against scope: the connection's host, the `Host`
+    /// header and an absolute-form target's host, with the path, on the
+    /// address connected to.
+    fn request_scope(&self, dest: &Dest, ip: IpAddr, head: &RequestHead) -> Result<(), String> {
+        let (authority, path) = split_target(head.target());
+        let mut names = vec![dest.host.clone()];
+        let host_header = head.header_value("host").map(|h| h.into_owned());
+        for a in [host_header, authority].into_iter().flatten() {
+            if let Some((name, _)) = parse_authority(&a, dest.port)
+                && !names.iter().any(|n| n.eq_ignore_ascii_case(&name))
+            {
+                names.push(name);
+            }
+        }
+        for name in &names {
+            let d = self.inner.connector.decide(name, ip, dest.port, Some(&path));
+            if !d.allowed {
+                let layer = d.layer.map(|l| format!("{l} scope: ")).unwrap_or_default();
+                return Err(format!("out of scope: {name} ({ip}): {layer}{}", d.reason));
+            }
+        }
+        Ok(())
+    }
+
+    /// True if the idle upstream connection can carry a request: nothing
+    /// unread, and the target has not closed it. Polls once without waiting.
+    fn upstream_fresh(&mut self) -> bool {
+        let Some(up) = self.upstream.as_mut() else {
+            return false;
+        };
+        if !up.buf.is_empty() {
+            return false;
+        }
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut byte = [0u8; 1];
+        let mut rb = ReadBuf::new(&mut byte);
+        matches!(Pin::new(&mut up.io).poll_read(&mut cx, &mut rb), Poll::Pending)
+    }
+
     fn destination(&self, head: &RequestHead) -> Result<Dest, String> {
         let target = head.target();
         match &self.mode {
@@ -544,7 +742,6 @@ impl Session {
                 scheme: *scheme,
                 host: host.clone(),
                 port: *port,
-                path: String::from_utf8_lossy(target).into_owned(),
                 head: head.raw().to_vec(),
             }),
             Mode::Forward => {
@@ -573,7 +770,6 @@ impl Session {
                         scheme: Scheme::Http,
                         host,
                         port,
-                        path: String::from_utf8_lossy(&path).into_owned(),
                         head: out,
                     })
                 } else if target.starts_with(b"/") {
@@ -585,8 +781,7 @@ impl Session {
                         scheme: Scheme::Http,
                         host,
                         port,
-                        path: String::from_utf8_lossy(target).into_owned(),
-                        head: head.raw().to_vec(),
+                                head: head.raw().to_vec(),
                     })
                 } else {
                     Err("this proxy forwards http:// requests; use CONNECT for https".into())
@@ -632,6 +827,179 @@ enum Next {
     Close,
 }
 
+/// Answer the client with a proxy response, record the flow with `msg` as its error.
+#[allow(clippy::too_many_arguments)]
+async fn fail<C: AsyncWrite + Unpin>(
+    inner: &Inner,
+    client: &mut C,
+    mut f: NewFlow,
+    code: u16,
+    reason: &str,
+    tag: &str,
+    msg: String,
+) -> Result<Next, Error> {
+    let written = client
+        .write_all(&proxy_response(code, reason, tag, &msg))
+        .await;
+    f.error = Some(msg);
+    inner.sink.record(f);
+    written.map_err(io_err)?;
+    Ok(Next::Close)
+}
+
+fn over_limit(direction: Direction) -> oxytalon_model::HookEvent {
+    note(
+        "pipeline",
+        "not_processed",
+        direction,
+        &format!("body larger than the {BODY_LIMIT}-byte hook limit; forwarded unmodified"),
+    )
+}
+
+/// Flow metadata for a pipeline message.
+fn msg_meta(f: &NewFlow) -> Message {
+    Message {
+        direction: Direction::Request,
+        version: f.http_version,
+        scheme: f.scheme,
+        host: f.host.clone(),
+        port: f.port,
+        ip: f.ip,
+        method: f.method.clone(),
+        target: f.target.clone(),
+        request: None,
+        head: Vec::new(),
+        body: None,
+    }
+}
+
+fn parse_request(head: &[u8], limits: Limits) -> Result<RequestHead, String> {
+    match RequestHead::parse(head, limits) {
+        Ok(Parsed::Complete(h, _)) => Ok(h),
+        Ok(_) => Err("the head does not end with an empty line".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn parse_response(head: &[u8], limits: Limits) -> Result<ResponseHead, String> {
+    match ResponseHead::parse(head, limits) {
+        Ok(Parsed::Complete(h, _)) => Ok(h),
+        Ok(_) => Err("the head does not end with an empty line".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Whether a changed head still frames the body that is sent with it the
+/// way the original did, so the connection can be reused afterwards.
+fn consistent(new: Option<Framing>, body: Option<&[u8]>, old: Framing) -> bool {
+    match (new, body) {
+        (Some(Framing::Length(n)), Some(b)) => n == b.len() as u64,
+        (Some(Framing::Empty), Some(b)) => b.is_empty(),
+        (Some(fr), _) => fr == old,
+        (None, _) => false,
+    }
+}
+
+/// An absolute-form target's authority, and the path (origin-form part).
+fn split_target(target: &[u8]) -> (Option<Vec<u8>>, String) {
+    let rest = strip_prefix_ci(target, b"http://").or_else(|| strip_prefix_ci(target, b"https://"));
+    match rest {
+        Some(rest) => {
+            let end = rest
+                .iter()
+                .position(|b| matches!(b, b'/' | b'?' | b'#'))
+                .unwrap_or(rest.len());
+            let path = match &rest[end..] {
+                [] => "/".to_string(),
+                [b'/', ..] => String::from_utf8_lossy(&rest[end..]).into_owned(),
+                p => format!("/{}", String::from_utf8_lossy(p)),
+            };
+            (Some(rest[..end].to_vec()), path)
+        }
+        None => (None, String::from_utf8_lossy(target).into_owned()),
+    }
+}
+
+/// Write the request head and body upstream: a buffered body, the rest of an
+/// over-limit one, or the client's body as it streams. Returns whether the
+/// capture was cut.
+#[allow(clippy::too_many_arguments)]
+async fn send_request<C, U>(
+    client: &mut C,
+    cbuf: &mut BytesMut,
+    up: &mut U,
+    head: &[u8],
+    body: Option<Vec<u8>>,
+    over: Option<(Vec<u8>, BodyDecoder)>,
+    framing: Framing,
+    capture: &mut Vec<u8>,
+    limit: usize,
+) -> Result<bool, std::io::Error>
+where
+    C: AsyncRead + Unpin,
+    U: AsyncWrite + Unpin,
+{
+    up.write_all(head).await?;
+    send_body(client, cbuf, up, body, over, framing, capture, limit)
+        .await
+}
+
+/// Write a response body to the client (see [`send_request`]).
+#[allow(clippy::too_many_arguments)]
+async fn send_response<U, C>(
+    up: &mut U,
+    ubuf: &mut BytesMut,
+    client: &mut C,
+    body: Option<Vec<u8>>,
+    over: Option<(Vec<u8>, BodyDecoder)>,
+    framing: Framing,
+    capture: &mut Vec<u8>,
+    limit: usize,
+) -> Result<bool, std::io::Error>
+where
+    U: AsyncRead + Unpin,
+    C: AsyncWrite + Unpin,
+{
+    send_body(up, ubuf, client, body, over, framing, capture, limit).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_body<R, W>(
+    r: &mut R,
+    rbuf: &mut BytesMut,
+    w: &mut W,
+    body: Option<Vec<u8>>,
+    over: Option<(Vec<u8>, BodyDecoder)>,
+    framing: Framing,
+    capture: &mut Vec<u8>,
+    limit: usize,
+) -> Result<bool, std::io::Error>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    match (body, over) {
+        (Some(b), _) => {
+            w.write_all(&b).await?;
+            w.flush().await?;
+            let truncated = b.len() > limit;
+            capture.extend_from_slice(&b[..b.len().min(limit)]);
+            Ok(truncated)
+        }
+        (None, Some((partial, decoder))) => {
+            w.write_all(&partial).await?;
+            *capture = partial;
+            forward_rest(r, rbuf, w, decoder, capture, limit)
+                .await
+                .map_err(std::io::Error::other)
+        }
+        (None, None) => forward_body(r, rbuf, w, framing, capture, limit)
+            .await
+            .map(|fw| fw.truncated)
+            .map_err(std::io::Error::other),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_refusal(
     inner: &Inner,
@@ -670,11 +1038,17 @@ fn record_refusal(
     });
 }
 
-/// A response the proxy itself sends.
+/// A response the proxy itself sends for a refused request.
 fn refusal(code: u16, reason: &str, message: &str) -> Vec<u8> {
+    proxy_response(code, reason, "refused", message)
+}
+
+/// A response the proxy itself sends; `tag` is the `X-OxyTalon` value
+/// (`refused` or `dropped`).
+fn proxy_response(code: u16, reason: &str, tag: &str, message: &str) -> Vec<u8> {
     let body = format!("OxyTalon: {message}\n");
     format!(
-        "HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nX-OxyTalon: refused\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nX-OxyTalon: {tag}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )
     .into_bytes()
