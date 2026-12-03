@@ -955,6 +955,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-http"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "oxytalon-model",
+ "serde",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "oxytalon-model"
 version = "0.1.0"
 dependencies = [
