@@ -79,6 +79,18 @@ impl Service {
 
 type EventStream = Pin<Box<dyn Stream<Item = Result<pb::Event, Status>> + Send>>;
 
+/// Run a store-bound engine call off the async workers: flow queries can scan.
+async fn blocking<T: Send + 'static>(
+    engine: &Arc<Engine>,
+    f: impl FnOnce(&Engine) -> Result<T, Error> + Send + 'static,
+) -> Result<T, Status> {
+    let engine = engine.clone();
+    tokio::task::spawn_blocking(move || f(&engine))
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?
+        .map_err(to_status)
+}
+
 #[tonic::async_trait]
 impl OxyTalon for Service {
     async fn status(
@@ -195,14 +207,33 @@ impl OxyTalon for Service {
 
     async fn subscribe(
         &self,
-        _req: Request<pb::SubscribeRequest>,
+        req: Request<pb::SubscribeRequest>,
     ) -> Result<Response<EventStream>, Status> {
+        let filter = req
+            .into_inner()
+            .flow_query
+            .map(|q| oxytalon_core::parse_query(&q))
+            .transpose()
+            .map_err(to_status)?
+            .map(Arc::new);
+        let engine = self.engine.clone();
         let mut rx = self.engine.subscribe();
         let (tx, out) = tokio::sync::mpsc::channel(64);
         tokio::spawn(async move {
             loop {
                 let item = match rx.recv().await {
                     Ok(e) => {
+                        if let (EventKind::FlowRecorded { id, .. }, Some(q)) = (&e.kind, &filter) {
+                            let (id, q) = (*id, q.clone());
+                            match blocking(&engine, move |en| en.flow_matches(&q, id)).await {
+                                Ok(true) => {}
+                                Ok(false) => continue,
+                                Err(err) => {
+                                    tracing::warn!(id, error = %err.message(), "flow filter failed; event skipped");
+                                    continue;
+                                }
+                            }
+                        }
                         let last = matches!(e.kind, EventKind::ShuttingDown);
                         if tx.send(Ok(convert::event_to_pb(e))).await.is_err() || last {
                             break;
@@ -224,26 +255,70 @@ impl OxyTalon for Service {
             tokio_stream::wrappers::ReceiverStream::new(out),
         )))
     }
+
+    async fn query_flows(
+        &self,
+        req: Request<pb::QueryFlowsRequest>,
+    ) -> Result<Response<pb::QueryFlowsReply>, Status> {
+        let r = req.into_inner();
+        let page = blocking(&self.engine, move |e| {
+            e.query_flows(&r.query, r.limit as usize, r.after_id, r.oldest_first)
+        })
+        .await?;
+        Ok(Response::new(convert::flow_page_to_pb(page)))
+    }
+
+    async fn get_flow(
+        &self,
+        req: Request<pb::GetFlowRequest>,
+    ) -> Result<Response<pb::GetFlowReply>, Status> {
+        let r = req.into_inner();
+        let flow = blocking(&self.engine, move |e| {
+            e.get_flow(r.id, r.max_bytes as usize, r.offset)
+        })
+        .await?;
+        Ok(Response::new(pb::GetFlowReply {
+            flow: Some(convert::flow_detail_to_pb(flow)),
+        }))
+    }
 }
 
 /// Run a daemon for `project` until Ctrl-C, SIGTERM or a Shutdown call.
 #[cfg(unix)]
 pub async fn serve(project: &Path, system: SystemScopeSource) -> Result<(), Error> {
     use oxytalon_net::Resolver;
-    use std::os::unix::fs::PermissionsExt;
 
     let project = std::fs::canonicalize(project)
         .map_err(|e| Error::new(ErrorCode::NotFound, format!("{}: {e}", project.display())))?;
-    let sock = socket_path(&project);
+    check_socket_path(&project)?;
+    // Takes the project lock: from here on no other engine can run, so a
+    // socket file left behind by a crash is safe to remove.
+    let engine = Engine::open(&project, system, Resolver::System, "daemon")?;
+    serve_engine(engine).await
+}
+
+#[cfg(unix)]
+fn check_socket_path(project: &Path) -> Result<(), Error> {
+    let sock = socket_path(project);
     if sock.as_os_str().len() > 100 {
         return Err(Error::invalid(format!(
             "socket path {} is too long for a Unix socket; use a shorter project path",
             sock.display()
         )));
     }
-    // Takes the project lock: from here on no other engine can run, so a
-    // socket file left behind by a crash is safe to remove.
-    let engine = Engine::open(&project, system, Resolver::System, "daemon")?;
+    Ok(())
+}
+
+/// Serve an already open engine on its project's socket until Ctrl-C,
+/// SIGTERM or a Shutdown call. For embedding (and tests that drive the
+/// engine directly while clients use the socket).
+#[cfg(unix)]
+pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = engine.status()?.project;
+    check_socket_path(&project)?;
+    let sock = socket_path(&project);
     if sock.exists() {
         std::fs::remove_file(&sock).map_err(|e| Error::internal(format!("stale socket: {e}")))?;
     }
@@ -360,4 +435,173 @@ pub async fn connect(project: &Path) -> Result<Client, Error> {
             )
         })?;
     Ok(pb::oxy_talon_client::OxyTalonClient::new(channel))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxytalon_model::scope::SystemScope;
+    use oxytalon_model::{CapturedMessage, HttpVersion, NewFlow, Scheme};
+    use tokio_stream::StreamExt;
+
+    fn flow(host: &str, status: u16, body: &[u8]) -> NewFlow {
+        NewFlow {
+            origin: Origin::User("t".into()),
+            scheme: Scheme::Http,
+            host: host.into(),
+            port: 80,
+            ip: Some("10.0.0.1".parse().unwrap()),
+            http_version: HttpVersion::Http11,
+            method: "POST".into(),
+            target: "/upload?x=1".into(),
+            request: CapturedMessage {
+                head: b"POST /upload?x=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
+                body: body.to_vec(),
+                body_truncated: false,
+            },
+            response: Some(CapturedMessage {
+                head: format!("HTTP/1.1 {status} X\r\nContent-Type: text/plain\r\n\r\n")
+                    .into_bytes(),
+                body: b"server says hi".to_vec(),
+                body_truncated: false,
+            }),
+            status: Some(status),
+            started_ms: 1,
+            ttfb_ms: Some(2),
+            duration_ms: Some(3),
+            tls: None,
+            error: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn flows_over_grpc() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+        let one = in_process(&project, SystemScopeSource::Fixed(SystemScope::Absent))
+            .await
+            .unwrap();
+        let mut c = one.client.clone();
+
+        let bad = c
+            .subscribe(pb::SubscribeRequest {
+                flow_query: Some("status>>1".into()),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(bad.code(), tonic::Code::InvalidArgument);
+        let mut events = c
+            .subscribe(pb::SubscribeRequest {
+                flow_query: Some("status>=500 resp.body~\"says\"".into()),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+
+        let binary: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
+        one.engine
+            .record_flow(flow("a.test", 200, &binary))
+            .unwrap();
+        one.engine.record_flow(flow("b.test", 503, b"")).unwrap();
+
+        // Only the matching flow reaches the filtered stream.
+        let e = tokio::time::timeout(std::time::Duration::from_secs(5), events.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        match e.kind {
+            Some(pb::event::Kind::FlowRecorded(f)) => {
+                assert_eq!((f.id, f.host.as_str(), f.status), (2, "b.test", Some(503)));
+                assert_eq!((f.path.as_str(), f.origin.as_str()), ("/upload", "user:t"));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let r = c
+            .query_flows(pb::QueryFlowsRequest {
+                query: "host:*.test".into(),
+                limit: 1,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(r.flows.len(), 1);
+        assert_eq!(r.flows[0].id, 2);
+        assert_eq!(r.next_after_id, Some(2));
+        assert_eq!(r.flows[0].content_type.as_deref(), Some("text/plain"));
+        let r = c
+            .query_flows(pb::QueryFlowsRequest {
+                query: "host:*.test".into(),
+                limit: 1,
+                after_id: r.next_after_id,
+                oldest_first: false,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(r.flows[0].id, 1);
+
+        let err = c
+            .query_flows(pb::QueryFlowsRequest {
+                query: "status>=500 AND (".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        let e = from_status(&err);
+        assert_eq!(e.code, ErrorCode::InvalidArgument);
+        assert!(e.message.contains("position 17"), "{}", e.message);
+
+        // Raw bytes arrive exactly, capped, with markers.
+        let f = c
+            .get_flow(pb::GetFlowRequest {
+                id: 1,
+                max_bytes: 0,
+                offset: 0,
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .flow
+            .unwrap();
+        assert_eq!(f.ip.as_deref(), Some("10.0.0.1"));
+        assert_eq!(f.http_version, "HTTP/1.1");
+        let req = f.request.unwrap();
+        let body = req.body.unwrap();
+        assert_eq!(body.data, binary[..64 << 10]);
+        assert!(body.truncated);
+        assert_eq!(body.total_len, binary.len() as u64);
+        let rest = c
+            .get_flow(pb::GetFlowRequest {
+                id: 1,
+                max_bytes: 1 << 30,
+                offset: body.data.len() as u64,
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .flow
+            .unwrap()
+            .request
+            .unwrap()
+            .body
+            .unwrap();
+        assert!(!rest.truncated);
+        assert_eq!([body.data, rest.data].concat(), binary);
+        let resp = f.response.unwrap();
+        assert_eq!(resp.body.unwrap().data, b"server says hi");
+
+        let missing = c
+            .get_flow(pb::GetFlowRequest {
+                id: 42,
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code(), tonic::Code::NotFound);
+        one.finish().await;
+    }
 }
