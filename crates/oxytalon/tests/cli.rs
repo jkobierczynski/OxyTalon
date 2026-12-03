@@ -308,7 +308,8 @@ fn existing_project_is_tightened_on_daemon_start() {
     }
     let log = std::fs::read_to_string(p.join("run").join("daemon.log")).unwrap();
     assert!(log.contains("made owner-only"), "{log}");
-    assert!(log.contains("S-1-5-32-545"), "the old ACL is logged: {log}");
+    // BUILTIN\Users is `BU` in SDDL.
+    assert!(log.contains(";BU)"), "the old ACL is logged: {log}");
 }
 
 /// Windows: if another process holds the project's pipe name with a pipe
@@ -335,6 +336,14 @@ fn cli_refuses_a_squatted_pipe() {
         eprintln!("SKIPPED: cannot create a pipe owned by Administrators: {squatter:?}");
         return;
     };
+    // One more waiting instance: each refused client uses one up (the
+    // squatter never disconnects it).
+    let _second = oxytalon_winsec::create_pipe_with_sddl(
+        &tokio::net::windows::named_pipe::ServerOptions::new(),
+        &name,
+        "O:BAD:(A;;FA;;;WD)",
+    )
+    .unwrap();
     let (code, v) = oxy(&p, &["status"]);
     assert_eq!(code, 1, "{v}");
     assert_eq!(v["error"]["code"], "permission_denied", "{v}");
