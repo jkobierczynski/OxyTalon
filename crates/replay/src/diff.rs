@@ -7,6 +7,7 @@
 //! and suffix; past [`MAX_EDITS`] differences the rest is reported as one
 //! replaced block instead of searching further.
 
+use oxytalon_http::decode::{DecodeLimits, decode_message};
 use serde::Serialize;
 
 /// Unchanged lines shown around each change.
@@ -28,6 +29,19 @@ pub struct MessageDiff {
     pub identical: bool,
     pub head: TextDiff,
     pub body: BodyDiff,
+    /// What was undone on the bodies before comparing them.
+    pub decoding: BodyDecoding,
+}
+
+/// How the bodies were prepared for comparison.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct BodyDecoding {
+    /// The bodies were compared as captured, byte for byte.
+    pub raw: bool,
+    /// Codings undone on either body (`chunked`, `gzip`, ...), in order.
+    pub undone: Vec<String>,
+    /// Why a body could not be decoded completely, prefixed `a:` or `b:`.
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -72,7 +86,8 @@ pub enum BodyDiff {
     Text {
         #[serde(flatten)]
         diff: TextDiff,
-        /// Chunked framing was removed from both bodies before comparing.
+        /// Chunked framing was removed before comparing (see
+        /// [`MessageDiff::decoding`] for every coding undone).
         dechunked: bool,
     },
     Binary(BinaryDiff),
@@ -99,17 +114,42 @@ pub struct BinaryDiff {
     pub common_suffix: usize,
 }
 
-/// Compare two messages.
+/// Compare two messages, bodies decoded (chunked framing and content
+/// codings undone, each body on its own) with the default limits.
 pub fn diff_messages(a: Message<'_>, b: Message<'_>) -> MessageDiff {
+    diff_messages_with(a, b, false, &DecodeLimits::default())
+}
+
+/// Compare two messages; with `raw`, the bodies byte for byte as captured.
+pub fn diff_messages_with(
+    a: Message<'_>,
+    b: Message<'_>,
+    raw: bool,
+    limits: &DecodeLimits,
+) -> MessageDiff {
     let head = diff_text(a.head, b.head);
-    let (a_body, a_dechunked) = dechunk(a.head, a.body);
-    let (b_body, b_dechunked) = dechunk(b.head, b.body);
-    // Compare like with like: decode both or neither.
-    let (a_body, b_body, dechunked) = if a_dechunked && b_dechunked {
-        (a_body, b_body, true)
-    } else {
-        (a.body.to_vec(), b.body.to_vec(), false)
+    let mut decoding = BodyDecoding {
+        raw,
+        ..BodyDecoding::default()
     };
+    let (a_body, b_body) = if raw {
+        (a.body.to_vec(), b.body.to_vec())
+    } else {
+        let mut side = |tag: &str, m: Message<'_>| {
+            let d = decode_message(m.head, m.body, false, limits);
+            for c in &d.undone {
+                if !decoding.undone.contains(c) {
+                    decoding.undone.push(c.clone());
+                }
+            }
+            decoding
+                .notes
+                .extend(d.notes.iter().map(|n| format!("{tag}: {n}")));
+            d.body
+        };
+        (side("a", a), side("b", b))
+    };
+    let dechunked = decoding.undone.iter().any(|c| c == "chunked");
     let body = if is_text(&a_body) && is_text(&b_body) {
         BodyDiff::Text {
             diff: diff_text(&a_body, &b_body),
@@ -122,21 +162,8 @@ pub fn diff_messages(a: Message<'_>, b: Message<'_>) -> MessageDiff {
         identical: head.identical && body.identical(),
         head,
         body,
+        decoding,
     }
-}
-
-/// The body without chunked framing, when the head says it is chunked and
-/// it decodes.
-fn dechunk(head: &[u8], body: &[u8]) -> (Vec<u8>, bool) {
-    let chunked = head.split(|b| *b == b'\n').any(|line| {
-        let line = line.to_ascii_lowercase();
-        line.strip_prefix(b"transfer-encoding:")
-            .is_some_and(|v| v.windows(7).any(|w| w == b"chunked"))
-    });
-    if chunked && let Ok(decoded) = oxytalon_http::body::decode_chunked(body) {
-        return (decoded, true);
-    }
-    (Vec::new(), false)
 }
 
 /// Text if it is UTF-8 (a sequence cut off at the end is allowed, as a

@@ -198,6 +198,18 @@ fn message_to_pb(m: MessageDetail) -> pb::FlowMessage {
         content_type: m.content_type,
         body_hash: m.body_hash,
         body_capture_truncated: m.body_capture_truncated,
+        decoded_body: m.decoded_body.map(part_to_pb),
+        decoding: m.decoding.map(decoding_to_pb),
+    }
+}
+
+pub fn decoding_to_pb(d: oxytalon_core::DecodeInfo) -> pb::Decoding {
+    pb::Decoding {
+        undone: d.undone,
+        remaining: d.remaining,
+        complete: d.complete,
+        limited: d.limited,
+        notes: d.notes,
     }
 }
 
@@ -273,6 +285,8 @@ pub fn held_item_to_pb(i: HeldItem) -> pb::InterceptedItem {
         held_ms: i.held_ms,
         raw: i.raw,
         raw_len: i.raw_len,
+        decoded_raw: i.decoded_raw.unwrap_or_default(),
+        decoding: i.decoding.map(decoding_to_pb),
     }
 }
 
@@ -440,7 +454,7 @@ pub fn flow_diff_to_pb(d: FlowDiff) -> pb::DiffFlowsReply {
                 common_prefix: b.common_prefix as u64,
                 common_suffix: b.common_suffix as u64,
             }),
-            false,
+            d.diff.decoding.undone.iter().any(|c| c == "chunked"),
         ),
     };
     pb::DiffFlowsReply {
@@ -456,6 +470,9 @@ pub fn flow_diff_to_pb(d: FlowDiff) -> pb::DiffFlowsReply {
         body: Some(pb::BodyDiff {
             kind: Some(kind),
             dechunked,
+            undone: d.diff.decoding.undone,
+            decode_notes: d.diff.decoding.notes,
+            raw: d.diff.decoding.raw,
         }),
     }
 }

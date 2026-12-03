@@ -20,6 +20,8 @@ pub mod proxy;
 pub mod replay;
 
 pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};
+pub use oxytalon_http::DecodeInfo;
+pub use oxytalon_store::ReindexProgress;
 pub use oxytalon_store::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
 
 /// The administrator-owned system scope file. Deliberately not configurable by
@@ -154,6 +156,9 @@ pub const MAX_FLOW_LIMIT: usize = 1000;
 /// Byte cap per head or body returned by [`Engine::get_flow`], and its ceiling.
 pub const DEFAULT_FLOW_BYTES: usize = 64 << 10;
 pub const MAX_FLOW_BYTES: usize = 512 << 10;
+/// Flows decoded per [`Engine::reindex_flows`] call by default, and the most.
+pub const DEFAULT_REINDEX_BATCH: usize = 500;
+pub const MAX_REINDEX_BATCH: usize = 5000;
 
 /// One page of a flow listing.
 #[derive(Debug, Clone, Serialize)]
@@ -198,6 +203,11 @@ pub struct MessageDetail {
     pub body_hash: Option<String>,
     /// The producer cut the body at its capture limit, before it was stored.
     pub body_capture_truncated: bool,
+    /// With a decoded view: the body with chunked framing and content
+    /// codings undone, sliced like `body`.
+    pub decoded_body: Option<Part>,
+    /// With a decoded view: what was undone, and what was not and why.
+    pub decoding: Option<oxytalon_http::DecodeInfo>,
 }
 
 /// A stored flow with (capped) raw heads and bodies.
@@ -311,7 +321,8 @@ impl Engine {
         resolver: Resolver,
         mode: &str,
     ) -> Result<Arc<Self>, Error> {
-        let store = Store::open(project)?;
+        let mut store = Store::open(project)?;
+        store.set_decode_limits(oxytalon_proxy::ProxyConfig::default().decode);
         let lock = lock_project(project)?;
         let reader = store.flow_reader()?;
         let rules = hooks::compile_all(&store.match_replace_rules()?);
@@ -531,28 +542,51 @@ impl Engine {
     /// [`DEFAULT_FLOW_BYTES`]; never more than [`MAX_FLOW_BYTES`]); call again
     /// with a larger offset to read the rest.
     pub fn get_flow(&self, id: i64, max_bytes: usize, offset: u64) -> Result<FlowDetail, Error> {
+        self.get_flow_view(id, max_bytes, offset, false)
+    }
+
+    /// [`Self::get_flow`], and with `decoded` also each body with chunked
+    /// framing and content codings undone (`decoded_body`, sliced the same
+    /// way) and what was undone (`decoding`). The raw bytes are unchanged.
+    pub fn get_flow_view(
+        &self,
+        id: i64,
+        max_bytes: usize,
+        offset: u64,
+        decoded: bool,
+    ) -> Result<FlowDetail, Error> {
         let max = match max_bytes {
             0 => DEFAULT_FLOW_BYTES,
             n => n.min(MAX_FLOW_BYTES),
         };
+        let limits = self.decode_limits();
         let reader = self.reader();
         let mut flow = reader.flow(id)?;
         let detail = |m: &mut StoredMessage| -> Result<MessageDetail, Error> {
             let head = std::mem::take(&mut m.head);
-            // Only read the blob if the requested range reaches into it.
-            let body = if offset < m.body_len {
+            // Only read the blob if the requested range reaches into it, or
+            // the decoded view needs it.
+            let body = if offset < m.body_len || (decoded && m.body_len > 0) {
                 reader.body(m.body_hash.as_deref())?
             } else {
                 Vec::new()
             };
             let mut body_part = Part::slice(&body, offset, max);
             body_part.total_len = m.body_len.max(body.len() as u64);
+            let (decoded_body, decoding) = if decoded {
+                let d = oxytalon_http::decode_message(&head, &body, m.body_truncated, &limits);
+                (Some(Part::slice(&d.body, offset, max)), Some(d.info()))
+            } else {
+                (None, None)
+            };
             Ok(MessageDetail {
                 head: Part::slice(&head, offset, max),
                 body: body_part,
                 content_type: m.content_type.clone(),
                 body_hash: m.body_hash.clone(),
                 body_capture_truncated: m.body_truncated,
+                decoded_body,
+                decoding,
             })
         };
         let request = detail(&mut flow.request)?;
@@ -566,6 +600,39 @@ impl Engine {
             original_request,
             original_response,
         })
+    }
+
+    /// Caps on decoding bodies (search, decoded views, body rules).
+    pub fn decode_limits(&self) -> oxytalon_http::DecodeLimits {
+        oxytalon_proxy::ProxyConfig::default().decode
+    }
+
+    /// Decode the bodies of up to `max_flows` flows stored before decoded
+    /// search existed, so `req.body~`/`resp.body~` and the full-text index
+    /// see them decoded. Repeat until `remaining` is 0; safe to interrupt.
+    pub fn reindex_flows(
+        &self,
+        actor: &Origin,
+        max_flows: usize,
+    ) -> Result<oxytalon_store::ReindexProgress, Error> {
+        let max = match max_flows {
+            0 => DEFAULT_REINDEX_BATCH,
+            n => n.min(MAX_REINDEX_BATCH),
+        };
+        let progress = self.store().reindex_decoded(max)?;
+        if progress.processed > 0 {
+            self.store().append_audit(
+                actor,
+                "flows.reindex",
+                &serde_json::json!({
+                    "processed": progress.processed,
+                    "reindexed": progress.reindexed,
+                    "remaining": progress.remaining,
+                }),
+                "ok",
+            )?;
+        }
+        Ok(progress)
     }
 
     /// Resolve and check a target without connecting.

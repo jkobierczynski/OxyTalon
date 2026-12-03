@@ -21,8 +21,8 @@ pub mod rules;
 
 pub use blob::BlobStore;
 pub use flows::{
-    FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, SUMMARY_TEXT_MAX, StoredMessage,
-    content_type, path_of,
+    FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
+    StoredMessage, content_type, path_of, search_body,
 };
 pub use query::{Query, QueryError};
 pub use replay::{
@@ -77,6 +77,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     flows::MIGRATION,
     flows::MIGRATION_HOOKS,
     replay::MIGRATION,
+    flows::MIGRATION_DECODED,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -104,6 +105,8 @@ pub struct AuditEntry {
 pub struct Store {
     dir: PathBuf,
     conn: Connection,
+    /// Caps decoding of stored bodies for search.
+    decode_limits: oxytalon_http::DecodeLimits,
 }
 
 pub(crate) fn db_err(e: rusqlite::Error) -> Error {
@@ -161,6 +164,7 @@ impl Store {
         let mut store = Self {
             dir: dir.to_path_buf(),
             conn,
+            decode_limits: oxytalon_http::DecodeLimits::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -185,6 +189,11 @@ impl Store {
             tx.commit().map_err(db_err)?;
         }
         Ok(())
+    }
+
+    /// Limits for decoding bodies when flows are stored or reindexed.
+    pub fn set_decode_limits(&mut self, limits: oxytalon_http::DecodeLimits) {
+        self.decode_limits = limits;
     }
 
     pub fn dir(&self) -> &Path {
