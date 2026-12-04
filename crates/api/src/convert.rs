@@ -1620,6 +1620,75 @@ pub fn template_settings_to_pb(s: TemplateSettings) -> pb::TemplateSettings {
     }
 }
 
+// --- OAST ---
+
+pub fn oast_config_from_pb(
+    r: pb::ConfigureOastRequest,
+) -> Result<(oxytalon_core::oast::OastConfig, Option<String>), Error> {
+    let opt = |s: String| (!s.trim().is_empty()).then(|| s.trim().to_string());
+    let config = oxytalon_core::oast::OastConfig {
+        provider: r.provider.parse()?,
+        servers: r
+            .servers
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        public_url: opt(r.public_url),
+        listen: opt(r.listen),
+        wildcard: r.wildcard,
+        allow_remote: r.allow_remote,
+    };
+    Ok((config, r.token))
+}
+
+pub fn oast_settings_to_pb(s: oxytalon_core::oast::OastSettings) -> pb::OastSettings {
+    pb::OastSettings {
+        provider: s.config.provider.to_string(),
+        servers: s.config.servers,
+        token_set: s.token_set,
+        public_url: s.config.public_url.unwrap_or_default(),
+        listen: s.config.listen.unwrap_or_default(),
+        wildcard: s.config.wildcard,
+        allow_remote: s.config.allow_remote,
+        note: s.note.map(str::to_string),
+    }
+}
+
+pub fn oast_probe_to_pb(p: oxytalon_core::oast::Probe) -> pb::OastProbe {
+    pb::OastProbe {
+        host_carries_id: p.host_carries_id(),
+        id: p.id,
+        url: p.url,
+        host: p.host,
+    }
+}
+
+pub fn oast_status_to_pb(s: oxytalon_core::oast::OastStatus) -> pb::OastStatusReply {
+    pb::OastStatusReply {
+        settings: Some(oast_settings_to_pb(s.settings)),
+        running: s.running,
+        backend: s.backend,
+        server: s.server,
+        listening: s.listening,
+        sample: s.sample.map(oast_probe_to_pb),
+        error: s.error,
+    }
+}
+
+pub fn oast_interaction_to_pb(i: oxytalon_core::oast::Interaction) -> pb::OastInteraction {
+    pb::OastInteraction {
+        kind: i.kind.as_str().to_string(),
+        remote_addr: i.remote_addr,
+        at_ms: i
+            .at
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0),
+        raw: i.raw,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

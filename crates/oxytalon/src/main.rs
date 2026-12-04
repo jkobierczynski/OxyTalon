@@ -21,6 +21,7 @@ use oxytalon_model::target;
 
 mod active;
 mod fuzz;
+mod oast;
 mod session;
 mod templates;
 
@@ -231,6 +232,11 @@ enum Command {
     /// them yourself (see README).
     #[command(subcommand)]
     Templates(templates::TemplatesCmd),
+    /// Out-of-band callbacks (OAST) for blind checks: configure the
+    /// provider (off by default; interactsh or a self-hosted listener),
+    /// status with a sample callback URL, and a live test.
+    #[command(subcommand)]
+    Oast(oast::OastCmd),
     /// The site map: hosts, then path segments, built from recorded flows,
     /// with counts, methods, status classes and scope refusals per node.
     /// Without --host it starts at the hosts.
@@ -1615,6 +1621,7 @@ waiting for the browser to exit..."
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
         Command::Templates(cmd) => templates::templates(cmd, &mut client().await?, out).await?,
+        Command::Oast(cmd) => oast::oast(cmd, &mut client().await?, out).await?,
         Command::Session(cmd) => session::session(cmd, &mut client().await?, out).await?,
         Command::Diff { a, b, request, raw } => {
             let r = client()

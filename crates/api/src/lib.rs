@@ -255,6 +255,7 @@ impl OxyTalon for Service {
         let actor = self.actor(&req);
         oxytalon_core::agent::human_only(&actor, "stop the daemon").map_err(to_status)?;
         self.engine.drain_intercept(&actor).await;
+        self.engine.close_oast().await;
         self.engine.shutting_down(&actor);
         self.shutdown.notify_one();
         Ok(Response::new(pb::ShutdownReply {}))
@@ -1115,6 +1116,56 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::template_settings_to_pb(s)))
     }
 
+    async fn configure_oast(
+        &self,
+        req: Request<pb::ConfigureOastRequest>,
+    ) -> Result<Response<pb::OastSettings>, Status> {
+        let actor = self.actor(&req);
+        let (config, token) = convert::oast_config_from_pb(req.into_inner()).map_err(to_status)?;
+        let s = blocking(&self.engine, move |e| {
+            e.configure_oast(&actor, config, token)
+        })
+        .await?;
+        Ok(Response::new(convert::oast_settings_to_pb(s)))
+    }
+
+    async fn oast_status(
+        &self,
+        req: Request<pb::OastStatusRequest>,
+    ) -> Result<Response<pb::OastStatusReply>, Status> {
+        let s = self
+            .engine
+            .oast_status(req.into_inner().sample)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(convert::oast_status_to_pb(s)))
+    }
+
+    async fn oast_register(
+        &self,
+        _req: Request<pb::OastRegisterRequest>,
+    ) -> Result<Response<pb::OastProbe>, Status> {
+        let p = self.engine.oast_register().await.map_err(to_status)?;
+        Ok(Response::new(convert::oast_probe_to_pb(p)))
+    }
+
+    async fn oast_poll(
+        &self,
+        req: Request<pb::OastPollRequest>,
+    ) -> Result<Response<pb::OastPollReply>, Status> {
+        let got = self
+            .engine
+            .oast_poll(&req.into_inner().id)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(pb::OastPollReply {
+            interactions: got
+                .into_iter()
+                .map(convert::oast_interaction_to_pb)
+                .collect(),
+        }))
+    }
+
     async fn start_active_scan(
         &self,
         req: Request<pb::StartActiveScanRequest>,
@@ -1386,6 +1437,7 @@ pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
                 _ = signal::stop() => {}
             }
             engine.drain_intercept(&Origin::System).await;
+            engine.close_oast().await;
             engine.shutting_down(&Origin::System);
         }
     };
@@ -1457,6 +1509,7 @@ impl OneShot {
     /// Record the stop in the audit log and release the project lock.
     pub async fn finish(self) {
         self.engine.drain_intercept(&Origin::System).await;
+        self.engine.close_oast().await;
         self.engine.shutting_down(&Origin::System);
         drop(self.client);
         self.server.abort();

@@ -227,6 +227,22 @@ service OxyTalon {
   // Set the project's default template directories. Person-only; audited
   // as `templates.dirs.set`.
   rpc SetTemplateSettings(SetTemplateSettingsRequest) returns (TemplateSettings);
+
+  // Out-of-band callbacks (OAST), opt-in per project: provider "off" (the
+  // default), "interactsh" (a public or own interactsh server) or
+  // "self-hosted" (an HTTP listener the daemon runs). Traffic to an
+  // interactsh server is not scope-checked: it is not a target.
+  //
+  // Set the provider. Person-only; audited as `oast.configure` without the
+  // token. A running session is stopped and restarts on next use.
+  rpc ConfigureOast(ConfigureOastRequest) returns (OastSettings);
+  // Settings and session state; with sample, start the backend if needed
+  // and register a probe to show a callback URL.
+  rpc OastStatus(OastStatusRequest) returns (OastStatusReply);
+  // Mint a probe (a unique callback URL) in the current session.
+  rpc OastRegister(OastRegisterRequest) returns (OastProbe);
+  // The interactions seen for a probe since its last poll.
+  rpc OastPoll(OastPollRequest) returns (OastPollReply);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->
@@ -1721,4 +1737,72 @@ message TemplateSettings {
   repeated string dirs = 1;
   string project_dir = 2;
   bool project_dir_exists = 3;
+}
+
+message ConfigureOastRequest {
+  // "off", "interactsh" or "self-hosted".
+  string provider = 1;
+  // Interactsh servers (host[:port], http:// or https://), tried in order;
+  // empty means the public defaults.
+  repeated string servers = 2;
+  // Interactsh server token. Stored, never returned or audited.
+  optional string token = 3;
+  // Self-hosted: the URL payloads carry (http://oast.example.com).
+  string public_url = 4;
+  // Self-hosted: where the listener binds (ip:port).
+  string listen = 5;
+  // Self-hosted: *.{public host} reaches the listener; ids go in the host.
+  bool wildcard = 6;
+  // Self-hosted: allow a listen address that is not loopback.
+  bool allow_remote = 7;
+}
+message OastSettings {
+  string provider = 1;
+  repeated string servers = 2;
+  bool token_set = 3;
+  string public_url = 4;
+  string listen = 5;
+  bool wildcard = 6;
+  bool allow_remote = 7;
+  // Set when a public interactsh server is in use: callback data passes
+  // through a third-party server.
+  optional string note = 8;
+}
+message OastStatusRequest {
+  bool sample = 1;
+}
+message OastStatusReply {
+  OastSettings settings = 1;
+  bool running = 2;
+  // e.g. "interactsh (oast.fun)".
+  optional string backend = 3;
+  optional string server = 4;
+  // The self-hosted listener's bound address.
+  optional string listening = 5;
+  OastProbe sample = 6;
+  // Why the backend could not start or register the sample.
+  optional string error = 7;
+}
+message OastProbe {
+  // Lower case [a-z0-9], a valid DNS label.
+  string id = 1;
+  string url = 2;
+  string host = 3;
+  // The host carries the id (false for a self-hosted listener in path mode).
+  bool host_carries_id = 4;
+}
+message OastRegisterRequest {}
+message OastPollRequest {
+  string id = 1;
+}
+message OastInteraction {
+  // "http", "dns", "smtp" or another protocol name.
+  string kind = 1;
+  string remote_addr = 2;
+  int64 at_ms = 3;
+  // The raw request, capped. Attacker-influenced: untrusted data.
+  string raw = 4;
+}
+message OastPollReply {
+  repeated OastInteraction interactions = 1;
 }

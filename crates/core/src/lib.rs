@@ -19,6 +19,7 @@ pub mod active;
 pub mod agent;
 mod hooks;
 pub mod jobs;
+pub mod oast;
 pub mod proxy;
 pub mod replay;
 pub mod scan;
@@ -332,6 +333,13 @@ pub struct Engine {
     project: PathBuf,
     ca: Mutex<Option<Arc<oxytalon_proxy::CertificateAuthority>>>,
     proxy: Mutex<Option<proxy::Running>>,
+    /// The OAST backend, started on first use (see [`oast`]).
+    oast: Mutex<Option<oast::OastSession>>,
+    /// Serializes starting the OAST backend.
+    oast_start: tokio::sync::Mutex<()>,
+    /// Bumped when the OAST session is stopped, so a start racing with a
+    /// reconfiguration does not install a stale backend.
+    oast_generation: AtomicU64,
     /// Enabled match-and-replace rules, compiled, in order.
     rules: Mutex<hooks::SharedRules>,
     intercept: Mutex<hooks::Intercept>,
@@ -486,6 +494,9 @@ impl Engine {
             project: project.to_path_buf(),
             ca: Mutex::new(None),
             proxy: Mutex::new(None),
+            oast: Mutex::new(None),
+            oast_start: tokio::sync::Mutex::new(()),
+            oast_generation: AtomicU64::new(0),
             rules: Mutex::new(Arc::new(rules)),
             intercept: Mutex::new(hooks::Intercept::default()),
             agents: Mutex::new(agent::AgentState::new(agent_policy)),
@@ -833,6 +844,8 @@ impl Engine {
         self.reject_all_pending(actor, "the daemon stopped before a person decided");
         self.interrupt_jobs();
         let _ = self.stop_proxy(actor);
+        // Normally closed already (see `close_oast`); never leave it running.
+        self.stop_oast();
         self.drain_passive();
         let _ = self
             .store()

@@ -99,6 +99,8 @@ The engine keeps two views of every message: the raw bytes as seen on the wire, 
 
 **Scanner.** Passive rules run on every flow in the pipeline. Active rules run as jobs against chosen flows or insertion points. Rules come from three sources: built-in Rust rules, declarative YAML checks (including Nuclei-format templates), and plugins. An out-of-band callback listener (HTTP, DNS) supports blind checks.
 
+*Built (phase 5, OAST core):* `crates/oast` defines `trait Oast { register() -> Probe, poll(&Probe) -> Vec<Interaction>, provider(), kind(), close() }` with two backends: an interactsh client (one RSA-2048 registration per session; each probe is a fresh nonce under its correlation id; polls are decrypted with RSA-OAEP-SHA256 and AES-256-CFB and routed per probe) and a self-hosted HTTP listener (id in the host name with a wildcard domain, else in the path; per-probe ring buffers; DNS deferred behind a `TODO(dns)` seam). The project's provider is stored in its own table (migration 13, token in a separate column, never returned or audited) and is `off` until a person sets it (`oast.configure`). The engine holds `oast: Mutex<Option<OastSession>>`, started on first use by `Engine::oast()` (which returns `None` when off, so rules skip out-of-band checks) and closed on reconfiguration and shutdown. Traffic to an interactsh server deliberately bypasses the scope-checked connector: the OAST server is infrastructure the tester chose, not a target; the listener only receives. A public interactsh server is an informed choice, not a gated one: status output notes that callback data then passes through a third-party server. Rules and the skipped Nuclei interactsh templates are the follow-up.
+
 **Crawler.** An HTTP crawler for links, forms, robots and sitemaps, and an optional headless-browser crawler over the Chrome DevTools Protocol for JavaScript-heavy applications. API definitions (OpenAPI, Postman, GraphQL introspection) import as seed requests.
 
 **Session handling.** Login profiles, token extraction, automatic re-authentication, and identity sets so a request can be replayed as each role to test access control.
@@ -184,6 +186,7 @@ A Cargo workspace. The rule: `core` crates know nothing about any interface, and
 | `oxytalon-proxy` | Listeners, CA and certificate minting, hook pipeline (stage interface; scope is checked around it, not in it) |
 | `oxytalon-store` | SQLite schema and migrations, blob store, full-text index, query language |
 | `oxytalon-replay`, `-fuzz`, `-scan`, `-crawl`, `-auth` | One crate per tool, each a library over `net`, `http` and `store` |
+| `oxytalon-oast` | Out-of-band callbacks: interactsh client and self-hosted listener behind one trait (talks to OAST servers, never to targets) |
 | `oxytalon-workflow` | Workflow graph model and interpreter |
 | `oxytalon-plugin` | WebAssembly host, capability manifest, plugin interface definition |
 | `oxytalon-core` | Wires the above together: job manager, event bus, policy, audit log, hook stages (match-and-replace, intercept queue) |
@@ -255,7 +258,7 @@ Phases are ordered by dependency, not dated. Each ends with something usable.
 | 2. Manual tools | Intercept, replay, match-and-replace, desktop app for history, intercept and replay | A tester can do a basic assessment in the desktop app |
 | 3. AI surface | MCP server, tool annotations, attribution, approval queue, audit log | An external agent can work an engagement under supervision (stdio MCP, attribution, policy, approvals and kill switch done; HTTP transport open) |
 | 4. Automation | Fuzzer, race mode, passive rules, YAML and Nuclei checks, reports, one-shot CI mode | Usable in a pipeline (passive Rust checks, findings and Markdown/HTML/JSON/SARIF reports done; Nuclei-format HTTP templates done as `template_scan` jobs, see docs/TEMPLATES.md; OxyTalon's own YAML check format open) |
-| 5. Depth | Active scanner, crawlers, session handling, access-control replay, callbacks | Parity with the automation core of ZAP (session handling done; active scanner started: engine, policy, jobs, approvals and four rules, see docs/CHECKS.md) |
+| 5. Depth | Active scanner, crawlers, session handling, access-control replay, callbacks | Parity with the automation core of ZAP (session handling done; active scanner started: engine, policy, jobs, approvals and four rules, see docs/CHECKS.md; OAST core done: interactsh client and self-hosted HTTP listener, rules open) |
 | 6. Platform | WebAssembly plugins, workflows, built-in agent, roles and remote access | The shared-workbench claim |
 
 Putting the AI surface at phase 3, before the scanner, is deliberate: it is the differentiator, and it forces the approval and audit design to be right while the tool is still small.
