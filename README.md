@@ -8,6 +8,32 @@ The full design is in [docs/design.md](docs/design.md).
 
 > **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) brought match-and-replace, the intercept queue, replay, decoded bodies, the desktop app and the managed browser. Phase 3 (AI surface) adds an MCP server for external agents, with attribution, an approval queue, budgets and a kill switch (see [AI agents](#ai-agents-mcp)). Phase 4 (automation) has begun: [passive checks, findings and reports](#passive-checks-findings-and-reports), and the [fuzzer and race mode](#fuzzer-and-race-mode), run as jobs from the CLI, the desktop app and MCP. Phase 5 has begun with [session handling](#session-handling-csrf-tokens-cookie-jar-macros): CSRF tokens, a cookie jar and macros for Replay, the Fuzzer and races.
 
+## Screenshots
+
+The desktop app is one of three equal clients of the daemon, alongside the CLI and the MCP server that AI agents use.
+
+**Site map, coloured by scope** — hosts and paths appear as they are discovered: green is in scope, red is refused by the engagement or system scope. Selecting a node filters History to it and shows the request byte-for-byte.
+
+![OxyTalon site map, with hosts coloured by scope](docs/screenshots/desktop/sitemap.png)
+
+**Passive findings, with secrets redacted** — every flow is scanned off the hot path; findings carry evidence, a remediation note and a status workflow, and a credential in a response is shown only as a short prefix and its length.
+
+![OxyTalon findings view showing a redacted AWS key](docs/screenshots/desktop/findings-list.png)
+
+**Replay with an A/B response diff** — edit a request in the exact-bytes editor (text and hex), resend it, and compare any two sends or flows line by line.
+
+![OxyTalon replay view with an A/B response diff](docs/screenshots/desktop/replay-diff.png)
+
+**Fuzzer, finding an injection** — mark insertion points, pick payloads and an attack, and watch the live results table; here a payload turns up a SQL error, flagged as a status and length anomaly against the baseline.
+
+![OxyTalon fuzzer results highlighting a SQL injection anomaly](docs/screenshots/desktop/fuzzer-results.png)
+
+**Project: daemon, scope and managed browser** — the three scope layers at a glance, the proxy and its CA, and a one-click throwaway Chromium profile that trusts the project CA without touching your own browser or trust store.
+
+![OxyTalon project view with the managed browser running](docs/screenshots/desktop/project-managed-browser.png)
+
+More views (Intercept, Sessions, the Agent approval queue, the Decoder) are in [docs/screenshots/desktop/](docs/screenshots/desktop/).
+
 ## Install
 
 Download the archive for your platform from [Releases](https://github.com/jkobierczynski/OxyTalon/releases), together with `SHA256SUMS`:
