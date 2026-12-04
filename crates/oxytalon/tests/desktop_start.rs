@@ -1,8 +1,9 @@
 //! The desktop app starts a daemon by running this binary (`oxytalon
-//! status`). Regression test for a hang on Windows: the daemon inherits the
-//! CLI's handles, so if the app gave the CLI pipes, waiting for its output
-//! would last until the daemon exits. `run_cli` must return promptly with
-//! the daemon running, on every platform.
+//! status`). Regression test for a hang on Windows, from when the daemon
+//! inherited the CLI's handles (if the app gave the CLI pipes, waiting for
+//! its output lasted until the daemon exited; `cli.rs` now tests the CLI
+//! with pipes). `run_cli` must return promptly with the daemon running, on
+//! every platform.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;

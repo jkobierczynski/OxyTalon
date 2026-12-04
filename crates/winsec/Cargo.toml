@@ -1,0 +1,23 @@
+[package]
+name = "oxytalon-winsec"
+description = "OxyTalon's Windows security calls: owner-only DACLs, named-pipe server check, spawning without inherited handles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The only crate allowed to use `unsafe` (approved 2026-12-03); see AGENTS.md.
+# Everything that needs it is Windows-only. The pure helpers (SDDL strings,
+# ACL checks, the server verdict, command-line quoting) build everywhere so
+# their tests run on every platform.
+
+[target.'cfg(windows)'.dependencies]
+tokio = { workspace = true }
+windows-sys = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
