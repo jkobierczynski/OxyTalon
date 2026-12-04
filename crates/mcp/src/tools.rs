@@ -11,6 +11,8 @@ use tonic::Status;
 use crate::Ctx;
 use crate::render::{self, DEFAULT_PART_BYTES, MAX_FIELD, MAX_PART_BYTES, clip};
 
+mod jobs;
+
 /// A tool and its behaviour hints.
 #[derive(Debug, Clone)]
 pub struct Tool {
@@ -89,6 +91,12 @@ fn merge(a: Value, b: Value) -> Value {
 
 /// Every tool, in a fixed order.
 pub fn tools() -> Vec<Tool> {
+    let mut all = base_tools();
+    all.extend(jobs::tools());
+    all
+}
+
+fn base_tools() -> Vec<Tool> {
     let wait = json!({ "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S } });
     vec![
         ro(
@@ -766,7 +774,10 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "findings_list" => findings_list(ctx, &a).await,
         "finding_get" => finding_get(ctx, &a).await,
         "finding_set_status" => finding_set_status(ctx, &a).await,
-        other => Err(ToolError::invalid(format!("unknown tool {other}"))),
+        other => match jobs::call(ctx, other, &a).await {
+            Some(r) => r,
+            None => Err(ToolError::invalid(format!("unknown tool {other}"))),
+        },
     }
 }
 

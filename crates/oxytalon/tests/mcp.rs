@@ -771,3 +771,139 @@ async fn agents_cannot_supervise_themselves() {
         .into_inner();
     assert_eq!(pol.mode, "ask");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_fuzzes_and_races_under_supervision() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let port = origin(received.clone()).await;
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+    let d = dir.path().to_path_buf();
+    let url = format!("http://127.0.0.1:{port}");
+    let request = "GET /item?id=§1§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+
+    let (m, call) = blocking({
+        let (p, d, url) = (p.clone(), d.clone(), url.clone());
+        move || {
+            let mut m = Mcp::start(&p, &d.join("mcp.log"));
+            m.call(
+                "initialize",
+                json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+            );
+            m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            let names: Vec<String> = m.call("tools/list", json!({}))["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect();
+            for t in ["fuzz_start", "race_start", "jobs_list", "job_status", "job_results", "job_cancel"] {
+                assert!(names.iter().any(|n| n == t), "{t} missing");
+            }
+            // A dry run sends nothing and needs no approval.
+            let dry = m.ok(
+                "fuzz_start",
+                json!({ "url": url, "request": request, "payload_sets": [{ "items": ["1", "2", "x y"], "processors": ["url"] }], "dry_run": true }),
+            );
+            assert_eq!(dry["job"]["total"], 3, "{dry}");
+            assert_eq!(dry["job"]["config"]["points"][0]["default"], "1");
+            // The real start is held for approval.
+            let id = m.request(
+                "tools/call",
+                json!({ "name": "fuzz_start", "arguments": { "url": url, "request": request, "payload_sets": [{ "items": ["1", "2", "x y"], "processors": ["url"] }], "baseline": true, "rate_per_s": 100, "wait_s": 30 }, "_meta": { "progressToken": "fuzz-1" } }),
+            );
+            (m, id)
+        }
+    })
+    .await;
+    let pending = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || wait_pending(&p, &d)
+    })
+    .await;
+    assert_eq!(pending["action"], "fuzz.start");
+    assert_eq!(
+        pending["cost"], 4,
+        "baseline plus three payloads: {pending}"
+    );
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "nothing before approval"
+    );
+    let aid = pending["id"].as_u64().unwrap();
+    let shown = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy_raw(&p, &d, &["approvals", "show", &aid.to_string(), "--raw"])
+    })
+    .await;
+    assert_eq!(
+        shown,
+        request.as_bytes(),
+        "the person sees the marked request"
+    );
+    let (code, v) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["approvals", "approve", &aid.to_string()])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+
+    blocking({
+        let received = received.clone();
+        move || {
+            let mut m = m;
+            let r = m.response(call);
+            let started: Value =
+                serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let job = started["job_id"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{started}"));
+            let s = m.ok("job_status", json!({ "id": job, "wait_s": 30 }));
+            assert_eq!(s["job"]["state"], "done", "{s}");
+            assert_eq!(s["job"]["actor"], format!("agent:{AGENT}"));
+            assert_eq!(s["job"]["sent"], 4);
+            assert_eq!(received.lock().unwrap().len(), 4);
+            let r = m.ok(
+                "job_results",
+                json!({ "id": job, "sort": "length", "descending": true, "limit": 2 }),
+            );
+            assert_eq!(r["results"].as_array().unwrap().len(), 2);
+            assert_eq!(r["next_offset"], 2);
+            assert_eq!(r["results"][0]["payloads"][0], "x%20y");
+            let all = m.ok("jobs_list", json!({}));
+            assert_eq!(all["jobs"][0]["id"], job);
+            // Cancelling a finished job is a conflict, not an approval.
+            let e = m.err("job_cancel", json!({ "id": job }));
+            assert_eq!(e["code"], "conflict");
+            // Race: held too; dry run first.
+            let dry = m.ok(
+                "race_start",
+                json!({ "url": url, "request": request, "count": 5, "dry_run": true }),
+            );
+            assert_eq!(dry["job"]["total"], 5);
+            m
+        }
+    })
+    .await;
+    engine.shutting_down(&Origin::System);
+}

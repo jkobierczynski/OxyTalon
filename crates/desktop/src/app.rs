@@ -19,6 +19,7 @@ use crate::state::{
 
 mod agent;
 mod findings;
+pub mod fuzzer;
 
 const ROW_H: f32 = 20.0;
 const RED: Color32 = Color32::from_rgb(235, 90, 80);
@@ -34,6 +35,7 @@ pub enum View {
     Project,
     Agent,
     Findings,
+    Fuzzer,
 }
 
 impl View {
@@ -45,6 +47,7 @@ impl View {
             "project" => View::Project,
             "agent" => View::Agent,
             "findings" => View::Findings,
+            "fuzzer" => View::Fuzzer,
             _ => return None,
         })
     }
@@ -222,6 +225,7 @@ pub struct App {
     agent: agent::AgentUi,
     // Findings.
     findings: findings::FindingsUi,
+    fuzzer: fuzzer::FuzzerUi,
 }
 
 impl App {
@@ -295,6 +299,7 @@ impl App {
             diff_title: String::new(),
             agent: agent::AgentUi::default(),
             findings: findings::FindingsUi::default(),
+            fuzzer: fuzzer::FuzzerUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -412,6 +417,7 @@ impl App {
         }
         self.agent_reload();
         self.findings_reload();
+        self.fuzzer_reload();
     }
 
     fn on_event(&mut self, e: pb::Event) {
@@ -477,12 +483,14 @@ impl App {
                 self.history.mark_stale();
                 self.backend.list_intercepted();
                 self.agent_reload();
+                self.fuzzer_reload();
             }
             K::MatchReplaceChanged(_) => {}
             // See `agent_event`.
             K::ApprovalRequested(_) | K::ApprovalDecided(_) | K::AgentPolicyChanged(_) => {}
             // See `findings_event`.
             K::FindingRaised(_) | K::FindingChanged(_) | K::CheckChanged(_) => {}
+            K::JobUpdated(u) => self.fuzzer_event(&u),
         }
     }
 
@@ -659,6 +667,12 @@ impl App {
             | Reply::Finding(_)
             | Reply::FindingUpdated(_)
             | Reply::PassiveStatus(_)) => self.findings_reply(r),
+            r @ (Reply::FuzzBase(_)
+            | Reply::JobStarted(_)
+            | Reply::Jobs(_)
+            | Reply::Job(_)
+            | Reply::JobResults(..)
+            | Reply::Flow(FlowPurpose::JobResult, _)) => self.fuzzer_reply(r),
         }
     }
 
@@ -672,6 +686,9 @@ impl App {
             self.backend.list_replay();
         }
         self.agent_error(op);
+        if self.fuzzer_error(op, &err) {
+            return;
+        }
         self.log.error(op, err);
     }
 
@@ -768,6 +785,7 @@ impl App {
             (Key::Num4, View::Project),
             (Key::Num5, View::Agent),
             (Key::Num6, View::Findings),
+            (Key::Num7, View::Fuzzer),
         ] {
             if pressed(cmd(k)) {
                 self.view = v;
@@ -846,6 +864,7 @@ impl App {
             View::Project => {}
             View::Agent => self.agent_shortcuts(ctx),
             View::Findings => self.findings_shortcuts(ctx),
+            View::Fuzzer => {}
         }
     }
 
@@ -877,6 +896,9 @@ impl App {
             let findings_label = self.findings_tab_label();
             ui.selectable_value(&mut self.view, View::Findings, findings_label)
                 .on_hover_text("Findings of the passive checks (Ctrl+6)");
+            let fuzzer_label = self.fuzzer_tab_label();
+            ui.selectable_value(&mut self.view, View::Fuzzer, fuzzer_label)
+                .on_hover_text("Fuzz and race jobs (Ctrl+7)");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = match &self.conn {
                     ConnState::Idle => (Color32::GRAY, "no project".to_string()),
@@ -975,7 +997,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new("⌨ Shortcuts").weak()).on_hover_text(
-                    "Ctrl+1 to Ctrl+6: views\n\
+                    "Ctrl+1 to Ctrl+7: views\n\
                      Ctrl+F: focus the filter\n\
                      Ctrl+I: intercept on/off\n\
                      Intercept: Ctrl+Enter forward (edited bytes if changed), \
@@ -1359,6 +1381,13 @@ impl App {
                     .clicked()
                 {
                     self.backend.create_replay(id);
+                }
+                if ui
+                    .button(format!("Fuzz #{id}"))
+                    .on_hover_text("Load this request into the Fuzzer")
+                    .clicked()
+                {
+                    self.fuzz_flow(id);
                 }
                 if ui.button("Diff A").clicked() {
                     self.diff_a = id.to_string();
@@ -2099,6 +2128,23 @@ impl App {
                 self.backend
                     .save_replay(s.id, self.replay_editor.bytes().to_vec());
             }
+            if ui
+                .button("Fuzz")
+                .on_hover_text("Load this request, as edited, into the Fuzzer")
+                .clicked()
+            {
+                let t = s.target.clone().unwrap_or_default();
+                self.fuzz_bytes(
+                    format!("replay session {} (#{})", s.name, s.id),
+                    crate::client::FuzzBase {
+                        label: String::new(),
+                        url: format!("{}://{}:{}", t.scheme, t.host, t.port),
+                        sni: t.sni,
+                        http_version: t.http_version,
+                        request: self.replay_editor.bytes().to_vec(),
+                    },
+                );
+            }
             if ui.button("Delete session").clicked() {
                 self.backend.delete_replay(s.id);
             }
@@ -2376,6 +2422,7 @@ impl eframe::App for App {
             View::Project => self.project_view(ui),
             View::Agent => self.agent_view(ui),
             View::Findings => self.findings_view(ui),
+            View::Fuzzer => self.fuzzer_view(ui),
         });
         if self.show_log {
             self.log_window(&ctx);

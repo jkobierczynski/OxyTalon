@@ -113,6 +113,29 @@ service OxyTalon {
   // The reason is shown to the agent.
   rpc Reject(RejectRequest) returns (Approval);
 
+  // Jobs: fuzz runs and races. A job has an id, a kind ("fuzz", "race"), a
+  // state ("queued", "running", "paused", "done", "cancelled", "failed",
+  // "interrupted": the daemon stopped while it was live), progress and a
+  // result per request. Changes go on the event bus as JobUpdated. Every
+  // request goes through the scope-checked connector; one that scope
+  // refuses is never sent, and is counted (`refused`) and listed as a result
+  // without a flow. Sent requests are flows whose origin is the job's actor.
+  // For agents, StartFuzz and StartRace are one approval each (the base
+  // request, insertion points, payload counts and limits); the budget
+  // counts every planned request.
+  rpc StartFuzz(StartFuzzRequest) returns (Job);
+  // Send N copies (or N variants) of a request so they arrive together:
+  // HTTP/1.x with last-byte sync over N connections, HTTP/2 with every
+  // stream's final frame in one write. The summary reports the timing.
+  rpc StartRace(StartRaceRequest) returns (Job);
+  // Newest first, without request bytes.
+  rpc ListJobs(ListJobsRequest) returns (ListJobsReply);
+  rpc GetJob(GetJobRequest) returns (Job);
+  // Pause, resume or cancel a live job. An agent may pause or cancel its own
+  // jobs without approval; resuming asks like any change.
+  rpc ControlJob(ControlJobRequest) returns (Job);
+  // A page of a job's results, sorted and filtered.
+  rpc ListJobResults(ListJobResultsRequest) returns (ListJobResultsReply);
   // Findings. Passive checks run on every stored flow that has a response
   // and is in scope (never on refused flows), off the proxy's path; issues
   // are de-duplicated per check, host, path (host-wide checks: per host)
@@ -143,6 +166,183 @@ service OxyTalon {
   rpc GenerateReport(GenerateReportRequest) returns (GenerateReportReply);
 }
 
+// Where a job's base request comes from.
+message JobSource {
+  oneof source {
+    int64 flow_id = 1;
+    // A replay session's name or id.
+    string session = 2;
+    RawReplaySource raw = 3;
+  }
+}
+message PayloadList { repeated bytes items = 1; }
+// from, from+step, ... to (inclusive; counts down when to < from), decimal
+// or lower-case hex, zero-padded to width.
+message NumberRange {
+  int64 from = 1;
+  int64 to = 2;
+  uint64 step = 3;
+  uint32 width = 4;
+  bool hex = 5;
+}
+message PayloadSource {
+  oneof source {
+    // Inline payloads. Clients read payload files and send their lines here.
+    PayloadList list = 1;
+    NumberRange numbers = 2;
+  }
+}
+message PayloadSet {
+  repeated PayloadSource sources = 1;
+  // Applied in order to each payload: "url" (percent-encode all but
+  // A-Z a-z 0-9 - . _ ~), "url_all", "base64", "hex", "upper", "lower",
+  // "prefix:TEXT", "suffix:TEXT".
+  repeated string processors = 2;
+}
+message GrepRule {
+  string pattern = 1;
+  // A regular expression (the first capture group is the extract); else a
+  // case-insensitive literal.
+  bool regex = 2;
+}
+// Zero values mean the defaults: 4 concurrent, 10 requests/s, 10 000
+// requests per job, 15 s per request.
+message JobLimits {
+  uint32 concurrency = 1;
+  double rate_per_s = 2;
+  uint64 max_requests = 3;
+  uint32 timeout_ms = 4;
+  // Stop (state done, with the reason) when a response has one of these.
+  repeated uint32 stop_on_status = 5;
+  // Stop when this share (0 to 1) of requests failed, after 20.
+  optional double stop_error_rate = 6;
+  // Stop when a response takes at least this long.
+  optional uint64 stop_time_ms = 7;
+}
+message StartFuzzRequest {
+  JobSource source = 1;
+  // The insertion point markers; empty means "§" (U+00A7) on both sides.
+  bytes marker_start = 2;
+  bytes marker_end = 3;
+  // Find insertion points instead of reading markers.
+  bool auto_points = 4;
+  // With auto_points: "query", "form", "json", "cookie", "header"; empty
+  // means all but "header".
+  repeated string auto_kinds = 5;
+  // "sniper" (default), "battering_ram", "pitchfork", "cluster_bomb".
+  string attack = 6;
+  // One set (sniper, battering ram), or one per insertion point (pitchfork,
+  // cluster bomb; one set is used for every point).
+  repeated PayloadSet sets = 7;
+  JobLimits limits = 8;
+  repeated GrepRule grep = 9;
+  bool update_content_length = 10;
+  // Send the base request first (result 0); anomaly hints compare to it.
+  bool baseline = 11;
+  // Check and describe the job (id 0, state "preview"); send nothing.
+  bool dry_run = 12;
+}
+message StartRaceRequest {
+  JobSource source = 1;
+  // Copies to send, 2 to 100. Ignored with variants.
+  uint32 count = 2;
+  bytes marker_start = 3;
+  bytes marker_end = 4;
+  // One request per payload, put in every marked point.
+  optional PayloadSet variants = 5;
+  bool update_content_length = 6;
+  // Per request; 0 means 15 s.
+  uint32 timeout_ms = 7;
+  // Check and describe the race; send nothing.
+  bool dry_run = 8;
+}
+message Job {
+  int64 id = 1;
+  string kind = 2;
+  // Who started it; the origin of its flows.
+  string actor = 3;
+  string state = 4;
+  // "scheme://host:port HTTP/x".
+  string target = 5;
+  // The base request, insertion points marked. Empty in listings.
+  bytes request = 6;
+  uint64 request_len = 7;
+  // Attack, points, payload set sizes (not the payloads), limits, grep.
+  string config_json = 8;
+  // Planned requests, after the cap.
+  uint64 total = 9;
+  uint64 sent = 10;
+  // Refused by scope: never sent.
+  uint64 refused = 11;
+  // Failed on the wire: connection errors, timeouts, bad responses.
+  uint64 errors = 12;
+  int64 created_ms = 13;
+  optional int64 started_ms = 14;
+  optional int64 finished_ms = 15;
+  // Why it stopped: a stop condition, a cancel, a failure.
+  optional string message = 16;
+  // Fuzz: the baseline. Race: mode, release spread, final write.
+  optional string summary_json = 17;
+}
+message ListJobsRequest { uint32 limit = 1; }
+message ListJobsReply { repeated Job jobs = 1; }
+message GetJobRequest { int64 id = 1; }
+message ControlJobRequest {
+  int64 id = 1;
+  // "pause", "resume" or "cancel".
+  string op = 2;
+}
+message ListJobResultsRequest {
+  int64 job_id = 1;
+  // A flow query on each result's flow (`status>=500`, `resp.body~error`).
+  string filter = 2;
+  // "seq" (default), "status", "length", "time", "words", "lines".
+  string sort = 3;
+  bool descending = 4;
+  uint64 offset = 5;
+  // Default 100, at most 1000.
+  uint32 limit = 6;
+  bool anomalies_only = 7;
+  bool matched_only = 8;
+}
+message OptionalText { optional string value = 1; }
+message JobResult {
+  // Request index; 0 is the baseline when the job sends one.
+  uint64 seq = 1;
+  // Unset for refused requests (never sent) and requests that could not be built.
+  optional int64 flow_id = 2;
+  // Per insertion point: the payload, or unset for the default.
+  repeated OptionalText payloads = 3;
+  optional uint32 status = 4;
+  // Response body bytes, as captured.
+  optional uint64 length = 5;
+  optional int64 time_ms = 6;
+  optional uint64 words = 7;
+  optional uint64 lines = 8;
+  // Per grep rule: the match or extract.
+  repeated OptionalText matches = 9;
+  // "status", "length": differs from the baseline.
+  repeated string anomalies = 10;
+  optional string error = 11;
+  bool refused = 12;
+  // Race: release_offset_us, ttfb_us, done_us.
+  optional string extra_json = 13;
+}
+message ListJobResultsReply {
+  repeated JobResult results = 1;
+  // Results matching, when countable without reading bodies.
+  optional uint64 total_matching = 2;
+}
+message JobUpdated {
+  int64 id = 1;
+  string kind = 2;
+  string state = 3;
+  uint64 total = 4;
+  uint64 sent = 5;
+  uint64 refused = 6;
+  uint64 errors = 7;
+  optional string message = 8;
+}
 // Empty lists and unset fields match everything.
 message FindingFilter {
   // "info", "low", "medium", "high", "critical".
@@ -366,9 +566,11 @@ message Approval {
   // "replay.send", "intercept.forward", "intercept.forward_edited",
   // "intercept.drop", "intercept.set", "replay.delete",
   // "match_replace.add|update|move|delete", "finding.set_status",
-  // "scan.check.enable|disable".
+  // "scan.check.enable|disable", "fuzz.start", "race.start",
+  // "job.pause|resume|cancel".
   string action = 3;
-  // "send" (counts against the budget) or "change".
+  // "send" (counts against the budget), "change", or "halt" (pausing or
+  // cancelling the agent's own job; never waits).
   string class = 4;
   string summary = 5;
   string args_json = 6;
@@ -385,6 +587,9 @@ message Approval {
   optional string reason = 14;
   // Set once an approved action has run.
   optional ApprovalOutcome outcome = 15;
+  // Requests the action would send (a job's planned requests); the budget
+  // counts them all.
+  uint64 cost = 16;
 }
 message ApprovalOutcome {
   bool ok = 1;
@@ -539,6 +744,7 @@ message Event {
     FindingRaised finding_raised = 50;
     FindingChanged finding_changed = 51;
     CheckChanged check_changed = 52;
+    JobUpdated job_updated = 53;
   }
 }
 message InterceptHeld {

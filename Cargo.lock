@@ -3080,6 +3080,7 @@ dependencies = [
  "bytes",
  "h2",
  "http",
+ "oxytalon-fuzz",
  "oxytalon-http",
  "oxytalon-model",
  "oxytalon-net",
@@ -3117,6 +3118,16 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tonic",
+]
+
+[[package]]
+name = "oxytalon-fuzz"
+version = "0.1.0"
+dependencies = [
+ "oxytalon-model",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,742 @@
+//! `oxytalon fuzz` and `oxytalon race`: start, watch and read jobs.
+//!
+//! Payload files are read here, on the client, and sent as inline lists: the
+//! daemon never opens a file a caller names.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use clap::{Args, Subcommand};
+use oxytalon_api::{Client, pb};
+use oxytalon_model::Error;
+
+use super::{Output, clip, read_raw, st};
+
+/// Where the base request comes from.
+#[derive(Args, Clone)]
+pub(crate) struct SourceArgs {
+    /// A replay session (name or id).
+    #[arg(long, conflicts_with_all = ["from_flow", "target"])]
+    session: Option<String>,
+    /// A captured flow.
+    #[arg(long, conflicts_with_all = ["session", "target"])]
+    from_flow: Option<i64>,
+    /// `http://host[:port]` or `https://host[:port]`, with `--raw`.
+    #[arg(long, requires = "raw")]
+    target: Option<String>,
+    /// The raw request, from a file or `-` for stdin.
+    #[arg(long, requires = "target")]
+    raw: Option<PathBuf>,
+    /// TLS server name to send instead of the host (with `--target`).
+    #[arg(long, requires = "target")]
+    sni: Option<String>,
+    /// `1.1` (default) or `2` (with `--target`).
+    #[arg(long, requires = "target")]
+    http_version: Option<String>,
+}
+
+impl SourceArgs {
+    fn to_pb(&self) -> Result<pb::JobSource, Error> {
+        use pb::job_source::Source;
+        let source = match (&self.session, self.from_flow, &self.target, &self.raw) {
+            (Some(s), None, None, _) => Source::Session(s.clone()),
+            (None, Some(id), None, _) => Source::FlowId(id),
+            (None, None, Some(url), Some(path)) => Source::Raw(pb::RawReplaySource {
+                url: url.clone(),
+                request: read_raw(path)?,
+                sni: self.sni.clone(),
+                http_version: self.http_version.clone(),
+            }),
+            _ => {
+                return Err(Error::invalid(
+                    "give --session NAME, --from-flow ID, or --target URL with --raw FILE",
+                ));
+            }
+        };
+        Ok(pb::JobSource {
+            source: Some(source),
+        })
+    }
+}
+
+/// Insertion point markers.
+#[derive(Args, Clone)]
+pub(crate) struct MarkerArgs {
+    /// The marker around each insertion point (default `§`). Give two,
+    /// comma-separated, for different opening and closing markers: `{{,}}`.
+    #[arg(long)]
+    marker: Option<String>,
+}
+
+impl MarkerArgs {
+    fn pair(&self) -> (Vec<u8>, Vec<u8>) {
+        match self.marker.as_deref() {
+            None => (Vec::new(), Vec::new()),
+            Some(m) => match m.split_once(',') {
+                Some((a, b)) if !a.is_empty() && !b.is_empty() => {
+                    (a.as_bytes().to_vec(), b.as_bytes().to_vec())
+                }
+                _ => (m.as_bytes().to_vec(), m.as_bytes().to_vec()),
+            },
+        }
+    }
+}
+
+// Parsed once per run; the size difference does not matter.
+#[allow(clippy::large_enum_variant)]
+#[derive(Subcommand)]
+pub(crate) enum FuzzCmd {
+    /// Start a fuzz job.
+    Start {
+        #[command(flatten)]
+        source: SourceArgs,
+        #[command(flatten)]
+        markers: MarkerArgs,
+        /// Find insertion points instead of reading markers. Optionally the
+        /// kinds, comma-separated: query, form, json, cookie, header
+        /// (default: all but header).
+        #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "KINDS")]
+        auto: Option<String>,
+        /// sniper, battering_ram, pitchfork or cluster_bomb.
+        #[arg(long, default_value = "sniper")]
+        attack: String,
+        /// A payload set (repeat for one set per insertion point):
+        /// `file:PATH` (one payload per line), `list:a,b,c`,
+        /// `range:FROM:TO[:STEP[:WIDTH]]`, `hex:FROM:TO[:STEP[:WIDTH]]`, or `-`
+        /// (lines from stdin). Several sources for one set: join with `+`.
+        #[arg(long = "payloads", required = true, value_name = "SPEC")]
+        payloads: Vec<String>,
+        /// Processors applied to every payload, in order (repeatable or
+        /// comma-separated): url, url_all, base64, hex, upper, lower,
+        /// prefix:TEXT, suffix:TEXT.
+        #[arg(long = "process", value_name = "PROC")]
+        process: Vec<String>,
+        /// Requests in flight at once.
+        #[arg(long, default_value_t = 4)]
+        concurrency: u32,
+        /// Requests per second.
+        #[arg(long, default_value_t = 10.0)]
+        rate: f64,
+        /// The most requests the job may send.
+        #[arg(long, default_value_t = 10_000)]
+        max_requests: u64,
+        /// Seconds per request.
+        #[arg(long, default_value_t = 15.0)]
+        timeout: f64,
+        /// Stop when a response has one of these status codes (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        stop_on_status: Vec<u32>,
+        /// Stop when this share (0 to 1) of requests failed, after 20.
+        #[arg(long)]
+        stop_error_rate: Option<f64>,
+        /// Stop when a response takes at least this many milliseconds.
+        #[arg(long)]
+        stop_time_ms: Option<u64>,
+        /// Case-insensitive text to look for in each response (repeatable).
+        #[arg(long)]
+        grep: Vec<String>,
+        /// Regular expression to look for; its first group is extracted (repeatable).
+        #[arg(long)]
+        grep_regex: Vec<String>,
+        /// Rewrite Content-Length values to each request's body length.
+        #[arg(long)]
+        update_content_length: bool,
+        /// Send the base request first; results flag status and length that differ from it.
+        #[arg(long)]
+        baseline: bool,
+        /// Show what would be sent (points, counts, limits); send nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Wait for the job to end, then print its summary.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// A job's state and progress.
+    Status {
+        id: i64,
+        /// Wait for the job to end.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// A job's results.
+    Results {
+        id: i64,
+        /// A flow query on the results' flows (`status>=500`, `resp.body~error`).
+        #[arg(long)]
+        filter: Option<String>,
+        /// seq, status, length, time, words or lines.
+        #[arg(long, default_value = "seq")]
+        sort: String,
+        #[arg(long)]
+        desc: bool,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        /// Only results whose status or length differs from the baseline.
+        #[arg(long)]
+        anomalies: bool,
+        /// Only results where a grep rule matched.
+        #[arg(long)]
+        matched: bool,
+    },
+    /// Pause a running job.
+    Pause { id: i64 },
+    /// Resume a paused job.
+    Resume { id: i64 },
+    /// Cancel a job; requests in flight are abandoned.
+    Cancel { id: i64 },
+    /// Jobs, newest first (fuzz runs and races).
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+}
+
+#[derive(Args)]
+pub(crate) struct RaceArgs {
+    #[command(flatten)]
+    source: SourceArgs,
+    #[command(flatten)]
+    markers: MarkerArgs,
+    /// Copies to send (2 to 100).
+    #[arg(short = 'n', long, default_value_t = 10)]
+    count: u32,
+    /// Send one variant per payload instead of copies, each payload in every
+    /// marked point (same specs as `fuzz start --payloads`).
+    #[arg(long, value_name = "SPEC")]
+    payloads: Option<String>,
+    #[arg(long = "process", value_name = "PROC")]
+    process: Vec<String>,
+    /// Seconds per request.
+    #[arg(long, default_value_t = 15.0)]
+    timeout: f64,
+    #[arg(long)]
+    update_content_length: bool,
+    /// Show what would be sent; send nothing.
+    #[arg(long)]
+    dry_run: bool,
+    /// Return once the race has started instead of waiting for its timing.
+    #[arg(long)]
+    no_wait: bool,
+}
+
+/// With `--oneshot` the engine stops when the command returns, which
+/// would interrupt a job: make job commands wait for the end.
+pub(crate) fn wait_in_oneshot(cmd: &mut super::Command) {
+    match cmd {
+        super::Command::Fuzz(FuzzCmd::Start { wait, .. }) => *wait = true,
+        super::Command::Race(a) => a.no_wait = false,
+        _ => {}
+    }
+}
+
+fn lines(text: &[u8]) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = text
+        .split(|b| *b == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec())
+        .collect();
+    if out.last().is_some_and(Vec::is_empty) {
+        out.pop();
+    }
+    out
+}
+
+fn range(spec: &str, hex: bool) -> Result<pb::PayloadSource, Error> {
+    let bad = || Error::invalid(format!("bad range {spec:?}: use FROM:TO[:STEP[:WIDTH]]"));
+    let parts: Vec<&str> = spec.split(':').collect();
+    let num = |s: &str| -> Result<i64, Error> {
+        if hex {
+            i64::from_str_radix(s, 16).map_err(|_| bad())
+        } else {
+            s.parse().map_err(|_| bad())
+        }
+    };
+    if !(2..=4).contains(&parts.len()) {
+        return Err(bad());
+    }
+    Ok(pb::PayloadSource {
+        source: Some(pb::payload_source::Source::Numbers(pb::NumberRange {
+            from: num(parts[0])?,
+            to: num(parts[1])?,
+            step: parts
+                .get(2)
+                .map_or(Ok(1), |s| s.parse().map_err(|_| bad()))?,
+            width: parts
+                .get(3)
+                .map_or(Ok(0), |s| s.parse().map_err(|_| bad()))?,
+            hex,
+        })),
+    })
+}
+
+/// Parse a payload set spec (see `fuzz start --payloads`).
+pub(crate) fn payload_set(spec: &str, process: &[String]) -> Result<pb::PayloadSet, Error> {
+    let list = |items: Vec<Vec<u8>>| pb::PayloadSource {
+        source: Some(pb::payload_source::Source::List(pb::PayloadList { items })),
+    };
+    let mut sources = Vec::new();
+    for part in spec.split('+') {
+        let src = if part == "-" {
+            list(lines(&read_raw(std::path::Path::new("-"))?))
+        } else if let Some(p) = part.strip_prefix("file:") {
+            let bytes =
+                std::fs::read(p).map_err(|e| Error::invalid(format!("payload file {p}: {e}")))?;
+            list(lines(&bytes))
+        } else if let Some(l) = part.strip_prefix("list:") {
+            list(l.split(',').map(|s| s.as_bytes().to_vec()).collect())
+        } else if let Some(r) = part.strip_prefix("range:") {
+            range(r, false)?
+        } else if let Some(r) = part.strip_prefix("hex:") {
+            range(r, true)?
+        } else {
+            return Err(Error::invalid(format!(
+                "bad payload spec {part:?}: use file:PATH, list:a,b,c, range:FROM:TO[:STEP[:WIDTH]], hex:FROM:TO or -"
+            )));
+        };
+        sources.push(src);
+    }
+    let processors = process
+        .iter()
+        .flat_map(|p| {
+            // `prefix:` and `suffix:` keep their commas.
+            if p.starts_with("prefix:") || p.starts_with("suffix:") {
+                vec![p.clone()]
+            } else {
+                p.split(',').map(str::to_string).collect()
+            }
+        })
+        .filter(|p| !p.is_empty())
+        .collect();
+    Ok(pb::PayloadSet {
+        sources,
+        processors,
+    })
+}
+
+fn timeout_ms(seconds: f64) -> Result<u32, Error> {
+    if !(seconds > 0.0 && seconds <= 600.0) {
+        return Err(Error::invalid(
+            "--timeout must be more than 0 and at most 600 seconds",
+        ));
+    }
+    Ok(((seconds * 1000.0).ceil() as u32).max(1))
+}
+
+fn config(j: &pb::Job) -> serde_json::Value {
+    serde_json::from_str(&j.config_json).unwrap_or_default()
+}
+
+fn summary(j: &pb::Job) -> serde_json::Value {
+    j.summary_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default()
+}
+
+fn human_job(j: &pb::Job) -> String {
+    let mut text = format!(
+        "job {} ({}) {}  by {}\ntarget   {}\nprogress {} sent, {} refused, {} errors of {}",
+        j.id, j.kind, j.state, j.actor, j.target, j.sent, j.refused, j.errors, j.total
+    );
+    if let Some(m) = &j.message {
+        text += &format!("\nmessage  {m}");
+    }
+    let c = config(j);
+    if j.kind == "fuzz" {
+        let points: Vec<String> = c["points"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|p| {
+                        format!(
+                            "{}={:?}",
+                            p["name"].as_str().unwrap_or("?"),
+                            p["default"].as_str().unwrap_or("")
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        text += &format!(
+            "\nattack   {}  points: {}\nlimits   {}",
+            c["attack"].as_str().unwrap_or("?"),
+            points.join(", "),
+            c["limits"]
+        );
+    }
+    let s = summary(j);
+    if j.kind == "race" && !s.is_null() {
+        text += &format!(
+            "\nrace     mode {}  release spread {} us  final writes {}  final bytes {}",
+            s["mode"].as_str().unwrap_or("?"),
+            s["release_spread_us"],
+            s["final_writes"],
+            s["final_bytes"]
+        );
+    } else if !s.is_null() {
+        text += &format!("\nsummary  {s}");
+    }
+    text
+}
+
+fn opt<T: ToString>(v: Option<T>) -> String {
+    v.map_or("-".into(), |v| v.to_string())
+}
+
+fn human_results(r: &pb::ListJobResultsReply, race: bool) -> String {
+    if r.results.is_empty() {
+        return "no results".into();
+    }
+    let mut lines = vec![if race {
+        format!(
+            "{:>5} {:>7} {:>6} {:>8} {:>11} {:>10} {:>10}  {}",
+            "SEQ", "FLOW", "STATUS", "LENGTH", "RELEASE_US", "TTFB_US", "DONE_US", "PAYLOAD"
+        )
+    } else {
+        format!(
+            "{:>5} {:>7} {:>6} {:>8} {:>7} {:>6} {:>6}  {:<14} {}",
+            "SEQ", "FLOW", "STATUS", "LENGTH", "TIME", "WORDS", "LINES", "HINTS", "PAYLOADS"
+        )
+    }];
+    for x in &r.results {
+        let payloads: Vec<String> = x
+            .payloads
+            .iter()
+            .map(|p| p.value.as_deref().map_or("-".into(), |v| format!("{v:?}")))
+            .collect();
+        let mut hints = x.anomalies.join(",");
+        if x.matches.iter().any(|m| m.value.is_some()) {
+            if !hints.is_empty() {
+                hints.push(',');
+            }
+            hints.push_str("grep");
+        }
+        if x.refused {
+            hints = "refused".into();
+        }
+        let line = if race {
+            let e: serde_json::Value = x
+                .extra_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            format!(
+                "{:>5} {:>7} {:>6} {:>8} {:>11} {:>10} {:>10}  {}",
+                x.seq,
+                opt(x.flow_id),
+                opt(x.status),
+                opt(x.length),
+                e["release_offset_us"],
+                e["ttfb_us"],
+                e["done_us"],
+                clip(&payloads.join(" "), 40)
+            )
+        } else {
+            format!(
+                "{:>5} {:>7} {:>6} {:>8} {:>7} {:>6} {:>6}  {:<14} {}",
+                x.seq,
+                opt(x.flow_id),
+                opt(x.status),
+                opt(x.length),
+                x.time_ms.map_or("-".into(), |t| format!("{t}ms")),
+                opt(x.words),
+                opt(x.lines),
+                hints,
+                clip(&payloads.join(" "), 60)
+            )
+        };
+        lines.push(line);
+        if let Some(e) = &x.error {
+            lines.push(format!("      error: {}", clip(e, 120)));
+        }
+        for m in x.matches.iter().filter_map(|m| m.value.as_deref()) {
+            lines.push(format!("      grep: {}", clip(m, 120)));
+        }
+    }
+    if let Some(n) = r.total_matching {
+        lines.push(format!("({} of {n} shown)", r.results.len()));
+    }
+    lines.join("\n")
+}
+
+/// Poll a job until it is no longer live, printing progress to stderr on a terminal.
+async fn wait(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
+    use std::io::IsTerminal;
+    let tty = std::io::stderr().is_terminal();
+    loop {
+        let j = c
+            .get_job(pb::GetJobRequest { id })
+            .await
+            .map_err(st)?
+            .into_inner();
+        if !matches!(j.state.as_str(), "queued" | "running" | "paused") {
+            if tty {
+                eprintln!();
+            }
+            return Ok(j);
+        }
+        if tty {
+            eprint!(
+                "\rjob {id} {}: {} sent, {} refused, {} errors of {}   ",
+                j.state, j.sent, j.refused, j.errors, j.total
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    match cmd {
+        FuzzCmd::Start {
+            source,
+            markers,
+            auto,
+            attack,
+            payloads,
+            process,
+            concurrency,
+            rate,
+            max_requests,
+            timeout,
+            stop_on_status,
+            stop_error_rate,
+            stop_time_ms,
+            grep,
+            grep_regex,
+            update_content_length,
+            baseline,
+            dry_run,
+            wait: wait_for,
+        } => {
+            let (marker_start, marker_end) = markers.pair();
+            let sets = payloads
+                .iter()
+                .map(|p| payload_set(p, &process))
+                .collect::<Result<Vec<_>, _>>()?;
+            let grep = grep
+                .into_iter()
+                .map(|pattern| pb::GrepRule {
+                    pattern,
+                    regex: false,
+                })
+                .chain(grep_regex.into_iter().map(|pattern| pb::GrepRule {
+                    pattern,
+                    regex: true,
+                }))
+                .collect();
+            let req = pb::StartFuzzRequest {
+                source: Some(source.to_pb()?),
+                marker_start,
+                marker_end,
+                auto_points: auto.is_some(),
+                auto_kinds: auto
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+                attack,
+                sets,
+                limits: Some(pb::JobLimits {
+                    concurrency,
+                    rate_per_s: rate,
+                    max_requests,
+                    timeout_ms: timeout_ms(timeout)?,
+                    stop_on_status,
+                    stop_error_rate,
+                    stop_time_ms,
+                }),
+                grep,
+                update_content_length,
+                baseline,
+                dry_run,
+            };
+            let mut j = c.start_fuzz(req).await.map_err(st)?.into_inner();
+            if wait_for && !dry_run {
+                j = wait(c, j.id).await?;
+            }
+            out.ok(&j, || {
+                let mut t = human_job(&j);
+                if dry_run {
+                    t = format!(
+                        "dry run: nothing sent\n{t}\n--- base request (points marked) ---\n{}",
+                        String::from_utf8_lossy(&j.request)
+                    );
+                } else if !wait_for {
+                    t += &format!(
+                        "\nwatch with `oxytalon fuzz status {} --wait`, read with `oxytalon fuzz results {}`",
+                        j.id, j.id
+                    );
+                }
+                t
+            });
+        }
+        FuzzCmd::Status { id, wait: wait_for } => {
+            let j = if wait_for {
+                wait(c, id).await?
+            } else {
+                c.get_job(pb::GetJobRequest { id })
+                    .await
+                    .map_err(st)?
+                    .into_inner()
+            };
+            out.ok(&j, || human_job(&j));
+        }
+        FuzzCmd::Results {
+            id,
+            filter,
+            sort,
+            desc,
+            limit,
+            offset,
+            anomalies,
+            matched,
+        } => {
+            let job = c
+                .get_job(pb::GetJobRequest { id })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let r = c
+                .list_job_results(pb::ListJobResultsRequest {
+                    job_id: id,
+                    filter: filter.unwrap_or_default(),
+                    sort,
+                    descending: desc,
+                    offset,
+                    limit,
+                    anomalies_only: anomalies,
+                    matched_only: matched,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_results(&r, job.kind == "race"));
+        }
+        FuzzCmd::Pause { id } => control(c, out, id, "pause").await?,
+        FuzzCmd::Resume { id } => control(c, out, id, "resume").await?,
+        FuzzCmd::Cancel { id } => control(c, out, id, "cancel").await?,
+        FuzzCmd::List { limit } => {
+            let r = c
+                .list_jobs(pb::ListJobsRequest { limit })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                if r.jobs.is_empty() {
+                    return "no jobs".into();
+                }
+                let mut lines = vec![format!(
+                    "{:>5}  {:<5} {:<11} {:>8} {:>8} {:>7} {:>7}  {:<16} {}",
+                    "ID", "KIND", "STATE", "SENT", "TOTAL", "REFUSED", "ERRORS", "ACTOR", "TARGET"
+                )];
+                for j in &r.jobs {
+                    lines.push(format!(
+                        "{:>5}  {:<5} {:<11} {:>8} {:>8} {:>7} {:>7}  {:<16} {}",
+                        j.id,
+                        j.kind,
+                        j.state,
+                        j.sent,
+                        j.total,
+                        j.refused,
+                        j.errors,
+                        clip(&j.actor, 16),
+                        j.target
+                    ));
+                }
+                lines.join("\n")
+            });
+        }
+    }
+    Ok(())
+}
+
+async fn control(c: &mut Client, out: &Output, id: i64, op: &str) -> Result<(), Error> {
+    let j = c
+        .control_job(pb::ControlJobRequest {
+            id,
+            op: op.to_string(),
+        })
+        .await
+        .map_err(st)?
+        .into_inner();
+    out.ok(&j, || format!("{op}: job {} is {}", j.id, j.state));
+    Ok(())
+}
+
+pub(crate) async fn race(a: RaceArgs, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let (marker_start, marker_end) = a.markers.pair();
+    let req = pb::StartRaceRequest {
+        source: Some(a.source.to_pb()?),
+        count: a.count,
+        marker_start,
+        marker_end,
+        variants: a
+            .payloads
+            .as_deref()
+            .map(|p| payload_set(p, &a.process))
+            .transpose()?,
+        update_content_length: a.update_content_length,
+        timeout_ms: timeout_ms(a.timeout)?,
+        dry_run: a.dry_run,
+    };
+    let job = c.start_race(req).await.map_err(st)?.into_inner();
+    if a.dry_run || a.no_wait {
+        out.ok(&job, || human_job(&job));
+        return Ok(());
+    }
+    let job = wait(c, job.id).await?;
+    let results = c
+        .list_job_results(pb::ListJobResultsRequest {
+            job_id: job.id,
+            limit: 1000,
+            ..Default::default()
+        })
+        .await
+        .map_err(st)?
+        .into_inner();
+    let data = serde_json::json!({ "job": job, "results": results });
+    out.ok(&data, || {
+        format!("{}\n{}", human_job(&job), human_results(&results, true))
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payload_specs() {
+        let s = payload_set(
+            "list:a,b+range:1:3+hex:9:b:1:2",
+            &["url,base64".into(), "prefix:x,y".into()],
+        )
+        .unwrap();
+        assert_eq!(s.sources.len(), 3);
+        assert_eq!(s.processors, ["url", "base64", "prefix:x,y"]);
+        match &s.sources[2].source {
+            Some(pb::payload_source::Source::Numbers(n)) => {
+                assert_eq!((n.from, n.to, n.step, n.width, n.hex), (9, 11, 1, 2, true));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(payload_set("words.txt", &[]).is_err());
+        assert!(payload_set("range:1", &[]).is_err());
+        assert_eq!(
+            lines(b"a\r\nb\n\nc\n"),
+            [b"a".to_vec(), b"b".to_vec(), vec![], b"c".to_vec()]
+        );
+        let m = MarkerArgs {
+            marker: Some("{{,}}".into()),
+        };
+        assert_eq!(m.pair(), (b"{{".to_vec(), b"}}".to_vec()));
+        let m = MarkerArgs {
+            marker: Some("$".into()),
+        };
+        assert_eq!(m.pair(), (b"$".to_vec(), b"$".to_vec()));
+    }
+}

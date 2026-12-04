@@ -17,6 +17,7 @@ use tokio::sync::{broadcast, watch};
 
 pub mod agent;
 mod hooks;
+pub mod jobs;
 pub mod proxy;
 pub mod replay;
 pub mod scan;
@@ -115,6 +116,19 @@ pub enum EventKind {
         mode: String,
         max_requests_per_hour: u32,
         stopped: bool,
+    },
+    /// A job was created, changed state or made progress (at most every
+    /// [`jobs::PROGRESS_EVERY`] while it runs).
+    JobUpdated {
+        id: i64,
+        /// `fuzz` or `race`.
+        kind: String,
+        state: String,
+        total: u64,
+        sent: u64,
+        refused: u64,
+        errors: u64,
+        message: Option<String>,
     },
     /// A flow was stored. Text fields are cut to [`oxytalon_store::SUMMARY_TEXT_MAX`] bytes.
     FlowRecorded {
@@ -313,6 +327,8 @@ pub struct Engine {
     intercept: Mutex<hooks::Intercept>,
     /// Agent policy, approval queue and budgets.
     agents: Mutex<agent::AgentState>,
+    /// Running jobs' control handles.
+    jobs: Mutex<jobs::LiveJobs>,
     /// The passive scanner's queue, checks and counters.
     passive: scan::Passive,
 }
@@ -429,6 +445,8 @@ impl Engine {
         let lock = lock_project(project)?;
         #[cfg(windows)]
         tighten_project(project);
+        // Jobs a previous engine left live cannot continue.
+        store.interrupt_jobs()?;
         let reader = store.flow_reader()?;
         let rules = hooks::compile_all(&store.match_replace_rules()?);
         let agent_policy = agent::load_policy(&store)?;
@@ -459,6 +477,7 @@ impl Engine {
             rules: Mutex::new(Arc::new(rules)),
             intercept: Mutex::new(hooks::Intercept::default()),
             agents: Mutex::new(agent::AgentState::new(agent_policy)),
+            jobs: Mutex::new(jobs::LiveJobs::new()),
             passive: scan::Passive::new(disabled_checks),
         });
         scan::start(&engine)?;
@@ -771,6 +790,7 @@ impl Engine {
         // Normally drained already (see `drain_intercept`); never leave anything held.
         self.release_held(actor, "the daemon is stopping");
         self.reject_all_pending(actor, "the daemon stopped before a person decided");
+        self.interrupt_jobs();
         let _ = self.stop_proxy(actor);
         self.drain_passive();
         let _ = self

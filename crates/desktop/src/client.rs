@@ -197,6 +197,27 @@ impl Endpoint {
 pub enum FlowPurpose {
     Detail,
     ReplayResponse,
+    /// The flow of a fuzz or race result.
+    JobResult,
+}
+
+/// A base request for the Fuzzer, loaded from a replay session or a flow.
+#[derive(Debug, Clone, Default)]
+pub struct FuzzBase {
+    pub label: String,
+    /// `scheme://host:port`.
+    pub url: String,
+    pub sni: Option<String>,
+    pub http_version: String,
+    pub request: Vec<u8>,
+}
+
+/// Which results page a `ListJobResults` reply answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResultsRequest {
+    pub generation: u64,
+    pub job: i64,
+    pub offset: u64,
 }
 
 pub enum Reply {
@@ -240,6 +261,13 @@ pub enum Reply {
     /// A status change succeeded.
     FindingUpdated(Box<pb::Finding>),
     PassiveStatus(pb::PassiveScanStatusReply),
+    /// A base request for the Fuzzer.
+    FuzzBase(Box<FuzzBase>),
+    /// A fuzz or race job was started, or previewed (state "preview").
+    JobStarted(Box<pb::Job>),
+    Jobs(Vec<pb::Job>),
+    Job(Box<pb::Job>),
+    JobResults(ResultsRequest, pb::ListJobResultsReply),
     /// A managed browser was launched.
     BrowserOpened(Box<oxytalon_browser::Launched>),
     /// A managed browser exited (process id, how it ended or why waiting failed).
@@ -748,6 +776,94 @@ impl Backend {
         });
     }
 
+    /// Load a replay session's target and request into the Fuzzer.
+    pub fn fuzz_base_from_session(&self, id: i64) {
+        self.call("GetReplaySession", move |mut c| async move {
+            let r = c
+                .get_replay_session(pb::GetReplaySessionRequest {
+                    session: id.to_string(),
+                })
+                .await?
+                .into_inner();
+            let s = r
+                .session
+                .ok_or_else(|| ApiError::local("no session in reply"))?;
+            let t = s.target.unwrap_or_default();
+            Ok(Reply::FuzzBase(Box::new(FuzzBase {
+                label: format!("replay session {} (#{})", s.name, s.id),
+                url: format!("{}://{}:{}", t.scheme, t.host, t.port),
+                sni: t.sni,
+                http_version: t.http_version,
+                request: s.request,
+            })))
+        });
+    }
+
+    /// Load a flow's target and request into the Fuzzer, as replay would
+    /// (head and body as captured).
+    pub fn fuzz_base_from_flow(&self, id: i64) {
+        self.call("GetFlow", move |mut c| async move {
+            let f = c
+                .get_flow(pb::GetFlowRequest {
+                    id,
+                    max_bytes: 512 << 10,
+                    offset: 0,
+                    decoded: false,
+                })
+                .await?
+                .into_inner()
+                .flow
+                .ok_or_else(|| ApiError::local("GetFlow returned no flow"))?;
+            Ok(Reply::FuzzBase(Box::new(fuzz_base_of_flow(&f)?)))
+        });
+    }
+
+    pub fn start_fuzz(&self, req: pb::StartFuzzRequest) {
+        self.call("StartFuzz", move |mut c| async move {
+            let j = c.start_fuzz(req).await?.into_inner();
+            Ok(Reply::JobStarted(Box::new(j)))
+        });
+    }
+
+    pub fn start_race(&self, req: pb::StartRaceRequest) {
+        self.call("StartRace", move |mut c| async move {
+            let j = c.start_race(req).await?.into_inner();
+            Ok(Reply::JobStarted(Box::new(j)))
+        });
+    }
+
+    pub fn list_jobs(&self) {
+        self.call("ListJobs", |mut c| async move {
+            let r = c.list_jobs(pb::ListJobsRequest { limit: 200 }).await?;
+            Ok(Reply::Jobs(r.into_inner().jobs))
+        });
+    }
+
+    pub fn get_job(&self, id: i64) {
+        self.call("GetJob", move |mut c| async move {
+            let j = c.get_job(pb::GetJobRequest { id }).await?.into_inner();
+            Ok(Reply::Job(Box::new(j)))
+        });
+    }
+
+    /// "pause", "resume" or "cancel".
+    pub fn control_job(&self, id: i64, op: &'static str) {
+        self.call("ControlJob", move |mut c| async move {
+            let j = c
+                .control_job(pb::ControlJobRequest { id, op: op.into() })
+                .await?
+                .into_inner();
+            Ok(Reply::Job(Box::new(j)))
+        });
+    }
+
+    pub fn list_job_results(&self, at: ResultsRequest, req: pb::ListJobResultsRequest) {
+        self.call("ListJobResults", move |mut c| async move {
+            let r = c.list_job_results(req).await?.into_inner();
+            Ok(Reply::JobResults(at, r))
+        });
+    }
+
     /// Decode the bodies of flows recorded before decoded search, batch by
     /// batch until none is left (`ReindexFlows`).
     pub fn reindex_flows(&self) {
@@ -1045,6 +1161,45 @@ async fn pump(
     {
         *s = None;
     }
+}
+
+/// A flow's target and exact request, as replay takes them: HTTP/2
+/// streams translated to an HTTP/1.1 target hold HTTP/1.1 bytes.
+pub fn fuzz_base_of_flow(f: &pb::Flow) -> Result<FuzzBase, ApiError> {
+    if f.host.is_empty() || f.port == 0 {
+        return Err(ApiError::local(format!("flow {} has no target", f.id)));
+    }
+    let req = f
+        .request
+        .as_ref()
+        .ok_or_else(|| ApiError::local(format!("flow {} has no request", f.id)))?;
+    let mut request = Vec::new();
+    for part in [&req.head, &req.body].into_iter().flatten() {
+        if part.truncated || req.body_capture_truncated {
+            return Err(ApiError::local(format!(
+                "flow {}'s request is too large to edit here; use `oxytalon fuzz start --from-flow {}`",
+                f.id, f.id
+            )));
+        }
+        request.extend_from_slice(&part.data);
+    }
+    let http_version = if f.http_version == "HTTP/2" && !request.starts_with(b":") {
+        "HTTP/1.1".to_string()
+    } else {
+        f.http_version.clone()
+    };
+    let sni = f
+        .tls
+        .as_ref()
+        .and_then(|t| t.sni.clone())
+        .filter(|s| !s.eq_ignore_ascii_case(&f.host));
+    Ok(FuzzBase {
+        label: format!("flow #{}", f.id),
+        url: format!("{}://{}:{}", f.scheme, f.host, f.port),
+        sni,
+        http_version,
+        request,
+    })
 }
 
 #[cfg(test)]

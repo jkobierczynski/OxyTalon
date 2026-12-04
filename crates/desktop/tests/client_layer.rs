@@ -709,3 +709,236 @@ fn agent_approvals_through_the_client_layer() {
     h.backend.close();
     h.backend.block_on(one.finish());
 }
+
+#[test]
+fn fuzz_and_race_through_the_client_layer() {
+    use oxytalon_desktop::app::fuzzer::{Form, Results, SetForm, SetKind, timing};
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    let mut raw = one.client.clone();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let (port, seen) = origin();
+    h.backend
+        .block_on(raw.new_engagement(pb::NewEngagementRequest {
+            name: "fuzz".into(),
+            scope: Some(pb::Scope {
+                allow: vec![pb::Rule {
+                    cidr: Some("127.0.0.1/32".into()),
+                    ..Default::default()
+                }],
+                deny: vec![],
+            }),
+        }))
+        .unwrap();
+
+    // The base request as the editor holds it, one point marked.
+    let base = format!("GET /item/\u{a7}1\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let mut form = Form {
+        url: format!("http://127.0.0.1:{port}"),
+        rate: "100".into(),
+        grep: "ok /item/b".into(),
+        sets: vec![
+            SetForm {
+                list: "a\nb".into(),
+                ..SetForm::default()
+            },
+            SetForm {
+                kind: SetKind::Range,
+                from: "7".into(),
+                to: "8".into(),
+                ..SetForm::default()
+            },
+        ],
+        attack: "pitchfork".into(),
+        ..Form::default()
+    };
+    let no_files = |_: &str| Err(std::io::Error::other("no files"));
+
+    // Preview: counted, nothing sent.
+    let two = base.replace(" HTTP/1.1", "?n=\u{a7}0\u{a7} HTTP/1.1");
+    h.backend.start_fuzz(
+        form.fuzz_request(two.into_bytes(), true, &no_files)
+            .unwrap(),
+    );
+    let preview = h.reply("preview", |r| match r {
+        Reply::JobStarted(j) => Some(j.clone()),
+        _ => None,
+    });
+    assert_eq!((preview.id, preview.state.as_str()), (0, "preview"));
+    // Pitchfork over two points: the shorter set (2), plus the baseline.
+    assert_eq!(preview.total, 3);
+    assert!(seen.lock().unwrap().is_empty());
+
+    // Start: updates arrive as events until the job is done.
+    form.attack = "sniper".into();
+    form.sets.truncate(1);
+    h.backend.start_fuzz(
+        form.fuzz_request(base.clone().into_bytes(), false, &no_files)
+            .unwrap(),
+    );
+    let job = h.reply("started", |r| match r {
+        Reply::JobStarted(j) => Some(j.clone()),
+        _ => None,
+    });
+    assert_eq!((job.kind.as_str(), job.total), ("fuzz", 3));
+    h.wait("job done", |_, m| match m {
+        Msg::Event(pb::Event {
+            kind: Some(pb::event::Kind::JobUpdated(u)),
+            ..
+        }) if u.id == job.id && u.state == "done" => Some(()),
+        _ => None,
+    });
+    let mut got: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .collect();
+    got.sort();
+    let want: Vec<String> = ["1", "a", "b"]
+        .iter()
+        .map(|p| format!("GET /item/{p} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"))
+        .collect();
+    assert_eq!(got, want, "exact bytes, payload in place");
+
+    // Results: paged and sorted by the daemon, as the table asks.
+    let mut results = Results {
+        sort: "seq".into(),
+        descending: true,
+        ..Results::default()
+    };
+    let (at, req) = results.reset(Some(job.id)).unwrap();
+    h.backend.list_job_results(at, req.clone());
+    let page = h.reply("results", |r| match r {
+        Reply::JobResults(a, p) if *a == at => Some(p.clone()),
+        _ => None,
+    });
+    assert!(results.on_page(at, req.limit, page));
+    assert!(results.complete);
+    let seqs: Vec<u64> = results.rows.iter().map(|r| r.seq).collect();
+    assert_eq!(seqs, [2, 1, 0]);
+    assert!(results.rows.iter().all(|r| r.status == Some(200)));
+    // Seq 2 sent "b"; the others do not match.
+    assert_eq!(
+        results.rows[0].matches[0].value.as_deref(),
+        Some("ok /item/b")
+    );
+    assert_eq!(results.rows[1].matches[0].value, None);
+    // The flow of a row, shown in the view.
+    let fid = results.rows[0].flow_id.expect("a flow");
+    h.backend.get_flow(fid, 0, 1 << 16, FlowPurpose::JobResult);
+    let flow = h.reply("result flow", |r| match r {
+        Reply::Flow(FlowPurpose::JobResult, f) => Some(f.clone()),
+        _ => None,
+    });
+    // The job's actor: the person running the app (`user:<OS user>`).
+    assert!(job.actor.starts_with("user:"), "{}", job.actor);
+    assert_eq!(flow.origin, job.actor, "flows carry the job's actor");
+    // A filter syntax error is the filter's.
+    results.filter = "status>>".into();
+    let (at, req) = results.reset(Some(job.id)).unwrap();
+    h.backend.list_job_results(at, req);
+    let err = h.wait("filter error", |_, m| match m {
+        Msg::Error {
+            op: "ListJobResults",
+            err,
+        } => Some(err.clone()),
+        _ => None,
+    });
+    results.on_error(&err);
+    assert!(results.filter_error.is_some());
+
+    // A flow becomes a base request the way replay takes it.
+    h.backend.fuzz_base_from_flow(fid);
+    let fb = h.reply("fuzz base", |r| match r {
+        Reply::FuzzBase(b) => Some(b.clone()),
+        _ => None,
+    });
+    assert_eq!(fb.url, format!("http://127.0.0.1:{port}"));
+    assert_eq!(fb.http_version, "HTTP/1.1");
+    assert!(fb.request.starts_with(b"GET /item/b HTTP/1.1\r\n"));
+
+    // Race: copies, with per-request timing.
+    seen.lock().unwrap().clear();
+    form.race_count = "4".into();
+    h.backend.start_race(
+        form.race_request(
+            b"GET /race HTTP/1.1\r\nHost: x\r\n\r\n".to_vec(),
+            false,
+            &no_files,
+        )
+        .unwrap(),
+    );
+    let race = h.reply("race started", |r| match r {
+        Reply::JobStarted(j) => Some(j.clone()),
+        _ => None,
+    });
+    h.wait("race done", |_, m| match m {
+        Msg::Event(pb::Event {
+            kind: Some(pb::event::Kind::JobUpdated(u)),
+            ..
+        }) if u.id == race.id && !matches!(u.state.as_str(), "queued" | "running") => {
+            assert_eq!(u.state, "done", "{u:?}");
+            Some(())
+        }
+        _ => None,
+    });
+    assert_eq!(seen.lock().unwrap().len(), 4);
+    h.backend.get_job(race.id);
+    let race = h.reply("race job", |r| match r {
+        Reply::Job(j) => Some(j.clone()),
+        _ => None,
+    });
+    let summary: serde_json::Value =
+        serde_json::from_str(race.summary_json.as_deref().unwrap()).unwrap();
+    assert_eq!(summary["mode"], "last_byte");
+    let mut results = Results {
+        sort: "seq".into(),
+        ..Results::default()
+    };
+    let (at, req) = results.reset(Some(race.id)).unwrap();
+    h.backend.list_job_results(at, req.clone());
+    let page = h.reply("race results", |r| match r {
+        Reply::JobResults(a, p) if *a == at => Some(p.clone()),
+        _ => None,
+    });
+    results.on_page(at, req.limit, page);
+    assert_eq!(results.rows.len(), 4);
+    assert!(results.rows.iter().all(|r| timing(r).ttfb_us.is_some()));
+
+    // Jobs list, and control of a finished job is a conflict.
+    h.backend.list_jobs();
+    let jobs = h.reply("jobs", |r| match r {
+        Reply::Jobs(j) => Some(j.clone()),
+        _ => None,
+    });
+    assert_eq!(jobs.len(), 2);
+    h.backend.control_job(job.id, "cancel");
+    let err = h.wait("control error", |_, m| match m {
+        Msg::Error {
+            op: "ControlJob",
+            err,
+        } => Some(err.clone()),
+        _ => None,
+    });
+    assert_eq!(err.code, "conflict");
+
+    h.backend.close();
+    h.backend.block_on(one.finish());
+}

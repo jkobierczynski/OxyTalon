@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 pub mod blob;
 pub mod findings;
 mod flows;
+pub mod jobs;
 pub mod query;
 mod replay;
 pub mod rules;
@@ -28,6 +29,10 @@ pub use findings::{
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
     StoredMessage, content_type, path_of, search_body,
+};
+pub use jobs::{
+    JOB_STATES, JobProgress, JobRecord, JobResult, ResultPage, ResultQuery, ResultSort,
+    job_state_live,
 };
 pub use query::{Query, QueryError};
 pub use replay::{
@@ -84,6 +89,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     replay::MIGRATION,
     flows::MIGRATION_DECODED,
     findings::MIGRATION,
+    jobs::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

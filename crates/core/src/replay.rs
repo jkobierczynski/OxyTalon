@@ -90,7 +90,7 @@ pub struct FlowDiff {
 /// The longest timeout a send may ask for.
 pub const MAX_REPLAY_TIMEOUT: Duration = Duration::from_secs(600);
 
-fn target_of(t: &SessionTarget) -> Target {
+pub(crate) fn target_of(t: &SessionTarget) -> Target {
     Target {
         scheme: t.scheme,
         host: t.host.clone(),
@@ -116,7 +116,7 @@ fn full(reader: &FlowReader, m: &StoredMessage) -> Result<(Vec<u8>, Vec<u8>), Er
 }
 
 /// A listing row for a stored flow.
-fn summary_of(f: &FlowRecord) -> FlowSummary {
+pub(crate) fn summary_of(f: &FlowRecord) -> FlowSummary {
     let mut truncated = false;
     let mut t = |s: &str| {
         let c = cut(s.to_string());
@@ -153,7 +153,26 @@ impl Engine {
         name: Option<&str>,
         source: ReplaySource,
     ) -> Result<ReplaySession, Error> {
-        let (target, request, source_flow, base) = match source {
+        let (target, request, source_flow, base) = self.replay_source(source)?;
+        if request.is_empty() {
+            return Err(Error::invalid("the request is empty"));
+        }
+        let mut store = self.store();
+        let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(n) => n.to_string(),
+            None => store.unique_replay_name(&base)?,
+        };
+        store.create_replay_session(actor, &name, &target, &request, source_flow)
+    }
+
+    /// The target and request bytes of a source, the flow it came from and
+    /// a default name.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn replay_source(
+        &self,
+        source: ReplaySource,
+    ) -> Result<(SessionTarget, Vec<u8>, Option<i64>, String), Error> {
+        Ok(match source {
             ReplaySource::Flow(id) => {
                 let reader = self.reader();
                 let flow = reader.flow(id)?;
@@ -200,16 +219,7 @@ impl Engine {
                 t.http_version = http_version.unwrap_or(t.http_version);
                 (session_target(t), request, None, "replay".to_string())
             }
-        };
-        if request.is_empty() {
-            return Err(Error::invalid("the request is empty"));
-        }
-        let mut store = self.store();
-        let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
-            Some(n) => n.to_string(),
-            None => store.unique_replay_name(&base)?,
-        };
-        store.create_replay_session(actor, &name, &target, &request, source_flow)
+        })
     }
 
     /// All sessions, oldest first, without their request bytes.

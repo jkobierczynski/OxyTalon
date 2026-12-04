@@ -1,0 +1,1267 @@
+//! Jobs: fuzz runs and races, with state, progress, pause and cancel.
+//!
+//! A job is created in the store (state `queued`, audited as `fuzz.start`
+//! or `race.start`) and run by a task on the engine's runtime. Every state
+//! change and, at most every [`PROGRESS_EVERY`], its progress go on the
+//! event bus as [`EventKind::JobUpdated`] and into the store. A job ends
+//! `done` (all requests sent, or a stop condition met: see `message`),
+//! `cancelled`, `failed`, or `interrupted` (the daemon stopped; a restarted
+//! daemon marks jobs left live that way too).
+//!
+//! Each request goes through `oxytalon_replay::send` (or its race variant):
+//! the scope-checked connector and the replay request checks (path, `Host`
+//! or `:authority`, SNI). A request scope refuses is never sent; it is
+//! counted (`refused`) and listed as a result without a flow. Sent requests
+//! are recorded as flows with the job's actor as origin and linked to the
+//! job by their result row, which holds only metadata.
+//!
+//! Agents start jobs through [`Engine::perform`]: one approval for the
+//! whole job, showing the base request, the insertion points, the payload
+//! counts and the limits, and the budget counts every planned request.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use oxytalon_fuzz::grep::{MAX_GREPS, Matcher};
+use oxytalon_fuzz::{Plan, RateLimiter, Template, count_lines, count_words};
+use oxytalon_model::{Error, ErrorCode, HttpVersion, NewFlow, Origin};
+use oxytalon_replay::SendOptions;
+use oxytalon_replay::race::{MAX_RACE, RaceReport};
+use oxytalon_store::{
+    JobProgress, JobRecord, JobResult, ResultPage, ResultQuery, SessionRef, SessionTarget, now_ms,
+};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
+
+use crate::replay::{ReplaySource, target_of};
+use crate::{Engine, EventKind};
+pub use oxytalon_fuzz::{Attack, AutoKind, Grep, GrepKind, Markers, PayloadSet, Processor, Source};
+pub use oxytalon_replay::race::MAX_RACE as MAX_RACE_REQUESTS;
+pub use oxytalon_store::{
+    JobRecord as Job, JobResult as JobResultRow, ResultPage as JobResultPage,
+    ResultQuery as JobResultQuery, ResultSort,
+};
+
+/// Requests in flight at once, by default and at most.
+pub const DEFAULT_CONCURRENCY: u32 = 4;
+pub const MAX_CONCURRENCY: u32 = 64;
+/// Requests per second, by default and at most (0 is refused: there is
+/// always a limit).
+pub const DEFAULT_RATE: f64 = 10.0;
+pub const MAX_RATE: f64 = 1000.0;
+/// Requests per job, by default and at most.
+pub const DEFAULT_MAX_REQUESTS: u64 = 10_000;
+pub const MAX_MAX_REQUESTS: u64 = 1_000_000;
+/// Timeout per request, by default and at most.
+pub const DEFAULT_JOB_TIMEOUT_MS: u64 = 15_000;
+pub const MAX_JOB_TIMEOUT_MS: u64 = 600_000;
+/// Requests an error-rate stop condition waits for before it applies.
+pub const MIN_ERROR_SAMPLES: u64 = 20;
+/// How often progress is published while a job runs.
+pub const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// Job listings: default and maximum page.
+pub const DEFAULT_JOB_LIMIT: usize = 50;
+pub const MAX_JOB_LIMIT: usize = 1000;
+/// Result pages: default and maximum.
+pub const DEFAULT_RESULT_LIMIT: usize = 100;
+pub const MAX_RESULT_LIMIT: usize = 1000;
+/// Payload text kept per insertion point in a result.
+const PAYLOAD_TEXT_MAX: usize = 256;
+
+/// Where a job's base request comes from.
+#[derive(Debug, Clone)]
+pub enum JobSource {
+    Flow(i64),
+    /// A replay session, by name or id.
+    Session(String),
+    Raw {
+        url: String,
+        request: Vec<u8>,
+        sni: Option<String>,
+        http_version: Option<HttpVersion>,
+    },
+    /// Already resolved: what an approval holds, so the approved job sends
+    /// exactly what the person saw.
+    Resolved {
+        target: SessionTarget,
+        request: Vec<u8>,
+    },
+}
+
+/// How insertion points are chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PointSpec {
+    /// Marked in the request with a marker pair; the markers are removed.
+    Markers(Markers),
+    /// Found automatically (an empty list means the default kinds).
+    Auto(Vec<AutoKind>),
+}
+
+impl Default for PointSpec {
+    fn default() -> Self {
+        PointSpec::Markers(Markers::default())
+    }
+}
+
+/// Conditions that end a job early (state `done`, with the reason).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct StopOn {
+    /// Stop when a response has one of these status codes.
+    pub statuses: Vec<u16>,
+    /// Stop when failed requests (connection errors, timeouts; not scope
+    /// refusals) reach this share of those sent, once [`MIN_ERROR_SAMPLES`]
+    /// were sent. 0 to 1.
+    pub error_rate: Option<f64>,
+    /// Stop when a response takes at least this long.
+    pub max_time_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JobLimits {
+    pub concurrency: u32,
+    pub rate_per_s: f64,
+    /// The hard cap on requests (baseline included).
+    pub max_requests: u64,
+    pub timeout_ms: u64,
+    pub stop: StopOn,
+}
+
+impl Default for JobLimits {
+    fn default() -> Self {
+        Self {
+            concurrency: DEFAULT_CONCURRENCY,
+            rate_per_s: DEFAULT_RATE,
+            max_requests: DEFAULT_MAX_REQUESTS,
+            timeout_ms: DEFAULT_JOB_TIMEOUT_MS,
+            stop: StopOn::default(),
+        }
+    }
+}
+
+impl JobLimits {
+    fn validate(&self) -> Result<(), Error> {
+        if self.concurrency == 0 || self.concurrency > MAX_CONCURRENCY {
+            return Err(Error::invalid(format!(
+                "concurrency must be 1 to {MAX_CONCURRENCY}"
+            )));
+        }
+        if !(self.rate_per_s > 0.0 && self.rate_per_s <= MAX_RATE) {
+            return Err(Error::invalid(format!(
+                "the rate must be above 0 and at most {MAX_RATE} requests per second"
+            )));
+        }
+        if self.max_requests == 0 || self.max_requests > MAX_MAX_REQUESTS {
+            return Err(Error::invalid(format!(
+                "max_requests must be 1 to {MAX_MAX_REQUESTS}"
+            )));
+        }
+        if self.timeout_ms == 0 || self.timeout_ms > MAX_JOB_TIMEOUT_MS {
+            return Err(Error::invalid(format!(
+                "the timeout must be 1 ms to {} s",
+                MAX_JOB_TIMEOUT_MS / 1000
+            )));
+        }
+        if let Some(r) = self.stop.error_rate
+            && !(0.0..=1.0).contains(&r)
+        {
+            return Err(Error::invalid("the error rate must be between 0 and 1"));
+        }
+        Ok(())
+    }
+}
+
+/// A fuzz job, as asked for.
+#[derive(Debug, Clone)]
+pub struct FuzzSpec {
+    pub source: JobSource,
+    pub points: PointSpec,
+    pub attack: Attack,
+    pub sets: Vec<PayloadSet>,
+    pub limits: JobLimits,
+    pub grep: Vec<Grep>,
+    /// Rewrite `Content-Length` values to the body length in each request.
+    pub update_content_length: bool,
+    /// Send the base request (every point at its default) first, as result
+    /// 0; anomaly hints compare against it.
+    pub baseline: bool,
+}
+
+/// A race, as asked for.
+#[derive(Debug, Clone)]
+pub struct RaceSpec {
+    pub source: JobSource,
+    /// Copies to send (2 to 100). With `payloads`, ignored: one request per
+    /// payload, put in every marked point.
+    pub count: u32,
+    pub markers: Markers,
+    pub payloads: Option<PayloadSet>,
+    pub update_content_length: bool,
+    pub timeout_ms: u64,
+}
+
+/// A fuzz spec resolved against the project: what the job will send.
+#[derive(Debug, Clone)]
+pub struct PreparedFuzz {
+    pub target: SessionTarget,
+    pub template: Template,
+    /// The markers used to show the points (the spec's, or the default).
+    pub markers: Markers,
+    pub plan: Plan,
+    /// Requests the attack makes.
+    pub attack_count: u64,
+    /// Requests the job will send: baseline plus attack, capped.
+    pub planned: u64,
+    pub matchers: Vec<Matcher>,
+}
+
+/// A race spec resolved against the project.
+#[derive(Debug, Clone)]
+pub struct PreparedRace {
+    pub target: SessionTarget,
+    /// The request as given, points marked.
+    pub request: Vec<u8>,
+    pub requests: Vec<Vec<u8>>,
+}
+
+/// Pause, resume or cancel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobOp {
+    Pause,
+    Resume,
+    Cancel,
+}
+
+impl JobOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobOp::Pause => "pause",
+            JobOp::Resume => "resume",
+            JobOp::Cancel => "cancel",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Run,
+    Pause,
+    Cancel,
+}
+
+/// A running job's handle.
+pub(crate) struct LiveJob {
+    actor: Origin,
+    control: watch::Sender<Control>,
+    /// The daemon is stopping: end as `interrupted`.
+    interrupted: AtomicBool,
+    /// Why it was cancelled, when not by a person's cancel.
+    reason: Mutex<Option<String>>,
+}
+
+pub(crate) type LiveJobs = HashMap<i64, Arc<LiveJob>>;
+
+fn sha256_hex(b: &[u8]) -> String {
+    Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+
+fn target_text(t: &SessionTarget) -> String {
+    let host = if t.host.contains(':') {
+        format!("[{}]", t.host)
+    } else {
+        t.host.clone()
+    };
+    format!(
+        "{}://{host}:{} {}",
+        t.scheme.as_str(),
+        t.port,
+        t.http_version.as_str()
+    )
+}
+
+fn payload_text(p: &[u8]) -> String {
+    let s = String::from_utf8_lossy(&p[..p.len().min(PAYLOAD_TEXT_MAX)]);
+    s.into_owned()
+}
+
+/// What a set looks like in a job's configuration: sizes and processors,
+/// not the payloads.
+fn set_json(s: &PayloadSet) -> serde_json::Value {
+    serde_json::json!({
+        "len": s.len(),
+        "sources": s.sources.iter().map(|src| match src {
+            oxytalon_fuzz::Source::List { items } => serde_json::json!({ "type": "list", "len": items.len() }),
+            n @ oxytalon_fuzz::Source::Numbers { .. } => serde_json::to_value(n).unwrap_or_default(),
+        }).collect::<Vec<_>>(),
+        "processors": s.processors.iter().map(|p| p.label()).collect::<Vec<_>>(),
+    })
+}
+
+impl PreparedFuzz {
+    /// The base request with its points marked.
+    pub fn marked(&self) -> Vec<u8> {
+        self.template.marked(&self.markers)
+    }
+
+    /// The job's configuration as stored and shown (no payload bytes).
+    pub fn config(&self, spec: &FuzzSpec) -> serde_json::Value {
+        serde_json::json!({
+            "attack": self.plan.attack.as_str(),
+            "points": self.template.points,
+            "sets": self.plan.sets.iter().map(set_json).collect::<Vec<_>>(),
+            "attack_requests": self.attack_count,
+            "planned": self.planned,
+            "capped": self.attack_count.saturating_add(u64::from(spec.baseline)) > self.planned,
+            "baseline": spec.baseline,
+            "limits": spec.limits,
+            "grep": spec.grep,
+            "update_content_length": spec.update_content_length,
+            "markers": [String::from_utf8_lossy(&self.markers.start), String::from_utf8_lossy(&self.markers.end)],
+        })
+    }
+
+    /// One line for approvals and logs.
+    pub fn summary(&self, spec: &FuzzSpec) -> String {
+        let sizes: Vec<String> = self.plan.sets.iter().map(|s| s.len().to_string()).collect();
+        format!(
+            "fuzz {} {}: {} insertion point(s) ({}), payloads {}, {} request(s){}; {} concurrent, {}/s",
+            target_text(&self.target),
+            self.plan.attack.as_str(),
+            self.template.points.len(),
+            self.template
+                .points
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            sizes.join(" x "),
+            self.planned,
+            if self.attack_count.saturating_add(u64::from(spec.baseline)) > self.planned {
+                format!(" (capped from {})", self.attack_count)
+            } else {
+                String::new()
+            },
+            spec.limits.concurrency,
+            spec.limits.rate_per_s,
+        )
+    }
+}
+
+impl Engine {
+    fn live_jobs(&self) -> std::sync::MutexGuard<'_, LiveJobs> {
+        self.jobs.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Resolve a job source into its target and request bytes.
+    pub fn resolve_job_source(&self, s: &JobSource) -> Result<(SessionTarget, Vec<u8>), Error> {
+        let (target, request) = match s {
+            JobSource::Resolved { target, request } => (target.clone(), request.clone()),
+            JobSource::Session(name) => {
+                let r = SessionRef::parse(name)?;
+                let session = self.store().replay_session(&r)?;
+                (session.target, session.request)
+            }
+            JobSource::Flow(id) => {
+                let (t, r, _, _) = self.replay_source(ReplaySource::Flow(*id))?;
+                (t, r)
+            }
+            JobSource::Raw {
+                url,
+                request,
+                sni,
+                http_version,
+            } => {
+                let (t, r, _, _) = self.replay_source(ReplaySource::Raw {
+                    url: url.clone(),
+                    request: request.clone(),
+                    sni: sni.clone(),
+                    http_version: *http_version,
+                })?;
+                (t, r)
+            }
+        };
+        if request.is_empty() {
+            return Err(Error::invalid("the request is empty"));
+        }
+        Ok((target, request))
+    }
+
+    /// Check a fuzz spec and work out what it will send, without sending.
+    pub fn prepare_fuzz(&self, spec: &FuzzSpec) -> Result<PreparedFuzz, Error> {
+        spec.limits.validate()?;
+        if spec.grep.len() > MAX_GREPS {
+            return Err(Error::invalid(format!("at most {MAX_GREPS} grep rules")));
+        }
+        let matchers = spec
+            .grep
+            .iter()
+            .map(Grep::compile)
+            .collect::<Result<Vec<_>, _>>()?;
+        let (target, request) = self.resolve_job_source(&spec.source)?;
+        let (template, markers) = match &spec.points {
+            PointSpec::Markers(m) => (Template::parse(&request, m)?, m.clone()),
+            PointSpec::Auto(kinds) => (Template::auto(&request, kinds)?, Markers::default()),
+        };
+        let plan = Plan::new(spec.attack, template.points.len(), spec.sets.clone())?;
+        let attack_count = plan.count();
+        if attack_count == 0 {
+            return Err(Error::invalid(
+                "the payload sets are empty: nothing to send",
+            ));
+        }
+        let planned = attack_count
+            .saturating_add(u64::from(spec.baseline))
+            .min(spec.limits.max_requests);
+        Ok(PreparedFuzz {
+            target,
+            template,
+            markers,
+            plan,
+            attack_count,
+            planned,
+            matchers,
+        })
+    }
+
+    /// Check a race spec and build its requests.
+    pub fn prepare_race(&self, spec: &RaceSpec) -> Result<PreparedRace, Error> {
+        if spec.timeout_ms == 0 || spec.timeout_ms > MAX_JOB_TIMEOUT_MS {
+            return Err(Error::invalid(format!(
+                "the timeout must be 1 ms to {} s",
+                MAX_JOB_TIMEOUT_MS / 1000
+            )));
+        }
+        let (target, request) = self.resolve_job_source(&spec.source)?;
+        let template = Template::parse(&request, &spec.markers)?;
+        let requests: Vec<Vec<u8>> = match &spec.payloads {
+            Some(set) => {
+                set.validate()?;
+                if template.points.is_empty() {
+                    return Err(Error::invalid(
+                        "race variants need insertion points: mark where each payload goes",
+                    ));
+                }
+                let n = set.len();
+                if !(2..=MAX_RACE as u64).contains(&n) {
+                    return Err(Error::invalid(format!(
+                        "a race sends 2 to {MAX_RACE} requests; the payloads give {n}"
+                    )));
+                }
+                (0..n)
+                    .map(|i| {
+                        let p = set.get(i);
+                        let values = vec![Some(p.as_slice()); template.points.len()];
+                        template.render(&values)
+                    })
+                    .collect()
+            }
+            None => {
+                let n = spec.count as usize;
+                if !(2..=MAX_RACE).contains(&n) {
+                    return Err(Error::invalid(format!(
+                        "a race sends 2 to {MAX_RACE} requests; {n} asked for"
+                    )));
+                }
+                vec![template.base(); n]
+            }
+        };
+        Ok(PreparedRace {
+            target,
+            request,
+            requests,
+        })
+    }
+
+    fn register_job(&self, id: i64, actor: &Origin) -> (Arc<LiveJob>, watch::Receiver<Control>) {
+        let (tx, rx) = watch::channel(Control::Run);
+        let live = Arc::new(LiveJob {
+            actor: actor.clone(),
+            control: tx,
+            interrupted: AtomicBool::new(false),
+            reason: Mutex::new(None),
+        });
+        self.live_jobs().insert(id, live.clone());
+        (live, rx)
+    }
+
+    /// Start a fuzz job now, as `actor` (agents come through
+    /// [`Engine::perform`]). Returns the job as created.
+    pub fn start_fuzz(
+        self: &Arc<Self>,
+        actor: &Origin,
+        spec: FuzzSpec,
+    ) -> Result<JobRecord, Error> {
+        let prep = self.prepare_fuzz(&spec)?;
+        let marked = prep.marked();
+        let config = prep.config(&spec);
+        let args = serde_json::json!({
+            "target": target_text(&prep.target),
+            "attack": prep.plan.attack.as_str(),
+            "points": prep.template.points.iter().map(|p| &p.name).collect::<Vec<_>>(),
+            "payloads": prep.plan.sets.iter().map(|s| s.len()).collect::<Vec<_>>(),
+            "planned": prep.planned,
+            "limits": spec.limits,
+            "request_len": marked.len(),
+            "request_sha256": sha256_hex(&marked),
+        });
+        let job = self.store().create_job(
+            actor,
+            "fuzz",
+            &target_text(&prep.target),
+            &marked,
+            &config,
+            prep.planned,
+            "fuzz.start",
+            &args,
+        )?;
+        let (live, rx) = self.register_job(job.id, actor);
+        self.publish_job(&job.actor, job.id, "fuzz", &progress_of(&job));
+        let engine = self.clone();
+        let id = job.id;
+        tokio::spawn(async move {
+            run_fuzz(engine, id, Arc::new(prep), spec, live, rx).await;
+        });
+        Ok(job)
+    }
+
+    /// Start a race now, as `actor`.
+    pub fn start_race(
+        self: &Arc<Self>,
+        actor: &Origin,
+        spec: RaceSpec,
+    ) -> Result<JobRecord, Error> {
+        let prep = self.prepare_race(&spec)?;
+        let n = prep.requests.len() as u64;
+        let mode = if prep.target.http_version == HttpVersion::Http2 {
+            "single_packet"
+        } else {
+            "last_byte"
+        };
+        let config = serde_json::json!({
+            "requests": n,
+            "mode": mode,
+            "variants": spec.payloads.as_ref().map(set_json),
+            "timeout_ms": spec.timeout_ms,
+            "update_content_length": spec.update_content_length,
+        });
+        let args = serde_json::json!({
+            "target": target_text(&prep.target),
+            "requests": n,
+            "mode": mode,
+            "request_len": prep.request.len(),
+            "request_sha256": sha256_hex(&prep.request),
+        });
+        let job = self.store().create_job(
+            actor,
+            "race",
+            &target_text(&prep.target),
+            &prep.request,
+            &config,
+            n,
+            "race.start",
+            &args,
+        )?;
+        let (live, rx) = self.register_job(job.id, actor);
+        self.publish_job(&job.actor, job.id, "race", &progress_of(&job));
+        let engine = self.clone();
+        let id = job.id;
+        tokio::spawn(async move {
+            run_race(engine, id, prep, spec, live, rx).await;
+        });
+        Ok(job)
+    }
+
+    /// What [`Self::start_fuzz`] would start, without sending or storing
+    /// anything: id 0, state `preview`.
+    pub fn preview_fuzz(&self, actor: &Origin, spec: &FuzzSpec) -> Result<JobRecord, Error> {
+        let prep = self.prepare_fuzz(spec)?;
+        let request = prep.marked();
+        Ok(JobRecord {
+            id: 0,
+            kind: "fuzz".into(),
+            actor: actor.to_string(),
+            state: "preview".into(),
+            target: target_text(&prep.target),
+            request_len: request.len() as u64,
+            request,
+            config: prep.config(spec),
+            total: prep.planned,
+            sent: 0,
+            refused: 0,
+            errors: 0,
+            created_ms: now_ms(),
+            started_ms: None,
+            finished_ms: None,
+            message: Some(prep.summary(spec)),
+            summary: None,
+        })
+    }
+
+    /// What [`Self::start_race`] would start, without sending or storing anything.
+    pub fn preview_race(&self, actor: &Origin, spec: &RaceSpec) -> Result<JobRecord, Error> {
+        let prep = self.prepare_race(spec)?;
+        Ok(JobRecord {
+            id: 0,
+            kind: "race".into(),
+            actor: actor.to_string(),
+            state: "preview".into(),
+            target: target_text(&prep.target),
+            request_len: prep.request.len() as u64,
+            config: serde_json::json!({
+                "requests": prep.requests.len(),
+                "mode": if prep.target.http_version == HttpVersion::Http2 { "single_packet" } else { "last_byte" },
+            }),
+            request: prep.request,
+            total: prep.requests.len() as u64,
+            sent: 0,
+            refused: 0,
+            errors: 0,
+            created_ms: now_ms(),
+            started_ms: None,
+            finished_ms: None,
+            message: None,
+            summary: None,
+        })
+    }
+
+    /// Jobs, newest first. `limit` 0 means [`DEFAULT_JOB_LIMIT`].
+    pub fn list_jobs(&self, limit: usize) -> Result<Vec<JobRecord>, Error> {
+        let limit = match limit {
+            0 => DEFAULT_JOB_LIMIT,
+            n => n.min(MAX_JOB_LIMIT),
+        };
+        self.store().jobs(limit)
+    }
+
+    /// One job with its (marked) request bytes.
+    pub fn get_job(&self, id: i64) -> Result<JobRecord, Error> {
+        self.store().job(id)
+    }
+
+    /// A page of a job's results. `limit` 0 means [`DEFAULT_RESULT_LIMIT`].
+    pub fn job_results(&self, id: i64, mut q: ResultQuery) -> Result<ResultPage, Error> {
+        self.store().job(id)?;
+        q.limit = match q.limit {
+            0 => DEFAULT_RESULT_LIMIT,
+            n => n.min(MAX_RESULT_LIMIT),
+        };
+        self.reader().job_results(id, &q)
+    }
+
+    /// Pause, resume or cancel a live job. An agent may only control the
+    /// jobs it started.
+    pub fn control_job(&self, actor: &Origin, id: i64, op: JobOp) -> Result<JobRecord, Error> {
+        let job = self.store().job(id)?;
+        if matches!(actor, Origin::Agent(_)) && job.actor != actor.to_string() {
+            return Err(Error::permission_denied(format!(
+                "job {id} was started by {}; an agent can only control its own jobs",
+                job.actor
+            )));
+        }
+        let live = self.live_jobs().get(&id).cloned();
+        let Some(live) = live.filter(|_| oxytalon_store::job_state_live(&job.state)) else {
+            return Err(Error::new(
+                ErrorCode::Conflict,
+                format!(
+                    "job {id} is {}; only live jobs can be controlled",
+                    job.state
+                ),
+            ));
+        };
+        let next = match op {
+            JobOp::Pause => Control::Pause,
+            JobOp::Resume => Control::Run,
+            JobOp::Cancel => Control::Cancel,
+        };
+        let changed = live.control.send_if_modified(|c| {
+            if *c == Control::Cancel || *c == next {
+                return false;
+            }
+            *c = next;
+            true
+        });
+        self.store().append_audit(
+            actor,
+            &format!("job.{}", op.as_str()),
+            &serde_json::json!({ "job_id": id, "kind": job.kind, "changed": changed }),
+            "ok",
+        )?;
+        self.store().job(id)
+    }
+
+    /// The kill switch: cancel every live agent job.
+    pub(crate) fn cancel_agent_jobs(&self, reason: &str) {
+        for live in self.live_jobs().values() {
+            if matches!(live.actor, Origin::Agent(_)) {
+                *live.reason.lock().unwrap_or_else(|p| p.into_inner()) = Some(reason.to_string());
+                live.control.send_replace(Control::Cancel);
+            }
+        }
+    }
+
+    /// The daemon stops: end every live job as `interrupted`.
+    pub(crate) fn interrupt_jobs(&self) {
+        for live in self.live_jobs().values() {
+            live.interrupted.store(true, Ordering::SeqCst);
+            live.control.send_replace(Control::Cancel);
+        }
+        let _ = self.store().interrupt_jobs();
+    }
+
+    fn publish_job(&self, actor: &str, id: i64, kind: &str, p: &JobProgress) {
+        let actor = parse_actor(actor);
+        self.publish(
+            &actor,
+            EventKind::JobUpdated {
+                id,
+                kind: kind.to_string(),
+                state: p.state.clone(),
+                total: p.total,
+                sent: p.sent,
+                refused: p.refused,
+                errors: p.errors,
+                message: p.message.clone(),
+            },
+        );
+    }
+
+    fn agents_stopped(&self) -> bool {
+        self.agent_policy().policy.stopped
+    }
+}
+
+fn parse_actor(s: &str) -> Origin {
+    match s.split_once(':') {
+        Some(("agent", n)) => Origin::Agent(n.into()),
+        Some(("user", n)) => Origin::User(n.into()),
+        _ => Origin::System,
+    }
+}
+
+fn progress_of(j: &JobRecord) -> JobProgress {
+    JobProgress {
+        state: j.state.clone(),
+        sent: j.sent,
+        refused: j.refused,
+        errors: j.errors,
+        total: j.total,
+        started_ms: j.started_ms,
+        finished_ms: j.finished_ms,
+        message: j.message.clone(),
+        summary: j.summary.clone(),
+    }
+}
+
+/// A job's progress, shared by its tasks.
+struct Tracker {
+    engine: Arc<Engine>,
+    id: i64,
+    kind: &'static str,
+    actor: String,
+    p: Mutex<JobProgress>,
+    last: Mutex<Instant>,
+    /// Set by a stop condition.
+    stop: Mutex<Option<String>>,
+}
+
+impl Tracker {
+    fn lock(&self) -> std::sync::MutexGuard<'_, JobProgress> {
+        self.p.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Write to the store and publish; unless `force`, at most every [`PROGRESS_EVERY`].
+    fn flush(&self, force: bool) {
+        {
+            let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+            if !force && last.elapsed() < PROGRESS_EVERY {
+                return;
+            }
+            *last = Instant::now();
+        }
+        let p = self.lock().clone();
+        if let Err(e) = self.engine.store().update_job(self.id, &p) {
+            tracing::warn!(job = self.id, error = %e, "job progress not stored");
+        }
+        self.engine.publish_job(&self.actor, self.id, self.kind, &p);
+    }
+
+    fn set_state(&self, state: &str) {
+        self.lock().state = state.to_string();
+        self.flush(true);
+    }
+
+    fn stop_reason(&self) -> Option<String> {
+        self.stop.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn request_stop(&self, why: String) {
+        let mut s = self.stop.lock().unwrap_or_else(|p| p.into_inner());
+        if s.is_none() {
+            *s = Some(why);
+        }
+    }
+
+    /// End the job: final state, audit, publish, and forget the handle.
+    fn finish(&self, live: &LiveJob, cancelled: bool, failure: Option<String>) {
+        let reason = live
+            .reason
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let (state, message) = if live.interrupted.load(Ordering::SeqCst) {
+            (
+                "interrupted",
+                Some("the daemon stopped while the job was live".to_string()),
+            )
+        } else if let Some(f) = failure {
+            ("failed", Some(f))
+        } else if cancelled {
+            (
+                "cancelled",
+                Some(reason.unwrap_or_else(|| "cancelled".into())),
+            )
+        } else {
+            ("done", self.stop_reason())
+        };
+        let p = {
+            let mut p = self.lock();
+            p.state = state.to_string();
+            p.finished_ms = Some(now_ms());
+            p.message = message;
+            p.clone()
+        };
+        self.flush(true);
+        let _ = self.engine.store().append_audit(
+            &parse_actor(&self.actor),
+            "job.finish",
+            &serde_json::json!({
+                "job_id": self.id,
+                "kind": self.kind,
+                "state": state,
+                "sent": p.sent,
+                "refused": p.refused,
+                "errors": p.errors,
+                "total": p.total,
+                "message": p.message,
+            }),
+            state,
+        );
+        self.engine.live_jobs().remove(&self.id);
+    }
+}
+
+/// Wait until the job may send. `false` when it was cancelled.
+async fn runnable(ctl: &mut watch::Receiver<Control>, t: &Tracker) -> bool {
+    let c = *ctl.borrow_and_update();
+    match c {
+        Control::Run => return true,
+        Control::Cancel => return false,
+        Control::Pause => t.set_state("paused"),
+    }
+    loop {
+        if ctl.changed().await.is_err() {
+            return false;
+        }
+        let c = *ctl.borrow_and_update();
+        match c {
+            Control::Pause => continue,
+            Control::Run => {
+                t.set_state("running");
+                return true;
+            }
+            Control::Cancel => return false,
+        }
+    }
+}
+
+async fn cancelled(mut ctl: watch::Receiver<Control>) {
+    let _ = ctl.wait_for(|c| *c == Control::Cancel).await;
+}
+
+/// The baseline's status and length.
+type Baseline = Option<(Option<u16>, Option<u64>)>;
+
+/// Metrics of a recorded exchange.
+struct Metrics {
+    status: Option<u16>,
+    length: Option<u64>,
+    time_ms: Option<i64>,
+    words: Option<u64>,
+    lines: Option<u64>,
+    matches: Vec<Option<String>>,
+}
+
+fn metrics(flow: &NewFlow, matchers: &[Matcher], limits: &oxytalon_http::DecodeLimits) -> Metrics {
+    let Some(resp) = &flow.response else {
+        return Metrics {
+            status: flow.status,
+            length: None,
+            time_ms: flow.duration_ms,
+            words: None,
+            lines: None,
+            matches: matchers.iter().map(|_| None).collect(),
+        };
+    };
+    let decoded =
+        oxytalon_http::decode_message(&resp.head, &resp.body, resp.body_truncated, limits);
+    let body = &decoded.body;
+    Metrics {
+        status: flow.status,
+        length: Some(resp.body.len() as u64),
+        time_ms: flow.duration_ms,
+        words: Some(count_words(body)),
+        lines: Some(count_lines(body)),
+        matches: matchers
+            .iter()
+            .map(|m| m.find(&resp.head).or_else(|| m.find(body)))
+            .collect(),
+    }
+}
+
+/// Record one sent (or refused) request: its flow and its result row.
+/// Returns the result.
+async fn record(
+    engine: &Arc<Engine>,
+    sent: oxytalon_replay::Sent,
+    mut result: JobResult,
+    matchers: &[Matcher],
+    baseline: Baseline,
+) -> Result<JobResult, Error> {
+    if let Some(e) = &sent.refusal {
+        result.refused = true;
+        result.error = Some(e.message.clone());
+    } else {
+        let m = metrics(&sent.flow, matchers, &engine.decode_limits());
+        result.status = m.status;
+        result.length = m.length;
+        result.time_ms = m.time_ms;
+        result.words = m.words;
+        result.lines = m.lines;
+        result.matches = m.matches;
+        result.error = sent.flow.error.clone();
+        if let Some((status, length)) = baseline {
+            if result.status != status {
+                result.anomalies.push("status".into());
+            }
+            if result.length != length {
+                result.anomalies.push("length".into());
+            }
+        }
+    }
+    let engine = engine.clone();
+    let flow = sent.flow;
+    tokio::task::spawn_blocking(move || {
+        if !result.refused {
+            // Refused requests were never sent: no flow, the result says why.
+            result.flow_id = Some(engine.record_flow(flow)?.0);
+        }
+        engine.store().insert_job_result(&result)?;
+        Ok(result)
+    })
+    .await
+    .map_err(|e| Error::internal(e.to_string()))?
+}
+
+fn empty_result(job_id: i64, seq: u64, payloads: Vec<Option<String>>) -> JobResult {
+    JobResult {
+        job_id,
+        seq,
+        flow_id: None,
+        payloads,
+        status: None,
+        length: None,
+        time_ms: None,
+        words: None,
+        lines: None,
+        matches: Vec::new(),
+        anomalies: Vec::new(),
+        error: None,
+        refused: false,
+        extra: None,
+    }
+}
+
+/// Count a result and check the stop conditions.
+fn account(t: &Tracker, r: &JobResult, stop: &StopOn) {
+    let errored = !r.refused && r.error.is_some();
+    let (sent, errors) = {
+        let mut p = t.lock();
+        if r.refused {
+            p.refused += 1;
+        } else {
+            p.sent += 1;
+        }
+        if errored {
+            p.errors += 1;
+        }
+        (p.sent, p.errors)
+    };
+    if let Some(s) = r.status.filter(|s| stop.statuses.contains(s)) {
+        t.request_stop(format!("stopped: status {s} on request {}", r.seq));
+    }
+    if let (Some(max), Some(ms)) = (stop.max_time_ms, r.time_ms)
+        && ms >= 0
+        && ms as u64 >= max
+    {
+        t.request_stop(format!(
+            "stopped: request {} took {ms} ms (limit {max} ms)",
+            r.seq
+        ));
+    }
+    if let Some(rate) = stop.error_rate
+        && sent >= MIN_ERROR_SAMPLES
+        && errors as f64 / sent as f64 >= rate
+    {
+        t.request_stop(format!(
+            "stopped: {errors} of {sent} requests failed (limit {:.0}%)",
+            rate * 100.0
+        ));
+    }
+    t.flush(false);
+}
+
+async fn run_fuzz(
+    engine: Arc<Engine>,
+    id: i64,
+    prep: Arc<PreparedFuzz>,
+    spec: FuzzSpec,
+    live: Arc<LiveJob>,
+    mut ctl: watch::Receiver<Control>,
+) {
+    let t = Arc::new(Tracker {
+        engine: engine.clone(),
+        id,
+        kind: "fuzz",
+        actor: live.actor.to_string(),
+        p: Mutex::new(JobProgress {
+            state: "running".into(),
+            total: prep.planned,
+            started_ms: Some(now_ms()),
+            ..Default::default()
+        }),
+        last: Mutex::new(Instant::now()),
+        stop: Mutex::new(None),
+    });
+    t.flush(true);
+    let is_agent = matches!(live.actor, Origin::Agent(_));
+    let mut opts = SendOptions::new(live.actor.clone());
+    opts.update_content_length = spec.update_content_length;
+    opts.timeout = Duration::from_millis(spec.limits.timeout_ms);
+    let opts = Arc::new(opts);
+    let target = Arc::new(target_of(&prep.target));
+    let sem = Arc::new(Semaphore::new(spec.limits.concurrency as usize));
+    let mut limiter = RateLimiter::new(spec.limits.rate_per_s, 1);
+    let baseline: Arc<Mutex<Baseline>> = Arc::new(Mutex::new(None));
+    let mut set: JoinSet<Result<(), Error>> = JoinSet::new();
+    let mut was_cancelled = false;
+    let mut failure = None;
+
+    for seq in 0..prep.planned {
+        if !runnable(&mut ctl, &t).await {
+            was_cancelled = true;
+            break;
+        }
+        if t.stop_reason().is_some() {
+            break;
+        }
+        if is_agent && engine.agents_stopped() {
+            *live.reason.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some("agents were stopped (kill switch)".into());
+            was_cancelled = true;
+            break;
+        }
+        let delay = limiter.acquire(Instant::now());
+        if !delay.is_zero() {
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }
+            }
+        }
+        let permit = tokio::select! {
+            p = sem.clone().acquire_owned() => p.expect("the semaphore stays open"),
+            _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }
+        };
+        // A pause, a cancel or a stop condition may have come while waiting.
+        if !runnable(&mut ctl, &t).await {
+            was_cancelled = true;
+            break;
+        }
+        if t.stop_reason().is_some() {
+            break;
+        }
+        let is_baseline = spec.baseline && seq == 0;
+        let payloads = if is_baseline {
+            vec![None; prep.template.points.len()]
+        } else {
+            prep.plan.payloads(seq - u64::from(spec.baseline))
+        };
+        let task = {
+            let (engine, prep, t, opts, target, baseline, ctl) = (
+                engine.clone(),
+                prep.clone(),
+                t.clone(),
+                opts.clone(),
+                target.clone(),
+                baseline.clone(),
+                ctl.clone(),
+            );
+            let stop = spec.limits.stop.clone();
+            async move {
+                let _permit = permit;
+                let refs: Vec<Option<&[u8]>> = payloads.iter().map(|p| p.as_deref()).collect();
+                let bytes = prep.template.render(&refs);
+                let texts: Vec<Option<String>> = payloads
+                    .iter()
+                    .map(|p| p.as_deref().map(payload_text))
+                    .collect();
+                let mut result = empty_result(id, seq, texts);
+                let sent = tokio::select! {
+                    r = oxytalon_replay::send(engine.connector(), &target, &bytes, &opts) => r,
+                    _ = cancelled(ctl) => return Ok::<(), Error>(()),
+                };
+                let result = match sent {
+                    Ok(sent) => {
+                        let base = *baseline.lock().unwrap_or_else(|p| p.into_inner());
+                        let r = record(&engine, sent, result, &prep.matchers, base).await?;
+                        if is_baseline && !r.refused {
+                            *baseline.lock().unwrap_or_else(|p| p.into_inner()) =
+                                Some((r.status, r.length));
+                        }
+                        r
+                    }
+                    // The request cannot be built (an HTTP/2 head that does
+                    // not parse with this payload): nothing was sent.
+                    Err(e) => {
+                        result.error = Some(e.message);
+                        let engine2 = engine.clone();
+                        let r = result.clone();
+                        tokio::task::spawn_blocking(move || engine2.store().insert_job_result(&r))
+                            .await
+                            .map_err(|e| Error::internal(e.to_string()))??;
+                        result
+                    }
+                };
+                account(&t, &result, &stop);
+                Ok(())
+            }
+        };
+        if is_baseline {
+            // Anomaly hints need the baseline before anything else is sent.
+            if let Err(e) = task.await {
+                failure = Some(e.message);
+                break;
+            }
+        } else {
+            set.spawn(task);
+        }
+        while let Some(done) = set.try_join_next() {
+            if let Ok(Err(e)) = done {
+                failure = Some(e.message);
+            }
+        }
+        if failure.is_some() {
+            break;
+        }
+    }
+    // Let requests in flight finish, unless cancelled.
+    loop {
+        if was_cancelled || failure.is_some() {
+            set.abort_all();
+        }
+        tokio::select! {
+            next = set.join_next() => match next {
+                None => break,
+                Some(Ok(Err(e))) => failure = Some(e.message),
+                Some(_) => {}
+            },
+            _ = cancelled(ctl.clone()), if !was_cancelled => was_cancelled = true,
+        }
+    }
+    if let Some((status, length)) = *baseline.lock().unwrap_or_else(|p| p.into_inner()) {
+        t.lock().summary = Some(serde_json::json!({
+            "baseline": { "status": status, "length": length }
+        }));
+    }
+    t.finish(&live, was_cancelled, failure);
+}
+
+async fn run_race(
+    engine: Arc<Engine>,
+    id: i64,
+    prep: PreparedRace,
+    spec: RaceSpec,
+    live: Arc<LiveJob>,
+    ctl: watch::Receiver<Control>,
+) {
+    let t = Tracker {
+        engine: engine.clone(),
+        id,
+        kind: "race",
+        actor: live.actor.to_string(),
+        p: Mutex::new(JobProgress {
+            state: "running".into(),
+            total: prep.requests.len() as u64,
+            started_ms: Some(now_ms()),
+            ..Default::default()
+        }),
+        last: Mutex::new(Instant::now()),
+        stop: Mutex::new(None),
+    };
+    t.flush(true);
+    let mut opts = SendOptions::new(live.actor.clone());
+    opts.update_content_length = spec.update_content_length;
+    opts.timeout = Duration::from_millis(spec.timeout_ms);
+    let target = target_of(&prep.target);
+    let report = tokio::select! {
+        r = oxytalon_replay::race::race(engine.connector(), &target, &prep.requests, &opts) => r,
+        _ = cancelled(ctl) => {
+            t.finish(&live, true, None);
+            return;
+        }
+    };
+    let report: RaceReport = match report {
+        Ok(r) => r,
+        Err(e) => {
+            t.finish(&live, false, Some(e.message));
+            return;
+        }
+    };
+    let variants = spec.payloads.as_ref();
+    let mut failure = None;
+    let mut offsets = Vec::new();
+    for (i, item) in report.items.into_iter().enumerate() {
+        let payloads = vec![variants.map(|s| payload_text(&s.get(i as u64)))];
+        let mut r = empty_result(id, i as u64, payloads);
+        r.extra = serde_json::to_value(&item.timing).ok();
+        if let Some(o) = item.timing.release_offset_us {
+            offsets.push(o);
+        }
+        let sent = oxytalon_replay::Sent {
+            flow: item.flow,
+            refusal: item.refusal,
+        };
+        match record(&engine, sent, r, &[], None).await {
+            Ok(r) => account(&t, &r, &StopOn::default()),
+            Err(e) => {
+                failure = Some(e.message);
+                break;
+            }
+        }
+    }
+    t.lock().summary = Some(serde_json::json!({
+        "mode": report.mode.as_str(),
+        "release_spread_us": report.release_spread_us,
+        "final_writes": report.final_writes,
+        "final_bytes": report.final_bytes,
+        "presend_complete": report.presend_complete,
+        "released": offsets.len(),
+    }));
+    t.finish(&live, false, failure);
+}

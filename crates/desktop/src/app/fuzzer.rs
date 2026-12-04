@@ -1,0 +1,1994 @@
+//! The Fuzzer view: load a base request from a replay session or a flow,
+//! mark insertion points in the exact-bytes editor (or let the daemon find
+//! them), pick payloads, an attack type and limits, then preview or start a
+//! fuzz job or a race. Jobs update live from `JobUpdated` events; results
+//! are paged from the daemon (sorted and filtered there) into a virtualised
+//! table, and selecting a row shows its flow. The daemon does all the work:
+//! this view only builds requests and shows replies.
+
+use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Vec2};
+use oxytalon_api::pb;
+
+use super::{AMBER, App, BLUE, GREEN, RED, ROW_H, View, message_bytes, status_color};
+use crate::client::{ApiError, FlowPurpose, FuzzBase, Reply, ResultsRequest};
+use crate::editor::ByteEditor;
+use crate::state::{self, VIEW_BYTES};
+
+/// Results fetched per page while scrolling.
+const PAGE: u32 = 500;
+/// At most this many rows are re-read when a running job refreshes.
+const REFRESH_MAX: u32 = 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Fuzz,
+    Race,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Setup,
+    Results,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetKind {
+    List,
+    Range,
+    File,
+}
+
+/// One payload set as typed.
+#[derive(Debug, Clone)]
+pub struct SetForm {
+    pub kind: SetKind,
+    /// One payload per line.
+    pub list: String,
+    pub from: String,
+    pub to: String,
+    pub step: String,
+    pub width: String,
+    pub hex: bool,
+    /// A file read here, one payload per line.
+    pub file: String,
+    /// Comma-separated: url, url_all, base64, hex, upper, lower, prefix:X, suffix:X.
+    pub processors: String,
+}
+
+impl Default for SetForm {
+    fn default() -> Self {
+        Self {
+            kind: SetKind::List,
+            list: String::new(),
+            from: "1".into(),
+            to: "10".into(),
+            step: "1".into(),
+            width: "0".into(),
+            hex: false,
+            file: String::new(),
+            processors: String::new(),
+        }
+    }
+}
+
+pub const AUTO_KINDS: [&str; 5] = ["query", "form", "json", "cookie", "header"];
+pub const ATTACKS: [&str; 4] = ["sniper", "battering_ram", "pitchfork", "cluster_bomb"];
+
+/// The job form, as typed. Empty numbers mean the daemon's defaults.
+#[derive(Debug, Clone)]
+pub struct Form {
+    pub url: String,
+    pub sni: String,
+    pub http_version: String,
+    pub marker_start: String,
+    pub marker_end: String,
+    pub auto: bool,
+    pub auto_kinds: [bool; 5],
+    pub attack: String,
+    pub sets: Vec<SetForm>,
+    pub concurrency: String,
+    pub rate: String,
+    pub max_requests: String,
+    pub timeout_s: String,
+    /// Comma-separated status codes.
+    pub stop_status: String,
+    /// Percent of failed requests.
+    pub stop_error_pct: String,
+    pub stop_time_ms: String,
+    /// One rule per line.
+    pub grep: String,
+    pub grep_regex: bool,
+    pub update_cl: bool,
+    pub baseline: bool,
+    pub race_count: String,
+    /// Race one request per payload of the first set instead of copies.
+    pub race_variants: bool,
+}
+
+impl Default for Form {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            sni: String::new(),
+            http_version: "HTTP/1.1".into(),
+            marker_start: "§".into(),
+            marker_end: "§".into(),
+            auto: false,
+            auto_kinds: [true, true, true, true, false],
+            attack: "sniper".into(),
+            sets: vec![SetForm::default()],
+            concurrency: "4".into(),
+            rate: "10".into(),
+            max_requests: "10000".into(),
+            timeout_s: "15".into(),
+            stop_status: String::new(),
+            stop_error_pct: String::new(),
+            stop_time_ms: String::new(),
+            grep: String::new(),
+            grep_regex: false,
+            update_cl: false,
+            baseline: true,
+            race_count: "10".into(),
+            race_variants: false,
+        }
+    }
+}
+
+fn lines(text: &[u8]) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = text
+        .split(|b| *b == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec())
+        .collect();
+    if out.last().is_some_and(Vec::is_empty) {
+        out.pop();
+    }
+    out
+}
+
+fn num<T: std::str::FromStr>(s: &str, what: &str) -> Result<Option<T>, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    s.parse()
+        .map(Some)
+        .map_err(|_| format!("{what}: {s:?} is not a number"))
+}
+
+impl SetForm {
+    /// The set to send. `read` reads a payload file.
+    pub fn to_pb(
+        &self,
+        read: &dyn Fn(&str) -> std::io::Result<Vec<u8>>,
+    ) -> Result<pb::PayloadSet, String> {
+        let list = |items| pb::payload_source::Source::List(pb::PayloadList { items });
+        let source = match self.kind {
+            SetKind::List => list(lines(self.list.as_bytes())),
+            SetKind::File => {
+                let path = self.file.trim();
+                if path.is_empty() {
+                    return Err("choose a payload file".into());
+                }
+                let bytes = read(path).map_err(|e| format!("payload file {path}: {e}"))?;
+                list(lines(&bytes))
+            }
+            SetKind::Range => pb::payload_source::Source::Numbers(pb::NumberRange {
+                from: num(&self.from, "from")?.ok_or("give the first number")?,
+                to: num(&self.to, "to")?.ok_or("give the last number")?,
+                step: num(&self.step, "step")?.unwrap_or(1),
+                width: num(&self.width, "width")?.unwrap_or(0),
+                hex: self.hex,
+            }),
+        };
+        Ok(pb::PayloadSet {
+            sources: vec![pb::PayloadSource {
+                source: Some(source),
+            }],
+            processors: self
+                .processors
+                .split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(String::from)
+                .collect(),
+        })
+    }
+}
+
+impl Form {
+    fn source(&self, request: Vec<u8>) -> Result<pb::JobSource, String> {
+        if self.url.trim().is_empty() {
+            return Err(
+                "load a base request (replay session or flow), or type the target URL".into(),
+            );
+        }
+        if request.is_empty() {
+            return Err("the request is empty".into());
+        }
+        Ok(pb::JobSource {
+            source: Some(pb::job_source::Source::Raw(pb::RawReplaySource {
+                url: self.url.trim().to_string(),
+                request,
+                sni: Some(self.sni.trim().to_string()).filter(|s| !s.is_empty()),
+                http_version: Some(self.http_version.clone()),
+            })),
+        })
+    }
+
+    fn markers(&self) -> (Vec<u8>, Vec<u8>) {
+        (
+            self.marker_start.as_bytes().to_vec(),
+            self.marker_end.as_bytes().to_vec(),
+        )
+    }
+
+    fn timeout_ms(&self) -> Result<u32, String> {
+        Ok(num::<f64>(&self.timeout_s, "timeout")?
+            .map(|s| (s * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32)
+            .unwrap_or(0))
+    }
+
+    /// The `StartFuzz` request for `request` (the editor's bytes).
+    pub fn fuzz_request(
+        &self,
+        request: Vec<u8>,
+        dry_run: bool,
+        read: &dyn Fn(&str) -> std::io::Result<Vec<u8>>,
+    ) -> Result<pb::StartFuzzRequest, String> {
+        let (marker_start, marker_end) = self.markers();
+        let sets = self
+            .sets
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s.to_pb(read).map_err(|e| format!("set {}: {e}", i + 1)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let stop_on_status = self
+            .stop_status
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse().map_err(|_| format!("stop on status: {s:?}")))
+            .collect::<Result<Vec<u32>, _>>()?;
+        Ok(pb::StartFuzzRequest {
+            source: Some(self.source(request)?),
+            marker_start,
+            marker_end,
+            auto_points: self.auto,
+            auto_kinds: if self.auto {
+                AUTO_KINDS
+                    .iter()
+                    .zip(self.auto_kinds)
+                    .filter(|(_, on)| *on)
+                    .map(|(k, _)| k.to_string())
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            attack: self.attack.clone(),
+            sets,
+            limits: Some(pb::JobLimits {
+                concurrency: num(&self.concurrency, "concurrency")?.unwrap_or(0),
+                rate_per_s: num(&self.rate, "rate")?.unwrap_or(0.0),
+                max_requests: num(&self.max_requests, "max requests")?.unwrap_or(0),
+                timeout_ms: self.timeout_ms()?,
+                stop_on_status,
+                stop_error_rate: num::<f64>(&self.stop_error_pct, "stop error rate")?
+                    .map(|p| p / 100.0),
+                stop_time_ms: num(&self.stop_time_ms, "stop time")?,
+            }),
+            grep: self
+                .grep
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| pb::GrepRule {
+                    pattern: l.to_string(),
+                    regex: self.grep_regex,
+                })
+                .collect(),
+            update_content_length: self.update_cl,
+            baseline: self.baseline,
+            dry_run,
+        })
+    }
+
+    /// The `StartRace` request for `request`.
+    pub fn race_request(
+        &self,
+        request: Vec<u8>,
+        dry_run: bool,
+        read: &dyn Fn(&str) -> std::io::Result<Vec<u8>>,
+    ) -> Result<pb::StartRaceRequest, String> {
+        let (marker_start, marker_end) = self.markers();
+        let variants = if self.race_variants {
+            let set = self
+                .sets
+                .first()
+                .ok_or("add a payload set for the variants")?;
+            Some(set.to_pb(read)?)
+        } else {
+            None
+        };
+        Ok(pb::StartRaceRequest {
+            source: Some(self.source(request)?),
+            count: num(&self.race_count, "copies")?.unwrap_or(0),
+            marker_start,
+            marker_end,
+            variants,
+            update_content_length: self.update_cl,
+            timeout_ms: self.timeout_ms()?,
+            dry_run,
+        })
+    }
+}
+
+/// Live jobs; the others are finished.
+pub fn is_live(state: &str) -> bool {
+    matches!(state, "queued" | "running" | "paused")
+}
+
+/// Race timing of a result, from its `extra_json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Timing {
+    pub release_offset_us: Option<i64>,
+    pub ttfb_us: Option<i64>,
+    pub done_us: Option<i64>,
+}
+
+pub fn timing(r: &pb::JobResult) -> Timing {
+    let v: serde_json::Value = r
+        .extra_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    Timing {
+        release_offset_us: v["release_offset_us"].as_i64(),
+        ttfb_us: v["ttfb_us"].as_i64(),
+        done_us: v["done_us"].as_i64(),
+    }
+}
+
+/// The paged, sorted, filtered results of the selected job.
+#[derive(Debug, Default)]
+pub struct Results {
+    pub job: Option<i64>,
+    pub generation: u64,
+    pub rows: Vec<pb::JobResult>,
+    pub total_matching: Option<u64>,
+    /// A page is on its way.
+    pub loading: bool,
+    /// The last page was short: nothing more to fetch.
+    pub complete: bool,
+    /// The job changed while a page was loading: refresh when it lands.
+    pub stale: bool,
+    pub sort: String,
+    pub descending: bool,
+    pub filter: String,
+    pub filter_error: Option<String>,
+    pub anomalies_only: bool,
+    pub matched_only: bool,
+}
+
+impl Results {
+    fn request(&self, offset: u64, limit: u32) -> (ResultsRequest, pb::ListJobResultsRequest) {
+        let job = self.job.unwrap_or_default();
+        (
+            ResultsRequest {
+                generation: self.generation,
+                job,
+                offset,
+            },
+            pb::ListJobResultsRequest {
+                job_id: job,
+                filter: self.filter.trim().to_string(),
+                sort: self.sort.clone(),
+                descending: self.descending,
+                offset,
+                limit,
+                anomalies_only: self.anomalies_only,
+                matched_only: self.matched_only,
+            },
+        )
+    }
+
+    /// Start again from the first page (a new job, sort or filter).
+    pub fn reset(
+        &mut self,
+        job: Option<i64>,
+    ) -> Option<(ResultsRequest, pb::ListJobResultsRequest)> {
+        self.job = job;
+        self.generation += 1;
+        self.rows.clear();
+        self.total_matching = None;
+        self.complete = false;
+        self.stale = false;
+        self.filter_error = None;
+        job?;
+        self.loading = true;
+        Some(self.request(0, PAGE))
+    }
+
+    /// Re-read what is shown (a running job got new results).
+    pub fn refresh(&mut self) -> Option<(ResultsRequest, pb::ListJobResultsRequest)> {
+        self.job?;
+        if self.loading {
+            self.stale = true;
+            return None;
+        }
+        self.generation += 1;
+        self.loading = true;
+        self.stale = false;
+        let limit = (self.rows.len() as u32).clamp(PAGE, REFRESH_MAX);
+        Some(self.request(0, limit))
+    }
+
+    /// The next page, when scrolling reaches the end.
+    pub fn more(&mut self) -> Option<(ResultsRequest, pb::ListJobResultsRequest)> {
+        if self.job.is_none() || self.loading || self.complete {
+            return None;
+        }
+        self.loading = true;
+        Some(self.request(self.rows.len() as u64, PAGE))
+    }
+
+    /// A page arrived; false when it answers an older question.
+    pub fn on_page(
+        &mut self,
+        at: ResultsRequest,
+        limit: u32,
+        reply: pb::ListJobResultsReply,
+    ) -> bool {
+        if at.generation != self.generation || Some(at.job) != self.job {
+            return false;
+        }
+        self.loading = false;
+        self.complete = (reply.results.len() as u32) < limit;
+        if at.offset == 0 {
+            self.rows = reply.results;
+        } else if at.offset == self.rows.len() as u64 {
+            self.rows.extend(reply.results);
+        }
+        self.total_matching = reply.total_matching;
+        true
+    }
+
+    pub fn on_error(&mut self, err: &ApiError) {
+        self.loading = false;
+        self.complete = true;
+        if err.code == "invalid_argument" {
+            self.filter_error = Some(err.message.clone());
+        }
+    }
+}
+
+pub struct FuzzerUi {
+    pub mode: Mode,
+    tab: Tab,
+    pub form: Form,
+    pub editor: ByteEditor,
+    base_label: String,
+    session_pick: Option<i64>,
+    /// Flow id typed to load.
+    flow_input: String,
+    /// The last preview (dry run), or why the form is not valid.
+    preview: Option<Result<pb::Job, String>>,
+    starting: bool,
+    pub jobs: Vec<pb::Job>,
+    pub selected_job: Option<i64>,
+    /// The selected job with its request and summary.
+    job: Option<pb::Job>,
+    pub results: Results,
+    /// Limits of the pages asked for, by generation and offset.
+    asked: Vec<(ResultsRequest, u32)>,
+    selected_row: Option<u64>,
+    flow: Option<pb::Flow>,
+    flow_request: ByteEditor,
+    flow_response: ByteEditor,
+}
+
+impl Default for FuzzerUi {
+    fn default() -> Self {
+        let results = Results {
+            sort: "seq".into(),
+            ..Default::default()
+        };
+        Self {
+            mode: Mode::Fuzz,
+            tab: Tab::Setup,
+            form: Form::default(),
+            editor: ByteEditor::new("fuzz-base", false),
+            base_label: String::new(),
+            session_pick: None,
+            flow_input: String::new(),
+            preview: None,
+            starting: false,
+            jobs: Vec::new(),
+            selected_job: None,
+            job: None,
+            results,
+            asked: Vec::new(),
+            selected_row: None,
+            flow: None,
+            flow_request: ByteEditor::new("fuzz-flow-request", true),
+            flow_response: ByteEditor::new("fuzz-flow-response", true),
+        }
+    }
+}
+
+fn read_file(path: &str) -> std::io::Result<Vec<u8>> {
+    std::fs::read(path)
+}
+
+fn job_color(state: &str) -> Color32 {
+    match state {
+        "running" | "queued" => BLUE,
+        "paused" => AMBER,
+        "done" => GREEN,
+        "failed" | "interrupted" => RED,
+        _ => Color32::GRAY,
+    }
+}
+
+fn opt<T: ToString>(v: Option<T>) -> String {
+    v.map(|v| v.to_string()).unwrap_or_default()
+}
+
+fn payload_text(r: &pb::JobResult) -> String {
+    r.payloads
+        .iter()
+        .map(|p| p.value.clone().unwrap_or_else(|| "·".into()))
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn matches_text(r: &pb::JobResult) -> String {
+    r.matches
+        .iter()
+        .filter_map(|m| m.value.clone())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Col {
+    Seq,
+    Payloads,
+    Status,
+    Length,
+    Time,
+    Words,
+    Lines,
+    Matches,
+    Hints,
+    Release,
+    Ttfb,
+    Done,
+    Error,
+}
+
+impl Col {
+    fn title(self) -> &'static str {
+        match self {
+            Col::Seq => "#",
+            Col::Payloads => "Payloads",
+            Col::Status => "Status",
+            Col::Length => "Length",
+            Col::Time => "Time ms",
+            Col::Words => "Words",
+            Col::Lines => "Lines",
+            Col::Matches => "Grep",
+            Col::Hints => "Anomalies",
+            Col::Release => "Release µs",
+            Col::Ttfb => "TTFB µs",
+            Col::Done => "Done µs",
+            Col::Error => "Error",
+        }
+    }
+
+    /// The API sort key, for sortable columns.
+    fn sort(self) -> Option<&'static str> {
+        Some(match self {
+            Col::Seq => "seq",
+            Col::Status => "status",
+            Col::Length => "length",
+            Col::Time => "time",
+            Col::Words => "words",
+            Col::Lines => "lines",
+            _ => return None,
+        })
+    }
+
+    fn width(self) -> f32 {
+        match self {
+            Col::Seq => 60.0,
+            Col::Payloads => 220.0,
+            Col::Matches => 160.0,
+            Col::Hints => 140.0,
+            Col::Error => 240.0,
+            Col::Release | Col::Ttfb | Col::Done => 90.0,
+            _ => 70.0,
+        }
+    }
+
+    fn cell(self, r: &pb::JobResult, t: Timing) -> String {
+        match self {
+            Col::Seq => r.seq.to_string(),
+            Col::Payloads => payload_text(r),
+            Col::Status if r.refused => "refused".into(),
+            Col::Status => opt(r.status),
+            Col::Length => opt(r.length),
+            Col::Time => opt(r.time_ms),
+            Col::Words => opt(r.words),
+            Col::Lines => opt(r.lines),
+            Col::Matches => matches_text(r),
+            Col::Hints => r.anomalies.join(", "),
+            Col::Release => opt(t.release_offset_us),
+            Col::Ttfb => opt(t.ttfb_us),
+            Col::Done => opt(t.done_us),
+            Col::Error => r.error.clone().unwrap_or_default(),
+        }
+    }
+}
+
+const FUZZ_COLS: &[Col] = &[
+    Col::Seq,
+    Col::Payloads,
+    Col::Status,
+    Col::Length,
+    Col::Time,
+    Col::Words,
+    Col::Lines,
+    Col::Matches,
+    Col::Hints,
+    Col::Error,
+];
+const RACE_COLS: &[Col] = &[
+    Col::Seq,
+    Col::Payloads,
+    Col::Status,
+    Col::Length,
+    Col::Release,
+    Col::Ttfb,
+    Col::Done,
+    Col::Time,
+    Col::Error,
+];
+
+impl App {
+    pub(super) fn fuzzer_reload(&mut self) {
+        self.backend.list_jobs();
+    }
+
+    /// Load a flow as the base request and show the Fuzzer.
+    pub(super) fn fuzz_flow(&mut self, id: i64) {
+        self.backend.fuzz_base_from_flow(id);
+        self.fuzzer.tab = Tab::Setup;
+        self.view = View::Fuzzer;
+    }
+
+    /// Use these bytes and target as the base request and show the Fuzzer.
+    pub(super) fn fuzz_bytes(&mut self, label: String, mut base: FuzzBase) {
+        base.label = label;
+        self.fuzzer_reply(Reply::FuzzBase(Box::new(base)));
+        self.fuzzer.tab = Tab::Setup;
+        self.view = View::Fuzzer;
+    }
+
+    pub(super) fn fuzzer_event(&mut self, u: &pb::JobUpdated) {
+        let known = match self.fuzzer.jobs.iter_mut().find(|j| j.id == u.id) {
+            Some(j) => {
+                j.state = u.state.clone();
+                j.total = u.total;
+                j.sent = u.sent;
+                j.refused = u.refused;
+                j.errors = u.errors;
+                j.message = u.message.clone();
+                true
+            }
+            None => false,
+        };
+        if !known {
+            self.backend.list_jobs();
+        }
+        if self.fuzzer.selected_job == Some(u.id) {
+            if let Some(j) = &mut self.fuzzer.job {
+                j.state = u.state.clone();
+                j.total = u.total;
+                j.sent = u.sent;
+                j.refused = u.refused;
+                j.errors = u.errors;
+                j.message = u.message.clone();
+            }
+            if !is_live(&u.state) {
+                // The summary (baseline, race timing) is written at the end.
+                self.backend.get_job(u.id);
+            }
+            if let Some((at, req)) = self.fuzzer.results.refresh() {
+                self.ask_results(at, req);
+            }
+        }
+    }
+
+    fn ask_results(&mut self, at: ResultsRequest, req: pb::ListJobResultsRequest) {
+        self.fuzzer
+            .asked
+            .retain(|(a, _)| a.generation + 4 > at.generation);
+        self.fuzzer.asked.push((at, req.limit));
+        self.backend.list_job_results(at, req);
+    }
+
+    fn select_job(&mut self, id: i64) {
+        let f = &mut self.fuzzer;
+        if f.selected_job != Some(id) {
+            f.selected_job = Some(id);
+            f.job = f.jobs.iter().find(|j| j.id == id).cloned();
+            f.selected_row = None;
+            f.flow = None;
+            if let Some((at, req)) = f.results.reset(Some(id)) {
+                self.ask_results(at, req);
+            }
+        }
+        self.fuzzer.tab = Tab::Results;
+        self.backend.get_job(id);
+    }
+
+    fn requery(&mut self) {
+        let job = self.fuzzer.selected_job;
+        if let Some((at, req)) = self.fuzzer.results.reset(job) {
+            self.ask_results(at, req);
+        }
+    }
+
+    pub(super) fn fuzzer_reply(&mut self, r: Reply) {
+        let f = &mut self.fuzzer;
+        match r {
+            Reply::FuzzBase(b) => {
+                let FuzzBase {
+                    label,
+                    url,
+                    sni,
+                    http_version,
+                    request,
+                } = *b;
+                self.log.info(format!("fuzzer: loaded {label}"));
+                f.base_label = label;
+                f.form.url = url;
+                f.form.sni = sni.unwrap_or_default();
+                f.form.http_version = http_version;
+                f.editor.set(request);
+                f.preview = None;
+            }
+            Reply::JobStarted(j) => {
+                f.starting = false;
+                if j.state == "preview" {
+                    f.preview = Some(Ok(*j));
+                } else {
+                    self.log.info(format!("started {} job #{}", j.kind, j.id));
+                    let id = j.id;
+                    f.jobs.retain(|x| x.id != id);
+                    f.jobs.insert(0, (*j).clone());
+                    f.preview = None;
+                    self.select_job(id);
+                }
+            }
+            Reply::Jobs(jobs) => {
+                f.jobs = jobs;
+                if let Some(id) = f.selected_job
+                    && f.job.is_none()
+                {
+                    f.job = f.jobs.iter().find(|j| j.id == id).cloned();
+                }
+            }
+            Reply::Job(j) => {
+                if let Some(x) = f.jobs.iter_mut().find(|x| x.id == j.id) {
+                    let mut listed = (*j).clone();
+                    listed.request = Vec::new();
+                    *x = listed;
+                }
+                if f.selected_job == Some(j.id) {
+                    f.job = Some(*j);
+                }
+            }
+            Reply::JobResults(at, reply) => {
+                let limit = f
+                    .asked
+                    .iter()
+                    .find(|(a, _)| *a == at)
+                    .map(|(_, l)| *l)
+                    .unwrap_or(PAGE);
+                if f.results.on_page(at, limit, reply) && f.results.stale {
+                    f.results.stale = false;
+                    if let Some((at, req)) = f.results.refresh() {
+                        self.ask_results(at, req);
+                    }
+                }
+            }
+            Reply::Flow(FlowPurpose::JobResult, fl) => {
+                let shown = f
+                    .results
+                    .rows
+                    .iter()
+                    .find(|r| Some(r.seq) == f.selected_row)
+                    .and_then(|r| r.flow_id);
+                if shown == Some(fl.id) {
+                    f.flow_request
+                        .set(fl.request.as_ref().map(message_bytes).unwrap_or_default());
+                    f.flow_response
+                        .set(fl.response.as_ref().map(message_bytes).unwrap_or_default());
+                    f.flow = Some(*fl);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn fuzzer_error(&mut self, op: &'static str, err: &ApiError) -> bool {
+        match op {
+            "StartFuzz" | "StartRace" => {
+                self.fuzzer.starting = false;
+                self.fuzzer.preview = Some(Err(format!("[{}] {}", err.code, err.message)));
+                // Shown by the form; other failures go to the log too.
+                err.code == "invalid_argument"
+            }
+            "ListJobResults" => {
+                self.fuzzer.results.on_error(err);
+                // A filter syntax error is shown by the filter field.
+                err.code == "invalid_argument"
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn fuzzer_tab_label(&self) -> RichText {
+        let live = self
+            .fuzzer
+            .jobs
+            .iter()
+            .filter(|j| is_live(&j.state))
+            .count();
+        if live > 0 {
+            RichText::new(format!("Fuzzer ({live})")).color(BLUE)
+        } else {
+            RichText::new("Fuzzer")
+        }
+    }
+
+    pub(super) fn fuzzer_view(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("fuzz-jobs")
+            .resizable(true)
+            .default_size(260.0)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                self.jobs_list(ui);
+            });
+        ui.horizontal(|ui| {
+            let f = &mut self.fuzzer;
+            ui.selectable_value(&mut f.tab, Tab::Setup, RichText::new("New job").strong());
+            ui.selectable_value(
+                &mut f.tab,
+                Tab::Results,
+                RichText::new(match f.selected_job {
+                    Some(id) => format!("Results of #{id}"),
+                    None => "Results".into(),
+                })
+                .strong(),
+            );
+        });
+        ui.separator();
+        match self.fuzzer.tab {
+            Tab::Setup => self.setup(ui),
+            Tab::Results => self.job_results(ui),
+        }
+    }
+
+    fn jobs_list(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Jobs");
+            if ui.small_button("Refresh").clicked() {
+                self.backend.list_jobs();
+            }
+        });
+        let mut pick = None;
+        egui::ScrollArea::vertical()
+            .id_salt("fuzz-jobs-scroll")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                if self.fuzzer.jobs.is_empty() {
+                    ui.label(RichText::new("No fuzz or race jobs yet.").weak());
+                }
+                for j in &self.fuzzer.jobs {
+                    let text = format!(
+                        "#{} {} {} {}/{}{}",
+                        j.id,
+                        j.kind,
+                        j.state,
+                        j.sent,
+                        j.total,
+                        if j.actor.starts_with("agent:") {
+                            format!(" · {}", j.actor)
+                        } else {
+                            String::new()
+                        }
+                    );
+                    let r = ui
+                        .selectable_label(
+                            Some(j.id) == self.fuzzer.selected_job,
+                            RichText::new(text).monospace().color(job_color(&j.state)),
+                        )
+                        .on_hover_text(format!(
+                            "{}\n{}{}",
+                            j.target,
+                            j.message.clone().unwrap_or_default(),
+                            if j.refused > 0 {
+                                format!("\n{} refused by scope", j.refused)
+                            } else {
+                                String::new()
+                            }
+                        ));
+                    if r.clicked() {
+                        pick = Some(j.id);
+                    }
+                }
+            });
+        if let Some(id) = pick {
+            self.select_job(id);
+        }
+    }
+
+    // ---- Setup ----------------------------------------------------------
+
+    fn setup(&mut self, ui: &mut egui::Ui) {
+        self.base_bar(ui);
+        egui::Panel::right("fuzz-config")
+            .resizable(true)
+            .default_size(400.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("fuzz-config-scroll")
+                    .auto_shrink(false)
+                    .show(ui, |ui| self.config(ui));
+            });
+        let f = &mut self.fuzzer;
+        ui.horizontal(|ui| {
+            let (start, end) = (f.form.marker_start.clone(), f.form.marker_end.clone());
+            if ui
+                .add_enabled(
+                    !start.is_empty() && !end.is_empty(),
+                    egui::Button::new(format!("Mark {start}…{end}")),
+                )
+                .on_hover_text(
+                    "Wrap the selection in insertion-point markers (its bytes become the default)",
+                )
+                .clicked()
+            {
+                f.editor.wrap_selection(start.as_bytes(), end.as_bytes());
+                f.preview = None;
+            }
+            if ui
+                .button("Clear markers")
+                .on_hover_text("Remove every marker from the request")
+                .clicked()
+            {
+                f.editor.remove_all(start.as_bytes());
+                if end != start {
+                    f.editor.remove_all(end.as_bytes());
+                }
+                f.preview = None;
+            }
+            if f.form.auto && f.mode == Mode::Fuzz {
+                ui.label(RichText::new("automatic points: markers are ignored").weak());
+            }
+        });
+        if let Some(p) = &f.preview {
+            match p {
+                Ok(j) => preview_text(ui, j),
+                Err(e) => {
+                    ui.label(RichText::new(e).color(RED));
+                }
+            }
+        }
+        if f.editor.show(ui) {
+            f.preview = None;
+        }
+    }
+
+    fn base_bar(&mut self, ui: &mut egui::Ui) {
+        let mut load_session = None;
+        let mut load_flow = None;
+        ui.horizontal_wrapped(|ui| {
+            let f = &mut self.fuzzer;
+            ui.radio_value(&mut f.mode, Mode::Fuzz, RichText::new("Fuzz").strong());
+            ui.radio_value(&mut f.mode, Mode::Race, RichText::new("Race").strong())
+                .on_hover_text("Send copies (or variants) so they arrive together: HTTP/1.1 last-byte sync, HTTP/2 single packet");
+            ui.separator();
+            ui.label("Base:");
+            let current = f
+                .session_pick
+                .and_then(|id| self.sessions.iter().find(|s| s.id == id))
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "replay session…".into());
+            egui::ComboBox::from_id_salt("fuzz-session")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for s in &self.sessions {
+                        ui.selectable_value(&mut f.session_pick, Some(s.id), &s.name);
+                    }
+                });
+            if ui
+                .add_enabled(f.session_pick.is_some(), egui::Button::new("Load"))
+                .clicked()
+            {
+                load_session = f.session_pick;
+            }
+            ui.label("or flow #");
+            if f.flow_input.is_empty()
+                && let Some(id) = self.selected_flow
+            {
+                f.flow_input = id.to_string();
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut f.flow_input)
+                    .id_salt("fuzz-flow")
+                    .desired_width(60.0),
+            );
+            let id = f.flow_input.trim().parse::<i64>().ok();
+            if ui
+                .add_enabled(id.is_some(), egui::Button::new("Load"))
+                .clicked()
+            {
+                load_flow = id;
+            }
+            if !f.base_label.is_empty() {
+                ui.label(RichText::new(format!("loaded: {}", f.base_label)).weak());
+            }
+        });
+        ui.horizontal(|ui| {
+            let f = &mut self.fuzzer.form;
+            ui.label("Target");
+            ui.add(
+                egui::TextEdit::singleline(&mut f.url)
+                    .id_salt("fuzz-url")
+                    .desired_width(260.0)
+                    .hint_text("https://host:port"),
+            );
+            ui.label("SNI");
+            ui.add(
+                egui::TextEdit::singleline(&mut f.sni)
+                    .id_salt("fuzz-sni")
+                    .desired_width(140.0)
+                    .hint_text("the host"),
+            );
+            egui::ComboBox::from_id_salt("fuzz-version")
+                .selected_text(f.http_version.clone())
+                .show_ui(ui, |ui| {
+                    for v in ["HTTP/1.1", "HTTP/1.0", "HTTP/2"] {
+                        ui.selectable_value(&mut f.http_version, v.to_string(), v);
+                    }
+                });
+        });
+        if let Some(id) = load_session {
+            self.backend.fuzz_base_from_session(id);
+        }
+        if let Some(id) = load_flow {
+            self.backend.fuzz_base_from_flow(id);
+        }
+    }
+
+    fn config(&mut self, ui: &mut egui::Ui) {
+        let f = &mut self.fuzzer;
+        let mode = f.mode;
+        let form = &mut f.form;
+        let mut changed = false;
+        ui.strong("Insertion points");
+        ui.horizontal(|ui| {
+            changed |= ui.radio_value(&mut form.auto, false, "Marked").changed();
+            ui.add_enabled_ui(mode == Mode::Fuzz, |ui| {
+                changed |= ui
+                    .radio_value(&mut form.auto, true, "Automatic")
+                    .on_hover_text("Query, form and JSON values, cookies, and optionally headers")
+                    .changed();
+            });
+        });
+        if form.auto && mode == Mode::Fuzz {
+            ui.horizontal_wrapped(|ui| {
+                for (k, on) in AUTO_KINDS.iter().zip(form.auto_kinds.iter_mut()) {
+                    changed |= ui.checkbox(on, *k).changed();
+                }
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.label("Markers");
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut form.marker_start).desired_width(40.0))
+                    .changed();
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut form.marker_end).desired_width(40.0))
+                    .changed();
+            });
+        }
+        ui.separator();
+        if mode == Mode::Fuzz {
+            ui.horizontal(|ui| {
+                ui.strong("Attack");
+                egui::ComboBox::from_id_salt("fuzz-attack")
+                    .selected_text(form.attack.replace('_', " "))
+                    .show_ui(ui, |ui| {
+                        for a in ATTACKS {
+                            changed |= ui
+                                .selectable_value(&mut form.attack, a.to_string(), a.replace('_', " "))
+                                .changed();
+                        }
+                    });
+            })
+            .response
+            .on_hover_text(
+                "sniper: each point in turn, one set\nbattering ram: the same payload everywhere\npitchfork: sets in step, one per point\ncluster bomb: every combination",
+            );
+        } else {
+            ui.horizontal(|ui| {
+                ui.strong("Copies");
+                changed |= ui
+                    .add_enabled(
+                        !form.race_variants,
+                        egui::TextEdit::singleline(&mut form.race_count).desired_width(40.0),
+                    )
+                    .changed();
+                ui.label("(2 to 100)");
+            });
+            changed |= ui
+                .checkbox(
+                    &mut form.race_variants,
+                    "One request per payload of set 1 (in every marked point)",
+                )
+                .changed();
+        }
+        ui.separator();
+        let show_sets = mode == Mode::Fuzz || form.race_variants;
+        if show_sets {
+            ui.strong("Payloads");
+            let mut remove = None;
+            let n = form.sets.len();
+            for (i, s) in form.sets.iter_mut().enumerate() {
+                ui.push_id(("set", i), |ui| {
+                    changed |= set_editor(ui, i, n, s, &mut remove);
+                });
+            }
+            if let Some(i) = remove {
+                form.sets.remove(i);
+                changed = true;
+            }
+            if mode == Mode::Fuzz
+                && ui
+                    .button("Add a payload set")
+                    .on_hover_text(
+                        "Pitchfork and cluster bomb take one set per point (or one for all)",
+                    )
+                    .clicked()
+            {
+                form.sets.push(SetForm::default());
+                changed = true;
+            }
+            ui.separator();
+        }
+        ui.strong("Limits");
+        egui::Grid::new("fuzz-limits")
+            .num_columns(2)
+            .show(ui, |ui| {
+                let mut field = |ui: &mut egui::Ui, label: &str, v: &mut String, hint: &str| {
+                    ui.label(label);
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(v)
+                                .desired_width(80.0)
+                                .hint_text(hint),
+                        )
+                        .changed();
+                    ui.end_row();
+                };
+                if mode == Mode::Fuzz {
+                    field(ui, "Concurrent", &mut form.concurrency, "4");
+                    field(ui, "Requests / s", &mut form.rate, "10");
+                    field(ui, "Max requests", &mut form.max_requests, "10000");
+                }
+                field(ui, "Timeout s", &mut form.timeout_s, "15");
+                if mode == Mode::Fuzz {
+                    field(ui, "Stop on status", &mut form.stop_status, "429, 503");
+                    field(ui, "Stop at error %", &mut form.stop_error_pct, "");
+                    field(ui, "Stop at time ms", &mut form.stop_time_ms, "");
+                }
+            });
+        if mode == Mode::Fuzz {
+            ui.separator();
+            ui.strong("Grep (one per line)");
+            changed |= ui
+                .add(
+                    egui::TextEdit::multiline(&mut form.grep)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("error\nversion ([0-9.]+)"),
+                )
+                .changed();
+            changed |= ui
+                .checkbox(
+                    &mut form.grep_regex,
+                    "Regular expressions (group 1 is extracted)",
+                )
+                .changed();
+            changed |= ui
+                .checkbox(
+                    &mut form.baseline,
+                    "Send the base request first (anomaly baseline)",
+                )
+                .changed();
+        }
+        changed |= ui
+            .checkbox(&mut form.update_cl, "Update Content-Length (HTTP/1.x)")
+            .changed();
+        if changed {
+            f.preview = None;
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            let busy = self.fuzzer.starting;
+            if ui
+                .add_enabled(!busy, egui::Button::new("Preview"))
+                .on_hover_text("Check the job and count its requests; nothing is sent")
+                .clicked()
+            {
+                self.start_job(true);
+            }
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new(
+                        RichText::new(if mode == Mode::Fuzz {
+                            "Start fuzzing"
+                        } else {
+                            "Race"
+                        })
+                        .strong()
+                        .color(GREEN),
+                    ),
+                )
+                .on_hover_text(
+                    "Every request goes through scope; out-of-scope ones are refused and counted",
+                )
+                .clicked()
+            {
+                self.start_job(false);
+            }
+            if busy {
+                ui.spinner();
+            }
+        });
+    }
+
+    fn start_job(&mut self, dry_run: bool) {
+        let f = &mut self.fuzzer;
+        let request = f.editor.bytes().to_vec();
+        let built = match f.mode {
+            Mode::Fuzz => f
+                .form
+                .fuzz_request(request, dry_run, &read_file)
+                .map(|r| self.backend.start_fuzz(r)),
+            Mode::Race => f
+                .form
+                .race_request(request, dry_run, &read_file)
+                .map(|r| self.backend.start_race(r)),
+        };
+        match built {
+            Ok(()) => f.starting = true,
+            Err(e) => f.preview = Some(Err(e)),
+        }
+    }
+
+    // ---- Results --------------------------------------------------------
+
+    fn job_results(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.fuzzer.selected_job else {
+            ui.label(RichText::new("Select a job on the left, or start one.").weak());
+            return;
+        };
+        let Some(job) = self.fuzzer.job.clone() else {
+            ui.spinner();
+            return;
+        };
+        self.job_header(ui, id, &job);
+        ui.separator();
+        self.results_filter(ui);
+        let race = job.kind == "race";
+        let has_flow = self.fuzzer.selected_row.is_some();
+        if has_flow {
+            egui::Panel::bottom("fuzz-flow")
+                .resizable(true)
+                .default_size(ui.available_height() * 0.45)
+                .show(ui, |ui| self.result_flow(ui));
+        }
+        self.results_table(ui, if race { RACE_COLS } else { FUZZ_COLS });
+    }
+
+    fn job_header(&mut self, ui: &mut egui::Ui, id: i64, job: &pb::Job) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!("#{id} {} {}", job.kind, job.state))
+                    .strong()
+                    .monospace()
+                    .color(job_color(&job.state)),
+            );
+            ui.label(RichText::new(format!("→ {}", job.target)).monospace());
+            ui.label(
+                RichText::new(format!(
+                    "by {} · created {} UTC",
+                    job.actor,
+                    state::clock(job.created_ms)
+                ))
+                .weak(),
+            );
+            let live = is_live(&job.state);
+            if job.state == "paused" {
+                if ui.button("Resume").clicked() {
+                    self.backend.control_job(id, "resume");
+                }
+            } else if ui
+                .add_enabled(live && job.kind == "fuzz", egui::Button::new("Pause"))
+                .clicked()
+            {
+                self.backend.control_job(id, "pause");
+            }
+            if ui
+                .add_enabled(live, egui::Button::new(RichText::new("Cancel").color(RED)))
+                .clicked()
+            {
+                self.backend.control_job(id, "cancel");
+            }
+            if !job.request.is_empty()
+                && ui
+                    .button("Edit as new")
+                    .on_hover_text("Load this job's request (points marked) into the setup")
+                    .clicked()
+            {
+                let f = &mut self.fuzzer;
+                f.editor.set(job.request.clone());
+                f.base_label = format!("job #{id}");
+                if let Some((scheme_host, version)) = job.target.rsplit_once(' ') {
+                    f.form.url = scheme_host.to_string();
+                    f.form.http_version = version.to_string();
+                }
+                f.mode = if job.kind == "race" {
+                    Mode::Race
+                } else {
+                    Mode::Fuzz
+                };
+                f.tab = Tab::Setup;
+            }
+        });
+        let frac = if job.total > 0 {
+            (job.sent + job.refused) as f32 / job.total as f32
+        } else {
+            0.0
+        };
+        ui.add(egui::ProgressBar::new(frac.min(1.0)).text(format!(
+            "{} sent · {} refused by scope · {} errors · {} planned",
+            job.sent, job.refused, job.errors, job.total
+        )));
+        if let Some(m) = &job.message {
+            ui.label(RichText::new(m).color(if job.state == "done" {
+                Color32::GRAY
+            } else {
+                AMBER
+            }));
+        }
+        if let Some(s) = &job.summary_json {
+            let v: serde_json::Value = serde_json::from_str(s).unwrap_or_default();
+            let text = if job.kind == "race" {
+                race_summary(&v, &self.fuzzer.results.rows)
+            } else if let Some(b) = v.get("baseline") {
+                format!("baseline: status {} · length {}", b["status"], b["length"])
+            } else {
+                String::new()
+            };
+            if !text.is_empty() {
+                ui.label(RichText::new(text).monospace());
+            }
+        }
+    }
+
+    fn results_filter(&mut self, ui: &mut egui::Ui) {
+        let mut apply = false;
+        ui.horizontal(|ui| {
+            let r = &mut self.fuzzer.results;
+            ui.label("Filter");
+            let t = ui.add(
+                egui::TextEdit::singleline(&mut r.filter)
+                    .id_salt("fuzz-filter")
+                    .desired_width(320.0)
+                    .hint_text("status>=500 AND resp.body~error"),
+            );
+            if t.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                apply = true;
+            }
+            apply |= ui.checkbox(&mut r.anomalies_only, "anomalies").changed();
+            apply |= ui.checkbox(&mut r.matched_only, "grep matched").changed();
+            apply |= ui.button("Apply").clicked();
+            let shown = r.rows.len();
+            ui.label(
+                RichText::new(match r.total_matching {
+                    Some(t) => format!("{shown} of {t}"),
+                    None => format!("{shown} shown"),
+                })
+                .weak(),
+            );
+            if r.loading {
+                ui.spinner();
+            }
+        });
+        if let Some(e) = &self.fuzzer.results.filter_error {
+            ui.label(RichText::new(e).color(RED));
+        }
+        if apply {
+            self.requery();
+        }
+    }
+
+    fn results_table(&mut self, ui: &mut egui::Ui, cols: &[Col]) {
+        // Header: sortable columns re-query the daemon.
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
+        let mut x = rect.left();
+        let mut sort = None;
+        for c in cols {
+            let cellr = Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(c.width(), ROW_H));
+            let r = &self.fuzzer.results;
+            let arrow = match c.sort() {
+                Some(k) if k == r.sort => {
+                    if r.descending {
+                        " ▼"
+                    } else {
+                        " ▲"
+                    }
+                }
+                _ => "",
+            };
+            let resp = ui.interact(
+                cellr,
+                ui.scope_id().with(("fuzz-col", c.title())),
+                Sense::click(),
+            );
+            ui.painter().with_clip_rect(cellr).text(
+                cellr.left_center() + Vec2::new(6.0, 0.0),
+                Align2::LEFT_CENTER,
+                format!("{}{arrow}", c.title()),
+                FontId::proportional(13.0),
+                ui.visuals().strong_text_color(),
+            );
+            if let Some(k) = c.sort()
+                && resp
+                    .on_hover_text("Sort (the daemon sorts; click again to reverse)")
+                    .clicked()
+            {
+                sort = Some(k);
+            }
+            x += c.width();
+        }
+        if let Some(k) = sort {
+            let r = &mut self.fuzzer.results;
+            if r.sort == k {
+                r.descending = !r.descending;
+            } else {
+                r.sort = k.to_string();
+                r.descending = k != "seq";
+            }
+            self.requery();
+        }
+        let total = self.fuzzer.results.rows.len();
+        if total == 0 {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(if self.fuzzer.results.loading {
+                    "Loading…"
+                } else {
+                    "No results (yet)."
+                })
+                .weak(),
+            );
+            return;
+        }
+        let mut clicked = None;
+        let mut want_more = false;
+        egui::ScrollArea::both()
+            .id_salt("fuzz-results")
+            .auto_shrink(false)
+            .show_rows(ui, ROW_H, total, |ui, range| {
+                want_more = range.end + 50 >= total;
+                let text_color = ui.visuals().text_color();
+                let width: f32 = cols.iter().map(|c| c.width()).sum();
+                for i in range {
+                    let row = &self.fuzzer.results.rows[i];
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(width.max(ui.available_width()), ROW_H),
+                        Sense::click(),
+                    );
+                    let painter = ui.painter();
+                    if Some(row.seq) == self.fuzzer.selected_row {
+                        painter.rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
+                    } else if resp.hovered() {
+                        painter.rect_filled(rect, 0.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                    } else if !row.anomalies.is_empty() {
+                        painter.rect_filled(
+                            rect,
+                            0.0,
+                            Color32::from_rgba_unmultiplied(230, 170, 60, 30),
+                        );
+                    } else if i % 2 == 1 {
+                        painter.rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+                    }
+                    if resp.clicked() {
+                        clicked = Some((row.seq, row.flow_id));
+                    }
+                    let t = timing(row);
+                    let mut x = rect.left();
+                    for c in cols {
+                        let cellr = Rect::from_min_size(
+                            egui::pos2(x, rect.top()),
+                            Vec2::new(c.width() - 4.0, ROW_H),
+                        );
+                        let color = match c {
+                            Col::Status if row.refused => RED,
+                            Col::Status => {
+                                status_color(row.status, row.error.is_some(), text_color)
+                            }
+                            Col::Hints => AMBER,
+                            Col::Error => RED,
+                            Col::Matches => BLUE,
+                            _ => text_color,
+                        };
+                        painter.with_clip_rect(cellr).text(
+                            cellr.left_center() + Vec2::new(6.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            c.cell(row, t),
+                            FontId::monospace(12.5),
+                            color,
+                        );
+                        x += c.width();
+                    }
+                }
+            });
+        if want_more && let Some((at, req)) = self.fuzzer.results.more() {
+            self.ask_results(at, req);
+        }
+        if let Some((seq, flow)) = clicked {
+            let f = &mut self.fuzzer;
+            f.selected_row = Some(seq);
+            f.flow = None;
+            f.flow_request.set(Vec::new());
+            f.flow_response.set(Vec::new());
+            if let Some(id) = flow {
+                self.backend
+                    .get_flow(id, 0, VIEW_BYTES, FlowPurpose::JobResult);
+            }
+        }
+    }
+
+    fn result_flow(&mut self, ui: &mut egui::Ui) {
+        let Some(seq) = self.fuzzer.selected_row else {
+            return;
+        };
+        let row = self
+            .fuzzer
+            .results
+            .rows
+            .iter()
+            .find(|r| r.seq == seq)
+            .cloned();
+        let Some(row) = row else { return };
+        let mut open = None;
+        ui.horizontal(|ui| {
+            ui.strong(format!("Result {seq}"));
+            ui.label(RichText::new(payload_text(&row)).monospace());
+            match row.flow_id {
+                Some(fid) => {
+                    if ui
+                        .link(format!("flow #{fid}"))
+                        .on_hover_text("Open in History")
+                        .clicked()
+                    {
+                        open = Some(fid);
+                    }
+                }
+                None if row.refused => {
+                    ui.label(RichText::new("refused by scope: never sent, no flow").color(RED));
+                }
+                None => {
+                    ui.label(
+                        RichText::new(row.error.clone().unwrap_or_else(|| "no flow".into()))
+                            .color(RED),
+                    );
+                }
+            }
+            if ui.small_button("Close").clicked() {
+                self.fuzzer.selected_row = None;
+            }
+        });
+        if row.flow_id.is_some() {
+            if self.fuzzer.flow.is_none() {
+                ui.spinner();
+            } else {
+                let f = &mut self.fuzzer;
+                ui.columns(2, |cols| {
+                    cols[0].label(RichText::new("Request sent").strong());
+                    f.flow_request.show(&mut cols[0]);
+                    cols[1].label(RichText::new("Response").strong());
+                    f.flow_response.show(&mut cols[1]);
+                });
+            }
+        }
+        if let Some(id) = open {
+            self.view = View::History;
+            self.select_flow(id);
+        }
+    }
+}
+
+/// One payload set's editor; true when something changed.
+fn set_editor(
+    ui: &mut egui::Ui,
+    i: usize,
+    n: usize,
+    s: &mut SetForm,
+    remove: &mut Option<usize>,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("Set {}", i + 1)).strong());
+        changed |= ui.radio_value(&mut s.kind, SetKind::List, "List").changed();
+        changed |= ui
+            .radio_value(&mut s.kind, SetKind::Range, "Numbers")
+            .changed();
+        changed |= ui.radio_value(&mut s.kind, SetKind::File, "File").changed();
+        if n > 1 && ui.small_button("Remove").clicked() {
+            *remove = Some(i);
+        }
+    });
+    match s.kind {
+        SetKind::List => {
+            changed |= ui
+                .add(
+                    egui::TextEdit::multiline(&mut s.list)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("one payload per line"),
+                )
+                .changed();
+            ui.label(RichText::new(format!("{} payloads", lines(s.list.as_bytes()).len())).weak());
+        }
+        SetKind::Range => {
+            ui.horizontal(|ui| {
+                for (label, v) in [
+                    ("from", &mut s.from),
+                    ("to", &mut s.to),
+                    ("step", &mut s.step),
+                    ("width", &mut s.width),
+                ] {
+                    ui.label(label);
+                    changed |= ui
+                        .add(egui::TextEdit::singleline(v).desired_width(56.0))
+                        .changed();
+                }
+                changed |= ui
+                    .checkbox(&mut s.hex, "hex")
+                    .on_hover_text("Write the numbers in lower-case hex")
+                    .changed();
+            });
+        }
+        SetKind::File => {
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut s.file)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(
+                            "/path/to/wordlist.txt (read by this app, one payload per line)",
+                        ),
+                )
+                .changed();
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.label("Process");
+        changed |= ui
+            .add(
+                egui::TextEdit::singleline(&mut s.processors)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("url, base64, hex, upper, lower, prefix:X, suffix:X"),
+            )
+            .on_hover_text("Applied in order, separated by commas")
+            .changed();
+    });
+    changed
+}
+
+fn preview_text(ui: &mut egui::Ui, j: &pb::Job) {
+    let v: serde_json::Value = serde_json::from_str(&j.config_json).unwrap_or_default();
+    let points: Vec<String> = v["points"]
+        .as_array()
+        .map(|ps| {
+            ps.iter()
+                .map(|p| {
+                    format!(
+                        "{}={}",
+                        p["name"].as_str().unwrap_or("?"),
+                        p["default"].as_str().unwrap_or("")
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut text = format!("Preview: {} request(s) to {}", j.total, j.target);
+    if v["capped"].as_bool() == Some(true) {
+        text.push_str(&format!(
+            " (capped from {})",
+            v["attack_requests"].as_u64().unwrap_or_default()
+        ));
+    }
+    ui.label(RichText::new(text).strong().color(GREEN));
+    if !points.is_empty() {
+        ui.label(RichText::new(format!("points: {}", points.join(", "))).monospace());
+    }
+}
+
+/// The race's timing: how the final bytes left, and how the responses came back.
+fn race_summary(v: &serde_json::Value, rows: &[pb::JobResult]) -> String {
+    let mut text = format!(
+        "{} · release spread {} µs",
+        match v["mode"].as_str() {
+            Some("single_packet") => "HTTP/2 single packet",
+            Some("last_byte") => "HTTP/1.1 last-byte sync",
+            Some(m) => m,
+            None => "?",
+        },
+        v["release_spread_us"],
+    );
+    // HTTP/2 only: how the final frames left.
+    if let Some(w) = v["final_writes"].as_u64() {
+        text.push_str(&format!(
+            " · final frames in {w} write(s) ({} bytes)",
+            v["final_bytes"]
+        ));
+    }
+    if v["presend_complete"].as_bool() == Some(false) {
+        text.push_str(" · pre-send incomplete");
+    }
+    let ttfb: Vec<i64> = rows.iter().filter_map(|r| timing(r).ttfb_us).collect();
+    if let (Some(min), Some(max)) = (ttfb.iter().min(), ttfb.iter().max()) {
+        text.push_str(&format!(" · first response bytes within {} µs", max - min));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn no_files(_: &str) -> std::io::Result<Vec<u8>> {
+        Err(std::io::Error::other("no files here"))
+    }
+
+    fn form() -> Form {
+        Form {
+            url: "https://example.test:8443".into(),
+            ..Form::default()
+        }
+    }
+
+    #[test]
+    fn a_fuzz_form_becomes_one_request() {
+        let mut f = form();
+        f.attack = "cluster_bomb".into();
+        f.sets[0].list = "a\r\nb\n\nc\n".into();
+        f.sets[0].processors = "url, prefix:x ".into();
+        f.sets.push(SetForm {
+            kind: SetKind::Range,
+            from: "1".into(),
+            to: "9".into(),
+            step: "2".into(),
+            width: "3".into(),
+            ..SetForm::default()
+        });
+        f.stop_status = "429, 503".into();
+        f.stop_error_pct = "50".into();
+        f.timeout_s = "2.5".into();
+        f.grep = "error\n\nversion ([0-9]+)\n".into();
+        f.grep_regex = true;
+        let r = f
+            .fuzz_request(b"GET /\xc2\xa7a\xc2\xa7".to_vec(), true, &no_files)
+            .unwrap();
+        let Some(pb::job_source::Source::Raw(raw)) = r.source.unwrap().source else {
+            panic!("raw source")
+        };
+        assert_eq!(raw.url, "https://example.test:8443");
+        assert_eq!(raw.request, b"GET /\xc2\xa7a\xc2\xa7");
+        assert_eq!(raw.sni, None);
+        assert_eq!(r.marker_start, "§".as_bytes());
+        assert!(!r.auto_points && r.auto_kinds.is_empty());
+        assert_eq!(r.attack, "cluster_bomb");
+        let Some(pb::payload_source::Source::List(l)) = &r.sets[0].sources[0].source else {
+            panic!("list")
+        };
+        // Lines keep empty ones in the middle, lose CR and the final newline.
+        assert_eq!(
+            l.items,
+            [b"a".to_vec(), b"b".to_vec(), vec![], b"c".to_vec()]
+        );
+        assert_eq!(r.sets[0].processors, ["url", "prefix:x"]);
+        assert_eq!(
+            r.sets[1].sources[0].source,
+            Some(pb::payload_source::Source::Numbers(pb::NumberRange {
+                from: 1,
+                to: 9,
+                step: 2,
+                width: 3,
+                hex: false
+            }))
+        );
+        let l = r.limits.unwrap();
+        assert_eq!(
+            (l.concurrency, l.rate_per_s, l.max_requests),
+            (4, 10.0, 10_000)
+        );
+        assert_eq!(l.timeout_ms, 2500);
+        assert_eq!(l.stop_on_status, [429, 503]);
+        assert_eq!(l.stop_error_rate, Some(0.5));
+        assert_eq!(l.stop_time_ms, None);
+        assert_eq!(r.grep.len(), 2);
+        assert!(r.grep.iter().all(|g| g.regex));
+        // Content-Length updates are opt-in, as in the CLI.
+        assert!(r.dry_run && r.baseline && !r.update_content_length);
+    }
+
+    #[test]
+    fn automatic_points_send_the_chosen_kinds() {
+        let mut f = form();
+        f.auto = true;
+        f.auto_kinds = [true, false, true, false, true];
+        f.sets[0].list = "x".into();
+        let r = f
+            .fuzz_request(b"GET /?a=1".to_vec(), false, &no_files)
+            .unwrap();
+        assert!(r.auto_points);
+        assert_eq!(r.auto_kinds, ["query", "json", "header"]);
+    }
+
+    #[test]
+    fn bad_forms_say_why() {
+        let mut f = Form::default();
+        assert!(
+            f.fuzz_request(b"GET /".to_vec(), true, &no_files)
+                .unwrap_err()
+                .contains("target")
+        );
+        f.url = "http://h".into();
+        f.concurrency = "four".into();
+        assert!(
+            f.fuzz_request(b"GET /".to_vec(), true, &no_files)
+                .unwrap_err()
+                .contains("concurrency")
+        );
+        f.concurrency.clear();
+        f.sets[0].kind = SetKind::File;
+        f.sets[0].file = "/nowhere".into();
+        let e = f
+            .fuzz_request(b"GET /".to_vec(), true, &no_files)
+            .unwrap_err();
+        assert!(e.contains("set 1") && e.contains("/nowhere"), "{e}");
+        let read = |p: &str| {
+            assert_eq!(p, "/nowhere");
+            Ok(b"one\ntwo\n".to_vec())
+        };
+        let r = f.fuzz_request(b"GET /".to_vec(), true, &read).unwrap();
+        // Empty limits mean the daemon's defaults.
+        assert_eq!(r.limits.unwrap().concurrency, 0);
+        let Some(pb::payload_source::Source::List(l)) = &r.sets[0].sources[0].source else {
+            panic!("list")
+        };
+        assert_eq!(l.items.len(), 2);
+    }
+
+    #[test]
+    fn race_forms() {
+        let mut f = form();
+        f.race_count = "20".into();
+        let r = f
+            .race_request(b"POST /redeem".to_vec(), false, &no_files)
+            .unwrap();
+        assert_eq!(
+            (r.count, r.variants.is_none(), r.timeout_ms),
+            (20, true, 15_000)
+        );
+        f.race_variants = true;
+        f.sets[0].list = "A\nB".into();
+        let r = f
+            .race_request(b"POST /redeem".to_vec(), false, &no_files)
+            .unwrap();
+        assert_eq!(r.variants.unwrap().sources.len(), 1);
+    }
+
+    fn page(seqs: &[u64]) -> pb::ListJobResultsReply {
+        pb::ListJobResultsReply {
+            results: seqs
+                .iter()
+                .map(|s| pb::JobResult {
+                    seq: *s,
+                    ..Default::default()
+                })
+                .collect(),
+            total_matching: Some(1200),
+        }
+    }
+
+    #[test]
+    fn results_page_refresh_and_drop_stale_replies() {
+        let mut r = Results {
+            sort: "seq".into(),
+            ..Default::default()
+        };
+        let (a, req) = r.reset(Some(7)).unwrap();
+        assert_eq!((req.job_id, req.offset, req.limit), (7, 0, PAGE));
+        // Nothing more is asked while a page is loading.
+        assert!(r.more().is_none());
+        assert!(r.refresh().is_none());
+        assert!(r.stale);
+        let full: Vec<u64> = (0..u64::from(PAGE)).collect();
+        assert!(r.on_page(a, PAGE, page(&full)));
+        assert!(!r.complete);
+        let (b, req) = r.more().unwrap();
+        assert_eq!(req.offset, u64::from(PAGE));
+        // A new sort makes the pending page stale: it is dropped.
+        r.sort = "status".into();
+        let (c, req) = r.reset(Some(7)).unwrap();
+        assert_eq!(req.sort, "status");
+        assert!(!r.on_page(b, PAGE, page(&[999])));
+        assert!(r.rows.is_empty());
+        assert!(r.on_page(c, PAGE, page(&[1, 2])));
+        assert!(r.complete);
+        assert!(r.more().is_none());
+        // A refresh re-reads what is shown, from the start.
+        let (d, req) = r.refresh().unwrap();
+        assert_eq!((req.offset, req.limit), (0, PAGE));
+        assert!(r.on_page(d, PAGE, page(&[1, 2, 3])));
+        assert_eq!(r.rows.len(), 3);
+        assert_eq!(r.total_matching, Some(1200));
+        // Another job's page is ignored.
+        let other = ResultsRequest { job: 8, ..d };
+        assert!(!r.on_page(other, PAGE, page(&[5])));
+    }
+
+    #[test]
+    fn race_timing_is_read_from_results() {
+        let r = pb::JobResult {
+            extra_json: Some(r#"{"release_offset_us":3,"ttfb_us":250,"done_us":400}"#.into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            timing(&r),
+            Timing {
+                release_offset_us: Some(3),
+                ttfb_us: Some(250),
+                done_us: Some(400)
+            }
+        );
+        let s = race_summary(
+            &serde_json::json!({"mode":"single_packet","release_spread_us":0,"final_writes":1,"final_bytes":90,"presend_complete":true}),
+            &[
+                r.clone(),
+                pb::JobResult {
+                    extra_json: Some(r#"{"ttfb_us":290}"#.into()),
+                    ..r
+                },
+            ],
+        );
+        assert!(
+            s.contains("single packet")
+                && s.contains("in 1 write(s)")
+                && s.contains("within 40 µs"),
+            "{s}"
+        );
+    }
+}
