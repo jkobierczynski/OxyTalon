@@ -197,8 +197,11 @@ jobs:
           merge-multiple: true
       - name: SHA256SUMS
         run: |
+          # Each build artifact holds dist/<archive> and smoke-<platform>.txt.
           mkdir dist
-          mv dl/oxytalon-*.tar.gz dl/oxytalon-*.zip dist/
+          find dl -type f \( -name 'oxytalon-*.tar.gz' -o -name 'oxytalon-*.zip' \) -exec mv {} dist/ \;
+          n=$(find dist -type f | wc -l)
+          [ "$n" -eq 5 ] || { echo "::error::expected 5 archives, found $n"; exit 1; }
           cd dist
           sha256sum oxytalon-* > SHA256SUMS
           cat SHA256SUMS
@@ -209,7 +212,7 @@ jobs:
             for f in *; do echo "| $f | $(numfmt --to=iec-i --suffix=B "$(stat -c %s "$f")") ($(stat -c %s "$f") bytes) |"; done
             echo
             echo "### Smoke tests"
-            for f in ../dl/smoke-*.txt; do echo '```'; cat "$f"; echo '```'; done
+            find ../dl -name 'smoke-*.txt' | sort | while read -r f; do echo '```'; cat "$f"; echo '```'; done
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest-build-provenance@v4
         with:
