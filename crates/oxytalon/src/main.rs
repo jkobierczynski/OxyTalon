@@ -19,6 +19,7 @@ use tokio_stream::StreamExt;
 
 use oxytalon_model::target;
 
+mod active;
 mod fuzz;
 mod session;
 
@@ -218,6 +219,10 @@ enum Command {
     /// together (HTTP/1.x last-byte sync, HTTP/2 single packet) and print
     /// the timing.
     Race(fuzz::RaceArgs),
+    /// Active scans: run the attack rules over flows, a site-map subtree or a
+    /// raw request; status, results, cancel, rules and policy.
+    #[command(subcommand)]
+    Active(active::ActiveCmd),
     /// The site map: hosts, then path segments, built from recorded flows,
     /// with counts, methods, status classes and scope refusals per node.
     /// Without --host it starts at the hosts.
@@ -301,6 +306,9 @@ struct FindingFilterArgs {
     /// Only this check id.
     #[arg(long)]
     check: Option<String>,
+    /// Only this source (`passive` or `active`).
+    #[arg(long, value_parser = ["passive", "active"])]
+    source: Option<String>,
 }
 
 impl FindingFilterArgs {
@@ -311,6 +319,7 @@ impl FindingFilterArgs {
             statuses: self.status.clone(),
             host: self.host.clone(),
             check_id: self.check.clone(),
+            source: self.source.clone(),
         }
     }
 }
@@ -1593,6 +1602,7 @@ waiting for the browser to exit..."
         Command::Replay(cmd) => replay(cmd, &mut client().await?, out).await?,
         Command::Fuzz(cmd) => fuzz::fuzz(cmd, &mut client().await?, out).await?,
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
+        Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
         Command::Session(cmd) => session::session(cmd, &mut client().await?, out).await?,
         Command::Diff { a, b, request, raw } => {
             let r = client()

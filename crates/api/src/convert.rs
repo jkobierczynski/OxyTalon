@@ -1,5 +1,6 @@
 //! Conversions between core types and the wire schema.
 
+use oxytalon_core::active::{ActiveLimits, ActiveSpec, ActiveTargetSel};
 use oxytalon_core::jobs::{
     Attack, AutoKind, FuzzSpec, Grep, GrepKind, Job, JobLimits, JobResultRow, JobSource, Markers,
     PayloadSet, PointSpec, Processor, RaceSpec, StopOn,
@@ -888,6 +889,155 @@ pub fn race_spec_from_pb(r: pb::StartRaceRequest) -> Result<RaceSpec, Error> {
     })
 }
 
+fn active_strength(s: &str) -> Result<oxytalon_active::Strength, Error> {
+    oxytalon_active::Strength::parse(s)
+        .ok_or_else(|| Error::invalid(format!("unknown strength {s:?}; use low, medium, high or insane")))
+}
+
+fn active_threshold(s: &str) -> Result<oxytalon_active::Threshold, Error> {
+    oxytalon_active::Threshold::parse(s)
+        .ok_or_else(|| Error::invalid(format!("unknown threshold {s:?}; use low, medium or high")))
+}
+
+pub fn active_policy_from_pb(p: pb::ActivePolicy) -> Result<oxytalon_active::Policy, Error> {
+    use std::collections::BTreeMap;
+    let mut categories = BTreeMap::new();
+    for c in p.categories {
+        let cat = oxytalon_active::Category::parse(&c.category)
+            .ok_or_else(|| Error::invalid(format!("unknown rule category {:?}", c.category)))?;
+        categories.insert(cat, c.enabled);
+    }
+    let mut rules = BTreeMap::new();
+    for (id, s) in p.rules {
+        rules.insert(
+            id,
+            oxytalon_active::RuleSetting {
+                enabled: s.enabled,
+                strength: s.strength.as_deref().map(active_strength).transpose()?,
+                threshold: s.threshold.as_deref().map(active_threshold).transpose()?,
+            },
+        );
+    }
+    Ok(oxytalon_active::Policy {
+        enabled: p.enabled,
+        strength: active_strength(&p.strength)?,
+        threshold: active_threshold(&p.threshold)?,
+        include_intrusive: p.include_intrusive,
+        categories,
+        rules,
+    })
+}
+
+pub fn active_policy_to_pb(p: &oxytalon_active::Policy) -> pb::ActivePolicy {
+    pb::ActivePolicy {
+        enabled: p.enabled,
+        strength: p.strength.as_str().to_string(),
+        threshold: p.threshold.as_str().to_string(),
+        include_intrusive: p.include_intrusive,
+        categories: p
+            .categories
+            .iter()
+            .map(|(c, &enabled)| pb::ActiveCategorySetting {
+                category: c.as_str().to_string(),
+                enabled,
+            })
+            .collect(),
+        rules: p
+            .rules
+            .iter()
+            .map(|(id, s)| {
+                (
+                    id.clone(),
+                    pb::ActiveRuleSetting {
+                        enabled: s.enabled,
+                        strength: s.strength.map(|v| v.as_str().to_string()),
+                        threshold: s.threshold.map(|v| v.as_str().to_string()),
+                    },
+                )
+            })
+            .collect(),
+    }
+}
+
+fn active_points_from_pb(p: Option<pb::ActivePoints>) -> oxytalon_active::PointOptions {
+    let d = oxytalon_active::PointOptions::default();
+    let Some(p) = p else { return d };
+    let mut headers = p.headers;
+    if p.default_headers {
+        for h in oxytalon_active::points::DEFAULT_HEADERS {
+            if !headers.iter().any(|x| x.eq_ignore_ascii_case(h)) {
+                headers.push((*h).to_string());
+            }
+        }
+    }
+    oxytalon_active::PointOptions {
+        query: p.query.unwrap_or(d.query),
+        form: p.form.unwrap_or(d.form),
+        json: p.json.unwrap_or(d.json),
+        multipart: p.multipart.unwrap_or(d.multipart),
+        xml: p.xml.unwrap_or(d.xml),
+        path: p.path.unwrap_or(d.path),
+        cookies: p.cookies.unwrap_or(d.cookies),
+        names: p.names.unwrap_or(d.names),
+        headers,
+    }
+}
+
+pub fn active_spec_from_pb(r: pb::StartActiveScanRequest) -> Result<ActiveSpec, Error> {
+    use pb::start_active_scan_request::Targets;
+    let targets = match r.targets {
+        Some(Targets::Flows(f)) => ActiveTargetSel::Flows(f.ids),
+        Some(Targets::Subtree(s)) => ActiveTargetSel::Subtree { host: s.host, path: s.path },
+        Some(Targets::Raw(raw)) => {
+            let http_version = if raw.http_version.is_empty() {
+                None
+            } else {
+                Some(http_version_from_str(&raw.http_version)?)
+            };
+            ActiveTargetSel::Raw { url: raw.url, request: raw.request, sni: raw.sni, http_version }
+        }
+        None => return Err(Error::invalid("an active scan needs targets (flows, subtree or raw)")),
+    };
+    let defaults = JobLimits::default();
+    let l = r.limits.unwrap_or_default();
+    let max_requests = if l.max_requests == 0 { defaults.max_requests } else { l.max_requests };
+    let limits = ActiveLimits {
+        concurrency: if l.concurrency == 0 { defaults.concurrency } else { l.concurrency },
+        rate_per_s: if l.rate_per_s == 0.0 { defaults.rate_per_s } else { l.rate_per_s },
+        max_requests,
+        per_host: if r.per_host == 0 { max_requests } else { r.per_host },
+        timeout_ms: if l.timeout_ms == 0 { defaults.timeout_ms } else { u64::from(l.timeout_ms) },
+        max_duration_ms: (r.max_duration_ms != 0).then_some(r.max_duration_ms),
+    };
+    let policy = match r.policy {
+        Some(p) => active_policy_from_pb(p)?,
+        None => oxytalon_active::Policy::default(),
+    };
+    Ok(ActiveSpec {
+        targets,
+        policy,
+        points: active_points_from_pb(r.points),
+        limits,
+        record_all: r.record_all,
+        session: session_sel(r.session_profile),
+    })
+}
+
+pub fn active_rule_info_to_pb(r: oxytalon_core::active::ActiveRuleInfo) -> pb::ActiveRuleInfo {
+    pb::ActiveRuleInfo {
+        id: r.id,
+        name: r.name,
+        zap_plugin_id: r.zap_plugin_id,
+        cwe: r.cwe,
+        wasc: r.wasc,
+        category: r.category,
+        intrusive: r.intrusive,
+        scope: r.scope,
+        enabled: r.enabled,
+        alerts: r.alerts,
+    }
+}
+
 /// The serde name of a unit enum value (`false_positive`, `host`).
 fn name<T: serde::Serialize>(v: &T) -> String {
     match serde_json::to_value(v) {
@@ -924,6 +1074,7 @@ pub fn finding_filter_from_pb(
             .map(|h| h.trim().parse())
             .transpose()?,
         check_id: f.check_id.filter(|c| !c.is_empty()),
+        source: f.source.filter(|s| !s.trim().is_empty()),
         limit: limit as usize,
         offset: offset as usize,
     })
@@ -970,6 +1121,8 @@ pub fn finding_to_pb(f: Finding) -> pb::Finding {
         cwe: f.taxonomy.cwe,
         wasc: f.taxonomy.wasc,
         references: f.taxonomy.references,
+        source: f.source,
+        payload: f.payload,
     }
 }
 

@@ -1665,6 +1665,7 @@ async fn findings_list(ctx: &Ctx, a: &Args<'_>) -> R {
                 statuses: strings(a, "statuses")?,
                 host: a.str("host")?,
                 check_id: a.str("check_id")?,
+                source: a.str("source")?,
             }),
             limit: limit + 1,
             offset,

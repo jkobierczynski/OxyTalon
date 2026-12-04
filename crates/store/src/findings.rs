@@ -152,6 +152,8 @@ pub struct FindingFilter {
     /// `example.com` or `*.example.com`.
     pub host: Option<oxytalon_model::HostPattern>,
     pub check_id: Option<String>,
+    /// `passive` or `active`.
+    pub source: Option<String>,
     /// 0 means [`MAX_FINDINGS_LIMIT`].
     pub limit: usize,
     pub offset: usize,
@@ -164,6 +166,7 @@ impl FindingFilter {
             && (self.statuses.is_empty() || self.statuses.contains(&f.status))
             && self.host.as_ref().is_none_or(|h| h.matches(&f.host))
             && self.check_id.as_ref().is_none_or(|c| *c == f.check_id)
+            && self.source.as_ref().is_none_or(|s| *s == f.source)
     }
 }
 
@@ -499,6 +502,9 @@ impl Store {
         }
         if let Some(c) = &filter.check_id {
             sql.push_str(&format!(" AND check_id = {}", arg(c.clone().into())));
+        }
+        if let Some(s) = &filter.source {
+            sql.push_str(&format!(" AND source = {}", arg(s.clone().into())));
         }
         let limit = match filter.limit {
             0 => MAX_FINDINGS_LIMIT,

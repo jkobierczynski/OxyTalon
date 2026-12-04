@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 hyper-util.workspace = true
+oxytalon-active.workspace = true
 oxytalon-core.workspace = true
 oxytalon-model.workspace = true
 oxytalon-net.workspace = true
