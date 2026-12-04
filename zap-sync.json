@@ -19,6 +19,26 @@
       "java": "addOns/retire/src/main/java/org/zaproxy/addon/retire",
       "messages": "addOns/retire/src/main/resources/org/zaproxy/addon/retire/resources/Messages.properties",
       "status": "release"
+    },
+    "ascanrules": {
+      "java": "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules",
+      "messages": "addOns/ascanrules/src/main/resources/org/zaproxy/zap/extension/ascanrules/resources/Messages.properties",
+      "status": "release"
+    },
+    "ascanrulesBeta": {
+      "java": "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta",
+      "messages": "addOns/ascanrulesBeta/src/main/resources/org/zaproxy/zap/extension/ascanrulesBeta/resources/Messages.properties",
+      "status": "beta"
+    },
+    "ascanrulesAlpha": {
+      "java": "addOns/ascanrulesAlpha/src/main/java/org/zaproxy/zap/extension/ascanrulesAlpha",
+      "messages": "addOns/ascanrulesAlpha/src/main/resources/org/zaproxy/zap/extension/ascanrulesAlpha/resources/Messages.properties",
+      "status": "alpha"
+    },
+    "soap": {
+      "java": "addOns/soap/src/main/java/org/zaproxy/zap/extension/soap",
+      "messages": "addOns/soap/src/main/resources/org/zaproxy/zap/extension/soap/resources/Messages.properties",
+      "status": "release"
     }
   },
   "rules": [
@@ -937,6 +957,801 @@
       "ours": [
         "crates/scan/src/zap/rules/content/vulnerable_js.rs"
       ]
+    },
+    {
+      "class": "CrossSiteScriptingScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40012,
+      "check": "active/xss-reflected",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/CrossSiteScriptingScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.crosssitescripting."
+      ],
+      "ours": [
+        "crates/active/src/rules/xss.rs"
+      ]
+    },
+    {
+      "class": "SqlInjectionScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40018,
+      "check": "active/sql-injection",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/SqlInjectionScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.sqlinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/sqli.rs"
+      ]
+    },
+    {
+      "class": "PathTraversalScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 6,
+      "check": "active/path-traversal",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/PathTraversalScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.pathtraversal."
+      ],
+      "ours": [
+        "crates/active/src/rules/path_traversal.rs"
+      ]
+    },
+    {
+      "class": "CommandInjectionScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 90020,
+      "check": "active/command-injection",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/CommandInjectionScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.commandinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/command_injection.rs"
+      ]
+    },
+    {
+      "class": "CodeInjectionScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 90019,
+      "check": "active/code-injection",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/CodeInjectionScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.codeinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/code.rs"
+      ]
+    },
+    {
+      "class": "CrlfInjectionScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40003,
+      "check": "active/crlf-injection",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/CrlfInjectionScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.crlfinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/crlf.rs"
+      ]
+    },
+    {
+      "class": "ServerSideIncludeScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40009,
+      "check": "active/server-side-include",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/ServerSideIncludeScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.serversideinclude."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/ssi.rs"
+      ]
+    },
+    {
+      "class": "SstiScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 90035,
+      "check": "active/ssti",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/SstiScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.ssti."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/ssti.rs"
+      ]
+    },
+    {
+      "class": "SstiBlindScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 90036,
+      "check": "active/ssti-blind",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/SstiBlindScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.sstiblind."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/ssti_blind.rs"
+      ]
+    },
+    {
+      "class": "XpathInjectionScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 90021,
+      "check": "active/xpath-injection",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/XpathInjectionScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.xpathinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/xpath.rs"
+      ]
+    },
+    {
+      "class": "XsltInjectionScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 90017,
+      "check": "active/xslt-injection",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/XsltInjectionScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.xsltinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/xslt.rs"
+      ]
+    },
+    {
+      "class": "XxeScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 90023,
+      "check": "active/xxe",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/XxeScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.xxe."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/xxe.rs"
+      ]
+    },
+    {
+      "class": "ExpressionLanguageInjectionScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 90025,
+      "check": "active/expression-language",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/ExpressionLanguageInjectionScanRule.java"
+      ],
+      "messages": [
+        "ascanbeta.elinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/expression_language.rs"
+      ]
+    },
+    {
+      "class": "MongoDbInjectionScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 40033,
+      "check": "active/nosql-mongodb",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/MongoDbInjectionScanRule.java"
+      ],
+      "messages": [
+        "ascanbeta.mongodb."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/nosql.rs"
+      ]
+    },
+    {
+      "class": "MongoDbInjectionTimingScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 90039,
+      "check": "active/nosql-mongodb",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/MongoDbInjectionTimingScanRule.java"
+      ],
+      "messages": [
+        "ascanbeta.mongodb."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/nosql.rs"
+      ]
+    },
+    {
+      "class": "LdapInjectionScanRule",
+      "addon": "ascanrulesAlpha",
+      "plugin_id": 40015,
+      "check": "active/ldap-injection",
+      "upstream": [
+        "addOns/ascanrulesAlpha/src/main/java/org/zaproxy/zap/extension/ascanrulesAlpha/LdapInjectionScanRule.java"
+      ],
+      "messages": [
+        "ascanalpha.ldapinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/ldap.rs"
+      ]
+    },
+    {
+      "class": "SOAPXMLInjectionActiveScanRule",
+      "addon": "soap",
+      "plugin_id": 90029,
+      "check": "active/soap-xml-injection",
+      "upstream": [
+        "addOns/soap/src/main/java/org/zaproxy/zap/extension/soap/SOAPXMLInjectionActiveScanRule.java"
+      ],
+      "messages": [
+        "soap.soapxmlinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/soap_xml.rs"
+      ]
+    },
+    {
+      "class": "SqlInjectionMySqlTimingScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40019,
+      "check": "active/sqli-mysql-timing",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/SqlInjectionMySqlTimingScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.sqlinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/sql_timing.rs"
+      ]
+    },
+    {
+      "class": "SqlInjectionHypersonicTimingScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40020,
+      "check": "active/sqli-mysql-timing",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/SqlInjectionHypersonicTimingScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.sqlinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/sql_timing.rs"
+      ]
+    },
+    {
+      "class": "SqlInjectionOracleTimingScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40021,
+      "check": "active/sqli-mysql-timing",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/SqlInjectionOracleTimingScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.sqlinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/sql_timing.rs"
+      ]
+    },
+    {
+      "class": "SqlInjectionPostgreSqlTimingScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40022,
+      "check": "active/sqli-mysql-timing",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/SqlInjectionPostgreSqlTimingScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.sqlinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/sql_timing.rs"
+      ]
+    },
+    {
+      "class": "SqlInjectionMsSqlTimingScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40027,
+      "check": "active/sqli-mysql-timing",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/SqlInjectionMsSqlTimingScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.sqlinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/sql_timing.rs"
+      ]
+    },
+    {
+      "class": "SqlInjectionSqLiteTimingScanRule",
+      "addon": "ascanrulesAlpha",
+      "plugin_id": 40024,
+      "check": "active/sqli-mysql-timing",
+      "upstream": [
+        "addOns/ascanrulesAlpha/src/main/java/org/zaproxy/zap/extension/ascanrulesAlpha/SqlInjectionSqLiteTimingScanRule.java"
+      ],
+      "messages": [
+        "ascanalpha.sqlinjection."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/sql_timing.rs"
+      ]
+    },
+    {
+      "class": "ExternalRedirectScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 20019,
+      "check": "active/external-redirect",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/ExternalRedirectScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.externalredirect."
+      ],
+      "ours": [
+        "crates/active/src/rules/params/external_redirect.rs"
+      ]
+    },
+    {
+      "class": "RemoteFileIncludeScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 7,
+      "check": "active/remote-file-include",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/RemoteFileIncludeScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.remotefileinclude."
+      ],
+      "ours": [
+        "crates/active/src/rules/params/remote_file_include.rs"
+      ]
+    },
+    {
+      "class": "ParameterTamperScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40008,
+      "check": "active/parameter-tamper",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/ParameterTamperScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.parametertamper."
+      ],
+      "ours": [
+        "crates/active/src/rules/params/parameter_tamper.rs"
+      ]
+    },
+    {
+      "class": "FormatStringScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 30002,
+      "check": "active/format-string",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/FormatStringScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.formatstring."
+      ],
+      "ours": [
+        "crates/active/src/rules/params/format_string.rs"
+      ]
+    },
+    {
+      "class": "BufferOverflowScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 30001,
+      "check": "active/buffer-overflow",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/BufferOverflowScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.bufferoverflow."
+      ],
+      "ours": [
+        "crates/active/src/rules/params/buffer_overflow.rs"
+      ]
+    },
+    {
+      "class": "PaddingOracleScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 90024,
+      "check": "active/padding-oracle",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/PaddingOracleScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.paddingoracle."
+      ],
+      "ours": [
+        "crates/active/src/rules/params/padding_oracle.rs"
+      ]
+    },
+    {
+      "class": "HttpParameterPollutionScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 20014,
+      "check": "active/parameter-pollution",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/HttpParameterPollutionScanRule.java"
+      ],
+      "messages": [
+        "ascanbeta.HTTPParamPoll."
+      ],
+      "ours": [
+        "crates/active/src/rules/params/parameter_pollution.rs"
+      ]
+    },
+    {
+      "class": "HiddenFilesScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40035,
+      "check": "active/hidden-files",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/HiddenFilesScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.hidden.files."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/hidden_files.rs"
+      ]
+    },
+    {
+      "class": "BackupFileDisclosureScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 10095,
+      "check": "active/backup-files",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/BackupFileDisclosureScanRule.java"
+      ],
+      "messages": [
+        "ascanbeta.backupfiledisclosure."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/backup_files.rs"
+      ]
+    },
+    {
+      "class": "EnvFileScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40034,
+      "check": "active/env-file",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/EnvFileScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.envfiles."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/env_file.rs"
+      ]
+    },
+    {
+      "class": "SourceCodeDisclosureGitScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 41,
+      "check": "active/source-code-disclosure-git",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/SourceCodeDisclosureGitScanRule.java"
+      ],
+      "messages": [
+        "ascanbeta.sourcecodedisclosure."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/git_disclosure.rs"
+      ]
+    },
+    {
+      "class": "SourceCodeDisclosureSvnScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 42,
+      "check": "active/source-code-disclosure-svn",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/SourceCodeDisclosureSvnScanRule.java"
+      ],
+      "messages": [
+        "ascanbeta.sourcecodedisclosure.svnbased."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/svn_disclosure.rs"
+      ]
+    },
+    {
+      "class": "HtAccessScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40032,
+      "check": "active/htaccess",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/HtAccessScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.htaccess."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/htaccess.rs"
+      ]
+    },
+    {
+      "class": "DirectoryBrowsingScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 0,
+      "check": "active/directory-browsing",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/DirectoryBrowsingScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.directorybrowsing."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/directory_browsing.rs"
+      ]
+    },
+    {
+      "class": "InsecureHttpMethodScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 90028,
+      "check": "active/insecure-http-methods",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/InsecureHttpMethodScanRule.java"
+      ],
+      "messages": [
+        "ascanbeta.insecurehttpmethod."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/insecure_methods.rs"
+      ]
+    },
+    {
+      "class": "TraceAxdScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40029,
+      "check": "active/trace-axd",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/TraceAxdScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.traceaxd."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/trace_axd.rs"
+      ]
+    },
+    {
+      "class": "ElmahScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40028,
+      "check": "active/elmah",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/ElmahScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.elmah."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/elmah.rs"
+      ]
+    },
+    {
+      "class": "SpringActuatorScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40042,
+      "check": "active/spring-actuator",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/SpringActuatorScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.springactuator."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/spring_actuator.rs"
+      ]
+    },
+    {
+      "class": "CloudMetadataScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 90034,
+      "check": "active/cloud-metadata",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/CloudMetadataScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.cloudmetadata."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/cloud_metadata.rs"
+      ]
+    },
+    {
+      "class": "GetForPostScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 10058,
+      "check": "active/get-for-post",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/GetForPostScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.getforpost."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/get_for_post.rs"
+      ]
+    },
+    {
+      "class": "UserAgentScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 10104,
+      "check": "active/user-agent",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/UserAgentScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.useragent."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/user_agent.rs"
+      ]
+    },
+    {
+      "class": "SourceCodeDisclosureCve20121823ScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 20017,
+      "check": "active/source-code-disclosure-cve-2012-1823",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/SourceCodeDisclosureCve20121823ScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.sourcecodedisclosurecve."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/source_disclosure_cve_2012_1823.rs"
+      ]
+    },
+    {
+      "class": "RemoteCodeExecutionCve20121823ScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 20018,
+      "check": "active/rce-cve-2012-1823",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/RemoteCodeExecutionCve20121823ScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.remotecodeexecution."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/rce_cve_2012_1823.rs"
+      ]
+    },
+    {
+      "class": "Spring4ShellScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40045,
+      "check": "active/spring4shell",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/Spring4ShellScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.spring4shell."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/spring4shell.rs"
+      ]
+    },
+    {
+      "class": "RelativePathConfusionScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 10051,
+      "check": "active/relative-path-confusion",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/RelativePathConfusionScanRule.java"
+      ],
+      "messages": [
+        "ascanbeta.relativepathconfusion."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/relative_path_confusion.rs"
+      ]
+    },
+    {
+      "class": "SlackerCookieScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 90027,
+      "check": "active/slacker-cookie",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/SlackerCookieScanRule.java"
+      ],
+      "messages": [
+        "ascanbeta.cookieslack."
+      ],
+      "ours": [
+        "crates/active/src/rules/session/slacker_cookie.rs"
+      ]
+    },
+    {
+      "class": "SOAPActionSpoofingActiveScanRule",
+      "addon": "soap",
+      "plugin_id": 90026,
+      "check": "active/soap-action-spoofing",
+      "upstream": [
+        "addOns/soap/src/main/java/org/zaproxy/zap/extension/soap/SOAPActionSpoofingActiveScanRule.java"
+      ],
+      "messages": [
+        "soap.soapactionspoofing."
+      ],
+      "ours": [
+        "crates/active/src/rules/session/soap_action_spoofing.rs"
+      ]
+    },
+    {
+      "class": "PersistentXssScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40014,
+      "check": "active/stored-xss",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/PersistentXssScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.persistentxssattack."
+      ],
+      "ours": [
+        "crates/active/src/rules/session/stored_xss.rs"
+      ]
+    },
+    {
+      "class": "PersistentXssPrimeScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40016,
+      "check": "active/stored-xss",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/PersistentXssPrimeScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.persistentxssprime."
+      ],
+      "ours": [
+        "crates/active/src/rules/session/stored_xss.rs"
+      ]
+    },
+    {
+      "class": "PersistentXssSpiderScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 40017,
+      "check": "active/stored-xss",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/PersistentXssSpiderScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.persistentxssspider."
+      ],
+      "ours": [
+        "crates/active/src/rules/session/stored_xss.rs"
+      ]
     }
   ],
   "data_files": [
@@ -988,6 +1803,126 @@
       "addon": "pscanrules",
       "plugin_id": 10116,
       "reason": "Reports an out-of-date ZAP installation, which OxyTalon is not."
+    },
+    "CommandInjectionTimingScanRule": {
+      "addon": "ascanrules",
+      "plugin_id": 90037,
+      "reason": "Time-based blind OS command injection; the engine's command-injection rule (90020) covers the error/echo path, the timing variant is not ported yet."
+    },
+    "ExponentialEntityExpansionScanRule": {
+      "addon": "ascanrules",
+      "plugin_id": 40044,
+      "reason": "Denial-of-service (billion-laughs entity expansion); out of scope, OxyTalon does not send DoS payloads."
+    },
+    "HeartBleedActiveScanRule": {
+      "addon": "ascanrules",
+      "plugin_id": 20015,
+      "reason": "Needs a raw TLS heartbeat exchange below the HTTP connector; out of scope."
+    },
+    "HttpOnlySiteScanRule": {
+      "addon": "ascanrules",
+      "plugin_id": 10106,
+      "reason": "Probes the site over plain HTTP by switching scheme; needs a scheme-switching probe the active engine interface does not offer yet."
+    },
+    "HttpsAsHttpScanRule": {
+      "addon": "ascanrules",
+      "plugin_id": 10047,
+      "reason": "Same scheme-switch requirement as HttpOnlySite (10106)."
+    },
+    "Log4ShellScanRule": {
+      "addon": "ascanrules",
+      "plugin_id": 40043,
+      "reason": "Log4Shell JNDI callback needs an out-of-band (OAST) listener; out of scope."
+    },
+    "React2ShellScanRule": {
+      "addon": "ascanrules",
+      "plugin_id": 40048,
+      "reason": "Newer React/Next SSR RCE rule; not ported yet."
+    },
+    "ShellShockScanRule": {
+      "addon": "ascanrules",
+      "plugin_id": 10048,
+      "reason": "Ported separately by the parent engine thread (follow-up PR)."
+    },
+    "SourceCodeDisclosureWebInfScanRule": {
+      "addon": "ascanrules",
+      "plugin_id": 10045,
+      "reason": "WEB-INF Java class/source disclosure and decompile; not ported yet."
+    },
+    "CorsScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 40040,
+      "reason": "Ported separately by the parent engine thread (follow-up PR)."
+    },
+    "CrossDomainScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 20016,
+      "reason": "Cross-domain policy (crossdomain.xml / clientaccesspolicy.xml) misconfiguration; not ported yet."
+    },
+    "CsrfTokenScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 20012,
+      "reason": "Anti-CSRF token checks need form/session handling the active engine does not have yet."
+    },
+    "ForbiddenBypassScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 40038,
+      "reason": "Ported separately by the parent engine thread (follow-up PR)."
+    },
+    "HttPoxyScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 10107,
+      "reason": "httpoxy needs an out-of-band (OAST) listener; out of scope."
+    },
+    "IntegerOverflowScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 30003,
+      "reason": "C/C++ integer overflow via crafted values; not ported yet."
+    },
+    "OutOfBandXssScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 40031,
+      "reason": "Out-of-band XSS needs an OAST listener; out of scope."
+    },
+    "ProxyDisclosureScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 40025,
+      "reason": "Forward/reverse proxy disclosure via TRACE and Max-Forwards; not ported yet."
+    },
+    "SessionFixationScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 40013,
+      "reason": "Needs a logged-in scan session (login configuration) the active engine lacks."
+    },
+    "SourceCodeDisclosureFileInclusionScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 43,
+      "reason": "Source disclosure via local file inclusion; not ported yet."
+    },
+    "SsrfScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 40046,
+      "reason": "Server-side request forgery needs an out-of-band (OAST) listener; out of scope."
+    },
+    "Text4ShellScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 40047,
+      "reason": "Text4Shell needs an out-of-band (OAST) listener; out of scope."
+    },
+    "UsernameEnumerationScanRule": {
+      "addon": "ascanrulesBeta",
+      "plugin_id": 40023,
+      "reason": "Needs a login form and a known/unknown user pair (auth configuration) the active engine lacks."
+    },
+    "WebCacheDeceptionScanRule": {
+      "addon": "ascanrulesAlpha",
+      "plugin_id": 40039,
+      "reason": "Web cache deception; not ported yet."
+    },
+    "WSDLFilePassiveScanRule": {
+      "addon": "soap",
+      "plugin_id": 90030,
+      "reason": "Passive WSDL file disclosure rule, outside the active-scan scope ported here."
     }
   }
 }
