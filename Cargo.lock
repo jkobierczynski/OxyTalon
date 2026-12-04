@@ -3102,8 +3102,10 @@ dependencies = [
 name = "oxytalon-active"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "oxytalon-model",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "tokio",

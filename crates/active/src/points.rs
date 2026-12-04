@@ -495,13 +495,15 @@ fn json_path(path: &[JsonKey]) -> String {
 }
 
 /// A part of a multipart/form-data body, with byte ranges in the whole request.
-struct MultipartPart {
-    name: String,
-    filename: Option<Range<usize>>,
-    value: Range<usize>,
+pub(crate) struct MultipartPart {
+    pub(crate) name: String,
+    pub(crate) filename: Option<Range<usize>>,
+    pub(crate) value: Range<usize>,
+    /// The whole part, from just after its leading delimiter to just before the next.
+    pub(crate) span: Range<usize>,
 }
 
-fn multipart_parts(raw: &[u8]) -> Vec<MultipartPart> {
+pub(crate) fn multipart_parts(raw: &[u8]) -> Vec<MultipartPart> {
     let boundary = crate::raw::header(raw, "content-type").and_then(|ct| {
         if !ct.to_ascii_lowercase().starts_with("multipart/form-data") {
             return None;
@@ -572,9 +574,38 @@ fn multipart_parts(raw: &[u8]) -> Vec<MultipartPart> {
             name: String::from_utf8_lossy(&raw[name]).into_owned(),
             filename: param("filename"),
             value: start + h + 4..value_end.max(start + h + 4),
+            span: start..end,
         });
     }
     out
+}
+
+/// `raw` with the file part `part` replaced by a `filename` of `content_type`
+/// holding `body`; the other parts and the boundary are kept. Content-Length is
+/// fixed. Used by the file-upload rule.
+pub(crate) fn replace_file_part(
+    raw: &[u8],
+    part: &MultipartPart,
+    filename: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Vec<u8> {
+    let span = &raw[part.span.clone()];
+    let header_end = find(span, b"\r\n\r\n").map(|i| i + 4).unwrap_or(span.len());
+    // The part header lines before Content-Disposition stay; rebuild from there.
+    let field = part.name.replace(['"', '\r', '\n'], "");
+    let mut headers = format!(
+        "Content-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\n\
+         Content-Type: {content_type}\r\n\r\n"
+    )
+    .into_bytes();
+    let _ = header_end;
+    let mut out = raw[..part.span.start].to_vec();
+    out.append(&mut headers);
+    out.extend_from_slice(body);
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(&raw[part.span.end..]);
+    update_content_length(&out)
 }
 
 fn disposition_params(line: &[u8]) -> Vec<(String, Range<usize>)> {

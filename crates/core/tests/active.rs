@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use oxytalon_active::{PointOptions, Policy};
+use oxytalon_active::{PointOptions, Policy, RuleSetting};
 use oxytalon_core::active::{ActiveLimits, ActiveSpec, ActiveTargetSel};
 use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode};
 use oxytalon_core::{Engine, SystemScopeSource};
@@ -236,6 +236,32 @@ fn limits() -> ActiveLimits {
     }
 }
 
+/// The engine's own four rules. These tests exercise the engine; the other
+/// rule ports (phase6/active-rules) have their own end-to-end test.
+const ENGINE_RULES: [&str; 4] = [
+    "active/xss-reflected",
+    "active/sql-injection",
+    "active/path-traversal",
+    "active/command-injection",
+];
+
+fn engine_policy() -> Policy {
+    let mut p = Policy {
+        enabled: false,
+        ..Policy::default()
+    };
+    for id in ENGINE_RULES {
+        p.rules.insert(
+            id.into(),
+            RuleSetting {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        );
+    }
+    p
+}
+
 fn spec_for(url: String, target: &str) -> ActiveSpec {
     ActiveSpec {
         targets: ActiveTargetSel::Raw {
@@ -244,7 +270,7 @@ fn spec_for(url: String, target: &str) -> ActiveSpec {
             sni: None,
             http_version: None,
         },
-        policy: Policy::default(),
+        policy: engine_policy(),
         points: PointOptions::default(),
         limits: limits(),
         record_all: false,
@@ -592,7 +618,8 @@ async fn policy_is_validated_stored_and_people_only() {
     let engine = engine(dir.path(), port);
     assert_eq!(engine.active_policy().unwrap(), Policy::default());
     let rules = engine.active_rules().unwrap();
-    assert!(rules.iter().all(|r| r.enabled && !r.intrusive), "{rules:?}");
+    // The default policy runs every rule except the intrusive ones.
+    assert!(rules.iter().all(|r| r.enabled != r.intrusive), "{rules:?}");
 
     let mut p = Policy::default();
     p.rules.insert(
@@ -631,6 +658,7 @@ async fn policy_is_validated_stored_and_people_only() {
     // A policy that enables nothing is refused before anything is sent.
     let mut s = spec(port, "/vuln/item?id=1");
     s.policy.enabled = false;
+    s.policy.rules.clear();
     assert_eq!(
         engine.start_active(&me(), s).unwrap_err().code,
         ErrorCode::InvalidArgument

@@ -15,15 +15,15 @@ use crate::probe::BoxFuture;
 use crate::probe::Response;
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
 
-const DESCRIPTION: &str = "Cross-site Scripting (XSS) is an attack technique that involves echoing attacker-supplied \
+pub(crate) const DESCRIPTION: &str = "Cross-site Scripting (XSS) is an attack technique that involves echoing attacker-supplied \
     code into a user's browser instance. When an attacker gets a user's browser to execute their code, the code runs \
     within the security context of the hosting web site, with the ability to read, modify and transmit any sensitive \
     data accessible by the browser.";
-const SOLUTION: &str = "Phase: Architecture and Design. Use a vetted library or framework that does not allow this \
+pub(crate) const SOLUTION: &str = "Phase: Architecture and Design. Use a vetted library or framework that does not allow this \
     weakness to occur or provides constructs that make it easier to avoid. For any data output to a web page, use the \
     appropriate output encoding for the context (HTML body, attribute, JavaScript, URL, CSS) on all non-alphanumeric \
     characters. Validate input against an allow list. Set session cookies HttpOnly.";
-const REFERENCES: &[&str] = &[
+pub(crate) const REFERENCES: &[&str] = &[
     "https://owasp.org/www-community/attacks/xss/",
     "https://cwe.mitre.org/data/definitions/79.html",
 ];

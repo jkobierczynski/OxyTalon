@@ -14,9 +14,14 @@ Copyright the ZAP development team, licensed under the Apache License, Version 2
   zap-sync.json lists the upstream files and the pinned commit.
 - crates/scan/data/: data files copied unchanged from the pscanrules,
   pscanrulesBeta and retire add-ons (zap-sync.json lists their upstream paths).
-- crates/active/src/rules/: active scan rules ported from the ascanrules and
-  ascanrulesBeta add-ons, including their alert texts. Each file names the ZAP
-  class it was ported from.
+- crates/active/src/rules/: active scan rules ported from the ascanrules,
+  ascanrulesBeta, ascanrulesAlpha and soap add-ons, including their alert texts.
+  Each file names the ZAP class it was ported from; zap-sync.json lists the
+  upstream files and the pinned commit.
+- crates/active/src/rules/session/jwt.rs and crates/active/data/jwt-secrets.txt:
+  the JWT rule's attacks follow the SasanLabs "JSON Web Tokens" ZAP add-on
+  (https://github.com/SasanLabs/owasp-zap-jwt-addon, Apache License 2.0); the
+  file names it.
 
 brainproxy (https://github.com/r4nd0mth1ngs/brainproxy)
 Copyright 2026 the brainproxy authors, licensed under the Apache License, Version 2.0:
@@ -26,8 +31,11 @@ Copyright 2026 the brainproxy authors, licensed under the Apache License, Versio
   brainproxy source.
 - crates/active/: the active scanner engine (insertion points, the rule
   interface and Probe, the scan policy, the canary/differential/timing
-  helpers, and the first active rules) is adapted from brainproxy's active
+  helpers, and the active rules) is adapted from brainproxy's active
   scanner (crates/core/src/scan/active/). Each file names its brainproxy source.
+  The host-header (crates/active/src/rules/session/host_header.rs) and GraphQL
+  (crates/active/src/rules/session/graphql.rs) rules are brainproxy's own rules,
+  not ZAP ports.
 - zap-sync.json, scripts/zap_drift.py, scripts/test_zap_drift.py,
   .github/workflows/zap-drift.yml and docs/RULE_UPDATES.md: adapted from
   brainproxy's ZAP drift tracking.
