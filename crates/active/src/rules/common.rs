@@ -50,7 +50,6 @@ macro_rules! probe_rule {
     };
 }
 
-
 use crate::diff::{strip_off_both, word_distance};
 use crate::encode::unescape_html4;
 use crate::policy::Strength;

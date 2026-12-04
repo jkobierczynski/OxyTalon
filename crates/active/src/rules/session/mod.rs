@@ -11,4 +11,6 @@
 #[cfg(test)]
 pub(crate) use crate::rules::probes::testkit;
 
+pub mod file_upload;
 pub mod slacker_cookie;
+pub mod soap_action_spoofing;

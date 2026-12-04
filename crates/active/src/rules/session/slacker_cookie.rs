@@ -30,7 +30,11 @@ static INFO: AlertDef = AlertDef {
 };
 
 /// An ignored cookie whose name suggests it matters is a low risk, not info.
-static SESSION: AlertDef = AlertDef { alert_ref: "90027", severity: Severity::Low, ..INFO };
+static SESSION: AlertDef = AlertDef {
+    alert_ref: "90027",
+    severity: Severity::Low,
+    ..INFO
+};
 
 static ALERTS: [&AlertDef; 2] = [&INFO, &SESSION];
 
@@ -39,7 +43,11 @@ const HIGH_RISK_COOKIE_NAMES: [&str; 2] = ["session", "userid"];
 fn cookie_names(cx: &Cx) -> Vec<String> {
     header(cx.base_request(), "cookie")
         .into_iter()
-        .flat_map(|c| c.split(';').filter_map(|p| p.split('=').next().map(|n| n.trim().to_string())).collect::<Vec<_>>())
+        .flat_map(|c| {
+            c.split(';')
+                .filter_map(|p| p.split('=').next().map(|n| n.trim().to_string()))
+                .collect::<Vec<_>>()
+        })
         .filter(|n| !n.is_empty())
         .collect()
 }
@@ -72,8 +80,14 @@ fn other_info(matter: &[String], slack: &[String]) -> String {
         "Cookies that don't have expected effects can reveal flaws in application logic. In the worst case, this can \
          reveal where authentication via cookie token(s) is not actually enforced.\n",
     );
-    out.push_str(&format!("These cookies affected the response: {}\n", matter.join(",")));
-    out.push_str(&format!("These cookies did NOT affect the response: {}\n", slack.join(",")));
+    out.push_str(&format!(
+        "These cookies affected the response: {}\n",
+        matter.join(",")
+    ));
+    out.push_str(&format!(
+        "These cookies did NOT affect the response: {}\n",
+        slack.join(",")
+    ));
     out
 }
 
@@ -105,8 +119,17 @@ async fn run(cx: &Cx<'_>) {
     let Some(resp) = last else {
         return;
     };
-    let alert = if slack.iter().any(|c| important(c)) { &SESSION } else { &INFO };
-    cx.report(alert.raise(None::<String>, "").other_info(other_info(&matter, &slack)), &resp);
+    let alert = if slack.iter().any(|c| important(c)) {
+        &SESSION
+    } else {
+        &INFO
+    };
+    cx.report(
+        alert
+            .raise(None::<String>, "")
+            .other_info(other_info(&matter, &slack)),
+        &resp,
+    );
 }
 
 probe_rule!(SlackerCookie, "active/slacker-cookie", "Cookie Slack Detector", zap: 90027, cwe: 205, wasc: 45,
@@ -124,7 +147,11 @@ mod tests {
     #[tokio::test]
     async fn ignored_session_cookie_is_low() {
         let base = with_cookies("/account", "sessionid=abc; theme=dark");
-        let (f, _) = run_with(&SlackerCookie, base, html(200, "<p>Welcome, Jo</p>"), crate::policy::Strength::Medium,
+        let (f, _) = run_with(
+            &SlackerCookie,
+            base,
+            html(200, "<p>Welcome, Jo</p>"),
+            crate::policy::Strength::Medium,
             |r| {
                 // Dropping theme shortens the page; dropping sessionid changes nothing.
                 if r.header("cookie").as_deref().map(|c| c.contains("theme")) == Some(false) {
@@ -132,7 +159,8 @@ mod tests {
                 } else {
                     html(200, "<p>Welcome, Jo</p>")
                 }
-            })
+            },
+        )
         .await;
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].alert.severity, Severity::Low);
@@ -141,8 +169,23 @@ mod tests {
     #[tokio::test]
     async fn enforced_cookies_are_quiet() {
         let base = with_cookies("/account", "sessionid=abc");
-        let (f, _) = run_with(&SlackerCookie, base, html(200, "<p>Welcome, Jo</p>"), crate::policy::Strength::Medium,
-            |r| if r.header("cookie").as_deref().unwrap_or("").contains("sessionid=abc") { html(200, "<p>Welcome, Jo</p>") } else { html(403, "Login") })
+        let (f, _) = run_with(
+            &SlackerCookie,
+            base,
+            html(200, "<p>Welcome, Jo</p>"),
+            crate::policy::Strength::Medium,
+            |r| {
+                if r.header("cookie")
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("sessionid=abc")
+                {
+                    html(200, "<p>Welcome, Jo</p>")
+                } else {
+                    html(403, "Login")
+                }
+            },
+        )
         .await;
         assert!(f.is_empty());
     }

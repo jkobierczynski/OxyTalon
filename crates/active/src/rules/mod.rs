@@ -72,6 +72,9 @@ pub fn all() -> Vec<Box<dyn ActiveRule>> {
         Box::new(probes::rce_cve_2012_1823::RceCve20121823),
         Box::new(probes::spring4shell::Spring4Shell),
         Box::new(probes::relative_path_confusion::RelativePathConfusion),
+        Box::new(session::slacker_cookie::SlackerCookie),
+        Box::new(session::soap_action_spoofing::SoapActionSpoofing),
+        Box::new(session::file_upload::FileUpload),
     ]);
     // --- end ZAP active rule ports ---
     rules
