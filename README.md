@@ -12,15 +12,15 @@ The full design is in [docs/design.md](docs/design.md).
 
 The desktop app is one of three equal clients of the daemon, alongside the CLI and the MCP server that AI agents use.
 
-**Site map, coloured by scope** — hosts and paths appear as they are discovered: green is in scope, red is refused by the engagement or system scope. Selecting a node filters History to it and shows the request byte-for-byte.
+**Site map, coloured by scope** — hosts and paths appear as they are discovered: green is in scope, red is refused by the engagement or system scope. Selecting a node lists its flows and shows the request byte-for-byte, and starts an active or template scan on that subtree; here the request the active scanner used to get past a 403 with `X-Forwarded-For`.
 
 ![OxyTalon site map, with hosts coloured by scope](docs/screenshots/desktop/sitemap.png)
 
-**Passive findings, with secrets redacted** — every flow is scanned off the hot path; findings carry evidence, a remediation note and a status workflow, and a credential in a response is shown only as a short prefix and its length.
+**Findings from passive and active scans** — every proxied flow is checked off the hot path, and the active scanner adds what only an attack shows (here a SQL injection, reflected XSS, a 403 bypass and a CORS misconfiguration). Findings carry evidence, a remediation note and a status workflow; credentials in responses are redacted.
 
-![OxyTalon findings view showing a redacted AWS key](docs/screenshots/desktop/findings-list.png)
+![OxyTalon findings view with an active-scan SQL injection selected](docs/screenshots/desktop/findings-list.png)
 
-**Replay with an A/B response diff** — edit a request in the exact-bytes editor (text and hex), resend it, and compare any two sends or flows line by line.
+**Replay with an A/B response diff** — edit a request in the exact-bytes editor (text and hex), resend it, and compare any two sends or flows line by line; here the same API call as `alice` and as `admin`.
 
 ![OxyTalon replay view with an A/B response diff](docs/screenshots/desktop/replay-diff.png)
 
@@ -176,7 +176,7 @@ oxytalon sitemap --host shop.acme.test --under /api --depth 3
 oxytalon sitemap --filter 'status>=500'           # only flows matching a field filter (no head or body search)
 ```
 
-Agents get the same through the read-only MCP tool `sitemap`. In the desktop app's **Site map** view (Ctrl+8), hosts are coloured by scope (green in scope, amber refused by the working scope, red refused by the engagement or the system scope); clicking a node filters History to it, and the tree refreshes as flows are recorded. Screenshot: `docs/screenshots/desktop/sitemap.png`.
+Agents get the same through the read-only MCP tool `sitemap`. In the desktop app's **Site map** view (Ctrl+8), hosts are coloured by scope (green in scope, amber refused by the working scope, red refused by the engagement or the system scope); clicking a node lists its flows beside the tree (**Open in History** filters History to it, **Active scan…** and **Run templates…** scan that subtree), and the tree refreshes as flows are recorded. Screenshot: `docs/screenshots/desktop/sitemap.png`.
 
 ### Decoder
 
