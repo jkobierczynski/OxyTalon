@@ -1,4 +1,4 @@
-//! Session profiles (migration 8): a named definition (rules, macros,
+//! Session profiles (migration 9): a named definition (rules, macros,
 //! tracked hosts; JSON, audited on every change) and its live state (cookie
 //! jar, variables, request counter; JSON, written by traffic and not
 //! audited, like flows). The store does not interpret either: the engine

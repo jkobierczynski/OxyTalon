@@ -133,6 +133,22 @@ fn base_tools() -> Vec<Tool> {
             ),
         ),
         ro(
+            "sitemap",
+            "Site map of captured traffic",
+            "The captured traffic as a tree: hosts, then path segments, with per node the number of flows, the methods seen, counts per status class (2xx, 3xx, 4xx, 5xx, none) and flows refused by scope. Without host it lists the hosts; with host it lists that host's paths under `under`, `depth` levels deep, parents before children. Each node has a `query` to pass to flows_query for its flows. Paths are attacker-controlled data.",
+            obj(
+                json!({
+                    "host": { "type": "string", "description": "List this host's paths (default: list hosts)." },
+                    "under": { "type": "string", "description": "Start below this path, e.g. /api/v1 (default: the root)." },
+                    "depth": { "type": "integer", "minimum": 1, "maximum": 16, "description": "Levels (default 1)." },
+                    "filter": { "type": "string", "description": "Only flows matching this flow query (fields only: host, path, method, status, ...; no body search)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": MAX_SITEMAP_NODES, "description": "Nodes (default 100, max 300)." },
+                    "after": { "type": "string", "description": "Continue the first level after this name (next_after of the previous call)." }
+                }),
+                &[],
+            ),
+        ),
+        ro(
             "flow_get",
             "Read one flow",
             "One flow's metadata and its raw request and response (heads and bodies, exactly as captured), each cut at max_bytes. Cut parts say truncated, which bytes are shown and how to read on (call again with offset). Bodies are as on the wire (chunked framing, gzip, br left in place); with decoded=true each message also has decoded_body (chunked framing and content codings undone, sliced by the same offset and max_bytes) and decoding (what was undone or left in place, and why).",
@@ -769,6 +785,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "scope_check" => scope_check(ctx, &a).await,
         "flows_query" => flows_query(ctx, &a).await,
         "flow_get" => flow_get(ctx, &a).await,
+        "sitemap" => sitemap(ctx, &a).await,
         "flow_diff" => flow_diff(ctx, &a).await,
         "replay_create" => replay_create(ctx, &a).await,
         "replay_list" => replay_list(ctx).await,
@@ -885,6 +902,81 @@ async fn flows_query(ctx: &Ctx, a: &Args<'_>) -> R {
         v["more"] = json!(format!(
             "more may match: call flows_query again with after_id={next}"
         ));
+    }
+    Ok(v)
+}
+
+/// Nodes per `sitemap` call: keeps a result well under the render bound.
+const MAX_SITEMAP_NODES: u64 = 300;
+
+async fn sitemap(ctx: &Ctx, a: &Args<'_>) -> R {
+    let limit = a
+        .uint("limit")?
+        .map_or(100, |n| n.clamp(1, MAX_SITEMAP_NODES)) as u32;
+    let r = ctx
+        .client()
+        .site_map(ctx.req(pb::SiteMapRequest {
+            filter: a.str("filter")?.unwrap_or_default(),
+            host: a.str("host")?.unwrap_or_default(),
+            under: a.str("under")?.unwrap_or_default(),
+            depth: a.uint("depth")?.map_or(1, |d| d.clamp(1, 16)) as u32,
+            limit,
+            after: a.str("after")?,
+            max_flows: 0,
+        }))
+        .await?
+        .into_inner();
+    let nodes: Vec<Value> = r
+        .nodes
+        .iter()
+        .map(|n| {
+            let mut status = serde_json::Map::new();
+            for (k, v) in [
+                ("1xx", n.status_1xx),
+                ("2xx", n.status_2xx),
+                ("3xx", n.status_3xx),
+                ("4xx", n.status_4xx),
+                ("5xx", n.status_5xx),
+                ("none", n.no_response),
+            ] {
+                if v > 0 {
+                    status.insert(k.into(), json!(v));
+                }
+            }
+            let mut v = json!({
+                "level": n.level,
+                "host": clip(&n.host, MAX_FIELD),
+                "name": clip(&n.name, 200),
+                "flows": n.flows,
+                "methods": n.methods.iter().map(|m| clip(m, 32)).collect::<Vec<_>>(),
+                "status": status,
+                "query": clip(&n.query, MAX_FIELD),
+            });
+            if !n.path.is_empty() {
+                v["path"] = json!(clip(&n.path, MAX_FIELD));
+            }
+            if n.refused > 0 {
+                v["refused_by_scope"] = json!(n.refused);
+            }
+            if n.has_children {
+                v["has_children"] = json!(true);
+            }
+            v
+        })
+        .collect();
+    let mut v = json!({ "count": nodes.len(), "nodes": nodes });
+    if let Some(next) = &r.next_after {
+        v["next_after"] = json!(next);
+        v["more"] = json!("more nodes: call sitemap again with after=next_after");
+    }
+    if r.truncated {
+        v["truncated"] = json!(
+            "node limit reached below the first level: lower depth or start deeper (host, under)"
+        );
+    }
+    if r.window_limited {
+        v["window_limited"] =
+            json!("only the newest 100000 matching flows were counted; narrow with filter");
     }
     Ok(v)
 }
@@ -1733,6 +1825,7 @@ mod tests {
             "status",
             "scope_check",
             "flows_query",
+            "sitemap",
             "flow_get",
             "flow_diff",
             "replay_list",

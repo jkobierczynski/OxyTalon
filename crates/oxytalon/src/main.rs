@@ -25,7 +25,7 @@ mod session;
 #[derive(Parser)]
 #[command(
     name = "oxytalon",
-    version,
+    version = env!("OXYTALON_VERSION"),
     about = "Web security testing platform: daemon and command-line client"
 )]
 struct Cli {
@@ -218,6 +218,41 @@ enum Command {
     /// together (HTTP/1.x last-byte sync, HTTP/2 single packet) and print
     /// the timing.
     Race(fuzz::RaceArgs),
+    /// The site map: hosts, then path segments, built from recorded flows,
+    /// with counts, methods, status classes and scope refusals per node.
+    /// Without --host it starts at the hosts.
+    Sitemap {
+        /// Only this host's paths.
+        #[arg(long)]
+        host: Option<String>,
+        /// Start below this path (`/api/v1`).
+        #[arg(long, default_value = "")]
+        under: String,
+        /// Levels to show (1: only the next level; at most 16).
+        #[arg(long, default_value_t = 2)]
+        depth: u32,
+        /// Only flows matching this query (fields such as host, path,
+        /// method, status; no head or body search).
+        #[arg(long, default_value = "")]
+        filter: String,
+        /// Nodes at most, all levels together (0: 200; at most 2000).
+        #[arg(long, default_value_t = 0)]
+        limit: u32,
+        /// Continue the first level after this name (`next_after`).
+        #[arg(long)]
+        after: Option<String>,
+    },
+    /// Decode bytes through a chain of steps, on this machine, without a
+    /// daemon: `oxytalon decode base64 gzip --in body.bin`, `oxytalon decode
+    /// --smart -t 'JTNDYiUzRQ=='`. Codecs: url, base64, base64url, hex,
+    /// html, js (\uXXXX, \xNN), gzip, deflate, br, zstd, jwt (header and
+    /// payload; never verified).
+    Decode(CodecArgs),
+    /// Encode or hash bytes through a chain of steps, on this machine,
+    /// without a daemon: `oxytalon encode url -t 'a b&c'`. Codecs: url,
+    /// url-full, base64, base64url, hex, html, js, unicode, js-hex, sha224,
+    /// sha256, sha384, sha512.
+    Encode(CodecArgs),
     /// Session profiles: a cookie jar, variables (CSRF tokens), extraction
     /// and injection rules and macros (log in, fetch a fresh token), used
     /// with `--session-profile` by `replay send`, `fuzz start` and `race`.
@@ -228,6 +263,25 @@ enum Command {
     /// needs OpenSSH 9.4); not for direct use.
     #[command(hide = true)]
     Bridge,
+}
+
+#[derive(Args)]
+struct CodecArgs {
+    /// Steps, applied in order.
+    codecs: Vec<String>,
+    /// Decode only: after the given steps, guess the next one until nothing
+    /// fits (at most 16 steps).
+    #[arg(long)]
+    smart: bool,
+    /// The input as text (default: stdin).
+    #[arg(long, short = 't', conflicts_with = "input")]
+    text: Option<String>,
+    /// Read the input from this file (`-` for stdin).
+    #[arg(long = "in", value_name = "FILE")]
+    input: Option<PathBuf>,
+    /// Write only the result's exact bytes to stdout.
+    #[arg(long)]
+    raw: bool,
 }
 
 #[derive(Args, Default)]
@@ -895,6 +949,8 @@ fn main() -> ExitCode {
             | Command::Replay(ReplayCmd::Show { raw: true, .. })
             | Command::Replay(ReplayCmd::Send { raw: true, .. })
             | Command::Approvals(ApprovalsCmd::Show { raw: true, .. })
+            | Command::Decode(CodecArgs { raw: true, .. })
+            | Command::Encode(CodecArgs { raw: true, .. })
             // stdout carries the MCP protocol only.
             | Command::Mcp { .. }
             // stdout carries the daemon's bytes only.
@@ -956,6 +1012,12 @@ fn remote_of(cli: &Cli) -> Result<Option<oxytalon_api::remote::Remote>, Error> {
 }
 
 async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
+    // Pure and local: no project, no daemon.
+    let cli = match cli.command {
+        Command::Decode(a) => return codec_cmd(a, oxytalon_codec::Dir::Decode, out),
+        Command::Encode(a) => return codec_cmd(a, oxytalon_codec::Dir::Encode, out),
+        _ => cli,
+    };
     if cli.remote.is_some() && cli.oneshot {
         return Err(Error::invalid(
             "--oneshot runs the engine in this process; it cannot be used with --remote",
@@ -1047,6 +1109,10 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
         }
     }
     match cli.command {
+        // Run in `run`, before any project is touched.
+        Command::Decode(_) | Command::Encode(_) => {
+            return Err(Error::internal("decode and encode run without a daemon"));
+        }
         Command::Bridge => {
             oxytalon_api::bridge_stdio(&project).await?;
         }
@@ -1369,6 +1435,30 @@ waiting for the browser to exit..."
                 // Streams are always JSON lines so they can be piped.
                 println!("{}", serde_json::to_string(&event).unwrap_or_default());
             }
+        }
+        Command::Sitemap {
+            host,
+            under,
+            depth,
+            filter,
+            limit,
+            after,
+        } => {
+            let mut c = client().await?;
+            let r = c
+                .site_map(pb::SiteMapRequest {
+                    filter,
+                    host: host.unwrap_or_default(),
+                    under,
+                    depth,
+                    limit,
+                    after,
+                    max_flows: 0,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_sitemap(&r));
         }
         Command::Flows(FlowsCmd::Query {
             expr,
@@ -2879,6 +2969,161 @@ fn human_status(s: &pb::StatusReply) -> String {
         proxy,
         human_scopes(&s.scope.clone().unwrap_or_default())
     )
+}
+
+fn human_sitemap(r: &pb::SiteMapReply) -> String {
+    if r.nodes.is_empty() {
+        return "no flows".into();
+    }
+    let mut lines = Vec::new();
+    for n in &r.nodes {
+        let mut classes = Vec::new();
+        for (label, v) in [
+            ("1xx", n.status_1xx),
+            ("2xx", n.status_2xx),
+            ("3xx", n.status_3xx),
+            ("4xx", n.status_4xx),
+            ("5xx", n.status_5xx),
+            ("no response", n.no_response),
+        ] {
+            if v > 0 {
+                classes.push(format!("{label} {v}"));
+            }
+        }
+        if n.refused > 0 {
+            classes.push(format!("refused by scope {}", n.refused));
+        }
+        let name = if n.has_children && n.level == 0 && !n.path.is_empty() {
+            format!("{}/", n.name)
+        } else {
+            n.name.clone()
+        };
+        lines.push(format!(
+            "{}{:<w$} {:>6}  {:<16} {}",
+            "  ".repeat(n.level as usize),
+            name,
+            n.flows,
+            n.methods.join(","),
+            classes.join(", "),
+            w = 32usize.saturating_sub(2 * n.level as usize)
+        ));
+    }
+    if let Some(a) = &r.next_after {
+        lines.push(format!("more: --after {a:?}"));
+    }
+    if r.truncated {
+        lines.push("cut at the node limit (--limit, or a smaller --depth)".into());
+    }
+    if r.window_limited {
+        lines.push("only the newest flows were counted (--filter to narrow)".into());
+    }
+    lines.join("\n")
+}
+
+/// `oxytalon decode` and `oxytalon encode`: steps on local bytes.
+fn codec_cmd(a: CodecArgs, dir: oxytalon_codec::Dir, out: &Output) -> Result<ExitCode, Error> {
+    use oxytalon_codec::{Codec, Op};
+    use std::io::{Read, Write};
+    if a.smart && dir == oxytalon_codec::Dir::Encode {
+        return Err(Error::invalid(
+            "--smart guesses decoding steps; use it with decode",
+        ));
+    }
+    if a.codecs.is_empty() && !a.smart {
+        return Err(Error::invalid(
+            "name at least one codec (for example base64), or use --smart",
+        ));
+    }
+    let ops = a
+        .codecs
+        .iter()
+        .map(|n| Codec::parse(n, dir).map(|codec| Op { dir, codec }))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Error::invalid(e.message))?;
+    let input = match (a.text, a.input) {
+        (Some(t), _) => t.into_bytes(),
+        (None, Some(p)) if p.as_os_str() != "-" => std::fs::read(&p)
+            .map_err(|e| Error::new(ErrorCode::NotFound, format!("{}: {e}", p.display())))?,
+        _ => {
+            let mut b = Vec::new();
+            std::io::stdin()
+                .read_to_end(&mut b)
+                .map_err(|e| Error::invalid(format!("stdin: {e}")))?;
+            b
+        }
+    };
+    let mut steps: Vec<serde_json::Value> = Vec::new();
+    let mut human = Vec::new();
+    let mut cur = input;
+    let mut record = |i: usize, op: Op, o: &oxytalon_codec::Output, why: Option<&str>| {
+        let mut v = serde_json::json!({ "op": op.label(), "len": o.bytes.len() });
+        if !o.notes.is_empty() {
+            v["notes"] = serde_json::json!(o.notes);
+        }
+        if let Some(w) = why {
+            v["guessed"] = serde_json::json!(w);
+        }
+        human.push(format!(
+            "{}. {}{}: {} bytes{}",
+            i + 1,
+            op.label(),
+            why.map(|w| format!(" (guessed: {w})")).unwrap_or_default(),
+            o.bytes.len(),
+            if o.notes.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", o.notes.join("; "))
+            }
+        ));
+        steps.push(v);
+    };
+    for (i, op) in ops.iter().enumerate() {
+        let o = oxytalon_codec::run(*op, &cur)
+            .map_err(|e| Error::invalid(format!("step {} ({op}): {e}", i + 1)))?;
+        record(i, *op, &o, None);
+        cur = o.bytes;
+    }
+    if a.smart {
+        let mut n = ops.len();
+        for (g, o) in oxytalon_codec::smart_chain(&cur, 16) {
+            record(n, g.op, &o, Some(&g.reason));
+            n += 1;
+            cur = o.bytes;
+        }
+        if n == 0 {
+            return Err(Error::invalid(
+                "smart decode found nothing to decode; name the codec",
+            ));
+        }
+    }
+    if a.raw {
+        let mut so = std::io::stdout().lock();
+        so.write_all(&cur)
+            .and_then(|_| so.flush())
+            .map_err(|e| Error::internal(format!("stdout: {e}")))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let text = std::str::from_utf8(&cur).ok();
+    let mut data = serde_json::json!({ "steps": steps, "len": cur.len() });
+    match text {
+        Some(t) => data["text"] = serde_json::json!(t),
+        None => {
+            data["hex"] = serde_json::json!(String::from_utf8_lossy(
+                &oxytalon_codec::text::hex_encode(&cur)
+            ))
+        }
+    }
+    out.ok(&data, || {
+        let result = match text {
+            Some(t) => t.to_string(),
+            None => format!(
+                "(binary, shown as hex; --raw writes the bytes)\n{}",
+                String::from_utf8_lossy(&oxytalon_codec::text::hex_encode(&cur))
+            ),
+        };
+        format!("{}\n\n{result}", human.join("\n"))
+    });
+    Ok(ExitCode::SUCCESS)
 }
 
 fn human_scopes(s: &pb::Scopes) -> String {

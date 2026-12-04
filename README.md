@@ -8,7 +8,52 @@ The full design is in [docs/design.md](docs/design.md).
 
 > **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) brought match-and-replace, the intercept queue, replay, decoded bodies, the desktop app and the managed browser. Phase 3 (AI surface) adds an MCP server for external agents, with attribution, an approval queue, budgets and a kill switch (see [AI agents](#ai-agents-mcp)). Phase 4 (automation) has begun: [passive checks, findings and reports](#passive-checks-findings-and-reports), and the [fuzzer and race mode](#fuzzer-and-race-mode), run as jobs from the CLI, the desktop app and MCP. Phase 5 has begun with [session handling](#session-handling-csrf-tokens-cookie-jar-macros): CSRF tokens, a cookie jar and macros for Replay, the Fuzzer and races.
 
-## Build
+## Install
+
+Download the archive for your platform from [Releases](https://github.com/jkobierczynski/OxyTalon/releases), together with `SHA256SUMS`:
+
+| Platform | Archive | Contents |
+| --- | --- | --- |
+| Linux x86_64 | `oxytalon-VERSION-linux-x86_64.tar.gz` | `oxytalon` (static, musl: no dependencies, also for a VPS), `oxytalon-desktop` (glibc 2.35+) |
+| Linux arm64 | `oxytalon-VERSION-linux-aarch64.tar.gz` | the same for aarch64 |
+| macOS Apple silicon | `oxytalon-VERSION-macos-aarch64.tar.gz` | `oxytalon`, `OxyTalon.app` (macOS 11+) |
+| macOS Intel | `oxytalon-VERSION-macos-x86_64.tar.gz` | the same for x86_64 |
+| Windows x86_64 | `oxytalon-VERSION-windows-x86_64.zip` | `oxytalon.exe`, `oxytalon-desktop.exe` (no console window) |
+
+Every archive also holds the licences, `THIRD-PARTY-LICENSES.txt` and a `README.txt` with these first steps.
+
+**Verify** the download before you run it:
+
+```
+sha256sum -c SHA256SUMS --ignore-missing        # Linux
+shasum -a 256 -c SHA256SUMS --ignore-missing    # macOS
+(Get-FileHash .\oxytalon-VERSION-windows-x86_64.zip).Hash   # Windows: compare with the line in SHA256SUMS
+```
+
+Each archive also has a build provenance attestation: proof that it was built by this repository's release workflow from the tagged commit. Check it with the GitHub CLI: `gh attestation verify oxytalon-VERSION-linux-x86_64.tar.gz --repo jkobierczynski/OxyTalon`.
+
+**Unpack and run.** Keep `oxytalon` and the desktop app together: the app starts the daemon with the `oxytalon` next to it (else the one on `PATH`).
+
+```
+tar -xzf oxytalon-VERSION-linux-x86_64.tar.gz && cd oxytalon-VERSION-linux-x86_64
+./oxytalon --version
+./oxytalon --project ~/engagements/acme init
+./oxytalon-desktop --project ~/engagements/acme
+```
+
+Copy `oxytalon` to a directory on your `PATH` (`~/.local/bin`, `/usr/local/bin`) to use it from anywhere.
+
+The binaries are not code-signed (that needs paid certificates), so the first launch asks:
+
+- **macOS** (Gatekeeper): a downloaded app or binary is blocked with "cannot be opened" or "Apple could not verify ...". Either remove the quarantine flag once with `xattr -dr com.apple.quarantine oxytalon OxyTalon.app`, or try to open it, then go to System Settings > Privacy & Security and click **Open Anyway** (on macOS 14 and older, right-click the app and choose **Open**). The binaries carry an ad-hoc signature only, no Developer ID and no notarization.
+- **Windows** (SmartScreen): "Windows protected your PC". Click **More info**, then **Run anyway**. Or clear the download mark first: `Get-ChildItem .\*.exe | Unblock-File`.
+- **Linux**: nothing to confirm. The desktop app loads its display libraries at run time; a desktop installation has them. Otherwise, on Debian or Ubuntu: `sudo apt install libgl1 libegl1 libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6 libwayland-client0 libwayland-egl1`.
+
+`oxytalon --version` and the desktop app's title bar show the version and the git commit it was built from.
+
+**Releases (maintainers).** Set the version in `Cargo.toml` (`[workspace.package]`), merge, then push a tag `vVERSION` on `main`. `.github/workflows/release.yml` builds all platforms, smoke-tests each archive on its runner, writes `SHA256SUMS`, attests the archives and creates a **draft** release; review it and publish. The tag must equal `v` plus the crate version, or the workflow stops. To test the builds without a release, run the workflow by hand (`gh workflow run release.yml --ref BRANCH`); the archives are then workflow artifacts.
+
+## Build from source
 
 Rust 1.97 (pinned in `rust-toolchain.toml`; rustup installs it). No system `protoc` or OpenSSL is needed.
 
@@ -17,7 +62,7 @@ cargo build --release
 cargo test
 ```
 
-Linux, macOS and Windows (x86_64, MSVC toolchain; CI runs all three).
+Linux, macOS and Windows (x86_64, MSVC toolchain; CI runs all three). The binaries are `target/release/oxytalon` and `target/release/oxytalon-desktop`. The release profile uses thin LTO and strips symbols. A static Linux CLI like the released one: `rustup target add x86_64-unknown-linux-musl`, install `musl-tools`, then `cargo build --release --target x86_64-unknown-linux-musl -p oxytalon`. A source tarball without `.git` builds too; the version then shows without the commit (set `OXYTALON_BUILD_COMMIT` to add one).
 
 ### Windows
 
@@ -94,6 +139,34 @@ Stages see HTTP/1.x messages as the exact bytes (bodies as on the wire, chunked 
 ### Decoded views
 
 `oxytalon flows show 12 --decoded` shows each body with chunked framing and content codings undone, and says what was undone (or left in place, and why: an unknown coding, corrupt data, a body cut at the capture limit, the 10 MiB decode limit). `flows show 12 --raw response --decoded > resp.txt` writes the original head followed by the decoded body. Nothing is decoded by default, and the stored bytes never change. The desktop app's flow view has a **Decoded** toggle next to Sent/Original.
+
+### Site map
+
+The site map is a tree of hosts, then path segments, built from recorded flows. Each node has its flow count, methods, status classes (1xx to 5xx, no response), scope refusals, errors, ports and schemes, and the query that selects its flows. The daemon computes it in SQL (`SiteMap`), one level at a time, bounded: at most `--limit` nodes in all (default 200, at most 2000), over the newest 100 000 flows by default (`window_limited` says when older flows were left out), with `next_after` to page the first level on.
+
+```
+oxytalon sitemap                                  # hosts, two levels deep
+oxytalon sitemap --host shop.acme.test --under /api --depth 3
+oxytalon sitemap --filter 'status>=500'           # only flows matching a field filter (no head or body search)
+```
+
+Agents get the same through the read-only MCP tool `sitemap`. In the desktop app's **Site map** view (Ctrl+8), hosts are coloured by scope (green in scope, amber refused by the working scope, red refused by the engagement or the system scope); clicking a node filters History to it, and the tree refreshes as flows are recorded. Screenshot: `docs/screenshots/desktop/sitemap.png`.
+
+### Decoder
+
+`oxytalon decode` and `oxytalon encode` run a chain of steps on bytes, on your machine, without a daemon:
+
+```
+oxytalon decode url base64 url -t 'cSUzRCUzQ3NjcmlwdCUzRQ%3D%3D'   # q=<script>
+oxytalon decode --smart --in cookie.txt           # guess each next step until nothing fits
+oxytalon decode base64 gzip --in body.b64 --raw > body.bin
+oxytalon encode url-full base64 -t 'https://acme.test/?q=a b'
+oxytalon encode sha256 --in file.bin
+```
+
+Codecs: `url` (component) and `url-full`, `base64` and `base64url` (decoding accepts either alphabet and missing padding, and says so), `hex`, `html` (entities), `js` (`\uXXXX`, `\u{...}`, `\xNN`, `\n`...; `unicode` and `js-hex` encode every character), `gzip`, `deflate`, `br` and `zstd` (decode only, at most 16 MiB out), `jwt` (decode only: header and payload as JSON, with alg, `iat`/`nbf`/`exp` as dates and whether it has expired; the signature is never verified), and the hashes `sha224`, `sha256`, `sha384`, `sha512` (encode only; MD5 and SHA-1 are not available yet). An invalid input fails with the step and the byte position. The output is JSON with each step's length and notes, and the result as text or hex; `--raw` writes only the result's bytes.
+
+The desktop app's **Decoder** view (Ctrl+9) does the same: Decode, Encode and Hash menus add steps, **Smart decode** guesses the next one, and each step's output is shown in the exact-bytes editor with its hex. **→ Decoder** in History, Intercept and Replay sends the selected bytes (or the whole message); for a held request or a replay request, **Write back** puts the result in place of the selection. Screenshot: `docs/screenshots/desktop/decoder.png`.
 
 ### Match and replace
 
@@ -218,10 +291,10 @@ oxytalon session flows FLOW_ID   # the macro flows sent for a request
 - **Macros** are requests copied from flows or replay sessions when added, with their own extraction rules (applied to every step's response after the profile's). Triggers: `before` (every request), `every:N` (requests 1, N+1, ...), `on-status:403[,401]` or `on-match:REGEX` (after a matching response: record that attempt, run the macro, send once more, never more than once), `manual`. Steps go through the scope-checked connector, are prepared and learnt from like the main request, and are recorded as flows with the caller as origin, a `session` hook note and a link to the main request (`session_flows`). A step that scope refuses ends the send with `out_of_scope`; one that fails on the wire is noted and the send goes on. The main flow keeps the bytes before the profile changed them as its original request.
 - **Concurrency**: values a request's own macros extract are used for that request, so 20 concurrent fuzz requests each carry the token their own `before` macro fetched; the jar is shared. A race runs its `before` macros once and every copy gets the same values (what a single-use-token race needs).
 - **Track browser cookies**: `session track lab HOST|*.DOMAIN` makes proxied traffic to those hosts update the jar (cookies the browser sends and `Set-Cookie` it receives). `jar seed --from-flow ID` takes one flow's cookies.
-- **Storage and audit**: profiles live in the project (migration 8: `session_profiles`, `session_flows`). Definition changes are audited (`session.create`, `session.delete`, `session.rule.add|remove`, `session.macro.add|remove`, `session.jar.clear|seed|use`, `session.var.set` without the value, `session.track.set`, `session.macro.run`); the jar and variables change with traffic and are not audited, like flows. `replay.send` audit entries name the profile and the macro flows.
+- **Storage and audit**: profiles live in the project (migration 9: `session_profiles`, `session_flows`). Definition changes are audited (`session.create`, `session.delete`, `session.rule.add|remove`, `session.macro.add|remove`, `session.jar.clear|seed|use`, `session.var.set` without the value, `session.track.set`, `session.macro.run`); the jar and variables change with traffic and are not audited, like flows. `replay.send` audit entries name the profile and the macro flows.
 - **Agents**: `sessions_list`, `session_get` and `session_flows` are read-only MCP tools; `session_macro_test` runs a macro (a send). `replay_send`, `fuzz_start` and `race_start` take `session_profile`. A send with a profile is **one approval** showing the main request and every macro request (`extra_requests`); the approved send runs the profile definition the person saw, and the budget counts the macro requests too (at most: an on-match macro and its retry are counted for every request). Changing a profile goes through the approval queue as a state change.
 
-The desktop app's **Sessions** view (Ctrl+8) lists profiles and shows their rules, macros (steps added from the History selection or the open replay session), variables with where they came from, and the cookie jar; **Test macro** runs a macro and shows each step's status and the values extracted. Replay and the Fuzzer have a session picker. Screenshots: `docs/screenshots/desktop/sessions-*.png`.
+The desktop app's **Sessions** view (Ctrl+0) lists profiles and shows their rules, macros (steps added from the History selection or the open replay session), variables with where they came from, and the cookie jar; **Test macro** runs a macro and shows each step's status and the values extracted. Replay and the Fuzzer have a session picker. Screenshots: `docs/screenshots/desktop/sessions-*.png`.
 
 ### AI agents (MCP)
 
@@ -252,7 +325,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check`, `flows_query`, `flow_get`, `flow_diff`, `replay_create`, `replay_list`, `replay_get`, `replay_edit`, `replay_send`, `intercept_list`, `intercept_get`, `intercept_forward`, `intercept_drop`, `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove`, `audit_tail`, `approval_status`, `findings_list`, `finding_get`, `finding_set_status`, for jobs `fuzz_start`, `race_start`, `jobs_list`, `job_status`, `job_results`, `job_cancel` (see [Fuzzer and race mode](#fuzzer-and-race-mode)), and for session profiles `sessions_list`, `session_get`, `session_flows`, `session_macro_test` (see [Session handling](#session-handling-csrf-tokens-cookie-jar-macros)). Each carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (only `replay_send`, `intercept_forward`, `fuzz_start`, `race_start` and `session_macro_test` put traffic on the wire, so only they are open-world). Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
+**Tools.** `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check`, `flows_query`, `flow_get`, `flow_diff`, `replay_create`, `replay_list`, `replay_get`, `replay_edit`, `replay_send`, `intercept_list`, `intercept_get`, `intercept_forward`, `intercept_drop`, `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove`, `audit_tail`, `approval_status`, `findings_list`, `finding_get`, `finding_set_status`, `sitemap`, and for jobs `fuzz_start`, `race_start`, `jobs_list`, `job_status`, `job_results`, `job_cancel` (see [Fuzzer and race mode](#fuzzer-and-race-mode)), and for session profiles `sessions_list`, `session_get`, `session_flows`, `session_macro_test` (see [Session handling](#session-handling-csrf-tokens-cookie-jar-macros)). Each carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (only `replay_send`, `intercept_forward`, `fuzz_start`, `race_start` and `session_macro_test` put traffic on the wire, so only they are open-world). Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
 
 **Sizes.** No result is unbounded. A tool result is at most 24 KiB of JSON text; long strings and lists are cut with explicit markers (`...[cut: N bytes in all]`, `{"truncated": "N more items not shown; ..."}`). Heads and bodies come in slices of 4 KiB by default (`max_bytes` up to 16 KiB), each saying `truncated`, which bytes are shown and the call that reads on (`flow_get with id=12, part=response, offset=4096`). Flow pages hold 20 rows by default (`limit` up to 100), audit tails 20 (up to 100), diffs up to 300 lines. Message bytes are marked as untrusted data from the target.
 
@@ -443,6 +516,19 @@ Scope file format (`--scope-file`, `-` for stdin):
 }
 ```
 
+**In the desktop app.** The Project view shows the three layers. The working scope is edited in place (allow and deny rules with host pattern, cidr, ports and path; each row's error is shown as you type, as the daemon would report it) and set with **Apply** or removed with **Clear**; it can only narrow the engagement. **New engagement…** opens a dialog with a name and rules, prefilled from the current engagement, and lists the change before **Open engagement**. **Check a URL** shows the decision for each resolved address and which layer decided. In History and the Site map, a flow's or host's context menu, and the detail of a flow that scope refused, offer what fits: **Add host to working scope** when the engagement allows the host, otherwise **New engagement with this host added…** (the same dialog, prefilled; nothing changes until you confirm). Scope is never widened without that confirmation. Screenshots: `docs/screenshots/desktop/project-scope.png`, `history-scope-menu.png`, `scope-new-engagement.png`.
+
+#### Scope for lab platforms
+
+Training platforms such as the PortSwigger Web Security Academy give every lab its own random host (`0ac5004f03a1d2e8.web-security-academy.net`). Open one engagement for the platform once, then narrow the working scope to each lab:
+
+```
+oxytalon engagement new --name academy --allow '*.web-security-academy.net' --allow '*.exploit-server.net'
+oxytalon scope set-working --allow 0ac5004f03a1d2e8.web-security-academy.net   # per lab
+```
+
+In the desktop app, right-click the lab's first flow and choose **Add host to working scope**. A host outside the engagement (a CDN the lab loads, say) is refused and recorded; **New engagement with this host added…** (or with `*.parent` added) widens only after you confirm, and the new engagement is in the audit log.
+
 ## Layout
 
 | Crate | Role |
@@ -453,6 +539,7 @@ Scope file format (`--scope-file`, `-` for stdin):
 | `crates/replay` | Replay: byte-exact resend through the connector, HTTP/2 sends, message diff, race mode (last-byte and single-packet sync). |
 | `crates/session` | Session handling building blocks, no I/O: RFC 6265 cookie jar, extractors (regex, form input, meta, JSON path, header, cookie), byte-exact injectors, placeholders, rule and macro definitions. |
 | `crates/fuzz` | Fuzzer building blocks, no I/O: insertion points (marked and automatic), attack plans, payload sources and processors, grep, rate limiter. |
+| `crates/codec` | The Decoder: URL, base64, hex, HTML, JS escapes, decompression, JWT and SHA-2, as a chain of steps with smart decode. No I/O. Used by the CLI and the desktop app. |
 | `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
 | `crates/scan` | Passive checks (the `Check` trait and the built-in checks), secret detection and redaction, report rendering (Markdown, HTML, JSON, SARIF). No I/O. |
 | `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue), agent policy and the approval queue, the passive scanner and findings, the job manager (fuzz and race jobs), session profiles and macros. Knows nothing about interfaces. |

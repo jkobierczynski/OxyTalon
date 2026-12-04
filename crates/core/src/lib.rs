@@ -29,6 +29,7 @@ pub use oxytalon_scan::report::Format as ReportFormat;
 pub use oxytalon_store::ReindexProgress;
 pub use oxytalon_store::{Finding, FindingCounts, FindingDetail, FindingFilter, Occurrence};
 pub use oxytalon_store::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
+pub use oxytalon_store::{SiteMapPage, SiteNode, StatusCounts};
 pub use proxy::BrowserLaunch;
 pub use scan::{CheckView, PassiveStatus, Report, RescanProgress};
 
@@ -225,6 +226,8 @@ pub fn lock_path(project: &Path) -> PathBuf {
 
 /// Flow listing limits: the default page size and the most one call returns.
 pub const DEFAULT_FLOW_LIMIT: usize = 50;
+/// Most levels one site map call walks.
+pub const MAX_SITEMAP_DEPTH: usize = 16;
 pub const MAX_FLOW_LIMIT: usize = 1000;
 /// Byte cap per head or body returned by [`Engine::get_flow`], and its ceiling.
 pub const DEFAULT_FLOW_BYTES: usize = 64 << 10;
@@ -673,6 +676,32 @@ impl Engine {
             .then(|| flows.last().map(|f| f.id))
             .flatten();
         Ok(FlowPage { flows, next_after })
+    }
+
+    /// The site map of the stored flows matching `filter`: hosts, or the
+    /// path tree of `host` under `under`, `depth` levels deep (at most
+    /// [`MAX_SITEMAP_DEPTH`]). See `oxytalon_store::sitemap` for the bounds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn site_map(
+        &self,
+        filter: &str,
+        host: Option<&str>,
+        under: &str,
+        depth: usize,
+        limit: usize,
+        after: Option<String>,
+        max_flows: usize,
+    ) -> Result<oxytalon_store::SiteMapPage, Error> {
+        let q = oxytalon_store::SiteMapQuery {
+            query: parse_query(filter)?,
+            host: host.map(str::to_string),
+            under: under.to_string(),
+            depth: depth.clamp(1, MAX_SITEMAP_DEPTH),
+            limit,
+            after,
+            max_flows,
+        };
+        self.reader().site_map(&q)
     }
 
     /// Whether flow `id` matches `query` (for filtered live tails).

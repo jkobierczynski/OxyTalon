@@ -1,4 +1,4 @@
-//! `oxytalon-desktop [--project DIR | --remote URL [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer]`
+//! `oxytalon-desktop [--project DIR | --remote URL [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder]`
 //!
 //! Opens DIR, or the remote project `ssh://[user@]host[:port]/path` (or
 //! `$OXYTALON_REMOTE`, `$OXYTALON_PROJECT`, or the most recent project),
@@ -29,9 +29,13 @@ fn main() -> eframe::Result {
                     view = v;
                 }
             }
+            "--version" | "-V" => {
+                println!("oxytalon-desktop {}", env!("OXYTALON_VERSION"));
+                return Ok(());
+            }
             "--help" | "-h" => {
                 println!(
-                    "oxytalon-desktop [--project DIR | --remote ssh://[user@]host[:port]/path [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer]"
+                    "oxytalon-desktop [--version] [--project DIR | --remote ssh://[user@]host[:port]/path [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder]"
                 );
                 return Ok(());
             }
@@ -44,7 +48,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 850.0])
             .with_min_inner_size([900.0, 600.0])
-            .with_title("OxyTalon"),
+            .with_title(concat!("OxyTalon ", env!("OXYTALON_VERSION"))),
         ..Default::default()
     };
     eframe::run_native(

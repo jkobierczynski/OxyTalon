@@ -47,6 +47,11 @@ service OxyTalon {
   // batch per call, so body search and the full-text index see them
   // decoded. Call again until `remaining` is 0; safe to interrupt.
   rpc ReindexFlows(ReindexFlowsRequest) returns (ReindexFlowsReply);
+  // The site map: recorded flows as a tree of hosts, then path segments,
+  // with counts, methods and status classes per node. Computed over the
+  // stored flows; bounded by `limit` nodes and the newest `max_flows`
+  // matching flows per level. Read-only.
+  rpc SiteMap(SiteMapRequest) returns (SiteMapReply);
 
   // Intercept queue. Off when the daemon starts. When on, requests (and
   // optionally responses) of flows matching the filter are held until
@@ -1052,6 +1057,68 @@ message ReindexFlowsReply {
   uint64 reindexed = 2;
   // Flows still waiting.
   uint64 remaining = 3;
+}
+message SiteMapRequest {
+  // Flow query narrowing the flows counted. Only fields SQL decides
+  // (host, path, method, status, ...); head and body search is
+  // INVALID_ARGUMENT.
+  string filter = 1;
+  // List this host's paths; empty lists the hosts.
+  string host = 2;
+  // List the children of this path (`/a/b`); empty is the root.
+  string under = 3;
+  // Levels returned below the starting point. 0 means 1; at most 16.
+  uint32 depth = 4;
+  // Nodes per reply, all levels together. 0 means 200; at most 2000.
+  uint32 limit = 5;
+  // First level only: continue after this name (the previous reply's
+  // next_after).
+  optional string after = 6;
+  // Newest matching flows counted per level. 0 means 100000; at most 1000000.
+  uint32 max_flows = 7;
+}
+message SiteMapReply {
+  // Pre-order: each node is followed by its children (`level` + 1).
+  repeated SiteNode nodes = 1;
+  // Set when the first level has more nodes: pass it as `after`.
+  optional string next_after = 2;
+  // The node limit stopped the walk below the first level.
+  bool truncated = 3;
+  // More flows matched than `max_flows`; older ones were not counted.
+  bool window_limited = 4;
+}
+message SiteNode {
+  // Lower case.
+  string host = 1;
+  // Empty for a host; `/a/b` for a folder; `/a/b/` for requests to the
+  // folder itself; the whole path for one without a leading `/` (`*`).
+  string path = 2;
+  // What to show: the host, a path segment, or `/` for the folder itself.
+  string name = 3;
+  // 0 for the first level of the reply.
+  uint32 level = 4;
+  uint64 flows = 5;
+  // Distinct methods seen (at most 16, sorted).
+  repeated string methods = 6;
+  uint64 status_1xx = 7;
+  uint64 status_2xx = 8;
+  uint64 status_3xx = 9;
+  uint64 status_4xx = 10;
+  uint64 status_5xx = 11;
+  // No response: refused, failed or unanswered.
+  uint64 no_response = 12;
+  // Refused by scope (the flow's error starts with `out of scope`).
+  uint64 refused = 13;
+  // Any error, refusals included.
+  uint64 errors = 14;
+  repeated uint32 ports = 15;
+  repeated string schemes = 16;
+  // There are deeper paths below this node.
+  bool has_children = 17;
+  // The newest flow of this node.
+  int64 last_id = 18;
+  // A flow query selecting this node's flows (for QueryFlows).
+  string query = 19;
 }
 message GetFlowReply { Flow flow = 1; }
 message Flow {

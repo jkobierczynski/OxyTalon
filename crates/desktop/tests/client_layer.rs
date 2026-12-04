@@ -942,3 +942,315 @@ fn fuzz_and_race_through_the_client_layer() {
     h.backend.close();
     h.backend.block_on(one.finish());
 }
+
+/// Scope editing as the Project view and the scope actions drive it:
+/// drafts validated before anything is sent, the working scope narrowing
+/// only, advice from `CheckScope` per layer, a new engagement as the only
+/// way to widen, and the site map over proxied and refused flows.
+#[test]
+fn scope_editing_and_site_map_through_the_client_layer() {
+    use oxytalon_desktop::client::CheckFor;
+    use oxytalon_desktop::scope::{Advice, RuleDraft, ScopeDraft, scope_change};
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    let mut raw_client = one.client.clone();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    // Validation happens before anything is sent, row by row, with the
+    // daemon's own parser.
+    let mut bad = ScopeDraft::default();
+    bad.allow.push(RuleDraft::host("a b.test"));
+    bad.allow.push(RuleDraft {
+        cidr: "10.0.0/8x".into(),
+        ..Default::default()
+    });
+    bad.allow.push(RuleDraft {
+        ports: "443".into(),
+        ..Default::default()
+    });
+    bad.deny.push(RuleDraft {
+        host: "x.test".into(),
+        ports: "99999".into(),
+        ..Default::default()
+    });
+    bad.deny.push(RuleDraft {
+        host: "x.test".into(),
+        path: "admin".into(),
+        ..Default::default()
+    });
+    bad.allow.push(RuleDraft::default());
+    let errs = bad.errors();
+    let rows: Vec<(bool, usize)> = errs.iter().map(|e| (e.allow, e.row)).collect();
+    assert_eq!(
+        rows,
+        [(true, 0), (true, 1), (true, 2), (false, 0), (false, 1)]
+    );
+    assert!(
+        errs[2].message.contains("needs a host or a cidr"),
+        "{}",
+        errs[2].message
+    );
+    assert!(errs[4].message.contains("start with /"));
+    assert!(bad.validate().is_err());
+    assert!(
+        ScopeDraft::default()
+            .validate()
+            .unwrap_err()
+            .contains("allow rule")
+    );
+    // Blank rows are dropped; ports split on commas and spaces.
+    let mut ok = ScopeDraft::default();
+    ok.allow.push(RuleDraft {
+        host: " *.Lab.test ".into(),
+        ports: "443, 8000-8100 8443".into(),
+        ..Default::default()
+    });
+    ok.allow.push(RuleDraft::default());
+    let s = ok.validate().unwrap();
+    assert_eq!(s.allow.len(), 1);
+    assert_eq!(s.allow[0].ports, ["443", "8000-8100", "8443"]);
+
+    // No engagement yet: the daemon refuses a working scope, and every
+    // address is refused by the engagement layer.
+    h.backend.set_working_scope(Some(s));
+    let err = h.wait("working scope error", |_, m| match m {
+        Msg::Error {
+            op: "SetWorkingScope",
+            err,
+        } => Some(err.clone()),
+        _ => None,
+    });
+    assert!(err.message.contains("open an engagement"), "{err}");
+    let check = |h: &mut Harness, host: &str| -> Advice {
+        h.backend
+            .check_scope(CheckFor::Host, host.into(), 443, None);
+        let host = host.to_string();
+        h.reply("scope check", |r| match r {
+            Reply::ScopeChecked(c) if c.host == host => Some(c.result.clone()),
+            _ => None,
+        })
+        .map(|r| Advice::from_check(&r))
+        .unwrap()
+    };
+    assert!(matches!(
+        check(&mut h, "127.0.0.1"),
+        Advice::NewEngagement { .. }
+    ));
+
+    // Open the engagement the way the dialog does: loopback by cidr.
+    let mut eng = ScopeDraft::default();
+    eng.allow_host("127.0.0.0/8");
+    // A cidr typed as a host is not a host pattern.
+    assert!(eng.validate().is_err());
+    let mut eng = ScopeDraft::default();
+    eng.allow.push(RuleDraft {
+        cidr: "127.0.0.0/8".into(),
+        ..Default::default()
+    });
+    h.backend
+        .new_engagement("labs".into(), eng.validate().unwrap());
+    let e = h.reply("engagement", |r| match r {
+        Reply::EngagementOpened(e) => Some(e.clone()),
+        _ => None,
+    });
+    assert_eq!(e.name, "labs");
+    assert!(matches!(check(&mut h, "127.0.0.2"), Advice::InScope));
+    assert!(matches!(
+        check(&mut h, "10.1.2.3"),
+        Advice::NewEngagement { .. }
+    ));
+
+    // Narrow with a working scope: 127.0.0.2 is now refused by the working
+    // layer, so the advice is to add it there.
+    let mut w = ScopeDraft::default();
+    assert!(w.allow_host("127.0.0.1"));
+    assert_eq!(w.allow[0].cidr, "127.0.0.1/32");
+    assert!(!w.allow_host("127.0.0.1"), "no duplicate rule");
+    h.backend.set_working_scope(Some(w.validate().unwrap()));
+    h.reply("working set", |r| {
+        matches!(r, Reply::WorkingScopeSet(Some(_))).then_some(())
+    });
+    assert!(matches!(check(&mut h, "127.0.0.1"), Advice::InScope));
+    assert!(matches!(
+        check(&mut h, "127.0.0.2"),
+        Advice::AddToWorking { .. }
+    ));
+    // "Add host to working scope".
+    w.allow_host("127.0.0.2");
+    h.backend.set_working_scope(Some(w.validate().unwrap()));
+    h.reply("working set", |r| {
+        matches!(r, Reply::WorkingScopeSet(Some(_))).then_some(())
+    });
+    assert!(matches!(check(&mut h, "127.0.0.2"), Advice::InScope));
+    // "Exclude from working scope": deny wins.
+    assert!(w.deny_host("127.0.0.2"));
+    h.backend.set_working_scope(Some(w.validate().unwrap()));
+    h.reply("working set", |r| {
+        matches!(r, Reply::WorkingScopeSet(Some(_))).then_some(())
+    });
+    assert!(matches!(
+        check(&mut h, "127.0.0.2"),
+        Advice::AddToWorking { .. }
+    ));
+    // Allowing it again drops the deny rule that names it.
+    assert!(w.allow_host("127.0.0.2"));
+    assert!(w.deny.is_empty());
+
+    // A working scope never widens: allowing 10.0.0.0/8 there leaves
+    // 10.1.2.3 refused by the engagement.
+    let mut wide = w.clone();
+    wide.allow.push(RuleDraft {
+        cidr: "10.0.0.0/8".into(),
+        ..Default::default()
+    });
+    h.backend.set_working_scope(Some(wide.validate().unwrap()));
+    h.reply("working set", |r| {
+        matches!(r, Reply::WorkingScopeSet(Some(_))).then_some(())
+    });
+    assert!(matches!(
+        check(&mut h, "10.1.2.3"),
+        Advice::NewEngagement { .. }
+    ));
+
+    // "New engagement with this host added": prefilled from the current
+    // engagement, the change shown, then confirmed.
+    h.backend.status();
+    let status = h.reply("status", |r| match r {
+        Reply::Status(s) => Some(s.clone()),
+        _ => None,
+    });
+    let current = status.scope.as_ref().unwrap().engagement.clone();
+    let mut next = ScopeDraft::from_pb(current.as_ref());
+    next.allow_host("10.1.2.3");
+    let next = next.validate().unwrap();
+    assert_eq!(
+        scope_change(current.as_ref(), &next),
+        ["+ allow 10.1.2.3/32"]
+    );
+    h.backend.new_engagement("labs + 10.1.2.3".into(), next);
+    h.reply("engagement", |r| {
+        matches!(r, Reply::EngagementOpened(e) if e.name == "labs + 10.1.2.3").then_some(())
+    });
+    // The engagement allows it now; the working scope (10.0.0.0/8) too.
+    assert!(matches!(check(&mut h, "10.1.2.3"), Advice::InScope));
+    h.backend.set_working_scope(None);
+    h.reply("working cleared", |r| {
+        matches!(r, Reply::WorkingScopeSet(None)).then_some(())
+    });
+
+    // Every change is on the record.
+    let audit = h
+        .backend
+        .block_on(raw_client.audit(pb::AuditRequest {
+            limit: 100,
+            verify: true,
+        }))
+        .unwrap()
+        .into_inner();
+    let actions: Vec<&str> = audit.entries.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(
+        actions.iter().filter(|a| **a == "engagement.new").count(),
+        2
+    );
+    assert!(
+        actions
+            .iter()
+            .filter(|a| **a == "scope.working.set")
+            .count()
+            >= 5
+    );
+
+    // The site map over proxied flows: three paths on 127.0.0.1 and one
+    // refused host.
+    let mut w = ScopeDraft::default();
+    w.allow_host("127.0.0.1");
+    h.backend.set_working_scope(Some(w.validate().unwrap()));
+    h.reply("working set", |r| {
+        matches!(r, Reply::WorkingScopeSet(Some(_))).then_some(())
+    });
+    h.backend.start_proxy("127.0.0.1:0".into());
+    let proxy = h.reply("proxy", |r| match r {
+        Reply::Proxy(p) if p.running => Some(p.listen.clone()),
+        _ => None,
+    });
+    let (port, _) = origin();
+    for path in ["/a/1", "/a/2?x=1", "/b", "/b"] {
+        get(&proxy, port, path);
+    }
+    // Refused by the working scope before anything is sent.
+    let mut s = TcpStream::connect(&proxy).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    write!(
+        s,
+        "GET http://127.0.0.2:{port}/secret HTTP/1.1\r\nHost: 127.0.0.2:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let _ = read_message(&mut s);
+    let mut recorded = 0;
+    h.wait("five flows", |_, m| {
+        if matches!(
+            m,
+            Msg::Event(pb::Event {
+                kind: Some(pb::event::Kind::FlowRecorded(_)),
+                ..
+            })
+        ) {
+            recorded += 1;
+        }
+        (recorded == 5).then_some(())
+    });
+    let key = |host: Option<&str>, under: &str| oxytalon_desktop::client::SiteMapKey {
+        generation: 1,
+        host: host.map(str::to_string),
+        under: under.into(),
+        after: None,
+    };
+    let site = |h: &mut Harness, k: oxytalon_desktop::client::SiteMapKey, filter: &str| {
+        h.backend.site_map(k.clone(), filter.into(), 1, 0);
+        h.reply("site map", |r| match r {
+            Reply::SiteMap(got, page) if *got == k => Some((**page).clone()),
+            _ => None,
+        })
+    };
+    let hosts = site(&mut h, key(None, ""), "").unwrap();
+    let names: Vec<&str> = hosts.nodes.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names, ["127.0.0.1", "127.0.0.2"]);
+    assert_eq!(hosts.nodes[0].flows, 4);
+    assert_eq!(hosts.nodes[0].status_2xx, 4);
+    assert_eq!((hosts.nodes[1].flows, hosts.nodes[1].refused), (1, 1));
+    let top = site(&mut h, key(Some("127.0.0.1"), ""), "").unwrap();
+    let names: Vec<(&str, u64, bool)> = top
+        .nodes
+        .iter()
+        .map(|n| (n.name.as_str(), n.flows, n.has_children))
+        .collect();
+    assert_eq!(names, [("a", 2, true), ("b", 2, false)]);
+    // A node's query is what the History filter gets.
+    h.history.reset(&top.nodes[0].query, false);
+    h.wait("node flows", |h, _| (h.history.len() == 2).then_some(()));
+    let a = site(&mut h, key(Some("127.0.0.1"), "/a"), "").unwrap();
+    assert_eq!(
+        a.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+        ["1", "2"]
+    );
+    // A body search is not a site map filter: the error comes back with
+    // the request it answers.
+    let err = site(&mut h, key(None, ""), "resp.body~ok").unwrap_err();
+    assert_eq!(err.code, "invalid_argument");
+}

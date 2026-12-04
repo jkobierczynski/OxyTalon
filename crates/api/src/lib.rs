@@ -521,6 +521,27 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn site_map(
+        &self,
+        req: Request<pb::SiteMapRequest>,
+    ) -> Result<Response<pb::SiteMapReply>, Status> {
+        let r = req.into_inner();
+        let page = blocking(&self.engine, move |e| {
+            let host = (!r.host.trim().is_empty()).then_some(r.host.as_str());
+            e.site_map(
+                &r.filter,
+                host,
+                &r.under,
+                r.depth as usize,
+                r.limit as usize,
+                r.after.clone(),
+                r.max_flows as usize,
+            )
+        })
+        .await?;
+        Ok(Response::new(convert::site_map_to_pb(page)))
+    }
+
     async fn get_intercept(
         &self,
         _req: Request<pb::GetInterceptRequest>,

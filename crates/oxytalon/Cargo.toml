@@ -12,6 +12,7 @@ anyhow.workspace = true
 clap.workspace = true
 oxytalon-api.workspace = true
 oxytalon-browser.workspace = true
+oxytalon-codec.workspace = true
 oxytalon-core.workspace = true
 oxytalon-mcp.workspace = true
 oxytalon-model.workspace = true

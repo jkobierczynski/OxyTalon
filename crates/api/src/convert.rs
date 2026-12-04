@@ -235,6 +235,39 @@ pub fn flow_page_to_pb(p: FlowPage) -> pb::QueryFlowsReply {
     }
 }
 
+pub fn site_map_to_pb(p: oxytalon_core::SiteMapPage) -> pb::SiteMapReply {
+    pb::SiteMapReply {
+        nodes: p
+            .nodes
+            .into_iter()
+            .map(|n| pb::SiteNode {
+                host: n.host,
+                path: n.path,
+                name: n.name,
+                level: n.level,
+                flows: n.flows,
+                methods: n.methods,
+                status_1xx: n.status.s1xx,
+                status_2xx: n.status.s2xx,
+                status_3xx: n.status.s3xx,
+                status_4xx: n.status.s4xx,
+                status_5xx: n.status.s5xx,
+                no_response: n.status.none,
+                refused: n.refused,
+                errors: n.errors,
+                ports: n.ports.into_iter().map(u32::from).collect(),
+                schemes: n.schemes,
+                has_children: n.has_children,
+                last_id: n.last_id,
+                query: n.query,
+            })
+            .collect(),
+        next_after: p.next_after,
+        truncated: p.truncated,
+        window_limited: p.window_limited,
+    }
+}
+
 pub fn flow_summary_to_pb(f: FlowSummary) -> pb::FlowSummary {
     pb::FlowSummary {
         id: f.id,
