@@ -597,6 +597,11 @@ message Finding {
   optional int64 last_flow_id = 23;
   int64 created_ms = 24;
   int64 updated_ms = 25;
+  // The ZAP alert it is a port of ("10035-1"), when the check is a ZAP port.
+  optional string zap_alert = 26;
+  optional uint32 cwe = 27;
+  optional uint32 wasc = 28;
+  repeated string references = 29;
 }
 message Occurrence {
   int64 flow_id = 1;
@@ -629,6 +634,13 @@ message CheckInfo {
   // "builtin" (later also declarative checks and plugins).
   string source = 9;
   bool enabled = 10;
+  // The ZAP passive scan rules (plugin ids) it is a port of, main one first;
+  // empty for OxyTalon's own checks.
+  repeated uint32 zap_ids = 11;
+  // Of its main issue.
+  optional uint32 cwe = 12;
+  optional uint32 wasc = 13;
+  repeated string references = 14;
 }
 message ListChecksRequest {}
 message ListChecksReply { repeated CheckInfo checks = 1; }

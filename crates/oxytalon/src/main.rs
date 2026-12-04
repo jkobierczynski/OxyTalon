@@ -2012,6 +2012,10 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
                 if let Some(p) = &f.param {
                     s.push_str(&format!("  parameter: {p}\n"));
                 }
+                let class = classification(f.zap_alert.as_deref(), f.cwe, f.wasc);
+                if !class.is_empty() {
+                    s.push_str(&format!("  classification: {class}\n"));
+                }
                 s.push_str(&format!(
                     "  occurrences: {} (flows {}-{}), per {}\n\n{}\n\nRemediation: {}\n",
                     f.occurrences,
@@ -2021,6 +2025,9 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
                     f.description,
                     f.remediation
                 ));
+                if !f.references.is_empty() {
+                    s.push_str(&format!("\nReferences:\n  {}\n", f.references.join("\n  ")));
+                }
                 if let Some(e) = &f.evidence {
                     s.push_str(&format!("\nEvidence: {}\n", human_evidence(e)));
                 }
@@ -2070,17 +2077,21 @@ async fn checks(cmd: ChecksCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                 .map_err(st)?
                 .into_inner();
             out.ok(&r, || {
-                r.checks
-                    .iter()
-                    .map(|k| {
+                let header = format!(
+                    "{:<32} {:<12} {:<8} {:<8} NAME",
+                    "ID", "ZAP", "STATE", "SEVERITY"
+                );
+                std::iter::once(header)
+                    .chain(r.checks.iter().map(|k| {
                         format!(
-                            "{:<24} {:<8} {:<8} {}",
+                            "{:<32} {:<12} {:<8} {:<8} {}",
                             k.id,
+                            zap_ids(&k.zap_ids),
                             if k.enabled { "enabled" } else { "disabled" },
                             k.severity,
                             k.name
                         )
-                    })
+                    }))
                     .collect::<Vec<_>>()
                     .join("\n")
             });
@@ -2097,18 +2108,30 @@ async fn checks(cmd: ChecksCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                 .find(|k| k.id == id)
                 .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("no check {id:?}")))?;
             out.ok(&k, || {
-                format!(
-                    "{} ({}): {}\n  severity {}, confidence {}, one finding per {}\n\n{}\n\nChecked: {}\n\nRemediation: {}",
+                let mut s = format!(
+                    "{} ({}): {}\n  severity {}, confidence {}, one finding per {}\n",
                     k.id,
                     if k.enabled { "enabled" } else { "disabled" },
                     k.name,
                     k.severity,
                     k.confidence,
                     k.dedup,
-                    k.description,
-                    k.docs,
-                    k.remediation
-                )
+                );
+                if !k.zap_ids.is_empty() {
+                    s.push_str(&format!("  ZAP rule {}\n", zap_ids(&k.zap_ids)));
+                }
+                let class = classification(None, k.cwe, k.wasc);
+                if !class.is_empty() {
+                    s.push_str(&format!("  {class}\n"));
+                }
+                s.push_str(&format!(
+                    "\n{}\n\nChecked: {}\n\nRemediation: {}",
+                    k.description, k.docs, k.remediation
+                ));
+                if !k.references.is_empty() {
+                    s.push_str(&format!("\n\nReferences:\n  {}", k.references.join("\n  ")));
+                }
+                s
             });
         }
         ChecksCmd::Enable { id } => {
@@ -2121,6 +2144,29 @@ async fn checks(cmd: ChecksCmd, c: &mut Client, out: &Output) -> Result<(), Erro
         }
     }
     Ok(())
+}
+
+/// ZAP plugin ids as listed (`10038,10055`), `-` for none.
+fn zap_ids(ids: &[u32]) -> String {
+    if ids.is_empty() {
+        return "-".into();
+    }
+    ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+}
+
+/// `ZAP alert 10035-1, CWE-319, WASC-15`, the parts that are known.
+fn classification(zap_alert: Option<&str>, cwe: Option<u32>, wasc: Option<u32>) -> String {
+    let mut parts = Vec::new();
+    if let Some(a) = zap_alert {
+        parts.push(format!("ZAP alert {a}"));
+    }
+    if let Some(c) = cwe {
+        parts.push(format!("CWE-{c}"));
+    }
+    if let Some(w) = wasc {
+        parts.push(format!("WASC-{w}"));
+    }
+    parts.join(", ")
 }
 
 fn human_passive(s: &pb::PassiveScanStatusReply) -> String {

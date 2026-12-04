@@ -485,6 +485,28 @@ impl App {
         ui.strong("Remediation");
         ui.label(&f.remediation);
         ui.add_space(6.0);
+        let mut class = Vec::new();
+        if let Some(a) = &f.zap_alert {
+            class.push(format!("ZAP alert {a}"));
+        }
+        if let Some(c) = f.cwe {
+            class.push(format!("CWE-{c}"));
+        }
+        if let Some(w) = f.wasc {
+            class.push(format!("WASC-{w}"));
+        }
+        if !class.is_empty() {
+            ui.label(RichText::new(class.join(", ")).weak());
+        }
+        if !f.references.is_empty() {
+            ui.strong("References");
+            for r in &f.references {
+                // Shown as text: the link targets come from the check, but
+                // opening them is the user's call.
+                ui.label(RichText::new(r).monospace().weak());
+            }
+        }
+        ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!(
                 "Flows ({}{})",

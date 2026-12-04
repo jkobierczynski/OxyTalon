@@ -8,7 +8,8 @@ pub mod target;
 
 pub use error::{Error, ErrorCode};
 pub use finding::{
-    Confidence, Dedup, EVIDENCE_MAX, Evidence, FindingStatus, Issue, Location, Severity, clip,
+    Confidence, Dedup, EVIDENCE_MAX, Evidence, FindingStatus, Issue, Location, Severity, Taxonomy,
+    clip,
 };
 pub use flow::{CapturedMessage, FlowId, HookEvent, HttpVersion, NewFlow, Scheme, TlsInfo};
 pub use scope::{

@@ -15,16 +15,24 @@
 //! further implementations of [`Check`], built from data at load time,
 //! with their own `CheckInfo` (id, texts, defaults). Nothing in the engine,
 //! the store or the API depends on a check being built in.
+//!
+//! Most built-in checks are ports of OWASP ZAP's passive scan rules
+//! ([`zap`]); their [`CheckInfo::zap_ids`] name the ZAP plugin ids.
 
 use std::net::IpAddr;
+use std::sync::OnceLock;
 
 use oxytalon_model::{
-    Confidence, Dedup, EVIDENCE_MAX, Evidence, Issue, Location, Scheme, Severity, clip,
+    Confidence, Dedup, EVIDENCE_MAX, Evidence, Issue, Location, Scheme, Severity, Taxonomy, clip,
 };
 
 pub mod checks;
 pub mod redact;
 pub mod report;
+pub mod zap;
+
+#[cfg(test)]
+mod catalog;
 
 /// Decoded bodies longer than this are checked up to this length.
 pub const SCAN_BODY_MAX: usize = 1 << 20;
@@ -55,6 +63,13 @@ pub struct CheckInfo {
     /// What exactly is checked, and when it is not raised.
     pub docs: String,
     pub source: CheckSource,
+    /// The ZAP passive scan rules (plugin ids) this check is a port of,
+    /// main one first; empty for OxyTalon's own checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zap_ids: Vec<u32>,
+    /// CWE, WASC and references of its main issue (`zap_alert` unset).
+    #[serde(default, skip_serializing_if = "Taxonomy::is_empty")]
+    pub taxonomy: Taxonomy,
 }
 
 impl CheckInfo {
@@ -70,6 +85,7 @@ impl CheckInfo {
             description: self.description.clone(),
             remediation: self.remediation.clone(),
             evidence,
+            taxonomy: self.taxonomy.clone(),
         }
     }
 }
@@ -206,6 +222,23 @@ pub struct Exchange<'a> {
     pub status: u16,
     pub request: Message<'a>,
     pub response: Message<'a>,
+    /// Values computed once per exchange and shared by the checks.
+    pub cache: ExchangeCache<'a>,
+}
+
+/// Per-exchange values the checks share (built on first use).
+#[derive(Debug, Clone, Default)]
+pub struct ExchangeCache<'a> {
+    zap: OnceLock<zap::Message<'a>>,
+}
+
+impl<'a> Exchange<'a> {
+    /// The exchange as the ported ZAP rules see it.
+    pub fn zap_message(&self) -> &zap::Message<'a> {
+        self.cache
+            .zap
+            .get_or_init(|| zap::Message::from_exchange(self))
+    }
 }
 
 impl Exchange<'_> {
@@ -356,6 +389,7 @@ pub(crate) mod testing {
                 status,
                 request: Message::new(&self.req_head, &self.req_body),
                 response,
+                cache: Default::default(),
             }
         }
 

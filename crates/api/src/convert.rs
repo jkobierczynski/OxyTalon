@@ -966,6 +966,10 @@ pub fn finding_to_pb(f: Finding) -> pb::Finding {
         last_flow_id: f.last_flow_id,
         created_ms: f.created_ms,
         updated_ms: f.updated_ms,
+        zap_alert: f.taxonomy.zap_alert,
+        cwe: f.taxonomy.cwe,
+        wasc: f.taxonomy.wasc,
+        references: f.taxonomy.references,
     }
 }
 
@@ -1008,6 +1012,10 @@ pub fn check_to_pb(c: CheckView) -> pb::CheckInfo {
         remediation: c.info.remediation,
         docs: c.info.docs,
         enabled: c.enabled,
+        zap_ids: c.info.zap_ids,
+        cwe: c.info.taxonomy.cwe,
+        wasc: c.info.taxonomy.wasc,
+        references: c.info.taxonomy.references,
     }
 }
 

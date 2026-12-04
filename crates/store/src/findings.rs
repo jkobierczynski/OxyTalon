@@ -5,6 +5,7 @@
 
 use oxytalon_model::{
     Confidence, Dedup, Error, ErrorCode, Evidence, FindingStatus, Issue, Origin, Scheme, Severity,
+    Taxonomy,
 };
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
@@ -58,6 +59,15 @@ CREATE TABLE scan_state (
 );
 "#;
 
+/// Migration 10: classification of a finding (ZAP alert, CWE, WASC,
+/// references), from the issue that created it. Older findings have none.
+pub(crate) const TAXONOMY_MIGRATION: &str = r#"
+ALTER TABLE findings ADD COLUMN zap_alert TEXT;
+ALTER TABLE findings ADD COLUMN cwe INTEGER;
+ALTER TABLE findings ADD COLUMN wasc INTEGER;
+ALTER TABLE findings ADD COLUMN references_json TEXT;
+"#;
+
 /// Occurrences that keep their own evidence; later ones are counted and
 /// linked to their flow only, so a noisy site does not grow the database.
 pub const OCCURRENCE_EVIDENCE_MAX: i64 = 20;
@@ -88,6 +98,9 @@ pub struct Finding {
     pub remediation: String,
     /// Evidence of the first occurrence.
     pub evidence: Evidence,
+    /// CWE, WASC, references and the ZAP alert, of the first occurrence.
+    #[serde(flatten)]
+    pub taxonomy: Taxonomy,
     pub status: FindingStatus,
     pub status_by: Option<String>,
     pub status_ms: Option<i64>,
@@ -176,18 +189,31 @@ pub struct FindingCounts {
     pub open: u64,
 }
 
+/// Check, host, path (empty for host-wide checks) and parameter, joined by
+/// `\x1f`; for a further alert of a ZAP rule (`10035-1`) its ref follows,
+/// so two alerts of one check on one parameter stay two findings.
 fn dedup_key(issue: &Issue, host: &str, path: &str) -> String {
     let path = match issue.dedup {
         Dedup::Host => "",
         Dedup::Path => path,
     };
-    format!(
+    let mut key = format!(
         "{}\u{1f}{}\u{1f}{}\u{1f}{}",
         issue.check_id,
         host.to_ascii_lowercase(),
         path,
         issue.param.as_deref().unwrap_or("")
-    )
+    );
+    if let Some(alert) = issue
+        .taxonomy
+        .zap_alert
+        .as_deref()
+        .filter(|a| a.contains('-'))
+    {
+        key.push('\u{1f}');
+        key.push_str(alert);
+    }
+    key
 }
 
 pub fn url_of(scheme: Scheme, host: &str, port: u16, path: &str) -> String {
@@ -220,7 +246,8 @@ fn parse_enum<T: serde::de::DeserializeOwned>(s: &str, what: &str) -> rusqlite::
 
 const COLS: &str = "id, dedup_key, check_id, title, severity, confidence, scheme, host, port, path, \
     param, url, description, remediation, evidence_json, status, status_by, status_ms, status_note, \
-    raised_by, occurrences, first_flow_id, last_flow_id, created_ms, updated_ms";
+    raised_by, occurrences, first_flow_id, last_flow_id, created_ms, updated_ms, zap_alert, cwe, wasc, \
+    references_json";
 
 fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
     let key: String = r.get(1)?;
@@ -262,6 +289,15 @@ fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
         last_flow_id: r.get(22)?,
         created_ms: r.get(23)?,
         updated_ms: r.get(24)?,
+        taxonomy: Taxonomy {
+            zap_alert: r.get(25)?,
+            cwe: r.get(26)?,
+            wasc: r.get(27)?,
+            references: r
+                .get::<_, Option<String>>(28)?
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_default(),
+        },
     })
 }
 
@@ -301,9 +337,10 @@ impl Store {
                     tx.execute(
                         "INSERT INTO findings (dedup_key, check_id, title, severity, severity_rank,
                             confidence, scheme, host, port, path, param, url, description,
-                            remediation, evidence_json, raised_by, created_ms, updated_ms)
+                            remediation, evidence_json, raised_by, created_ms, updated_ms,
+                            zap_alert, cwe, wasc, references_json)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                            ?16, ?17, ?17)",
+                            ?16, ?17, ?17, ?18, ?19, ?20, ?21)",
                         params![
                             key,
                             issue.check_id,
@@ -322,6 +359,12 @@ impl Store {
                             evidence_json,
                             raised_by.to_string(),
                             now,
+                            issue.taxonomy.zap_alert,
+                            issue.taxonomy.cwe,
+                            issue.taxonomy.wasc,
+                            (!issue.taxonomy.references.is_empty())
+                                .then(|| to_json(&issue.taxonomy.references))
+                                .transpose()?,
                         ],
                     )
                     .map_err(db_err)?;
@@ -619,6 +662,7 @@ mod tests {
                 end: Some(4),
                 excerpt: "HTTP".into(),
             },
+            taxonomy: Taxonomy::default(),
         }
     }
 
@@ -631,6 +675,47 @@ mod tests {
             path,
             started_ms: now_ms(),
         }
+    }
+
+    #[test]
+    fn taxonomy_is_kept_and_further_zap_alerts_are_findings_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let with = |alert: &str| {
+            let mut i = issue("hsts", Dedup::Host, None);
+            i.taxonomy = Taxonomy {
+                zap_alert: Some(alert.into()),
+                cwe: Some(319),
+                wasc: Some(15),
+                references: vec!["https://example.test/hsts".into()],
+            };
+            i
+        };
+        s.record_issues(
+            &flow(1, "acme.test", "/"),
+            &[with("10035-1"), with("10035-2"), with("10035-2")],
+            &Origin::System,
+        )
+        .unwrap();
+        // The main alert of a rule keeps the key of a check without alerts.
+        s.record_issues(
+            &flow(2, "acme.test", "/"),
+            &[with("10035"), issue("hsts", Dedup::Host, None)],
+            &Origin::System,
+        )
+        .unwrap();
+        let all = s.findings(&FindingFilter::default()).unwrap();
+        let alerts: Vec<_> = all
+            .iter()
+            .map(|f| f.taxonomy.zap_alert.as_deref())
+            .collect();
+        assert_eq!(alerts, [Some("10035-1"), Some("10035-2"), Some("10035")]);
+        let f = &s.finding(all[0].id).unwrap().finding;
+        assert_eq!((f.taxonomy.cwe, f.taxonomy.wasc), (Some(319), Some(15)));
+        assert_eq!(f.taxonomy.references, ["https://example.test/hsts"]);
+        let json = serde_json::to_value(f).unwrap();
+        assert_eq!(json["zap_alert"], "10035-1");
+        assert_eq!(json["cwe"], 319);
     }
 
     #[test]

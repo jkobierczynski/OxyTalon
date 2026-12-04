@@ -6,7 +6,9 @@ use super::Def;
 use crate::redact::{find_jwts, find_secrets, redact_value};
 use crate::{CheckInfo, Exchange, evidence};
 
-pub(crate) const DEFS: &[Def] = &[Def {
+/// Kept for what the ZAP port of check `sensitive-url` does not cover (see
+/// `checks::extra`).
+pub(crate) const SENSITIVE_URL: Def = Def {
     id: "sensitive-url",
     name: "Credential or token in the URL",
     severity: Severity::Low,
@@ -16,7 +18,7 @@ pub(crate) const DEFS: &[Def] = &[Def {
     remediation: "Send credentials and tokens in headers (Authorization) or the request body, and session ids in cookies; keep URLs free of secrets.",
     docs: "Checks the request target of every scanned flow. Raised for query parameters with a non-empty value whose name is a credential or token name (`token`, `access_token`, `id_token`, `refresh_token`, `auth_token`, `api_key`, `apikey`, `access_key`, `private_key`, `secret`, `client_secret`, `password`, `passwd`, `pwd`, `session_id`, `sessionid`, `session_token`, `sid`, `jsessionid`, `phpsessid`, `auth`, `jwt`; case and `-`/`_` ignored), for any parameter whose value is a JWT or a known key format, and for `;jsessionid=` in the path. The evidence shows the name and a redacted value. One finding per path and parameter name.",
     run: sensitive_url,
-}];
+};
 
 const NAMES: &[&str] = &[
     "token",
@@ -40,6 +42,15 @@ const NAMES: &[&str] = &[
     "auth",
     "jwt",
 ];
+
+/// Session id names, which the `session-id-in-url` check (ZAP rule 3)
+/// reports.
+pub(crate) fn is_session_name(name: &str) -> bool {
+    matches!(
+        normalise(name).as_str(),
+        "sessionid" | "sid" | "jsessionid" | "phpsessid" | "sessiontoken"
+    )
+}
 
 fn normalise(name: &str) -> String {
     name.chars()
@@ -127,32 +138,41 @@ mod tests {
         let secret = "s3cr3t-value-0123456789";
         let i = run(&format!("/cb?state=1&access_token={secret}&Api-Key=abc"));
         let params: Vec<_> = i.iter().map(|i| i.param.as_deref().unwrap()).collect();
+        // ZAP 10024 by name (contains "token"), OxyTalon's name list.
         assert_eq!(params, ["access_token", "api-key"]);
+        assert_eq!(i[0].taxonomy.zap_alert.as_deref(), Some("10024"));
+        assert_eq!(i[1].taxonomy.zap_alert, None);
+        for issue in &i {
+            assert!(
+                !issue.evidence.excerpt.contains(secret),
+                "{}",
+                issue.evidence.excerpt
+            );
+        }
         assert!(
-            !i[0].evidence.excerpt.contains(secret),
-            "{}",
-            i[0].evidence.excerpt
-        );
-        assert!(
-            i[0].evidence
+            i[1].evidence
                 .excerpt
-                .contains("access_token=s3...[redacted, 23 chars]"),
+                .contains("Api-Key=...[redacted, 3 chars]"),
             "{}",
-            i[0].evidence.excerpt
+            i[1].evidence.excerpt
         );
+        // OxyTalon: a JWT as the value of any parameter.
         let jwt = run("/x?next=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc");
         assert_eq!(jwt[0].param.as_deref(), Some("next"));
-        let path = run("/app;jsessionid=ABCDEF0123456789?x=1");
-        assert_eq!(path[0].param.as_deref(), Some("jsessionid"));
-        let session = run("/account?session_token=abc123def456&AccessKey=k");
-        let params: Vec<_> = session
-            .iter()
-            .map(|i| i.param.as_deref().unwrap())
-            .collect();
-        assert_eq!(params, ["session_token", "accesskey"]);
-        assert!(!path[0].evidence.excerpt.contains("ABCDEF0123456789"));
-        // Negative: empty values, harmless names, no query.
-        assert!(run("/search?q=token&page=2&token=").is_empty());
+        assert!(!jwt[0].evidence.excerpt.contains("eyJzdWIi"));
+        // ZAP: an email address in a value, shown redacted.
+        let mail = run("/x?to=someone.long@example.com");
+        assert_eq!(mail.len(), 1);
+        assert!(
+            !mail[0].evidence.excerpt.contains("someone.long"),
+            "{}",
+            mail[0].evidence.excerpt
+        );
+        // Session ids are the session-id-in-url check's (ZAP rule 3).
+        assert!(run("/app;jsessionid=ABCDEF0123456789?x=1").is_empty());
+        assert!(run("/x?sid=abcdef0123456789").is_empty());
+        // Negative: harmless names, no query.
+        assert!(run("/search?q=shoes&page=2").is_empty());
         assert!(run("/").is_empty());
     }
 }

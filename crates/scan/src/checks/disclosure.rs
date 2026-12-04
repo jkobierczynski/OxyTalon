@@ -12,17 +12,6 @@ use crate::{CheckInfo, Exchange, header_evidence, match_evidence};
 
 pub(crate) const DEFS: &[Def] = &[
     Def {
-        id: "server-banner",
-        name: "Server or framework version disclosed",
-        severity: Severity::Low,
-        confidence: Confidence::High,
-        dedup: Dedup::Host,
-        description: "A response header names the server software or framework, often with its version. This tells an attacker which known vulnerabilities to try.",
-        remediation: "Remove X-Powered-By, X-AspNet-Version, X-AspNetMvc-Version and X-Generator, and reduce Server to a product name without version (for example `server_tokens off` in nginx, `ServerTokens Prod` in Apache).",
-        docs: "Checks the response headers Server, X-Powered-By, X-AspNet-Version, X-AspNetMvc-Version, X-Generator and X-Runtime-Version. Low when the value contains a version number, info otherwise (Server without a version is not raised). One finding per host and header.",
-        run: banner,
-    },
-    Def {
         id: "stack-trace",
         name: "Stack trace or error detail in response",
         severity: Severity::Low,
@@ -44,18 +33,34 @@ pub(crate) const DEFS: &[Def] = &[
         docs: "Looks in the decoded response body for the debug pages of Django (`DEBUG = True`), Werkzeug, Laravel/Ignition (Whoops), Rails, ASP.NET (yellow screen `Server Error in '/' Application`), Symfony's profiler toolbar and phpinfo(). The parameter is the framework. One finding per path and framework.",
         run: debug_page,
     },
-    Def {
-        id: "internal-ip",
-        name: "Private IP address disclosed",
-        severity: Severity::Low,
-        confidence: Confidence::Medium,
-        dedup: Dedup::Path,
-        description: "The response contains a private (RFC 1918) IPv4 address, which reveals internal network layout to an outside client.",
-        remediation: "Remove internal addresses from headers (Via, X-Backend-Server, Location) and bodies; check proxies and error pages.",
-        docs: "Looks in response headers and the decoded body for 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16 addresses that are not part of a longer dotted number (a version string). Not raised when the target itself is at a private address (an internal application naturally shows internal addresses). One finding per path.",
-        run: internal_ip,
-    },
 ];
+/// Kept for what the ZAP port of check `server-banner` does not cover (see
+/// `checks::extra`).
+pub(crate) const BANNER: Def = Def {
+    id: "server-banner",
+    name: "Server or framework version disclosed",
+    severity: Severity::Low,
+    confidence: Confidence::High,
+    dedup: Dedup::Host,
+    description: "A response header names the server software or framework, often with its version. This tells an attacker which known vulnerabilities to try.",
+    remediation: "Remove X-Powered-By, X-AspNet-Version, X-AspNetMvc-Version and X-Generator, and reduce Server to a product name without version (for example `server_tokens off` in nginx, `ServerTokens Prod` in Apache).",
+    docs: "Checks the response headers Server, X-Powered-By, X-AspNet-Version, X-AspNetMvc-Version, X-Generator and X-Runtime-Version. Low when the value contains a version number, info otherwise (Server without a version is not raised). One finding per host and header.",
+    run: banner,
+};
+
+/// Kept for what the ZAP port of check `internal-ip` does not cover (see
+/// `checks::extra`).
+pub(crate) const INTERNAL_IP: Def = Def {
+    id: "internal-ip",
+    name: "Private IP address disclosed",
+    severity: Severity::Low,
+    confidence: Confidence::Medium,
+    dedup: Dedup::Path,
+    description: "The response contains a private (RFC 1918) IPv4 address, which reveals internal network layout to an outside client.",
+    remediation: "Remove internal addresses from headers (Via, X-Backend-Server, Location) and bodies; check proxies and error pages.",
+    docs: "Looks in response headers and the decoded body for 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16 addresses that are not part of a longer dotted number (a version string). Not raised when the target itself is at a private address (an internal application naturally shows internal addresses). One finding per path.",
+    run: internal_ip,
+};
 
 const BANNERS: &[&str] = &[
     "server",
@@ -201,7 +206,7 @@ fn debug_page(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
     }
 }
 
-fn private_v4(ip: Ipv4Addr) -> bool {
+pub(crate) fn private_v4(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
     o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168)
 }
@@ -262,24 +267,26 @@ mod tests {
 
     #[test]
     fn banner() {
+        // ZAP 10036 judges Server; X-Powered-By is the x-powered-by check.
         let f = https(
-            "HTTP/1.1 200 OK\nServer: Apache/2.4.41 (Ubuntu)\nX-Powered-By: Express",
+            "HTTP/1.1 200 OK\nServer: Apache/2.4.41 (Ubuntu)\nX-Powered-By: Express\nX-Generator: Drupal 10",
             "",
         );
         let i = f.run("server-banner");
-        assert_eq!(i.len(), 2);
-        assert_eq!(
-            (i[0].param.as_deref(), i[0].severity),
-            (Some("server"), Severity::Low)
-        );
+        assert_eq!(i.len(), 2, "{i:?}");
+        assert_eq!(i[0].taxonomy.zap_alert.as_deref(), Some("10036-2"));
+        assert_eq!(i[0].severity, Severity::Low);
+        assert!(i[0].evidence.excerpt.contains("Apache/2.4.41"));
         assert_eq!(
             (i[1].param.as_deref(), i[1].severity),
-            (Some("x-powered-by"), Severity::Info)
+            (Some("x-generator"), Severity::Low)
         );
+        assert_eq!(f.run("x-powered-by").len(), 1);
+        // ZAP raises a Server header without a version at info.
+        let plain = https("HTTP/1.1 200 OK\nServer: nginx", "").run("server-banner");
         assert!(
-            https("HTTP/1.1 200 OK\nServer: nginx", "")
-                .run("server-banner")
-                .is_empty()
+            plain.iter().all(|i| i.severity == Severity::Info),
+            "{plain:?}"
         );
         assert!(https("HTTP/1.1 200 OK", "").run("server-banner").is_empty());
     }
@@ -357,29 +364,33 @@ mod tests {
 
     #[test]
     fn internal_ips() {
+        // OxyTalon: in a response header.
         let i = https("HTTP/1.1 200 OK\nX-Backend: 10.1.2.3:8080", "").run("internal-ip");
         assert_eq!(i.len(), 1);
         assert!(i[0].title.contains("10.1.2.3"));
-        let body = https("HTTP/1.1 200 OK", "<!-- upstream 192.168.10.20 -->").run("internal-ip");
+        // ZAP 2: in the body.
+        let body = https(
+            "HTTP/1.1 200 OK\nContent-Type: text/html",
+            "<!-- upstream 192.168.10.20 -->",
+        )
+        .run("internal-ip");
+        assert_eq!(body.len(), 1);
+        assert_eq!(body[0].taxonomy.zap_alert.as_deref(), Some("2"));
         assert_eq!(
             body[0].evidence.location,
             oxytalon_model::Location::ResponseBody
         );
         assert!(body[0].evidence.excerpt.contains("192.168.10.20"));
-        for b in [
-            "version 1.10.0.1.2",
-            "8.8.8.8",
-            "172.32.0.1",
-            "10.0.0.256",
-            "v10.2.3.4.5",
-        ] {
+        for b in ["version 1.10.0.1.2", "8.8.8.8", "172.32.0.1", "10.0.0.256"] {
             assert!(
-                https("HTTP/1.1 200 OK", b).run("internal-ip").is_empty(),
+                https("HTTP/1.1 200 OK\nContent-Type: text/plain", b)
+                    .run("internal-ip")
+                    .is_empty(),
                 "{b}"
             );
         }
         // An internal target naturally shows internal addresses.
-        let mut f = https("HTTP/1.1 200 OK", "10.1.2.3");
+        let mut f = https("HTTP/1.1 200 OK\nX-Backend: 10.1.2.3", "10.1.2.3");
         f.ip = Some("10.9.9.9".parse().unwrap());
         assert!(f.run("internal-ip").is_empty());
     }

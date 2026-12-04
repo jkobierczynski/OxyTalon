@@ -195,6 +195,31 @@ pub struct Issue {
     pub description: String,
     pub remediation: String,
     pub evidence: Evidence,
+    /// CWE, WASC, references and the ZAP alert it is a port of.
+    #[serde(default, skip_serializing_if = "Taxonomy::is_empty")]
+    pub taxonomy: Taxonomy,
+}
+
+/// How an issue is classified, and where to read more.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Taxonomy {
+    /// The ZAP alert (`10020`, `10020-1`) when the check is a port of a ZAP
+    /// rule. Part of the de-duplication key when it names a further alert
+    /// of a rule (it has a `-`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zap_alert: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwe: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasc: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
+}
+
+impl Taxonomy {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 /// Cut `s` to at most `max` bytes on a character boundary, marking the cut.

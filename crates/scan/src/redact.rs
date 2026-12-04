@@ -90,11 +90,22 @@ const KINDS: &[SecretKind] = &[
 /// JSON Web Tokens: header and payload are base64url JSON objects.
 const JWT: &str = r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*";
 
+/// Values that are not secrets to report but must not be shown in the clear
+/// in an excerpt, other info or a report: crypt-format password hashes,
+/// session ids (by parameter name; the name is kept) and card numbers
+/// (Luhn-checked).
+const HASH: &str = r"\$(?:2[abxy]?|1|5|6|apr1|md5)\$[./A-Za-z0-9$]{8,}";
+const SESSION: &str = r"(?i)\b((?:jsessionid|phpsessid|aspsessionid[a-z]*|asp\.net_sessionid|sessionid|session_id|sessid|sid|cfid|cftoken|zenid)=)([^&;#?\s\x22'<>]{4,})";
+const CARD: &str = r"\b[0-9]{13,19}\b";
+
 struct Compiled {
     kinds: Vec<Regex>,
     jwt: Regex,
     /// A private key block up to its END line (or the end of the text).
     key_block: Regex,
+    hash: Regex,
+    session: Regex,
+    card: Regex,
 }
 
 fn compiled() -> &'static Compiled {
@@ -109,7 +120,28 @@ fn compiled() -> &'static Compiled {
             r"(?s-u)(-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----).*?(-----END [A-Z0-9 ]{0,40}-----|\z)",
         )
         .expect("valid key pattern"),
+        hash: Regex::new(&format!("(?-u){HASH}")).expect("valid hash pattern"),
+        session: Regex::new(&format!("(?-u){SESSION}")).expect("valid session pattern"),
+        card: Regex::new(&format!("(?-u){CARD}")).expect("valid card pattern"),
     })
+}
+
+/// The Luhn checksum of a string of ASCII digits.
+fn luhn(digits: &[u8]) -> bool {
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, d)| {
+            let d = u32::from(d - b'0');
+            if i % 2 == 1 {
+                if d * 2 > 9 { d * 2 - 9 } else { d * 2 }
+            } else {
+                d
+            }
+        })
+        .sum();
+    sum.is_multiple_of(10)
 }
 
 /// A secret found in some bytes.
@@ -171,7 +203,8 @@ pub fn redact_value(value: &str) -> String {
     redacted(value, if n >= 12 { 2 } else { 0 })
 }
 
-/// `text` with every secret (and JWT) replaced by its redacted form.
+/// `text` with every secret (and JWT) replaced by its redacted form, and
+/// password hashes, session id values and card numbers too (see [`HASH`]).
 pub fn redact_secrets(text: &str) -> Cow<'_, str> {
     let c = compiled();
     let mut cur: Cow<'_, str> = Cow::Borrowed(text);
@@ -200,11 +233,98 @@ pub fn redact_secrets(text: &str) -> Cow<'_, str> {
             .into_owned();
         cur = Cow::Owned(String::from_utf8_lossy(&replaced).into_owned());
     }
+    if c.hash.is_match(cur.as_bytes()) {
+        let replaced = c
+            .hash
+            .replace_all(cur.as_bytes(), |caps: &regex::bytes::Captures<'_>| {
+                redacted(&String::from_utf8_lossy(&caps[0]), 4).into_bytes()
+            })
+            .into_owned();
+        cur = Cow::Owned(String::from_utf8_lossy(&replaced).into_owned());
+    }
+    if c.session.is_match(cur.as_bytes()) {
+        let replaced = c
+            .session
+            .replace_all(cur.as_bytes(), |caps: &regex::bytes::Captures<'_>| {
+                let mut out = caps[1].to_vec();
+                out.extend(redact_value(&String::from_utf8_lossy(&caps[2])).into_bytes());
+                out
+            })
+            .into_owned();
+        cur = Cow::Owned(String::from_utf8_lossy(&replaced).into_owned());
+    }
+    if c.card.find_iter(cur.as_bytes()).any(|m| luhn(m.as_bytes())) {
+        let replaced = c
+            .card
+            .replace_all(cur.as_bytes(), |caps: &regex::bytes::Captures<'_>| {
+                if luhn(&caps[0]) {
+                    redacted(&String::from_utf8_lossy(&caps[0]), 0).into_bytes()
+                } else {
+                    caps[0].to_vec()
+                }
+            })
+            .into_owned();
+        cur = Cow::Owned(String::from_utf8_lossy(&replaced).into_owned());
+    }
     cur
+}
+
+/// A header line (`Name: value`) with credential values redacted: cookie
+/// values of Cookie and Set-Cookie (names and attributes kept), and the
+/// credentials of Authorization and Proxy-Authorization (scheme kept).
+/// Other lines go through [`redact_secrets`].
+pub fn redact_header_line(line: &str) -> String {
+    let Some((name, value)) = line.split_once(':') else {
+        return redact_secrets(line).into_owned();
+    };
+    let lower = name.trim().to_ascii_lowercase();
+    let value = value.trim();
+    let redacted = match lower.as_str() {
+        "cookie" => value
+            .split(';')
+            .map(|c| match c.split_once('=') {
+                Some((k, v)) => format!("{}={}", k.trim(), redact_value(v.trim())),
+                None => c.trim().to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+        "set-cookie" | "set-cookie2" => {
+            let (first, attrs) = value.split_once(';').unwrap_or((value, ""));
+            let first = match first.split_once('=') {
+                Some((k, v)) => format!("{}={}", k.trim(), redact_value(v.trim())),
+                None => first.trim().to_string(),
+            };
+            if attrs.is_empty() {
+                first
+            } else {
+                format!("{first};{attrs}")
+            }
+        }
+        "authorization" | "proxy-authorization" => match value.split_once(' ') {
+            Some((scheme, cred)) => format!("{scheme} {}", redact_value(cred.trim())),
+            None => redact_value(value),
+        },
+        _ => return redact_secrets(line).into_owned(),
+    };
+    format!("{}: {redacted}", name.trim())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hashes_session_ids_and_card_numbers_are_redacted() {
+        let text = "h=$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy \
+            /a;jsessionid=0123456789ABCDEF0123?PHPSESSID=abcdef123456&q=1 \
+            card 4111111111111111, order 4111111111111112, ts 1700000000";
+        let r = super::redact_secrets(text);
+        assert!(r.contains("$2a$...[redacted, 60 chars]"), "{r}");
+        assert!(r.contains(";jsessionid=01...[redacted, 20 chars]?"), "{r}");
+        assert!(r.contains("PHPSESSID=ab...[redacted, 12 chars]&q=1"), "{r}");
+        assert!(r.contains("card ...[redacted, 16 chars],"), "{r}");
+        assert!(r.contains("order 4111111111111112"), "not Luhn-valid: {r}");
+        assert!(r.contains("ts 1700000000"), "{r}");
+    }
+
     use super::*;
 
     const GH: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
@@ -279,5 +399,22 @@ mod tests {
             redact_value("0123456789abcdef"),
             "01...[redacted, 16 chars]"
         );
+    }
+
+    #[test]
+    fn header_lines() {
+        assert_eq!(
+            redact_header_line("Set-Cookie: sid=0123456789abcdef; Path=/; HttpOnly"),
+            "Set-Cookie: sid=01...[redacted, 16 chars]; Path=/; HttpOnly"
+        );
+        assert_eq!(
+            redact_header_line("Cookie: a=1; b=secretvalue12"),
+            "Cookie: a=...[redacted, 1 chars]; b=se...[redacted, 13 chars]"
+        );
+        assert_eq!(
+            redact_header_line("Authorization: Basic dXNlcjpwYXNzd29yZA=="),
+            "Authorization: Basic dX...[redacted, 20 chars]"
+        );
+        assert_eq!(redact_header_line("Server: nginx/1.2"), "Server: nginx/1.2");
     }
 }
