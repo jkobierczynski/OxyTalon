@@ -67,7 +67,9 @@ fn param(target: &str, name: &str) -> String {
 fn req_header(head: &[String], name: &str) -> Option<String> {
     head.iter().skip(1).find_map(|l| {
         let (k, v) = l.split_once(':')?;
-        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+        k.trim()
+            .eq_ignore_ascii_case(name)
+            .then(|| v.trim().to_string())
     })
 }
 
@@ -83,7 +85,12 @@ fn app(target: &str, head: &[String]) -> (u16, Vec<(String, String)>, &'static s
         return if safe {
             (404, vec![], "text/plain", "not found\n".into())
         } else {
-            (200, vec![], "text/plain", "DB_PASSWORD=hunter2\nAPI_KEY=sk-test-abc\n".into())
+            (
+                200,
+                vec![],
+                "text/plain",
+                "DB_PASSWORD=hunter2\nAPI_KEY=sk-test-abc\n".into(),
+            )
         };
     }
     match route {
@@ -113,7 +120,12 @@ fn app(target: &str, head: &[String]) -> (u16, Vec<(String, String)>, &'static s
                     String::new(),
                 )
             } else {
-                (302, vec![("Location".into(), url)], "text/html", String::new())
+                (
+                    302,
+                    vec![("Location".into(), url)],
+                    "text/html",
+                    String::new(),
+                )
             }
         }
         // Host-header injection: a forwarding header becomes the host of a link.
@@ -121,11 +133,16 @@ fn app(target: &str, head: &[String]) -> (u16, Vec<(String, String)>, &'static s
             let host = if safe {
                 "app.test".to_string()
             } else {
-                ["x-forwarded-host", "x-host", "x-forwarded-server", "x-original-host"]
-                    .iter()
-                    .find_map(|h| req_header(head, h))
-                    .or_else(|| req_header(head, "host"))
-                    .unwrap_or_else(|| "app.test".into())
+                [
+                    "x-forwarded-host",
+                    "x-host",
+                    "x-forwarded-server",
+                    "x-original-host",
+                ]
+                .iter()
+                .find_map(|h| req_header(head, h))
+                .or_else(|| req_header(head, "host"))
+                .unwrap_or_else(|| "app.test".into())
             };
             (
                 200,
@@ -173,7 +190,8 @@ async fn origin() -> (u16, Seen) {
                     }
                     buf.extend_from_slice(&chunk[..n]);
                 }
-                let head_text = String::from_utf8_lossy(&buf[..head_end.saturating_sub(4)]).into_owned();
+                let head_text =
+                    String::from_utf8_lossy(&buf[..head_end.saturating_sub(4)]).into_owned();
                 let head_lines: Vec<String> = head_text.split("\r\n").map(str::to_string).collect();
                 let target = head_lines
                     .first()
@@ -269,7 +287,11 @@ async fn wait_done(engine: &Engine, id: i64) -> JobRecord {
         if !oxytalon_store::job_state_live(&j.state) {
             return j;
         }
-        assert!(start.elapsed() < Duration::from_secs(60), "scan {id} still {}", j.state);
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "scan {id} still {}",
+            j.state
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -297,10 +319,28 @@ async fn each_group_finds_its_bug_and_is_quiet_on_the_safe_twin() {
 
     // (vuln path, safe path, rule id, zap alert ref, cwe).
     let cases = [
-        ("/vuln/header?name=x", "/safe/header?name=x", "active/crlf-injection", "40003", 113),
-        ("/vuln/redirect?url=x", "/safe/redirect?url=x", "active/external-redirect", "20019-1", 601),
+        (
+            "/vuln/header?name=x",
+            "/safe/header?name=x",
+            "active/crlf-injection",
+            "40003",
+            113,
+        ),
+        (
+            "/vuln/redirect?url=x",
+            "/safe/redirect?url=x",
+            "active/external-redirect",
+            "20019-1",
+            601,
+        ),
         ("/vuln/app", "/safe/app", "active/env-file", "40034-1", 215),
-        ("/vuln/account", "/safe/account", "active/host-header", "100010-1", 644),
+        (
+            "/vuln/account",
+            "/safe/account",
+            "active/host-header",
+            "100010-1",
+            644,
+        ),
     ];
 
     for (vuln, safe, rule, alert_ref, cwe) in cases {
@@ -312,7 +352,10 @@ async fn each_group_finds_its_bug_and_is_quiet_on_the_safe_twin() {
             .into_iter()
             .filter(|f| f.check_id == rule && f.path.starts_with("/safe"))
             .collect();
-        assert!(safe_f.is_empty(), "{rule} false positive on the safe twin: {safe_f:#?}");
+        assert!(
+            safe_f.is_empty(),
+            "{rule} false positive on the safe twin: {safe_f:#?}"
+        );
 
         // The vulnerable app: the rule finds its bug.
         let done = scan(&engine, spec(port, vuln, rule)).await;
@@ -323,7 +366,11 @@ async fn each_group_finds_its_bug_and_is_quiet_on_the_safe_twin() {
             .find(|f| f.check_id == rule && f.path.starts_with("/vuln"))
             .unwrap_or_else(|| panic!("{rule} not found on {vuln}: {all:#?}"));
         assert_eq!(f.source, "active");
-        assert_eq!(f.taxonomy.zap_alert.as_deref(), Some(alert_ref), "{rule} zap ref");
+        assert_eq!(
+            f.taxonomy.zap_alert.as_deref(),
+            Some(alert_ref),
+            "{rule} zap ref"
+        );
         assert_eq!(f.taxonomy.cwe, Some(cwe), "{rule} cwe");
         assert_eq!(f.raised_by, "user:tester");
         assert!(f.first_flow_id.is_some(), "{rule}: no evidence flow");
