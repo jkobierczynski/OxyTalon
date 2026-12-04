@@ -106,11 +106,7 @@ fn assemble(template: &str, value: &str, secs: u64) -> String {
 /// Confirm one template controls the response time: alternate a slow payload and
 /// an instant control (`sleep 0`) over repeated rounds and require the timing
 /// helper to attribute the delay to the payload.
-async fn confirm(
-    cx: &Cx<'_>,
-    template: &str,
-    value: &str,
-) -> Option<(String, Response, u128)> {
+async fn confirm(cx: &Cx<'_>, template: &str, value: &str) -> Option<(String, Response, u128)> {
     const ROUNDS: usize = 2;
     for &secs in timing::delays(cx.strength()) {
         let delay = Duration::from_secs(secs);
