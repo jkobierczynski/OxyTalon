@@ -1042,6 +1042,79 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn check_templates(
+        &self,
+        req: Request<pb::CheckTemplatesRequest>,
+    ) -> Result<Response<pb::CheckTemplatesReply>, Status> {
+        let actor = self.actor(&req);
+        let paths = convert::template_paths_from_pb(&req.into_inner().paths);
+        let c = self
+            .engine
+            .check_templates(&actor, paths)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(convert::template_check_to_pb(c)))
+    }
+
+    async fn list_templates(
+        &self,
+        req: Request<pb::ListTemplatesRequest>,
+    ) -> Result<Response<pb::ListTemplatesReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dirs = convert::template_paths_from_pb(&r.dirs);
+        let filter = convert::template_filter_from_pb(r.filter).map_err(to_status)?;
+        let l = self
+            .engine
+            .list_templates(&actor, &dirs, &filter, r.limit as usize)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(convert::template_listing_to_pb(l)))
+    }
+
+    async fn start_template_scan(
+        &self,
+        req: Request<pb::StartTemplateScanRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dry_run = r.dry_run;
+        let spec = convert::template_scan_spec_from_pb(r).map_err(to_status)?;
+        if dry_run {
+            let job = self
+                .engine
+                .preview_template_scan(&actor, &spec)
+                .await
+                .map_err(to_status)?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::TemplateScanStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn get_template_settings(
+        &self,
+        _req: Request<pb::GetTemplateSettingsRequest>,
+    ) -> Result<Response<pb::TemplateSettings>, Status> {
+        let s = blocking(&self.engine, |e| e.template_settings()).await?;
+        Ok(Response::new(convert::template_settings_to_pb(s)))
+    }
+
+    async fn set_template_settings(
+        &self,
+        req: Request<pb::SetTemplateSettingsRequest>,
+    ) -> Result<Response<pb::TemplateSettings>, Status> {
+        let actor = self.actor(&req);
+        let dirs = convert::template_paths_from_pb(&req.into_inner().dirs);
+        let s = blocking(&self.engine, move |e| e.set_template_dirs(&actor, dirs)).await?;
+        Ok(Response::new(convert::template_settings_to_pb(s)))
+    }
+
     async fn start_active_scan(
         &self,
         req: Request<pb::StartActiveScanRequest>,

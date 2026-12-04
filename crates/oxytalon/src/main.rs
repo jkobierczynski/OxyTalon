@@ -22,6 +22,7 @@ use oxytalon_model::target;
 mod active;
 mod fuzz;
 mod session;
+mod templates;
 
 #[derive(Parser)]
 #[command(
@@ -190,7 +191,8 @@ enum Command {
     /// Agent policy, budget and kill switch.
     #[command(subcommand)]
     Agent(AgentCmd),
-    /// Findings raised by the passive checks: list, show, triage.
+    /// Findings raised by the passive checks and template scans: list,
+    /// show, triage.
     #[command(subcommand)]
     Findings(FindingsCmd),
     /// Passive checks: list, show, enable, disable.
@@ -223,6 +225,12 @@ enum Command {
     /// raw request; status, results, cancel, rules and policy.
     #[command(subcommand)]
     Active(active::ActiveCmd),
+    /// Nuclei-format HTTP templates: check a directory, list, run a scan
+    /// (a template_scan job), status, results, cancel; the project's
+    /// default template directories. Templates are never downloaded: clone
+    /// them yourself (see README).
+    #[command(subcommand)]
+    Templates(templates::TemplatesCmd),
     /// The site map: hosts, then path segments, built from recorded flows,
     /// with counts, methods, status classes and scope refusals per node.
     /// Without --host it starts at the hosts.
@@ -306,8 +314,8 @@ struct FindingFilterArgs {
     /// Only this check id.
     #[arg(long)]
     check: Option<String>,
-    /// Only this source (`passive` or `active`).
-    #[arg(long, value_parser = ["passive", "active"])]
+    /// Only findings from this source: passive, template or active.
+    #[arg(long, value_parser = ["passive", "template", "active"])]
     source: Option<String>,
 }
 
@@ -1057,6 +1065,9 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
     // The engine ends with this process: a job must finish before it does.
     let mut cli = cli;
     fuzz::wait_in_oneshot(&mut cli.command);
+    if let Command::Templates(t) = &mut cli.command {
+        templates::wait_in_oneshot(t);
+    }
     let oneshot = oxytalon_api::in_process(&cli.project, system_scope()).await?;
     let result = dispatch(cli, out, Some(oneshot.client.clone())).await;
     oneshot.finish().await;
@@ -1603,6 +1614,7 @@ waiting for the browser to exit..."
         Command::Fuzz(cmd) => fuzz::fuzz(cmd, &mut client().await?, out).await?,
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
+        Command::Templates(cmd) => templates::templates(cmd, &mut client().await?, out).await?,
         Command::Session(cmd) => session::session(cmd, &mut client().await?, out).await?,
         Command::Diff { a, b, request, raw } => {
             let r = client()
@@ -2037,6 +2049,31 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
                 ));
                 if !f.references.is_empty() {
                     s.push_str(&format!("\nReferences:\n  {}\n", f.references.join("\n  ")));
+                }
+                if let Some(t) = f
+                    .template_json
+                    .as_deref()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
+                {
+                    s.push_str(&format!(
+                        "\nTemplate: {} ({})\n  tags: {}\n  matched: {} {} (job {}){}{}\n",
+                        t["template_id"].as_str().unwrap_or("?"),
+                        t["file"].as_str().unwrap_or("?"),
+                        t["tags"],
+                        t["method"].as_str().unwrap_or(""),
+                        t["url"].as_str().unwrap_or(""),
+                        t["job_id"],
+                        t["classification"]
+                            .as_object()
+                            .filter(|c| !c.is_empty())
+                            .map(|c| format!("\n  classification: {}", serde_json::Value::Object(c.clone())))
+                            .unwrap_or_default(),
+                        t["extracted"]
+                            .as_array()
+                            .filter(|a| !a.is_empty())
+                            .map(|a| format!("\n  extracted: {}", serde_json::Value::Array(a.clone())))
+                            .unwrap_or_default(),
+                    ));
                 }
                 if let Some(e) = &f.evidence {
                     s.push_str(&format!("\nEvidence: {}\n", human_evidence(e)));

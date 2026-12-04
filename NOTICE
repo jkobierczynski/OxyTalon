@@ -31,8 +31,18 @@ Copyright 2026 the brainproxy authors, licensed under the Apache License, Versio
 - zap-sync.json, scripts/zap_drift.py, scripts/test_zap_drift.py,
   .github/workflows/zap-drift.yml and docs/RULE_UPDATES.md: adapted from
   brainproxy's ZAP drift tracking.
+- crates/checks/src/dsl.rs, crates/checks/src/parse.rs and
+  crates/checks/src/run.rs: the Nuclei-format template engine, adapted from
+  brainproxy's crates/core/src/checks/ (dsl.rs, mod.rs, rule.rs). Each file
+  names its brainproxy source.
 
 Retire.js (https://github.com/RetireJS/retire.js)
 Copyright the Retire.js authors, licensed under the Apache License, Version 2.0:
 - crates/scan/data/jsrepository.json: the Retire.js vulnerable JavaScript
   library database, as ZAP's retire add-on ships it.
+
+nuclei-templates (https://github.com/projectdiscovery/nuclei-templates)
+Copyright (c) 2025 ProjectDiscovery, Inc., licensed under the MIT License:
+- crates/checks/tests/fixtures/nuclei-templates/: a few templates, unchanged,
+  used as test fixtures only (LICENSE.md and SOURCE.md there give the licence
+  and the upstream commit). OxyTalon does not ship the template library.

@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+oxytalon-checks.workspace = true
 oxytalon-fuzz.workspace = true
 oxytalon-http.workspace = true
 oxytalon-model.workspace = true

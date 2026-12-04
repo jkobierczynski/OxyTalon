@@ -233,6 +233,9 @@ pub enum Action {
     /// approval shows the targets, policy and estimate, and flags when the
     /// policy includes intrusive rules (the agent must opt in to those).
     ActiveScanStart(Box<ActiveSpec>),
+    /// Start a template scan. Planned when asked for: the person approves
+    /// the templates, targets and estimate that run.
+    TemplateScanStart(Box<crate::templates::TemplateScanSpec>),
     JobControl {
         id: i64,
         op: JobOp,
@@ -269,6 +272,7 @@ impl Action {
             | Action::FuzzStart(_)
             | Action::RaceStart(_)
             | Action::ActiveScanStart(_)
+            | Action::TemplateScanStart(_)
             | Action::SessionMacroRun { .. } => ActionClass::Send,
             Action::JobControl {
                 op: JobOp::Pause | JobOp::Cancel,
@@ -294,6 +298,7 @@ impl Action {
             Action::FuzzStart(_) => "fuzz.start",
             Action::RaceStart(_) => "race.start",
             Action::ActiveScanStart(_) => "active.start",
+            Action::TemplateScanStart(_) => "template_scan.start",
             Action::JobControl {
                 op: JobOp::Pause, ..
             } => "job.pause",
@@ -749,6 +754,12 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::TemplateScanStart(spec) => {
+                crate::templates::agent_dirs(actor, &spec.dirs)?;
+                let plan = self.plan_template_scan(spec).await?;
+                spec.resolved = Some(plan.clone());
+                plan.planned
+            }
             Action::ReplaySend { opts, .. } => {
                 let extra =
                     snapshot_session(self, &mut opts.session)?.map_or(0, |c| c.extra_requests(1));
@@ -1010,6 +1021,31 @@ impl Engine {
                 let mut args = prep.plan();
                 args["record_all"] = serde_json::json!(spec.record_all);
                 (prep.summary(), args)
+            }
+            Action::TemplateScanStart(spec) => {
+                let plan = spec
+                    .resolved
+                    .as_ref()
+                    .expect("template scan planned before describing");
+                let mut t = plan
+                    .targets
+                    .iter()
+                    .take(20)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if plan.targets.len() > 20 {
+                    t.push_str(&format!(" and {} more", plan.targets.len() - 20));
+                }
+                target = Some(t);
+                request = Some(
+                    plan.templates
+                        .iter()
+                        .map(|t| format!("{} [{}] {}\n", t.id, t.severity.as_str(), t.name))
+                        .collect::<String>()
+                        .into_bytes(),
+                );
+                (plan.summary(), plan.config())
             }
             Action::JobControl { id, op } => (
                 format!("{} job {id}", op.as_str()),
@@ -1479,6 +1515,10 @@ impl Engine {
                     .map_err(|e| Error::internal(e.to_string()))?
                     .map(|j| Outcome::Job(Box::new(j)))
             }
+            Action::TemplateScanStart(spec) => self
+                .start_template_scan(&a, *spec)
+                .await
+                .map(|j| Outcome::Job(Box::new(j))),
             Action::JobControl { id, op } => {
                 blocking(Box::new(move |e| {
                     e.control_job(&a, id, op).map(|j| Outcome::Job(Box::new(j)))

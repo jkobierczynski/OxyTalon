@@ -68,10 +68,24 @@ ALTER TABLE findings ADD COLUMN wasc INTEGER;
 ALTER TABLE findings ADD COLUMN references_json TEXT;
 "#;
 
-/// Migration 11: where a finding came from (`passive` or `active`) and, for
-/// active findings, the payload that triggered it. Older rows are `passive`.
-pub(crate) const ACTIVE_SOURCE_MIGRATION: &str = r#"
-ALTER TABLE findings ADD COLUMN source TEXT NOT NULL DEFAULT 'passive';
+/// Migration 11: where a finding comes from (`template` for template scans;
+/// NULL, shown as `passive`, for the passive checks) and, for templates, the
+/// template's details (id, tags, classification, what matched).
+pub(crate) const SOURCE_MIGRATION: &str = r#"
+ALTER TABLE findings ADD COLUMN source TEXT;
+ALTER TABLE findings ADD COLUMN template_json TEXT;
+"#;
+
+/// The `source` of findings the passive checks raise.
+pub const SOURCE_PASSIVE: &str = "passive";
+/// The `source` of findings template scans raise.
+pub const SOURCE_TEMPLATE: &str = "template";
+/// The `source` of findings active-scan rules raise.
+pub const SOURCE_ACTIVE: &str = "active";
+
+/// Migration 12: for active-scan findings, the attack payload that
+/// triggered the finding (first occurrence; redacted like evidence).
+pub(crate) const PAYLOAD_MIGRATION: &str = r#"
 ALTER TABLE findings ADD COLUMN payload TEXT;
 "#;
 
@@ -114,9 +128,14 @@ pub struct Finding {
     pub status_note: Option<String>,
     /// Who raised it: `system` for the passive scanner.
     pub raised_by: String,
-    /// `passive` or `active`.
+    /// `passive` or `template`.
     pub source: String,
-    /// For active findings, the payload that triggered it.
+    /// For template findings: the template's id, tags, classification and
+    /// what matched (first occurrence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<serde_json::Value>,
+    /// For active findings: the payload that triggered it (first occurrence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<String>,
     /// Distinct flows that showed it.
     pub occurrences: u64,
@@ -152,7 +171,7 @@ pub struct FindingFilter {
     /// `example.com` or `*.example.com`.
     pub host: Option<oxytalon_model::HostPattern>,
     pub check_id: Option<String>,
-    /// `passive` or `active`.
+    /// `passive` or `template`.
     pub source: Option<String>,
     /// 0 means [`MAX_FINDINGS_LIMIT`].
     pub limit: usize,
@@ -261,7 +280,7 @@ fn parse_enum<T: serde::de::DeserializeOwned>(s: &str, what: &str) -> rusqlite::
 const COLS: &str = "id, dedup_key, check_id, title, severity, confidence, scheme, host, port, path, \
     param, url, description, remediation, evidence_json, status, status_by, status_ms, status_note, \
     raised_by, occurrences, first_flow_id, last_flow_id, created_ms, updated_ms, zap_alert, cwe, wasc, \
-    references_json, source, payload";
+    references_json, source, template_json, payload";
 
 fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
     let key: String = r.get(1)?;
@@ -298,8 +317,6 @@ fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
         status_ms: r.get(17)?,
         status_note: r.get(18)?,
         raised_by: r.get(19)?,
-        source: r.get::<_, Option<String>>(29)?.unwrap_or_else(|| "passive".into()),
-        payload: r.get(30)?,
         occurrences: r.get::<_, i64>(20)?.max(0) as u64,
         first_flow_id: r.get(21)?,
         last_flow_id: r.get(22)?,
@@ -314,6 +331,13 @@ fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
                 .and_then(|j| serde_json::from_str(&j).ok())
                 .unwrap_or_default(),
         },
+        source: r
+            .get::<_, Option<String>>(29)?
+            .unwrap_or_else(|| SOURCE_PASSIVE.to_string()),
+        template: r
+            .get::<_, Option<String>>(30)?
+            .and_then(|j| serde_json::from_str(&j).ok()),
+        payload: r.get(31)?,
     })
 }
 
@@ -327,12 +351,28 @@ impl Store {
         issues: &[Issue],
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
-        let payloads = vec![None; issues.len()];
-        self.record_issues_from(flow, issues, &payloads, "passive", raised_by)
+        self.record_issues_from(flow, issues, &[], &[], None, raised_by)
     }
 
-    /// Record active-scan findings, each with the payload that triggered it and
-    /// `source` set to `active`. `payloads` is parallel to `issues`.
+    /// [`Self::record_issues`] for template findings: `source` is
+    /// [`SOURCE_TEMPLATE`] and each issue has the template's details
+    /// (kept from the first occurrence). De-duplicated the same way.
+    pub fn record_template_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[(Issue, serde_json::Value)],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        let (list, details): (Vec<Issue>, Vec<Option<serde_json::Value>>) = issues
+            .iter()
+            .map(|(i, d)| (i.clone(), Some(d.clone())))
+            .unzip();
+        self.record_issues_from(flow, &list, &details, &[], Some(SOURCE_TEMPLATE), raised_by)
+    }
+
+    /// [`Self::record_issues`] for active-scan findings: `source` is
+    /// [`SOURCE_ACTIVE`] and each issue has the payload that triggered it
+    /// (`payloads` is parallel to `issues`; kept from the first occurrence).
     pub fn record_active_issues(
         &mut self,
         flow: &FindingFlow<'_>,
@@ -340,18 +380,16 @@ impl Store {
         payloads: &[Option<String>],
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
-        self.record_issues_from(flow, issues, payloads, "active", raised_by)
+        self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_ACTIVE), raised_by)
     }
 
-    /// Record what a scan found in one flow, in one transaction. Recording the
-    /// same flow again changes nothing (occurrences are unique per flow), so
-    /// rescans and repeated active probes are idempotent.
     fn record_issues_from(
         &mut self,
         flow: &FindingFlow<'_>,
         issues: &[Issue],
+        details: &[Option<serde_json::Value>],
         payloads: &[Option<String>],
-        source: &str,
+        source: Option<&str>,
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         if issues.is_empty() {
@@ -361,8 +399,13 @@ impl Store {
         let host = flow.host.to_ascii_lowercase();
         let tx = self.conn.transaction().map_err(db_err)?;
         let mut out = Vec::with_capacity(issues.len());
-        for (idx, issue) in issues.iter().enumerate() {
-            let payload = payloads.get(idx).and_then(|p| p.as_deref());
+        for (n, issue) in issues.iter().enumerate() {
+            let template_json = details
+                .get(n)
+                .and_then(Option::as_ref)
+                .map(to_json)
+                .transpose()?;
+            let payload = payloads.get(n).and_then(Option::as_deref);
             let key = dedup_key(issue, &host, flow.path);
             let mut evidence = issue.evidence.clone();
             evidence.flow_id = Some(flow.id);
@@ -382,9 +425,9 @@ impl Store {
                         "INSERT INTO findings (dedup_key, check_id, title, severity, severity_rank,
                             confidence, scheme, host, port, path, param, url, description,
                             remediation, evidence_json, raised_by, created_ms, updated_ms,
-                            zap_alert, cwe, wasc, references_json, source, payload)
+                            zap_alert, cwe, wasc, references_json, source, template_json, payload)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                            ?16, ?17, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                            ?16, ?17, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
                         params![
                             key,
                             issue.check_id,
@@ -410,6 +453,7 @@ impl Store {
                                 .then(|| to_json(&issue.taxonomy.references))
                                 .transpose()?,
                             source,
+                            template_json,
                             payload,
                         ],
                     )
@@ -503,8 +547,11 @@ impl Store {
         if let Some(c) = &filter.check_id {
             sql.push_str(&format!(" AND check_id = {}", arg(c.clone().into())));
         }
-        if let Some(s) = &filter.source {
-            sql.push_str(&format!(" AND source = {}", arg(s.clone().into())));
+        if let Some(src) = &filter.source {
+            sql.push_str(&format!(
+                " AND coalesce(source, '{SOURCE_PASSIVE}') = {}",
+                arg(src.clone().into())
+            ));
         }
         let limit = match filter.limit {
             0 => MAX_FINDINGS_LIMIT,
@@ -765,6 +812,65 @@ mod tests {
         let json = serde_json::to_value(f).unwrap();
         assert_eq!(json["zap_alert"], "10035-1");
         assert_eq!(json["cwe"], 319);
+    }
+
+    #[test]
+    fn template_findings_have_their_source_and_details() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let details = serde_json::json!({ "template_id": "git-config", "tags": ["git"] });
+        let t = issue("template:git-config", Dedup::Path, None);
+        let r = s
+            .record_template_issues(
+                &flow(1, "acme.test", "/.git/config"),
+                &[(t.clone(), details.clone())],
+                &Origin::System,
+            )
+            .unwrap();
+        assert!(r[0].new);
+        // The same template on the same path again: one finding, two flows.
+        let again = s
+            .record_template_issues(
+                &flow(2, "acme.test", "/.git/config"),
+                &[(t, details.clone())],
+                &Origin::System,
+            )
+            .unwrap();
+        assert_eq!(again[0].finding_id, r[0].finding_id);
+        assert!(!again[0].new);
+        s.record_issues(
+            &flow(3, "acme.test", "/"),
+            &[issue("hsts", Dedup::Host, None)],
+            &Origin::System,
+        )
+        .unwrap();
+        let all = s.findings(&FindingFilter::default()).unwrap();
+        assert_eq!(all.len(), 2);
+        let only = |src: &str| {
+            s.findings(&FindingFilter {
+                source: Some(src.into()),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let tpl = only(SOURCE_TEMPLATE);
+        assert_eq!(tpl.len(), 1);
+        assert_eq!(tpl[0].source, "template");
+        assert_eq!(tpl[0].template.as_ref(), Some(&details));
+        assert_eq!(tpl[0].occurrences, 2);
+        let passive = only(SOURCE_PASSIVE);
+        assert_eq!(passive.len(), 1);
+        assert_eq!(passive[0].source, "passive");
+        assert!(passive[0].template.is_none());
+        let f = s.finding(tpl[0].id).unwrap().finding;
+        assert_eq!(f.template.as_ref(), Some(&details));
+        assert!(
+            FindingFilter {
+                source: Some("template".into()),
+                ..Default::default()
+            }
+            .matches(&f)
+        );
     }
 
     #[test]

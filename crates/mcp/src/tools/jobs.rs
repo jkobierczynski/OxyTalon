@@ -415,7 +415,11 @@ async fn wait_job(ctx: &Ctx, id: i64, wait: Duration) -> Result<pb::Job, ToolErr
 }
 
 /// A started (or approved) job, or the pending approval's result.
-async fn started(ctx: &Ctx, a: &Args<'_>, r: Result<tonic::Response<pb::Job>, tonic::Status>) -> R {
+pub(super) async fn started(
+    ctx: &Ctx,
+    a: &Args<'_>,
+    r: Result<tonic::Response<pb::Job>, tonic::Status>,
+) -> R {
     match r {
         Ok(j) => Ok(json!({ "job": job_json(&j.into_inner()) })),
         Err(s) => match oxytalon_api::approval_id(&s) {
@@ -436,7 +440,7 @@ async fn started(ctx: &Ctx, a: &Args<'_>, r: Result<tonic::Response<pb::Job>, to
     }
 }
 
-fn job_id_of(v: &Value) -> Option<i64> {
+pub(super) fn job_id_of(v: &Value) -> Option<i64> {
     v.get("job")
         .and_then(|j| j.get("id"))
         .or_else(|| v.get("job_id"))
