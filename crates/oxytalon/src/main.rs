@@ -24,7 +24,7 @@ mod fuzz;
 #[derive(Parser)]
 #[command(
     name = "oxytalon",
-    version,
+    version = env!("OXYTALON_VERSION"),
     about = "Web security testing platform: daemon and command-line client"
 )]
 struct Cli {
