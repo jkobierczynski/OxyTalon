@@ -420,6 +420,29 @@ The supported subset covers HTTP requests (path and raw), payloads with batterin
 
 The desktop app's Site map has **Run templates…** on every host and folder (context menu, or the button above the flow list). It opens a dialog for template directories, filters, opt-ins and limits, with **Preview** (the plan) and **Start scan**. The scan shows in the Fuzzer view's job list, and its findings in Findings.
 
+### Active scanning
+
+The active scanner sends attack variants of requests you recorded and reports what the responses give away. Four rules ship, ported from ZAP's active scan rules: reflected cross-site scripting (ZAP 40012), SQL injection, error- and boolean-based (40018), path traversal (6) and OS command injection (90020). [docs/CHECKS.md](docs/CHECKS.md#active-scan-rules) lists what each one sends and when it reports.
+
+```sh
+oxytalon active rules                                         # the rules and whether the default policy runs them
+oxytalon active scan --from-flow 42 --dry-run                 # the plan: targets, rules, insertion points, request estimate
+oxytalon active scan --from-flow 42 --from-flow 43            # scan recorded requests and wait for the end
+oxytalon active scan --subtree app.test/api --no-wait          # every recorded route under a site-map subtree
+oxytalon active scan --target https://app.test --raw req.txt --rule active/sql-injection --strength high
+oxytalon active status 7 [--wait] | results | cancel 7
+oxytalon active policy show | set --strength low --disable-rule active/command-injection
+oxytalon findings list --source active
+```
+
+A scan is an `active_scan` job. It varies one insertion point at a time: query, form, JSON (nested, typed), multipart and XML values by default, and on request path segments (`--points path`), cookies, chosen headers (`--header User-Agent`, `--header default`) and parameter names. Each value is re-encoded for where it sits and `Content-Length` is fixed. The **policy** sets the strength (how many payloads: low, medium, high, insane), the threshold (the confidence a finding needs: low, medium, high) and which rules and categories run. The project keeps a default policy (`active policy set`, people only, audited). The request count is estimated up front, and limits apply: 4 in flight, 10 requests/s and at most 5,000 requests by default, plus an optional per-host cap and time limit. Scans can run through a session profile (`--session-profile`) to stay logged in.
+
+Findings land in the same findings store, with source `active`, the rule, ZAP alert, CWE and WASC, the insertion point (`query:id`), the payload and the flows that prove it. One finding per rule, host, path and insertion point; scanning again adds occurrences, not duplicates. Evidence and payloads are redacted like passive findings, and reports (Markdown, HTML, JSON, SARIF) include them. Only the probes that back a finding are stored as flows (tagged with the job), unless you pass `--record-all`.
+
+**Safety.** Every probe goes through the scope-checked connector, so scope is checked after DNS and an out-of-scope request is refused, counted and never sent. Redirects are never followed. Rules that change state or load the target heavily are marked intrusive and are off unless the policy opts in (`--intrusive`); none of the four shipped rules is. The payloads only read: the command-injection rule runs `cat /etc/passwd`, `type win.ini` or `get-help`, never anything that writes. Still, an active scan sends hundreds of unusual requests: run it only against systems you are authorised to test, and expect logs and alerts on the other side. Agents (MCP `active_scan_start`, with `dry_run` for the plan, and `active_rules_list`) need one approval that shows the targets, policy, request estimate and any intrusive opt-in first. Their budget counts the estimate, and the kill switch cancels their scans.
+
+The desktop app has **Active scan…** on a flow in History (button and context menu) and on every host and folder in the Site map. It opens a dialog for the rules, strength, threshold, insertion points and limits, with **Preview** and **Start scan**. The scan shows in the Fuzzer view's job list with its progress and a cancel button, and its findings in Findings, with source and payload.
+
 ### Managed browser
 
 `oxytalon browser` (or **Open browser** on the desktop app's Project view) starts a Chromium-family browser that is ready to test with: its traffic goes through the project's proxy and the proxy's certificates are accepted, with no setup and nothing changed on your machine outside one temporary directory.
@@ -558,9 +581,10 @@ In the desktop app, right-click the lab's first flow and choose **Add host to wo
 | `crates/fuzz` | Fuzzer building blocks, no I/O: insertion points (marked and automatic), attack plans, payload sources and processors, grep, rate limiter. |
 | `crates/codec` | The Decoder: URL, base64, hex, HTML, JS escapes, decompression, JWT and SHA-2, as a chain of steps with smart decode. No I/O. Used by the CLI and the desktop app. |
 | `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
+| `crates/active` | The active scanner, no I/O: insertion points (query, path, form, JSON, XML, multipart, cookies, headers, names) with injection and re-encoding, the `ActiveRule` trait over a `Probe`, the scan policy, comparison, timing and canary helpers, and the rules (ZAP ports by way of brainproxy). The engine sends. |
 | `crates/checks` | The Nuclei-format template engine, no I/O: parsing (serde-saphyr) with skip reasons, the DSL, matchers, extractors and request building; requests go out through a `Transport` the engine provides. Adapted from brainproxy. |
 | `crates/scan` | Passive checks (the `Check` trait, the ZAP rule ports in `zap/` with their data files in `data/`, OxyTalon's own checks in `checks/`), secret detection and redaction, report rendering (Markdown, HTML, JSON, SARIF). No I/O. |
-| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue), agent policy and the approval queue, the passive scanner and findings, the job manager (fuzz, race and template scan jobs), session profiles and macros. Knows nothing about interfaces. |
+| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue), agent policy and the approval queue, the passive scanner and findings, the job manager (fuzz, race, template scan and active scan jobs), session profiles and macros. Knows nothing about interfaces. |
 | `crates/api` | gRPC schema (`proto/`), server on a Unix socket (named pipe on Windows), client, and the remote client over ssh (`remote.rs`). Translation only. |
 | `crates/winsec` | Windows security calls (owner-only pipe and file ACLs, the pipe server check, starting processes without inherited handles). The only crate with `unsafe`; empty of it on other platforms. |
 | `crates/mcp` | The MCP server (`oxytalon mcp`): JSON-RPC over stdio, tools mapped onto the API. Translation only. |
@@ -575,7 +599,7 @@ Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT l
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in OxyTalon by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
-Code taken from Apache-2.0 projects keeps its original licence notice and attribution in the files it lands in, and [NOTICE](NOTICE) lists them: the passive scan rules and data files are ported from OWASP ZAP's add-ons (zap-extensions, Apache-2.0) by way of brainproxy (Apache-2.0), and the vulnerable JavaScript library database is Retire.js's (Apache-2.0), and the template engine in `crates/checks` is adapted from brainproxy (Apache-2.0). The few nuclei-templates used as test fixtures are MIT (ProjectDiscovery) and keep their licence file and source commit. OxyTalon as a whole stays MIT OR Apache-2.0.
+Code taken from Apache-2.0 projects keeps its original licence notice and attribution in the files it lands in, and [NOTICE](NOTICE) lists them: the passive scan rules and data files are ported from OWASP ZAP's add-ons (zap-extensions, Apache-2.0) by way of brainproxy (Apache-2.0), and the vulnerable JavaScript library database is Retire.js's (Apache-2.0), and the template engine in `crates/checks` is adapted from brainproxy (Apache-2.0), and the active scan rules in `crates/active` are ported from ZAP's ascanrules by way of brainproxy (both Apache-2.0). The few nuclei-templates used as test fixtures are MIT (ProjectDiscovery) and keep their licence file and source commit. OxyTalon as a whole stays MIT OR Apache-2.0.
 
 ## Responsible use
 

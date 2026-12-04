@@ -1018,7 +1018,7 @@ pub fn active_spec_from_pb(r: pb::StartActiveScanRequest) -> Result<ActiveSpec, 
             ));
         }
     };
-    let defaults = JobLimits::default();
+    let defaults = ActiveLimits::default();
     let l = r.limits.unwrap_or_default();
     let max_requests = if l.max_requests == 0 {
         defaults.max_requests

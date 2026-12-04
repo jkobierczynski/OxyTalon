@@ -141,21 +141,21 @@ pub(crate) struct ScanArgs {
     /// set (User-Agent, Referer, X-Forwarded-For).
     #[arg(long = "header")]
     headers: Vec<String>,
-    /// Concurrent probes.
-    #[arg(long, default_value_t = 10)]
-    concurrency: u32,
-    /// Requests per second.
-    #[arg(long, default_value_t = 20.0)]
-    rate: f64,
-    /// Cap on total requests.
-    #[arg(long, default_value_t = 5000)]
-    max_requests: u64,
+    /// Concurrent probes (default 4).
+    #[arg(long)]
+    concurrency: Option<u32>,
+    /// Requests per second (default 10).
+    #[arg(long)]
+    rate: Option<f64>,
+    /// Cap on total requests (default 5000).
+    #[arg(long)]
+    max_requests: Option<u64>,
     /// Per-host request cap (0: no extra cap).
     #[arg(long, default_value_t = 0)]
     per_host: u64,
-    /// Per-request timeout, ms.
-    #[arg(long, default_value_t = 15000)]
-    timeout: u64,
+    /// Per-request timeout, ms (default 15000).
+    #[arg(long)]
+    timeout: Option<u32>,
     /// Stop after this long, ms (0: no limit).
     #[arg(long, default_value_t = 0)]
     max_duration: u64,
@@ -211,10 +211,10 @@ impl ScanArgs {
 
     fn limits_pb(&self) -> pb::JobLimits {
         pb::JobLimits {
-            concurrency: self.concurrency,
-            rate_per_s: self.rate,
-            max_requests: self.max_requests,
-            timeout_ms: self.timeout as u32,
+            concurrency: self.concurrency.unwrap_or(0),
+            rate_per_s: self.rate.unwrap_or(0.0),
+            max_requests: self.max_requests.unwrap_or(0),
+            timeout_ms: self.timeout.unwrap_or(0),
             stop_on_status: Vec::new(),
             stop_error_rate: None,
             stop_time_ms: None,

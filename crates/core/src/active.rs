@@ -61,6 +61,21 @@ pub struct ActiveLimits {
     pub max_duration_ms: Option<u64>,
 }
 
+impl Default for ActiveLimits {
+    /// Conservative: 4 in flight, 10 requests/s, at most 5,000 requests,
+    /// no extra per-host cap, 15 s per request, no time limit.
+    fn default() -> Self {
+        ActiveLimits {
+            concurrency: 4,
+            rate_per_s: 10.0,
+            max_requests: 5_000,
+            per_host: 5_000,
+            timeout_ms: crate::jobs::DEFAULT_JOB_TIMEOUT_MS,
+            max_duration_ms: None,
+        }
+    }
+}
+
 /// An active scan as asked for.
 #[derive(Debug, Clone)]
 pub struct ActiveSpec {

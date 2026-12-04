@@ -1,0 +1,303 @@
+//! Keeps the active rules' section of `docs/CHECKS.md` in step with the code
+//! (everything after `<!-- active rules -->`). Tests only:
+//! `OXYTALON_BLESS=1 cargo test -p oxytalon-active catalog` rewrites it.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use crate::rules;
+
+const MARKER: &str = "\n<!-- active rules -->\n";
+
+/// What each rule does, by rule id. Every rule needs an entry.
+const DOCS: &[(&str, &str)] = &[
+    (
+        "active/xss-reflected",
+        "Sends a harmless eye-catcher to find where the value is reflected, works out the HTML context there (text, tag, script, comment, or an attribute in single, double or no quotes) and sends a payload that would run in it (a script tag, a comment or script breakout, an attribute breakout with an event handler). Raised only when the payload comes back unescaped in a response a browser renders as HTML (not JSON or plain text).",
+    ),
+    (
+        "active/sql-injection",
+        "Error-based: appends a quote or double quote and looks for a database error message (MySQL, PostgreSQL, Microsoft SQL Server, Oracle, SQLite, and generic SQL errors) that the original page did not show. Boolean-based: sends a true and a false condition (`AND 1=1` / `AND 1=2`, plain, quoted and with a comment); raised when the true one keeps the page and the false one changes it, confirmed by a repeat.",
+    ),
+    (
+        "active/path-traversal",
+        "Replaces the value with absolute paths and paths that climb out of the web root (`/etc/passwd`, `../../../etc/passwd`, `file:///etc/passwd`, `/proc/version`, `c:/Windows/win.ini`, `..\\..\\Windows\\win.ini`) and with directory roots (`/`, `c:/`). Raised when the response shows the file's tell-tale contents (`root:x:0:0`, `Linux version`, `[fonts]`) or a directory listing that the original page lacked.",
+    ),
+    (
+        "active/command-injection",
+        "Feedback-based: appends shell metacharacters (`;`, `&`, `|`, `&&`, `||`, backticks, newline, quote breakouts) with a harmless read-only command for Unix (`cat /etc/passwd`), Windows (`type %SYSTEMROOT%\\\\win.ini`) and PowerShell (`get-help`). Raised when the command's output appears and the same payload with the command commented out does not show it (so a page that echoes the input is not reported).",
+    ),
+    (
+        "active/sqli-mysql-timing",
+        "Time-based: injects MySQL `SLEEP(n)` payloads (plain, quoted, commented) and confirms the value controls the delay by sending a slow and a zero-delay payload and comparing. Intrusive (sleeps on the server).",
+    ),
+    (
+        "active/sqli-postgresql-timing",
+        "Time-based: injects PostgreSQL `pg_sleep(n)` payloads and confirms the delay is attributable to the value. Intrusive.",
+    ),
+    (
+        "active/sqli-oracle-timing",
+        "Time-based: injects Oracle payloads that busy-wait for n seconds and confirms the induced delay. Intrusive.",
+    ),
+    (
+        "active/sqli-mssql-timing",
+        "Time-based: injects Microsoft SQL Server `WAITFOR DELAY` payloads and confirms the delay. Intrusive.",
+    ),
+    (
+        "active/sqli-hypersonic-timing",
+        "Time-based: injects HyperSQL (HSQLDB) time-consuming payloads and confirms the delay. Intrusive.",
+    ),
+    (
+        "active/sqli-sqlite-timing",
+        "Time-based: injects SQLite payloads whose cost scales with a row count that targets a chosen delay, and confirms it. Intrusive.",
+    ),
+    (
+        "active/nosql-mongodb",
+        "Injects MongoDB operators into string, JSON and named parameters (`[$ne]`, `[$gt]`, `'||'1'=='1`, `$where` sleeps) and compares the responses: a value that changes the result set like an always-true condition is reported.",
+    ),
+    (
+        "active/nosql-mongodb-timing",
+        "Time-based MongoDB: injects a `$where` / `sleep()` payload and confirms the value controls the delay. Intrusive.",
+    ),
+    (
+        "active/ldap-injection",
+        "Sends an always-true and an always-false LDAP filter and compares with the original: the true one like the original and the false one different means the value reaches an LDAP filter. Also reports LDAP error messages a special-character payload provokes.",
+    ),
+    (
+        "active/xpath-injection",
+        "Sends always-true and always-false XPath expressions and compares the responses (boolean differential), and looks for XPath error messages, to find a value used in an XPath query.",
+    ),
+    (
+        "active/xslt-injection",
+        "Injects XSLT fragments and looks for their effect in the response: the XSLT processor's name and version, an echoed string, or an error that reveals XSLT processing.",
+    ),
+    (
+        "active/hql-injection",
+        "Sends Hibernate HQL error payloads and boolean conditions and looks for HQL/Hibernate error messages or a boolean-differential response, to find a value used in an HQL query.",
+    ),
+    (
+        "active/code-injection",
+        "Injects PHP and ASP code snippets (into the value and as a page-level payload) and reports when their evaluated output appears in the response.",
+    ),
+    (
+        "active/ssti",
+        "Injects template expressions for common engines (Freemarker, Velocity, Twig, Jinja2, Smarty, …) that evaluate to a known arithmetic result, and reports when that result appears in the response.",
+    ),
+    (
+        "active/ssti-blind",
+        "Blind SSTI: injects template expressions that call a sleep/heavy operation and confirms the value controls the response time. Intrusive.",
+    ),
+    (
+        "active/expression-language",
+        "Injects Java Expression Language `${...}` arithmetic and reports when the evaluated result appears, to find EL evaluation of the value.",
+    ),
+    (
+        "active/server-side-include",
+        "Injects Server-Side Include directives (`<!--#echo ...-->`, `<!--#exec ...-->`) and reports when the directive's output appears in the response.",
+    ),
+    (
+        "active/xxe",
+        "Page-scoped: replaces an XML request body with one that declares an external entity (a local file, and a parameter entity) and reports when the file's contents or the entity expansion appears in the response.",
+    ),
+    (
+        "active/soap-xml-injection",
+        "Changes an XML/SOAP value and injects XML tags into it, reporting when the server parses the injected XML (the changed value reflected, or an XML/SOAP error) rather than treating it as text.",
+    ),
+    (
+        "active/crlf-injection",
+        "Injects carriage-return/line-feed sequences with an extra header (and a cookie) into the value and reports when the injected header appears in the response (HTTP response splitting / header injection).",
+    ),
+    (
+        "active/external-redirect",
+        "Injects an off-site URL (several forms) into the value and reports when the response redirects there via a Location or Refresh header, a meta refresh, or a JavaScript location assignment.",
+    ),
+    (
+        "active/remote-file-include",
+        "Injects a URL to `www.google.com` (ZAP's in-band form) as the value and reports when the fetched page's title appears in the response, meaning the server fetched the remote file.",
+    ),
+    (
+        "active/parameter-tamper",
+        "Sends empty and odd values and a request with the parameter removed, and reports a Java stack trace or a database/VBScript error page that the normal response does not have.",
+    ),
+    (
+        "active/format-string",
+        "Sends C format-string specifiers (`%n%s…`, Microsoft `%N!s`) and reports a 500 that harmless controls of the same length do not provoke, indicating the value reaches a format function.",
+    ),
+    (
+        "active/buffer-overflow",
+        "Sends an over-long value and reports a 500 with a closed connection, which can indicate a buffer overflow. Intrusive (the large payload can crash the process).",
+    ),
+    (
+        "active/padding-oracle",
+        "Takes a value that looks like an encoded ciphertext (hex or base64, ≥16 bytes), flips a bit in the last block and reports a 500 or a padding/crypto error that the original and an empty value do not produce.",
+    ),
+    (
+        "active/parameter-pollution",
+        "Page-scoped: resends with each parameter followed by an encoded `&name=value`, and reports when a link or form action on the answer carries the injected parameter as its own, meaning the server decoded the delimiter into a URL.",
+    ),
+    (
+        "active/directory-browsing",
+        "Requests the directory of the page and reports a directory-listing page (IIS, Apache/Tomcat, or a generic parent-directory listing) that is not the host's not-found page.",
+    ),
+    (
+        "active/env-file",
+        "Requests `.env` in the page's directory and reports a 200 that looks like a dotenv file (comment or key=value lines) rather than HTML.",
+    ),
+    (
+        "active/htaccess",
+        "Requests `.htaccess` in the page's directory and reports a 200 that contains Apache directives and is not HTML.",
+    ),
+    (
+        "active/trace-axd",
+        "Requests `trace.axd` in the page's directory and reports the ASP.NET Trace Viewer page (Application Trace / Request Details / Trace Information).",
+    ),
+    (
+        "active/elmah",
+        "Requests `/elmah.axd` at the host root and reports the ELMAH error log page (the text Error Log for).",
+    ),
+    (
+        "active/hidden-files",
+        "Host-scoped: requests a built-in list of sensitive files (`.git/config`, `.svn/entries`, config and backup files from snallygaster) and reports a 200 unlike the host's answer for a random path; a content-signature match is high confidence.",
+    ),
+    (
+        "active/source-code-disclosure-git",
+        "Reads a served `.git` folder: finds the page's file in `.git/index`, then reads its blob (loose or from a pack, deltas resolved) and reports the recovered source when it differs from the served page.",
+    ),
+    (
+        "active/source-code-disclosure-svn",
+        "Reads a served `.svn` folder: the pre-1.7 `text-base` copy, or the 1.7+ `wc.db` SQLite database (parsed in memory) that names the file's pristine copy, and reports the recovered source.",
+    ),
+    (
+        "active/backup-files",
+        "Requests the page's file under backup names (`page.php.bak`, `page.bak`, `page - Copy.php`, `Copy of page.php`, and folder variants) and reports one served with content, ruling out catch-all pages with a random-name probe. Count scales with strength.",
+    ),
+    (
+        "active/insecure-http-methods",
+        "Asks OPTIONS which methods are allowed and tries them: DELETE listed, a working PUT/PATCH or WebDAV method, and TRACE/TRACK confirmed by a reflected cookie. Intrusive (sends state-changing methods).",
+    ),
+    (
+        "active/spring-actuator",
+        "Host-scoped: requests `actuator/health` and reports a Spring Boot Actuator JSON health response that is not the host's not-found page.",
+    ),
+    (
+        "active/cloud-metadata",
+        "Host-scoped: requests cloud metadata paths (AWS/GCP/Azure/OCI/Alibaba/IBM/OpenStack) through the target with the metadata service in the Host header, and reports a response containing that provider's metadata indicators.",
+    ),
+    (
+        "active/get-for-post",
+        "Resends a form POST as a GET with the fields in the query and reports when the answer is the same page (ZAP's ComparableResponse ≥ 0.95), meaning the endpoint accepts either method.",
+    ),
+    (
+        "active/user-agent",
+        "Resends the request with each of ZAP's User-Agent strings and reports one that changes the status or body (after checking the page is not simply dynamic).",
+    ),
+    (
+        "active/source-code-disclosure-cve-2012-1823",
+        "Requests the page with the query `?-s`; a vulnerable PHP-CGI answers with the highlighted PHP source, which is reported.",
+    ),
+    (
+        "active/rce-cve-2012-1823",
+        "Posts a PHP payload with the PHP-CGI `-d auto_prepend_file=php://input` query and reports a random marker echoed at the start of the body, confirming code execution.",
+    ),
+    (
+        "active/spring4shell",
+        "Sends a `class.module.classLoader…` data-binding payload as a GET query and a form POST and reports a 400 that a harmless payload does not provoke (CVE-2022-22965).",
+    ),
+    (
+        "active/relative-path-confusion",
+        "Requests the page under two made-up extra folders and reports when it is still served with relative resource links, no single `<base>`, and a way past strict content-type parsing (Quirks Mode or framing).",
+    ),
+    (
+        "active/slacker-cookie",
+        "Resends the page with each cookie dropped in turn and reports a cookie whose absence does not change the response body length; an ignored session/userid cookie is a low risk.",
+    ),
+    (
+        "active/soap-action-spoofing",
+        "Resends a SOAP 1.1 request with an empty and a made-up `SOAPAction` header and reports when the service answers with the same body elements, meaning it ignores the header and routes by the body.",
+    ),
+    (
+        "active/file-upload",
+        "Replaces a multipart file part with harmless HTML/SVG/text marker files, finds where they are served, and reports an HTML or SVG file served back inline as a renderable type (stored XSS). Intrusive (files remain on the server).",
+    ),
+];
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn cell(s: &str) -> String {
+    s.replace('|', "\\|").replace('\n', " ")
+}
+
+/// The active section as it should be (from the marker on).
+fn active_md() -> String {
+    let mut md = String::from(MARKER);
+    md.push_str(
+        "\n# Active scan rules\n\n\
+         <!-- Generated from the code: OXYTALON_BLESS=1 cargo test -p oxytalon-active catalog -->\n\n\
+         Active rules send attack variants of a recorded request, one insertion point at a time \
+         (query, form, JSON, multipart and XML values by default; path segments, cookies, chosen \
+         headers and parameter names on request), and raise a finding from what comes back. They \
+         run only as `active_scan` jobs (`oxytalon active scan`, MCP `active_scan_start`, the \
+         desktop's **Active scan…**), through the scope-checked connector, never following \
+         redirects. `oxytalon active rules` shows the same list.\n\n\
+         The rules are ports of ZAP's active scan rules (the `ascanrules` add-on of \
+         [zap-extensions](https://github.com/zaproxy/zap-extensions), Apache License 2.0) by way \
+         of brainproxy (Apache License 2.0). Their findings have source `active` and keep ZAP's \
+         alert id, CWE and WASC, plus the insertion point and the payload. **Strength** (low, \
+         medium, high, insane) sets how many payloads a rule tries; **threshold** (low, medium, \
+         high) the confidence a finding needs to be reported. A finding is the same finding when \
+         rule, host, path and insertion point match. **Intrusive** rules (state-changing or heavy) \
+         are off unless the policy opts in.\n\n\
+         | Rule | ZAP rule | CWE | WASC | Category | Severity | Intrusive | What it does |\n\
+         |---|---|---|---|---|---|---|---|\n",
+    );
+    for r in rules::all() {
+        let doc = DOCS
+            .iter()
+            .find(|(id, _)| *id == r.id())
+            .map(|(_, d)| *d)
+            .unwrap_or_else(|| panic!("add {} to DOCS in crates/active/src/catalog.rs", r.id()));
+        let mut sev: Vec<&str> = r.alerts().iter().map(|a| a.severity.as_str()).collect();
+        sev.dedup();
+        writeln!(
+            md,
+            "| `{}` | {} | {} | {} | {} | {} | {} | {} |",
+            r.id(),
+            r.zap_plugin_id(),
+            r.cwe(),
+            r.wasc(),
+            r.category().as_str(),
+            sev.join(", "),
+            if r.intrusive() { "yes" } else { "no" },
+            cell(doc)
+        )
+        .unwrap();
+    }
+    md
+}
+
+#[test]
+fn catalog_lists_every_active_rule() {
+    let path = repo_root().join("docs/CHECKS.md");
+    let current = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let passive = match current.find(MARKER) {
+        Some(i) => &current[..i],
+        None => current.as_str(),
+    };
+    let want = active_md();
+    if std::env::var_os("OXYTALON_BLESS").is_some() {
+        std::fs::write(&path, format!("{passive}{want}")).unwrap();
+        return;
+    }
+    assert!(
+        current[passive.len()..] == want,
+        "docs/CHECKS.md (active rules) is out of date: run OXYTALON_BLESS=1 cargo test -p oxytalon-active catalog"
+    );
+    assert!(
+        DOCS.iter()
+            .all(|(id, _)| rules::all().iter().any(|r| r.id() == *id))
+    );
+}
