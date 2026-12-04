@@ -78,6 +78,15 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+# Release builds (also used by .github/workflows/release.yml).
+[profile.release]
+opt-level = 3
+# Thin LTO: most of fat LTO's gain at a fraction of the link time.
+lto = "thin"
+strip = true
+# Must stay "unwind": the daemon recovers from poisoned locks after a panic.
+panic = "unwind"
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 
