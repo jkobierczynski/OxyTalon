@@ -140,12 +140,15 @@ The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBet
 | `active/insecure-http-methods` | 90028 | 749 | 45 | misconfiguration | medium, info, medium | yes | Asks OPTIONS which methods are allowed and tries them: DELETE listed, a working PUT/PATCH or WebDAV method, and TRACE/TRACK confirmed by a reflected cookie. Intrusive (sends state-changing methods). |
 | `active/spring-actuator` | 40042 | 215 | 13 | disclosure | medium | no | Host-scoped: requests `actuator/health` and reports a Spring Boot Actuator JSON health response that is not the host's not-found page. |
 | `active/cloud-metadata` | 90034 | 1230 | 0 | misconfiguration | high | no | Host-scoped: requests cloud metadata paths (AWS/GCP/Azure/OCI/Alibaba/IBM/OpenStack) through the target with the metadata service in the Host header, and reports a response containing that provider's metadata indicators. |
+| `active/cors` | 40040 | 942 | 14 | other | medium | no | Host-scoped: resends the request with a probe Origin header and reads the Access-Control-Allow-Origin response header, reporting a reflected origin, `*`, or `null` (higher confidence when Access-Control-Allow-Credentials is true). |
+| `active/forbidden-bypass` | 40038 | 285 | 2 | other | medium | no | When the base response is 403, resends the request with trusted-client headers (X-Forwarded-For and friends) and path rewrites (trailing slash, `/.`, `%2e`) and reports a variant the server answers with success. |
 | `active/get-for-post` | 10058 | 16 | 20 | other | info | no | Resends a form POST as a GET with the fields in the query and reports when the answer is the same page (ZAP's ComparableResponse ≥ 0.95), meaning the endpoint accepts either method. |
 | `active/user-agent` | 10104 | 0 | 0 | other | info | no | Resends the request with each of ZAP's User-Agent strings and reports one that changes the status or body (after checking the page is not simply dynamic). |
 | `active/source-code-disclosure-cve-2012-1823` | 20017 | 20 | 20 | disclosure | high | no | Requests the page with the query `?-s`; a vulnerable PHP-CGI answers with the highlighted PHP source, which is reported. |
 | `active/rce-cve-2012-1823` | 20018 | 20 | 20 | injection | high | no | Posts a PHP payload with the PHP-CGI `-d auto_prepend_file=php://input` query and reports a random marker echoed at the start of the body, confirming code execution. |
 | `active/spring4shell` | 40045 | 78 | 20 | injection | high | no | Sends a `class.module.classLoader…` data-binding payload as a GET query and a form POST and reports a 400 that a harmless payload does not provoke (CVE-2022-22965). |
 | `active/relative-path-confusion` | 10051 | 20 | 20 | misconfiguration | medium | no | Requests the page under two made-up extra folders and reports when it is still served with relative resource links, no single `<base>`, and a way past strict content-type parsing (Quirks Mode or framing). |
+| `active/shellshock` | 10048 | 78 | 31 | injection | high | yes | Intrusive: sends the Shellshock (CVE-2014-6271) `() { :;};` payload in the User-Agent and Referer headers and confirms either by a unique marker echoed back (content check) or by the server pausing for a requested time (timing check, confirmed across repeats). |
 | `active/slacker-cookie` | 90027 | 205 | 45 | misconfiguration | info, low | no | Resends the page with each cookie dropped in turn and reports a cookie whose absence does not change the response body length; an ignored session/userid cookie is a low risk. |
 | `active/soap-action-spoofing` | 90026 | 451 | 0 | injection | info | no | Resends a SOAP 1.1 request with an empty and a made-up `SOAPAction` header and reports when the service answers with the same body elements, meaning it ignores the header and routes by the body. |
 | `active/file-upload` | 40041 | 434 | 42 | misconfiguration | high, info | yes | Replaces a multipart file part with harmless HTML/SVG/text marker files, finds where they are served, and reports an HTML or SVG file served back inline as a renderable type (stored XSS). Intrusive (files remain on the server). |
@@ -159,11 +162,9 @@ The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBet
 | ZAP rule | Add-on | Why |
 |---|---|---|
 | 90037 (CommandInjectionTimingScanRule) | ascanrules | Time-based blind OS command injection; the engine's command-injection rule (90020) covers the error/echo path, the timing variant is not ported yet. |
-| 40040 (CorsScanRule) | ascanrulesBeta | Ported separately by the parent engine thread (follow-up PR). |
 | 20016 (CrossDomainScanRule) | ascanrulesBeta | Cross-domain policy (crossdomain.xml / clientaccesspolicy.xml) misconfiguration; not ported yet. |
 | 20012 (CsrfTokenScanRule) | ascanrulesBeta | Anti-CSRF token checks need form/session handling the active engine does not have yet. |
 | 40044 (ExponentialEntityExpansionScanRule) | ascanrules | Denial-of-service (billion-laughs entity expansion); out of scope, OxyTalon does not send DoS payloads. |
-| 40038 (ForbiddenBypassScanRule) | ascanrulesBeta | Ported separately by the parent engine thread (follow-up PR). |
 | 20015 (HeartBleedActiveScanRule) | ascanrules | Needs a raw TLS heartbeat exchange below the HTTP connector; out of scope. |
 | 10107 (HttPoxyScanRule) | ascanrulesBeta | httpoxy needs an out-of-band (OAST) listener; out of scope. |
 | 10106 (HttpOnlySiteScanRule) | ascanrules | Probes the site over plain HTTP by switching scheme; needs a scheme-switching probe the active engine interface does not offer yet. |
@@ -174,7 +175,6 @@ The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBet
 | 40025 (ProxyDisclosureScanRule) | ascanrulesBeta | Forward/reverse proxy disclosure via TRACE and Max-Forwards; not ported yet. |
 | 40048 (React2ShellScanRule) | ascanrules | Newer React/Next SSR RCE rule; not ported yet. |
 | 40013 (SessionFixationScanRule) | ascanrulesBeta | Needs a logged-in scan session (login configuration) the active engine lacks. |
-| 10048 (ShellShockScanRule) | ascanrules | Ported separately by the parent engine thread (follow-up PR). |
 | 43 (SourceCodeDisclosureFileInclusionScanRule) | ascanrulesBeta | Source disclosure via local file inclusion; not ported yet. |
 | 10045 (SourceCodeDisclosureWebInfScanRule) | ascanrules | WEB-INF Java class/source disclosure and decompile; not ported yet. |
 | 40046 (SsrfScanRule) | ascanrulesBeta | Server-side request forgery needs an out-of-band (OAST) listener; out of scope. |
