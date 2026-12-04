@@ -855,8 +855,17 @@ impl Engine {
             result.refused = refusal.is_some();
             let id = self.record_now(sent.flow).await?;
             result.flow_id = Some(id);
-            for e in run.extracted.iter_mut().filter(|e| e.flow_id.is_none()) {
-                e.flow_id = Some(id);
+            // Now that the step has a flow id, say where the values came from.
+            {
+                let mut st = run.u.live.lock();
+                for e in run.extracted.iter_mut().filter(|e| e.flow_id.is_none()) {
+                    e.flow_id = Some(id);
+                    if let Some(v) = st.vars.get_mut(&e.variable)
+                        && v.value == e.value
+                    {
+                        v.source = format!("flow {id} ({})", e.rule);
+                    }
+                }
             }
             run.links.push(SessionFlowLink {
                 flow_id: id,

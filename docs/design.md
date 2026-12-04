@@ -103,6 +103,8 @@ The engine keeps two views of every message: the raw bytes as seen on the wire, 
 
 **Session handling.** Login profiles, token extraction, automatic re-authentication, and identity sets so a request can be replayed as each role to test access control.
 
+*Built (phase 5, first part):* session profiles (`crates/session` pure, `crates/core/src/session.rs`): an RFC 6265 cookie jar, variables, extraction rules (regex, form input, meta, JSON path, header, cookie), byte-exact injection rules and `{{name}}` placeholders, and macros (requests copied from flows or replay sessions) run before every request, every N requests, or after a matching response with one retry. Used by Replay, the Fuzzer and races (`--session-profile`); macro requests are scope-checked, recorded as flows and linked to their main request; an agent's send with a profile is one approval that shows the macro requests, and its budget counts them. Identity sets (replaying a request as each role) are not built yet.
+
 **Workflows.** Small directed graphs of steps (decode, transform, send, branch, raise finding), stored as data. They run as passive hooks, as fuzzer processors or on demand. This is the no-code extension point.
 
 **Plugins.** WebAssembly components run in an embedded runtime with no ambient access: a plugin gets only the capabilities its manifest declares (read flows, modify flows, send in-scope requests, add findings, register a UI panel). Any language that compiles to a WebAssembly component can be used. A faulty or hostile plugin cannot read the file system or reach hosts outside scope.
