@@ -12,6 +12,7 @@ name = "oxytalon-desktop"
 path = "src/main.rs"
 
 [dependencies]
+arboard.workspace = true
 eframe.workspace = true
 egui.workspace = true
 oxytalon-api.workspace = true
