@@ -61,6 +61,7 @@ pub(crate) mod testkit;
 pub mod directory_browsing;
 pub mod elmah;
 pub mod env_file;
+pub mod get_for_post;
 pub mod git_disclosure;
 pub(crate) mod git_metadata;
 pub mod hidden_files;
