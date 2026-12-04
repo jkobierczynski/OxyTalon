@@ -15,6 +15,7 @@ pub use oxytalon_store::{FlowRecord, FlowSummary, Query, StoredMessage};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
+pub mod active;
 pub mod agent;
 mod hooks;
 pub mod jobs;

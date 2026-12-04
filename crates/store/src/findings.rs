@@ -68,6 +68,13 @@ ALTER TABLE findings ADD COLUMN wasc INTEGER;
 ALTER TABLE findings ADD COLUMN references_json TEXT;
 "#;
 
+/// Migration 11: where a finding came from (`passive` or `active`) and, for
+/// active findings, the payload that triggered it. Older rows are `passive`.
+pub(crate) const ACTIVE_SOURCE_MIGRATION: &str = r#"
+ALTER TABLE findings ADD COLUMN source TEXT NOT NULL DEFAULT 'passive';
+ALTER TABLE findings ADD COLUMN payload TEXT;
+"#;
+
 /// Occurrences that keep their own evidence; later ones are counted and
 /// linked to their flow only, so a noisy site does not grow the database.
 pub const OCCURRENCE_EVIDENCE_MAX: i64 = 20;
@@ -107,6 +114,10 @@ pub struct Finding {
     pub status_note: Option<String>,
     /// Who raised it: `system` for the passive scanner.
     pub raised_by: String,
+    /// `passive` or `active`.
+    pub source: String,
+    /// For active findings, the payload that triggered it.
+    pub payload: Option<String>,
     /// Distinct flows that showed it.
     pub occurrences: u64,
     pub first_flow_id: Option<i64>,
@@ -247,7 +258,7 @@ fn parse_enum<T: serde::de::DeserializeOwned>(s: &str, what: &str) -> rusqlite::
 const COLS: &str = "id, dedup_key, check_id, title, severity, confidence, scheme, host, port, path, \
     param, url, description, remediation, evidence_json, status, status_by, status_ms, status_note, \
     raised_by, occurrences, first_flow_id, last_flow_id, created_ms, updated_ms, zap_alert, cwe, wasc, \
-    references_json";
+    references_json, source, payload";
 
 fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
     let key: String = r.get(1)?;
@@ -284,6 +295,8 @@ fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
         status_ms: r.get(17)?,
         status_note: r.get(18)?,
         raised_by: r.get(19)?,
+        source: r.get::<_, Option<String>>(29)?.unwrap_or_else(|| "passive".into()),
+        payload: r.get(30)?,
         occurrences: r.get::<_, i64>(20)?.max(0) as u64,
         first_flow_id: r.get(21)?,
         last_flow_id: r.get(22)?,
@@ -311,6 +324,33 @@ impl Store {
         issues: &[Issue],
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
+        let payloads = vec![None; issues.len()];
+        self.record_issues_from(flow, issues, &payloads, "passive", raised_by)
+    }
+
+    /// Record active-scan findings, each with the payload that triggered it and
+    /// `source` set to `active`. `payloads` is parallel to `issues`.
+    pub fn record_active_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        payloads: &[Option<String>],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, payloads, "active", raised_by)
+    }
+
+    /// Record what a scan found in one flow, in one transaction. Recording the
+    /// same flow again changes nothing (occurrences are unique per flow), so
+    /// rescans and repeated active probes are idempotent.
+    fn record_issues_from(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        payloads: &[Option<String>],
+        source: &str,
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
         if issues.is_empty() {
             return Ok(Vec::new());
         }
@@ -318,7 +358,8 @@ impl Store {
         let host = flow.host.to_ascii_lowercase();
         let tx = self.conn.transaction().map_err(db_err)?;
         let mut out = Vec::with_capacity(issues.len());
-        for issue in issues {
+        for (idx, issue) in issues.iter().enumerate() {
+            let payload = payloads.get(idx).and_then(|p| p.as_deref());
             let key = dedup_key(issue, &host, flow.path);
             let mut evidence = issue.evidence.clone();
             evidence.flow_id = Some(flow.id);
@@ -338,9 +379,9 @@ impl Store {
                         "INSERT INTO findings (dedup_key, check_id, title, severity, severity_rank,
                             confidence, scheme, host, port, path, param, url, description,
                             remediation, evidence_json, raised_by, created_ms, updated_ms,
-                            zap_alert, cwe, wasc, references_json)
+                            zap_alert, cwe, wasc, references_json, source, payload)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                            ?16, ?17, ?17, ?18, ?19, ?20, ?21)",
+                            ?16, ?17, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                         params![
                             key,
                             issue.check_id,
@@ -365,6 +406,8 @@ impl Store {
                             (!issue.taxonomy.references.is_empty())
                                 .then(|| to_json(&issue.taxonomy.references))
                                 .transpose()?,
+                            source,
+                            payload,
                         ],
                     )
                     .map_err(db_err)?;

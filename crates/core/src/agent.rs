@@ -24,6 +24,7 @@ use oxytalon_store::{MatchReplaceRule, ReplaySession, RuleSpec, SessionRef, now_
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::active::ActiveSpec;
 use crate::jobs::{FuzzSpec, JobOp, JobSource, RaceSpec};
 use crate::replay::{ReplaySendOptions, ReplaySendResult};
 use crate::session::{MacroRun, SessionChange, SessionProfile, SessionSel, describe_use};
@@ -228,6 +229,10 @@ pub enum Action {
     FuzzStart(Box<FuzzSpec>),
     /// Start a race. Resolved like `FuzzStart` when held.
     RaceStart(Box<RaceSpec>),
+    /// Start an active scan. The budget counts the estimated requests; the
+    /// approval shows the targets, policy and estimate, and flags when the
+    /// policy includes intrusive rules (the agent must opt in to those).
+    ActiveScanStart(Box<ActiveSpec>),
     JobControl {
         id: i64,
         op: JobOp,
@@ -263,6 +268,7 @@ impl Action {
             Action::ReplaySend { .. }
             | Action::FuzzStart(_)
             | Action::RaceStart(_)
+            | Action::ActiveScanStart(_)
             | Action::SessionMacroRun { .. } => ActionClass::Send,
             Action::JobControl {
                 op: JobOp::Pause | JobOp::Cancel,
@@ -287,6 +293,7 @@ impl Action {
             Action::RuleDelete { .. } => "match_replace.delete",
             Action::FuzzStart(_) => "fuzz.start",
             Action::RaceStart(_) => "race.start",
+            Action::ActiveScanStart(_) => "active.start",
             Action::JobControl {
                 op: JobOp::Pause, ..
             } => "job.pause",
@@ -736,6 +743,12 @@ impl Engine {
                     snapshot_session(self, &mut spec.session)?.map_or(0, |c| race_extra(&c));
                 n.saturating_add(extra)
             }
+            Action::ActiveScanStart(spec) => {
+                let planned = self.prepare_active(spec)?.estimated_requests;
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
             Action::ReplaySend { opts, .. } => {
                 let extra =
                     snapshot_session(self, &mut opts.session)?.map_or(0, |c| c.extra_requests(1));
@@ -814,6 +827,7 @@ impl Engine {
             Action::ReplaySend { opts, .. } => opts.session.as_ref(),
             Action::FuzzStart(spec) => spec.session.as_ref(),
             Action::RaceStart(spec) => spec.session.as_ref(),
+            Action::ActiveScanStart(spec) => spec.session.as_ref(),
             _ => None,
         };
         let session_info =
@@ -978,6 +992,24 @@ impl Engine {
                         "update_content_length": spec.update_content_length,
                     }),
                 )
+            }
+            Action::ActiveScanStart(spec) => {
+                let prep = self.prepare_active(spec)?;
+                target = Some(match prep.targets.first() {
+                    Some(t) => format!(
+                        "{}://{}:{} {} (+{} more)",
+                        t.target.scheme.as_str(),
+                        t.target.host,
+                        t.target.port,
+                        t.target.http_version.as_str(),
+                        prep.targets.len().saturating_sub(1)
+                    ),
+                    None => "no targets".into(),
+                });
+                request = prep.targets.first().map(|t| t.request.clone());
+                let mut args = prep.plan();
+                args["record_all"] = serde_json::json!(spec.record_all);
+                (prep.summary(), args)
             }
             Action::JobControl { id, op } => (
                 format!("{} job {id}", op.as_str()),
@@ -1436,6 +1468,13 @@ impl Engine {
             Action::RaceStart(spec) => {
                 let engine = self.clone();
                 tokio::task::spawn_blocking(move || engine.start_race(&a, *spec))
+                    .await
+                    .map_err(|e| Error::internal(e.to_string()))?
+                    .map(|j| Outcome::Job(Box::new(j)))
+            }
+            Action::ActiveScanStart(spec) => {
+                let engine = self.clone();
+                tokio::task::spawn_blocking(move || engine.start_active(&a, *spec))
                     .await
                     .map_err(|e| Error::internal(e.to_string()))?
                     .map(|j| Outcome::Job(Box::new(j)))
