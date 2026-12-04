@@ -21,6 +21,7 @@ pub mod query;
 mod replay;
 pub mod rules;
 mod settings;
+pub mod sitemap;
 
 pub use blob::BlobStore;
 pub use findings::{
@@ -40,6 +41,7 @@ pub use replay::{
     validate_session_name,
 };
 pub use rules::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
+pub use sitemap::{SiteMapPage, SiteMapQuery, SiteNode, StatusCounts};
 
 pub const DB_FILE: &str = "project.db";
 
@@ -90,6 +92,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     flows::MIGRATION_DECODED,
     findings::MIGRATION,
     jobs::MIGRATION,
+    sitemap::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

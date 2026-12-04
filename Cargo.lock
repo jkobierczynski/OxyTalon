@@ -3015,6 +3015,7 @@ dependencies = [
  "clap",
  "oxytalon-api",
  "oxytalon-browser",
+ "oxytalon-codec",
  "oxytalon-core",
  "oxytalon-desktop",
  "oxytalon-http",
