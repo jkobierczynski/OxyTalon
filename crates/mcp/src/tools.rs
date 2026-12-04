@@ -734,11 +734,12 @@ fn approval_json(a: &pb::Approval) -> Value {
         "summary": clip(&a.summary, MAX_FIELD),
     });
     if !a.extra_requests.is_empty() {
-        v["macro_requests"] = json!(a
-            .extra_requests
-            .iter()
-            .map(|r| format!("{}: {}", r.label, r.target))
-            .collect::<Vec<_>>());
+        v["macro_requests"] = json!(
+            a.extra_requests
+                .iter()
+                .map(|r| format!("{}: {}", r.label, r.target))
+                .collect::<Vec<_>>()
+        );
         v["cost"] = json!(a.cost);
     }
     if let Some(by) = &a.decided_by {

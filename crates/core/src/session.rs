@@ -143,7 +143,10 @@ impl SessionChange {
             SessionChange::SeedJar(f) => {
                 format!("session {profile:?}: take the cookies of flow {f}")
             }
-            SessionChange::SetVariable { name, value: Some(_) } => {
+            SessionChange::SetVariable {
+                name,
+                value: Some(_),
+            } => {
                 format!("session {profile:?}: set variable {name}")
             }
             SessionChange::SetVariable { name, value: None } => {
@@ -681,7 +684,12 @@ impl Engine {
     }
 
     /// Prepare `raw` for `target` with the profile and this send's values.
-    fn session_prepare(&self, run: &Run<'_>, raw: &[u8], target: &Target) -> oxytalon_session::Prepared {
+    fn session_prepare(
+        &self,
+        run: &Run<'_>,
+        raw: &[u8],
+        target: &Target,
+    ) -> oxytalon_session::Prepared {
         let view = {
             let mut v = run.u.live.lock().clone();
             for (k, val) in &run.overlay {
@@ -730,7 +738,10 @@ impl Engine {
             resp.body_truncated,
             &self.decode_limits(),
         );
-        let found = run.u.compiled.extract(macro_index, &resp.head, &decoded.body);
+        let found = run
+            .u
+            .compiled
+            .extract(macro_index, &resp.head, &decoded.body);
         if !found.is_empty() {
             let mut st = run.u.live.lock();
             let source = match flow_id {
@@ -813,7 +824,14 @@ impl Engine {
             let refusal = sent.refusal.take();
             let mut notes = prepared.notes.clone();
             if refusal.is_none() {
-                notes.extend(self.session_learn(run, Some(index), &prepared.bytes, &target, &sent.flow, None));
+                notes.extend(self.session_learn(
+                    run,
+                    Some(index),
+                    &prepared.bytes,
+                    &target,
+                    &sent.flow,
+                    None,
+                ));
             }
             sent.flow.hooks.push(session_hook(
                 "macro_step",
@@ -884,7 +902,8 @@ impl Engine {
         opts: &SendOptions,
     ) -> Result<Sent, Error> {
         let prepared = self.session_prepare(run, raw, target);
-        let mut sent = oxytalon_replay::send(self.connector(), target, &prepared.bytes, opts).await?;
+        let mut sent =
+            oxytalon_replay::send(self.connector(), target, &prepared.bytes, opts).await?;
         if prepared.bytes != raw {
             sent.flow.original_request = Some(captured(raw, opts.capture_limit));
         }
@@ -921,7 +940,9 @@ impl Engine {
             st.requests += 1;
             st.requests
         };
-        let result = self.session_send_inner(&mut run, n, target, raw, opts, retry).await;
+        let result = self
+            .session_send_inner(&mut run, n, target, raw, opts, retry)
+            .await;
         self.save_state(&u.live);
         let mut sent = match result {
             Ok(s) => s,
@@ -1047,11 +1068,21 @@ impl Engine {
             }
             out.push(p.bytes);
         }
-        Ok((out, run.links, format!("profile {}: {}", u.name, run.notes.join("; "))))
+        Ok((
+            out,
+            run.links,
+            format!("profile {}: {}", u.name, run.notes.join("; ")),
+        ))
     }
 
     /// Learn from one race response (cookies and extraction rules).
-    pub(crate) fn session_learn_response(&self, u: &SessionUse, sent_request: &[u8], target: &Target, flow: &NewFlow) {
+    pub(crate) fn session_learn_response(
+        &self,
+        u: &SessionUse,
+        sent_request: &[u8],
+        target: &Target,
+        flow: &NewFlow,
+    ) {
         let actor = flow.origin.clone();
         let mut run = Run {
             u,
@@ -1067,7 +1098,11 @@ impl Engine {
     }
 
     /// Link recorded macro flows to their main flow.
-    pub(crate) fn link_session(&self, links: &[SessionFlowLink], main: Option<i64>) -> Result<(), Error> {
+    pub(crate) fn link_session(
+        &self,
+        links: &[SessionFlowLink],
+        main: Option<i64>,
+    ) -> Result<(), Error> {
         let links: Vec<SessionFlowLink> = links
             .iter()
             .cloned()
@@ -1120,7 +1155,9 @@ impl Engine {
             notes: Vec::new(),
         };
         let opts = SendOptions::new(actor.clone());
-        let result = self.run_macro_steps(&mut run, index, "run by hand", &opts).await;
+        let result = self
+            .run_macro_steps(&mut run, index, "run by hand", &opts)
+            .await;
         self.save_state(&u.live);
         let _ = self.link_session(&run.links, None);
         let audit = serde_json::json!({

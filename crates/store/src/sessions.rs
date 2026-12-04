@@ -351,7 +351,10 @@ mod tests {
         assert_eq!(s.session_flow_links(m2).unwrap()[0].role, "attempt");
 
         s.delete_session_profile(&me, "lab").unwrap();
-        assert_eq!(s.session_profile("lab").unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(
+            s.session_profile("lab").unwrap_err().code,
+            ErrorCode::NotFound
+        );
         assert_eq!(s.session_flow_links(main).unwrap().len(), 2);
         let actions: Vec<String> = s
             .audit_entries(10)

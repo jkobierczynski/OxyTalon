@@ -1160,11 +1160,17 @@ pub fn session_change_from_pb(
     use pb::update_session_profile_request::Change as C;
     Ok(match c {
         None => return Err(Error::invalid("say what to change")),
-        Some(C::AddRule(r)) => SessionChange::AddRule(session_rule_from_pb(r, SessionRuleKind::Extract)?),
+        Some(C::AddRule(r)) => {
+            SessionChange::AddRule(session_rule_from_pb(r, SessionRuleKind::Extract)?)
+        }
         Some(C::RemoveRule(id)) => SessionChange::RemoveRule(id),
         Some(C::AddMacro(m)) => SessionChange::AddMacro {
             name: m.name,
-            trigger: Trigger::parse(if m.trigger.is_empty() { "before" } else { &m.trigger })?,
+            trigger: Trigger::parse(if m.trigger.is_empty() {
+                "before"
+            } else {
+                &m.trigger
+            })?,
             steps: m
                 .steps
                 .into_iter()

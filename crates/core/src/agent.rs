@@ -25,10 +25,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::jobs::{FuzzSpec, JobOp, JobSource, RaceSpec};
-use crate::session::{MacroRun, SessionChange, SessionProfile, SessionSel, describe_use};
-use oxytalon_session::ProfileConfig;
 use crate::replay::{ReplaySendOptions, ReplaySendResult};
+use crate::session::{MacroRun, SessionChange, SessionProfile, SessionSel, describe_use};
 use crate::{Engine, EventKind, HeldItem, InterceptSettings};
+use oxytalon_session::ProfileConfig;
 use oxytalon_store::JobRecord;
 
 /// Settings key of the agent policy.
@@ -732,13 +732,13 @@ impl Engine {
                 let (target, request) = self.resolve_job_source(&spec.source)?;
                 spec.source = JobSource::Resolved { target, request };
                 let n = self.prepare_race(spec)?.requests.len() as u64;
-                let extra = snapshot_session(self, &mut spec.session)?
-                    .map_or(0, |c| race_extra(&c));
+                let extra =
+                    snapshot_session(self, &mut spec.session)?.map_or(0, |c| race_extra(&c));
                 n.saturating_add(extra)
             }
             Action::ReplaySend { opts, .. } => {
-                let extra = snapshot_session(self, &mut opts.session)?
-                    .map_or(0, |c| c.extra_requests(1));
+                let extra =
+                    snapshot_session(self, &mut opts.session)?.map_or(0, |c| c.extra_requests(1));
                 1 + extra
             }
             Action::SessionMacroRun {
@@ -816,11 +816,8 @@ impl Engine {
             Action::RaceStart(spec) => spec.session.as_ref(),
             _ => None,
         };
-        let session_info = session.and_then(|sel| {
-            sel.snapshot
-                .as_ref()
-                .map(|c| describe_use(&sel.profile, c))
-        });
+        let session_info =
+            session.and_then(|sel| sel.snapshot.as_ref().map(|c| describe_use(&sel.profile, c)));
         let (mut summary, mut args) = match action {
             Action::ReplaySend { opts, snapshot, .. } => {
                 let s = snapshot.as_ref().expect("snapshot taken before describing");
@@ -1011,7 +1008,11 @@ impl Engine {
             Action::SessionChange { profile, change } => {
                 if let SessionChange::AddMacro { steps, .. } = change {
                     for (i, s) in steps.iter().enumerate() {
-                        if let JobSource::Resolved { target: t, request: r } = s {
+                        if let JobSource::Resolved {
+                            target: t,
+                            request: r,
+                        } = s
+                        {
                             extra_requests.push(ApprovalRequest {
                                 label: format!("macro step {}", i + 1),
                                 target: format!(

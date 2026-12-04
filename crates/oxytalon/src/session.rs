@@ -290,7 +290,9 @@ pub(crate) async fn session(cmd: SessionCmd, c: &mut Client, out: &Output) -> Re
                 .await
                 .map_err(st)?
                 .into_inner();
-            out.ok(&p, || format!("created session profile {} ({})", p.name, p.id));
+            out.ok(&p, || {
+                format!("created session profile {} ({})", p.name, p.id)
+            });
         }
         SessionCmd::List => {
             let r = c
@@ -333,7 +335,9 @@ pub(crate) async fn session(cmd: SessionCmd, c: &mut Client, out: &Output) -> Re
                 .await
                 .map_err(st)?
                 .into_inner();
-            out.ok(&p, || format!("deleted session profile {} ({})", p.name, p.id));
+            out.ok(&p, || {
+                format!("deleted session profile {} ({})", p.name, p.id)
+            });
         }
         SessionCmd::Rule(RuleCmd::Add {
             profile,

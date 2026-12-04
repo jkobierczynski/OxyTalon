@@ -93,7 +93,8 @@ pub(super) fn profile_json(p: &pb::SessionProfile, full: bool) -> Value {
         "variables": p.variables.iter().map(|v| v.name.clone()).collect::<Vec<_>>(),
     });
     if full {
-        v["cookies"] = json!(p.cookies.iter().map(|c| json!({
+        v["cookies"] =
+            json!(p.cookies.iter().map(|c| json!({
             "name": c.name,
             "value": clip(&c.value, VALUE_MAX),
             "domain": if c.host_only { c.domain.clone() } else { format!(".{}", c.domain) },
@@ -102,12 +103,17 @@ pub(super) fn profile_json(p: &pb::SessionProfile, full: bool) -> Value {
             "http_only": c.http_only,
             "expires_ms": c.expires_ms,
         })).collect::<Vec<_>>());
-        v["variables"] = json!(p.variables.iter().map(|x| json!({
-            "name": x.name,
-            "value": clip(&x.value, VALUE_MAX),
-            "source": clip(&x.source, MAX_FIELD),
-            "updated_ms": x.updated_ms,
-        })).collect::<Vec<_>>());
+        v["variables"] = json!(
+            p.variables
+                .iter()
+                .map(|x| json!({
+                    "name": x.name,
+                    "value": clip(&x.value, VALUE_MAX),
+                    "source": clip(&x.source, MAX_FIELD),
+                    "updated_ms": x.updated_ms,
+                }))
+                .collect::<Vec<_>>()
+        );
         v["note"] = json!(UNTRUSTED);
     }
     v

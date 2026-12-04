@@ -387,9 +387,9 @@ impl Engine {
             .as_ref()
             .map(|(_, l)| l.iter().map(|l| l.flow_id).collect())
             .unwrap_or_default();
-        let extra = links.as_ref().map(|(name, _)| {
-            serde_json::json!({ "profile": name, "session_flows": session_flows })
-        });
+        let extra = links.as_ref().map(
+            |(name, _)| serde_json::json!({ "profile": name, "session_flows": session_flows }),
+        );
         let detail = tokio::task::spawn_blocking(move || {
             let id = engine.record_flow(sent.flow)?;
             if let Some((_, l)) = &links {
