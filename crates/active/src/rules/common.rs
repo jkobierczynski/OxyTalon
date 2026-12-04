@@ -26,6 +26,7 @@ pub(crate) fn point(cx: &Cx) -> (String, String) {
 
 /// `java.util.regex` source to Rust `regex` source: `\Q...\E` quoted sections
 /// become escaped literals; everything else is kept.
+#[allow(dead_code)]
 pub(crate) fn java_regex(src: &str) -> String {
     let mut out = String::new();
     let mut rest = src;
@@ -42,6 +43,7 @@ pub(crate) fn java_regex(src: &str) -> String {
 
 /// Java `String.valueOf(double)` for the small whole numbers rules use as delays
 /// (`5.0`), which ZAP puts in some payloads.
+#[allow(dead_code)]
 pub(crate) fn java_double(x: f64) -> String {
     if x.fract() == 0.0 && x.abs() < 1e7 {
         format!("{x:.1}")
@@ -67,6 +69,7 @@ pub(crate) fn grouped(n: i64) -> String {
 }
 
 /// Java `String.length()` (UTF-16 code units).
+#[allow(dead_code)]
 pub(crate) fn java_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
@@ -81,6 +84,7 @@ pub(crate) fn control_token(numeric: bool) -> String {
 
 /// ZAP `CommandInjectionScanRule.insertUninitVar`: puts an uninitialised shell
 /// variable (`$a`, `$ab`) before each whitespace and `/` to evade filters.
+#[allow(dead_code)]
 pub(crate) fn insert_uninit_var(cmd: &str) -> String {
     let r = rand_u64();
     let len = 1 + (r % 2) as usize; // 1 or 2 letters after '$'
@@ -156,9 +160,15 @@ fn scale(one: &Response, two: &Response, orig: &str) -> Option<Scale> {
     let raw = distance(one, orig, two, orig, false);
     let masked = distance(one, orig, two, orig, true);
     let scale = if masked < raw {
-        Scale { noise: masked, mask: true }
+        Scale {
+            noise: masked,
+            mask: true,
+        }
     } else {
-        Scale { noise: raw, mask: false }
+        Scale {
+            noise: raw,
+            mask: false,
+        }
     };
     (scale.noise <= MAX_NOISE).then_some(scale)
 }
@@ -247,7 +257,10 @@ mod tests {
     #[test]
     fn java_regex_quotes() {
         assert_eq!(java_regex(r"\Q[Microsoft]\E"), r"\[Microsoft\]");
-        assert_eq!(java_regex(r#"near ".+": syntax error"#), r#"near ".+": syntax error"#);
+        assert_eq!(
+            java_regex(r#"near ".+": syntax error"#),
+            r#"near ".+": syntax error"#
+        );
         assert_eq!(java_regex(r"a\Q.\Eb\Q*\E"), r"a\.b\*");
     }
 
@@ -274,11 +287,23 @@ mod tests {
     #[test]
     fn verdicts() {
         let v = |base: &Response, t: (&Response, &str), f: (&Response, &str)| {
-            verdict(Scale { noise: 0.0, mask: false }, "alice", base, t, f)
+            verdict(
+                Scale {
+                    noise: 0.0,
+                    mask: false,
+                },
+                "alice",
+                base,
+                t,
+                f,
+            )
         };
         let found = resp(200, "<p>alice: Alice Smith, 1 Main St</p>");
         let none = resp(200, "<p>nothing found</p>");
-        let all = resp(200, "<p>alice: Alice Smith, 1 Main St</p><p>bob: Bob Jones, 2 High St</p>");
+        let all = resp(
+            200,
+            "<p>alice: Alice Smith, 1 Main St</p><p>bob: Bob Jones, 2 High St</p>",
+        );
         assert_eq!(v(&found, (&found, "t"), (&none, "f")), Some(Kept::ByTrue));
         assert_eq!(v(&found, (&all, "t"), (&found, "f")), Some(Kept::ByFalse));
         assert_eq!(v(&found, (&none, "t"), (&none, "f")), None);
@@ -292,6 +317,9 @@ mod tests {
             200,
             "nothing found for &#x28;uid&#x3d;alice&#x29;&#x28;objectClass&#x3d;&#x2a;&#x29;",
         );
-        assert_eq!(distance(&a, "alice", &b, "alice)(objectClass=*", false), 0.0);
+        assert_eq!(
+            distance(&a, "alice", &b, "alice)(objectClass=*", false),
+            0.0
+        );
     }
 }

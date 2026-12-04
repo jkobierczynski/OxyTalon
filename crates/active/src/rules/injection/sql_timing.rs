@@ -73,10 +73,7 @@ struct Spec {
 /// Confirm that one template's payload controls the response time: send a slow
 /// payload and an instant control in alternating rounds and require the engine's
 /// timing helper to attribute the delay to the payload.
-async fn confirm(
-    cx: &Cx<'_>,
-    make: impl Fn(u64) -> String,
-) -> Option<(String, Response, u128)> {
+async fn confirm(cx: &Cx<'_>, make: impl Fn(u64) -> String) -> Option<(String, Response, u128)> {
     const ROUNDS: usize = 2;
     for &secs in timing::delays(cx.strength()) {
         let delay = Duration::from_secs(secs);
@@ -112,7 +109,12 @@ async fn scan(cx: &Cx<'_>, spec: &Spec) {
         if let Some((payload, resp, slow_ms)) =
             confirm(cx, |secs| assemble(template, &value, &(spec.token)(secs))).await
         {
-            let info = other_info(&payload, slow_ms, &value, cx.base_response().duration.as_millis());
+            let info = other_info(
+                &payload,
+                slow_ms,
+                &value,
+                cx.base_response().duration.as_millis(),
+            );
             let finding = spec
                 .alert
                 .raise(Some(param.clone()), "")
@@ -211,8 +213,15 @@ fn secs(x: u64) -> String {
     x.to_string()
 }
 sql_timing_rule!(
-    SqlInjectionMySqlTiming, MYSQL_SPEC, MYSQL_ALERT, "active/sqli-mysql-timing", 40019,
-    "SQL Injection - MySQL (Time Based)", MYSQL, [6, 10, 12, 21], secs
+    SqlInjectionMySqlTiming,
+    MYSQL_SPEC,
+    MYSQL_ALERT,
+    "active/sqli-mysql-timing",
+    40019,
+    "SQL Injection - MySQL (Time Based)",
+    MYSQL,
+    [6, 10, 12, 21],
+    secs
 );
 
 // PostgreSQL pg_sleep(); ZAP SqlInjectionPostgreSqlTimingScanRule.
@@ -234,8 +243,15 @@ const POSTGRES: [&str; 15] = [
     "<<<<ORIGINALVALUE>>>>\" or 0 in (select case when cast(pg_sleep(<<<<SLEEP>>>>) as varchar) > '' then 0 else 1 end ) -- ",
 ];
 sql_timing_rule!(
-    SqlInjectionPostgreSqlTiming, POSTGRES_SPEC, POSTGRES_ALERT, "active/sqli-postgresql-timing", 40022,
-    "SQL Injection - PostgreSQL (Time Based)", POSTGRES, [3, 5, 10, 15], secs
+    SqlInjectionPostgreSqlTiming,
+    POSTGRES_SPEC,
+    POSTGRES_ALERT,
+    "active/sqli-postgresql-timing",
+    40022,
+    "SQL Injection - PostgreSQL (Time Based)",
+    POSTGRES,
+    [3, 5, 10, 15],
+    secs
 );
 
 // Oracle DBMS_SESSION.SLEEP(); ZAP SqlInjectionOracleTimingScanRule.
@@ -254,8 +270,15 @@ const ORACLE: [&str; 12] = [
     "<<<<ORIGINALVALUE>>>>) or exists (DBMS_SESSION.SLEEP(<<<<SLEEP>>>>)) -- ",
 ];
 sql_timing_rule!(
-    SqlInjectionOracleTiming, ORACLE_SPEC, ORACLE_ALERT, "active/sqli-oracle-timing", 40021,
-    "SQL Injection - Oracle (Time Based)", ORACLE, [3, 5, 10, 12], secs
+    SqlInjectionOracleTiming,
+    ORACLE_SPEC,
+    ORACLE_ALERT,
+    "active/sqli-oracle-timing",
+    40021,
+    "SQL Injection - Oracle (Time Based)",
+    ORACLE,
+    [3, 5, 10, 12],
+    secs
 );
 
 // MSSQL WAITFOR DELAY 'hh:mm:ss'; ZAP SqlInjectionMsSqlTimingScanRule.
@@ -280,8 +303,15 @@ fn hms(x: u64) -> String {
     format!("{}:{}:{}", x / 3600, (x % 3600) / 60, x % 60)
 }
 sql_timing_rule!(
-    SqlInjectionMsSqlTiming, MSSQL_SPEC, MSSQL_ALERT, "active/sqli-mssql-timing", 40027,
-    "SQL Injection - MsSQL (Time Based)", MSSQL, [6, 10, 12, 15], hms
+    SqlInjectionMsSqlTiming,
+    MSSQL_SPEC,
+    MSSQL_ALERT,
+    "active/sqli-mssql-timing",
+    40027,
+    "SQL Injection - MsSQL (Time Based)",
+    MSSQL,
+    [6, 10, 12, 15],
+    hms
 );
 
 // Hypersonic (HSQLDB) java.lang.Thread.sleep(ms); ZAP SqlInjectionHypersonicTimingScanRule.
@@ -306,8 +336,15 @@ fn millis(x: u64) -> String {
     (x * 1000).to_string()
 }
 sql_timing_rule!(
-    SqlInjectionHypersonicTiming, HYPERSONIC_SPEC, HYPERSONIC_ALERT, "active/sqli-hypersonic-timing", 40020,
-    "SQL Injection - Hypersonic SQL (Time Based)", HYPERSONIC, [6, 10, 12, 15], millis
+    SqlInjectionHypersonicTiming,
+    HYPERSONIC_SPEC,
+    HYPERSONIC_ALERT,
+    "active/sqli-hypersonic-timing",
+    40020,
+    "SQL Injection - Hypersonic SQL (Time Based)",
+    HYPERSONIC,
+    [6, 10, 12, 15],
+    millis
 );
 
 // SQLite has no sleep(): a recursive CTE of N rows is the work. ZAP
@@ -326,8 +363,15 @@ fn rows(x: u64) -> String {
     (x * SQLITE_ROWS_PER_SEC).to_string()
 }
 sql_timing_rule!(
-    SqlInjectionSqLiteTiming, SQLITE_SPEC, SQLITE_ALERT, "active/sqli-sqlite-timing", 40024,
-    "SQL Injection - SQLite (Time Based)", SQLITE, [1, 3, 6, 6], rows
+    SqlInjectionSqLiteTiming,
+    SQLITE_SPEC,
+    SQLITE_ALERT,
+    "active/sqli-sqlite-timing",
+    40024,
+    "SQL Injection - SQLite (Time Based)",
+    SQLITE,
+    [1, 3, 6, 6],
+    rows
 );
 
 #[cfg(test)]
@@ -335,11 +379,15 @@ mod tests {
     use super::*;
     use crate::points::{PointKind, PointOptions, points};
     use crate::policy::{Strength, Threshold};
-    use crate::probe::{FakeProbe, ProbeError};
+    use crate::probe::FakeProbe;
     use crate::raw::target;
 
     fn resp(secs: u64) -> Response {
-        let mut r = Response::new(200, vec![("Content-Type".into(), "text/html".into())], b"ok".to_vec());
+        let mut r = Response::new(
+            200,
+            vec![("Content-Type".into(), "text/html".into())],
+            b"ok".to_vec(),
+        );
         r.duration = Duration::from_millis(secs * 1000 + 50);
         r
     }
@@ -352,7 +400,10 @@ mod tests {
     ) -> (usize, usize) {
         let raw = b"GET /s?id=7 HTTP/1.1\r\nHost: h\r\n\r\n".to_vec();
         let pts = points(&raw, &PointOptions::default());
-        let point = pts.into_iter().find(|p| p.kind == PointKind::Query).unwrap();
+        let point = pts
+            .into_iter()
+            .find(|p| p.kind == PointKind::Query)
+            .unwrap();
         let probe = FakeProbe::new(move |raw| {
             let t = target(raw);
             let v = t.split("id=").nth(1).unwrap_or("");
@@ -360,11 +411,22 @@ mod tests {
             Ok(resp(detect(&decoded)))
         });
         let base = {
-            let mut r = Response::new(200, vec![("Content-Type".into(), "text/html".into())], b"ok".to_vec());
+            let mut r = Response::new(
+                200,
+                vec![("Content-Type".into(), "text/html".into())],
+                b"ok".to_vec(),
+            );
             r.duration = Duration::from_millis(40);
             r
         };
-        let cx = Cx::new(&probe, raw, base, Some(point), Strength::Low, Threshold::Low);
+        let cx = Cx::new(
+            &probe,
+            raw,
+            base,
+            Some(point),
+            Strength::Low,
+            Threshold::Low,
+        );
         rule.scan(&cx).await;
         (cx.take_findings().len(), probe.count())
     }

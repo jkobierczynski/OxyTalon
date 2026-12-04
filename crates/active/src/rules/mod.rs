@@ -21,6 +21,20 @@ pub fn all() -> Vec<Box<dyn ActiveRule>> {
         Box::new(injection::sql_timing::SqlInjectionMsSqlTiming),
         Box::new(injection::sql_timing::SqlInjectionHypersonicTiming),
         Box::new(injection::sql_timing::SqlInjectionSqLiteTiming),
+        Box::new(injection::nosql::MongoDbInjection),
+        Box::new(injection::nosql::MongoDbInjectionTiming),
+        Box::new(injection::ldap::LdapInjection),
+        Box::new(injection::xpath::XpathInjection),
+        Box::new(injection::xslt::XsltInjection),
+        Box::new(injection::hql::HqlInjection),
+        Box::new(injection::code::CodeInjection),
+        Box::new(injection::ssti::Ssti),
+        Box::new(injection::ssti_blind::SstiBlind),
+        Box::new(injection::expression_language::ExpressionLanguage),
+        Box::new(injection::ssi::ServerSideInclude),
+        Box::new(injection::xxe::Xxe),
+        Box::new(injection::soap_xml::SoapXmlInjection),
+        Box::new(injection::crlf::CrlfInjection),
     ]);
     // --- end ZAP active rule ports ---
     rules
