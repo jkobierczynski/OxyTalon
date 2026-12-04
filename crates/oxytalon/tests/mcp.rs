@@ -1224,3 +1224,124 @@ async fn an_agent_runs_templates_under_supervision() {
     .await;
     engine.shutting_down(&Origin::System);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_runs_an_active_scan_under_supervision() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let port = origin(received.clone()).await;
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+    let url = format!("http://127.0.0.1:{port}");
+    let raw = json!({ "url": url, "request": "GET /search?q=shoes HTTP/1.1\nHost: 127.0.0.1\n\n" });
+
+    let (m, call) = blocking({
+        let (p, d, raw) = (p.clone(), d.clone(), raw.clone());
+        move || {
+            let mut m = Mcp::start(&p, &d.join("mcp.log"));
+            m.call(
+                "initialize",
+                json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+            );
+            m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            let names: Vec<String> = m.call("tools/list", json!({}))["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect();
+            for t in ["active_scan_start", "active_rules_list"] {
+                assert!(names.iter().any(|n| n == t), "{t} missing: {names:?}");
+            }
+            let rules = m.ok("active_rules_list", json!({}));
+            assert!(
+                rules["rules"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == "active/sql-injection" && r["zap_plugin_id"] == 40018),
+                "{rules}"
+            );
+            // The plan: nothing sent, no approval.
+            let dry = m.ok("active_scan_start", json!({ "raw": raw, "dry_run": true }));
+            assert_eq!(dry["job"]["state"], "preview", "{dry}");
+            assert!(dry["job"]["config"]["estimated_requests"].as_u64().unwrap() > 0);
+            let bad = m.err("active_scan_start", json!({ "dry_run": true }));
+            assert!(bad.to_string().contains("target"), "{bad}");
+            let id = m.request(
+                "tools/call",
+                json!({ "name": "active_scan_start", "arguments": { "raw": raw, "only_rules": ["active/sql-injection"], "rate_per_s": 200, "wait_s": 30 } }),
+            );
+            (m, id)
+        }
+    })
+    .await;
+    let pending = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || wait_pending(&p, &d)
+    })
+    .await;
+    assert_eq!(pending["action"], "active.start");
+    let summary = pending["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("active scan: 1 target(s), 1 rule(s)"),
+        "{summary}"
+    );
+    assert!(!summary.starts_with("OPT-IN"), "{summary}");
+    assert!(pending["cost"].as_u64().unwrap() > 0, "{pending}");
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "nothing before approval"
+    );
+    let aid = pending["id"].as_u64().unwrap();
+    let (code, v) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["approvals", "approve", &aid.to_string()])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+
+    blocking({
+        let received = received.clone();
+        move || {
+            let mut m = m;
+            let r = m.response(call);
+            let started: Value =
+                serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let job = started["job_id"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{started}"));
+            let s = m.ok("job_status", json!({ "id": job, "wait_s": 30 }));
+            assert_eq!(s["job"]["state"], "done", "{s}");
+            assert_eq!(s["job"]["kind"], "active_scan");
+            assert_eq!(s["job"]["actor"], format!("agent:{AGENT}"));
+            assert!(!received.lock().unwrap().is_empty());
+            // The origin only echoes text: no active finding.
+            let f = m.ok("findings_list", json!({ "source": "active" }));
+            assert!(f["findings"].as_array().unwrap().is_empty(), "{f}");
+            m
+        }
+    })
+    .await;
+    engine.shutting_down(&Origin::System);
+}

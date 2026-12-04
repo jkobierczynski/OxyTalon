@@ -1,0 +1,290 @@
+//! The active rule interface. A rule declares what it is (id, ZAP plugin id,
+//! CWE, WASC, category, whether it is intrusive) and runs its attack through a
+//! [`Cx`], which carries the request under attack, the chosen insertion point,
+//! the scan strength and a [`Probe`] to send with. Rules do no I/O of their own.
+
+use std::sync::Mutex;
+
+use oxytalon_model::{Confidence, Location, Severity};
+use serde::Serialize;
+
+use crate::points::{self, InsertionPoint};
+use crate::policy::{Strength, Threshold};
+use crate::probe::{BoxFuture, Probe, ProbeError, Response};
+
+/// What one invocation of a rule covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleScope {
+    /// Once per insertion point of each target request (ZAP AbstractAppParamPlugin).
+    Param,
+    /// Once per target request (ZAP AbstractAppPlugin).
+    Page,
+    /// Once per scheme://host:port (ZAP AbstractHostPlugin).
+    Host,
+}
+
+/// The family a rule belongs to, for per-category policy switches.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum Category {
+    Xss,
+    Injection,
+    Traversal,
+    Disclosure,
+    Misconfiguration,
+    Dos,
+    Other,
+}
+
+impl Category {
+    pub const ALL: [Category; 7] = [
+        Category::Xss,
+        Category::Injection,
+        Category::Traversal,
+        Category::Disclosure,
+        Category::Misconfiguration,
+        Category::Dos,
+        Category::Other,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Category::Xss => "xss",
+            Category::Injection => "injection",
+            Category::Traversal => "traversal",
+            Category::Disclosure => "disclosure",
+            Category::Misconfiguration => "misconfiguration",
+            Category::Dos => "dos",
+            Category::Other => "other",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|c| c.as_str() == s.trim().to_ascii_lowercase())
+    }
+}
+
+/// Static description of one alert a rule can raise (ZAP "alert ref").
+#[derive(Debug)]
+pub struct AlertDef {
+    /// The ZAP alert reference: the plugin id (`40012`) or a sub-alert (`6-1`).
+    pub alert_ref: &'static str,
+    pub name: &'static str,
+    pub severity: Severity,
+    /// The confidence findings of this alert carry unless a rule overrides it.
+    pub confidence: Confidence,
+    pub cwe: u32,
+    pub wasc: u32,
+    pub description: &'static str,
+    pub solution: &'static str,
+    pub references: &'static [&'static str],
+}
+
+impl AlertDef {
+    /// Begin a finding for this alert at an insertion point, with the matched
+    /// evidence. Fill in the payload and other fields with the builder.
+    pub fn raise(
+        &'static self,
+        param: impl Into<Option<String>>,
+        evidence: impl Into<String>,
+    ) -> Finding {
+        Finding {
+            alert: self,
+            confidence: self.confidence,
+            param: param.into(),
+            payload: String::new(),
+            evidence: evidence.into(),
+            location: Location::ResponseBody,
+            other_info: None,
+            evidence_flow_ids: Vec::new(),
+            attack_request: Vec::new(),
+        }
+    }
+}
+
+/// One detected issue, before it is turned into a store `Issue` by the engine.
+#[derive(Debug, Clone)]
+pub struct Finding {
+    pub alert: &'static AlertDef,
+    pub confidence: Confidence,
+    /// The insertion point label (`query:id`), or None for a page/host finding.
+    pub param: Option<String>,
+    /// The payload that triggered it.
+    pub payload: String,
+    pub evidence: String,
+    pub location: Location,
+    pub other_info: Option<String>,
+    /// Flows that back the finding (the attack exchanges), set by [`Cx::report`].
+    pub evidence_flow_ids: Vec<i64>,
+    /// The attacking request as sent, set by [`Cx::report`].
+    pub attack_request: Vec<u8>,
+}
+
+impl Finding {
+    pub fn payload(mut self, s: impl Into<String>) -> Self {
+        self.payload = s.into();
+        self
+    }
+
+    pub fn confidence(mut self, c: Confidence) -> Self {
+        self.confidence = c;
+        self
+    }
+
+    pub fn other_info(mut self, s: impl Into<String>) -> Self {
+        let s = s.into();
+        self.other_info = (!s.is_empty()).then_some(s);
+        self
+    }
+
+    pub fn location(mut self, l: Location) -> Self {
+        self.location = l;
+        self
+    }
+}
+
+/// An active rule. See the module docs for the contract.
+pub trait ActiveRule: Send + Sync {
+    /// OxyTalon rule id, stable and used as the finding's `check_id`.
+    fn id(&self) -> &'static str;
+    fn name(&self) -> &'static str;
+    /// The ZAP ascanrule plugin id this rule ports.
+    fn zap_plugin_id(&self) -> u32;
+    fn cwe(&self) -> u32;
+    fn wasc(&self) -> u32;
+    fn category(&self) -> Category;
+    /// Every alert this rule can raise (for listings).
+    fn alerts(&self) -> &'static [&'static AlertDef];
+    fn scope(&self) -> RuleScope {
+        RuleScope::Param
+    }
+    /// Whether the rule changes server state or sends heavy traffic (stored
+    /// XSS, file upload, DoS-like or long-timing payloads). Intrusive rules are
+    /// off in the default policy and need an explicit opt-in.
+    fn intrusive(&self) -> bool {
+        false
+    }
+    /// Run the rule for one unit of work (one insertion point, for `Param`).
+    fn scan<'a>(&'a self, cx: &'a Cx<'a>) -> BoxFuture<'a, ()>;
+}
+
+impl std::fmt::Debug for dyn ActiveRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}({})", self.name(), self.id())
+    }
+}
+
+/// Everything a rule needs for one unit of work.
+pub struct Cx<'a> {
+    base_request: Vec<u8>,
+    base_response: Response,
+    point: Option<InsertionPoint>,
+    strength: Strength,
+    threshold: Threshold,
+    probe: &'a dyn Probe,
+    findings: Mutex<Vec<Finding>>,
+    below_threshold: Mutex<usize>,
+}
+
+impl<'a> Cx<'a> {
+    /// Build a context for one unit of work.
+    pub fn new(
+        probe: &'a dyn Probe,
+        base_request: Vec<u8>,
+        base_response: Response,
+        point: Option<InsertionPoint>,
+        strength: Strength,
+        threshold: Threshold,
+    ) -> Self {
+        Self {
+            base_request,
+            base_response,
+            point,
+            strength,
+            threshold,
+            probe,
+            findings: Mutex::new(Vec::new()),
+            below_threshold: Mutex::new(0),
+        }
+    }
+
+    pub fn base_request(&self) -> &[u8] {
+        &self.base_request
+    }
+
+    pub fn base_response(&self) -> &Response {
+        &self.base_response
+    }
+
+    /// The insertion point under attack (Param-scoped rules only).
+    pub fn point(&self) -> &InsertionPoint {
+        self.point
+            .as_ref()
+            .expect("point() is only for Param-scoped rules")
+    }
+
+    pub fn strength(&self) -> Strength {
+        self.strength
+    }
+
+    /// True once the scan was asked to stop or ran out of time.
+    pub fn stopped(&self) -> bool {
+        self.probe.stopped()
+    }
+
+    /// Send a raw request to the target.
+    pub async fn send(&self, request: Vec<u8>) -> Result<Response, ProbeError> {
+        self.probe.send(&request).await
+    }
+
+    /// Send the base request with the insertion point set to `value`, escaped
+    /// for its context.
+    pub async fn send_payload(&self, value: &str) -> Result<Response, ProbeError> {
+        let req = points::inject(&self.base_request, self.point(), value, true);
+        self.probe.send(&req).await
+    }
+
+    /// Like [`Cx::send_payload`] but `value` is inserted without escaping.
+    pub async fn send_payload_raw(&self, value: &str) -> Result<Response, ProbeError> {
+        let req = points::inject(&self.base_request, self.point(), value, false);
+        self.probe.send(&req).await
+    }
+
+    /// Raise `finding`, backed by `resp`. A finding whose confidence is below
+    /// the scan threshold is counted, not raised.
+    pub fn report(&self, mut finding: Finding, resp: &Response) {
+        if !self.threshold.passes(finding.confidence) {
+            *self.below_threshold.lock().unwrap() += 1;
+            return;
+        }
+        if let Some(id) = resp.flow_id
+            && !finding.evidence_flow_ids.contains(&id)
+        {
+            finding.evidence_flow_ids.push(id);
+        }
+        if finding.attack_request.is_empty() {
+            finding.attack_request = resp.request.clone();
+        }
+        self.findings.lock().unwrap().push(finding);
+    }
+
+    /// Whether anything has been raised in this unit yet.
+    pub fn has_findings(&self) -> bool {
+        !self.findings.lock().unwrap().is_empty()
+    }
+
+    /// Take the findings raised in this unit.
+    pub fn take_findings(&self) -> Vec<Finding> {
+        std::mem::take(&mut self.findings.lock().unwrap())
+    }
+
+    /// How many findings were below the threshold and so not raised.
+    pub fn below_threshold(&self) -> usize {
+        *self.below_threshold.lock().unwrap()
+    }
+}

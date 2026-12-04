@@ -1,0 +1,874 @@
+//! Active scanning: the engine side of `oxytalon_active`.
+//!
+//! The pure engine (`crates/active`) decides what to send and what a response
+//! means; this module sends it. [`ActiveProbe`] implements
+//! `oxytalon_active::Probe` by calling `oxytalon_replay::send` with the
+//! engine's scope-checked connector, so every attack request is scope-checked
+//! after DNS and nothing leaves that path. Redirects are never followed.
+//!
+//! A probe buffers the exchanges it makes; after a rule finishes one insertion
+//! point, the job persists the exchanges that back a finding (or all of them
+//! with `record: all`), tags them to the job, and records the finding in the
+//! shared findings store with source `active`, the rule id, the ZAP alert,
+//! CWE, WASC, the insertion point and the payload.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use oxytalon_active::{self as av, ActiveRule, PointOptions, Policy};
+use oxytalon_fuzz::RateLimiter;
+use oxytalon_model::{Dedup, Error, Evidence, Issue, NewFlow, Origin, Taxonomy};
+use oxytalon_replay::{SendOptions, Target};
+use oxytalon_store::{FindingFlow, JobResult, SessionTarget};
+
+use crate::Engine;
+use crate::replay::{ReplaySource, target_of};
+
+/// A target of an active scan: where the attack requests go, and the base
+/// request to vary.
+#[derive(Debug, Clone)]
+pub struct ActiveTarget {
+    pub target: SessionTarget,
+    pub request: Vec<u8>,
+}
+
+/// How the scan's targets are chosen.
+#[derive(Debug, Clone)]
+pub enum ActiveTargetSel {
+    /// Specific recorded flows.
+    Flows(Vec<i64>),
+    /// Every flow under a site-map subtree (host and path prefix), newest per route.
+    Subtree { host: String, path: String },
+    /// A raw request with its URL.
+    Raw {
+        url: String,
+        request: Vec<u8>,
+        sni: Option<String>,
+        http_version: Option<oxytalon_model::HttpVersion>,
+    },
+}
+
+/// Limits that bound an active scan (shared with the jobs limits).
+#[derive(Debug, Clone)]
+pub struct ActiveLimits {
+    pub concurrency: u32,
+    pub rate_per_s: f64,
+    pub max_requests: u64,
+    pub per_host: u64,
+    pub timeout_ms: u64,
+    pub max_duration_ms: Option<u64>,
+}
+
+impl Default for ActiveLimits {
+    /// Conservative: 4 in flight, 10 requests/s, at most 5,000 requests,
+    /// no extra per-host cap, 15 s per request, no time limit.
+    fn default() -> Self {
+        ActiveLimits {
+            concurrency: 4,
+            rate_per_s: 10.0,
+            max_requests: 5_000,
+            per_host: 5_000,
+            timeout_ms: crate::jobs::DEFAULT_JOB_TIMEOUT_MS,
+            max_duration_ms: None,
+        }
+    }
+}
+
+/// An active scan as asked for.
+#[derive(Debug, Clone)]
+pub struct ActiveSpec {
+    pub targets: ActiveTargetSel,
+    pub policy: Policy,
+    pub points: PointOptions,
+    pub limits: ActiveLimits,
+    /// Record every probe as a flow, not only those that back a finding.
+    pub record_all: bool,
+    pub session: Option<crate::session::SessionSel>,
+}
+
+/// One unit of scanning work: a rule run at one insertion point of one target.
+#[derive(Debug, Clone, Copy)]
+pub struct ActiveUnit {
+    pub target: usize,
+    pub rule: usize,
+    /// The insertion point index, or None for a page/host-scoped rule.
+    pub point: Option<usize>,
+}
+
+/// An active scan resolved against the project: what it will do.
+pub struct PreparedActive {
+    pub targets: Vec<ActiveTarget>,
+    pub rules: Vec<Box<dyn ActiveRule>>,
+    /// Insertion points per target.
+    pub points: Vec<Vec<av::InsertionPoint>>,
+    pub units: Vec<ActiveUnit>,
+    /// Estimated requests (rough, before sending).
+    pub estimated_requests: u64,
+    /// Whether any enabled rule is intrusive.
+    pub has_intrusive: bool,
+}
+
+/// How many requests one rule unit is expected to send, by scope — a rough
+/// estimate for the plan and the agent approval.
+fn est_requests(rule: &dyn ActiveRule, strength: av::Strength) -> u64 {
+    let base = strength.pick([6u64, 12, 24, 48]);
+    // Injection and traversal rules send more variants than a single probe.
+    match rule.category() {
+        av::Category::Injection | av::Category::Traversal => base,
+        av::Category::Xss => base,
+        _ => base / 2,
+    }
+}
+
+impl PreparedActive {
+    /// One line for approvals and logs.
+    pub fn summary(&self) -> String {
+        let rule_names: Vec<&str> = self.rules.iter().map(|r| r.name()).collect();
+        let intrusive: Vec<&str> = self
+            .rules
+            .iter()
+            .filter(|r| r.intrusive())
+            .map(|r| r.id())
+            .collect();
+        let opt_in = if intrusive.is_empty() {
+            String::new()
+        } else {
+            format!("OPT-IN to intrusive rules ({}); ", intrusive.join(", "))
+        };
+        format!(
+            "{opt_in}active scan: {} target(s), {} rule(s) ({}), {} insertion point(s); ~{} request(s){}",
+            self.targets.len(),
+            self.rules.len(),
+            rule_names.join(", "),
+            self.points.iter().map(Vec::len).sum::<usize>(),
+            self.estimated_requests,
+            if self.has_intrusive {
+                "; includes INTRUSIVE rules"
+            } else {
+                ""
+            },
+        )
+    }
+
+    /// The plan as JSON for `dry_run` and the stored config.
+    pub fn plan(&self) -> serde_json::Value {
+        serde_json::json!({
+            "targets": self.targets.iter().map(|t| target_text(&t.target)).collect::<Vec<_>>(),
+            "rules": self.rules.iter().map(|r| serde_json::json!({
+                "id": r.id(),
+                "name": r.name(),
+                "zap_plugin_id": r.zap_plugin_id(),
+                "category": r.category().as_str(),
+                "intrusive": r.intrusive(),
+            })).collect::<Vec<_>>(),
+            "insertion_points": self.points.iter().flatten().map(|p| p.label()).collect::<Vec<_>>(),
+            "units": self.units.len(),
+            "estimated_requests": self.estimated_requests,
+            "has_intrusive": self.has_intrusive,
+        })
+    }
+}
+
+fn target_text(t: &SessionTarget) -> String {
+    let host = if t.host.contains(':') {
+        format!("[{}]", t.host)
+    } else {
+        t.host.clone()
+    };
+    format!(
+        "{}://{host}:{} {}",
+        t.scheme.as_str(),
+        t.port,
+        t.http_version.as_str()
+    )
+}
+
+/// Build the active-scan `Response` the rules see from a recorded exchange,
+/// decoding the response body as the passive scanner does.
+pub(crate) fn response_from_flow(
+    flow: &NewFlow,
+    limits: &oxytalon_http::DecodeLimits,
+) -> av::Response {
+    let request = [flow.request.head.clone(), flow.request.body.clone()].concat();
+    let (status, status_line, headers, body, raw) = match &flow.response {
+        Some(resp) => {
+            let decoded =
+                oxytalon_http::decode_message(&resp.head, &resp.body, resp.body_truncated, limits);
+            let (status, status_line, headers) = parse_response_head(&resp.head);
+            let raw = [resp.head.clone(), resp.body.clone()].concat();
+            (status, status_line, headers, decoded.body, raw)
+        }
+        None => (
+            flow.status.unwrap_or(0),
+            String::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ),
+    };
+    let mut r = av::Response::new(status, headers, body);
+    r.status_line = if status_line.is_empty() {
+        format!("HTTP/1.1 {status}")
+    } else {
+        status_line
+    };
+    r.request = request;
+    r.raw = raw;
+    r.duration = Duration::from_millis(flow.duration_ms.unwrap_or(0).max(0) as u64);
+    r
+}
+
+/// Parse a response head into (status, status line, headers).
+fn parse_response_head(head: &[u8]) -> (u16, String, Vec<(String, String)>) {
+    let text = String::from_utf8_lossy(head);
+    let mut lines = text.split("\r\n");
+    let status_line = lines.next().unwrap_or("").to_string();
+    let status = status_line
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let headers = lines
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| {
+            l.split_once(':')
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        })
+        .collect();
+    (status, status_line, headers)
+}
+
+/// State shared by every probe of one active scan.
+pub(crate) struct ActiveShared {
+    pub engine: std::sync::Arc<Engine>,
+    pub limiter: tokio::sync::Mutex<RateLimiter>,
+    pub sent: AtomicU64,
+    pub refused: AtomicU64,
+    pub failed: AtomicU64,
+    pub max_requests: u64,
+    pub per_host: u64,
+    pub host_counts: Mutex<HashMap<String, u64>>,
+    pub deadline: Option<Instant>,
+    pub stopped: AtomicBool,
+    pub opts: SendOptions,
+    /// When set, every probe goes through this session profile (cookies,
+    /// variables and due macros), so the scan can be authenticated.
+    pub session: Option<std::sync::Arc<crate::session::SessionUse>>,
+}
+
+impl ActiveShared {
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst) || self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+}
+
+/// A probe bound to one target, buffering the exchanges it makes so the job can
+/// record the ones that back a finding.
+pub(crate) struct ActiveProbe {
+    pub shared: std::sync::Arc<ActiveShared>,
+    pub target: Target,
+    pub host: String,
+    pub buffer: Mutex<Vec<NewFlow>>,
+}
+
+impl av::Probe for ActiveProbe {
+    fn send<'a>(
+        &'a self,
+        raw: &'a [u8],
+    ) -> av::BoxFuture<'a, Result<av::Response, av::ProbeError>> {
+        Box::pin(async move {
+            if self.shared.is_stopped() {
+                return Err(av::ProbeError::Failed("the scan was stopped".into()));
+            }
+            if self.shared.sent.fetch_add(1, Ordering::SeqCst) >= self.shared.max_requests {
+                self.shared.stopped.store(true, Ordering::SeqCst);
+                return Err(av::ProbeError::Failed(
+                    "the request budget was reached".into(),
+                ));
+            }
+            {
+                let mut hc = self
+                    .shared
+                    .host_counts
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let c = hc.entry(self.host.clone()).or_insert(0);
+                if *c >= self.shared.per_host {
+                    return Err(av::ProbeError::Failed(
+                        "the per-host request cap was reached".into(),
+                    ));
+                }
+                *c += 1;
+            }
+            let delay = {
+                let mut l = self.shared.limiter.lock().await;
+                l.acquire(Instant::now())
+            };
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let (sent, links) = match &self.shared.session {
+                Some(u) => self
+                    .shared
+                    .engine
+                    .session_send(
+                        u,
+                        &self.shared.opts.origin,
+                        &self.target,
+                        raw,
+                        &self.shared.opts,
+                        true,
+                    )
+                    .await
+                    .map(|s| (s.sent, s.links))
+                    .map_err(|e| av::ProbeError::Failed(e.message))?,
+                None => oxytalon_replay::send(
+                    self.shared.engine.connector(),
+                    &self.target,
+                    raw,
+                    &self.shared.opts,
+                )
+                .await
+                .map(|s| (s, Vec::new()))
+                .map_err(|e| av::ProbeError::Failed(e.message))?,
+            };
+            if !links.is_empty() {
+                // Macro flows are already recorded; associate them (not tied
+                // to a single probe flow, which is buffered until a finding).
+                let _ = self.shared.engine.link_session(&links, None);
+            }
+            if let Some(r) = &sent.refusal {
+                self.shared.refused.fetch_add(1, Ordering::SeqCst);
+                return Err(av::ProbeError::OutOfScope(r.message.clone()));
+            }
+            if sent.flow.response.is_none() {
+                self.shared.failed.fetch_add(1, Ordering::SeqCst);
+                return Err(av::ProbeError::Failed(
+                    sent.flow
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "no response".into()),
+                ));
+            }
+            let mut resp = response_from_flow(&sent.flow, &self.shared.engine.decode_limits());
+            let idx = {
+                let mut buf = self.buffer.lock().unwrap_or_else(|p| p.into_inner());
+                buf.push(sent.flow);
+                buf.len() - 1
+            };
+            resp.flow_id = Some(idx as i64);
+            Ok(resp)
+        })
+    }
+
+    fn stopped(&self) -> bool {
+        self.shared.is_stopped()
+    }
+}
+
+/// A finding mapped to the store, ready to record.
+pub(crate) struct ActiveResult {
+    pub issue: Issue,
+    pub payload: Option<String>,
+    /// Local buffer indices of the exchanges that back it.
+    pub evidence: Vec<usize>,
+}
+
+/// Map a rule's finding to a store [`Issue`], redacting the evidence and payload.
+pub(crate) fn to_result(f: &av::Finding, rule_id: &str) -> ActiveResult {
+    use oxytalon_scan::redact::redact_secrets;
+    let alert = f.alert;
+    let evidence = Evidence {
+        flow_id: None,
+        location: f.location,
+        start: None,
+        end: None,
+        excerpt: oxytalon_model::clip(&redact_secrets(&f.evidence), oxytalon_model::EVIDENCE_MAX),
+    };
+    let issue = Issue {
+        check_id: rule_id.to_string(),
+        title: alert.name.to_string(),
+        severity: alert.severity,
+        confidence: f.confidence,
+        dedup: Dedup::Path,
+        param: f.param.clone(),
+        description: alert.description.to_string(),
+        remediation: alert.solution.to_string(),
+        evidence,
+        taxonomy: Taxonomy {
+            zap_alert: Some(alert.alert_ref.to_string()),
+            cwe: Some(alert.cwe),
+            wasc: Some(alert.wasc),
+            references: alert.references.iter().map(|s| s.to_string()).collect(),
+        },
+    };
+    ActiveResult {
+        issue,
+        payload: (!f.payload.is_empty()).then(|| redact_secrets(&f.payload).into_owned()),
+        evidence: f.evidence_flow_ids.iter().map(|&i| i as usize).collect(),
+    }
+}
+
+/// The finding's `check_id`: the active rule id for the alert. We key it on the
+/// ZAP alert so every rule and its sub-alerts stay distinct.
+/// Most flows a subtree target expands to.
+const MAX_SUBTREE_TARGETS: usize = 200;
+/// Flows scanned when expanding a subtree (newest first).
+const SUBTREE_WINDOW: usize = 5000;
+
+impl Engine {
+    /// The newest flow per route under a host and path prefix, as targets.
+    fn subtree_flow_ids(&self, host: &str, path: &str) -> Result<Vec<i64>, Error> {
+        let reader = self.store().flow_reader()?;
+        let q = oxytalon_store::Query::parse(&format!("host:{host}"))
+            .map_err(|e| Error::invalid(format!("subtree host: {}", e.message)))?;
+        let page = oxytalon_store::Page {
+            after: None,
+            limit: SUBTREE_WINDOW,
+            oldest_first: false,
+        };
+        let rows = reader.query(&q, page)?;
+        let prefix = path.trim_end_matches('/');
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for row in rows {
+            let p = oxytalon_store::path_of(&row.target);
+            let under = prefix.is_empty() || p == prefix || p.starts_with(&format!("{prefix}/"));
+            if !under {
+                continue;
+            }
+            // One target per method + route, newest first (rows arrive newest first).
+            let key = format!("{} {}", row.method, av::points::route(&row.target));
+            if seen.insert(key) {
+                out.push(row.id);
+                if out.len() >= MAX_SUBTREE_TARGETS {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Resolve an active scan's targets to base requests.
+    pub fn resolve_active_targets(
+        &self,
+        sel: &ActiveTargetSel,
+    ) -> Result<Vec<ActiveTarget>, Error> {
+        let mut out = Vec::new();
+        match sel {
+            ActiveTargetSel::Flows(ids) => {
+                for &id in ids {
+                    let (target, request, _, _) = self.replay_source(ReplaySource::Flow(id))?;
+                    if !request.is_empty() {
+                        out.push(ActiveTarget { target, request });
+                    }
+                }
+            }
+            ActiveTargetSel::Raw {
+                url,
+                request,
+                sni,
+                http_version,
+            } => {
+                let (target, request, _, _) = self.replay_source(ReplaySource::Raw {
+                    url: url.clone(),
+                    request: request.clone(),
+                    sni: sni.clone(),
+                    http_version: *http_version,
+                })?;
+                if !request.is_empty() {
+                    out.push(ActiveTarget { target, request });
+                }
+            }
+            ActiveTargetSel::Subtree { host, path } => {
+                for id in self.subtree_flow_ids(host, path)? {
+                    if let Ok((target, request, _, _)) = self.replay_source(ReplaySource::Flow(id))
+                        && !request.is_empty()
+                    {
+                        out.push(ActiveTarget { target, request });
+                    }
+                }
+            }
+        }
+        if out.is_empty() {
+            return Err(Error::invalid("no targets to scan"));
+        }
+        Ok(out)
+    }
+
+    /// Resolve, select rules, find insertion points and estimate the request
+    /// count without sending anything.
+    pub fn prepare_active(&self, spec: &ActiveSpec) -> Result<PreparedActive, Error> {
+        validate_active_limits(&spec.limits)?;
+        let targets = self.resolve_active_targets(&spec.targets)?;
+        let policy = spec.policy.clone();
+        let rules: Vec<Box<dyn ActiveRule>> = av::all_rules()
+            .into_iter()
+            .filter(|r| policy.effective(r.as_ref()).enabled)
+            .collect();
+        if rules.is_empty() {
+            return Err(Error::invalid("the policy enables no active rules"));
+        }
+        let points: Vec<Vec<av::InsertionPoint>> = targets
+            .iter()
+            .map(|t| av::points(&t.request, &spec.points))
+            .collect();
+        let mut units = Vec::new();
+        let mut estimated = 0u64;
+        for (ti, pts) in points.iter().enumerate() {
+            for (ri, rule) in rules.iter().enumerate() {
+                let strength = policy.effective(rule.as_ref()).strength;
+                match rule.scope() {
+                    av::RuleScope::Param => {
+                        for pi in 0..pts.len() {
+                            units.push(ActiveUnit {
+                                target: ti,
+                                rule: ri,
+                                point: Some(pi),
+                            });
+                            estimated += est_requests(rule.as_ref(), strength);
+                        }
+                    }
+                    _ => {
+                        units.push(ActiveUnit {
+                            target: ti,
+                            rule: ri,
+                            point: None,
+                        });
+                        estimated += est_requests(rule.as_ref(), strength);
+                    }
+                }
+            }
+        }
+        // Each target is probed once for its baseline, too.
+        estimated += targets.len() as u64;
+        let estimated = estimated.min(spec.limits.max_requests);
+        let has_intrusive = rules.iter().any(|r| r.intrusive());
+        Ok(PreparedActive {
+            targets,
+            rules,
+            points,
+            units,
+            estimated_requests: estimated,
+            has_intrusive,
+        })
+    }
+
+    /// Persist the probe flows that back a unit's findings (or all, with
+    /// `record_all`), tag them to the job, and record the findings. Returns the
+    /// number of new findings raised. Runs on a blocking thread (store access).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_active_unit(
+        &self,
+        job_id: i64,
+        actor: &Origin,
+        target: &ActiveTarget,
+        buffer: Vec<NewFlow>,
+        rule_id: &str,
+        findings: Vec<av::Finding>,
+        record_all: bool,
+        result_seq: &AtomicU64,
+    ) -> Result<u64, Error> {
+        let results: Vec<ActiveResult> = findings.iter().map(|f| to_result(f, rule_id)).collect();
+        // Which buffered flows to persist: those backing a finding, or all.
+        let mut wanted: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        for r in &results {
+            wanted.extend(r.evidence.iter().copied());
+        }
+        if record_all {
+            wanted.extend(0..buffer.len());
+        }
+        // Persist and remember local index -> real flow id.
+        let mut ids: HashMap<usize, i64> = HashMap::new();
+        for idx in wanted {
+            if let Some(flow) = buffer.get(idx) {
+                let id = self.store().insert_flow(flow)?.0;
+                let seq = result_seq.fetch_add(1, Ordering::SeqCst);
+                let payload = results
+                    .iter()
+                    .find(|r| r.evidence.contains(&idx))
+                    .and_then(|r| r.payload.clone());
+                self.store().insert_job_result(&JobResult {
+                    job_id,
+                    seq,
+                    flow_id: Some(id),
+                    payloads: vec![payload],
+                    status: flow.status,
+                    length: flow.response.as_ref().map(|r| r.body.len() as u64),
+                    time_ms: flow.duration_ms,
+                    words: None,
+                    lines: None,
+                    matches: Vec::new(),
+                    anomalies: Vec::new(),
+                    error: flow.error.clone(),
+                    refused: false,
+                    extra: None,
+                })?;
+                ids.insert(idx, id);
+            }
+        }
+        let mut new_findings = 0u64;
+        let host = target.target.host.clone();
+        let path = oxytalon_store::path_of(&request_target(&target.request)).to_string();
+        let path = path.split(';').next().unwrap_or("/").to_string();
+        for (f, r) in findings.iter().zip(&results) {
+            let flow_ids: Vec<i64> = f
+                .evidence_flow_ids
+                .iter()
+                .filter_map(|i| ids.get(&(*i as usize)).copied())
+                .collect();
+            let flow_ids = if flow_ids.is_empty() {
+                ids.values().copied().take(1).collect()
+            } else {
+                flow_ids
+            };
+            for fid in flow_ids {
+                let recorded = self.store().record_active_issues(
+                    &FindingFlow {
+                        id: fid,
+                        scheme: target.target.scheme,
+                        host: &host,
+                        port: target.target.port,
+                        path: &path,
+                        started_ms: oxytalon_store::now_ms(),
+                    },
+                    std::slice::from_ref(&r.issue),
+                    std::slice::from_ref(&r.payload),
+                    actor,
+                )?;
+                for rec in &recorded {
+                    if rec.new || rec.reopened {
+                        new_findings += u64::from(rec.new);
+                        self.publish(
+                            actor,
+                            crate::EventKind::FindingRaised {
+                                id: rec.finding_id,
+                                check_id: r.issue.check_id.clone(),
+                                title: crate::cut(r.issue.title.clone()),
+                                severity: r.issue.severity.as_str().to_string(),
+                                host: crate::cut(host.clone()),
+                                flow_id: fid,
+                                reopened: rec.reopened,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        Ok(new_findings)
+    }
+}
+
+/// The request target (path and query) of a raw request's start line.
+fn request_target(raw: &[u8]) -> String {
+    let head = raw.split(|&b| b == b'\n').next().unwrap_or(raw);
+    let line = String::from_utf8_lossy(head);
+    line.split(' ').nth(1).unwrap_or("/").to_string()
+}
+
+fn validate_active_limits(l: &ActiveLimits) -> Result<(), Error> {
+    if l.concurrency == 0 || l.concurrency > crate::jobs::MAX_CONCURRENCY {
+        return Err(Error::invalid(format!(
+            "concurrency must be 1 to {}",
+            crate::jobs::MAX_CONCURRENCY
+        )));
+    }
+    if !(l.rate_per_s > 0.0 && l.rate_per_s <= crate::jobs::MAX_RATE) {
+        return Err(Error::invalid(format!(
+            "the rate must be above 0 and at most {}/s",
+            crate::jobs::MAX_RATE
+        )));
+    }
+    if l.max_requests == 0 || l.max_requests > crate::jobs::MAX_MAX_REQUESTS {
+        return Err(Error::invalid(format!(
+            "max_requests must be 1 to {}",
+            crate::jobs::MAX_MAX_REQUESTS
+        )));
+    }
+    if l.per_host == 0 {
+        return Err(Error::invalid("the per-host cap must be at least 1"));
+    }
+    Ok(())
+}
+
+/// Build a replay target from a session target.
+pub(crate) fn target_for(t: &SessionTarget) -> Target {
+    target_of(t)
+}
+
+/// The settings key for the project's default active-scan policy.
+pub const ACTIVE_POLICY_KEY: &str = "active.policy";
+
+/// One active rule, for listings (`oxytalon active rules`).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ActiveRuleInfo {
+    pub id: String,
+    pub name: String,
+    pub zap_plugin_id: u32,
+    pub cwe: u32,
+    pub wasc: u32,
+    pub category: String,
+    pub intrusive: bool,
+    pub scope: String,
+    /// Whether the project's default policy runs this rule.
+    pub enabled: bool,
+    /// The alert refs the rule can raise.
+    pub alerts: Vec<String>,
+}
+
+impl Engine {
+    /// Every active rule, with how the project's default policy runs it.
+    pub fn active_rules(&self) -> Result<Vec<ActiveRuleInfo>, Error> {
+        let policy = self.active_policy()?;
+        Ok(av::all_rules()
+            .into_iter()
+            .map(|r| {
+                let scope = match r.scope() {
+                    av::RuleScope::Param => "param",
+                    av::RuleScope::Page => "page",
+                    av::RuleScope::Host => "host",
+                };
+                ActiveRuleInfo {
+                    id: r.id().to_string(),
+                    name: r.name().to_string(),
+                    zap_plugin_id: r.zap_plugin_id(),
+                    cwe: r.cwe(),
+                    wasc: r.wasc(),
+                    category: r.category().as_str().to_string(),
+                    intrusive: r.intrusive(),
+                    scope: scope.to_string(),
+                    enabled: policy.effective(r.as_ref()).enabled,
+                    alerts: r.alerts().iter().map(|a| a.alert_ref.to_string()).collect(),
+                }
+            })
+            .collect())
+    }
+
+    /// The project's default active-scan policy (the built-in default when
+    /// none is stored).
+    pub fn active_policy(&self) -> Result<Policy, Error> {
+        match self.store().setting(ACTIVE_POLICY_KEY)? {
+            Some(v) => serde_json::from_value(v)
+                .map_err(|e| Error::internal(format!("stored active policy is corrupt: {e}"))),
+            None => Ok(Policy::default()),
+        }
+    }
+
+    /// Store the project's default active-scan policy (people only; audited
+    /// as `active.policy.set`). The policy is validated against the known
+    /// rules.
+    pub fn set_active_policy(&self, actor: &Origin, policy: Policy) -> Result<Policy, Error> {
+        crate::agent::human_only(actor, "change the active-scan policy")?;
+        let policy = policy.validate(&av::all_rules()).map_err(Error::invalid)?;
+        let value = serde_json::to_value(&policy).map_err(|e| Error::internal(e.to_string()))?;
+        self.store().set_setting(
+            actor,
+            ACTIVE_POLICY_KEY,
+            &value,
+            "active.policy.set",
+            &serde_json::json!({}),
+        )?;
+        Ok(policy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stand-in intrusive rule (none of the shipped rules is intrusive yet).
+    struct Heavy;
+    impl ActiveRule for Heavy {
+        fn id(&self) -> &'static str {
+            "test/heavy"
+        }
+        fn name(&self) -> &'static str {
+            "Heavy"
+        }
+        fn zap_plugin_id(&self) -> u32 {
+            0
+        }
+        fn cwe(&self) -> u32 {
+            0
+        }
+        fn wasc(&self) -> u32 {
+            0
+        }
+        fn category(&self) -> av::Category {
+            av::Category::Other
+        }
+        fn alerts(&self) -> &'static [&'static av::AlertDef] {
+            &[]
+        }
+        fn intrusive(&self) -> bool {
+            true
+        }
+        fn scan<'a>(&'a self, _cx: &'a av::Cx<'a>) -> av::BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn prepared(rules: Vec<Box<dyn ActiveRule>>) -> PreparedActive {
+        let has_intrusive = rules.iter().any(|r| r.intrusive());
+        PreparedActive {
+            targets: Vec::new(),
+            rules,
+            points: Vec::new(),
+            units: Vec::new(),
+            estimated_requests: 7,
+            has_intrusive,
+        }
+    }
+
+    #[test]
+    fn approvals_flag_intrusive_rules_as_an_opt_in() {
+        let p = prepared(vec![Box::new(Heavy)]);
+        assert!(
+            p.summary()
+                .starts_with("OPT-IN to intrusive rules (test/heavy); "),
+            "{}",
+            p.summary()
+        );
+        assert_eq!(p.plan()["has_intrusive"], true);
+        let p = prepared(av::all_rules());
+        assert!(!p.summary().contains("OPT-IN"), "{}", p.summary());
+        assert!(p.summary().contains("~7 request(s)"));
+        // The default policy leaves an intrusive rule off; opting in turns it on.
+        let mut policy = Policy::default();
+        assert!(!policy.effective(&Heavy).enabled);
+        policy.include_intrusive = true;
+        assert!(policy.effective(&Heavy).enabled);
+    }
+
+    #[test]
+    fn findings_map_to_the_rule_id_with_redacted_evidence() {
+        static A: av::AlertDef = av::AlertDef {
+            alert_ref: "40018",
+            name: "SQL Injection",
+            severity: oxytalon_model::Severity::High,
+            confidence: oxytalon_model::Confidence::Medium,
+            cwe: 89,
+            wasc: 19,
+            description: "d",
+            solution: "s",
+            references: &[],
+        };
+        let mut f = A.raise(Some("query:id".into()), "near key AKIAIOSFODNN7EXAMPLE");
+        f.payload = "1'".into();
+        f.evidence_flow_ids = vec![0];
+        let r = to_result(&f, "active/sql-injection");
+        assert_eq!(r.issue.check_id, "active/sql-injection");
+        assert_eq!(r.issue.param.as_deref(), Some("query:id"));
+        assert_eq!(r.issue.taxonomy.zap_alert.as_deref(), Some("40018"));
+        assert_eq!(r.issue.taxonomy.cwe, Some(89));
+        assert_eq!(r.payload.as_deref(), Some("1'"));
+        assert_eq!(r.evidence, vec![0]);
+        assert!(
+            !r.issue.evidence.excerpt.contains("AKIAIOSFODNN7EXAMPLE"),
+            "{}",
+            r.issue.evidence.excerpt
+        );
+    }
+}

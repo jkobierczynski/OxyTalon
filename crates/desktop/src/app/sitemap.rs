@@ -8,7 +8,8 @@
 //! "Run templates…" on a node opens a dialog for a template scan of its
 //! origin (or of every site map origin): template directories, filters,
 //! opt-ins and limits, with a preview of the plan. The scan shows in the
-//! Fuzzer's job list; its findings in Findings.
+//! Fuzzer's job list; its findings in Findings. "Active scan…" opens the
+//! active-scan dialog for the node's host and path subtree.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -603,6 +604,10 @@ impl App {
                 self.open_templates(n);
                 ui.close();
             }
+            if ui.button("Active scan…").clicked() {
+                self.open_active_subtree(&n.host, &n.path);
+                ui.close();
+            }
             ui.separator();
             self.scope_menu(ui, &host, port);
         });
@@ -743,6 +748,15 @@ impl App {
                     if let Some(n) = node {
                         self.open_templates(&n);
                     }
+                }
+                if ui
+                    .button("Active scan…")
+                    .on_hover_text(
+                        "Run the active-scan rules over this subtree's recorded requests",
+                    )
+                    .clicked()
+                {
+                    self.open_active_subtree(&host, &path);
                 }
             });
             self.scope_actions(ui, &host, port);

@@ -297,6 +297,10 @@ pub enum Reply {
     JobStarted(Box<pb::Job>),
     /// A template scan's plan (dry run, state "preview") or the started scan.
     TemplateScan(Box<pb::Job>),
+    /// An active scan's plan (dry run, state "preview") or the started scan.
+    ActiveScan(Box<pb::Job>),
+    /// The active-scan rules and the default policy.
+    ActiveRules(Vec<pb::ActiveRuleInfo>, Box<pb::ActivePolicy>),
     Jobs(Vec<pb::Job>),
     Job(Box<pb::Job>),
     JobResults(ResultsRequest, pb::ListJobResultsReply),
@@ -921,6 +925,27 @@ impl Backend {
         self.call("StartTemplateScan", move |mut c| async move {
             let j = c.start_template_scan(req).await?.into_inner();
             Ok(Reply::TemplateScan(Box::new(j)))
+        });
+    }
+
+    pub fn start_active_scan(&self, req: pb::StartActiveScanRequest) {
+        self.call("StartActiveScan", move |mut c| async move {
+            let j = c.start_active_scan(req).await?.into_inner();
+            Ok(Reply::ActiveScan(Box::new(j)))
+        });
+    }
+
+    pub fn active_rules(&self) {
+        self.call("ListActiveRules", |mut c| async move {
+            let r = c
+                .list_active_rules(pb::ListActiveRulesRequest {})
+                .await?
+                .into_inner();
+            let p = c
+                .get_active_policy(pb::GetActivePolicyRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::ActiveRules(r.rules, Box::new(p)))
         });
     }
 

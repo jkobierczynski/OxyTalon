@@ -403,7 +403,7 @@ fn base_tools() -> Vec<Tool> {
                     "statuses": { "type": "array", "items": { "type": "string", "enum": ["open", "confirmed", "false_positive", "fixed"] } },
                     "host": { "type": "string", "description": "example.com or *.example.com" },
                     "check_id": { "type": "string", "description": "A passive check id, or template:<template id>." },
-                    "source": { "type": "string", "enum": ["passive", "template"], "description": "passive checks or template scans." },
+                    "source": { "type": "string", "enum": ["passive", "template", "active"], "description": "passive checks, template scans or active scans." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": render::MAX_FINDINGS, "description": "Rows (default 20, max 100)." },
                     "offset": { "type": "integer", "minimum": 0 }
                 }),

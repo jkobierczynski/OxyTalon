@@ -15,6 +15,7 @@ oxytalon-model.workspace = true
 oxytalon-net.workspace = true
 oxytalon-proxy.workspace = true
 oxytalon-replay.workspace = true
+oxytalon-active.workspace = true
 oxytalon-scan.workspace = true
 oxytalon-session.workspace = true
 oxytalon-store.workspace = true

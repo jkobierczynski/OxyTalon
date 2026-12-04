@@ -1115,6 +1115,60 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::template_settings_to_pb(s)))
     }
 
+    async fn start_active_scan(
+        &self,
+        req: Request<pb::StartActiveScanRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dry_run = r.dry_run;
+        let spec = convert::active_spec_from_pb(r).map_err(to_status)?;
+        if dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_active(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::ActiveScanStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn list_active_rules(
+        &self,
+        _req: Request<pb::ListActiveRulesRequest>,
+    ) -> Result<Response<pb::ListActiveRulesReply>, Status> {
+        let rules = blocking(&self.engine, move |e| e.active_rules()).await?;
+        Ok(Response::new(pb::ListActiveRulesReply {
+            rules: rules
+                .into_iter()
+                .map(convert::active_rule_info_to_pb)
+                .collect(),
+        }))
+    }
+
+    async fn get_active_policy(
+        &self,
+        _req: Request<pb::GetActivePolicyRequest>,
+    ) -> Result<Response<pb::ActivePolicy>, Status> {
+        let policy = blocking(&self.engine, move |e| e.active_policy()).await?;
+        Ok(Response::new(convert::active_policy_to_pb(&policy)))
+    }
+
+    async fn set_active_policy(
+        &self,
+        req: Request<pb::SetActivePolicyRequest>,
+    ) -> Result<Response<pb::ActivePolicy>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let policy =
+            convert::active_policy_from_pb(r.policy.unwrap_or_default()).map_err(to_status)?;
+        let saved = blocking(&self.engine, move |e| e.set_active_policy(&actor, policy)).await?;
+        Ok(Response::new(convert::active_policy_to_pb(&saved)))
+    }
+
     async fn list_jobs(
         &self,
         req: Request<pb::ListJobsRequest>,

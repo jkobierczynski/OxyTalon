@@ -345,8 +345,15 @@ fn markdown(r: &ReportInput) -> String {
     o
 }
 
-/// `template git-config (tags: config, exposure)` for template findings.
+/// `template git-config (tags: config, exposure)` for template findings,
+/// `active scan, payload "..."` for active-scan findings.
 fn template_line(f: &Finding) -> Option<String> {
+    if f.source == "active" {
+        return Some(match &f.payload {
+            Some(p) => format!("active scan, payload {:?}", oxytalon_model::clip(p, 200)),
+            None => "active scan".to_string(),
+        });
+    }
     let t = f.template.as_ref()?;
     let id = t["template_id"].as_str()?;
     let tags: Vec<&str> = t["tags"]
@@ -680,6 +687,9 @@ fn sarif(r: &ReportInput) -> serde_json::Value {
                     "classification": tpl["classification"],
                 });
             }
+            if let Some(p) = &f.payload {
+                result["properties"]["payload"] = json!(p);
+            }
             if f.status == FindingStatus::FalsePositive {
                 result["suppressions"] = json!([{
                     "kind": "external",
@@ -756,6 +766,7 @@ mod tests {
             raised_by: "system".into(),
             source: "passive".into(),
             template: None,
+            payload: None,
             occurrences: 3,
             first_flow_id: Some(7),
             last_flow_id: Some(9),
