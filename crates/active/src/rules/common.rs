@@ -18,6 +18,211 @@ pub(crate) fn by_strength<T: Copy>(s: Strength, v: [T; 4]) -> T {
     s.pick(v)
 }
 
+/// One HTML tag found in a document: its lower-cased name and its raw text
+/// (`<a href="x">`), enough to read attributes from.
+#[derive(Debug, Clone)]
+pub(crate) struct Tag {
+    pub name: String,
+    pub raw: String,
+    /// Byte offset just past the tag's `>` (start of element content).
+    pub end: usize,
+}
+
+impl Tag {
+    /// The value of attribute `name` (case-insensitive), with HTML entities decoded.
+    pub fn attr(&self, name: &str) -> Option<String> {
+        attr_value(&self.raw, name)
+    }
+}
+
+/// A lenient scan for opening tags whose name is in `names` (lower-case), in
+/// document order. Good enough for the active rules that read `meta`, `script`,
+/// `input`, `a` and `form` tags; not a full HTML parser.
+pub(crate) fn tags(body: &str, names: &[&str]) -> Vec<Tag> {
+    let bytes = body.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(off) = body[i..].find('<') {
+        let at = i + off;
+        let rest = &body[at..];
+        // Skip comments.
+        if let Some(c) = rest.strip_prefix("<!--") {
+            i = c.find("-->").map(|e| at + 4 + e + 3).unwrap_or(body.len());
+            continue;
+        }
+        // Read the tag name.
+        let after = &body[at + 1..];
+        let name_len = after
+            .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+            .unwrap_or(after.len());
+        let name = after[..name_len].to_ascii_lowercase();
+        // Find the tag's closing '>'.
+        let close = bytes[at..].iter().position(|&b| b == b'>').map(|p| at + p);
+        let Some(close) = close else { break };
+        if names.contains(&name.as_str()) {
+            out.push(Tag {
+                name,
+                raw: body[at..=close].to_string(),
+                end: close + 1,
+            });
+        }
+        i = close + 1;
+    }
+    out
+}
+
+/// The value of an attribute in a single tag's raw text (quoted or bare).
+pub(crate) fn attr_value(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    loop {
+        let rel = lower[from..].find(&name.to_ascii_lowercase())?;
+        let at = from + rel;
+        // Must be preceded by whitespace or `<tagname` boundary.
+        let before_ok = at == 0 || lower.as_bytes()[at - 1].is_ascii_whitespace();
+        let after = at + name.len();
+        let mut j = after;
+        while j < tag.len() && tag.as_bytes()[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if before_ok && tag.as_bytes().get(j) == Some(&b'=') {
+            j += 1;
+            while j < tag.len() && tag.as_bytes()[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let value = match tag.as_bytes().get(j) {
+                Some(&q @ (b'"' | b'\'')) => {
+                    let start = j + 1;
+                    let end = tag[start..]
+                        .find(q as char)
+                        .map(|e| start + e)
+                        .unwrap_or(tag.len());
+                    &tag[start..end]
+                }
+                _ => {
+                    let start = j;
+                    let end = tag[start..]
+                        .find(|c: char| c.is_whitespace() || c == '>')
+                        .map(|e| start + e)
+                        .unwrap_or(tag.len());
+                    &tag[start..end]
+                }
+            };
+            return Some(unescape_html4(value.trim_end_matches('/')));
+        }
+        from = at + name.len();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small in-house base64 and hex (no extra crate), for the padding-oracle rule.
+// ---------------------------------------------------------------------------
+
+const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn b64_encode_with(alphabet: &[u8; 64], pad: bool, data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(alphabet[(n >> 18) as usize & 63] as char);
+        out.push(alphabet[(n >> 12) as usize & 63] as char);
+        if chunk.len() > 1 {
+            out.push(alphabet[(n >> 6) as usize & 63] as char);
+        } else if pad {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(alphabet[n as usize & 63] as char);
+        } else if pad {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Standard base64 encode, with padding.
+pub(crate) fn b64_encode(data: &[u8]) -> String {
+    b64_encode_with(STD, true, data)
+}
+
+/// URL-safe base64 encode, without padding.
+pub(crate) fn b64url_encode(data: &[u8]) -> String {
+    b64_encode_with(URL, false, data)
+}
+
+fn b64_decode_with(alphabet: &[u8; 64], s: &str) -> Option<Vec<u8>> {
+    let mut idx = [255u8; 256];
+    for (i, &c) in alphabet.iter().enumerate() {
+        idx[c as usize] = i as u8;
+    }
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let mut acc = 0u32;
+    let mut bits = 0;
+    for &c in s.as_bytes() {
+        if c == b'=' {
+            break;
+        }
+        let v = idx[c as usize];
+        if v == 255 {
+            return None;
+        }
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Standard base64 decode (lenient: missing padding and trailing bits allowed).
+pub(crate) fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    b64_decode_with(STD, s)
+}
+
+/// URL-safe base64 decode (lenient).
+pub(crate) fn b64url_decode(s: &str) -> Option<Vec<u8>> {
+    b64_decode_with(URL, s)
+}
+
+/// Lower-case hex encode.
+pub(crate) fn hex_encode(data: &[u8]) -> String {
+    let mut s = String::with_capacity(data.len() * 2);
+    for b in data {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// Hex decode; None on an odd length or a non-hex digit.
+pub(crate) fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// Case-insensitive substring search from `start`.
+pub(crate) fn find_ci(haystack: &str, needle: &str, start: usize) -> Option<usize> {
+    if needle.is_empty() || start > haystack.len() {
+        return None;
+    }
+    haystack[start..]
+        .to_ascii_lowercase()
+        .find(&needle.to_ascii_lowercase())
+        .map(|p| p + start)
+}
+
 /// The parameter label and original (decoded) value of the point under attack.
 pub(crate) fn point(cx: &Cx) -> (String, String) {
     let p = cx.point();
