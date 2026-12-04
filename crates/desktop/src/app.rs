@@ -137,6 +137,14 @@ fn status_color(status: Option<u32>, error: bool, default: Color32) -> Color32 {
     }
 }
 
+/// The project to open on start.
+pub enum Open {
+    /// A project directory on this machine.
+    Local(PathBuf),
+    /// A remote project URL and, optionally, the remote binary.
+    Remote(String, Option<String>),
+}
+
 pub struct App {
     backend: Backend,
     config: Config,
@@ -144,6 +152,9 @@ pub struct App {
     /// The daemon this window talks to.
     project: Option<Endpoint>,
     project_input: String,
+    /// "Open remote project": an `ssh://` URL and the remote binary.
+    remote_input: String,
+    remote_bin_input: String,
     conn: ConnState,
     view: View,
     log: Log,
@@ -213,7 +224,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, project: Option<PathBuf>, view: View) -> std::io::Result<Self> {
+    pub fn new(ctx: &egui::Context, open: Option<Open>, view: View) -> std::io::Result<Self> {
         let wake_ctx = ctx.clone();
         let backend = Backend::new(move || wake_ctx.request_repaint())?;
         let config_path = config::config_path();
@@ -224,6 +235,8 @@ impl App {
             config_path,
             project: None,
             project_input: String::new(),
+            remote_input: String::new(),
+            remote_bin_input: String::new(),
             conn: ConnState::Idle,
             view,
             log: Log::default(),
@@ -282,13 +295,49 @@ impl App {
             agent: agent::AgentUi::default(),
             fuzzer: fuzzer::FuzzerUi::default(),
         };
-        let project = project.or_else(|| app.config.recent_projects.first().cloned());
-        if let Some(p) = project {
-            app.open_project(p);
+        let last = if app.config.last_was_remote {
+            app.config
+                .recent_remotes
+                .first()
+                .map(|r| Open::Remote(r.url.clone(), r.remote_bin.clone()))
         } else {
-            app.view = View::Project;
+            app.config.recent_projects.first().cloned().map(Open::Local)
+        };
+        match open.or(last) {
+            Some(Open::Local(p)) => app.open_project(p),
+            Some(Open::Remote(url, bin)) => app.open_remote(&url, bin.as_deref()),
+            None => app.view = View::Project,
         }
         Ok(app)
+    }
+
+    /// Open a remote project (`ssh://...`); the daemon there is started over
+    /// ssh when none runs.
+    fn open_remote(&mut self, url: &str, remote_bin: Option<&str>) {
+        self.remote_input = url.to_string();
+        self.remote_bin_input = remote_bin.unwrap_or_default().to_string();
+        let endpoint = match Endpoint::remote(url, remote_bin) {
+            Ok(e) => e,
+            Err(e) => {
+                self.view = View::Project;
+                self.log.error("open remote", e);
+                return;
+            }
+        };
+        let label = endpoint.label();
+        self.config
+            .touch_remote(&label, remote_bin.filter(|b| !b.trim().is_empty()));
+        if let Some(path) = &self.config_path
+            && let Err(e) = self.config.save(path)
+        {
+            self.log.error(
+                "config",
+                ApiError::local(format!("{}: {e}", path.display())),
+            );
+        }
+        self.reset_project_state();
+        self.project = Some(endpoint.clone());
+        self.backend.open(endpoint, true);
     }
 
     fn open_project(&mut self, p: PathBuf) {
@@ -592,6 +641,11 @@ impl App {
             Reply::Initialised(p) => {
                 self.log.info(format!("initialised {}", p.display()));
                 self.open_project(p);
+            }
+            Reply::RemoteInitialised(e) => {
+                self.log.info(format!("initialised {}", e.label()));
+                self.project = Some(e.clone());
+                self.backend.open(e, true);
             }
             r @ (Reply::Approvals(_)
             | Reply::Approval(_)
@@ -986,6 +1040,48 @@ impl App {
                     self.open_project(PathBuf::from(self.project_input.trim()));
                 }
             });
+            ui.horizontal(|ui| {
+                ui.label("Remote (ssh)");
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.remote_input)
+                        .desired_width(480.0)
+                        .hint_text("ssh://user@host[:port]/absolute/project/path"),
+                )
+                .on_hover_text(
+                    "A project on another machine, reached with your ssh client (keys from ssh-agent \
+                     or ~/.ssh/config; the host key must already be known). The daemon there is \
+                     started over ssh when none runs.",
+                );
+                ui.label("oxytalon there");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.remote_bin_input)
+                        .desired_width(200.0)
+                        .hint_text("oxytalon (on PATH)"),
+                )
+                .on_hover_text("The oxytalon binary on the remote host, if it is not on the PATH of ssh sessions");
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if (ui.button("Open remote project").clicked() || enter)
+                    && !self.remote_input.trim().is_empty()
+                {
+                    let url = self.remote_input.trim().to_string();
+                    let bin = self.remote_bin_input.trim().to_string();
+                    self.open_remote(&url, (!bin.is_empty()).then_some(bin.as_str()));
+                }
+            });
+            if !self.config.recent_remotes.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Recent remote:");
+                    let current = self.project.as_ref().filter(|e| e.remote_project().is_some()).map(|e| e.label());
+                    for r in self.config.recent_remotes.clone() {
+                        if ui
+                            .selectable_label(current.as_deref() == Some(r.url.as_str()), &r.url)
+                            .clicked()
+                        {
+                            self.open_remote(&r.url, r.remote_bin.as_deref());
+                        }
+                    }
+                });
+            }
             if !self.config.recent_projects.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Recent:");
@@ -1018,6 +1114,19 @@ impl App {
                                 .clicked()
                         {
                             self.backend.init_project(p);
+                        }
+                        if e.code == "not_found"
+                            && !e.message.contains("remote binary")
+                            && let Some(ep) = self
+                                .project
+                                .clone()
+                                .filter(|e| e.remote_project().is_some())
+                            && ui
+                                .button("Initialise remote project")
+                                .on_hover_text("Runs `oxytalon init` on the remote host over ssh")
+                                .clicked()
+                        {
+                            self.backend.init_remote(ep);
                         }
                         if ui.button("Retry").clicked()
                             && let Some(p) = self.project.clone()
@@ -1132,14 +1241,10 @@ impl App {
             if open.clicked() {
                 let path = self.browser_input.trim();
                 let url = self.browser_url_input.trim();
-                let local = self
-                    .project
-                    .as_ref()
-                    .is_some_and(|e| e.local_project().is_some());
                 self.backend.open_browser(
                     (!path.is_empty()).then(|| PathBuf::from(path)),
                     (!url.is_empty()).then(|| url.to_string()),
-                    local,
+                    self.project.as_ref(),
                 );
             }
             ui.label("URL");

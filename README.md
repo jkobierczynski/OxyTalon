@@ -277,7 +277,7 @@ oxytalon browser --browser-arg=--auto-open-devtools-for-tabs
 ```
 
 - **Browser.** Google Chrome, Chromium, Microsoft Edge or Brave, in that order, from their standard locations: `/Applications/*.app` and `~/Applications` on macOS; `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LOCALAPPDATA%` on Windows; `PATH`, `/usr/bin`, `/opt/google/chrome`, `/opt/microsoft/msedge`, `/opt/brave.com/brave` and `/snap/bin` on Linux. `--browser PATH` (or a name on `PATH`) and `$OXYTALON_BROWSER` override it. If none is found, the error lists every place it looked.
-- **Proxy.** If the project's proxy is running, the browser uses it. If not, it is started on a free loopback port (`127.0.0.1:0`; never 8080, which other local software may use). The browser gets `--proxy-server` and `--proxy-bypass-list=<-loopback>`, so `localhost` and `127.0.0.1` go through the proxy too, and scope applies to everything it sends. QUIC is off and WebRTC may not send UDP around the proxy. The address comes from the daemon (`ProxyStatus`/`StartProxy`); a proxy that is not on this machine's loopback is refused. The browser runs where the client runs, so with a remote daemon (`ssh -W`, see docs/design.md) every reported address is refused, loopback included: it is the remote host's loopback, reachable here only through a forwarded port.
+- **Proxy.** If the project's proxy is running, the browser uses it. If not, it is started on a free loopback port (`127.0.0.1:0`; never 8080, which other local software may use). The browser gets `--proxy-server` and `--proxy-bypass-list=<-loopback>`, so `localhost` and `127.0.0.1` go through the proxy too, and scope applies to everything it sends. QUIC is off and WebRTC may not send UDP around the proxy. The address comes from the daemon (`ProxyStatus`/`StartProxy`); a proxy that is not on this machine's loopback is refused. The browser runs where the client runs, so with a remote daemon (`--remote`) the reported address is the remote host's: the browser then forwards a local loopback port to it over ssh itself and uses only that forward's local end (see [Remote daemon](#remote-daemon-hostingervps)).
 - **Profile.** Every launch gets a fresh `--user-data-dir` in the system temp directory (`oxytalon-browser-*`, owner-only on Unix; for a snap browser `~/snap/<name>/common/oxytalon`, since snaps have a private `/tmp`). With `--wait`, and in the desktop app, it is deleted when the browser exits. Without `--wait`, the command returns at once and the next `oxytalon browser` deletes profiles whose browser has exited (judged by Chromium's own profile lock), which also covers crashes. Only directories with OxyTalon's marker file are ever deleted. Your own profiles, browser settings, system proxy settings and trust stores (Windows, macOS Keychain, NSS) are never touched.
 - **Certificates.** The browser is started with `--ignore-certificate-errors-spki-list=<hash>`, where the hash is the SHA-256 of the public key that every leaf certificate of this project carries (`CaCertificate.leaf_spki_sha256`; the key is `ca/leaf.key.pem`, created with the project CA and as private as it). Chromium then accepts a certificate only if the server presents one with that key, and the TLS handshake proves the server holds its private key, which exists only in the project. Nothing else is trusted more than before: other sites get normal certificate checks, and nothing is installed anywhere. The browser shows its own bar, "You are using an unsupported command-line flag: --ignore-certificate-errors-spki-list", so the exception stays visible. The CA's key is deliberately not used: Chromium compares the list with every certificate the server sends, and the CA certificate is public, so any server could append it to its chain and pass (checked with Chromium 156 and in `crates/oxytalon/tests/browser.rs`).
 - **Quiet.** First-run pages, default-browser checks, sync, sign-in, component and extension updates, Safe Browsing, metrics and crash uploads, translate, search suggestions, password leak checks, network-time queries, network prediction and similar background traffic are turned off by switches and by preferences written into the new profile. Each is listed with its reason in `crates/browser/src/args.rs` (`QUIET_FLAGS`) and `crates/browser/src/profile.rs` (`PREFERENCES`).
@@ -287,6 +287,68 @@ oxytalon browser --browser-arg=--auto-open-devtools-for-tabs
 Output (JSON envelope) names the browser, its process id, the profile directory, the proxy address and whether the proxy was started for it; with `--wait`, also the exit code and whether the profile was deleted.
 
 Known gaps: a few background requests still reach the proxy and are refused by scope (and stored without headers, like any refused request): with Chromium 156, `accounts.google.com` account checks and an `update.googleapis.com` component check at start-up. Edge and Brave may have background services of their own that these switches do not cover (not measured). Browsers are found only in standard locations (no registry or Launch Services lookup; use `--browser`). Firefox is not supported yet (it would need the CA in the throwaway profile's own certificate database, which trusts the CA rather than one key). Without `--wait`, a profile stays in the temp directory until the next launch.
+
+### Remote daemon (Hostinger/VPS)
+
+The daemon can run on a VPS (a Hostinger KVM VPS, any Linux server you can ssh into) and be driven from a Windows, Linux or macOS laptop. Traffic to targets then leaves from the VPS's address. Nothing new listens on the VPS: the client runs your ssh client and speaks the API over it, to the daemon's Unix socket.
+
+```
+oxytalon --remote ssh://me@vps.example.com/home/me/acme init     # creates the project on the VPS
+export OXYTALON_REMOTE=ssh://me@vps.example.com/home/me/acme     # or pass --remote every time
+oxytalon status                                  # starts the daemon on the VPS (over ssh) if none runs
+oxytalon engagement new --name acme --allow '*.acme.test'
+oxytalon proxy forward                           # local port -> the proxy on the VPS (Ctrl-C ends it)
+oxytalon browser --url https://www.acme.test/    # a managed browser here, through its own forward
+oxytalon flows query 'status>=500'
+oxytalon --remote ssh://me@vps.example.com/home/me/acme mcp --agent-name claude   # MCP works the same
+```
+
+**On the VPS.** Install the `oxytalon` binary (build it with `cargo build --release`, there or on a machine with the same OS and architecture, and copy `target/release/oxytalon`), for example to `/usr/local/bin`. If it is somewhere that non-interactive ssh sessions do not have on their `PATH` (`~/.cargo/bin` usually is not, since `.bashrc` stops early for them), pass `--remote-bin /home/me/.cargo/bin/oxytalon` (or `OXYTALON_REMOTE_BIN`). Create the project with `--remote ... init` as above or with `oxytalon --project ~/acme init` on the VPS. The standard OpenSSH server settings work: `AllowStreamLocalForwarding` (for the API) and `AllowTcpForwarding` (for the proxy forward) are on by default; `DisableForwarding yes` turns both off. The daemon keeps running after the ssh session ends; on a system where logind is set to kill a user's processes at logout (`KillUserProcesses=yes`, not the default on Debian or Ubuntu), run `loginctl enable-linger me` once. The system scope file is the VPS's (`/etc/oxytalon/scope.json`), and so are the daemon log (`run/daemon.log` in the project) and all project files.
+
+**Keys.** OxyTalon runs ssh with `BatchMode=yes`: it never asks for a password, a key passphrase or a host key confirmation, inside the CLI or the desktop app. So:
+
+- Use a key: `ssh-keygen -t ed25519`, then `ssh-copy-id me@vps.example.com` (Windows: append `~\.ssh\id_ed25519.pub` to `~/.ssh/authorized_keys` on the VPS). A key with a passphrase must be loaded into an agent (`ssh-add`; on Windows start the `ssh-agent` service once: `Get-Service ssh-agent | Set-Service -StartupType Automatic; Start-Service ssh-agent`).
+- Accept the host key once yourself: `ssh me@vps.example.com` in a terminal, check the fingerprint (the VPS console shows it with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), answer yes. Until then OxyTalon refuses the host ("not in known_hosts yet"), and a changed key is refused with a warning.
+- Everything else comes from your `~/.ssh/config`, so a host alias works:
+
+  ```
+  Host oxy-vps
+    HostName 203.0.113.10
+    User me
+    IdentityFile ~/.ssh/id_ed25519
+  ```
+
+  and then `--remote ssh://oxy-vps/home/me/acme`.
+
+**The URL** is `ssh://[user@]host[:port]/absolute/project/path`. User and port given in the URL are passed to ssh (`-l`, `-p`); left out, your ssh config decides. Spaces in the path can be written as `%20` (the canonical form) or as is. A path with `:` is refused (ssh cannot forward to such a socket). Passwords in the URL are refused. `--remote` and `--project` exclude each other (on the command line either one wins over the other's environment variable).
+
+**Commands.** Every command works with `--remote`, including `mcp`, `events tail`, `flows tail` and the `--raw` forms, except: `daemon` (it runs only on the machine that holds the project; any other command starts it over ssh, `--no-start` refuses), `--oneshot` (the engine would run on this machine), and `bridge` (internal). `init` and the daemon start run `oxytalon --json --project P init|status` on the VPS over ssh. Files you name in commands (`--scope-file`, `--raw FILE`, `ca export --out`) are on your machine. Errors say what failed: ssh missing, authentication, unknown or changed host key, cannot reach the server, remote binary not found, project missing, no daemon.
+
+**ssh client.** `ssh` (`ssh.exe` on Windows) on `PATH`, or `--ssh PATH` / `OXYTALON_SSH`. With OpenSSH 9.4 or newer (for example Ubuntu 24.04's 9.6, or the 9.5 measured on GitHub's Windows runner) the control channel is `ssh -W /home/me/acme/run/daemon.sock host`. Older clients (Ubuntu 22.04's 8.9, Debian 12's 9.2) accept `-W` with a socket path but silently forward nothing, so for them OxyTalon runs `oxytalon --project P bridge` on the VPS instead, which joins ssh's standard input and output to the same socket (it needs the remote binary, like the daemon start). `--ssh-mode stdio-forward|bridge` (`OXYTALON_SSH_MODE`) overrides the choice. Each command opens one ssh connection, so connection sharing (`ControlMaster auto`, `ControlPersist 5m` in your ssh config; not on Windows) makes commands faster.
+
+**Desktop app.** `oxytalon-desktop --remote ssh://oxy-vps/home/me/acme [--remote-bin PATH]`, `OXYTALON_REMOTE`, or the Project view's **Remote (ssh)** field with **Open remote project** (and an optional "oxytalon there" path; recent remote projects are listed and the last one opened is reopened on start). The app starts the daemon over ssh like the CLI, reconnects every 3 seconds when the connection drops, and stops retrying (until **Retry**) when ssh refuses the login or the host key, so it does not hammer the server. It never touches files on the VPS: everything, the CA certificate included, comes over the API. `OXYTALON_SSH` and `OXYTALON_SSH_MODE` apply as for the CLI.
+
+**Proxy.** The proxy runs on the VPS, normally on its loopback. `oxytalon proxy forward` starts it there if needed (on `127.0.0.1:0`), runs `ssh -N -L 127.0.0.1:<free local port>:<remote proxy> host`, prints the local address and keeps the forward open until Ctrl-C (or SIGTERM). `--listen 127.0.0.1:18080` picks the local port; only loopback is accepted. Point any client at it:
+
+```
+oxytalon ca export --out ca.pem
+curl -x http://127.0.0.1:18080 --cacert ca.pem https://www.acme.test/
+```
+
+The manual equivalent: `oxytalon proxy status` shows the proxy's address on the VPS, for example `127.0.0.1:41234`, then `ssh -N -L 127.0.0.1:18080:127.0.0.1:41234 me@vps.example.com`. Do not start the proxy with `--allow-remote` on a VPS to reach it directly: anyone on the internet could then send traffic through it.
+
+**Browser.** `oxytalon --remote URL browser` (and **Open browser** in the desktop app) does the forward itself: it forwards a free local loopback port to the remote proxy, points the managed browser at that local end, and closes the forward when the browser exits. The CLI therefore waits for the browser (`--wait` is implied). The browser trusts only the project's leaf key, as for a local daemon. A proxy address the daemon reports is never used directly.
+
+**What is trusted.**
+
+- **Access control is the remote socket's permission.** `run/daemon.sock` is mode 0600 in a 0700 directory, so only the Unix user that runs the daemon (and root) can open it. Over ssh that means: **anyone who can log in over ssh as that user is the project owner**, with every right a local user has (scope within the system scope, sending traffic from the VPS, the CA key's use, approvals). Protect that account like the project: keys only, no shared logins; use one Unix user per tester or per project when several people share a VPS.
+- **The VPS and whoever administers it** can read everything: the project database with all captured traffic, the CA and leaf keys. That includes root on the VPS and the hosting provider. Keep engagements whose data must not leave your control off rented machines.
+- **Host verification is ssh's**: OxyTalon never sets `StrictHostKeyChecking=no` and never accepts a key itself. If your ssh config turns checking off for the host, that is honoured, so do not.
+- **Attribution.** Calls that arrive over ssh are recorded as `user:NAME@remote` (agents: `agent:NAME@remote`), NAME being the daemon's user. The client declares it (in its gRPC user agent), so like the agent name it is attribution for the record, not a security boundary.
+- **The forwarded proxy port** is a loopback TCP port on your machine; any local user there can use it while the forward runs, exactly as with a local proxy on `127.0.0.1`. The API itself has no local port: it runs over ssh's standard input and output.
+- ssh is run directly with an argument list, never through a shell on your machine; the remote commands (`init`, `status`, `bridge`) are quoted for the remote shell.
+
+Known gaps: one ssh login per CLI command (use `ControlMaster`); a client killed with SIGKILL (or a crashed desktop app) leaves its `ssh -L` forward running until ssh notices; on the bridge path the daemon is reached through one more process per connection; Windows CI checks only argument building and a failed connection (no sshd there); the VPS's binary must match its OS (no installer, no version check between client and daemon).
 
 ### Scope
 
@@ -327,7 +389,7 @@ Scope file format (`--scope-file`, `-` for stdin):
 | `crates/fuzz` | Fuzzer building blocks, no I/O: insertion points (marked and automatic), attack plans, payload sources and processors, grep, rate limiter. |
 | `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
 | `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue), agent policy and the approval queue, the job manager (fuzz and race jobs). Knows nothing about interfaces. |
-| `crates/api` | gRPC schema (`proto/`), server on a Unix socket (named pipe on Windows), client. Translation only. |
+| `crates/api` | gRPC schema (`proto/`), server on a Unix socket (named pipe on Windows), client, and the remote client over ssh (`remote.rs`). Translation only. |
 | `crates/mcp` | The MCP server (`oxytalon mcp`): JSON-RPC over stdio, tools mapped onto the API. Translation only. |
 | `crates/desktop` | The desktop app (egui): a gRPC client of the daemon. |
 | `crates/oxytalon` | The binary: daemon and CLI. |

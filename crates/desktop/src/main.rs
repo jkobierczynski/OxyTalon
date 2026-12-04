@@ -1,24 +1,29 @@
-//! `oxytalon-desktop [--project DIR] [--view history|intercept|replay|project|agent|fuzzer]`
+//! `oxytalon-desktop [--project DIR | --remote URL [--remote-bin PATH]] [--view history|intercept|replay|project|agent|fuzzer]`
 //!
-//! Opens DIR (or `$OXYTALON_PROJECT`, or the most recent project), starting
-//! its daemon when none is running.
+//! Opens DIR, or the remote project `ssh://[user@]host[:port]/path` (or
+//! `$OXYTALON_REMOTE`, `$OXYTALON_PROJECT`, or the most recent project),
+//! starting its daemon when none is running (over ssh for a remote one).
 
 // No console window on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
 
-use oxytalon_desktop::app::{App, View};
+use oxytalon_desktop::app::{App, Open, View};
 
 fn main() -> eframe::Result {
-    let mut project = std::env::var_os("OXYTALON_PROJECT")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from);
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    let mut open = env("OXYTALON_REMOTE")
+        .map(|u| Open::Remote(u.to_string_lossy().into_owned(), None))
+        .or_else(|| env("OXYTALON_PROJECT").map(|p| Open::Local(PathBuf::from(p))));
+    let mut remote_bin = None;
     let mut view = View::History;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--project" | "-p" => project = args.next().map(PathBuf::from),
+            "--project" | "-p" => open = args.next().map(|p| Open::Local(PathBuf::from(p))),
+            "--remote" => open = args.next().map(|u| Open::Remote(u, None)),
+            "--remote-bin" => remote_bin = args.next(),
             "--view" => {
                 if let Some(v) = args.next().as_deref().and_then(View::parse) {
                     view = v;
@@ -26,11 +31,12 @@ fn main() -> eframe::Result {
             }
             "--help" | "-h" => {
                 println!(
-                    "oxytalon-desktop [--project DIR] [--view history|intercept|replay|project|agent|fuzzer]"
+                    "oxytalon-desktop [--project DIR | --remote ssh://[user@]host[:port]/path [--remote-bin PATH]] [--view history|intercept|replay|project|agent|fuzzer]"
                 );
                 return Ok(());
             }
-            other if !other.starts_with('-') => project = Some(PathBuf::from(other)),
+            other if other.starts_with("ssh://") => open = Some(Open::Remote(other.into(), None)),
+            other if !other.starts_with('-') => open = Some(Open::Local(PathBuf::from(other))),
             other => eprintln!("ignoring unknown argument {other}"),
         }
     }
@@ -45,7 +51,11 @@ fn main() -> eframe::Result {
         "oxytalon-desktop",
         options,
         Box::new(move |cc| {
-            let app = App::new(&cc.egui_ctx, project, view)?;
+            let open = match (open, remote_bin) {
+                (Some(Open::Remote(u, _)), Some(b)) => Some(Open::Remote(u, Some(b))),
+                (o, _) => o,
+            };
+            let app = App::new(&cc.egui_ctx, open, view)?;
             Ok(Box::new(app))
         }),
     )
