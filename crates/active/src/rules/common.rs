@@ -39,6 +39,16 @@ impl Tag {
 /// document order. Good enough for the active rules that read `meta`, `script`,
 /// `input`, `a` and `form` tags; not a full HTML parser.
 pub(crate) fn tags(body: &str, names: &[&str]) -> Vec<Tag> {
+    scan_tags(body, |n| names.contains(&n))
+}
+
+/// Every opening tag in document order (closing tags, doctypes and comments
+/// left out).
+pub(crate) fn all_tags(body: &str) -> Vec<Tag> {
+    scan_tags(body, |n| n.starts_with(|c: char| c.is_ascii_alphabetic()))
+}
+
+fn scan_tags(body: &str, keep: impl Fn(&str) -> bool) -> Vec<Tag> {
     let bytes = body.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -59,7 +69,7 @@ pub(crate) fn tags(body: &str, names: &[&str]) -> Vec<Tag> {
         // Find the tag's closing '>'.
         let close = bytes[at..].iter().position(|&b| b == b'>').map(|p| at + p);
         let Some(close) = close else { break };
-        if names.contains(&name.as_str()) {
+        if keep(&name) {
             out.push(Tag {
                 name,
                 raw: body[at..=close].to_string(),
