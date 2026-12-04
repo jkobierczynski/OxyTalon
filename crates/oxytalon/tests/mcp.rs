@@ -211,6 +211,17 @@ async fn origin(received: Arc<Mutex<Vec<Vec<u8>>>>) -> u16 {
     port
 }
 
+/// Serve the engine's API and wait until its socket accepts connections,
+/// so `oxytalon mcp --no-start` doesn't exit for want of a daemon.
+async fn serve(engine: Arc<Engine>, project: &Path) {
+    tokio::spawn(oxytalon_api::serve_engine(engine));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while oxytalon_api::connect(project).await.is_err() {
+        assert!(Instant::now() < deadline, "the API socket never came up");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(f).await.unwrap()
 }
@@ -367,14 +378,7 @@ async fn an_agent_works_under_supervision() {
         })
         .unwrap();
     assert!(engine.passive_idle(Duration::from_secs(10)).await);
-    tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
-    // Wait for the socket by connecting.
-    for _ in 0..100 {
-        if oxytalon_api::connect(&p).await.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    serve(engine.clone(), &p).await;
 
     let d: PathBuf = dir.path().to_path_buf();
     let (pp, dd) = (p.clone(), d.clone());
@@ -709,16 +713,8 @@ async fn agents_cannot_supervise_themselves() {
         "test",
     )
     .unwrap();
-    tokio::spawn(oxytalon_api::serve_engine(engine));
-    let mut c = None;
-    for _ in 0..100 {
-        if let Ok(x) = oxytalon_api::connect(&p).await {
-            c = Some(x);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let mut c = c.expect("daemon reachable");
+    serve(engine, &p).await;
+    let mut c = oxytalon_api::connect(&p).await.expect("daemon reachable");
     fn agent<T>(m: T) -> tonic::Request<T> {
         let mut r = tonic::Request::new(m);
         r.metadata_mut()
@@ -809,7 +805,7 @@ async fn an_agent_fuzzes_and_races_under_supervision() {
     engine
         .new_engagement(&Origin::User("t".into()), "lab", scope)
         .unwrap();
-    tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+    serve(engine.clone(), &p).await;
     let d = dir.path().to_path_buf();
     let url = format!("http://127.0.0.1:{port}");
     let request = "GET /item?id=§1§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
@@ -989,7 +985,7 @@ async fn an_agent_sends_with_a_session_profile() {
             },
         )
         .unwrap();
-    tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+    serve(engine.clone(), &p).await;
     let d = dir.path().to_path_buf();
 
     let (m, call) = blocking({
