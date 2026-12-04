@@ -270,10 +270,10 @@ fn locate(request: &[u8], token: &str) -> String {
         let (name, value) = (name.trim(), value.trim());
         if name.eq_ignore_ascii_case("cookie") {
             for pair in value.split(';') {
-                if let Some((cname, cvalue)) = pair.trim().split_once('=') {
-                    if cvalue.contains(token) {
-                        return format!("Cookie: {cname}");
-                    }
+                if let Some((cname, cvalue)) = pair.trim().split_once('=')
+                    && cvalue.contains(token)
+                {
+                    return format!("Cookie: {cname}");
                 }
             }
         } else if value.contains(token) {
@@ -490,23 +490,24 @@ async fn attack(cx: &Cx<'_>, request: &[u8], jwt: &Jwt, place: &str) {
     }
 
     // An expired token, signed with the secret found offline.
-    if let Some(secret) = &secret {
-        if jwt.alg() == "HS256" && jwt.payload.get("exp").is_some_and(Value::is_number) {
-            let mut payload = jwt.payload.clone();
-            let past = now_secs().saturating_sub(86_400);
-            payload.insert("exp".into(), Value::from(past));
-            let forged = sign_hs256(secret.as_bytes(), &jwt.header, &b64_json(&payload));
-            if let Some(resp) = accepted(forged.clone()).await {
-                report(
-                    &EXPIRY,
-                    &forged,
-                    format!(
-                        "The token's 'exp' was set to {past} (a day ago) and the token signed again with the secret \
+    if let Some(secret) = &secret
+        && jwt.alg() == "HS256"
+        && jwt.payload.get("exp").is_some_and(Value::is_number)
+    {
+        let mut payload = jwt.payload.clone();
+        let past = now_secs().saturating_sub(86_400);
+        payload.insert("exp".into(), Value::from(past));
+        let forged = sign_hs256(secret.as_bytes(), &jwt.header, &b64_json(&payload));
+        if let Some(resp) = accepted(forged.clone()).await {
+            report(
+                &EXPIRY,
+                &forged,
+                format!(
+                    "The token's 'exp' was set to {past} (a day ago) and the token signed again with the secret \
                          found; it was still accepted."
-                    ),
-                    &resp,
-                );
-            }
+                ),
+                &resp,
+            );
         }
     }
 

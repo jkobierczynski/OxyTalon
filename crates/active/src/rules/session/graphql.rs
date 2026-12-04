@@ -177,20 +177,19 @@ fn request_query(request: &[u8]) -> Option<String> {
     let ct = header(request, "content-type")
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if ct.contains("application/json") {
-        if let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(body) {
-            if let Some(q) = m.get("query").and_then(Value::as_str) {
-                return Some(q.to_string());
-            }
-        }
+    if ct.contains("application/json")
+        && let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(body)
+        && let Some(q) = m.get("query").and_then(Value::as_str)
+    {
+        return Some(q.to_string());
     }
     if ct.contains("application/graphql") && !body.is_empty() {
         return Some(String::from_utf8_lossy(body).into_owned());
     }
-    if ct.contains("application/x-www-form-urlencoded") {
-        if let Some(q) = query_param(&String::from_utf8_lossy(body)) {
-            return Some(q);
-        }
+    if ct.contains("application/x-www-form-urlencoded")
+        && let Some(q) = query_param(&String::from_utf8_lossy(body))
+    {
+        return Some(q);
     }
     target(request)
         .split_once('?')
@@ -328,59 +327,58 @@ async fn run(cx: &Cx<'_>) {
             &query_body(INTROSPECT),
         ))
         .await
-    {
-        if let Some(name) = json_of(&resp).and_then(|v| {
+        && let Some(name) = json_of(&resp).and_then(|v| {
             v.pointer("/data/__schema/queryType/name")
                 .and_then(Value::as_str)
                 .map(String::from)
-        }) {
-            introspection = true;
-            cx.report(
-                INTROSPECTION
-                    .raise(Some("query".to_string()), "__schema")
-                    .payload(INTROSPECT)
-                    .other_info(format!(
-                        "The query type is named {name}. Only its name was asked for."
-                    )),
-                &resp,
-            );
-        }
+        })
+    {
+        introspection = true;
+        cx.report(
+            INTROSPECTION
+                .raise(Some("query".to_string()), "__schema")
+                .payload(INTROSPECT)
+                .other_info(format!(
+                    "The query type is named {name}. Only its name was asked for."
+                )),
+            &resp,
+        );
     }
 
     // 2. Field suggestions, from a misspelt root field.
-    if !cx.stopped() {
-        if let Some(field) = known_field(&request, cx.base_response()) {
-            let wrong = format!("{field}x");
-            let query = format!("query{{{wrong}}}");
-            if let Ok(resp) = cx
-                .send(GraphqlMisconfiguration::post_json(
-                    cx,
-                    &path,
-                    &query_body(&query),
-                ))
-                .await
+    if !cx.stopped()
+        && let Some(field) = known_field(&request, cx.base_response())
+    {
+        let wrong = format!("{field}x");
+        let query = format!("query{{{wrong}}}");
+        if let Ok(resp) = cx
+            .send(GraphqlMisconfiguration::post_json(
+                cx,
+                &path,
+                &query_body(&query),
+            ))
+            .await
+        {
+            let answer = json_of(&resp).unwrap_or(Value::Null);
+            if let Some(msg) = error_messages(&answer)
+                .into_iter()
+                .find(|m| m.contains("Did you mean"))
             {
-                let answer = json_of(&resp).unwrap_or(Value::Null);
-                if let Some(msg) = error_messages(&answer)
-                    .into_iter()
-                    .find(|m| m.contains("Did you mean"))
-                {
-                    let mut info = format!("Asked for {wrong}, the server answered: {msg}");
-                    let conf = if introspection {
-                        info.push_str("\nIntrospection is on too (100012-1), so the suggestions give away nothing more.");
-                        Confidence::Low
-                    } else {
-                        SUGGESTIONS.confidence
-                    };
-                    cx.report(
-                        SUGGESTIONS
-                            .raise(Some("query".to_string()), "Did you mean")
-                            .payload(query)
-                            .confidence(conf)
-                            .other_info(info),
-                        &resp,
-                    );
-                }
+                let mut info = format!("Asked for {wrong}, the server answered: {msg}");
+                let conf = if introspection {
+                    info.push_str("\nIntrospection is on too (100012-1), so the suggestions give away nothing more.");
+                    Confidence::Low
+                } else {
+                    SUGGESTIONS.confidence
+                };
+                cx.report(
+                    SUGGESTIONS
+                        .raise(Some("query".to_string()), "Did you mean")
+                        .payload(query)
+                        .confidence(conf)
+                        .other_info(info),
+                    &resp,
+                );
             }
         }
     }
@@ -491,10 +489,10 @@ async fn run(cx: &Cx<'_>) {
         if cx.stopped() {
             return;
         }
-        if let Ok(resp) = cx.send(req).await {
-            if json_of(&resp).as_ref().is_some_and(typename) {
-                accepted.push((how, resp));
-            }
+        if let Ok(resp) = cx.send(req).await
+            && json_of(&resp).as_ref().is_some_and(typename)
+        {
+            accepted.push((how, resp));
         }
     }
     if let Some((how, resp)) = accepted.first() {
