@@ -40,8 +40,8 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
 use crate::jobs::{
-    Control, LiveJob, StopOn, Tracker, account, cancelled, empty_result,
-    progress_of, record, runnable, sha256_hex,
+    Control, LiveJob, StopOn, Tracker, account, cancelled, empty_result, progress_of, record,
+    runnable, sha256_hex,
 };
 use crate::replay::target_of;
 use crate::{Engine, EventKind};
@@ -465,7 +465,11 @@ impl Engine {
         Ok(TemplateListing {
             dirs,
             total: kept.len(),
-            templates: kept.into_iter().take(limit).map(TemplateView::from).collect(),
+            templates: kept
+                .into_iter()
+                .take(limit)
+                .map(TemplateView::from)
+                .collect(),
             loaded: l.templates.len(),
             filtered: oxytalon_checks::count_reasons(filtered.iter().map(String::as_str)),
             skipped: l.reasons(),
@@ -508,7 +512,9 @@ impl Engine {
                 }
             }
         } else if !t.hosts.is_empty() {
-            return Err(Error::invalid("hosts filter the site map: use it with from_sitemap"));
+            return Err(Error::invalid(
+                "hosts filter the site map: use it with from_sitemap",
+            ));
         }
         if out.is_empty() {
             return Err(Error::invalid(if t.from_sitemap {
@@ -777,7 +783,12 @@ pub fn redact_template_value(v: &str) -> String {
     }
 }
 
-fn template_issue(t: &Template, m: &Match, job_id: i64, flow_id: i64) -> (Issue, serde_json::Value) {
+fn template_issue(
+    t: &Template,
+    m: &Match,
+    job_id: i64,
+    flow_id: i64,
+) -> (Issue, serde_json::Value) {
     let (location, excerpt) = match &m.evidence {
         Some(e) => {
             let loc = match e.part.as_str() {
@@ -972,7 +983,8 @@ impl Shared {
                 result.error = Some(e.message.clone());
                 let engine = self.engine.clone();
                 let r = result.clone();
-                let _ = tokio::task::spawn_blocking(move || engine.store().insert_job_result(&r)).await;
+                let _ =
+                    tokio::task::spawn_blocking(move || engine.store().insert_job_result(&r)).await;
                 account(&self.t, &result, &StopOn::default());
                 return Err(SendError::Failed(e.message));
             }
@@ -1208,7 +1220,10 @@ mod tests {
     #[test]
     fn values_that_look_secret_are_redacted() {
         assert_eq!(redact_template_value("4.2.1"), "4.2.1");
-        assert_eq!(redact_template_value("Apache/2.4.41 (Ubuntu)"), "Apache/2.4.41 (Ubuntu)");
+        assert_eq!(
+            redact_template_value("Apache/2.4.41 (Ubuntu)"),
+            "Apache/2.4.41 (Ubuntu)"
+        );
         assert_ne!(redact_template_value("user:hunter2"), "user:hunter2");
         assert_ne!(
             redact_template_value("s3cr3t-Pa55word-xyz"),
@@ -1216,11 +1231,20 @@ mod tests {
         );
         assert_ne!(redact_template_value("hunter2"), "hunter2");
         assert_eq!(redact_template_value("wordpress"), "wordpress");
-        assert_ne!(redact_template_value("1.2.3abcdefghijklmnop"), "1.2.3abcdefghijklmnop");
-        assert_ne!(redact_template_value("abcdefghijklmnopqrstuvwxyz012345"), "abcdefghijklmnopqrstuvwxyz012345");
+        assert_ne!(
+            redact_template_value("1.2.3abcdefghijklmnop"),
+            "1.2.3abcdefghijklmnop"
+        );
+        assert_ne!(
+            redact_template_value("abcdefghijklmnopqrstuvwxyz012345"),
+            "abcdefghijklmnopqrstuvwxyz012345"
+        );
         assert_eq!(
             redact_url_query("http://a.test/x?u=admin&p=s3cr3t:pw"),
-            format!("http://a.test/x?u=admin&p={}", redact_template_value("s3cr3t:pw"))
+            format!(
+                "http://a.test/x?u=admin&p={}",
+                redact_template_value("s3cr3t:pw")
+            )
         );
         assert_eq!(request_path("http://a.test:81/a/b?x=1"), "/a/b");
         assert_eq!(request_path("http://a.test"), "/");

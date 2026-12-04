@@ -810,8 +810,12 @@ mod tests {
             .unwrap();
         assert_eq!(again[0].finding_id, r[0].finding_id);
         assert!(!again[0].new);
-        s.record_issues(&flow(3, "acme.test", "/"), &[issue("hsts", Dedup::Host, None)], &Origin::System)
-            .unwrap();
+        s.record_issues(
+            &flow(3, "acme.test", "/"),
+            &[issue("hsts", Dedup::Host, None)],
+            &Origin::System,
+        )
+        .unwrap();
         let all = s.findings(&FindingFilter::default()).unwrap();
         assert_eq!(all.len(), 2);
         let only = |src: &str| {
@@ -832,11 +836,13 @@ mod tests {
         assert!(passive[0].template.is_none());
         let f = s.finding(tpl[0].id).unwrap().finding;
         assert_eq!(f.template.as_ref(), Some(&details));
-        assert!(FindingFilter {
-            source: Some("template".into()),
-            ..Default::default()
-        }
-        .matches(&f));
+        assert!(
+            FindingFilter {
+                source: Some("template".into()),
+                ..Default::default()
+            }
+            .matches(&f)
+        );
     }
 
     #[test]

@@ -311,11 +311,7 @@ impl App {
     }
 
     fn open_templates(&mut self, n: &pb::SiteNode) {
-        let scheme = n
-            .schemes
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "https".into());
+        let scheme = n.schemes.first().cloned().unwrap_or_else(|| "https".into());
         let port = n
             .ports
             .first()

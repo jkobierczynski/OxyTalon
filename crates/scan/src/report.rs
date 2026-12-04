@@ -984,8 +984,7 @@ mod tests {
         assert!(md.contains("CVE-2024-1234, CVSS 7.5"));
         let html = render(&i, Format::Html);
         assert!(html.contains("template git-config"));
-        let sarif: serde_json::Value =
-            serde_json::from_str(&render(&i, Format::Sarif)).unwrap();
+        let sarif: serde_json::Value = serde_json::from_str(&render(&i, Format::Sarif)).unwrap();
         let p = &sarif["runs"][0]["results"][0]["properties"];
         assert_eq!(p["source"], "template");
         assert_eq!(p["template"]["id"], "git-config");

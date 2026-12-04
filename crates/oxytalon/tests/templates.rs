@@ -49,8 +49,9 @@ async fn origin(received: Arc<Mutex<Vec<String>>>) -> u16 {
                         Ok(n) => got.extend_from_slice(&buf[..n]),
                     }
                 }
-                let line = String::from_utf8_lossy(got.split(|b| *b == b'\r').next().unwrap_or_default())
-                    .into_owned();
+                let line =
+                    String::from_utf8_lossy(got.split(|b| *b == b'\r').next().unwrap_or_default())
+                        .into_owned();
                 let (status, body) = if line.starts_with("GET /.env ") {
                     (200, "APP_ENV=prod\nDB_PASSWORD=s3cr3t-Pa55word-xyz\n")
                 } else {
@@ -101,7 +102,8 @@ http:
 
 const DNS: &str = "id: some-dns\ninfo:\n  name: DNS\n  author: x\n  severity: info\ndns:\n  - name: \"{{FQDN}}\"\n    type: A\n";
 
-const BROKEN: &str = "id: broken\ninfo:\n  name: Broken\n  severity: info\nhttp:\n  - method: GET\n    path: [\n";
+const BROKEN: &str =
+    "id: broken\ninfo:\n  name: Broken\n  severity: info\nhttp:\n  - method: GET\n    path: [\n";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn templates_from_the_cli() {
@@ -119,7 +121,11 @@ async fn templates_from_the_cli() {
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("dns.yaml"), DNS).unwrap();
     std::fs::write(other.join("broken.yaml"), BROKEN).unwrap();
-    std::fs::write(other.join("ok.yaml"), ENV_FILE.replace("dotenv-exposed", "dotenv-copy")).unwrap();
+    std::fs::write(
+        other.join("ok.yaml"),
+        ENV_FILE.replace("dotenv-exposed", "dotenv-copy"),
+    )
+    .unwrap();
 
     let engine = Engine::open(
         &p,
@@ -153,11 +159,21 @@ async fn templates_from_the_cli() {
     let (code, v) = run(s(&["templates", "check", &o])).await;
     assert_eq!(code, 0, "{v}");
     let d = &v["data"];
-    assert_eq!((d["files"].as_u64(), d["loaded"].as_u64()), (Some(3), Some(1)), "{v}");
-    assert_eq!(d["skipped"][0]["reason"], "protocol dns (only http is supported)");
+    assert_eq!(
+        (d["files"].as_u64(), d["loaded"].as_u64()),
+        (Some(3), Some(1)),
+        "{v}"
+    );
+    assert_eq!(
+        d["skipped"][0]["reason"],
+        "protocol dns (only http is supported)"
+    );
     assert_eq!(d["error_count"], 1);
     let err = &d["errors"][0];
-    assert!(err["file"].as_str().unwrap().ends_with("broken.yaml"), "{v}");
+    assert!(
+        err["file"].as_str().unwrap().ends_with("broken.yaml"),
+        "{v}"
+    );
     assert!(err["line"].as_u64().is_some(), "{v}");
 
     // list: the project's checks/ directory is used by default.
@@ -177,7 +193,16 @@ async fn templates_from_the_cli() {
     assert!(received.lock().unwrap().is_empty());
 
     // run --wait: one request, one match, one finding.
-    let (code, v) = run(s(&["templates", "run", "--url", &url, "--wait", "--rate", "100"])).await;
+    let (code, v) = run(s(&[
+        "templates",
+        "run",
+        "--url",
+        &url,
+        "--wait",
+        "--rate",
+        "100",
+    ]))
+    .await;
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["state"], "done", "{v}");
     assert_eq!(v["data"]["sent"], 1);
@@ -191,7 +216,10 @@ async fn templates_from_the_cli() {
     let (_, v) = run(s(&["templates", "results", &id, "--requests"])).await;
     assert_eq!(v["data"]["results"].as_array().unwrap().len(), 1, "{v}");
     let (code, v) = run(s(&["templates", "status", &id])).await;
-    assert_eq!((code, v["data"]["kind"].as_str()), (0, Some("template_scan")));
+    assert_eq!(
+        (code, v["data"]["kind"].as_str()),
+        (0, Some("template_scan"))
+    );
     let (code, v) = run(s(&["templates", "cancel", &id])).await;
     assert_eq!(code, 1, "{v}");
     assert_eq!(v["error"]["code"], "conflict");

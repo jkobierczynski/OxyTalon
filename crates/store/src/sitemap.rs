@@ -175,7 +175,6 @@ const AGG: &str = "count(*), group_concat(DISTINCT method), group_concat(DISTINC
     sum(status BETWEEN 500 AND 599), sum(status IS NULL), \
     sum(error LIKE 'out of scope%'), sum(error IS NOT NULL), max(id)";
 
-
 impl FlowReader {
     /// The site map for `q`; see the module docs for the bounds.
     pub fn site_map(&self, q: &SiteMapQuery) -> Result<SiteMapPage, Error> {

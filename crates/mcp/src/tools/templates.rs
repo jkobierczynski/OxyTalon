@@ -20,7 +20,8 @@ pub const DEFAULT_TEMPLATES: u32 = 50;
 pub const MAX_TEMPLATES: u32 = 500;
 
 fn filter_props() -> Value {
-    let list = |d: &str| json!({ "type": "array", "items": { "type": "string" }, "description": d });
+    let list =
+        |d: &str| json!({ "type": "array", "items": { "type": "string" }, "description": d });
     json!({
         "ids": list("Only these template ids."),
         "tags": list("Only templates with any of these tags (cve, panel, exposure, misconfig, tech...)."),
@@ -102,9 +103,9 @@ fn reasons(r: &[pb::ReasonCount], n: usize) -> Value {
 }
 
 async fn templates_list(ctx: &Ctx, a: &Args<'_>) -> R {
-    let limit = a
-        .uint("limit")?
-        .map_or(DEFAULT_TEMPLATES, |n| n.clamp(1, u64::from(MAX_TEMPLATES)) as u32);
+    let limit = a.uint("limit")?.map_or(DEFAULT_TEMPLATES, |n| {
+        n.clamp(1, u64::from(MAX_TEMPLATES)) as u32
+    });
     let r = ctx
         .client()
         .list_templates(ctx.req(pb::ListTemplatesRequest {

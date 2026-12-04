@@ -1,12 +1,15 @@
 //! Conversions between core types and the wire schema.
 
-use std::path::PathBuf;
 use oxytalon_core::jobs::{
     Attack, AutoKind, FuzzSpec, Grep, GrepKind, Job, JobLimits, JobResultRow, JobSource, Markers,
     PayloadSet, PointSpec, Processor, RaceSpec, StopOn,
 };
 use oxytalon_core::replay::{
     BodyDiff, DiffSide, FlowDiff, LineOp, ReplaySend, ReplaySendResult, ReplaySession, TextDiff,
+};
+use oxytalon_core::templates::{
+    TemplateCheck, TemplateFilter, TemplateLimits, TemplateListing, TemplateScanSpec,
+    TemplateSettings, TemplateSeverity, TemplateTargets, TemplateView, split_list,
 };
 use oxytalon_core::{
     CheckView, Finding, FindingCounts, FindingDetail, FindingFilter, PassiveStatus, Report,
@@ -17,15 +20,12 @@ use oxytalon_core::{
     InterceptSettings, MatchKind, MatchReplaceRule, MessageDetail, Part, RuleDirection, RulePart,
     RuleSpec,
 };
-use oxytalon_core::templates::{
-    TemplateCheck, TemplateFilter, TemplateLimits, TemplateListing, TemplateScanSpec,
-    TemplateSettings, TemplateSeverity, TemplateTargets, TemplateView, split_list,
-};
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{
     Error, Evidence, FindingStatus, HttpVersion, Rule, Scope, ScopeLayers, Severity,
 };
 use oxytalon_net::AddressDecision;
+use std::path::PathBuf;
 
 use crate::pb;
 
@@ -1276,29 +1276,15 @@ pub fn session_link_to_pb(l: oxytalon_core::session::SessionFlowLink) -> pb::Ses
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn bytes_print_as_text_or_base64() {
-        let part = |data: &[u8]| crate::pb::Part {
-            data: data.to_vec(),
-            ..Default::default()
-        };
-        let json = serde_json::to_value(part(b"GET / HTTP/1.1")).unwrap();
-        assert_eq!(json["data"], "GET / HTTP/1.1");
-        let json = serde_json::to_value(part(b"\xff\x00ab")).unwrap();
-        assert_eq!(json["data"]["base64"], "/wBhYg==");
-        assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
-        assert_eq!(super::base64(b"f"), "Zg==");
-    }
-}
-
 // Templates.
 
 pub fn template_filter_from_pb(f: Option<pb::TemplateFilter>) -> Result<TemplateFilter, Error> {
     let f = f.unwrap_or_default();
     let lower = |v: &[String]| -> Vec<String> {
-        split_list(v).into_iter().map(|s| s.to_ascii_lowercase()).collect()
+        split_list(v)
+            .into_iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect()
     };
     Ok(TemplateFilter {
         ids: split_list(&f.ids),
@@ -1317,17 +1303,6 @@ pub fn template_filter_from_pb(f: Option<pb::TemplateFilter>) -> Result<Template
             .collect::<Result<_, _>>()?,
         authors: split_list(&f.authors),
     })
-}
-
-pub fn template_filter_to_pb(f: &TemplateFilter) -> pb::TemplateFilter {
-    pb::TemplateFilter {
-        ids: f.ids.clone(),
-        tags: f.tags.clone(),
-        exclude_tags: f.exclude_tags.clone(),
-        include_tags: f.include_tags.clone(),
-        severities: f.severities.iter().map(|s| s.as_str().to_string()).collect(),
-        authors: f.authors.clone(),
-    }
 }
 
 fn reasons_to_pb(r: Vec<(String, usize)>) -> Vec<pb::ReasonCount> {
@@ -1406,7 +1381,9 @@ pub fn template_listing_to_pb(l: TemplateListing) -> pb::ListTemplatesReply {
     }
 }
 
-pub fn template_scan_spec_from_pb(r: pb::StartTemplateScanRequest) -> Result<TemplateScanSpec, Error> {
+pub fn template_scan_spec_from_pb(
+    r: pb::StartTemplateScanRequest,
+) -> Result<TemplateScanSpec, Error> {
     let d = TemplateLimits::default();
     let l = r.limits.unwrap_or_default();
     let t = r.targets.unwrap_or_default();
@@ -1419,11 +1396,31 @@ pub fn template_scan_spec_from_pb(r: pb::StartTemplateScanRequest) -> Result<Tem
             hosts: split_list(&t.hosts),
         },
         limits: TemplateLimits {
-            concurrency: if l.concurrency == 0 { d.concurrency } else { l.concurrency },
-            rate_per_s: if l.rate_per_s == 0.0 { d.rate_per_s } else { l.rate_per_s },
-            per_host: if l.per_host == 0 { d.per_host } else { l.per_host },
-            max_requests: if l.max_requests == 0 { d.max_requests } else { l.max_requests },
-            timeout_ms: if l.timeout_ms == 0 { d.timeout_ms } else { u64::from(l.timeout_ms) },
+            concurrency: if l.concurrency == 0 {
+                d.concurrency
+            } else {
+                l.concurrency
+            },
+            rate_per_s: if l.rate_per_s == 0.0 {
+                d.rate_per_s
+            } else {
+                l.rate_per_s
+            },
+            per_host: if l.per_host == 0 {
+                d.per_host
+            } else {
+                l.per_host
+            },
+            max_requests: if l.max_requests == 0 {
+                d.max_requests
+            } else {
+                l.max_requests
+            },
+            timeout_ms: if l.timeout_ms == 0 {
+                d.timeout_ms
+            } else {
+                u64::from(l.timeout_ms)
+            },
         },
         resolved: None,
     })
@@ -1434,5 +1431,22 @@ pub fn template_settings_to_pb(s: TemplateSettings) -> pb::TemplateSettings {
         dirs: s.dirs.iter().map(|d| path_text(d)).collect(),
         project_dir: path_text(&s.project_dir),
         project_dir_exists: s.project_dir_exists,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bytes_print_as_text_or_base64() {
+        let part = |data: &[u8]| crate::pb::Part {
+            data: data.to_vec(),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(part(b"GET / HTTP/1.1")).unwrap();
+        assert_eq!(json["data"], "GET / HTTP/1.1");
+        let json = serde_json::to_value(part(b"\xff\x00ab")).unwrap();
+        assert_eq!(json["data"]["base64"], "/wBhYg==");
+        assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(super::base64(b"f"), "Zg==");
     }
 }

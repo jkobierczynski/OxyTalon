@@ -263,7 +263,11 @@ fn human_matches(j: &pb::Job) -> String {
         ));
     }
     if s["results_cut"].as_bool() == Some(true) {
-        lines.push(format!("({} matches; the first {} kept)", s["matches"], list.len()));
+        lines.push(format!(
+            "({} matches; the first {} kept)",
+            s["matches"],
+            list.len()
+        ));
     }
     lines.join("\n")
 }
@@ -304,7 +308,11 @@ async fn wait(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
     }
 }
 
-pub(crate) async fn templates(cmd: TemplatesCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+pub(crate) async fn templates(
+    cmd: TemplatesCmd,
+    c: &mut Client,
+    out: &Output,
+) -> Result<(), Error> {
     match cmd {
         TemplatesCmd::Check { paths, all } => {
             let r = c
@@ -321,14 +329,22 @@ pub(crate) async fn templates(cmd: TemplatesCmd, c: &mut Client, out: &Output) -
                     r.files,
                     r.loaded,
                     r.error_count,
-                    if r.truncated { " (file limit reached)" } else { "" }
+                    if r.truncated {
+                        " (file limit reached)"
+                    } else {
+                        ""
+                    }
                 );
                 if !r.skipped.is_empty() {
                     t += &format!("\nskipped by reason:\n{}", reasons(&r.skipped, all));
                 }
                 if !r.errors.is_empty() {
                     t += "\nerrors:";
-                    let n = if all { r.errors.len() } else { r.errors.len().min(20) };
+                    let n = if all {
+                        r.errors.len()
+                    } else {
+                        r.errors.len().min(20)
+                    };
                     for e in &r.errors[..n] {
                         t += &format!(
                             "\n  {}{}: {}",

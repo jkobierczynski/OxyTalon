@@ -22,8 +22,7 @@ use tokio::net::TcpListener;
 /// What an origin received: (request line, Host header).
 type Seen = Arc<Mutex<Vec<(String, String)>>>;
 
-const GIT_CONFIG: &str =
-    "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://deploy:hunter2secret@git.test/app.git\n";
+const GIT_CONFIG: &str = "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://deploy:hunter2secret@git.test/app.git\n";
 const SESSION_KEY: &str = "k3y-4bc123";
 // base64("sms:1234")
 const GOIP_AUTH: &str = "Basic c21zOjEyMzQ=";
@@ -92,13 +91,21 @@ async fn origin(planted: bool) -> (u16, Seen) {
                     (true, "/E-mobile/App/Init.php")
                         if target.contains(&format!("sessionkey={SESSION_KEY}")) =>
                     {
-                        (200, String::new(), "<html><title>新建 OA</title></html>".into())
+                        (
+                            200,
+                            String::new(),
+                            "<html><title>新建 OA</title></html>".into(),
+                        )
                     }
-                    (true, "/default/en_US/status.html") if header("authorization") == GOIP_AUTH => (
-                        200,
-                        String::new(),
-                        "GoIP Status Summary <a>Logout</a>".into(),
-                    ),
+                    (true, "/default/en_US/status.html")
+                        if header("authorization") == GOIP_AUTH =>
+                    {
+                        (
+                            200,
+                            String::new(),
+                            "GoIP Status Summary <a>Logout</a>".into(),
+                        )
+                    }
                     (true, "/default/en_US/status.html") => (
                         401,
                         "WWW-Authenticate: Basic realm=\"Please Login\"\r\n".into(),
@@ -287,10 +294,7 @@ async fn templates_match_planted_issues_only_and_stay_in_scope() {
     assert_eq!(preview.total, 34);
     assert_eq!(preview.config["templates"], 4);
     assert_eq!(preview.config["estimate"], 34);
-    assert!(
-        seen.lock().unwrap().is_empty(),
-        "a preview sends nothing"
-    );
+    assert!(seen.lock().unwrap().is_empty(), "a preview sends nothing");
 
     let job = engine.start_template_scan(&me(), s).await.unwrap();
     assert_eq!(job.kind, "template_scan");
@@ -354,7 +358,11 @@ async fn templates_match_planted_issues_only_and_stay_in_scope() {
         "{planted_seen:?}"
     );
     assert_eq!(planted_seen.len(), 18);
-    assert!(planted_seen.iter().any(|(l, _)| l.starts_with("GET /landed ")));
+    assert!(
+        planted_seen
+            .iter()
+            .any(|(l, _)| l.starts_with("GET /landed "))
+    );
     assert!(
         planted_seen
             .iter()
@@ -433,7 +441,10 @@ async fn filters_opt_ins_and_bad_targets() {
     let mut s = spec(both.clone(), vec![url.clone()]);
     s.filter.severities = vec![oxytalon_core::templates::TemplateSeverity::High];
     let p = engine.preview_template_scan(&me(), &s).await.unwrap();
-    assert_eq!(p.config["template_ids"], serde_json::json!(["goip-default-login"]));
+    assert_eq!(
+        p.config["template_ids"],
+        serde_json::json!(["goip-default-login"])
+    );
     let mut s = spec(both, vec![url.clone()]);
     s.filter.exclude_tags = vec!["default-login".into()];
     let p = engine.preview_template_scan(&me(), &s).await.unwrap();
@@ -448,7 +459,10 @@ async fn filters_opt_ins_and_bad_targets() {
     let e = engine
         .preview_template_scan(
             &me(),
-            &spec(vec![fixture("http/exposures/configs/git-config.yaml")], vec![]),
+            &spec(
+                vec![fixture("http/exposures/configs/git-config.yaml")],
+                vec![],
+            ),
         )
         .await
         .unwrap_err();
@@ -458,7 +472,11 @@ async fn filters_opt_ins_and_bad_targets() {
         .preview_template_scan(&me(), &spec(vec![], vec![url.clone()]))
         .await
         .unwrap_err();
-    assert!(e.message.contains("no template directories"), "{}", e.message);
+    assert!(
+        e.message.contains("no template directories"),
+        "{}",
+        e.message
+    );
 
     // An out-of-scope target: every request is refused, none is sent.
     let job = engine
@@ -487,7 +505,10 @@ async fn filters_opt_ins_and_bad_targets() {
     assert_eq!(done.state, "done");
     assert_eq!(done.sent, 3);
     assert!(
-        done.message.as_deref().unwrap_or_default().contains("request cap"),
+        done.message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("request cap"),
         "{:?}",
         done.message
     );
@@ -621,5 +642,9 @@ async fn cancel_stops_a_scan_and_nothing_follows() {
     let n = seen.lock().unwrap().len();
     assert!(n < 10, "{n}");
     tokio::time::sleep(Duration::from_millis(1200)).await;
-    assert_eq!(seen.lock().unwrap().len(), n, "nothing is sent after cancel");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        n,
+        "nothing is sent after cancel"
+    );
 }

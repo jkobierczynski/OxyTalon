@@ -995,7 +995,13 @@ impl Engine {
                     .resolved
                     .as_ref()
                     .expect("template scan planned before describing");
-                let mut t = plan.targets.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
+                let mut t = plan
+                    .targets
+                    .iter()
+                    .take(20)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 if plan.targets.len() > 20 {
                     t.push_str(&format!(" and {} more", plan.targets.len() - 20));
                 }

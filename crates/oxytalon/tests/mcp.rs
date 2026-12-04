@@ -1181,9 +1181,15 @@ async fn an_agent_runs_templates_under_supervision() {
     assert_eq!(pending["action"], "template_scan.start");
     assert_eq!(pending["cost"], 2, "{pending}");
     let summary = pending["summary"].as_str().unwrap();
-    assert!(summary.starts_with("OPT-IN"), "the approval shows the opt-in: {summary}");
+    assert!(
+        summary.starts_with("OPT-IN"),
+        "the approval shows the opt-in: {summary}"
+    );
     assert!(summary.contains("2 template(s)"), "{summary}");
-    assert!(received.lock().unwrap().is_empty(), "nothing before approval");
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "nothing before approval"
+    );
     let aid = pending["id"].as_u64().unwrap();
     let (code, v) = blocking({
         let (p, d) = (p.clone(), d.clone());
