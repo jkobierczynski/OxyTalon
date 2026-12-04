@@ -24,6 +24,7 @@ oxytalon-mcp = { path = "crates/mcp" }
 oxytalon-browser = { path = "crates/browser" }
 oxytalon-fuzz = { path = "crates/fuzz" }
 oxytalon-scan = { path = "crates/scan" }
+oxytalon-active = { path = "crates/active" }
 oxytalon-session = { path = "crates/session" }
 oxytalon-winsec = { path = "crates/winsec" }
 oxytalon-codec = { path = "crates/codec" }
