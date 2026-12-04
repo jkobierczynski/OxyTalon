@@ -395,6 +395,31 @@ The desktop app's **Findings** view (Ctrl+6) lists findings with severity checkb
 
 Agents read findings with `findings_list` and `finding_get`; `finding_set_status` is a change, held for approval under `ask`.
 
+### Templates (Nuclei format)
+
+OxyTalon runs Nuclei-format HTTP templates natively, in Rust. It never runs the nuclei binary and never downloads anything: get the community templates yourself and point OxyTalon at them.
+
+```
+git clone https://github.com/projectdiscovery/nuclei-templates ~/nuclei-templates
+git -C ~/nuclei-templates checkout <commit>          # optional: pin a commit for repeatable scans
+oxytalon templates check ~/nuclei-templates/http     # what loads, what is skipped (by reason), errors with file:line
+oxytalon templates dirs --set ~/nuclei-templates/http   # the project's default directories (person-only, audited)
+oxytalon templates list --tags cve --severity high,critical
+oxytalon templates run --url https://app.test/ --tags exposure,misconfig --dry-run   # the plan: templates, skipped, request estimate
+oxytalon templates run --url https://app.test/ --tags exposure,misconfig --wait
+oxytalon templates run --sitemap --host '*.app.test' --severity medium,high,critical
+oxytalon templates status 7 [--wait] | results 7 [--requests] | cancel 7
+oxytalon findings list --source template
+```
+
+Templates come from `--templates PATH` (repeatable), the project's default directories and `<project>/checks/` (project-local checks). A scan is a `template_scan` job: it estimates its requests up front, runs with conservative limits (4 in flight, 4 per host, 10 requests/s, at most 10,000 requests, all adjustable), and can be paused and cancelled. Matches become findings with source `template` that carry the template id, tags, CVE/CWE/CVSS and the matched flow as evidence. They are de-duplicated, redacted, and included in every report.
+
+The supported subset covers HTTP requests (path and raw), payloads with batteringram, pitchfork and clusterbomb attacks, word, regex, status, size, binary and DSL matchers, regex, kval, JSON and DSL extractors, multi-request templates with extractor values and `req-condition`, redirects, variables and most DSL helpers. Anything outside it is **skipped with a reason, never half-run**: other protocols, headless, code, JavaScript, `flow`, workflows, interactsh/OAST, unknown DSL functions (MD5 and SHA-1 among them) and templates that need `-var` inputs. With the full library, about 8,800 of 14,655 files load. [docs/TEMPLATES.md](docs/TEMPLATES.md) lists every feature and skip reason.
+
+**Safety.** Every template request goes through the same scope-checked connector as everything else. A redirect that leaves scope is refused and not followed, and nothing is sent to a host outside scope. Templates tagged `dos`, `intrusive`, `fuzz` or `bruteforce` are left out unless you opt in with `--include-tags`. Plans and approvals show any opt-in first. Agents (MCP `templates_list`, `template_scan_start` with `dry_run`) use only the project's template directories, and their scans need one approval that shows the targets, filters, opt-ins, template count and request estimate. Their budget counts the estimate. Template files are code you choose to run against a target: read what you opt in to.
+
+The desktop app's Site map has **Run templates…** on every host and folder (context menu, or the button above the flow list). It opens a dialog for template directories, filters, opt-ins and limits, with **Preview** (the plan) and **Start scan**. The scan shows in the Fuzzer view's job list, and its findings in Findings.
+
 ### Managed browser
 
 `oxytalon browser` (or **Open browser** on the desktop app's Project view) starts a Chromium-family browser that is ready to test with: its traffic goes through the project's proxy and the proxy's certificates are accepted, with no setup and nothing changed on your machine outside one temporary directory.
@@ -533,8 +558,9 @@ In the desktop app, right-click the lab's first flow and choose **Add host to wo
 | `crates/fuzz` | Fuzzer building blocks, no I/O: insertion points (marked and automatic), attack plans, payload sources and processors, grep, rate limiter. |
 | `crates/codec` | The Decoder: URL, base64, hex, HTML, JS escapes, decompression, JWT and SHA-2, as a chain of steps with smart decode. No I/O. Used by the CLI and the desktop app. |
 | `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
+| `crates/checks` | The Nuclei-format template engine, no I/O: parsing (serde-saphyr) with skip reasons, the DSL, matchers, extractors and request building; requests go out through a `Transport` the engine provides. Adapted from brainproxy. |
 | `crates/scan` | Passive checks (the `Check` trait, the ZAP rule ports in `zap/` with their data files in `data/`, OxyTalon's own checks in `checks/`), secret detection and redaction, report rendering (Markdown, HTML, JSON, SARIF). No I/O. |
-| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue), agent policy and the approval queue, the passive scanner and findings, the job manager (fuzz and race jobs), session profiles and macros. Knows nothing about interfaces. |
+| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue), agent policy and the approval queue, the passive scanner and findings, the job manager (fuzz, race and template scan jobs), session profiles and macros. Knows nothing about interfaces. |
 | `crates/api` | gRPC schema (`proto/`), server on a Unix socket (named pipe on Windows), client, and the remote client over ssh (`remote.rs`). Translation only. |
 | `crates/winsec` | Windows security calls (owner-only pipe and file ACLs, the pipe server check, starting processes without inherited handles). The only crate with `unsafe`; empty of it on other platforms. |
 | `crates/mcp` | The MCP server (`oxytalon mcp`): JSON-RPC over stdio, tools mapped onto the API. Translation only. |
@@ -549,7 +575,7 @@ Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT l
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in OxyTalon by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
-Code taken from Apache-2.0 projects keeps its original licence notice and attribution in the files it lands in, and [NOTICE](NOTICE) lists them: the passive scan rules and data files are ported from OWASP ZAP's add-ons (zap-extensions, Apache-2.0) by way of brainproxy (Apache-2.0), and the vulnerable JavaScript library database is Retire.js's (Apache-2.0). OxyTalon as a whole stays MIT OR Apache-2.0.
+Code taken from Apache-2.0 projects keeps its original licence notice and attribution in the files it lands in, and [NOTICE](NOTICE) lists them: the passive scan rules and data files are ported from OWASP ZAP's add-ons (zap-extensions, Apache-2.0) by way of brainproxy (Apache-2.0), and the vulnerable JavaScript library database is Retire.js's (Apache-2.0), and the template engine in `crates/checks` is adapted from brainproxy (Apache-2.0). The few nuclei-templates used as test fixtures are MIT (ProjectDiscovery) and keep their licence file and source commit. OxyTalon as a whole stays MIT OR Apache-2.0.
 
 ## Responsible use
 
