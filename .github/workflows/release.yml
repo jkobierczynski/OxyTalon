@@ -1,0 +1,239 @@
+name: Release
+
+# A pushed tag v* builds every platform and creates a draft GitHub Release
+# with the archives, SHA256SUMS and build provenance attestations. The
+# maintainer reviews and publishes the draft.
+#
+# Run it by hand (Actions > Release > Run workflow, or
+# `gh workflow run release.yml --ref BRANCH`) to build and smoke-test the same
+# archives without a release: they are kept as workflow artifacts.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same minimum on both macOS architectures; also in Info.plist.
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - id: v
+        name: Version (a tag must match the crate version)
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "$GITHUB_REF_NAME" != "v$crate" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $crate (Cargo.toml)"
+              exit 1
+            fi
+            version=$crate
+          else
+            version="$crate-dev.${GITHUB_SHA::7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: $version"
+
+  build:
+    needs: meta
+    name: build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The CLI is static (musl): it runs on any Linux, including a VPS.
+          # The desktop app is a glibc build (it loads X11, Wayland and GL at
+          # run time); Ubuntu 22.04 sets its baseline to glibc 2.35.
+          - platform: linux-x86_64
+            os: ubuntu-22.04
+            cli: x86_64-unknown-linux-musl
+            desktop: x86_64-unknown-linux-gnu
+          - platform: linux-aarch64
+            os: ubuntu-22.04-arm
+            cli: aarch64-unknown-linux-musl
+            desktop: aarch64-unknown-linux-gnu
+          - platform: macos-aarch64
+            os: macos-15
+            cli: aarch64-apple-darwin
+            desktop: aarch64-apple-darwin
+          # Cross-built on Apple silicon, smoke-tested under Rosetta 2.
+          - platform: macos-x86_64
+            os: macos-15
+            cli: x86_64-apple-darwin
+            desktop: x86_64-apple-darwin
+          - platform: windows-x86_64
+            os: windows-latest
+            cli: x86_64-pc-windows-msvc
+            desktop: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      PLATFORM: ${{ matrix.platform }}
+      CLI_TARGET: ${{ matrix.cli }}
+      DESKTOP_TARGET: ${{ matrix.desktop }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Tags and history for `git describe` (the version string).
+          fetch-depth: 0
+          persist-credentials: false
+      # No build cache: release binaries are built from a clean tree.
+      - name: Install toolchain from rust-toolchain.toml
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add "$CLI_TARGET" "$DESKTOP_TARGET"
+      - name: Install musl tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Build
+        run: |
+          set -x
+          if [ "$CLI_TARGET" = "$DESKTOP_TARGET" ]; then
+            cargo build --release --locked --target "$CLI_TARGET" -p oxytalon -p oxytalon-desktop
+          else
+            cargo build --release --locked --target "$CLI_TARGET" -p oxytalon
+            cargo build --release --locked --target "$DESKTOP_TARGET" -p oxytalon-desktop
+          fi
+      - name: Third-party licences
+        run: |
+          python3 scripts/release/third_party.py "$RUNNER_TEMP/THIRD-PARTY-LICENSES.txt" \
+            "oxytalon=$CLI_TARGET" "oxytalon-desktop=$DESKTOP_TARGET"
+      - name: Package
+        run: |
+          exe=; case "$PLATFORM" in windows-*) exe=.exe ;; esac
+          THIRD_PARTY="$RUNNER_TEMP/THIRD-PARTY-LICENSES.txt" scripts/release/package.sh \
+            "$VERSION" "$PLATFORM" \
+            "target/$CLI_TARGET/release/oxytalon$exe" \
+            "target/$DESKTOP_TARGET/release/oxytalon-desktop$exe" dist
+          ls -l dist
+      - name: Smoke test (the packaged binaries)
+        run: |
+          mkdir -p smoke && cd smoke
+          case "$PLATFORM" in
+            windows-*) 7z x -bso0 ../dist/*.zip ;;
+            *) tar -xzf ../dist/*.tar.gz ;;
+          esac
+          cd oxytalon-*
+          run=; exe=
+          case "$PLATFORM" in
+            macos-x86_64)
+              # Run the x86_64 binaries under Rosetta 2 on the arm64 runner.
+              arch -x86_64 /usr/bin/true 2>/dev/null \
+                || sudo softwareupdate --install-rosetta --agree-to-license
+              run="arch -x86_64" ;;
+            windows-*) exe=.exe ;;
+          esac
+          cli="./oxytalon$exe"; desktop="./oxytalon-desktop$exe"
+          case "$PLATFORM" in macos-*) desktop=./OxyTalon.app/Contents/MacOS/oxytalon-desktop ;; esac
+          out="$GITHUB_WORKSPACE/smoke-$PLATFORM.txt"
+          {
+            echo "## $PLATFORM ($RUNNER_OS $RUNNER_ARCH, $ImageOS)"
+            for f in "$cli" "$desktop"; do
+              if command -v file >/dev/null; then file -b "$f"; fi
+            done
+            case "$PLATFORM" in
+              linux-*) echo "ldd oxytalon-desktop:"; ldd "$desktop" ;;
+              macos-*) otool -L "$desktop"; codesign -dv ./OxyTalon.app 2>&1 | grep -E '^(Identifier|Signature|Format)' || true ;;
+            esac
+            set -x
+            $run "$cli" --version
+            $run "$cli" --help | sed -n 1,3p
+            $run "$desktop" --version
+            $run "$desktop" --help
+            # The daemon works: create a project, start it, stop it. Control
+            # channel only (Unix socket or named pipe); no proxy, no ports.
+            project="$RUNNER_TEMP/smoke-project"
+            $run "$cli" --json --project "$project" init
+            $run "$cli" --json --project "$project" status
+            $run "$cli" --json --project "$project" stop
+            set +x
+          } 2>&1 | tee "$out"   # pipefail (GitHub's bash default) keeps failures
+          # The desktop app printed its version (stdout works for the GUI
+          # subsystem build on Windows too).
+          grep -q "^oxytalon-desktop ${VERSION%%-*}" "$out"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: oxytalon-${{ matrix.platform }}
+          path: |
+            dist/*
+            smoke-*.txt
+          if-no-files-found: error
+
+  checksums:
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Build provenance attestations (Sigstore, no secrets).
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: oxytalon-*
+          path: dl
+          merge-multiple: true
+      - name: SHA256SUMS
+        run: |
+          mkdir dist
+          mv dl/oxytalon-*.tar.gz dl/oxytalon-*.zip dist/
+          cd dist
+          sha256sum oxytalon-* > SHA256SUMS
+          cat SHA256SUMS
+          {
+            echo "### Artifacts"
+            echo '| File | Size |'
+            echo '| --- | ---: |'
+            for f in *; do echo "| $f | $(numfmt --to=iec-i --suffix=B "$(stat -c %s "$f")") ($(stat -c %s "$f") bytes) |"; done
+            echo
+            echo "### Smoke tests"
+            for f in ../dl/smoke-*.txt; do echo '```'; cat "$f"; echo '```'; done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/oxytalon-*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ needs.meta.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [meta, checksums]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-${{ needs.meta.outputs.version }}
+          path: dist
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag --generate-notes \
+            --title "OxyTalon $TAG"
