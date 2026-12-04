@@ -778,7 +778,7 @@ impl Engine {
 mod tests {
     use super::*;
 
-    /// A stand-in intrusive rule (none of the shipped rules is intrusive yet).
+    /// A stand-in intrusive rule with a stable id for the opt-in assertions.
     struct Heavy;
     impl ActiveRule for Heavy {
         fn id(&self) -> &'static str {
@@ -832,7 +832,12 @@ mod tests {
             p.summary()
         );
         assert_eq!(p.plan()["has_intrusive"], true);
-        let p = prepared(av::all_rules());
+        // A set with no intrusive rule does not flag an opt-in.
+        let non_intrusive: Vec<Box<dyn ActiveRule>> = av::all_rules()
+            .into_iter()
+            .filter(|r| !r.intrusive())
+            .collect();
+        let p = prepared(non_intrusive);
         assert!(!p.summary().contains("OPT-IN"), "{}", p.summary());
         assert!(p.summary().contains("~7 request(s)"));
         // The default policy leaves an intrusive rule off; opting in turns it on.
