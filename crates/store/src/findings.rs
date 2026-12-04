@@ -787,6 +787,59 @@ mod tests {
     }
 
     #[test]
+    fn template_findings_have_their_source_and_details() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let details = serde_json::json!({ "template_id": "git-config", "tags": ["git"] });
+        let t = issue("template:git-config", Dedup::Path, None);
+        let r = s
+            .record_template_issues(
+                &flow(1, "acme.test", "/.git/config"),
+                &[(t.clone(), details.clone())],
+                &Origin::System,
+            )
+            .unwrap();
+        assert!(r[0].new);
+        // The same template on the same path again: one finding, two flows.
+        let again = s
+            .record_template_issues(
+                &flow(2, "acme.test", "/.git/config"),
+                &[(t, details.clone())],
+                &Origin::System,
+            )
+            .unwrap();
+        assert_eq!(again[0].finding_id, r[0].finding_id);
+        assert!(!again[0].new);
+        s.record_issues(&flow(3, "acme.test", "/"), &[issue("hsts", Dedup::Host, None)], &Origin::System)
+            .unwrap();
+        let all = s.findings(&FindingFilter::default()).unwrap();
+        assert_eq!(all.len(), 2);
+        let only = |src: &str| {
+            s.findings(&FindingFilter {
+                source: Some(src.into()),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let tpl = only(SOURCE_TEMPLATE);
+        assert_eq!(tpl.len(), 1);
+        assert_eq!(tpl[0].source, "template");
+        assert_eq!(tpl[0].template.as_ref(), Some(&details));
+        assert_eq!(tpl[0].occurrences, 2);
+        let passive = only(SOURCE_PASSIVE);
+        assert_eq!(passive.len(), 1);
+        assert_eq!(passive[0].source, "passive");
+        assert!(passive[0].template.is_none());
+        let f = s.finding(tpl[0].id).unwrap().finding;
+        assert_eq!(f.template.as_ref(), Some(&details));
+        assert!(FindingFilter {
+            source: Some("template".into()),
+            ..Default::default()
+        }
+        .matches(&f));
+    }
+
+    #[test]
     fn deduplicated_counted_linked_and_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Store::create(dir.path()).unwrap();
