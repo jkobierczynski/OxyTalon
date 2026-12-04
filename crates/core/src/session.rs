@@ -207,6 +207,10 @@ pub struct MacroRun {
 pub(crate) struct Live {
     id: i64,
     state: Mutex<ProfileState>,
+    /// Held from running a send's macros until its request is prepared, so
+    /// concurrent sends (a fuzz job) don't each log in to a new server
+    /// session and then go out with another send's cookie.
+    turn: tokio::sync::Mutex<()>,
 }
 
 impl Live {
@@ -322,6 +326,7 @@ impl Engine {
                 Arc::new(Live {
                     id: p.id,
                     state: Mutex::new(parse_state(p)),
+                    turn: tokio::sync::Mutex::new(()),
                 })
             })
             .clone()
@@ -902,15 +907,26 @@ impl Engine {
         Ok(())
     }
 
-    /// Prepare and send one main request; learn from its response.
+    /// Run the macros `due`, then prepare and send one main request; learn
+    /// from its response. The macros and the preparing hold the profile's
+    /// turn; the send doesn't.
     async fn session_send_once(
         self: &Arc<Self>,
         run: &mut Run<'_>,
+        due: &[usize],
         target: &Target,
         raw: &[u8],
         opts: &SendOptions,
     ) -> Result<Sent, Error> {
-        let prepared = self.session_prepare(run, raw, target);
+        let u = run.u;
+        let prepared = {
+            let _turn = u.live.turn.lock().await;
+            for &i in due {
+                let why = u.compiled.config.macros[i].trigger.text();
+                self.run_macro_steps(run, i, &why, opts).await?;
+            }
+            self.session_prepare(run, raw, target)
+        };
         let mut sent =
             oxytalon_replay::send(self.connector(), target, &prepared.bytes, opts).await?;
         if prepared.bytes != raw {
@@ -980,11 +996,8 @@ impl Engine {
         opts: &SendOptions,
         retry: bool,
     ) -> Result<Sent, Error> {
-        for i in run.u.compiled.before_macros(n) {
-            let why = run.u.compiled.config.macros[i].trigger.text();
-            self.run_macro_steps(run, i, &why, opts).await?;
-        }
-        let sent = self.session_send_once(run, target, raw, opts).await?;
+        let due = run.u.compiled.before_macros(n);
+        let sent = self.session_send_once(run, &due, target, raw, opts).await?;
         if !retry || sent.refusal.is_some() {
             return Ok(sent);
         }
@@ -1025,9 +1038,7 @@ impl Engine {
             role: "attempt".into(),
         });
         run.notes = vec![format!("retry of flow {id}")];
-        let why = run.u.compiled.config.macros[i].trigger.text();
-        self.run_macro_steps(run, i, &why, opts).await?;
-        self.session_send_once(run, target, raw, opts).await
+        self.session_send_once(run, &[i], target, raw, opts).await
     }
 
     /// Prepare the requests of a race with a profile: the macros due run
@@ -1056,6 +1067,7 @@ impl Engine {
             st.requests += requests.len().saturating_sub(1) as u64;
             first
         };
+        let turn = u.live.turn.lock().await;
         let mut result = Ok(());
         for i in u.compiled.before_macros(first) {
             let why = u.compiled.config.macros[i].trigger.text();
@@ -1077,6 +1089,7 @@ impl Engine {
             }
             out.push(p.bytes);
         }
+        drop(turn);
         Ok((
             out,
             run.links,
@@ -1164,9 +1177,11 @@ impl Engine {
             notes: Vec::new(),
         };
         let opts = SendOptions::new(actor.clone());
-        let result = self
-            .run_macro_steps(&mut run, index, "run by hand", &opts)
-            .await;
+        let result = {
+            let _turn = u.live.turn.lock().await;
+            self.run_macro_steps(&mut run, index, "run by hand", &opts)
+                .await
+        };
         self.save_state(&u.live);
         let _ = self.link_session(&run.links, None);
         let audit = serde_json::json!({
