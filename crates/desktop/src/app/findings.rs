@@ -409,6 +409,12 @@ impl App {
                         f.check_id, f.confidence, f.dedup
                     ),
                 );
+                if !f.source.is_empty() && f.source != "passive" {
+                    row("Source", f.source.clone());
+                }
+                if let Some(p) = &f.payload {
+                    row("Payload", format!("{p:?}"));
+                }
                 row(
                     "Seen",
                     format!(

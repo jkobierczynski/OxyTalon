@@ -17,6 +17,7 @@ use crate::state::{
     self, History, InterceptQueue, Log, VIEW_BYTES, decoded_message, decoding_label, held_bytes,
 };
 
+mod active;
 mod agent;
 pub mod decoder;
 mod findings;
@@ -242,6 +243,7 @@ pub struct App {
     fuzzer: fuzzer::FuzzerUi,
     scope: scope::ScopeUi,
     sitemap: sitemap::SiteMapUi,
+    active: active::ActiveUi,
     decoder: decoder::DecoderUi,
 }
 
@@ -321,6 +323,7 @@ impl App {
             fuzzer: fuzzer::FuzzerUi::default(),
             scope: scope::ScopeUi::default(),
             sitemap: sitemap::SiteMapUi::default(),
+            active: active::ActiveUi::default(),
             decoder: decoder::DecoderUi::default(),
         };
         let last = if app.config.last_was_remote {
@@ -700,6 +703,7 @@ impl App {
             | Reply::WorkingScopeSet(_)
             | Reply::EngagementOpened(_)) => self.scope_reply(r),
             r @ (Reply::SiteMap(..) | Reply::TemplateScan(_)) => self.sitemap_reply(r),
+            r @ (Reply::ActiveScan(_) | Reply::ActiveRules(..)) => self.active_reply(r),
             r @ (Reply::Approvals(_)
             | Reply::Approval(_)
             | Reply::Decided(_)
@@ -735,6 +739,9 @@ impl App {
         self.scope_error(op, &err);
         self.sessions_error(op);
         if self.templates_error(op, &err) {
+            return;
+        }
+        if self.active_error(op, &err) {
             return;
         }
         if self.fuzzer_error(op, &err) {
@@ -1474,6 +1481,13 @@ impl App {
                 {
                     self.fuzz_flow(id);
                 }
+                if ui
+                    .button("Active scan…")
+                    .on_hover_text("Run the active-scan rules against this request")
+                    .clicked()
+                {
+                    self.open_active_flow(id);
+                }
                 if ui.button("Diff A").clicked() {
                     self.diff_a = id.to_string();
                 }
@@ -1664,6 +1678,10 @@ impl App {
                 resp.context_menu(|ui| {
                     if ui.button(format!("Send #{id} to Replay")).clicked() {
                         self.backend.create_replay(id);
+                        ui.close();
+                    }
+                    if ui.button(format!("Active scan #{id}…")).clicked() {
+                        self.open_active_flow(id);
                         ui.close();
                     }
                     ui.separator();
@@ -2553,6 +2571,7 @@ impl eframe::App for App {
             View::Sessions => self.sessions_view(ui),
         });
         self.decoder_pickup();
+        self.active_dialog(&ctx);
         self.engagement_dialog(&ctx);
         if self.show_log {
             self.log_window(&ctx);
