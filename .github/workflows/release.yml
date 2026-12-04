@@ -10,7 +10,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: [phase5/release-builds]  # TEMPORARY: registers the workflow for dispatch
   workflow_dispatch:
 
 permissions:
