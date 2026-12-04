@@ -8,7 +8,52 @@ The full design is in [docs/design.md](docs/design.md).
 
 > **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) brought match-and-replace, the intercept queue, replay, decoded bodies, the desktop app and the managed browser. Phase 3 (AI surface) adds an MCP server for external agents, with attribution, an approval queue, budgets and a kill switch (see [AI agents](#ai-agents-mcp)). Phase 4 (automation) has begun: [passive checks, findings and reports](#passive-checks-findings-and-reports), and the [fuzzer and race mode](#fuzzer-and-race-mode), run as jobs from the CLI, the desktop app and MCP.
 
-## Build
+## Install
+
+Download the archive for your platform from [Releases](https://github.com/jkobierczynski/OxyTalon/releases), together with `SHA256SUMS`:
+
+| Platform | Archive | Contents |
+| --- | --- | --- |
+| Linux x86_64 | `oxytalon-VERSION-linux-x86_64.tar.gz` | `oxytalon` (static, musl: no dependencies, also for a VPS), `oxytalon-desktop` (glibc 2.35+) |
+| Linux arm64 | `oxytalon-VERSION-linux-aarch64.tar.gz` | the same for aarch64 |
+| macOS Apple silicon | `oxytalon-VERSION-macos-aarch64.tar.gz` | `oxytalon`, `OxyTalon.app` (macOS 11+) |
+| macOS Intel | `oxytalon-VERSION-macos-x86_64.tar.gz` | the same for x86_64 |
+| Windows x86_64 | `oxytalon-VERSION-windows-x86_64.zip` | `oxytalon.exe`, `oxytalon-desktop.exe` (no console window) |
+
+Every archive also holds the licences, `THIRD-PARTY-LICENSES.txt` and a `README.txt` with these first steps.
+
+**Verify** the download before you run it:
+
+```
+sha256sum -c SHA256SUMS --ignore-missing        # Linux
+shasum -a 256 -c SHA256SUMS --ignore-missing    # macOS
+(Get-FileHash .\oxytalon-VERSION-windows-x86_64.zip).Hash   # Windows: compare with the line in SHA256SUMS
+```
+
+Each archive also has a build provenance attestation: proof that it was built by this repository's release workflow from the tagged commit. Check it with the GitHub CLI: `gh attestation verify oxytalon-VERSION-linux-x86_64.tar.gz --repo jkobierczynski/OxyTalon`.
+
+**Unpack and run.** Keep `oxytalon` and the desktop app together: the app starts the daemon with the `oxytalon` next to it (else the one on `PATH`).
+
+```
+tar -xzf oxytalon-VERSION-linux-x86_64.tar.gz && cd oxytalon-VERSION-linux-x86_64
+./oxytalon --version
+./oxytalon --project ~/engagements/acme init
+./oxytalon-desktop --project ~/engagements/acme
+```
+
+Copy `oxytalon` to a directory on your `PATH` (`~/.local/bin`, `/usr/local/bin`) to use it from anywhere.
+
+The binaries are not code-signed (that needs paid certificates), so the first launch asks:
+
+- **macOS** (Gatekeeper): a downloaded app or binary is blocked with "cannot be opened" or "Apple could not verify ...". Either remove the quarantine flag once with `xattr -dr com.apple.quarantine oxytalon OxyTalon.app`, or try to open it, then go to System Settings > Privacy & Security and click **Open Anyway** (on macOS 14 and older, right-click the app and choose **Open**). The binaries carry an ad-hoc signature only, no Developer ID and no notarization.
+- **Windows** (SmartScreen): "Windows protected your PC". Click **More info**, then **Run anyway**. Or clear the download mark first: `Get-ChildItem .\*.exe | Unblock-File`.
+- **Linux**: nothing to confirm. The desktop app loads its display libraries at run time; a desktop installation has them. Otherwise, on Debian or Ubuntu: `sudo apt install libgl1 libegl1 libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6 libwayland-client0 libwayland-egl1`.
+
+`oxytalon --version` and the desktop app's title bar show the version and the git commit it was built from.
+
+**Releases (maintainers).** Set the version in `Cargo.toml` (`[workspace.package]`), merge, then push a tag `vVERSION` on `main`. `.github/workflows/release.yml` builds all platforms, smoke-tests each archive on its runner, writes `SHA256SUMS`, attests the archives and creates a **draft** release; review it and publish. The tag must equal `v` plus the crate version, or the workflow stops. To test the builds without a release, run the workflow by hand (`gh workflow run release.yml --ref BRANCH`); the archives are then workflow artifacts.
+
+## Build from source
 
 Rust 1.97 (pinned in `rust-toolchain.toml`; rustup installs it). No system `protoc` or OpenSSL is needed.
 
@@ -17,7 +62,7 @@ cargo build --release
 cargo test
 ```
 
-Linux, macOS and Windows (x86_64, MSVC toolchain; CI runs all three).
+Linux, macOS and Windows (x86_64, MSVC toolchain; CI runs all three). The binaries are `target/release/oxytalon` and `target/release/oxytalon-desktop`. The release profile uses thin LTO and strips symbols. A static Linux CLI like the released one: `rustup target add x86_64-unknown-linux-musl`, install `musl-tools`, then `cargo build --release --target x86_64-unknown-linux-musl -p oxytalon`. A source tarball without `.git` builds too; the version then shows without the commit (set `OXYTALON_BUILD_COMMIT` to add one).
 
 ### Windows
 

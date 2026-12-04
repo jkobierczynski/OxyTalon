@@ -40,6 +40,10 @@ Linux, macOS and Windows are all supported and all in CI (`check (ubuntu-latest)
 - `.gitattributes` checks every text file out as LF on every platform. Byte-exact HTTP fixtures belong in Rust byte strings with explicit `\r\n`. A fixture in its own file needs a `-text` rule.
 - Windows-only code goes behind `#[cfg(windows)]`. Check it from Linux with `rustup target add x86_64-pc-windows-gnu` and `cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings` (needs `mingw-w64`). CI runs the tests.
 
+## Releases
+
+`.github/workflows/release.yml`: a pushed tag `v*` (must equal `v` + the workspace version) builds Linux x86_64/aarch64 (CLI static musl, desktop glibc on Ubuntu 22.04), macOS aarch64/x86_64 (x86_64 cross-built on arm64, smoke-tested under Rosetta; desktop as an ad-hoc signed `OxyTalon.app`) and Windows x86_64, packages them with `scripts/release/package.sh` (licences, `THIRD-PARTY-LICENSES.txt` from `scripts/release/third_party.py`, `README.txt`), smoke-tests the packaged binaries (`--version`, `--help`, `init`/`status`/`stop`), writes `SHA256SUMS`, attests provenance and creates a **draft** release. `workflow_dispatch` does the same without the release (artifacts only); agents test with that and never push tags. No build cache, no code signing. Version string: `crates/oxytalon/build.rs` (`OXYTALON_VERSION` = crate version + `git describe`; the desktop's `build.rs` includes it). `[profile.release]`: thin LTO, `strip`, `panic = "unwind"` (must stay: poisoned-lock recovery).
+
 ## Conventions
 
 - Rust 2024 edition, toolchain pinned in `rust-toolchain.toml`.
