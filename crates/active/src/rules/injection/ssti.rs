@@ -288,11 +288,11 @@ mod tests {
                     let close = if open == "{{" { "}}" } else { "}" };
                     let Some(j) = out[i..].find(close) else { break };
                     let inner = &out[i + open.len()..i + j];
-                    if let Some((a, b)) = inner.split_once('*') {
-                        if let (Ok(a), Ok(b)) = (a.trim().parse::<u64>(), b.trim().parse::<u64>()) {
-                            out = format!("{}{}{}", &out[..i], a * b, &out[i + j + close.len()..]);
-                            continue;
-                        }
+                    if let Some((a, b)) = inner.split_once('*')
+                        && let (Ok(a), Ok(b)) = (a.trim().parse::<u64>(), b.trim().parse::<u64>())
+                    {
+                        out = format!("{}{}{}", &out[..i], a * b, &out[i + j + close.len()..]);
+                        continue;
                     }
                     break;
                 }

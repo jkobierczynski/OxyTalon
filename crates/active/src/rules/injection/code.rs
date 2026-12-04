@@ -224,12 +224,10 @@ mod tests {
                 .split("response.write(")
                 .nth(1)
                 .and_then(|s| s.split(')').next())
+                && let Some((a, b)) = expr.split_once('*')
+                && let (Ok(a), Ok(b)) = (a.parse::<u64>(), b.parse::<u64>())
             {
-                if let Some((a, b)) = expr.split_once('*') {
-                    if let (Ok(a), Ok(b)) = (a.parse::<u64>(), b.parse::<u64>()) {
-                        return html(&format!("<p>{}</p>", a * b));
-                    }
-                }
+                return html(&format!("<p>{}</p>", a * b));
             }
             html("<p>ok</p>")
         })

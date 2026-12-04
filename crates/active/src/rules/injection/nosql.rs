@@ -439,14 +439,9 @@ mod tests {
         let probe = FakeProbe::new(move |raw| {
             let t = target(raw);
             let q = t.split_once('?').map(|(_, q)| q).unwrap_or("");
+            // `$ne` logs in; everything else (incl. the $eq/$in counter-proof) is denied.
             if q.contains("%5B%24ne%5D") || q.contains("[$ne]") {
                 Ok(resp(200, "<p>Welcome admin</p>"))
-            } else if q.contains("%24eq")
-                || q.contains("%24in")
-                || q.contains("[$eq]")
-                || q.contains("[$in]")
-            {
-                Ok(resp(401, "<p>Denied</p>"))
             } else {
                 Ok(resp(401, "<p>Denied</p>"))
             }

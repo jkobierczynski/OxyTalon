@@ -351,16 +351,14 @@ mod tests {
         // Vulnerable ORM: an injected dotted path on a random name is unresolved.
         let n = scan_rule(
             |v| {
-                if let Some(rest) = v.split(" and ").nth(1) {
-                    if let Some(path) = rest.split('=').next() {
-                        let path = path.trim();
-                        if path.contains('.') {
-                            let prop = path.split('.').next_back().unwrap_or("");
-                            return html(&format!(
-                                "org.hibernate.QueryException: could not resolve property: {prop} of: com.shop.User"
-                            ));
-                        }
-                    }
+                if let Some(rest) = v.split(" and ").nth(1)
+                    && let Some(path) = rest.split('=').next()
+                    && path.trim().contains('.')
+                {
+                    let prop = path.trim().split('.').next_back().unwrap_or("");
+                    return html(&format!(
+                        "org.hibernate.QueryException: could not resolve property: {prop} of: com.shop.User"
+                    ));
                 }
                 html("results")
             },
