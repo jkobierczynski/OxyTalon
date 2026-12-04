@@ -28,6 +28,7 @@ oxytalon-active = { path = "crates/active" }
 oxytalon-session = { path = "crates/session" }
 oxytalon-winsec = { path = "crates/winsec" }
 oxytalon-codec = { path = "crates/codec" }
+oxytalon-checks = { path = "crates/checks" }
 
 anyhow = "1"
 bytes = "1"
@@ -39,6 +40,8 @@ lz4_flex = "0.14"
 brotli-decompressor = "6"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 ruzstd = "0.9"
+# Nuclei-format templates (approved 2026-12-04): YAML, deserialize only.
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 # Match-and-replace patterns (approved for phase 2): linear-time matching on bytes.
 regex = "1"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }

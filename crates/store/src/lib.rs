@@ -27,6 +27,7 @@ pub mod sitemap;
 pub use blob::BlobStore;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingFilter, FindingFlow, Occurrence, Recorded,
+    SOURCE_PASSIVE, SOURCE_TEMPLATE,
 };
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
@@ -97,6 +98,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     sitemap::MIGRATION,
     sessions::MIGRATION,
     findings::TAXONOMY_MIGRATION,
+    findings::SOURCE_MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

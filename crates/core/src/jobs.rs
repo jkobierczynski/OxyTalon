@@ -144,7 +144,7 @@ impl Default for JobLimits {
 }
 
 impl JobLimits {
-    fn validate(&self) -> Result<(), Error> {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.concurrency == 0 || self.concurrency > MAX_CONCURRENCY {
             return Err(Error::invalid(format!(
                 "concurrency must be 1 to {MAX_CONCURRENCY}"
@@ -254,7 +254,7 @@ impl JobOp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Control {
+pub(crate) enum Control {
     Run,
     Pause,
     Cancel,
@@ -262,24 +262,24 @@ enum Control {
 
 /// A running job's handle.
 pub(crate) struct LiveJob {
-    actor: Origin,
-    control: watch::Sender<Control>,
+    pub(crate) actor: Origin,
+    pub(crate) control: watch::Sender<Control>,
     /// The daemon is stopping: end as `interrupted`.
     interrupted: AtomicBool,
     /// Why it was cancelled, when not by a person's cancel.
-    reason: Mutex<Option<String>>,
+    pub(crate) reason: Mutex<Option<String>>,
 }
 
 pub(crate) type LiveJobs = HashMap<i64, Arc<LiveJob>>;
 
-fn sha256_hex(b: &[u8]) -> String {
+pub(crate) fn sha256_hex(b: &[u8]) -> String {
     Sha256::digest(b)
         .iter()
         .map(|x| format!("{x:02x}"))
         .collect()
 }
 
-fn target_text(t: &SessionTarget) -> String {
+pub(crate) fn target_text(t: &SessionTarget) -> String {
     let host = if t.host.contains(':') {
         format!("[{}]", t.host)
     } else {
@@ -491,7 +491,11 @@ impl Engine {
         })
     }
 
-    fn register_job(&self, id: i64, actor: &Origin) -> (Arc<LiveJob>, watch::Receiver<Control>) {
+    pub(crate) fn register_job(
+        &self,
+        id: i64,
+        actor: &Origin,
+    ) -> (Arc<LiveJob>, watch::Receiver<Control>) {
         let (tx, rx) = watch::channel(Control::Run);
         let live = Arc::new(LiveJob {
             actor: actor.clone(),
@@ -740,7 +744,7 @@ impl Engine {
         let _ = self.store().interrupt_jobs();
     }
 
-    fn publish_job(&self, actor: &str, id: i64, kind: &str, p: &JobProgress) {
+    pub(crate) fn publish_job(&self, actor: &str, id: i64, kind: &str, p: &JobProgress) {
         let actor = parse_actor(actor);
         self.publish(
             &actor,
@@ -757,12 +761,12 @@ impl Engine {
         );
     }
 
-    fn agents_stopped(&self) -> bool {
+    pub(crate) fn agents_stopped(&self) -> bool {
         self.agent_policy().policy.stopped
     }
 }
 
-fn parse_actor(s: &str) -> Origin {
+pub(crate) fn parse_actor(s: &str) -> Origin {
     match s.split_once(':') {
         Some(("agent", n)) => Origin::Agent(n.into()),
         Some(("user", n)) => Origin::User(n.into()),
@@ -770,7 +774,7 @@ fn parse_actor(s: &str) -> Origin {
     }
 }
 
-fn progress_of(j: &JobRecord) -> JobProgress {
+pub(crate) fn progress_of(j: &JobRecord) -> JobProgress {
     JobProgress {
         state: j.state.clone(),
         sent: j.sent,
@@ -785,24 +789,24 @@ fn progress_of(j: &JobRecord) -> JobProgress {
 }
 
 /// A job's progress, shared by its tasks.
-struct Tracker {
-    engine: Arc<Engine>,
-    id: i64,
-    kind: &'static str,
-    actor: String,
-    p: Mutex<JobProgress>,
-    last: Mutex<Instant>,
+pub(crate) struct Tracker {
+    pub(crate) engine: Arc<Engine>,
+    pub(crate) id: i64,
+    pub(crate) kind: &'static str,
+    pub(crate) actor: String,
+    pub(crate) p: Mutex<JobProgress>,
+    pub(crate) last: Mutex<Instant>,
     /// Set by a stop condition.
-    stop: Mutex<Option<String>>,
+    pub(crate) stop: Mutex<Option<String>>,
 }
 
 impl Tracker {
-    fn lock(&self) -> std::sync::MutexGuard<'_, JobProgress> {
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, JobProgress> {
         self.p.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Write to the store and publish; unless `force`, at most every [`PROGRESS_EVERY`].
-    fn flush(&self, force: bool) {
+    pub(crate) fn flush(&self, force: bool) {
         {
             let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
             if !force && last.elapsed() < PROGRESS_EVERY {
@@ -817,16 +821,16 @@ impl Tracker {
         self.engine.publish_job(&self.actor, self.id, self.kind, &p);
     }
 
-    fn set_state(&self, state: &str) {
+    pub(crate) fn set_state(&self, state: &str) {
         self.lock().state = state.to_string();
         self.flush(true);
     }
 
-    fn stop_reason(&self) -> Option<String> {
+    pub(crate) fn stop_reason(&self) -> Option<String> {
         self.stop.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    fn request_stop(&self, why: String) {
+    pub(crate) fn request_stop(&self, why: String) {
         let mut s = self.stop.lock().unwrap_or_else(|p| p.into_inner());
         if s.is_none() {
             *s = Some(why);
@@ -834,7 +838,7 @@ impl Tracker {
     }
 
     /// End the job: final state, audit, publish, and forget the handle.
-    fn finish(&self, live: &LiveJob, cancelled: bool, failure: Option<String>) {
+    pub(crate) fn finish(&self, live: &LiveJob, cancelled: bool, failure: Option<String>) {
         let reason = live
             .reason
             .lock()
@@ -847,7 +851,9 @@ impl Tracker {
             )
         } else if let Some(f) = failure {
             ("failed", Some(f))
-        } else if cancelled {
+        } else if cancelled || *live.control.borrow() == Control::Cancel {
+            // A cancel can end the last runs before the job loop sees it
+            // (both become ready together); it still counts as cancelled.
             (
                 "cancelled",
                 Some(reason.unwrap_or_else(|| "cancelled".into())),
@@ -883,7 +889,7 @@ impl Tracker {
 }
 
 /// Wait until the job may send. `false` when it was cancelled.
-async fn runnable(ctl: &mut watch::Receiver<Control>, t: &Tracker) -> bool {
+pub(crate) async fn runnable(ctl: &mut watch::Receiver<Control>, t: &Tracker) -> bool {
     let c = *ctl.borrow_and_update();
     match c {
         Control::Run => return true,
@@ -906,12 +912,12 @@ async fn runnable(ctl: &mut watch::Receiver<Control>, t: &Tracker) -> bool {
     }
 }
 
-async fn cancelled(mut ctl: watch::Receiver<Control>) {
+pub(crate) async fn cancelled(mut ctl: watch::Receiver<Control>) {
     let _ = ctl.wait_for(|c| *c == Control::Cancel).await;
 }
 
 /// The baseline's status and length.
-type Baseline = Option<(Option<u16>, Option<u64>)>;
+pub(crate) type Baseline = Option<(Option<u16>, Option<u64>)>;
 
 /// Metrics of a recorded exchange.
 struct Metrics {
@@ -952,7 +958,7 @@ fn metrics(flow: &NewFlow, matchers: &[Matcher], limits: &oxytalon_http::DecodeL
 
 /// Record one sent (or refused) request: its flow and its result row.
 /// Returns the result.
-async fn record(
+pub(crate) async fn record(
     engine: &Arc<Engine>,
     sent: oxytalon_replay::Sent,
     mut result: JobResult,
@@ -994,7 +1000,7 @@ async fn record(
     .map_err(|e| Error::internal(e.to_string()))?
 }
 
-fn empty_result(job_id: i64, seq: u64, payloads: Vec<Option<String>>) -> JobResult {
+pub(crate) fn empty_result(job_id: i64, seq: u64, payloads: Vec<Option<String>>) -> JobResult {
     JobResult {
         job_id,
         seq,
@@ -1014,7 +1020,7 @@ fn empty_result(job_id: i64, seq: u64, payloads: Vec<Option<String>>) -> JobResu
 }
 
 /// Count a result and check the stop conditions.
-fn account(t: &Tracker, r: &JobResult, stop: &StopOn) {
+pub(crate) fn account(t: &Tracker, r: &JobResult, stop: &StopOn) {
     let errored = !r.refused && r.error.is_some();
     let (sent, errors) = {
         let mut p = t.lock();
