@@ -851,7 +851,9 @@ impl Tracker {
             )
         } else if let Some(f) = failure {
             ("failed", Some(f))
-        } else if cancelled {
+        } else if cancelled || *live.control.borrow() == Control::Cancel {
+            // A cancel can end the last runs before the job loop sees it
+            // (both become ready together); it still counts as cancelled.
             (
                 "cancelled",
                 Some(reason.unwrap_or_else(|| "cancelled".into())),
