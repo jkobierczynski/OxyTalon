@@ -7,9 +7,23 @@ use crate::rule::ActiveRule;
 
 pub mod xss;
 
+pub(crate) mod common;
+pub mod injection;
+
 /// Every built-in active rule.
 pub fn all() -> Vec<Box<dyn ActiveRule>> {
-    vec![Box::new(xss::CrossSiteScripting)]
+    let mut rules: Vec<Box<dyn ActiveRule>> = vec![Box::new(xss::CrossSiteScripting)];
+    // --- ZAP active rule ports (phase6/active-rules) ---
+    rules.extend::<Vec<Box<dyn ActiveRule>>>(vec![
+        Box::new(injection::sql_timing::SqlInjectionMySqlTiming),
+        Box::new(injection::sql_timing::SqlInjectionPostgreSqlTiming),
+        Box::new(injection::sql_timing::SqlInjectionOracleTiming),
+        Box::new(injection::sql_timing::SqlInjectionMsSqlTiming),
+        Box::new(injection::sql_timing::SqlInjectionHypersonicTiming),
+        Box::new(injection::sql_timing::SqlInjectionSqLiteTiming),
+    ]);
+    // --- end ZAP active rule ports ---
+    rules
 }
 
 #[cfg(test)]
