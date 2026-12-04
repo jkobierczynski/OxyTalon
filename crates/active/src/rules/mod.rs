@@ -40,6 +40,7 @@ pub fn all() -> Vec<Box<dyn ActiveRule>> {
         Box::new(injection::xslt::XsltInjection),
         Box::new(injection::hql::HqlInjection),
         Box::new(injection::code::CodeInjection),
+        Box::new(injection::command_injection_timing::CommandInjectionTiming),
         Box::new(injection::ssti::Ssti),
         Box::new(injection::ssti_blind::SstiBlind),
         Box::new(injection::expression_language::ExpressionLanguage),

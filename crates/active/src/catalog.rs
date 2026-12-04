@@ -28,6 +28,10 @@ const DOCS: &[(&str, &str)] = &[
         "Feedback-based: appends shell metacharacters (`;`, `&`, `|`, `&&`, `||`, backticks, newline, quote breakouts) with a harmless read-only command for Unix (`cat /etc/passwd`), Windows (`type %SYSTEMROOT%\\\\win.ini`) and PowerShell (`get-help`). Raised when the command's output appears and the same payload with the command commented out does not show it (so a page that echoes the input is not reported).",
     ),
     (
+        "active/command-injection-timing",
+        "Time-based (blind): when no command output reaches the response, appends a pause command (`sleep n` on Unix, `timeout /T n` or `ping -n` on Windows, `start-sleep -s n` in PowerShell) wrapped in shell metacharacters, and confirms the value controls the response time by sending a slow and a zero-delay payload and comparing over repeated rounds. Intrusive (sleeps on the server).",
+    ),
+    (
         "active/sqli-mysql-timing",
         "Time-based: injects MySQL `SLEEP(n)` payloads (plain, quoted, commented) and confirms the value controls the delay by sending a slow and a zero-delay payload and comparing. Intrusive (sleeps on the server).",
     ),

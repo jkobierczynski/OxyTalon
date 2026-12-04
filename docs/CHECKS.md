@@ -114,6 +114,7 @@ The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBet
 | `active/xslt-injection` | 90017 | 91 | 23 | injection | medium | no | Injects XSLT fragments and looks for their effect in the response: the XSLT processor's name and version, an echoed string, or an error that reveals XSLT processing. |
 | `active/hql-injection` | 100003 | 564 | 19 | injection | high | no | Sends Hibernate HQL error payloads and boolean conditions and looks for HQL/Hibernate error messages or a boolean-differential response, to find a value used in an HQL query. |
 | `active/code-injection` | 90019 | 94 | 20 | injection | high | no | Injects PHP and ASP code snippets (into the value and as a page-level payload) and reports when their evaluated output appears in the response. |
+| `active/command-injection-timing` | 90037 | 78 | 31 | injection | high | yes | Time-based (blind): when no command output reaches the response, appends a pause command (`sleep n` on Unix, `timeout /T n` or `ping -n` on Windows, `start-sleep -s n` in PowerShell) wrapped in shell metacharacters, and confirms the value controls the response time by sending a slow and a zero-delay payload and comparing over repeated rounds. Intrusive (sleeps on the server). |
 | `active/ssti` | 90035 | 1336 | 20 | injection | high | no | Injects template expressions for common engines (Freemarker, Velocity, Twig, Jinja2, Smarty, …) that evaluate to a known arithmetic result, and reports when that result appears in the response. |
 | `active/ssti-blind` | 90036 | 1336 | 20 | injection | high | yes | Blind SSTI: injects template expressions that call a sleep/heavy operation and confirms the value controls the response time. Intrusive. |
 | `active/expression-language` | 90025 | 917 | 20 | injection | high | no | Injects Java Expression Language `${...}` arithmetic and reports when the evaluated result appears, to find EL evaluation of the value. |
@@ -161,7 +162,6 @@ The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBet
 
 | ZAP rule | Add-on | Why |
 |---|---|---|
-| 90037 (CommandInjectionTimingScanRule) | ascanrules | Time-based blind OS command injection; the engine's command-injection rule (90020) covers the error/echo path, the timing variant is not ported yet. |
 | 20016 (CrossDomainScanRule) | ascanrulesBeta | Cross-domain policy (crossdomain.xml / clientaccesspolicy.xml) misconfiguration; not ported yet. |
 | 20012 (CsrfTokenScanRule) | ascanrulesBeta | Anti-CSRF token checks need form/session handling the active engine does not have yet. |
 | 40044 (ExponentialEntityExpansionScanRule) | ascanrules | Denial-of-service (billion-laughs entity expansion); out of scope, OxyTalon does not send DoS payloads. |
