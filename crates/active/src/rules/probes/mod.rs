@@ -51,6 +51,8 @@ macro_rules! probe_rule {
     };
 }
 
+pub mod backup_files;
+pub mod cloud_metadata;
 pub(crate) mod common;
 
 #[cfg(test)]
@@ -63,4 +65,8 @@ pub mod git_disclosure;
 pub(crate) mod git_metadata;
 pub mod hidden_files;
 pub mod htaccess;
+pub mod insecure_methods;
+pub mod spring_actuator;
+pub(crate) mod sqlite_read;
+pub mod svn_disclosure;
 pub mod trace_axd;
