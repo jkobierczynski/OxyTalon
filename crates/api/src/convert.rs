@@ -1,5 +1,6 @@
 //! Conversions between core types and the wire schema.
 
+use std::path::PathBuf;
 use oxytalon_core::jobs::{
     Attack, AutoKind, FuzzSpec, Grep, GrepKind, Job, JobLimits, JobResultRow, JobSource, Markers,
     PayloadSet, PointSpec, Processor, RaceSpec, StopOn,
@@ -15,6 +16,10 @@ use oxytalon_core::{
     EngagementInfo, Event, EventKind, FlowDetail, FlowPage, FlowSummary, HeldItem,
     InterceptSettings, MatchKind, MatchReplaceRule, MessageDetail, Part, RuleDirection, RulePart,
     RuleSpec,
+};
+use oxytalon_core::templates::{
+    TemplateCheck, TemplateFilter, TemplateLimits, TemplateListing, TemplateScanSpec,
+    TemplateSettings, TemplateSeverity, TemplateTargets, TemplateView, split_list,
 };
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{
@@ -924,6 +929,15 @@ pub fn finding_filter_from_pb(
             .map(|h| h.trim().parse())
             .transpose()?,
         check_id: f.check_id.filter(|c| !c.is_empty()),
+        source: match f.source.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(s @ ("passive" | "template")) => Some(s.to_string()),
+            Some(other) => {
+                return Err(Error::invalid(format!(
+                    "unknown finding source {other:?}; use passive or template"
+                )));
+            }
+        },
         limit: limit as usize,
         offset: offset as usize,
     })
@@ -970,6 +984,8 @@ pub fn finding_to_pb(f: Finding) -> pb::Finding {
         cwe: f.taxonomy.cwe,
         wasc: f.taxonomy.wasc,
         references: f.taxonomy.references,
+        source: f.source,
+        template_json: f.template.map(|v| v.to_string()),
     }
 }
 
@@ -1274,5 +1290,149 @@ mod tests {
         assert_eq!(json["data"]["base64"], "/wBhYg==");
         assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(super::base64(b"f"), "Zg==");
+    }
+}
+
+// Templates.
+
+pub fn template_filter_from_pb(f: Option<pb::TemplateFilter>) -> Result<TemplateFilter, Error> {
+    let f = f.unwrap_or_default();
+    let lower = |v: &[String]| -> Vec<String> {
+        split_list(v).into_iter().map(|s| s.to_ascii_lowercase()).collect()
+    };
+    Ok(TemplateFilter {
+        ids: split_list(&f.ids),
+        tags: lower(&f.tags),
+        exclude_tags: lower(&f.exclude_tags),
+        include_tags: lower(&f.include_tags),
+        severities: split_list(&f.severities)
+            .iter()
+            .map(|s| {
+                TemplateSeverity::parse(s).ok_or_else(|| {
+                    Error::invalid(format!(
+                        "unknown severity {s:?}; use info, low, medium, high or critical"
+                    ))
+                })
+            })
+            .collect::<Result<_, _>>()?,
+        authors: split_list(&f.authors),
+    })
+}
+
+pub fn template_filter_to_pb(f: &TemplateFilter) -> pb::TemplateFilter {
+    pb::TemplateFilter {
+        ids: f.ids.clone(),
+        tags: f.tags.clone(),
+        exclude_tags: f.exclude_tags.clone(),
+        include_tags: f.include_tags.clone(),
+        severities: f.severities.iter().map(|s| s.as_str().to_string()).collect(),
+        authors: f.authors.clone(),
+    }
+}
+
+fn reasons_to_pb(r: Vec<(String, usize)>) -> Vec<pb::ReasonCount> {
+    r.into_iter()
+        .map(|(reason, n)| pb::ReasonCount {
+            reason,
+            count: n as u64,
+        })
+        .collect()
+}
+
+fn paths_from_pb(v: &[String]) -> Vec<PathBuf> {
+    v.iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+fn path_text(p: &std::path::Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+pub fn template_paths_from_pb(v: &[String]) -> Vec<PathBuf> {
+    paths_from_pb(v)
+}
+
+pub fn template_check_to_pb(c: TemplateCheck) -> pb::CheckTemplatesReply {
+    pb::CheckTemplatesReply {
+        files: c.files as u64,
+        loaded: c.loaded as u64,
+        skipped: reasons_to_pb(c.skipped),
+        errors: c
+            .errors
+            .into_iter()
+            .map(|e| pb::TemplateLoadError {
+                file: path_text(&e.file),
+                line: e.line,
+                id: e.id,
+                message: e.message,
+            })
+            .collect(),
+        error_count: c.error_count as u64,
+        truncated: c.truncated,
+    }
+}
+
+pub fn template_info_to_pb(t: TemplateView) -> pb::TemplateInfo {
+    pb::TemplateInfo {
+        id: t.id,
+        name: t.name,
+        severity: t.severity,
+        authors: t.authors,
+        tags: t.tags,
+        description: t.description,
+        references: t.references,
+        cve_ids: t.classification.cve_ids,
+        cwe_ids: t.classification.cwe_ids,
+        cvss_score: t.classification.cvss_score,
+        cvss_metrics: t.classification.cvss_metrics,
+        file: path_text(&t.file),
+        requests: t.requests,
+        methods: t.methods,
+    }
+}
+
+pub fn template_listing_to_pb(l: TemplateListing) -> pb::ListTemplatesReply {
+    pb::ListTemplatesReply {
+        dirs: l.dirs.iter().map(|d| path_text(d)).collect(),
+        templates: l.templates.into_iter().map(template_info_to_pb).collect(),
+        total: l.total as u64,
+        loaded: l.loaded as u64,
+        filtered: reasons_to_pb(l.filtered),
+        skipped: reasons_to_pb(l.skipped),
+        errors: l.errors as u64,
+    }
+}
+
+pub fn template_scan_spec_from_pb(r: pb::StartTemplateScanRequest) -> Result<TemplateScanSpec, Error> {
+    let d = TemplateLimits::default();
+    let l = r.limits.unwrap_or_default();
+    let t = r.targets.unwrap_or_default();
+    Ok(TemplateScanSpec {
+        dirs: paths_from_pb(&r.dirs),
+        filter: template_filter_from_pb(r.filter)?,
+        targets: TemplateTargets {
+            urls: split_list(&t.urls),
+            from_sitemap: t.from_sitemap,
+            hosts: split_list(&t.hosts),
+        },
+        limits: TemplateLimits {
+            concurrency: if l.concurrency == 0 { d.concurrency } else { l.concurrency },
+            rate_per_s: if l.rate_per_s == 0.0 { d.rate_per_s } else { l.rate_per_s },
+            per_host: if l.per_host == 0 { d.per_host } else { l.per_host },
+            max_requests: if l.max_requests == 0 { d.max_requests } else { l.max_requests },
+            timeout_ms: if l.timeout_ms == 0 { d.timeout_ms } else { u64::from(l.timeout_ms) },
+        },
+        resolved: None,
+    })
+}
+
+pub fn template_settings_to_pb(s: TemplateSettings) -> pb::TemplateSettings {
+    pb::TemplateSettings {
+        dirs: s.dirs.iter().map(|d| path_text(d)).collect(),
+        project_dir: path_text(&s.project_dir),
+        project_dir_exists: s.project_dir_exists,
     }
 }

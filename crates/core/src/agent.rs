@@ -742,6 +742,7 @@ impl Engine {
                 n.saturating_add(extra)
             }
             Action::TemplateScanStart(spec) => {
+                crate::templates::agent_dirs(actor, &spec.dirs)?;
                 let plan = self.plan_template_scan(spec).await?;
                 spec.resolved = Some(plan.clone());
                 plan.planned

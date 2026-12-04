@@ -317,6 +317,17 @@ fn template_severity(s: oxytalon_checks::Severity) -> Severity {
     }
 }
 
+/// Agents use the project's template directories only: naming others would
+/// let them read files on the daemon's machine without asking.
+pub fn agent_dirs(actor: &Origin, dirs: &[PathBuf]) -> Result<(), Error> {
+    if matches!(actor, Origin::Agent(_)) && !dirs.is_empty() {
+        return Err(Error::permission_denied(
+            "agents use the project's template directories (a person sets them with `oxytalon templates dirs --set`) and <project>/checks/; ask the tester",
+        ));
+    }
+    Ok(())
+}
+
 fn check_dirs(dirs: &[PathBuf]) -> Result<(), Error> {
     if dirs.len() > MAX_DIRS {
         return Err(Error::invalid(format!(
@@ -403,7 +414,12 @@ impl Engine {
 
     /// Load `paths` and report what loaded, what was skipped and why, and
     /// the files that are not usable templates (with their line).
-    pub async fn check_templates(&self, paths: Vec<PathBuf>) -> Result<TemplateCheck, Error> {
+    pub async fn check_templates(
+        &self,
+        actor: &Origin,
+        paths: Vec<PathBuf>,
+    ) -> Result<TemplateCheck, Error> {
+        agent_dirs(actor, &paths)?;
         if paths.is_empty() {
             return Err(Error::invalid("give a template directory or file"));
         }
@@ -426,10 +442,12 @@ impl Engine {
     /// The loaded templates that pass `filter`, at most `limit` (0: [`MAX_LISTED`]).
     pub async fn list_templates(
         &self,
+        actor: &Origin,
         extra: &[PathBuf],
         filter: &Filter,
         limit: usize,
     ) -> Result<TemplateListing, Error> {
+        agent_dirs(actor, extra)?;
         let dirs = self.template_dirs(extra)?;
         let l = Self::load_templates(dirs.clone()).await?;
         let mut filtered = Vec::new();
@@ -571,6 +589,7 @@ impl Engine {
         actor: &Origin,
         spec: &TemplateScanSpec,
     ) -> Result<JobRecord, Error> {
+        agent_dirs(actor, &spec.dirs)?;
         let plan = self.plan_template_scan(spec).await?;
         let listing = plan_listing(&plan);
         Ok(JobRecord {

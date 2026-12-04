@@ -295,6 +295,8 @@ pub enum Reply {
     FuzzBase(Box<FuzzBase>),
     /// A fuzz or race job was started, or previewed (state "preview").
     JobStarted(Box<pb::Job>),
+    /// A template scan's plan (dry run, state "preview") or the started scan.
+    TemplateScan(Box<pb::Job>),
     Jobs(Vec<pb::Job>),
     Job(Box<pb::Job>),
     JobResults(ResultsRequest, pb::ListJobResultsReply),
@@ -912,6 +914,13 @@ impl Backend {
         self.call("StartRace", move |mut c| async move {
             let j = c.start_race(req).await?.into_inner();
             Ok(Reply::JobStarted(Box::new(j)))
+        });
+    }
+
+    pub fn start_template_scan(&self, req: pb::StartTemplateScanRequest) {
+        self.call("StartTemplateScan", move |mut c| async move {
+            let j = c.start_template_scan(req).await?.into_inner();
+            Ok(Reply::TemplateScan(Box::new(j)))
         });
     }
 

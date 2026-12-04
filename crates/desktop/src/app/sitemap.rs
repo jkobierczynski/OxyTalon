@@ -4,6 +4,11 @@
 //! Clicking a node filters the flow list beside it (the History table and
 //! detail) with the node's query. New flows refresh what is open, at most
 //! once a second.
+//!
+//! "Run templates…" on a node opens a dialog for a template scan of its
+//! origin (or of every site map origin): template directories, filters,
+//! opt-ins and limits, with a preview of the plan. The scan shows in the
+//! Fuzzer's job list; its findings in Findings.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -40,6 +45,105 @@ pub struct SiteMapUi {
     window_limited: bool,
     stale: bool,
     last_load: Option<Instant>,
+    templates: Option<TemplateDialog>,
+}
+
+/// The "Run templates" dialog.
+pub struct TemplateDialog {
+    url: String,
+    from_sitemap: bool,
+    hosts: String,
+    /// One directory per line (on the daemon's machine).
+    dirs: String,
+    ids: String,
+    tags: String,
+    exclude_tags: String,
+    include_tags: String,
+    severities: [bool; 5],
+    concurrency: u32,
+    per_host: u32,
+    rate: f64,
+    max_requests: u64,
+    busy: bool,
+    plan: Option<Result<pb::Job, String>>,
+}
+
+const TEMPLATE_SEVERITIES: [&str; 5] = ["info", "low", "medium", "high", "critical"];
+
+impl TemplateDialog {
+    fn new(url: String) -> Self {
+        TemplateDialog {
+            url,
+            from_sitemap: false,
+            hosts: String::new(),
+            dirs: String::new(),
+            ids: String::new(),
+            tags: String::new(),
+            exclude_tags: String::new(),
+            include_tags: String::new(),
+            severities: [true; 5],
+            concurrency: 4,
+            per_host: 4,
+            rate: 10.0,
+            max_requests: 10_000,
+            busy: false,
+            plan: None,
+        }
+    }
+
+    fn request(&self, dry_run: bool) -> pb::StartTemplateScanRequest {
+        let list = |s: &str| -> Vec<String> {
+            s.split([',', '\n'])
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        let all = self.severities.iter().all(|s| *s);
+        pb::StartTemplateScanRequest {
+            dirs: self
+                .dirs
+                .lines()
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_string)
+                .collect(),
+            filter: Some(pb::TemplateFilter {
+                ids: list(&self.ids),
+                tags: list(&self.tags),
+                exclude_tags: list(&self.exclude_tags),
+                include_tags: list(&self.include_tags),
+                severities: if all {
+                    Vec::new()
+                } else {
+                    TEMPLATE_SEVERITIES
+                        .iter()
+                        .zip(self.severities)
+                        .filter(|(_, on)| *on)
+                        .map(|(s, _)| s.to_string())
+                        .collect()
+                },
+                authors: Vec::new(),
+            }),
+            targets: Some(pb::TemplateTargets {
+                urls: list(&self.url),
+                from_sitemap: self.from_sitemap,
+                hosts: if self.from_sitemap {
+                    list(&self.hosts)
+                } else {
+                    Vec::new()
+                },
+            }),
+            limits: Some(pb::TemplateScanLimits {
+                concurrency: self.concurrency,
+                rate_per_s: self.rate,
+                per_host: self.per_host,
+                max_requests: self.max_requests,
+                timeout_ms: 0,
+            }),
+            dry_run,
+        }
+    }
 }
 
 fn key(n: &pb::SiteNode) -> NodeKey {
@@ -141,6 +245,20 @@ impl App {
     }
 
     pub(super) fn sitemap_reply(&mut self, r: Reply) {
+        if let Reply::TemplateScan(j) = r {
+            let Some(d) = &mut self.sitemap.templates else {
+                return;
+            };
+            d.busy = false;
+            if j.state == "preview" {
+                d.plan = Some(Ok(*j));
+            } else {
+                self.sitemap.templates = None;
+                self.fuzzer_reply(Reply::JobStarted(j));
+                self.view = View::Fuzzer;
+            }
+            return;
+        }
         let Reply::SiteMap(k, result) = r else { return };
         if k.generation != self.sitemap.generation {
             return;
@@ -174,6 +292,209 @@ impl App {
                 }
                 s.children.insert(nk, page.nodes);
             }
+        }
+    }
+
+    /// A failed template scan start or preview: shown in the dialog.
+    pub(super) fn templates_error(&mut self, op: &'static str, err: &ApiError) -> bool {
+        if op != "StartTemplateScan" {
+            return false;
+        }
+        match &mut self.sitemap.templates {
+            Some(d) => {
+                d.busy = false;
+                d.plan = Some(Err(format!("[{}] {}", err.code, err.message)));
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn open_templates(&mut self, n: &pb::SiteNode) {
+        let scheme = n
+            .schemes
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "https".into());
+        let port = n
+            .ports
+            .first()
+            .copied()
+            .unwrap_or(if scheme == "http" { 80 } else { 443 });
+        let host = if n.host.contains(':') {
+            format!("[{}]", n.host)
+        } else {
+            n.host.clone()
+        };
+        let path = if n.path.starts_with('/') {
+            n.path.trim_end_matches('/')
+        } else {
+            ""
+        };
+        self.sitemap.templates = Some(TemplateDialog::new(format!(
+            "{scheme}://{host}:{port}{path}/"
+        )));
+    }
+
+    /// The "Run templates" dialog, when open.
+    fn templates_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.sitemap.templates.take() else {
+            return;
+        };
+        let mut keep = true;
+        let mut send = None;
+        egui::Modal::new(egui::Id::unique("run-templates")).show(ctx, |ui| {
+            ui.set_width(720.0);
+            ui.heading("Run templates");
+            ui.label(
+                RichText::new(
+                    "Nuclei-format HTTP templates, run by the daemon through the scope-checked \
+                     connector. Templates come from the project's template directories, \
+                     <project>/checks/ and the directories below; nothing is downloaded.",
+                )
+                .weak(),
+            );
+            egui::Grid::new("templates-form")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Targets");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.url)
+                            .desired_width(520.0)
+                            .hint_text("https://app.test/ (comma-separated)"),
+                    );
+                    ui.end_row();
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut d.from_sitemap, "and every site map origin");
+                        if d.from_sitemap {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut d.hosts)
+                                    .desired_width(260.0)
+                                    .hint_text("only hosts: *.example.com"),
+                            );
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Template dirs");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut d.dirs)
+                            .desired_rows(2)
+                            .desired_width(520.0)
+                            .hint_text("/path/to/nuclei-templates/http (one per line; optional)"),
+                    );
+                    ui.end_row();
+                    ui.label("Template ids");
+                    ui.add(egui::TextEdit::singleline(&mut d.ids).desired_width(520.0));
+                    ui.end_row();
+                    ui.label("Tags");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.tags)
+                            .desired_width(520.0)
+                            .hint_text("cve, exposure, misconfig, panel, tech"),
+                    );
+                    ui.end_row();
+                    ui.label("Exclude tags");
+                    ui.add(egui::TextEdit::singleline(&mut d.exclude_tags).desired_width(520.0));
+                    ui.end_row();
+                    ui.label("Opt in to");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.include_tags)
+                            .desired_width(520.0)
+                            .hint_text("dos, intrusive, fuzz, bruteforce (excluded by default)"),
+                    );
+                    ui.end_row();
+                    ui.label("Severities");
+                    ui.horizontal(|ui| {
+                        for (i, s) in TEMPLATE_SEVERITIES.iter().enumerate() {
+                            ui.checkbox(&mut d.severities[i], *s);
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Limits");
+                    ui.horizontal(|ui| {
+                        ui.label("concurrent");
+                        ui.add(egui::DragValue::new(&mut d.concurrency).range(1..=64));
+                        ui.label("per host");
+                        ui.add(egui::DragValue::new(&mut d.per_host).range(1..=64));
+                        ui.label("per second");
+                        ui.add(egui::DragValue::new(&mut d.rate).range(0.1..=1000.0));
+                        ui.label("max requests");
+                        ui.add(egui::DragValue::new(&mut d.max_requests).range(1..=1_000_000));
+                    });
+                    ui.end_row();
+                });
+            if !d.include_tags.trim().is_empty() {
+                ui.label(
+                    RichText::new(
+                        "Opted-in templates may change state on the target or load it heavily.",
+                    )
+                    .color(AMBER),
+                );
+            }
+            ui.separator();
+            match &d.plan {
+                None => {}
+                Some(Ok(j)) => {
+                    ui.label(RichText::new(j.message.as_deref().unwrap_or_default()).strong());
+                    let c: serde_json::Value =
+                        serde_json::from_str(&j.config_json).unwrap_or_default();
+                    egui::ScrollArea::vertical()
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            for (label, key) in
+                                [("Filtered out", "filtered_by"), ("Skipped", "skipped_by")]
+                            {
+                                if let Some(a) = c[key].as_array().filter(|a| !a.is_empty()) {
+                                    ui.label(RichText::new(label).weak());
+                                    for r in a {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "  {:>6}  {}",
+                                                r[1],
+                                                r[0].as_str().unwrap_or_default()
+                                            ))
+                                            .monospace()
+                                            .small(),
+                                        );
+                                    }
+                                }
+                            }
+                        });
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(e).color(RED));
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!d.busy, |ui| {
+                    if ui.button("Preview").clicked() {
+                        send = Some(true);
+                    }
+                    if ui
+                        .button(RichText::new("Start scan").strong())
+                        .on_hover_text("Sends requests to the targets (in scope only)")
+                        .clicked()
+                    {
+                        send = Some(false);
+                    }
+                });
+                if ui.button("Close").clicked() {
+                    keep = false;
+                }
+                if d.busy {
+                    ui.spinner();
+                }
+            });
+        });
+        if let Some(dry_run) = send {
+            d.busy = true;
+            d.plan = None;
+            self.backend.start_template_scan(d.request(dry_run));
+        }
+        if keep {
+            self.sitemap.templates = Some(d);
         }
     }
 
@@ -280,6 +601,10 @@ impl App {
             }
             if ui.button("Copy query").clicked() {
                 ui.ctx().copy_text(query.clone());
+                ui.close();
+            }
+            if ui.button("Run templates…").clicked() {
+                self.open_templates(n);
                 ui.close();
             }
             ui.separator();
@@ -408,6 +733,21 @@ impl App {
                 if ui.button("Open in History").clicked() {
                     self.view = View::History;
                 }
+                if ui.button("Run templates…").clicked() {
+                    let node = self
+                        .sitemap
+                        .hosts
+                        .iter()
+                        .find(|h| h.host == host)
+                        .cloned()
+                        .map(|mut n| {
+                            n.path = path.clone();
+                            n
+                        });
+                    if let Some(n) = node {
+                        self.open_templates(&n);
+                    }
+                }
             });
             self.scope_actions(ui, &host, port);
         } else {
@@ -422,5 +762,6 @@ impl App {
                 self.flow_detail(ui)
             });
         self.flow_table(ui);
+        self.templates_dialog(ui.ctx());
     }
 }
