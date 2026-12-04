@@ -129,14 +129,22 @@ static KID: AlertDef = AlertDef {
     references: REFS,
 };
 
-static ALERTS: [&AlertDef; 6] = [&NOT_VERIFIED, &NONE_ALG, &STRIPPED, &WEAK_SECRET, &EXPIRY, &KID];
+static ALERTS: [&AlertDef; 6] = [
+    &NOT_VERIFIED,
+    &NONE_ALG,
+    &STRIPPED,
+    &WEAK_SECRET,
+    &EXPIRY,
+    &KID,
+];
 
 /// Common and default HMAC secrets, one per line.
 const SECRETS: &str = include_str!("../../../data/jwt-secrets.txt");
 
 /// A JWT in three parts (the signature may be empty).
-static TOKEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*").unwrap());
+static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*").unwrap()
+});
 
 /// A token split into its parts, with its header and payload decoded.
 #[derive(Debug, Clone)]
@@ -228,7 +236,9 @@ fn candidates(host: &str) -> Vec<String> {
         if labels.len() >= 2 {
             let name = labels[labels.len() - 2];
             out.push(labels[labels.len() - 2..].join("."));
-            for s in ["", "secret", "-secret", "_secret", "123", "key", "-jwt", "_jwt"] {
+            for s in [
+                "", "secret", "-secret", "_secret", "123", "key", "-jwt", "_jwt",
+            ] {
                 out.push(format!("{name}{s}"));
             }
         }
@@ -297,7 +307,9 @@ fn with_token(request: &[u8], from: &str, to: &str) -> Vec<u8> {
 /// Whether two answers are the same page (same status, nearly the same content).
 fn same(a: &Response, b: &Response) -> bool {
     a.status == b.status
-        && ComparableResponse::from_response(a, "").compare_with(&ComparableResponse::from_response(b, "")) >= 0.9
+        && ComparableResponse::from_response(a, "")
+            .compare_with(&ComparableResponse::from_response(b, ""))
+            >= 0.9
 }
 
 fn now_secs() -> u64 {
@@ -467,7 +479,9 @@ async fn attack(cx: &Cx<'_>, request: &[u8], jwt: &Jwt, place: &str) {
                 report(
                     &NONE_ALG,
                     &forged,
-                    format!("The token's header was changed to \"alg\": \"{alg}\" and its signature removed."),
+                    format!(
+                        "The token's header was changed to \"alg\": \"{alg}\" and its signature removed."
+                    ),
                     &resp,
                 );
                 break;
@@ -503,13 +517,18 @@ async fn attack(cx: &Cx<'_>, request: &[u8], jwt: &Jwt, place: &str) {
     // kid pointing at an empty file, signed with an empty key.
     if jwt.kid().is_some() {
         let kid = "../../../../../../../../dev/null";
-        let hdr = header_with(jwt, &[("alg", Value::from("HS256")), ("kid", Value::from(kid))]);
+        let hdr = header_with(
+            jwt,
+            &[("alg", Value::from("HS256")), ("kid", Value::from(kid))],
+        );
         let forged = sign_hs256(b"", &hdr, &jwt.payload_b64);
         if let Some(resp) = accepted(forged.clone()).await {
             report(
                 &KID,
                 &forged,
-                format!("The token's 'kid' was set to \"{kid}\" and the token signed with HS256 and an empty key."),
+                format!(
+                    "The token's 'kid' was set to \"{kid}\" and the token signed with HS256 and an empty key."
+                ),
                 &resp,
             );
         }
@@ -530,7 +549,10 @@ mod tests {
     fn parses_and_cracks_the_jwt_io_example() {
         let jwt = Jwt::parse(IO).unwrap();
         assert_eq!(jwt.alg(), "HS256");
-        assert_eq!(jwt.payload.get("sub").and_then(Value::as_str), Some("1234567890"));
+        assert_eq!(
+            jwt.payload.get("sub").and_then(Value::as_str),
+            Some("1234567890")
+        );
         assert_eq!(
             crack(&jwt, &candidates("app.example.com")).as_deref(),
             Some("your-256-bit-secret")
@@ -561,7 +583,8 @@ mod tests {
 
     /// A base request carrying the jwt.io token as a Bearer header.
     fn bearer(token: &str) -> Vec<u8> {
-        format!("GET /account HTTP/1.1\r\nHost: acme.test\r\nAuthorization: Bearer {token}\r\n\r\n").into_bytes()
+        format!("GET /account HTTP/1.1\r\nHost: acme.test\r\nAuthorization: Bearer {token}\r\n\r\n")
+            .into_bytes()
     }
 
     fn token_of(req: &Req) -> String {

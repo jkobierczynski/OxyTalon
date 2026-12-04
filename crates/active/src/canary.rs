@@ -2,6 +2,7 @@
 //! and look for it reflected where the application builds a URL. Adapted from
 //! brainproxy's `scan/active/canary.rs` (Apache-2.0).
 
+use crate::probe::Response;
 use crate::raw::{find, split_head_body};
 use crate::util::rand_u64;
 
@@ -63,16 +64,75 @@ pub fn used_as_url_host(text: &str, host: &str) -> bool {
     false
 }
 
+/// Headers whose value is a URL the client follows or loads.
+const URL_HEADERS: &[&str] = &["location", "content-location", "refresh", "link"];
+
 /// The first `name` header value naming `host` as a URL's host (Location and
 /// the like), for evidence.
 pub fn location_to(raw_response_headers: &[(String, String)], host: &str) -> Option<String> {
-    const URL_HEADERS: &[&str] = &["location", "content-location", "refresh", "link"];
     raw_response_headers
         .iter()
         .find(|(k, v)| {
             URL_HEADERS.iter().any(|h| k.eq_ignore_ascii_case(h)) && used_as_url_host(v, host)
         })
         .map(|(k, v)| format!("{k}: {v}"))
+}
+
+/// The first URL in `text` whose host is `host`, with its scheme, for evidence:
+/// `//host` followed by the URL's end, a port, a path, a query or a fragment.
+pub fn url_around(text: &str, host: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let needle = format!("//{}", host.to_ascii_lowercase());
+    let mut from = 0;
+    while let Some(i) = lower.get(from..)?.find(&needle) {
+        let start = from + i;
+        let end = start + needle.len();
+        let next = lower.as_bytes().get(end).copied();
+        if next.is_none_or(|b| {
+            matches!(
+                b,
+                b':' | b'/' | b'?' | b'#' | b'"' | b'\'' | b'>' | b'<' | b';' | b',' | b')'
+            ) || b.is_ascii_whitespace()
+        }) {
+            // From the scheme (letters before `//`, and its `:`) to the URL's end.
+            let begin = lower[..start]
+                .strip_suffix(':')
+                .map(|s| {
+                    s.len()
+                        - s.bytes()
+                            .rev()
+                            .take_while(|b| b.is_ascii_alphanumeric())
+                            .count()
+                })
+                .unwrap_or(start);
+            let stop = lower[end..]
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+                .map_or(lower.len(), |j| end + j);
+            return text.get(begin..stop).map(str::to_string);
+        }
+        from = end;
+    }
+    None
+}
+
+/// Where `resp` uses `host` as the host of a URL it gives the browser: a URL
+/// response header (`Location` and the like), or an absolute (or
+/// scheme-relative) URL in the body, also with its slashes JSON-escaped
+/// (`https:\/\/`). Returns the value that holds it, as evidence. The host has to
+/// stand as a URL's host, so a page that only echoes the header's text does not
+/// match. A lighter form of brainproxy's HTML-context version (no HTML parse).
+pub fn reflected_in_link_context(resp: &Response, host: &str) -> Option<String> {
+    if let Some(e) = location_to(&resp.headers, host) {
+        return Some(e);
+    }
+    let body = resp.body_str();
+    if !body
+        .to_ascii_lowercase()
+        .contains(&host.to_ascii_lowercase())
+    {
+        return None;
+    }
+    url_around(&body.replace("\\/", "/"), host)
 }
 
 /// Whether a raw request targets an absolute-form URL (helps a host-header rule

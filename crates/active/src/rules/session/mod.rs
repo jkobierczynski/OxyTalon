@@ -12,8 +12,10 @@
 pub(crate) use crate::rules::probes::testkit;
 
 pub mod file_upload;
+pub mod graphql;
+pub mod host_header;
 pub mod jwt;
 pub(crate) mod jwt_crypto;
-pub mod stored_xss;
 pub mod slacker_cookie;
 pub mod soap_action_spoofing;
+pub mod stored_xss;

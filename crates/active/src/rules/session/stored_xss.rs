@@ -62,7 +62,8 @@ static NOT_HTML_ALERT: AlertDef = AlertDef {
 static ALERTS: [&AlertDef; 3] = [&HTML_ALERT, &JSON_ALERT, &NOT_HTML_ALERT];
 
 fn nosniff(resp: &crate::probe::Response) -> bool {
-    resp.header("x-content-type-options").is_some_and(|v| v.trim().eq_ignore_ascii_case("nosniff"))
+    resp.header("x-content-type-options")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("nosniff"))
 }
 
 async fn run(cx: &Cx<'_>) {
@@ -129,20 +130,46 @@ mod tests {
         let s2 = stored.clone();
         let probe = FakeProbe::new(move |raw| {
             let t = target(raw);
-            let v = crate::encode::url_decode(t.split("comment=").nth(1).unwrap_or("").split('&').next().unwrap_or(""));
+            let v = crate::encode::url_decode(
+                t.split("comment=")
+                    .nth(1)
+                    .unwrap_or("")
+                    .split('&')
+                    .next()
+                    .unwrap_or(""),
+            );
             if !v.is_empty() && v != "hi" {
                 // A submission: keep it (unescaped) if this app stores it.
                 if stores {
                     *s2.lock().unwrap() = v.clone();
                 }
-                return Ok(Response::new(200, vec![("Content-Type".into(), ct.into())], b"thanks".to_vec()));
+                return Ok(Response::new(
+                    200,
+                    vec![("Content-Type".into(), ct.into())],
+                    b"thanks".to_vec(),
+                ));
             }
             // A plain view of the page shows whatever was stored.
             let body = format!("<html><body>{}</body></html>", s2.lock().unwrap());
-            Ok(Response::new(200, vec![("Content-Type".into(), ct.into())], body.into_bytes()))
+            Ok(Response::new(
+                200,
+                vec![("Content-Type".into(), ct.into())],
+                body.into_bytes(),
+            ))
         });
-        let base = Response::new(200, vec![("Content-Type".into(), ct.into())], b"<html></html>".to_vec());
-        let cx = Cx::new(&probe, raw, base, Some(point), Strength::Medium, Threshold::Low);
+        let base = Response::new(
+            200,
+            vec![("Content-Type".into(), ct.into())],
+            b"<html></html>".to_vec(),
+        );
+        let cx = Cx::new(
+            &probe,
+            raw,
+            base,
+            Some(point),
+            Strength::Medium,
+            Threshold::Low,
+        );
         StoredXss.scan(&cx).await;
         cx.take_findings().len()
     }

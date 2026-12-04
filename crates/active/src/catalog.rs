@@ -227,6 +227,14 @@ const DOCS: &[(&str, &str)] = &[
         "active/jwt",
         "Finds a JSON Web Token in the request, cracks an HS256 signature offline against a common-secret list, then forges tokens (flipped signature, stripped signature, alg:none, past-expiry, kid path traversal) and reports each the server accepts in place of the real token. Intrusive.",
     ),
+    (
+        "active/host-header",
+        "Resends the page with a made-up .invalid host in X-Forwarded-Host and other forwarding headers, a Forwarded header, an absolute-URI request line and a second Host header, and reports the made-up host coming back as the host of a URL the page builds (reflected host-header injection). Out-of-band routing-SSRF and password-reset poisoning are out of scope.",
+    ),
+    (
+        "active/graphql",
+        "On a GraphQL endpoint, sends read-only __typename/__schema probes and reports introspection enabled, field \"Did you mean\" suggestions, array and alias batching, and queries accepted over GET or a simple (form/text) POST a browser can forge cross-site.",
+    ),
 ];
 
 fn repo_root() -> PathBuf {

@@ -77,6 +77,8 @@ pub fn all() -> Vec<Box<dyn ActiveRule>> {
         Box::new(session::file_upload::FileUpload),
         Box::new(session::stored_xss::StoredXss),
         Box::new(session::jwt::JwtWeaknesses),
+        Box::new(session::host_header::HostHeaderInjection),
+        Box::new(session::graphql::GraphqlMisconfiguration),
     ]);
     // --- end ZAP active rule ports ---
     rules
