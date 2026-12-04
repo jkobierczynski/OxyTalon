@@ -29,6 +29,20 @@ impl RuleDraft {
         }
     }
 
+    /// The rule naming one target: an IP address as a one-address cidr
+    /// (special ranges such as loopback are only reachable by cidr), a name
+    /// or `*.domain` as a host pattern.
+    pub fn for_target(target: &str) -> Self {
+        let t = target.trim().trim_start_matches('[').trim_end_matches(']');
+        match t.parse::<std::net::IpAddr>() {
+            Ok(ip) => RuleDraft {
+                cidr: format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 }),
+                ..Default::default()
+            },
+            Err(_) => RuleDraft::host(&t.to_ascii_lowercase()),
+        }
+    }
+
     pub fn from_pb(r: &pb::Rule) -> Self {
         RuleDraft {
             host: r.host.clone().unwrap_or_default(),
@@ -164,13 +178,13 @@ impl ScopeDraft {
         Ok(s)
     }
 
-    /// Allow `pattern` (a host or `*.domain`): add an allow rule unless an
-    /// identical one exists, and drop deny rules that name exactly this
-    /// pattern and nothing else (they would win over the allow rule).
+    /// Allow `pattern` (a host, `*.domain` or an IP address, see
+    /// [`RuleDraft::for_target`]): add an allow rule unless an identical one
+    /// exists, and drop deny rules that name exactly this target and
+    /// nothing else (they would win over the allow rule).
     /// Returns whether the draft changed.
     pub fn allow_host(&mut self, pattern: &str) -> bool {
-        let pattern = pattern.trim().to_ascii_lowercase();
-        let rule = RuleDraft::host(&pattern);
+        let rule = RuleDraft::for_target(pattern);
         let before = self.clone();
         self.deny.retain(|r| r.to_pb() != rule.to_pb());
         if !self.allow.iter().any(|r| r.to_pb() == rule.to_pb()) {
@@ -181,7 +195,7 @@ impl ScopeDraft {
 
     /// Deny `pattern` (narrows only).
     pub fn deny_host(&mut self, pattern: &str) -> bool {
-        let rule = RuleDraft::host(&pattern.trim().to_ascii_lowercase());
+        let rule = RuleDraft::for_target(pattern);
         if self.deny.iter().any(|r| r.to_pb() == rule.to_pb()) {
             return false;
         }

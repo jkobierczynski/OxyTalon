@@ -613,7 +613,7 @@ impl App {
                 {
                     d.draft
                         .allow
-                        .retain(|r| r.to_pb() != RuleDraft::host(&h).to_pb());
+                        .retain(|r| r.to_pb() != RuleDraft::for_target(&h).to_pb());
                     d.draft.allow_host(&w);
                     d.host = Some(w);
                 }
