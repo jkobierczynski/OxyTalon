@@ -22,6 +22,7 @@ pub mod proxy;
 pub mod replay;
 pub mod scan;
 pub mod session;
+pub mod templates;
 
 pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};
 pub use oxytalon_http::DecodeInfo;

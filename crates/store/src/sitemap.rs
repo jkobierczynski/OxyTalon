@@ -175,6 +175,7 @@ const AGG: &str = "count(*), group_concat(DISTINCT method), group_concat(DISTINC
     sum(status BETWEEN 500 AND 599), sum(status IS NULL), \
     sum(error LIKE 'out of scope%'), sum(error IS NOT NULL), max(id)";
 
+
 impl FlowReader {
     /// The site map for `q`; see the module docs for the bounds.
     pub fn site_map(&self, q: &SiteMapQuery) -> Result<SiteMapPage, Error> {
@@ -420,6 +421,38 @@ fn node_query(host: &str, path: &str, opaque: bool) -> String {
             quote(path),
             quote(&format!("{path}/*"))
         )
+    }
+}
+
+impl FlowReader {
+    /// Origins (scheme, host, port) of answered flows in the newest
+    /// `window` flows, most flows first, at most `limit`. Template scans use
+    /// them as targets taken from the site map.
+    pub fn flow_origins(
+        &self,
+        window: usize,
+        limit: usize,
+    ) -> Result<Vec<(String, String, u16, u64)>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT scheme, lower(host), port, count(*) AS n FROM
+                    (SELECT scheme, host, port FROM flows WHERE has_response = 1 AND error IS NULL
+                     ORDER BY id DESC LIMIT ?1)
+                 GROUP BY scheme, lower(host), port ORDER BY n DESC, 2, 3 LIMIT ?2",
+            )
+            .map_err(crate::db_err)?;
+        let rows = stmt
+            .query_map(rusqlite::params![window as i64, limit as i64], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, u16>(2)?,
+                    r.get::<_, i64>(3)?.max(0) as u64,
+                ))
+            })
+            .map_err(crate::db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(crate::db_err)
     }
 }
 

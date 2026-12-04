@@ -3167,6 +3167,7 @@ dependencies = [
  "bytes",
  "h2",
  "http",
+ "oxytalon-checks",
  "oxytalon-fuzz",
  "oxytalon-http",
  "oxytalon-model",
