@@ -815,6 +815,58 @@ mod tests {
     }
 
     #[test]
+    fn active_findings_have_their_source_and_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let a = issue("active/sql-injection", Dedup::Path, Some("query:id"));
+        let r = s
+            .record_active_issues(
+                &flow(1, "acme.test", "/item"),
+                std::slice::from_ref(&a),
+                &[Some("1'".into())],
+                &Origin::User("t".into()),
+            )
+            .unwrap();
+        assert!(r[0].new);
+        // The same rule, host, path and point again: one finding, the first payload kept.
+        let again = s
+            .record_active_issues(
+                &flow(2, "acme.test", "/item"),
+                std::slice::from_ref(&a),
+                &[Some("1\"".into())],
+                &Origin::User("t".into()),
+            )
+            .unwrap();
+        assert_eq!(again[0].finding_id, r[0].finding_id);
+        let f = s
+            .findings(&FindingFilter {
+                source: Some(SOURCE_ACTIVE.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].source, "active");
+        assert_eq!(f[0].payload.as_deref(), Some("1'"));
+        assert_eq!(f[0].occurrences, 2);
+        assert!(f[0].template.is_none());
+        // Passive findings have no payload and are not listed as active.
+        s.record_issues(
+            &flow(3, "acme.test", "/"),
+            &[issue("hsts", Dedup::Host, None)],
+            &Origin::System,
+        )
+        .unwrap();
+        let p = s
+            .findings(&FindingFilter {
+                source: Some(SOURCE_PASSIVE.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(p.len(), 1);
+        assert!(p[0].payload.is_none());
+    }
+
+    #[test]
     fn template_findings_have_their_source_and_details() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Store::create(dir.path()).unwrap();

@@ -19,9 +19,7 @@ use std::time::{Duration, Instant};
 
 use oxytalon_active::{self as av, ActiveRule, PointOptions, Policy};
 use oxytalon_fuzz::RateLimiter;
-use oxytalon_model::{
-    Dedup, Error, Evidence, Issue, NewFlow, Origin, Taxonomy,
-};
+use oxytalon_model::{Dedup, Error, Evidence, Issue, NewFlow, Origin, Taxonomy};
 use oxytalon_replay::{SendOptions, Target};
 use oxytalon_store::{FindingFlow, JobResult, SessionTarget};
 
@@ -120,7 +118,11 @@ impl PreparedActive {
             rule_names.join(", "),
             self.points.iter().map(Vec::len).sum::<usize>(),
             self.estimated_requests,
-            if self.has_intrusive { "; includes INTRUSIVE rules" } else { "" },
+            if self.has_intrusive {
+                "; includes INTRUSIVE rules"
+            } else {
+                ""
+            },
         )
     }
 
@@ -144,25 +146,48 @@ impl PreparedActive {
 }
 
 fn target_text(t: &SessionTarget) -> String {
-    let host = if t.host.contains(':') { format!("[{}]", t.host) } else { t.host.clone() };
-    format!("{}://{host}:{} {}", t.scheme.as_str(), t.port, t.http_version.as_str())
+    let host = if t.host.contains(':') {
+        format!("[{}]", t.host)
+    } else {
+        t.host.clone()
+    };
+    format!(
+        "{}://{host}:{} {}",
+        t.scheme.as_str(),
+        t.port,
+        t.http_version.as_str()
+    )
 }
 
 /// Build the active-scan `Response` the rules see from a recorded exchange,
 /// decoding the response body as the passive scanner does.
-pub(crate) fn response_from_flow(flow: &NewFlow, limits: &oxytalon_http::DecodeLimits) -> av::Response {
+pub(crate) fn response_from_flow(
+    flow: &NewFlow,
+    limits: &oxytalon_http::DecodeLimits,
+) -> av::Response {
     let request = [flow.request.head.clone(), flow.request.body.clone()].concat();
     let (status, status_line, headers, body, raw) = match &flow.response {
         Some(resp) => {
-            let decoded = oxytalon_http::decode_message(&resp.head, &resp.body, resp.body_truncated, limits);
+            let decoded =
+                oxytalon_http::decode_message(&resp.head, &resp.body, resp.body_truncated, limits);
             let (status, status_line, headers) = parse_response_head(&resp.head);
             let raw = [resp.head.clone(), resp.body.clone()].concat();
             (status, status_line, headers, decoded.body, raw)
         }
-        None => (flow.status.unwrap_or(0), String::new(), Vec::new(), Vec::new(), Vec::new()),
+        None => (
+            flow.status.unwrap_or(0),
+            String::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ),
     };
     let mut r = av::Response::new(status, headers, body);
-    r.status_line = if status_line.is_empty() { format!("HTTP/1.1 {status}") } else { status_line };
+    r.status_line = if status_line.is_empty() {
+        format!("HTTP/1.1 {status}")
+    } else {
+        status_line
+    };
     r.request = request;
     r.raw = raw;
     r.duration = Duration::from_millis(flow.duration_ms.unwrap_or(0).max(0) as u64);
@@ -174,10 +199,17 @@ fn parse_response_head(head: &[u8]) -> (u16, String, Vec<(String, String)>) {
     let text = String::from_utf8_lossy(head);
     let mut lines = text.split("\r\n");
     let status_line = lines.next().unwrap_or("").to_string();
-    let status = status_line.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let status = status_line
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
     let headers = lines
         .take_while(|l| !l.is_empty())
-        .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
+        .filter_map(|l| {
+            l.split_once(':')
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        })
         .collect();
     (status, status_line, headers)
 }
@@ -216,20 +248,31 @@ pub(crate) struct ActiveProbe {
 }
 
 impl av::Probe for ActiveProbe {
-    fn send<'a>(&'a self, raw: &'a [u8]) -> av::BoxFuture<'a, Result<av::Response, av::ProbeError>> {
+    fn send<'a>(
+        &'a self,
+        raw: &'a [u8],
+    ) -> av::BoxFuture<'a, Result<av::Response, av::ProbeError>> {
         Box::pin(async move {
             if self.shared.is_stopped() {
                 return Err(av::ProbeError::Failed("the scan was stopped".into()));
             }
             if self.shared.sent.fetch_add(1, Ordering::SeqCst) >= self.shared.max_requests {
                 self.shared.stopped.store(true, Ordering::SeqCst);
-                return Err(av::ProbeError::Failed("the request budget was reached".into()));
+                return Err(av::ProbeError::Failed(
+                    "the request budget was reached".into(),
+                ));
             }
             {
-                let mut hc = self.shared.host_counts.lock().unwrap_or_else(|p| p.into_inner());
+                let mut hc = self
+                    .shared
+                    .host_counts
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
                 let c = hc.entry(self.host.clone()).or_insert(0);
                 if *c >= self.shared.per_host {
-                    return Err(av::ProbeError::Failed("the per-host request cap was reached".into()));
+                    return Err(av::ProbeError::Failed(
+                        "the per-host request cap was reached".into(),
+                    ));
                 }
                 *c += 1;
             }
@@ -244,14 +287,26 @@ impl av::Probe for ActiveProbe {
                 Some(u) => self
                     .shared
                     .engine
-                    .session_send(u, &self.shared.opts.origin, &self.target, raw, &self.shared.opts, true)
+                    .session_send(
+                        u,
+                        &self.shared.opts.origin,
+                        &self.target,
+                        raw,
+                        &self.shared.opts,
+                        true,
+                    )
                     .await
                     .map(|s| (s.sent, s.links))
                     .map_err(|e| av::ProbeError::Failed(e.message))?,
-                None => oxytalon_replay::send(self.shared.engine.connector(), &self.target, raw, &self.shared.opts)
-                    .await
-                    .map(|s| (s, Vec::new()))
-                    .map_err(|e| av::ProbeError::Failed(e.message))?,
+                None => oxytalon_replay::send(
+                    self.shared.engine.connector(),
+                    &self.target,
+                    raw,
+                    &self.shared.opts,
+                )
+                .await
+                .map(|s| (s, Vec::new()))
+                .map_err(|e| av::ProbeError::Failed(e.message))?,
             };
             if !links.is_empty() {
                 // Macro flows are already recorded; associate them (not tied
@@ -265,7 +320,10 @@ impl av::Probe for ActiveProbe {
             if sent.flow.response.is_none() {
                 self.shared.failed.fetch_add(1, Ordering::SeqCst);
                 return Err(av::ProbeError::Failed(
-                    sent.flow.error.clone().unwrap_or_else(|| "no response".into()),
+                    sent.flow
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "no response".into()),
                 ));
             }
             let mut resp = response_from_flow(&sent.flow, &self.shared.engine.decode_limits());
@@ -293,7 +351,7 @@ pub(crate) struct ActiveResult {
 }
 
 /// Map a rule's finding to a store [`Issue`], redacting the evidence and payload.
-pub(crate) fn to_result(f: &av::Finding) -> ActiveResult {
+pub(crate) fn to_result(f: &av::Finding, rule_id: &str) -> ActiveResult {
     use oxytalon_scan::redact::redact_secrets;
     let alert = f.alert;
     let evidence = Evidence {
@@ -304,7 +362,7 @@ pub(crate) fn to_result(f: &av::Finding) -> ActiveResult {
         excerpt: oxytalon_model::clip(&redact_secrets(&f.evidence), oxytalon_model::EVIDENCE_MAX),
     };
     let issue = Issue {
-        check_id: rule_id_of(alert),
+        check_id: rule_id.to_string(),
         title: alert.name.to_string(),
         severity: alert.severity,
         confidence: f.confidence,
@@ -329,10 +387,6 @@ pub(crate) fn to_result(f: &av::Finding) -> ActiveResult {
 
 /// The finding's `check_id`: the active rule id for the alert. We key it on the
 /// ZAP alert so every rule and its sub-alerts stay distinct.
-fn rule_id_of(alert: &av::AlertDef) -> String {
-    format!("active/zap-{}", alert.alert_ref)
-}
-
 /// Most flows a subtree target expands to.
 const MAX_SUBTREE_TARGETS: usize = 200;
 /// Flows scanned when expanding a subtree (newest first).
@@ -344,7 +398,11 @@ impl Engine {
         let reader = self.store().flow_reader()?;
         let q = oxytalon_store::Query::parse(&format!("host:{host}"))
             .map_err(|e| Error::invalid(format!("subtree host: {}", e.message)))?;
-        let page = oxytalon_store::Page { after: None, limit: SUBTREE_WINDOW, oldest_first: false };
+        let page = oxytalon_store::Page {
+            after: None,
+            limit: SUBTREE_WINDOW,
+            oldest_first: false,
+        };
         let rows = reader.query(&q, page)?;
         let prefix = path.trim_end_matches('/');
         let mut seen = std::collections::HashSet::new();
@@ -368,7 +426,10 @@ impl Engine {
     }
 
     /// Resolve an active scan's targets to base requests.
-    pub fn resolve_active_targets(&self, sel: &ActiveTargetSel) -> Result<Vec<ActiveTarget>, Error> {
+    pub fn resolve_active_targets(
+        &self,
+        sel: &ActiveTargetSel,
+    ) -> Result<Vec<ActiveTarget>, Error> {
         let mut out = Vec::new();
         match sel {
             ActiveTargetSel::Flows(ids) => {
@@ -379,7 +440,12 @@ impl Engine {
                     }
                 }
             }
-            ActiveTargetSel::Raw { url, request, sni, http_version } => {
+            ActiveTargetSel::Raw {
+                url,
+                request,
+                sni,
+                http_version,
+            } => {
                 let (target, request, _, _) = self.replay_source(ReplaySource::Raw {
                     url: url.clone(),
                     request: request.clone(),
@@ -412,13 +478,17 @@ impl Engine {
         validate_active_limits(&spec.limits)?;
         let targets = self.resolve_active_targets(&spec.targets)?;
         let policy = spec.policy.clone();
-        let rules: Vec<Box<dyn ActiveRule>> =
-            av::all_rules().into_iter().filter(|r| policy.effective(r.as_ref()).enabled).collect();
+        let rules: Vec<Box<dyn ActiveRule>> = av::all_rules()
+            .into_iter()
+            .filter(|r| policy.effective(r.as_ref()).enabled)
+            .collect();
         if rules.is_empty() {
             return Err(Error::invalid("the policy enables no active rules"));
         }
-        let points: Vec<Vec<av::InsertionPoint>> =
-            targets.iter().map(|t| av::points(&t.request, &spec.points)).collect();
+        let points: Vec<Vec<av::InsertionPoint>> = targets
+            .iter()
+            .map(|t| av::points(&t.request, &spec.points))
+            .collect();
         let mut units = Vec::new();
         let mut estimated = 0u64;
         for (ti, pts) in points.iter().enumerate() {
@@ -427,12 +497,20 @@ impl Engine {
                 match rule.scope() {
                     av::RuleScope::Param => {
                         for pi in 0..pts.len() {
-                            units.push(ActiveUnit { target: ti, rule: ri, point: Some(pi) });
+                            units.push(ActiveUnit {
+                                target: ti,
+                                rule: ri,
+                                point: Some(pi),
+                            });
                             estimated += est_requests(rule.as_ref(), strength);
                         }
                     }
                     _ => {
-                        units.push(ActiveUnit { target: ti, rule: ri, point: None });
+                        units.push(ActiveUnit {
+                            target: ti,
+                            rule: ri,
+                            point: None,
+                        });
                         estimated += est_requests(rule.as_ref(), strength);
                     }
                 }
@@ -442,7 +520,14 @@ impl Engine {
         estimated += targets.len() as u64;
         let estimated = estimated.min(spec.limits.max_requests);
         let has_intrusive = rules.iter().any(|r| r.intrusive());
-        Ok(PreparedActive { targets, rules, points, units, estimated_requests: estimated, has_intrusive })
+        Ok(PreparedActive {
+            targets,
+            rules,
+            points,
+            units,
+            estimated_requests: estimated,
+            has_intrusive,
+        })
     }
 
     /// Persist the probe flows that back a unit's findings (or all, with
@@ -455,11 +540,12 @@ impl Engine {
         actor: &Origin,
         target: &ActiveTarget,
         buffer: Vec<NewFlow>,
+        rule_id: &str,
         findings: Vec<av::Finding>,
         record_all: bool,
         result_seq: &AtomicU64,
     ) -> Result<u64, Error> {
-        let results: Vec<ActiveResult> = findings.iter().map(to_result).collect();
+        let results: Vec<ActiveResult> = findings.iter().map(|f| to_result(f, rule_id)).collect();
         // Which buffered flows to persist: those backing a finding, or all.
         let mut wanted: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
         for r in &results {
@@ -502,8 +588,16 @@ impl Engine {
         let path = oxytalon_store::path_of(&request_target(&target.request)).to_string();
         let path = path.split(';').next().unwrap_or("/").to_string();
         for (f, r) in findings.iter().zip(&results) {
-            let flow_ids: Vec<i64> = f.evidence_flow_ids.iter().filter_map(|i| ids.get(&(*i as usize)).copied()).collect();
-            let flow_ids = if flow_ids.is_empty() { ids.values().copied().take(1).collect() } else { flow_ids };
+            let flow_ids: Vec<i64> = f
+                .evidence_flow_ids
+                .iter()
+                .filter_map(|i| ids.get(&(*i as usize)).copied())
+                .collect();
+            let flow_ids = if flow_ids.is_empty() {
+                ids.values().copied().take(1).collect()
+            } else {
+                flow_ids
+            };
             for fid in flow_ids {
                 let recorded = self.store().record_active_issues(
                     &FindingFlow {
@@ -550,13 +644,22 @@ fn request_target(raw: &[u8]) -> String {
 
 fn validate_active_limits(l: &ActiveLimits) -> Result<(), Error> {
     if l.concurrency == 0 || l.concurrency > crate::jobs::MAX_CONCURRENCY {
-        return Err(Error::invalid(format!("concurrency must be 1 to {}", crate::jobs::MAX_CONCURRENCY)));
+        return Err(Error::invalid(format!(
+            "concurrency must be 1 to {}",
+            crate::jobs::MAX_CONCURRENCY
+        )));
     }
     if !(l.rate_per_s > 0.0 && l.rate_per_s <= crate::jobs::MAX_RATE) {
-        return Err(Error::invalid(format!("the rate must be above 0 and at most {}/s", crate::jobs::MAX_RATE)));
+        return Err(Error::invalid(format!(
+            "the rate must be above 0 and at most {}/s",
+            crate::jobs::MAX_RATE
+        )));
     }
     if l.max_requests == 0 || l.max_requests > crate::jobs::MAX_MAX_REQUESTS {
-        return Err(Error::invalid(format!("max_requests must be 1 to {}", crate::jobs::MAX_MAX_REQUESTS)));
+        return Err(Error::invalid(format!(
+            "max_requests must be 1 to {}",
+            crate::jobs::MAX_MAX_REQUESTS
+        )));
     }
     if l.per_host == 0 {
         return Err(Error::invalid("the per-host cap must be at least 1"));
@@ -632,9 +735,7 @@ impl Engine {
     /// rules.
     pub fn set_active_policy(&self, actor: &Origin, policy: Policy) -> Result<Policy, Error> {
         crate::agent::human_only(actor, "change the active-scan policy")?;
-        let policy = policy
-            .validate(&av::all_rules())
-            .map_err(Error::invalid)?;
+        let policy = policy.validate(&av::all_rules()).map_err(Error::invalid)?;
         let value = serde_json::to_value(&policy).map_err(|e| Error::internal(e.to_string()))?;
         self.store().set_setting(
             actor,

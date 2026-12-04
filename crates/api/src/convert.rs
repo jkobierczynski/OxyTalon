@@ -895,8 +895,11 @@ pub fn race_spec_from_pb(r: pb::StartRaceRequest) -> Result<RaceSpec, Error> {
 }
 
 fn active_strength(s: &str) -> Result<oxytalon_active::Strength, Error> {
-    oxytalon_active::Strength::parse(s)
-        .ok_or_else(|| Error::invalid(format!("unknown strength {s:?}; use low, medium, high or insane")))
+    oxytalon_active::Strength::parse(s).ok_or_else(|| {
+        Error::invalid(format!(
+            "unknown strength {s:?}; use low, medium, high or insane"
+        ))
+    })
 }
 
 fn active_threshold(s: &str) -> Result<oxytalon_active::Threshold, Error> {
@@ -992,26 +995,58 @@ pub fn active_spec_from_pb(r: pb::StartActiveScanRequest) -> Result<ActiveSpec, 
     use pb::start_active_scan_request::Targets;
     let targets = match r.targets {
         Some(Targets::Flows(f)) => ActiveTargetSel::Flows(f.ids),
-        Some(Targets::Subtree(s)) => ActiveTargetSel::Subtree { host: s.host, path: s.path },
+        Some(Targets::Subtree(s)) => ActiveTargetSel::Subtree {
+            host: s.host,
+            path: s.path,
+        },
         Some(Targets::Raw(raw)) => {
             let http_version = if raw.http_version.is_empty() {
                 None
             } else {
                 Some(http_version_from_str(&raw.http_version)?)
             };
-            ActiveTargetSel::Raw { url: raw.url, request: raw.request, sni: raw.sni, http_version }
+            ActiveTargetSel::Raw {
+                url: raw.url,
+                request: raw.request,
+                sni: raw.sni,
+                http_version,
+            }
         }
-        None => return Err(Error::invalid("an active scan needs targets (flows, subtree or raw)")),
+        None => {
+            return Err(Error::invalid(
+                "an active scan needs targets (flows, subtree or raw)",
+            ));
+        }
     };
     let defaults = JobLimits::default();
     let l = r.limits.unwrap_or_default();
-    let max_requests = if l.max_requests == 0 { defaults.max_requests } else { l.max_requests };
+    let max_requests = if l.max_requests == 0 {
+        defaults.max_requests
+    } else {
+        l.max_requests
+    };
     let limits = ActiveLimits {
-        concurrency: if l.concurrency == 0 { defaults.concurrency } else { l.concurrency },
-        rate_per_s: if l.rate_per_s == 0.0 { defaults.rate_per_s } else { l.rate_per_s },
+        concurrency: if l.concurrency == 0 {
+            defaults.concurrency
+        } else {
+            l.concurrency
+        },
+        rate_per_s: if l.rate_per_s == 0.0 {
+            defaults.rate_per_s
+        } else {
+            l.rate_per_s
+        },
         max_requests,
-        per_host: if r.per_host == 0 { max_requests } else { r.per_host },
-        timeout_ms: if l.timeout_ms == 0 { defaults.timeout_ms } else { u64::from(l.timeout_ms) },
+        per_host: if r.per_host == 0 {
+            max_requests
+        } else {
+            r.per_host
+        },
+        timeout_ms: if l.timeout_ms == 0 {
+            defaults.timeout_ms
+        } else {
+            u64::from(l.timeout_ms)
+        },
         max_duration_ms: (r.max_duration_ms != 0).then_some(r.max_duration_ms),
     };
     let policy = match r.policy {

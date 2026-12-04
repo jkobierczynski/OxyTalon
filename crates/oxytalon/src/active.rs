@@ -38,12 +38,21 @@ impl TargetArgs {
     fn to_pb(&self) -> Result<pb::start_active_scan_request::Targets, Error> {
         use pb::start_active_scan_request::Targets;
         if !self.from_flow.is_empty() {
-            return Ok(Targets::Flows(pb::FlowIds { ids: self.from_flow.clone() }));
+            return Ok(Targets::Flows(pb::FlowIds {
+                ids: self.from_flow.clone(),
+            }));
         }
         if let Some(s) = &self.subtree {
             let (host, path) = s.split_once('/').map_or((s.as_str(), ""), |(h, p)| (h, p));
-            let path = if path.is_empty() { String::new() } else { format!("/{}", path.trim_start_matches('/')) };
-            return Ok(Targets::Subtree(pb::SubtreeTarget { host: host.to_string(), path }));
+            let path = if path.is_empty() {
+                String::new()
+            } else {
+                format!("/{}", path.trim_start_matches('/'))
+            };
+            return Ok(Targets::Subtree(pb::SubtreeTarget {
+                host: host.to_string(),
+                path,
+            }));
         }
         if let (Some(url), Some(raw)) = (&self.target, &self.raw) {
             return Ok(Targets::Raw(pb::RawTarget {
@@ -93,10 +102,22 @@ impl PolicyArgs {
     fn to_pb(&self) -> pb::ActivePolicy {
         let mut rules: HashMap<String, pb::ActiveRuleSetting> = HashMap::new();
         for id in &self.only_rules {
-            rules.insert(id.clone(), pb::ActiveRuleSetting { enabled: Some(true), ..Default::default() });
+            rules.insert(
+                id.clone(),
+                pb::ActiveRuleSetting {
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            );
         }
         for id in &self.disable_rules {
-            rules.insert(id.clone(), pb::ActiveRuleSetting { enabled: Some(false), ..Default::default() });
+            rules.insert(
+                id.clone(),
+                pb::ActiveRuleSetting {
+                    enabled: Some(false),
+                    ..Default::default()
+                },
+            );
         }
         pb::ActivePolicy {
             enabled: self.only_rules.is_empty(),
@@ -172,7 +193,9 @@ impl ScanArgs {
                     "path" => p.path = Some(true),
                     "cookies" => p.cookies = Some(true),
                     "names" => p.names = Some(true),
-                    other => return Err(Error::invalid(format!("unknown insertion point {other:?}"))),
+                    other => {
+                        return Err(Error::invalid(format!("unknown insertion point {other:?}")));
+                    }
                 }
             }
         }
@@ -269,7 +292,11 @@ async fn wait(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
     use std::io::IsTerminal;
     let tty = std::io::stderr().is_terminal();
     loop {
-        let j = c.get_job(pb::GetJobRequest { id }).await.map_err(st)?.into_inner();
+        let j = c
+            .get_job(pb::GetJobRequest { id })
+            .await
+            .map_err(st)?
+            .into_inner();
         if !matches!(j.state.as_str(), "queued" | "running" | "paused") {
             if tty {
                 eprintln!();
@@ -277,7 +304,10 @@ async fn wait(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
             return Ok(j);
         }
         if tty {
-            eprint!("\rscan {id} {}: {} of {} units   ", j.state, j.sent, j.total);
+            eprint!(
+                "\rscan {id} {}: {} of {} units   ",
+                j.state, j.sent, j.total
+            );
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
@@ -307,7 +337,13 @@ fn human_findings(r: &pb::ListFindingsReply) -> String {
 
 pub(crate) async fn active(cmd: ActiveCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
     match cmd {
-        ActiveCmd::Scan { targets, policy, args, dry_run, no_wait } => {
+        ActiveCmd::Scan {
+            targets,
+            policy,
+            args,
+            dry_run,
+            no_wait,
+        } => {
             let req = pb::StartActiveScanRequest {
                 targets: Some(targets.to_pb()?),
                 policy: Some(policy.to_pb()),
@@ -326,14 +362,21 @@ pub(crate) async fn active(cmd: ActiveCmd, c: &mut Client, out: &Output) -> Resu
             }
             let job = wait(c, job.id).await?;
             out.ok(&job, || {
-                format!("{}\n\nread findings with `oxytalon active results {}`", human_job(&job), job.id)
+                format!(
+                    "{}\n\nread findings with `oxytalon active results {}`",
+                    human_job(&job),
+                    job.id
+                )
             });
         }
         ActiveCmd::Status { id, wait: wait_for } => {
             let j = if wait_for {
                 wait(c, id).await?
             } else {
-                c.get_job(pb::GetJobRequest { id }).await.map_err(st)?.into_inner()
+                c.get_job(pb::GetJobRequest { id })
+                    .await
+                    .map_err(st)?
+                    .into_inner()
             };
             out.ok(&j, || human_job(&j));
         }
@@ -357,14 +400,21 @@ pub(crate) async fn active(cmd: ActiveCmd, c: &mut Client, out: &Output) -> Resu
         }
         ActiveCmd::Cancel { id } => {
             let j = c
-                .control_job(pb::ControlJobRequest { id, op: "cancel".into() })
+                .control_job(pb::ControlJobRequest {
+                    id,
+                    op: "cancel".into(),
+                })
                 .await
                 .map_err(st)?
                 .into_inner();
             out.ok(&j, || format!("cancel: scan {} is {}", j.id, j.state));
         }
         ActiveCmd::Rules => {
-            let r = c.list_active_rules(pb::ListActiveRulesRequest {}).await.map_err(st)?.into_inner();
+            let r = c
+                .list_active_rules(pb::ListActiveRulesRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
             out.ok(&r, || {
                 let mut lines = vec![format!(
                     "{:<24} {:<6} {:<7} {:<14} {:<5} {:<9} {}",
@@ -386,15 +436,23 @@ pub(crate) async fn active(cmd: ActiveCmd, c: &mut Client, out: &Output) -> Resu
             });
         }
         ActiveCmd::Policy(ActivePolicyCmd::Show) => {
-            let p = c.get_active_policy(pb::GetActivePolicyRequest {}).await.map_err(st)?.into_inner();
+            let p = c
+                .get_active_policy(pb::GetActivePolicyRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
             out.ok(&p, || human_policy(&p));
         }
         ActiveCmd::Policy(ActivePolicyCmd::Set { policy }) => {
             if policy.is_empty() {
-                return Err(Error::invalid("give at least one of --strength, --threshold, --intrusive, --rule, --disable-rule"));
+                return Err(Error::invalid(
+                    "give at least one of --strength, --threshold, --intrusive, --rule, --disable-rule",
+                ));
             }
             let p = c
-                .set_active_policy(pb::SetActivePolicyRequest { policy: Some(policy.to_pb()) })
+                .set_active_policy(pb::SetActivePolicyRequest {
+                    policy: Some(policy.to_pb()),
+                })
                 .await
                 .map_err(st)?
                 .into_inner();
@@ -424,7 +482,11 @@ fn human_policy(p: &pb::ActivePolicy) -> String {
             .iter()
             .map(|id| {
                 let s = &p.rules[*id];
-                format!("{}={}", id, s.enabled.map_or("set".into(), |e| e.to_string()))
+                format!(
+                    "{}={}",
+                    id,
+                    s.enabled.map_or("set".into(), |e| e.to_string())
+                )
             })
             .collect();
         text += &format!("\nrules     {}", rules.join(", "));

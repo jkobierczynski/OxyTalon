@@ -679,7 +679,11 @@ fn decode_raw(o: &serde_json::Map<String, Value>) -> Result<Vec<u8>, ToolError> 
     let bytes = match o.get("encoding").and_then(Value::as_str) {
         None | Some("utf8") => text.as_bytes().to_vec(),
         Some("escaped") => crate::render::unescape(text).map_err(ToolError::invalid)?,
-        Some(x) => return Err(ToolError::invalid(format!("encoding must be utf8 or escaped, not {x:?}"))),
+        Some(x) => {
+            return Err(ToolError::invalid(format!(
+                "encoding must be utf8 or escaped, not {x:?}"
+            )));
+        }
     };
     if bytes.is_empty() {
         return Err(ToolError::invalid("raw request is empty"));
@@ -698,22 +702,33 @@ fn active_targets(a: &Args<'_>) -> Result<pb::start_active_scan_request::Targets
                 .as_array()
                 .ok_or_else(|| ToolError::invalid("from_flows is an array of flow ids"))?
                 .iter()
-                .map(|x| x.as_i64().ok_or_else(|| ToolError::invalid("from_flows holds flow ids")))
+                .map(|x| {
+                    x.as_i64()
+                        .ok_or_else(|| ToolError::invalid("from_flows holds flow ids"))
+                })
                 .collect::<Result<_, _>>()?;
             Ok(Targets::Flows(pb::FlowIds { ids }))
         }
         (None, Some(s), None) => {
-            let o = s.as_object().ok_or_else(|| ToolError::invalid("subtree is an object"))?;
+            let o = s
+                .as_object()
+                .ok_or_else(|| ToolError::invalid("subtree is an object"))?;
             let host = o
                 .get("host")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::invalid("subtree needs host"))?
                 .to_string();
-            let path = o.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+            let path = o
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             Ok(Targets::Subtree(pb::SubtreeTarget { host, path }))
         }
         (None, None, Some(r)) => {
-            let o = r.as_object().ok_or_else(|| ToolError::invalid("raw is an object"))?;
+            let o = r
+                .as_object()
+                .ok_or_else(|| ToolError::invalid("raw is an object"))?;
             let url = o
                 .get("url")
                 .and_then(Value::as_str)
@@ -721,12 +736,21 @@ fn active_targets(a: &Args<'_>) -> Result<pb::start_active_scan_request::Targets
                 .to_string();
             let request = decode_raw(o)?;
             let http_version = super::http_version(
-                o.get("http_version").and_then(Value::as_str).map(str::to_string),
+                o.get("http_version")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             )?
             .unwrap_or_default();
-            Ok(Targets::Raw(pb::RawTarget { url, request, sni: None, http_version }))
+            Ok(Targets::Raw(pb::RawTarget {
+                url,
+                request,
+                sni: None,
+                http_version,
+            }))
         }
-        _ => Err(ToolError::invalid("give one target: from_flows, subtree, or raw")),
+        _ => Err(ToolError::invalid(
+            "give one target: from_flows, subtree, or raw",
+        )),
     }
 }
 
@@ -734,16 +758,32 @@ fn active_policy(a: &Args<'_>) -> Result<pb::ActivePolicy, ToolError> {
     use std::collections::HashMap;
     let mut rules: HashMap<String, pb::ActiveRuleSetting> = HashMap::new();
     if let Some(v) = a.0.get("rules").filter(|v| !v.is_null()) {
-        let o = v.as_object().ok_or_else(|| ToolError::invalid("rules is an object of id -> bool"))?;
+        let o = v
+            .as_object()
+            .ok_or_else(|| ToolError::invalid("rules is an object of id -> bool"))?;
         for (id, on) in o {
-            let enabled = on.as_bool().ok_or_else(|| ToolError::invalid("rules values are booleans"))?;
-            rules.insert(id.clone(), pb::ActiveRuleSetting { enabled: Some(enabled), ..Default::default() });
+            let enabled = on
+                .as_bool()
+                .ok_or_else(|| ToolError::invalid("rules values are booleans"))?;
+            rules.insert(
+                id.clone(),
+                pb::ActiveRuleSetting {
+                    enabled: Some(enabled),
+                    ..Default::default()
+                },
+            );
         }
     }
     let only: Vec<String> = super::strings(a, "only_rules")?;
     let base_enabled = only.is_empty();
     for id in only {
-        rules.insert(id, pb::ActiveRuleSetting { enabled: Some(true), ..Default::default() });
+        rules.insert(
+            id,
+            pb::ActiveRuleSetting {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        );
     }
     Ok(pb::ActivePolicy {
         enabled: base_enabled,

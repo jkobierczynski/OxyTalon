@@ -1142,7 +1142,10 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::ListActiveRulesReply>, Status> {
         let rules = blocking(&self.engine, move |e| e.active_rules()).await?;
         Ok(Response::new(pb::ListActiveRulesReply {
-            rules: rules.into_iter().map(convert::active_rule_info_to_pb).collect(),
+            rules: rules
+                .into_iter()
+                .map(convert::active_rule_info_to_pb)
+                .collect(),
         }))
     }
 
@@ -1160,10 +1163,9 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::ActivePolicy>, Status> {
         let actor = self.actor(&req);
         let r = req.into_inner();
-        let policy = convert::active_policy_from_pb(r.policy.unwrap_or_default())
-            .map_err(to_status)?;
-        let saved =
-            blocking(&self.engine, move |e| e.set_active_policy(&actor, policy)).await?;
+        let policy =
+            convert::active_policy_from_pb(r.policy.unwrap_or_default()).map_err(to_status)?;
+        let saved = blocking(&self.engine, move |e| e.set_active_policy(&actor, policy)).await?;
         Ok(Response::new(convert::active_policy_to_pb(&saved)))
     }
 

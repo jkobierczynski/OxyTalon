@@ -38,7 +38,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
 use crate::active::{
-    ActiveShared, ActiveSpec, ActiveProbe, PreparedActive, response_from_flow, target_for,
+    ActiveProbe, ActiveShared, ActiveSpec, PreparedActive, response_from_flow, target_for,
 };
 use crate::replay::{ReplaySource, target_of};
 use crate::session::{SessionSel, SessionUse};
@@ -612,11 +612,23 @@ impl Engine {
 
     /// Start an active scan now, as `actor` (agents come through
     /// [`crate::Engine::perform`]).
-    pub fn start_active(self: &Arc<Self>, actor: &Origin, spec: ActiveSpec) -> Result<JobRecord, Error> {
+    pub fn start_active(
+        self: &Arc<Self>,
+        actor: &Origin,
+        spec: ActiveSpec,
+    ) -> Result<JobRecord, Error> {
         let prep = self.prepare_active(&spec)?;
-        let session = spec.session.as_ref().map(|s| self.session_use(s)).transpose()?;
+        let session = spec
+            .session
+            .as_ref()
+            .map(|s| self.session_use(s))
+            .transpose()?;
         let target_text = format!("{} target(s)", prep.targets.len());
-        let request = prep.targets.first().map(|t| t.request.clone()).unwrap_or_default();
+        let request = prep
+            .targets
+            .first()
+            .map(|t| t.request.clone())
+            .unwrap_or_default();
         let config = prep.plan();
         let args = serde_json::json!({
             "targets": prep.targets.len(),
@@ -1433,7 +1445,6 @@ async fn run_race(
     t.finish(&live, false, failure);
 }
 
-
 async fn run_active(
     engine: Arc<Engine>,
     id: i64,
@@ -1462,7 +1473,10 @@ async fn run_active(
     let is_agent = matches!(live.actor, Origin::Agent(_));
     let mut opts = SendOptions::new(live.actor.clone());
     opts.timeout = Duration::from_millis(spec.limits.timeout_ms);
-    let deadline = spec.limits.max_duration_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
+    let deadline = spec
+        .limits
+        .max_duration_ms
+        .map(|ms| Instant::now() + Duration::from_millis(ms));
     let shared = Arc::new(ActiveShared {
         engine: engine.clone(),
         limiter: tokio::sync::Mutex::new(RateLimiter::new(spec.limits.rate_per_s, 1)),
@@ -1482,22 +1496,43 @@ async fn run_active(
     let result_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
 
     // One baseline exchange per target (direct, scope-checked).
-    let mut baselines: Vec<Option<oxytalon_active::Response>> = Vec::with_capacity(prep.targets.len());
+    let mut baselines: Vec<Option<oxytalon_active::Response>> =
+        Vec::with_capacity(prep.targets.len());
     for tgt in &prep.targets {
         let target = target_for(&tgt.target);
         shared.sent.fetch_add(1, Ordering::SeqCst);
         let sent = match &session {
             Some(u) => engine
-                .session_send(u, &shared.opts.origin, &target, &tgt.request, &shared.opts, true)
+                .session_send(
+                    u,
+                    &shared.opts.origin,
+                    &target,
+                    &tgt.request,
+                    &shared.opts,
+                    true,
+                )
                 .await
                 .map(|s| s.sent),
-            None => oxytalon_replay::send(engine.connector(), &target, &tgt.request, &shared.opts).await,
+            None => {
+                oxytalon_replay::send(engine.connector(), &target, &tgt.request, &shared.opts).await
+            }
         };
         let base = match sent {
             Ok(s) if s.refusal.is_none() && s.flow.response.is_some() => {
                 Some(response_from_flow(&s.flow, &engine.decode_limits()))
             }
-            _ => None,
+            Ok(s) if s.refusal.is_some() => {
+                shared.refused.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+            Err(e) if e.code == oxytalon_model::ErrorCode::OutOfScope => {
+                shared.refused.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+            _ => {
+                shared.failed.fetch_add(1, Ordering::SeqCst);
+                None
+            }
         };
         baselines.push(base);
     }
@@ -1523,7 +1558,8 @@ async fn run_active(
             break;
         }
         if is_agent && engine.agents_stopped() {
-            *live.reason.lock().unwrap_or_else(|p| p.into_inner()) = Some("agents were stopped (kill switch)".into());
+            *live.reason.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some("agents were stopped (kill switch)".into());
             was_cancelled = true;
             break;
         }
@@ -1552,6 +1588,7 @@ async fn run_active(
             let tgt = &prep.targets[unit.target];
             let base = baselines[unit.target].clone().expect("checked above");
             let rule = &prep.rules[unit.rule];
+            let rule_id: &'static str = rule.id();
             let eff = spec.policy.effective(rule.as_ref());
             let point = unit.point.map(|pi| prep.points[unit.target][pi].clone());
             let probe = ActiveProbe {
@@ -1572,11 +1609,21 @@ async fn run_active(
                 rule.scan(&cx).await;
                 cx.take_findings()
             };
-            let buffer = std::mem::take(&mut *probe.buffer.lock().unwrap_or_else(|p| p.into_inner()));
+            let buffer =
+                std::mem::take(&mut *probe.buffer.lock().unwrap_or_else(|p| p.into_inner()));
             if !findings.is_empty() || record_all {
                 let tgt = tgt.clone();
                 let n = tokio::task::spawn_blocking(move || {
-                    engine.record_active_unit(id, &actor, &tgt, buffer, findings, record_all, &result_seq)
+                    engine.record_active_unit(
+                        id,
+                        &actor,
+                        &tgt,
+                        buffer,
+                        rule_id,
+                        findings,
+                        record_all,
+                        &result_seq,
+                    )
                 })
                 .await;
                 if let Ok(Ok(n)) = n {
