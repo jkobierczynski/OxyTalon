@@ -111,8 +111,19 @@ impl PreparedActive {
     /// One line for approvals and logs.
     pub fn summary(&self) -> String {
         let rule_names: Vec<&str> = self.rules.iter().map(|r| r.name()).collect();
+        let intrusive: Vec<&str> = self
+            .rules
+            .iter()
+            .filter(|r| r.intrusive())
+            .map(|r| r.id())
+            .collect();
+        let opt_in = if intrusive.is_empty() {
+            String::new()
+        } else {
+            format!("OPT-IN to intrusive rules ({}); ", intrusive.join(", "))
+        };
         format!(
-            "active scan: {} target(s), {} rule(s) ({}), {} insertion point(s); ~{} request(s){}",
+            "{opt_in}active scan: {} target(s), {} rule(s) ({}), {} insertion point(s); ~{} request(s){}",
             self.targets.len(),
             self.rules.len(),
             rule_names.join(", "),
@@ -745,5 +756,104 @@ impl Engine {
             &serde_json::json!({}),
         )?;
         Ok(policy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stand-in intrusive rule (none of the shipped rules is intrusive yet).
+    struct Heavy;
+    impl ActiveRule for Heavy {
+        fn id(&self) -> &'static str {
+            "test/heavy"
+        }
+        fn name(&self) -> &'static str {
+            "Heavy"
+        }
+        fn zap_plugin_id(&self) -> u32 {
+            0
+        }
+        fn cwe(&self) -> u32 {
+            0
+        }
+        fn wasc(&self) -> u32 {
+            0
+        }
+        fn category(&self) -> av::Category {
+            av::Category::Other
+        }
+        fn alerts(&self) -> &'static [&'static av::AlertDef] {
+            &[]
+        }
+        fn intrusive(&self) -> bool {
+            true
+        }
+        fn scan<'a>(&'a self, _cx: &'a av::Cx<'a>) -> av::BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn prepared(rules: Vec<Box<dyn ActiveRule>>) -> PreparedActive {
+        let has_intrusive = rules.iter().any(|r| r.intrusive());
+        PreparedActive {
+            targets: Vec::new(),
+            rules,
+            points: Vec::new(),
+            units: Vec::new(),
+            estimated_requests: 7,
+            has_intrusive,
+        }
+    }
+
+    #[test]
+    fn approvals_flag_intrusive_rules_as_an_opt_in() {
+        let p = prepared(vec![Box::new(Heavy)]);
+        assert!(
+            p.summary()
+                .starts_with("OPT-IN to intrusive rules (test/heavy); "),
+            "{}",
+            p.summary()
+        );
+        assert_eq!(p.plan()["has_intrusive"], true);
+        let p = prepared(av::all_rules());
+        assert!(!p.summary().contains("OPT-IN"), "{}", p.summary());
+        assert!(p.summary().contains("~7 request(s)"));
+        // The default policy leaves an intrusive rule off; opting in turns it on.
+        let mut policy = Policy::default();
+        assert!(!policy.effective(&Heavy).enabled);
+        policy.include_intrusive = true;
+        assert!(policy.effective(&Heavy).enabled);
+    }
+
+    #[test]
+    fn findings_map_to_the_rule_id_with_redacted_evidence() {
+        static A: av::AlertDef = av::AlertDef {
+            alert_ref: "40018",
+            name: "SQL Injection",
+            severity: oxytalon_model::Severity::High,
+            confidence: oxytalon_model::Confidence::Medium,
+            cwe: 89,
+            wasc: 19,
+            description: "d",
+            solution: "s",
+            references: &[],
+        };
+        let mut f = A.raise(Some("query:id".into()), "near key AKIAIOSFODNN7EXAMPLE");
+        f.payload = "1'".into();
+        f.evidence_flow_ids = vec![0];
+        let r = to_result(&f, "active/sql-injection");
+        assert_eq!(r.issue.check_id, "active/sql-injection");
+        assert_eq!(r.issue.param.as_deref(), Some("query:id"));
+        assert_eq!(r.issue.taxonomy.zap_alert.as_deref(), Some("40018"));
+        assert_eq!(r.issue.taxonomy.cwe, Some(89));
+        assert_eq!(r.payload.as_deref(), Some("1'"));
+        assert_eq!(r.evidence, vec![0]);
+        assert!(
+            !r.issue.evidence.excerpt.contains("AKIAIOSFODNN7EXAMPLE"),
+            "{}",
+            r.issue.evidence.excerpt
+        );
     }
 }
