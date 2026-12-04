@@ -84,3 +84,20 @@ Checks without a ZAP rule (—) are OxyTalon's own. Where an OxyTalon check exis
 | 10049 (CacheableScanRule) | pscanrulesBeta | Informational on every response (storable or not), so a finding per path everywhere; the security-relevant case, authenticated content that shared caches may store, is OxyTalon's cacheable-credentials check. |
 | 10057 (UsernameIdorScanRule) | pscanrules | Looks for hashes of the user names configured in a ZAP context; OxyTalon has no list of test users to hash yet. |
 | 10116 (ZapVersionScanRule) | pscanrules | Reports an out-of-date ZAP installation, which OxyTalon is not. |
+
+<!-- active rules -->
+
+# Active scan rules
+
+<!-- Generated from the code: OXYTALON_BLESS=1 cargo test -p oxytalon-active catalog -->
+
+Active rules send attack variants of a recorded request, one insertion point at a time (query, form, JSON, multipart and XML values by default; path segments, cookies, chosen headers and parameter names on request), and raise a finding from what comes back. They run only as `active_scan` jobs (`oxytalon active scan`, MCP `active_scan_start`, the desktop's **Active scan…**), through the scope-checked connector, never following redirects. `oxytalon active rules` shows the same list.
+
+The rules are ports of ZAP's active scan rules (the `ascanrules` add-on of [zap-extensions](https://github.com/zaproxy/zap-extensions), Apache License 2.0) by way of brainproxy (Apache License 2.0). Their findings have source `active` and keep ZAP's alert id, CWE and WASC, plus the insertion point and the payload. **Strength** (low, medium, high, insane) sets how many payloads a rule tries; **threshold** (low, medium, high) the confidence a finding needs to be reported. A finding is the same finding when rule, host, path and insertion point match. **Intrusive** rules (state-changing or heavy) are off unless the policy opts in.
+
+| Rule | ZAP rule | CWE | WASC | Category | Severity | Intrusive | What it does |
+|---|---|---|---|---|---|---|---|
+| `active/xss-reflected` | 40012 | 79 | 8 | xss | high | no | Sends a harmless eye-catcher to find where the value is reflected, works out the HTML context there (text, tag, script, comment, or an attribute in single, double or no quotes) and sends a payload that would run in it (a script tag, a comment or script breakout, an attribute breakout with an event handler). Raised only when the payload comes back unescaped in a response a browser renders as HTML (not JSON or plain text). |
+| `active/sql-injection` | 40018 | 89 | 19 | injection | high | no | Error-based: appends a quote or double quote and looks for a database error message (MySQL, PostgreSQL, Microsoft SQL Server, Oracle, SQLite, and generic SQL errors) that the original page did not show. Boolean-based: sends a true and a false condition (`AND 1=1` / `AND 1=2`, plain, quoted and with a comment); raised when the true one keeps the page and the false one changes it, confirmed by a repeat. |
+| `active/path-traversal` | 6 | 22 | 33 | traversal | high | no | Replaces the value with absolute paths and paths that climb out of the web root (`/etc/passwd`, `../../../etc/passwd`, `file:///etc/passwd`, `/proc/version`, `c:/Windows/win.ini`, `..\..\Windows\win.ini`) and with directory roots (`/`, `c:/`). Raised when the response shows the file's tell-tale contents (`root:x:0:0`, `Linux version`, `[fonts]`) or a directory listing that the original page lacked. |
+| `active/command-injection` | 90020 | 78 | 31 | injection | high | no | Feedback-based: appends shell metacharacters (`;`, `&`, `\|`, `&&`, `\|\|`, backticks, newline, quote breakouts) with a harmless read-only command for Unix (`cat /etc/passwd`), Windows (`type %SYSTEMROOT%\\win.ini`) and PowerShell (`get-help`). Raised when the command's output appears and the same payload with the command commented out does not show it (so a page that echoes the input is not reported). |

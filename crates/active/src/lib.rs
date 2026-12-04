@@ -16,6 +16,8 @@
 //! tests use a fake probe and the rules never do I/O themselves.
 
 pub mod canary;
+#[cfg(test)]
+mod catalog;
 pub mod diff;
 pub mod encode;
 pub mod html;

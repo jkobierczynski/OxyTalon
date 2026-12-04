@@ -164,9 +164,8 @@ pub struct ActiveUi {
 impl App {
     fn open_active(&mut self, target: Target) {
         let mut d = ActiveDialog::new(target);
-        match &self.active.rules {
-            Some((r, p)) => d.set_rules(r, p),
-            None => {}
+        if let Some((r, p)) = &self.active.rules {
+            d.set_rules(r, p);
         }
         // Always refresh: the default policy may have changed.
         self.backend.active_rules();
