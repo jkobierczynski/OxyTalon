@@ -103,6 +103,8 @@ pub struct Form {
     pub race_count: String,
     /// Race one request per payload of the first set instead of copies.
     pub race_variants: bool,
+    /// Session profile for every request (empty: none).
+    pub session_profile: String,
 }
 
 impl Default for Form {
@@ -130,6 +132,7 @@ impl Default for Form {
             baseline: true,
             race_count: "10".into(),
             race_variants: false,
+            session_profile: String::new(),
         }
     }
 }
@@ -288,7 +291,7 @@ impl Form {
             update_content_length: self.update_cl,
             baseline: self.baseline,
             dry_run,
-            session_profile: None,
+            session_profile: Some(self.session_profile.clone()).filter(|p| !p.is_empty()),
         })
     }
 
@@ -318,7 +321,7 @@ impl Form {
             update_content_length: self.update_cl,
             timeout_ms: self.timeout_ms()?,
             dry_run,
-            session_profile: None,
+            session_profile: Some(self.session_profile.clone()).filter(|p| !p.is_empty()),
         })
     }
 }
@@ -1076,6 +1079,7 @@ impl App {
     }
 
     fn config(&mut self, ui: &mut egui::Ui) {
+        let names = self.profiles.names();
         let f = &mut self.fuzzer;
         let mode = f.mode;
         let form = &mut f.form;
@@ -1225,6 +1229,12 @@ impl App {
         changed |= ui
             .checkbox(&mut form.update_cl, "Update Content-Length (HTTP/1.x)")
             .changed();
+        ui.horizontal(|ui| {
+            ui.label("Session profile").on_hover_text(
+                "Every request gets the profile's cookies and variables (after the payloads are placed); its macros run as configured (Sessions view)",
+            );
+            changed |= super::sessions::picker(ui, "fuzz-session-profile", &mut form.session_profile, &names);
+        });
         if changed {
             f.preview = None;
         }

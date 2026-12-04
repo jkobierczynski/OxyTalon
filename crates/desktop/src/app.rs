@@ -20,6 +20,7 @@ use crate::state::{
 mod agent;
 mod findings;
 pub mod fuzzer;
+mod sessions;
 
 const ROW_H: f32 = 20.0;
 const RED: Color32 = Color32::from_rgb(235, 90, 80);
@@ -36,6 +37,7 @@ pub enum View {
     Agent,
     Findings,
     Fuzzer,
+    Sessions,
 }
 
 impl View {
@@ -48,6 +50,7 @@ impl View {
             "agent" => View::Agent,
             "findings" => View::Findings,
             "fuzzer" => View::Fuzzer,
+            "sessions" => View::Sessions,
             _ => return None,
         })
     }
@@ -225,6 +228,10 @@ pub struct App {
     agent: agent::AgentUi,
     // Findings.
     findings: findings::FindingsUi,
+    /// Session profiles (the Sessions view, and the pickers).
+    profiles: sessions::SessionsUi,
+    /// The session profile Replay sends with (empty: none).
+    replay_profile: String,
     fuzzer: fuzzer::FuzzerUi,
 }
 
@@ -299,6 +306,8 @@ impl App {
             diff_title: String::new(),
             agent: agent::AgentUi::default(),
             findings: findings::FindingsUi::default(),
+            profiles: sessions::SessionsUi::default(),
+            replay_profile: String::new(),
             fuzzer: fuzzer::FuzzerUi::default(),
         };
         let last = if app.config.last_was_remote {
@@ -381,6 +390,8 @@ impl App {
         self.diff_rows.clear();
         self.agent = agent::AgentUi::default();
         self.findings = findings::FindingsUi::default();
+        self.profiles = sessions::SessionsUi::default();
+        self.replay_profile.clear();
     }
 
     // ---- Messages from the backend ------------------------------------
@@ -418,6 +429,7 @@ impl App {
         self.agent_reload();
         self.findings_reload();
         self.fuzzer_reload();
+        self.sessions_reload();
     }
 
     fn on_event(&mut self, e: pb::Event) {
@@ -425,6 +437,7 @@ impl App {
         let Some(kind) = e.kind else { return };
         self.agent_event(&e.actor, &kind);
         self.findings_event(&kind);
+        self.sessions_event(&kind);
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
             K::SessionChanged(_) => {}
@@ -674,6 +687,10 @@ impl App {
             | Reply::Job(_)
             | Reply::JobResults(..)
             | Reply::Flow(FlowPurpose::JobResult, _)) => self.fuzzer_reply(r),
+            r @ (Reply::Sessions(_)
+            | Reply::SessionSaved(_)
+            | Reply::SessionDeleted(_)
+            | Reply::MacroRun(_)) => self.sessions_reply(r),
         }
     }
 
@@ -687,6 +704,7 @@ impl App {
             self.backend.list_replay();
         }
         self.agent_error(op);
+        self.sessions_error(op);
         if self.fuzzer_error(op, &err) {
             return;
         }
@@ -752,11 +770,12 @@ impl App {
             .is_modified()
             .then(|| self.replay_editor.bytes().to_vec());
         self.replay_sending = true;
-        self.backend.send_replay(
+        self.backend.send_replay_with(
             id,
             req,
             self.replay_update_cl,
             self.replay_timeout_s.saturating_mul(1000),
+            Some(self.replay_profile.clone()).filter(|p| !p.is_empty()),
         );
     }
 
@@ -798,6 +817,7 @@ impl App {
             (Key::Num5, View::Agent),
             (Key::Num6, View::Findings),
             (Key::Num7, View::Fuzzer),
+            (Key::Num8, View::Sessions),
         ] {
             if pressed(cmd(k)) {
                 self.view = v;
@@ -885,7 +905,7 @@ impl App {
             View::Project => {}
             View::Agent => self.agent_shortcuts(ctx),
             View::Findings => self.findings_shortcuts(ctx),
-            View::Fuzzer => {}
+            View::Fuzzer | View::Sessions => {}
         }
     }
 
@@ -920,6 +940,17 @@ impl App {
             let fuzzer_label = self.fuzzer_tab_label();
             ui.selectable_value(&mut self.view, View::Fuzzer, fuzzer_label)
                 .on_hover_text("Fuzz and race jobs (Ctrl+7)");
+            let n = self.profiles.list.len();
+            ui.selectable_value(
+                &mut self.view,
+                View::Sessions,
+                if n > 0 {
+                    format!("Sessions ({n})")
+                } else {
+                    "Sessions".into()
+                },
+            )
+            .on_hover_text("Session profiles: cookie jar, CSRF tokens, macros (Ctrl+8)");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = match &self.conn {
                     ConnState::Idle => (Color32::GRAY, "no project".to_string()),
@@ -2151,6 +2182,10 @@ impl App {
                 self.send_replay();
             }
             ui.checkbox(&mut self.replay_update_cl, "update Content-Length");
+            let names = self.profiles.names();
+            ui.label("session")
+                .on_hover_text("Send with a session profile: its macros run first, its cookie jar and variables go into the request (Sessions view)");
+            sessions::picker(ui, "replay-session-profile", &mut self.replay_profile, &names);
             ui.label("timeout");
             ui.add(
                 egui::DragValue::new(&mut self.replay_timeout_s)
@@ -2450,6 +2485,7 @@ impl eframe::App for App {
         }
         self.shortcuts(&ctx);
         self.findings_tick(&ctx);
+        self.sessions_tick();
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -2460,6 +2496,7 @@ impl eframe::App for App {
             View::Agent => self.agent_view(ui),
             View::Findings => self.findings_view(ui),
             View::Fuzzer => self.fuzzer_view(ui),
+            View::Sessions => self.sessions_view(ui),
         });
         if self.show_log {
             self.log_window(&ctx);

@@ -35,12 +35,15 @@ fn oxy(project: &Path, args: &[&str]) -> (i32, serde_json::Value) {
     (out.status.code().unwrap_or(-1), json)
 }
 
+/// A counter and the unused tokens of each session.
+type Tokens = (u64, HashMap<String, HashSet<String>>);
+
 /// `GET /form`: a session cookie (new if none) and a page with a fresh
 /// token. `POST /do` needs the cookie and an unused token of that session.
 async fn lab() -> u16 {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
-    let tokens: Arc<Mutex<(u64, HashMap<String, HashSet<String>>)>> = Arc::default();
+    let tokens: Arc<Mutex<Tokens>> = Arc::default();
     tokio::spawn(async move {
         while let Ok((mut s, _)) = l.accept().await {
             let tokens = tokens.clone();

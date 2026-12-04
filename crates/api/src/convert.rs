@@ -1015,23 +1015,6 @@ pub fn report_to_pb(r: Report) -> pb::GenerateReportReply {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn bytes_print_as_text_or_base64() {
-        let part = |data: &[u8]| crate::pb::Part {
-            data: data.to_vec(),
-            ..Default::default()
-        };
-        let json = serde_json::to_value(part(b"GET / HTTP/1.1")).unwrap();
-        assert_eq!(json["data"], "GET / HTTP/1.1");
-        let json = serde_json::to_value(part(b"\xff\x00ab")).unwrap();
-        assert_eq!(json["data"]["base64"], "/wBhYg==");
-        assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
-        assert_eq!(super::base64(b"f"), "Zg==");
-    }
-}
-
 fn session_sel(p: Option<String>) -> Option<oxytalon_core::session::SessionSel> {
     p.map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
@@ -1233,5 +1216,22 @@ pub fn session_link_to_pb(l: oxytalon_core::session::SessionFlowLink) -> pb::Ses
         r#macro: l.macro_name,
         step: l.step,
         role: l.role,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bytes_print_as_text_or_base64() {
+        let part = |data: &[u8]| crate::pb::Part {
+            data: data.to_vec(),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(part(b"GET / HTTP/1.1")).unwrap();
+        assert_eq!(json["data"], "GET / HTTP/1.1");
+        let json = serde_json::to_value(part(b"\xff\x00ab")).unwrap();
+        assert_eq!(json["data"]["base64"], "/wBhYg==");
+        assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(super::base64(b"f"), "Zg==");
     }
 }

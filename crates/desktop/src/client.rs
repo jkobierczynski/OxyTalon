@@ -268,6 +268,14 @@ pub enum Reply {
     Jobs(Vec<pb::Job>),
     Job(Box<pb::Job>),
     JobResults(ResultsRequest, pb::ListJobResultsReply),
+    /// Session profiles, oldest first.
+    Sessions(Vec<pb::SessionProfile>),
+    /// A profile was created or changed (by this client).
+    SessionSaved(Box<pb::SessionProfile>),
+    /// A profile was deleted.
+    SessionDeleted(String),
+    /// A macro ran ("Test macro").
+    MacroRun(Box<pb::RunSessionMacroReply>),
     /// A managed browser was launched.
     BrowserOpened(Box<oxytalon_browser::Launched>),
     /// A managed browser exited (process id, how it ended or why waiting failed).
@@ -785,6 +793,18 @@ impl Backend {
         update_content_length: bool,
         timeout_ms: u32,
     ) {
+        self.send_replay_with(id, request, update_content_length, timeout_ms, None);
+    }
+
+    /// [`Self::send_replay`] with a session profile (jar, rules, macros).
+    pub fn send_replay_with(
+        &self,
+        id: i64,
+        request: Option<Vec<u8>>,
+        update_content_length: bool,
+        timeout_ms: u32,
+        session_profile: Option<String>,
+    ) {
         self.call("SendReplay", move |mut c| async move {
             if let Some(req) = request {
                 update_request(&mut c, id, req).await?;
@@ -795,7 +815,7 @@ impl Backend {
                     update_content_length,
                     timeout_ms,
                     max_bytes: crate::state::VIEW_BYTES,
-                    session_profile: None,
+                    session_profile,
                 })
                 .await?;
             Ok(Reply::ReplaySent(Box::new(r.into_inner())))
@@ -993,6 +1013,61 @@ impl Backend {
         self.call("ResumeAgents", |mut c| async move {
             let r = c.resume_agents(pb::ResumeAgentsRequest {}).await?;
             Ok(Reply::AgentPolicy(r.into_inner()))
+        });
+    }
+
+    pub fn list_sessions(&self) {
+        self.call("ListSessionProfiles", |mut c| async move {
+            let r = c
+                .list_session_profiles(pb::ListSessionProfilesRequest {})
+                .await?;
+            Ok(Reply::Sessions(r.into_inner().profiles))
+        });
+    }
+
+    pub fn create_session(&self, name: String) {
+        self.call("CreateSessionProfile", move |mut c| async move {
+            let r = c
+                .create_session_profile(pb::CreateSessionProfileRequest { name })
+                .await?;
+            Ok(Reply::SessionSaved(Box::new(r.into_inner())))
+        });
+    }
+
+    pub fn delete_session(&self, profile: String) {
+        self.call("DeleteSessionProfile", move |mut c| async move {
+            let r = c
+                .delete_session_profile(pb::DeleteSessionProfileRequest { profile })
+                .await?;
+            Ok(Reply::SessionDeleted(r.into_inner().name))
+        });
+    }
+
+    pub fn update_session(
+        &self,
+        profile: String,
+        change: pb::update_session_profile_request::Change,
+    ) {
+        self.call("UpdateSessionProfile", move |mut c| async move {
+            let r = c
+                .update_session_profile(pb::UpdateSessionProfileRequest {
+                    profile,
+                    change: Some(change),
+                })
+                .await?;
+            Ok(Reply::SessionSaved(Box::new(r.into_inner())))
+        });
+    }
+
+    pub fn run_session_macro(&self, profile: String, name: String) {
+        self.call("RunSessionMacro", move |mut c| async move {
+            let r = c
+                .run_session_macro(pb::RunSessionMacroRequest {
+                    profile,
+                    r#macro: name,
+                })
+                .await?;
+            Ok(Reply::MacroRun(Box::new(r.into_inner())))
         });
     }
 
