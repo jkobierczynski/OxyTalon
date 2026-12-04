@@ -15,6 +15,21 @@ pub struct Config {
     /// Most recent first.
     #[serde(default)]
     pub recent_projects: Vec<PathBuf>,
+    /// Remote projects (`ssh://` URLs), most recent first.
+    #[serde(default)]
+    pub recent_remotes: Vec<RecentRemote>,
+    /// Whether the project opened last was remote (reopened on start).
+    #[serde(default)]
+    pub last_was_remote: bool,
+}
+
+/// A remote project the app opened.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentRemote {
+    pub url: String,
+    /// The oxytalon binary on the remote host, when not the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_bin: Option<String>,
 }
 
 impl Config {
@@ -23,6 +38,21 @@ impl Config {
         self.recent_projects.retain(|p| p != project);
         self.recent_projects.insert(0, project.to_path_buf());
         self.recent_projects.truncate(MAX_RECENT);
+        self.last_was_remote = false;
+    }
+
+    /// Move a remote project to the front of its recent list.
+    pub fn touch_remote(&mut self, url: &str, remote_bin: Option<&str>) {
+        self.recent_remotes.retain(|r| r.url != url);
+        self.recent_remotes.insert(
+            0,
+            RecentRemote {
+                url: url.to_string(),
+                remote_bin: remote_bin.map(str::to_string),
+            },
+        );
+        self.recent_remotes.truncate(MAX_RECENT);
+        self.last_was_remote = true;
     }
 
     /// Read the file; a missing or unreadable file is an empty config.
@@ -102,6 +132,26 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn recent_remotes() {
+        let mut c = Config::default();
+        c.touch(Path::new("/p"));
+        assert!(!c.last_was_remote);
+        c.touch_remote("ssh://vps/a", None);
+        c.touch_remote("ssh://vps/b", Some("/opt/oxytalon"));
+        c.touch_remote("ssh://vps/a", None);
+        assert!(c.last_was_remote);
+        assert_eq!(c.recent_remotes.len(), 2);
+        assert_eq!(c.recent_remotes[0].url, "ssh://vps/a");
+        assert_eq!(
+            c.recent_remotes[1].remote_bin.as_deref(),
+            Some("/opt/oxytalon")
+        );
+        // Old files without the new fields still load.
+        let old: Config = serde_json::from_str(r#"{"recent_projects":["/p"]}"#).unwrap();
+        assert!(old.recent_remotes.is_empty() && !old.last_was_remote);
     }
 
     #[test]
