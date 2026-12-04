@@ -744,21 +744,33 @@ fn request_path(url: &str) -> String {
     }
 }
 
-/// A value shown in a finding: redacted when it looks like a secret.
-/// Version numbers and short plain words stay readable; anything with
-/// credential-like punctuation or of token length shows its prefix and
-/// length only.
+/// A value shown in a finding (extracted, matched or a payload): redacted
+/// unless it is plainly not a secret. Kept readable: version strings
+/// (`4.2.1`, `Apache/2.4.41 (Ubuntu)`) and short plain lower-case words
+/// (`nginx`, `wordpress`). Anything else shows its prefix and length only.
 pub fn redact_template_value(v: &str) -> String {
     let scrubbed = oxytalon_scan::redact::redact_secrets(v);
     if scrubbed != v {
         return clip(&scrubbed, 256);
     }
-    let versionish = v.len() <= 40
-        && v
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".-_+ /()".contains(&b))
-        && !(v.len() >= 16 && v.bytes().all(|b| b.is_ascii_alphanumeric()));
-    if versionish {
+    let longest_run = v
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let b = v.as_bytes();
+    let has_version = b
+        .windows(3)
+        .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
+    let version = v.len() <= 40
+        && has_version
+        && longest_run < 12
+        && v.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-_+ /()".contains(&c));
+    let word = v.len() <= 20
+        && v.bytes()
+            .all(|c| c.is_ascii_lowercase() || b" -_".contains(&c));
+    if version || word {
         v.to_string()
     } else {
         oxytalon_scan::redact::redact_value(v)
@@ -1198,6 +1210,13 @@ mod tests {
         assert_eq!(redact_template_value("4.2.1"), "4.2.1");
         assert_eq!(redact_template_value("Apache/2.4.41 (Ubuntu)"), "Apache/2.4.41 (Ubuntu)");
         assert_ne!(redact_template_value("user:hunter2"), "user:hunter2");
+        assert_ne!(
+            redact_template_value("s3cr3t-Pa55word-xyz"),
+            "s3cr3t-Pa55word-xyz"
+        );
+        assert_ne!(redact_template_value("hunter2"), "hunter2");
+        assert_eq!(redact_template_value("wordpress"), "wordpress");
+        assert_ne!(redact_template_value("1.2.3abcdefghijklmnop"), "1.2.3abcdefghijklmnop");
         assert_ne!(redact_template_value("abcdefghijklmnopqrstuvwxyz012345"), "abcdefghijklmnopqrstuvwxyz012345");
         assert_eq!(
             redact_url_query("http://a.test/x?u=admin&p=s3cr3t:pw"),
