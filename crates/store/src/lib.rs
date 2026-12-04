@@ -14,6 +14,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 pub mod blob;
+pub mod findings;
 mod flows;
 pub mod query;
 mod replay;
@@ -21,6 +22,9 @@ pub mod rules;
 mod settings;
 
 pub use blob::BlobStore;
+pub use findings::{
+    Finding, FindingCounts, FindingDetail, FindingFilter, FindingFlow, Occurrence, Recorded,
+};
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
     StoredMessage, content_type, path_of, search_body,
@@ -79,6 +83,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     flows::MIGRATION_HOOKS,
     replay::MIGRATION,
     flows::MIGRATION_DECODED,
+    findings::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

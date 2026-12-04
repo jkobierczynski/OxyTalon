@@ -3082,6 +3082,7 @@ dependencies = [
  "oxytalon-net",
  "oxytalon-proxy",
  "oxytalon-replay",
+ "oxytalon-scan",
  "oxytalon-store",
  "regex",
  "rustls",
@@ -3200,6 +3201,18 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "oxytalon-scan"
+version = "0.1.0"
+dependencies = [
+ "oxytalon-model",
+ "oxytalon-store",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

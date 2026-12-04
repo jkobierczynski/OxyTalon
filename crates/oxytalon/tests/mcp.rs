@@ -334,6 +334,39 @@ async fn an_agent_works_under_supervision() {
     engine
         .record_flow(gz("secret token here\nline 2\n"))
         .unwrap();
+    // Flow 4: in scope (by its address) and with a problem for the passive checks.
+    engine
+        .record_flow(NewFlow {
+            origin: Origin::Proxy,
+            scheme: Scheme::Http,
+            host: "localhost".into(),
+            port,
+            ip: Some("127.0.0.1".parse().unwrap()),
+            http_version: HttpVersion::Http11,
+            method: "GET".into(),
+            target: "/app".into(),
+            request: CapturedMessage {
+                head: format!("GET /app HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n").into_bytes(),
+                body: vec![],
+                body_truncated: false,
+            },
+            response: Some(CapturedMessage {
+                head: b"HTTP/1.1 200 OK\r\nServer: Apache/2.4.41 (Ubuntu)\r\nContent-Type: text/plain\r\n\r\n".to_vec(),
+                body: b"hello".to_vec(),
+                body_truncated: false,
+            }),
+            status: Some(200),
+            started_ms: 3,
+            ttfb_ms: None,
+            duration_ms: Some(1),
+            tls: None,
+            error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
+        })
+        .unwrap();
+    assert!(engine.passive_idle(Duration::from_secs(10)).await);
     tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
     // Wait for the socket by connecting.
     for _ in 0..100 {
@@ -394,6 +427,10 @@ async fn an_agent_works_under_supervision() {
         );
         assert_eq!(ann("intercept_drop")["destructiveHint"], true);
         assert_eq!(ann("rule_add")["readOnlyHint"], false);
+        assert_eq!(ann("findings_list")["readOnlyHint"], true);
+        assert_eq!(ann("finding_get")["readOnlyHint"], true);
+        let triage = ann("finding_set_status");
+        assert_eq!((triage["readOnlyHint"].clone(), triage["destructiveHint"].clone()), (json!(false), json!(false)));
         let r = m.call("tools/call", json!({ "name": "no_such_tool", "arguments": {} }));
         assert_eq!(r["error"]["code"], -32602);
 
@@ -547,6 +584,25 @@ async fn an_agent_works_under_supervision() {
         // A decided approval cannot be decided again.
         let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &rid.to_string()]);
         assert_eq!((code, v["error"]["code"].clone()), (1, json!("conflict")));
+
+        // --- Findings: reads are free; triage waits for a person.
+        let l = m.ok("findings_list", json!({ "check_id": "server-banner" }));
+        assert_eq!(l["findings"].as_array().unwrap().len(), 1, "{l}");
+        let fid = l["findings"][0]["id"].as_i64().unwrap();
+        assert_eq!(l["findings"][0]["severity"], "low");
+        let f = m.ok("finding_get", json!({ "id": fid }));
+        assert!(f["finding"]["evidence"]["excerpt"].as_str().unwrap().contains("Apache/2.4.41"), "{f}");
+        assert_eq!(f["flows"], json!([4]), "{f}");
+        assert!(f["note"].as_str().unwrap().contains("untrusted"));
+        let held = m.ok("finding_set_status", json!({ "id": fid, "status": "false_positive", "wait_s": 0 }));
+        assert_eq!(held["status"], "pending", "{held}");
+        let hid = held["approval_id"].as_u64().unwrap();
+        let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &hid.to_string()]);
+        assert_eq!(code, 0, "{v}");
+        let f = m.ok("finding_get", json!({ "id": fid }));
+        assert_eq!(f["finding"]["status"], "false_positive");
+        assert_eq!(f["finding"]["status_by"], format!("agent:{AGENT}"));
+        assert_eq!(m.err("finding_get", json!({ "id": 999 }))["code"], "not_found");
 
         // --- Out of scope stays refused after approval.
         let c = m.ok(

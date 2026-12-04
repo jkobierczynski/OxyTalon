@@ -1,0 +1,511 @@
+//! The Findings view: findings of the passive checks with a severity and
+//! status filter, the detail with evidence and a jump to the flow, and
+//! status changes. Every action is one call on the backend.
+
+use std::time::{Duration, Instant};
+
+use egui::{Color32, Key, RichText};
+use oxytalon_api::pb;
+
+use super::{AMBER, App, BLUE, GREEN, RED, View};
+use crate::client::Reply;
+use crate::state;
+
+const SEVERITIES: [&str; 5] = ["critical", "high", "medium", "low", "info"];
+const STATUSES: [(&str, &str); 6] = [
+    ("", "all"),
+    ("open,confirmed", "open or confirmed"),
+    ("open", "open"),
+    ("confirmed", "confirmed"),
+    ("false_positive", "false positive"),
+    ("fixed", "fixed"),
+];
+
+pub fn severity_color(s: &str) -> Color32 {
+    match s {
+        "critical" => Color32::from_rgb(200, 40, 120),
+        "high" => RED,
+        "medium" => AMBER,
+        "low" => BLUE,
+        _ => Color32::GRAY,
+    }
+}
+
+fn status_label(s: &str) -> &str {
+    match s {
+        "false_positive" => "false positive",
+        other => other,
+    }
+}
+
+pub struct FindingsUi {
+    list: Vec<pb::Finding>,
+    counts: Option<pb::FindingCounts>,
+    /// Shown severities, in [`SEVERITIES`] order.
+    show: [bool; 5],
+    /// Index into [`STATUSES`].
+    status: usize,
+    selected: Option<i64>,
+    detail: Option<pb::GetFindingReply>,
+    note: String,
+    passive: Option<pb::PassiveScanStatusReply>,
+    /// New events arrived since the last listing.
+    stale: bool,
+    last_load: Option<Instant>,
+    scroll_to_selected: bool,
+}
+
+impl Default for FindingsUi {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            counts: None,
+            show: [true; 5],
+            status: 0,
+            selected: None,
+            detail: None,
+            note: String::new(),
+            passive: None,
+            stale: false,
+            last_load: None,
+            scroll_to_selected: false,
+        }
+    }
+}
+
+impl FindingsUi {
+    fn filter(&self) -> pb::FindingFilter {
+        let all = self.show.iter().all(|s| *s);
+        pb::FindingFilter {
+            severities: if all {
+                Vec::new()
+            } else {
+                SEVERITIES
+                    .iter()
+                    .zip(self.show)
+                    .filter(|(_, on)| *on)
+                    .map(|(s, _)| s.to_string())
+                    .collect()
+            },
+            statuses: STATUSES[self.status]
+                .0
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
+            ..Default::default()
+        }
+    }
+}
+
+impl App {
+    pub(super) fn findings_reload(&mut self) {
+        if self.findings.show.iter().all(|s| !s) {
+            self.findings.list.clear();
+        } else {
+            self.backend.list_findings(self.findings.filter());
+        }
+        self.backend.passive_status();
+        if let Some(id) = self.findings.selected {
+            self.backend.get_finding(id);
+        }
+        self.findings.stale = false;
+        self.findings.last_load = Some(Instant::now());
+    }
+
+    pub(super) fn findings_event(&mut self, kind: &pb::event::Kind) {
+        use pb::event::Kind as K;
+        match kind {
+            K::FindingRaised(f) => {
+                if f.reopened {
+                    self.log.info(format!(
+                        "finding #{} reopened: seen again in flow #{}",
+                        f.id, f.flow_id
+                    ));
+                }
+                self.findings.stale = true;
+            }
+            K::FindingChanged(_) | K::CheckChanged(_) => self.findings.stale = true,
+            _ => {}
+        }
+    }
+
+    /// Reload at most twice a second while findings keep arriving.
+    pub(super) fn findings_tick(&mut self, ctx: &egui::Context) {
+        if !self.findings.stale || !self.backend.is_connected() {
+            return;
+        }
+        let wait = Duration::from_millis(500);
+        match self.findings.last_load.map(|t| t.elapsed()) {
+            Some(e) if e < wait => ctx.request_repaint_after(wait - e),
+            _ => self.findings_reload(),
+        }
+    }
+
+    pub(super) fn findings_reply(&mut self, r: Reply) {
+        match r {
+            Reply::Findings(f) => {
+                self.findings.list = f.findings;
+                self.findings.counts = f.counts;
+                if self.findings.selected.is_none()
+                    && let Some(first) = self.findings.list.first().map(|f| f.id)
+                {
+                    self.select_finding(first);
+                }
+            }
+            Reply::Finding(d) => {
+                if d.finding.as_ref().map(|f| f.id) == self.findings.selected {
+                    self.findings.detail = Some(*d);
+                }
+            }
+            Reply::FindingUpdated(f) => {
+                self.log.info(format!(
+                    "finding #{} marked {}",
+                    f.id,
+                    status_label(&f.status)
+                ));
+                self.findings.note.clear();
+                self.findings_reload();
+            }
+            Reply::PassiveStatus(s) => self.findings.passive = Some(s),
+            _ => {}
+        }
+    }
+
+    fn select_finding(&mut self, id: i64) {
+        if self.findings.selected != Some(id) {
+            self.findings.selected = Some(id);
+            self.findings.detail = None;
+            self.findings.note.clear();
+        }
+        self.backend.get_finding(id);
+    }
+
+    fn set_selected_status(&mut self, status: &'static str) {
+        if let Some(id) = self.findings.selected {
+            let note = self.findings.note.trim().to_string();
+            self.backend
+                .set_finding_status(id, status, (!note.is_empty()).then_some(note));
+        }
+    }
+
+    /// Up and down move the selection when no text field has focus.
+    pub(super) fn findings_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        let step = if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
+            1
+        } else if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
+            -1
+        } else {
+            return;
+        };
+        let list = &self.findings.list;
+        if list.is_empty() {
+            return;
+        }
+        let pos = self
+            .findings
+            .selected
+            .and_then(|id| list.iter().position(|f| f.id == id));
+        let next = match pos {
+            Some(p) => (p as i64 + step).clamp(0, list.len() as i64 - 1) as usize,
+            None => 0,
+        };
+        let id = list[next].id;
+        self.select_finding(id);
+        self.findings.scroll_to_selected = true;
+    }
+
+    pub(super) fn findings_tab_label(&self) -> RichText {
+        match &self.findings.counts {
+            Some(c) if c.open > 0 => {
+                let text = format!("Findings ({})", c.open);
+                if c.critical + c.high > 0 {
+                    RichText::new(text).color(RED)
+                } else {
+                    RichText::new(text)
+                }
+            }
+            _ => RichText::new("Findings"),
+        }
+    }
+
+    pub(super) fn findings_view(&mut self, ui: &mut egui::Ui) {
+        self.findings_bar(ui);
+        ui.separator();
+        egui::Panel::left("findings-list")
+            .resizable(true)
+            .default_size(560.0)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                self.findings_list(ui);
+            });
+        egui::ScrollArea::vertical()
+            .id_salt("finding-detail")
+            .auto_shrink(false)
+            .show(ui, |ui| self.finding_detail(ui));
+    }
+
+    fn findings_bar(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Severity");
+            let counts = self.findings.counts.unwrap_or_default();
+            let n = [
+                counts.critical,
+                counts.high,
+                counts.medium,
+                counts.low,
+                counts.info,
+            ];
+            for (i, sev) in SEVERITIES.iter().enumerate() {
+                let label = RichText::new(format!("{sev} ({})", n[i])).color(severity_color(sev));
+                changed |= ui.checkbox(&mut self.findings.show[i], label).changed();
+            }
+            ui.separator();
+            ui.strong("Status");
+            egui::ComboBox::from_id_salt("finding-status-filter")
+                .selected_text(STATUSES[self.findings.status].1)
+                .show_ui(ui, |ui| {
+                    for (i, (_, label)) in STATUSES.iter().enumerate() {
+                        changed |= ui
+                            .selectable_value(&mut self.findings.status, i, *label)
+                            .changed();
+                    }
+                });
+            if ui.button("Refresh").clicked() {
+                changed = true;
+            }
+            ui.separator();
+            if ui
+                .button("Rescan flows")
+                .on_hover_text(
+                    "Run the enabled checks over every stored flow again (findings are not duplicated)",
+                )
+                .clicked()
+            {
+                self.log.info("rescanning stored flows…");
+                self.backend.rescan_passive(true);
+            }
+            if let Some(p) = &self.findings.passive {
+                ui.label(
+                    RichText::new(format!(
+                        "{} of {} checks enabled · since the daemon started: {} flows scanned, {} skipped",
+                        p.checks_enabled, p.checks_total, p.scanned, p.skipped
+                    ))
+                    .weak(),
+                )
+                .on_hover_text(
+                    "Live scanning of recorded flows. Skipped: refused (no response) or out of scope. Rescans are not counted here.",
+                );
+                if p.dropped > 0 {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} flows not scanned (queue full): rescan",
+                            p.dropped
+                        ))
+                        .color(RED),
+                    );
+                }
+            }
+        });
+        if changed {
+            self.findings.selected = None;
+            self.findings.detail = None;
+            self.findings_reload();
+        }
+    }
+
+    fn findings_list(&mut self, ui: &mut egui::Ui) {
+        let mut pick = None;
+        let scroll = std::mem::take(&mut self.findings.scroll_to_selected);
+        egui::ScrollArea::vertical()
+            .id_salt("findings-scroll")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                if self.findings.list.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "No findings match. Passive checks run on every in-scope flow the proxy records.",
+                        )
+                        .weak(),
+                    );
+                }
+                for f in &self.findings.list {
+                    let selected = Some(f.id) == self.findings.selected;
+                    let r = ui
+                        .horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{:<8}", f.severity))
+                                    .monospace()
+                                    .strong()
+                                    .color(severity_color(&f.severity)),
+                            );
+                            let mut text = format!("#{} {}", f.id, f.title);
+                            if f.occurrences > 1 {
+                                text.push_str(&format!(" ×{}", f.occurrences));
+                            }
+                            let mut rt = RichText::new(text);
+                            if matches!(f.status.as_str(), "false_positive" | "fixed") {
+                                rt = rt.weak().strikethrough();
+                            }
+                            let resp = ui
+                                .selectable_label(selected, rt)
+                                .on_hover_text(format!("{} · {}", f.url, status_label(&f.status)));
+                            ui.label(RichText::new(format!("{}{}", f.host, f.path)).weak());
+                            resp
+                        })
+                        .inner;
+                    if r.clicked() {
+                        pick = Some(f.id);
+                    }
+                    if selected && scroll {
+                        r.scroll_to_me(None);
+                    }
+                }
+            });
+        if let Some(id) = pick {
+            self.select_finding(id);
+        }
+    }
+
+    fn finding_detail(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.findings.selected else {
+            ui.label(RichText::new("Select a finding.").weak());
+            return;
+        };
+        let Some(d) = self.findings.detail.clone() else {
+            ui.spinner();
+            return;
+        };
+        let Some(f) = d.finding else { return };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(f.severity.to_uppercase())
+                    .strong()
+                    .color(severity_color(&f.severity)),
+            );
+            ui.heading(format!("#{id} {}", f.title));
+        });
+        egui::Grid::new("finding-meta")
+            .num_columns(2)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                let mut row = |k: &str, v: String| {
+                    ui.label(RichText::new(k).strong());
+                    ui.label(v);
+                    ui.end_row();
+                };
+                row("URL", f.url.clone());
+                if let Some(p) = &f.param {
+                    row("Parameter", p.clone());
+                }
+                row(
+                    "Check",
+                    format!(
+                        "{} (confidence {}, one finding per {})",
+                        f.check_id, f.confidence, f.dedup
+                    ),
+                );
+                row(
+                    "Seen",
+                    format!(
+                        "{} flow{} · first {} UTC · last update {} UTC",
+                        f.occurrences,
+                        if f.occurrences == 1 { "" } else { "s" },
+                        state::clock(f.created_ms),
+                        state::clock(f.updated_ms)
+                    ),
+                );
+                let mut status = status_label(&f.status).to_string();
+                if let Some(by) = &f.status_by {
+                    status.push_str(&format!(" (by {by}"));
+                    if let Some(ms) = f.status_ms {
+                        status.push_str(&format!(", {} UTC", state::clock(ms)));
+                    }
+                    status.push(')');
+                }
+                if let Some(n) = &f.status_note {
+                    status.push_str(&format!(": {n}"));
+                }
+                row("Status", status);
+            });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (status, label, color) in [
+                ("confirmed", "Confirm", GREEN),
+                ("false_positive", "False positive", Color32::GRAY),
+                ("fixed", "Fixed", BLUE),
+                ("open", "Reopen", AMBER),
+            ] {
+                if ui
+                    .add_enabled(
+                        f.status != status,
+                        egui::Button::new(RichText::new(label).color(color)),
+                    )
+                    .clicked()
+                {
+                    self.set_selected_status(status);
+                }
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.findings.note)
+                    .id_salt("finding-note")
+                    .desired_width(320.0)
+                    .hint_text("note (why; kept in the audit log)"),
+            );
+        });
+        ui.separator();
+        ui.label(&f.description);
+        ui.add_space(6.0);
+        if let Some(e) = &f.evidence {
+            ui.horizontal(|ui| {
+                ui.strong("Evidence");
+                let range = match (e.start, e.end) {
+                    (Some(a), Some(b)) => format!(", bytes {a}–{b}"),
+                    _ => String::new(),
+                };
+                ui.label(
+                    RichText::new(format!("in the {}{range}", e.location.replace('_', " "))).weak(),
+                );
+                if let Some(flow) = e.flow_id
+                    && ui.link(format!("Open flow #{flow} in History")).clicked()
+                {
+                    self.open_flow(flow);
+                }
+            });
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(&e.excerpt).monospace());
+            });
+        }
+        ui.add_space(6.0);
+        ui.strong("Remediation");
+        ui.label(&f.remediation);
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!(
+                "Flows ({}{})",
+                d.occurrences.len(),
+                if (d.occurrences.len() as u64) < f.occurrences {
+                    format!(" newest of {}", f.occurrences)
+                } else {
+                    String::new()
+                }
+            ));
+            for o in &d.occurrences {
+                if ui.link(format!("#{}", o.flow_id)).clicked() {
+                    self.open_flow(o.flow_id);
+                }
+            }
+        });
+    }
+
+    fn open_flow(&mut self, id: i64) {
+        self.view = View::History;
+        self.select_flow(id);
+        self.scroll_to_selected = true;
+    }
+}
