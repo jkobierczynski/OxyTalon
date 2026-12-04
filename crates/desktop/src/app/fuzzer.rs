@@ -495,7 +495,7 @@ impl Default for FuzzerUi {
             mode: Mode::Fuzz,
             tab: Tab::Setup,
             form: Form::default(),
-            editor: ByteEditor::new("fuzz-base", false),
+            editor: ByteEditor::new("fuzz-base", false).with_section_signs(),
             base_label: String::new(),
             session_pick: None,
             flow_input: String::new(),

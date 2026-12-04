@@ -723,6 +723,31 @@ impl Backend {
         });
     }
 
+    /// A replay session from raw request bytes and a target such as
+    /// `https://host:443` (the Intercept view's "Send to Replay").
+    pub fn create_replay_raw(&self, url: String, request: Vec<u8>, http_version: String) {
+        self.call("CreateReplaySession", move |mut c| async move {
+            let r = c
+                .create_replay_session(pb::CreateReplaySessionRequest {
+                    name: String::new(),
+                    source: Some(pb::create_replay_session_request::Source::Raw(
+                        pb::RawReplaySource {
+                            url,
+                            request,
+                            sni: None,
+                            http_version: Some(http_version),
+                        },
+                    )),
+                })
+                .await?;
+            let s = r
+                .into_inner()
+                .session
+                .ok_or_else(|| ApiError::local("no session in reply"))?;
+            Ok(Reply::ReplayCreated(s))
+        });
+    }
+
     pub fn get_replay(&self, id: i64) {
         self.call("GetReplaySession", move |mut c| async move {
             let r = c
