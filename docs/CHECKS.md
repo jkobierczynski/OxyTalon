@@ -93,7 +93,7 @@ Checks without a ZAP rule (—) are OxyTalon's own. Where an OxyTalon check exis
 
 Active rules send attack variants of a recorded request, one insertion point at a time (query, form, JSON, multipart and XML values by default; path segments, cookies, chosen headers and parameter names on request), and raise a finding from what comes back. They run only as `active_scan` jobs (`oxytalon active scan`, MCP `active_scan_start`, the desktop's **Active scan…**), through the scope-checked connector, never following redirects. `oxytalon active rules` shows the same list.
 
-The rules are ports of ZAP's active scan rules (the `ascanrules` add-on of [zap-extensions](https://github.com/zaproxy/zap-extensions), Apache License 2.0) by way of brainproxy (Apache License 2.0). Their findings have source `active` and keep ZAP's alert id, CWE and WASC, plus the insertion point and the payload. **Strength** (low, medium, high, insane) sets how many payloads a rule tries; **threshold** (low, medium, high) the confidence a finding needs to be reported. A finding is the same finding when rule, host, path and insertion point match. **Intrusive** rules (state-changing or heavy) are off unless the policy opts in.
+The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBeta`, `ascanrulesAlpha` and `soap` add-ons of [zap-extensions](https://github.com/zaproxy/zap-extensions), and the JWT rule from the SasanLabs JWT add-on, Apache License 2.0) by way of brainproxy (Apache License 2.0); the host-header and GraphQL rules are brainproxy's own. Their findings have source `active` and keep ZAP's alert id, CWE and WASC, plus the insertion point and the payload. **Strength** (low, medium, high, insane) sets how many payloads a rule tries; **threshold** (low, medium, high) the confidence a finding needs to be reported. A finding is the same finding when rule, host, path and insertion point match. **Intrusive** rules (state-changing or heavy) are off unless the policy opts in.
 
 | Rule | ZAP rule | CWE | WASC | Category | Severity | Intrusive | What it does |
 |---|---|---|---|---|---|---|---|
@@ -153,3 +153,32 @@ The rules are ports of ZAP's active scan rules (the `ascanrules` add-on of [zap-
 | `active/jwt` | 40036 | 347 | 0 | misconfiguration | high, medium, high | yes | Finds a JSON Web Token in the request, cracks an HS256 signature offline against a common-secret list, then forges tokens (flipped signature, stripped signature, alg:none, past-expiry, kid path traversal) and reports each the server accepts in place of the real token. Intrusive. |
 | `active/host-header` | 100010 | 644 | 0 | misconfiguration | medium | no | Resends the page with a made-up .invalid host in X-Forwarded-Host and other forwarding headers, a Forwarded header, an absolute-URI request line and a second Host header, and reports the made-up host coming back as the host of a URL the page builds (reflected host-header injection). Out-of-band routing-SSRF and password-reset poisoning are out of scope. |
 | `active/graphql` | 100012 | 200 | 13 | misconfiguration | low | no | On a GraphQL endpoint, sends read-only __typename/__schema probes and reports introspection enabled, field "Did you mean" suggestions, array and alias batching, and queries accepted over GET or a simple (form/text) POST a browser can forge cross-site. |
+
+## ZAP active rules not ported
+
+| ZAP rule | Add-on | Why |
+|---|---|---|
+| 90037 (CommandInjectionTimingScanRule) | ascanrules | Time-based blind OS command injection; the engine's command-injection rule (90020) covers the error/echo path, the timing variant is not ported yet. |
+| 40040 (CorsScanRule) | ascanrulesBeta | Ported separately by the parent engine thread (follow-up PR). |
+| 20016 (CrossDomainScanRule) | ascanrulesBeta | Cross-domain policy (crossdomain.xml / clientaccesspolicy.xml) misconfiguration; not ported yet. |
+| 20012 (CsrfTokenScanRule) | ascanrulesBeta | Anti-CSRF token checks need form/session handling the active engine does not have yet. |
+| 40044 (ExponentialEntityExpansionScanRule) | ascanrules | Denial-of-service (billion-laughs entity expansion); out of scope, OxyTalon does not send DoS payloads. |
+| 40038 (ForbiddenBypassScanRule) | ascanrulesBeta | Ported separately by the parent engine thread (follow-up PR). |
+| 20015 (HeartBleedActiveScanRule) | ascanrules | Needs a raw TLS heartbeat exchange below the HTTP connector; out of scope. |
+| 10107 (HttPoxyScanRule) | ascanrulesBeta | httpoxy needs an out-of-band (OAST) listener; out of scope. |
+| 10106 (HttpOnlySiteScanRule) | ascanrules | Probes the site over plain HTTP by switching scheme; needs a scheme-switching probe the active engine interface does not offer yet. |
+| 10047 (HttpsAsHttpScanRule) | ascanrules | Same scheme-switch requirement as HttpOnlySite (10106). |
+| 30003 (IntegerOverflowScanRule) | ascanrulesBeta | C/C++ integer overflow via crafted values; not ported yet. |
+| 40043 (Log4ShellScanRule) | ascanrules | Log4Shell JNDI callback needs an out-of-band (OAST) listener; out of scope. |
+| 40031 (OutOfBandXssScanRule) | ascanrulesBeta | Out-of-band XSS needs an OAST listener; out of scope. |
+| 40025 (ProxyDisclosureScanRule) | ascanrulesBeta | Forward/reverse proxy disclosure via TRACE and Max-Forwards; not ported yet. |
+| 40048 (React2ShellScanRule) | ascanrules | Newer React/Next SSR RCE rule; not ported yet. |
+| 40013 (SessionFixationScanRule) | ascanrulesBeta | Needs a logged-in scan session (login configuration) the active engine lacks. |
+| 10048 (ShellShockScanRule) | ascanrules | Ported separately by the parent engine thread (follow-up PR). |
+| 43 (SourceCodeDisclosureFileInclusionScanRule) | ascanrulesBeta | Source disclosure via local file inclusion; not ported yet. |
+| 10045 (SourceCodeDisclosureWebInfScanRule) | ascanrules | WEB-INF Java class/source disclosure and decompile; not ported yet. |
+| 40046 (SsrfScanRule) | ascanrulesBeta | Server-side request forgery needs an out-of-band (OAST) listener; out of scope. |
+| 40047 (Text4ShellScanRule) | ascanrulesBeta | Text4Shell needs an out-of-band (OAST) listener; out of scope. |
+| 40023 (UsernameEnumerationScanRule) | ascanrulesBeta | Needs a login form and a known/unknown user pair (auth configuration) the active engine lacks. |
+| 90030 (WSDLFilePassiveScanRule) | soap | Passive WSDL file disclosure rule, outside the active-scan scope ported here. |
+| 40039 (WebCacheDeceptionScanRule) | ascanrulesAlpha | Web cache deception; not ported yet. |

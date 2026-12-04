@@ -24,6 +24,17 @@ fn read(rel: &str) -> String {
         .replace("\r\n", "\n")
 }
 
+/// The passive add-ons. `zap-sync.json` also tracks the active add-ons
+/// (`ascanrules`, `ascanrulesBeta`, `ascanrulesAlpha`, `soap`), validated by
+/// `crates/active`; this passive catalog ignores those.
+const PASSIVE_ADDONS: &[&str] = &["pscanrules", "pscanrulesBeta", "retire"];
+
+fn in_passive_addon(r: &Value) -> bool {
+    r["addon"]
+        .as_str()
+        .is_some_and(|a| PASSIVE_ADDONS.contains(&a))
+}
+
 fn sync() -> Value {
     serde_json::from_str(&read("zap-sync.json")).expect("zap-sync.json is JSON")
 }
@@ -31,7 +42,8 @@ fn sync() -> Value {
 #[test]
 fn zap_sync_lists_every_port_and_nothing_else() {
     let sync = sync();
-    let rules = sync["rules"].as_array().expect("rules");
+    let all_rules = sync["rules"].as_array().expect("rules");
+    let rules: Vec<&Value> = all_rules.iter().filter(|r| in_passive_addon(r)).collect();
     let addons = sync["addons"].as_object().expect("addons");
 
     // plugin id -> check id, from the ports table and from zap-sync.json.
@@ -41,6 +53,7 @@ fn zap_sync_lists_every_port_and_nothing_else() {
         .collect();
     let listed: BTreeMap<u64, &str> = rules
         .iter()
+        .copied()
         .map(|r| {
             (
                 r["plugin_id"].as_u64().expect("plugin_id"),
@@ -57,7 +70,7 @@ fn zap_sync_lists_every_port_and_nothing_else() {
         "rules::all() vs zap-sync.json"
     );
 
-    for r in rules {
+    for r in rules.iter().copied() {
         let class = r["class"].as_str().expect("class");
         let addon = r["addon"].as_str().expect("addon");
         let java = addons[addon]["java"].as_str().expect("addon java dir");
@@ -89,7 +102,7 @@ fn zap_sync_lists_every_port_and_nothing_else() {
     }
 
     let skipped = sync["skipped"].as_object().expect("skipped");
-    for (class, s) in skipped {
+    for (class, s) in skipped.iter().filter(|(_, s)| in_passive_addon(s)) {
         assert!(
             s["reason"].as_str().is_some_and(|r| !r.is_empty()),
             "{class}: skipped without a reason"
@@ -195,7 +208,12 @@ fn checks_md() -> String {
          ## ZAP rules not ported\n\n\
          | ZAP rule | Add-on | Why |\n|---|---|---|\n",
     );
-    for (class, s) in sync["skipped"].as_object().expect("skipped") {
+    for (class, s) in sync["skipped"]
+        .as_object()
+        .expect("skipped")
+        .iter()
+        .filter(|(_, s)| in_passive_addon(s))
+    {
         writeln!(
             md,
             "| {} ({class}) | {} | {} |",

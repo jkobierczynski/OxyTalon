@@ -257,9 +257,11 @@ fn active_md() -> String {
          run only as `active_scan` jobs (`oxytalon active scan`, MCP `active_scan_start`, the \
          desktop's **Active scan…**), through the scope-checked connector, never following \
          redirects. `oxytalon active rules` shows the same list.\n\n\
-         The rules are ports of ZAP's active scan rules (the `ascanrules` add-on of \
-         [zap-extensions](https://github.com/zaproxy/zap-extensions), Apache License 2.0) by way \
-         of brainproxy (Apache License 2.0). Their findings have source `active` and keep ZAP's \
+         The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBeta`, \
+         `ascanrulesAlpha` and `soap` add-ons of \
+         [zap-extensions](https://github.com/zaproxy/zap-extensions), and the JWT rule from the \
+         SasanLabs JWT add-on, Apache License 2.0) by way of brainproxy (Apache License 2.0); the \
+         host-header and GraphQL rules are brainproxy's own. Their findings have source `active` and keep ZAP's \
          alert id, CWE and WASC, plus the insertion point and the payload. **Strength** (low, \
          medium, high, insane) sets how many payloads a rule tries; **threshold** (low, medium, \
          high) the confidence a finding needs to be reported. A finding is the same finding when \
@@ -287,6 +289,35 @@ fn active_md() -> String {
             sev.join(", "),
             if r.intrusive() { "yes" } else { "no" },
             cell(doc)
+        )
+        .unwrap();
+    }
+
+    // ZAP active rules in the tracked add-ons that OxyTalon does not port, from
+    // zap-sync.json's `skipped` (filtered to the active add-ons).
+    const ACTIVE_ADDONS: &[&str] = &["ascanrules", "ascanrulesBeta", "ascanrulesAlpha", "soap"];
+    let sync: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(repo_root().join("zap-sync.json")).unwrap())
+            .unwrap();
+    let mut skipped: Vec<(&str, &serde_json::Value)> = sync["skipped"]
+        .as_object()
+        .expect("skipped")
+        .iter()
+        .filter(|(_, s)| ACTIVE_ADDONS.contains(&s["addon"].as_str().unwrap_or("")))
+        .map(|(c, s)| (c.as_str(), s))
+        .collect();
+    skipped.sort_by_key(|(c, _)| *c);
+    md.push_str(
+        "\n## ZAP active rules not ported\n\n\
+         | ZAP rule | Add-on | Why |\n|---|---|---|\n",
+    );
+    for (class, s) in skipped {
+        writeln!(
+            md,
+            "| {} ({class}) | {} | {} |",
+            s["plugin_id"],
+            s["addon"].as_str().unwrap_or_default(),
+            cell(s["reason"].as_str().unwrap_or_default())
         )
         .unwrap();
     }
