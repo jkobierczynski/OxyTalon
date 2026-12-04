@@ -3,6 +3,7 @@
 //! Each file names the ZAP class it came from.
 
 pub mod code;
+pub mod command_injection_timing;
 pub mod crlf;
 pub mod expression_language;
 pub mod hql;

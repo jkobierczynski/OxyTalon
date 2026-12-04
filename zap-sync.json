@@ -1019,6 +1019,21 @@
       ]
     },
     {
+      "class": "CommandInjectionTimingScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 90037,
+      "check": "active/command-injection-timing",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/CommandInjectionTimingScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.commandinjectiontiming."
+      ],
+      "ours": [
+        "crates/active/src/rules/injection/command_injection_timing.rs"
+      ]
+    },
+    {
       "class": "CodeInjectionScanRule",
       "addon": "ascanrules",
       "plugin_id": 90019,
@@ -1848,11 +1863,6 @@
       "addon": "pscanrules",
       "plugin_id": 10116,
       "reason": "Reports an out-of-date ZAP installation, which OxyTalon is not."
-    },
-    "CommandInjectionTimingScanRule": {
-      "addon": "ascanrules",
-      "plugin_id": 90037,
-      "reason": "Time-based blind OS command injection; the engine's command-injection rule (90020) covers the error/echo path, the timing variant is not ported yet."
     },
     "ExponentialEntityExpansionScanRule": {
       "addon": "ascanrules",
