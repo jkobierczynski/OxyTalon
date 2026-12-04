@@ -448,7 +448,7 @@ pub fn guess(input: &[u8]) -> Option<Guess> {
         .filter(|c| !c.is_ascii_whitespace())
         .collect();
     if compact.len() >= 4
-        && compact.len() % 2 == 0
+        && compact.len().is_multiple_of(2)
         && compact.iter().all(u8::is_ascii_hexdigit)
         && compact.iter().any(u8::is_ascii_digit)
         && let Some(o) = ok(Codec::Hex)
@@ -465,7 +465,7 @@ pub fn guess(input: &[u8]) -> Option<Guess> {
             let looks = readable(&o.bytes) || known_format(&o.bytes);
             // A long, well-formed base64 string is base64 even when it
             // holds binary; a short word like "test" is not.
-            let long = compact.len() >= 16 && (url || compact.len() % 4 == 0);
+            let long = compact.len() >= 16 && (url || compact.len().is_multiple_of(4));
             if looks || long {
                 return g(
                     codec,

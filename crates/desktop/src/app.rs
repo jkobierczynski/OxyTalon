@@ -18,8 +18,11 @@ use crate::state::{
 };
 
 mod agent;
+pub mod decoder;
 mod findings;
 pub mod fuzzer;
+mod scope;
+mod sitemap;
 
 const ROW_H: f32 = 20.0;
 const RED: Color32 = Color32::from_rgb(235, 90, 80);
@@ -36,6 +39,8 @@ pub enum View {
     Agent,
     Findings,
     Fuzzer,
+    SiteMap,
+    Decoder,
 }
 
 impl View {
@@ -48,6 +53,8 @@ impl View {
             "agent" => View::Agent,
             "findings" => View::Findings,
             "fuzzer" => View::Fuzzer,
+            "sitemap" | "site-map" => View::SiteMap,
+            "decoder" => View::Decoder,
             _ => return None,
         })
     }
@@ -226,6 +233,9 @@ pub struct App {
     // Findings.
     findings: findings::FindingsUi,
     fuzzer: fuzzer::FuzzerUi,
+    scope: scope::ScopeUi,
+    sitemap: sitemap::SiteMapUi,
+    decoder: decoder::DecoderUi,
 }
 
 impl App {
@@ -268,7 +278,7 @@ impl App {
             detail_original: false,
             detail_decoded: false,
             detail_offset: 0,
-            detail_view: ByteEditor::new("detail", true),
+            detail_view: ByteEditor::new("detail", true).with_decoder_button(),
             detail_key: None,
             scroll_to_selected: false,
             queue: InterceptQueue::default(),
@@ -277,18 +287,18 @@ impl App {
             icpt_responses: false,
             held_selected: None,
             held_item: None,
-            held_editor: ByteEditor::new("held", false),
+            held_editor: ByteEditor::new("held", false).with_decoder_button(),
             held_update_cl: true,
             held_decoded: false,
             sessions: Vec::new(),
             replay_selected: None,
             replay: None,
-            replay_editor: ByteEditor::new("replay", false),
+            replay_editor: ByteEditor::new("replay", false).with_decoder_button(),
             replay_update_cl: true,
             replay_timeout_s: 30,
             replay_sending: false,
             replay_tab: ReplayTab::Response,
-            response_view: ByteEditor::new("replay-response", true),
+            response_view: ByteEditor::new("replay-response", true).with_decoder_button(),
             response_title: String::new(),
             response_shown: None,
             diff_a: String::new(),
@@ -300,6 +310,9 @@ impl App {
             agent: agent::AgentUi::default(),
             findings: findings::FindingsUi::default(),
             fuzzer: fuzzer::FuzzerUi::default(),
+            scope: scope::ScopeUi::default(),
+            sitemap: sitemap::SiteMapUi::default(),
+            decoder: decoder::DecoderUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -381,6 +394,8 @@ impl App {
         self.diff_rows.clear();
         self.agent = agent::AgentUi::default();
         self.findings = findings::FindingsUi::default();
+        self.scope = scope::ScopeUi::default();
+        self.sitemap_reset();
     }
 
     // ---- Messages from the backend ------------------------------------
@@ -418,6 +433,10 @@ impl App {
         self.agent_reload();
         self.findings_reload();
         self.fuzzer_reload();
+        self.scope_changed();
+        if self.view == View::SiteMap {
+            self.sitemap_reload();
+        }
     }
 
     fn on_event(&mut self, e: pb::Event) {
@@ -425,6 +444,7 @@ impl App {
         let Some(kind) = e.kind else { return };
         self.agent_event(&e.actor, &kind);
         self.findings_event(&kind);
+        self.sitemap_event(&kind);
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
             K::InterceptHeld(h) => {
@@ -474,7 +494,8 @@ impl App {
                 self.backend.status();
             }
             K::EngagementOpened(_) | K::WorkingScopeChanged(_) | K::SystemScopeChanged(_) => {
-                self.backend.status()
+                self.backend.status();
+                self.scope_changed();
             }
             K::ShuttingDown(_) => self.log.info("the daemon is shutting down"),
             K::Lagged(l) => {
@@ -496,7 +517,10 @@ impl App {
 
     fn on_reply(&mut self, r: Reply) {
         match r {
-            Reply::Status(s) => self.status = Some(s),
+            Reply::Status(s) => {
+                self.status = Some(s);
+                self.scope_on_status();
+            }
             Reply::Proxy(p) => {
                 if p.running {
                     self.listen_input = p.listen.clone();
@@ -658,6 +682,10 @@ impl App {
                 self.project = Some(e.clone());
                 self.backend.open(e, true);
             }
+            r @ (Reply::ScopeChecked(_)
+            | Reply::WorkingScopeSet(_)
+            | Reply::EngagementOpened(_)) => self.scope_reply(r),
+            r @ Reply::SiteMap(..) => self.sitemap_reply(r),
             r @ (Reply::Approvals(_)
             | Reply::Approval(_)
             | Reply::Decided(_)
@@ -686,6 +714,7 @@ impl App {
             self.backend.list_replay();
         }
         self.agent_error(op);
+        self.scope_error(op, &err);
         if self.fuzzer_error(op, &err) {
             return;
         }
@@ -797,6 +826,8 @@ impl App {
             (Key::Num5, View::Agent),
             (Key::Num6, View::Findings),
             (Key::Num7, View::Fuzzer),
+            (Key::Num8, View::SiteMap),
+            (Key::Num9, View::Decoder),
         ] {
             if pressed(cmd(k)) {
                 self.view = v;
@@ -884,7 +915,7 @@ impl App {
             View::Project => {}
             View::Agent => self.agent_shortcuts(ctx),
             View::Findings => self.findings_shortcuts(ctx),
-            View::Fuzzer => {}
+            View::Fuzzer | View::SiteMap | View::Decoder => {}
         }
     }
 
@@ -919,6 +950,10 @@ impl App {
             let fuzzer_label = self.fuzzer_tab_label();
             ui.selectable_value(&mut self.view, View::Fuzzer, fuzzer_label)
                 .on_hover_text("Fuzz and race jobs (Ctrl+7)");
+            ui.selectable_value(&mut self.view, View::SiteMap, "Site map")
+                .on_hover_text("Hosts and paths seen in the traffic (Ctrl+8)");
+            ui.selectable_value(&mut self.view, View::Decoder, "Decoder")
+                .on_hover_text("Decode, encode and hash bytes, step by step (Ctrl+9)");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = match &self.conn {
                     ConnState::Idle => (Color32::GRAY, "no project".to_string()),
@@ -1017,7 +1052,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new("⌨ Shortcuts").weak()).on_hover_text(
-                    "Ctrl+1 to Ctrl+7: views\n\
+                    "Ctrl+1 to Ctrl+9: views\n\
                      Ctrl+F: focus the filter\n\
                      Ctrl+I: intercept on/off\n\
                      Intercept: Ctrl+Enter forward (edited bytes if changed), \
@@ -1206,17 +1241,12 @@ impl App {
                     Some(e) => ui.label(
                         RichText::new(format!("#{} {} (by {}, opened {} UTC)", e.id, e.name, e.created_by, state::clock(e.created_ms))).strong(),
                     ),
-                    None => ui.label(RichText::new("none: nothing is in scope until an engagement is opened (`oxytalon engagement new`)").color(AMBER)),
+                    None => ui.label(RichText::new("none: nothing is in scope until an engagement is opened (Open an engagement…, below)").color(AMBER)),
                 };
                 ui.end_row();
             });
             ui.separator();
-            ui.heading("Scope (read-only)");
-            if let Some(sc) = &s.scope {
-                scope_layer(ui, "System", Some(&sc.system_state), &sc.system_error, sc.system.as_ref());
-                scope_layer(ui, "Engagement", None, "", sc.engagement.as_ref());
-                scope_layer(ui, "Working", None, "", sc.working.as_ref());
-            }
+            self.scope_section(ui);
             ui.separator();
             ui.heading("Proxy");
             ui.horizontal(|ui| {
@@ -1571,9 +1601,11 @@ impl App {
                 if resp.clicked() {
                     clicked = Some(row.id);
                 }
-                if let Some(e) = &row.error {
-                    resp.on_hover_text(format!("error: {e}"));
-                }
+                let resp = match &row.error {
+                    Some(e) => resp.on_hover_text(format!("error: {e}")),
+                    None => resp,
+                };
+                let menu = (row.id, row.host.clone(), row.port);
                 let mut x = rect.left();
                 for (c, (col, _, _)) in COLS.iter().enumerate() {
                     let cellr = Rect::from_min_size(
@@ -1593,6 +1625,15 @@ impl App {
                     );
                     x += widths[c];
                 }
+                let (id, host, port) = menu;
+                resp.context_menu(|ui| {
+                    if ui.button(format!("Send #{id} to Replay")).clicked() {
+                        self.backend.create_replay(id);
+                        ui.close();
+                    }
+                    ui.separator();
+                    self.scope_menu(ui, &host, u16::try_from(port).unwrap_or(0));
+                });
             }
         });
         ui.ctx().data_mut(|d| {
@@ -1665,6 +1706,13 @@ impl App {
                 );
             }
         });
+        if f.error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("out of scope"))
+        {
+            let port = u16::try_from(f.port).unwrap_or(0);
+            self.scope_actions(ui, &f.host, port);
+        }
         let has_orig = f.original_request.is_some() || f.original_response.is_some();
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.detail_side, Side::Request, "Request");
@@ -2449,6 +2497,7 @@ impl eframe::App for App {
         }
         self.shortcuts(&ctx);
         self.findings_tick(&ctx);
+        self.sitemap_tick(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -2459,7 +2508,11 @@ impl eframe::App for App {
             View::Agent => self.agent_view(ui),
             View::Findings => self.findings_view(ui),
             View::Fuzzer => self.fuzzer_view(ui),
+            View::SiteMap => self.sitemap_view(ui),
+            View::Decoder => self.decoder_view(ui),
         });
+        self.decoder_pickup();
+        self.engagement_dialog(&ctx);
         if self.show_log {
             self.log_window(&ctx);
         }

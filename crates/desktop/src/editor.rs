@@ -80,6 +80,11 @@ pub struct ByteEditor {
     /// the drawing changes: the bytes, the cursor (still one step per byte)
     /// and the hex pane stay exact.
     pub section_signs: bool,
+    /// Show a "→ Decoder" button (see [`ByteEditor::take_to_decoder`]).
+    pub decoder_button: bool,
+    /// The selection (or everything) and its range, when that button was
+    /// pressed.
+    to_decoder: Option<(Vec<u8>, Range<usize>)>,
 }
 
 impl ByteEditor {
@@ -96,7 +101,32 @@ impl ByteEditor {
             enter_crlf: true,
             wrap: true,
             section_signs: false,
+            decoder_button: false,
+            to_decoder: None,
         }
+    }
+
+    /// Offer "→ Decoder" in the toolbar.
+    pub fn with_decoder_button(mut self) -> Self {
+        self.decoder_button = true;
+        self
+    }
+
+    /// The bytes sent to the Decoder since the last call, with their range.
+    pub fn take_to_decoder(&mut self) -> Option<(Vec<u8>, Range<usize>)> {
+        self.to_decoder.take()
+    }
+
+    /// Put `with` in place of `range` and select it. Returns false when
+    /// read-only or the range is outside the bytes.
+    pub fn replace(&mut self, range: Range<usize>, with: &[u8]) -> bool {
+        if self.read_only || range.start > range.end || range.end > self.buf.len() {
+            return false;
+        }
+        self.buf.splice(range.clone(), with);
+        self.sel = range.start..range.start + with.len();
+        self.push_cursor = true;
+        true
     }
 
     /// Draw `§` markers as one symbol (see [`ByteEditor::section_signs`]).
@@ -203,6 +233,19 @@ impl ByteEditor {
                         self.revert();
                         changed = true;
                     }
+                }
+                if self.decoder_button
+                    && ui
+                        .button("→ Decoder")
+                        .on_hover_text("Send the selection (or everything) to the Decoder")
+                        .clicked()
+                {
+                    let range = if self.sel.is_empty() {
+                        0..self.buf.len()
+                    } else {
+                        self.sel.start.min(self.buf.len())..self.sel.end.min(self.buf.len())
+                    };
+                    self.to_decoder = Some((self.selected_bytes().to_vec(), range));
                 }
                 if ui
                     .button("Copy hex")

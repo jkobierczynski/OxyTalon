@@ -195,7 +195,7 @@ impl FlowReader {
         };
         let depth = q.depth.max(1);
         let host = q.host.as_deref().map(str::trim).filter(|h| !h.is_empty());
-        let host = host.map(|h| oxytalon_model::scope::normalize_host(h));
+        let host = host.map(oxytalon_model::scope::normalize_host);
         let prefix = norm_under(&q.under);
         let mut page = SiteMapPage::default();
         let first = self.level(
