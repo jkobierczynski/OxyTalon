@@ -919,27 +919,53 @@ pub fn learn_cookies(
     notes
 }
 
-/// Add the cookies of a request's `Cookie` header(s) to `jar` (host-only,
-/// path `/`), as a browser sent them.
+/// Take the cookies of a request's `Cookie` header(s) into `jar`, as a
+/// browser sent them: a cookie the jar would send to that URL under the
+/// same name gets the value (scripts change cookies too); others are added
+/// host-only with path `/`. Returns how many were taken.
 pub fn seed_from_request(
     jar: &mut CookieJar,
     request: &[u8],
     fallback_host: &str,
+    https: bool,
     now_ms: i64,
 ) -> usize {
-    let (host, _) = message::request_host_path(request, fallback_host);
+    let (host, path) = message::request_host_path(request, fallback_host);
     let m = Message::parse(request);
     let mut n = 0;
     for h in m.headers_named("cookie") {
         let v = String::from_utf8_lossy(&request[h.value]).into_owned();
         for pair in v.split(';') {
-            if let Some((k, val)) = pair.split_once('=') {
-                let k = k.trim();
-                if !k.is_empty() {
-                    jar.seed(k, val.trim(), &host, now_ms);
-                    n += 1;
-                }
+            let Some((k, val)) = pair.split_once('=') else {
+                continue;
+            };
+            let (k, val) = (k.trim(), val.trim());
+            if k.is_empty() {
+                continue;
             }
+            let url = CookieUrl {
+                host: &host,
+                path: &path,
+                https,
+            };
+            let existing = jar
+                .matching(&url, now_ms)
+                .into_iter()
+                .find(|c| c.name == k)
+                .map(|c| (c.domain.clone(), c.path.clone()));
+            match existing {
+                Some((d, p)) => {
+                    if let Some(c) = jar
+                        .cookies
+                        .iter_mut()
+                        .find(|c| c.name == k && c.domain == d && c.path == p)
+                    {
+                        c.value = val.to_string();
+                    }
+                }
+                None => jar.seed(k, val, &host, now_ms),
+            }
+            n += 1;
         }
     }
     n
@@ -1099,6 +1125,7 @@ mod tests {
             &mut st.jar,
             b"GET / HTTP/1.1\r\nHost: B.test\r\nCookie: a=1; b=2\r\n\r\n",
             "x",
+            false,
             now,
         );
         assert_eq!(n, 2);
@@ -1115,6 +1142,17 @@ mod tests {
                 .unwrap(),
             "a=1; b=2"
         );
+        // A cookie the jar already has (any path) is updated, not duplicated.
+        let n = seed_from_request(
+            &mut st.jar,
+            b"GET /x HTTP/1.1\r\nHost: lab.test\r\nCookie: session=S2\r\n\r\n",
+            "x",
+            true,
+            now,
+        );
+        assert_eq!(n, 1);
+        assert_eq!(st.jar.len(), 3);
+        assert_eq!(st.jar.cookies[0].value, "S2");
     }
 
     #[test]

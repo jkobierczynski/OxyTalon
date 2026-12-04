@@ -426,25 +426,38 @@ impl Store {
         flow_id: i64,
         result: &str,
     ) -> Result<(), Error> {
+        self.record_replay_send_with(actor, session, flow_id, result, None)
+    }
+
+    /// [`Self::record_replay_send`] with more audit arguments (the session
+    /// profile used and the flows its macros sent).
+    pub fn record_replay_send_with(
+        &mut self,
+        actor: &Origin,
+        session: &ReplaySession,
+        flow_id: i64,
+        result: &str,
+        extra: Option<&serde_json::Value>,
+    ) -> Result<(), Error> {
         let tx = self.conn.transaction().map_err(db_err)?;
         tx.execute(
             "INSERT INTO replay_sends (session_id, flow_id, sent_ms) VALUES (?1, ?2, ?3)",
             params![session.id, flow_id, now_ms()],
         )
         .map_err(db_err)?;
-        append_audit_tx(
-            &tx,
-            actor,
-            "replay.send",
-            &serde_json::json!({
-                "session_id": session.id,
-                "name": session.name,
-                "flow_id": flow_id,
-                "target": target_url(&session.target),
-                "http_version": session.target.http_version,
-            }),
-            result,
-        )?;
+        let mut args = serde_json::json!({
+            "session_id": session.id,
+            "name": session.name,
+            "flow_id": flow_id,
+            "target": target_url(&session.target),
+            "http_version": session.target.http_version,
+        });
+        if let Some(serde_json::Value::Object(m)) = extra {
+            for (k, v) in m {
+                args[k] = v.clone();
+            }
+        }
+        append_audit_tx(&tx, actor, "replay.send", &args, result)?;
         tx.commit().map_err(db_err)
     }
 }

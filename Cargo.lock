@@ -3087,6 +3087,7 @@ dependencies = [
  "oxytalon-proxy",
  "oxytalon-replay",
  "oxytalon-scan",
+ "oxytalon-session",
  "oxytalon-store",
  "oxytalon-winsec",
  "regex",

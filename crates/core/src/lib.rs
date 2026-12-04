@@ -21,6 +21,7 @@ pub mod jobs;
 pub mod proxy;
 pub mod replay;
 pub mod scan;
+pub mod session;
 
 pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};
 pub use oxytalon_http::DecodeInfo;
@@ -129,6 +130,10 @@ pub enum EventKind {
         refused: u64,
         errors: u64,
         message: Option<String>,
+    },
+    /// A session profile was created, changed or deleted.
+    SessionChanged {
+        name: String,
     },
     /// A flow was stored. Text fields are cut to [`oxytalon_store::SUMMARY_TEXT_MAX`] bytes.
     FlowRecorded {
@@ -331,6 +336,8 @@ pub struct Engine {
     jobs: Mutex<jobs::LiveJobs>,
     /// The passive scanner's queue, checks and counters.
     passive: scan::Passive,
+    /// Session profiles in use: live state and tracked hosts.
+    sessions: Mutex<session::Sessions>,
 }
 
 /// Read the system scope file. Absent is fine; present-but-unusable refuses all traffic.
@@ -479,7 +486,9 @@ impl Engine {
             agents: Mutex::new(agent::AgentState::new(agent_policy)),
             jobs: Mutex::new(jobs::LiveJobs::new()),
             passive: scan::Passive::new(disabled_checks),
+            sessions: Mutex::new(session::Sessions::default()),
         });
+        engine.load_session_tracking()?;
         scan::start(&engine)?;
         engine.store().append_audit(
             &Origin::System,
@@ -619,6 +628,7 @@ impl Engine {
     ) -> Result<oxytalon_model::FlowId, Error> {
         let id = self.store().insert_flow(&flow)?;
         self.after_hooks(id.0, &flow);
+        self.track_session_cookies(&flow);
         // After storage, off this thread: never slows the producer.
         self.passive.submit(id.0);
         let path = oxytalon_store::path_of(&flow.target).to_string();

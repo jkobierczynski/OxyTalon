@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::jobs::{FuzzSpec, JobOp, JobSource, RaceSpec};
+use crate::session::{MacroRun, SessionChange, SessionProfile, SessionSel, describe_use};
+use oxytalon_session::ProfileConfig;
 use crate::replay::{ReplaySendOptions, ReplaySendResult};
 use crate::{Engine, EventKind, HeldItem, InterceptSettings};
 use oxytalon_store::JobRecord;
@@ -241,14 +243,27 @@ pub enum Action {
         id: String,
         enabled: bool,
     },
+    /// Create, change or delete a session profile.
+    SessionChange {
+        profile: String,
+        change: SessionChange,
+    },
+    /// Run a session profile's macro now. When held, the profile's
+    /// definition is copied: the approved run sends what the person saw.
+    SessionMacroRun {
+        profile: String,
+        macro_name: String,
+        snapshot: Option<Box<ProfileConfig>>,
+    },
 }
 
 impl Action {
     pub fn class(&self) -> ActionClass {
         match self {
-            Action::ReplaySend { .. } | Action::FuzzStart(_) | Action::RaceStart(_) => {
-                ActionClass::Send
-            }
+            Action::ReplaySend { .. }
+            | Action::FuzzStart(_)
+            | Action::RaceStart(_)
+            | Action::SessionMacroRun { .. } => ActionClass::Send,
             Action::JobControl {
                 op: JobOp::Pause | JobOp::Cancel,
                 ..
@@ -284,6 +299,8 @@ impl Action {
             Action::FindingSetStatus { .. } => "finding.set_status",
             Action::CheckSet { enabled: true, .. } => "scan.check.enable",
             Action::CheckSet { .. } => "scan.check.disable",
+            Action::SessionChange { change, .. } => change.kind(),
+            Action::SessionMacroRun { .. } => "session.macro.run",
         }
     }
 }
@@ -308,6 +325,8 @@ pub enum Outcome {
     Job(Box<JobRecord>),
     Finding(Box<oxytalon_store::Finding>),
     Check(Box<crate::scan::CheckView>),
+    Session(Box<SessionProfile>),
+    MacroRun(Box<MacroRun>),
 }
 
 /// What [`Engine::perform`] did.
@@ -370,8 +389,13 @@ pub struct Approval {
     pub request: Option<Vec<u8>>,
     pub request_len: u64,
     /// Requests the action would send (a job's planned requests; 1 for a
-    /// replay send, 0 for changes). The budget counts them all.
+    /// replay send, 0 for changes), session macro requests included (at
+    /// most: an on-match macro and its retry are counted for every
+    /// request). The budget counts them all.
     pub cost: u64,
+    /// Further requests the action sends: a session profile's macro steps
+    /// (or the steps of a macro being added), in order.
+    pub extra_requests: Vec<ApprovalRequest>,
     pub state: ApprovalState,
     pub created_ms: i64,
     pub decided_ms: Option<i64>,
@@ -379,6 +403,18 @@ pub struct Approval {
     /// The rejection reason, shown to the agent.
     pub reason: Option<String>,
     pub outcome: Option<ApprovalOutcome>,
+}
+
+/// A further request an approval shows (a macro step).
+#[derive(Debug, Clone, Serialize)]
+pub struct ApprovalRequest {
+    /// `macro login (before) step 1`.
+    pub label: String,
+    /// `scheme://host:port HTTP/x`.
+    pub target: String,
+    #[serde(skip)]
+    pub request: Vec<u8>,
+    pub request_len: u64,
 }
 
 struct Entry {
@@ -452,6 +488,32 @@ impl AgentState {
             }
         }
     }
+}
+
+/// Copy a send's session profile definition into its selection (so an
+/// approved send runs the macros the person saw); returns it.
+fn snapshot_session(
+    engine: &Engine,
+    sel: &mut Option<SessionSel>,
+) -> Result<Option<ProfileConfig>, Error> {
+    let Some(sel) = sel else {
+        return Ok(None);
+    };
+    if let Some(c) = &sel.snapshot {
+        return Ok(Some((**c).clone()));
+    }
+    let (_, c) = engine.session_config(&sel.profile)?;
+    sel.snapshot = Some(Box::new(c.clone()));
+    Ok(Some(c))
+}
+
+/// A race runs its profile's before macros once.
+fn race_extra(c: &ProfileConfig) -> u64 {
+    c.macros
+        .iter()
+        .filter(|m| m.trigger.is_before())
+        .map(|m| m.steps.len() as u64)
+        .sum()
 }
 
 /// Load the stored policy (the default when none is stored).
@@ -655,16 +717,53 @@ impl Engine {
         let class = action.class();
         // Resolve job sources now: the cost and the approval need them, and
         // an approved job must send what the person saw.
+        // Session profiles are copied too: the macros the person sees are
+        // the ones that run, and the budget counts their requests.
         let cost = match &mut action {
             Action::FuzzStart(spec) => {
                 let (target, request) = self.resolve_job_source(&spec.source)?;
                 spec.source = JobSource::Resolved { target, request };
-                self.prepare_fuzz(spec)?.planned
+                let planned = self.prepare_fuzz(spec)?.planned;
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
             }
             Action::RaceStart(spec) => {
                 let (target, request) = self.resolve_job_source(&spec.source)?;
                 spec.source = JobSource::Resolved { target, request };
-                self.prepare_race(spec)?.requests.len() as u64
+                let n = self.prepare_race(spec)?.requests.len() as u64;
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| race_extra(&c));
+                n.saturating_add(extra)
+            }
+            Action::ReplaySend { opts, .. } => {
+                let extra = snapshot_session(self, &mut opts.session)?
+                    .map_or(0, |c| c.extra_requests(1));
+                1 + extra
+            }
+            Action::SessionMacroRun {
+                profile,
+                macro_name,
+                snapshot,
+            } => {
+                let (_, c) = self.session_config(profile)?;
+                let steps = c
+                    .macros
+                    .iter()
+                    .find(|m| &m.name == macro_name)
+                    .map(|m| m.steps.len() as u64)
+                    .ok_or_else(|| {
+                        Error::new(
+                            ErrorCode::NotFound,
+                            format!("session profile {profile:?} has no macro {macro_name:?}"),
+                        )
+                    })?;
+                *snapshot = Some(Box::new(c));
+                steps
+            }
+            Action::SessionChange { change, .. } => {
+                self.resolve_session_change(change)?;
+                0
             }
             _ if class == ActionClass::Send => 1,
             _ => 0,
@@ -710,7 +809,19 @@ impl Engine {
     fn describe(&self, actor: &Origin, action: &Action) -> Result<Approval, Error> {
         let mut target = None;
         let mut request = None;
-        let (summary, args) = match action {
+        let mut extra_requests = Vec::new();
+        let session = match action {
+            Action::ReplaySend { opts, .. } => opts.session.as_ref(),
+            Action::FuzzStart(spec) => spec.session.as_ref(),
+            Action::RaceStart(spec) => spec.session.as_ref(),
+            _ => None,
+        };
+        let session_info = session.and_then(|sel| {
+            sel.snapshot
+                .as_ref()
+                .map(|c| describe_use(&sel.profile, c))
+        });
+        let (mut summary, mut args) = match action {
             Action::ReplaySend { opts, snapshot, .. } => {
                 let s = snapshot.as_ref().expect("snapshot taken before describing");
                 let t = &s.target;
@@ -897,7 +1008,100 @@ impl Engine {
                 ),
                 serde_json::json!({ "check": id, "enabled": enabled }),
             ),
+            Action::SessionChange { profile, change } => {
+                if let SessionChange::AddMacro { steps, .. } = change {
+                    for (i, s) in steps.iter().enumerate() {
+                        if let JobSource::Resolved { target: t, request: r } = s {
+                            extra_requests.push(ApprovalRequest {
+                                label: format!("macro step {}", i + 1),
+                                target: format!(
+                                    "{}://{}:{} {}",
+                                    t.scheme.as_str(),
+                                    t.host,
+                                    t.port,
+                                    t.http_version.as_str()
+                                ),
+                                request_len: r.len() as u64,
+                                request: r.clone(),
+                            });
+                        }
+                    }
+                }
+                let args = match change {
+                    SessionChange::AddRule(r) => serde_json::json!({ "rule": r }),
+                    SessionChange::SetVariable { name, value } => {
+                        serde_json::json!({ "variable": name, "set": value.is_some() })
+                    }
+                    SessionChange::SetTracking(h) => serde_json::json!({ "hosts": h }),
+                    SessionChange::AddMacro {
+                        name,
+                        trigger,
+                        extract,
+                        ..
+                    } => serde_json::json!({
+                        "macro": name,
+                        "trigger": trigger.text(),
+                        "extract": extract.iter().map(|r| r.spec()).collect::<Vec<_>>(),
+                    }),
+                    SessionChange::RemoveRule(id) => serde_json::json!({ "rule_id": id }),
+                    SessionChange::RemoveMacro(m) => serde_json::json!({ "macro": m }),
+                    SessionChange::SeedJar(f) => serde_json::json!({ "flow_id": f }),
+                    SessionChange::UseJar(on) => serde_json::json!({ "use_jar": on }),
+                    _ => serde_json::json!({}),
+                };
+                let mut args = args;
+                args["profile"] = serde_json::json!(profile);
+                (change.describe(profile), args)
+            }
+            Action::SessionMacroRun {
+                profile,
+                macro_name,
+                snapshot,
+            } => {
+                let c = snapshot.as_ref().expect("snapshot taken before describing");
+                let m = c
+                    .macros
+                    .iter()
+                    .find(|m| &m.name == macro_name)
+                    .expect("checked before describing");
+                for (i, s) in m.steps.iter().enumerate() {
+                    extra_requests.push(ApprovalRequest {
+                        label: format!("macro {} step {}", m.name, i + 1),
+                        target: format!("{} {}", s.url(), s.http_version.as_str()),
+                        request_len: s.request.len() as u64,
+                        request: s.request.clone(),
+                    });
+                }
+                (
+                    format!(
+                        "run macro {macro_name:?} of session profile {profile:?}: {} request(s)",
+                        m.steps.len()
+                    ),
+                    serde_json::json!({ "profile": profile, "macro": macro_name }),
+                )
+            }
         };
+        if let Some((json, requests)) = session_info {
+            let n = requests.len();
+            summary.push_str(&format!(
+                " [session profile {}{}]",
+                json["profile"].as_str().unwrap_or_default(),
+                if n > 0 {
+                    format!(", macros send {n} more request(s) as needed")
+                } else {
+                    String::new()
+                }
+            ));
+            args["session"] = json;
+            extra_requests.extend(requests.into_iter().map(|(label, target, request)| {
+                ApprovalRequest {
+                    label,
+                    target,
+                    request_len: request.len() as u64,
+                    request,
+                }
+            }));
+        }
         Ok(Approval {
             id: 0,
             actor: actor.to_string(),
@@ -909,6 +1113,7 @@ impl Engine {
             request_len: request.as_ref().map_or(0, |r| r.len() as u64),
             request,
             cost: u64::from(action.class() == ActionClass::Send),
+            extra_requests,
             state: ApprovalState::Pending,
             created_ms: now_ms(),
             decided_ms: None,
@@ -936,6 +1141,12 @@ impl Engine {
                 "target": approval.target,
                 "request_len": approval.request.as_ref().map(|r| r.len()),
                 "request_sha256": approval.request.as_deref().map(hex_sha256),
+                "extra_requests": approval.extra_requests.iter().map(|r| serde_json::json!({
+                    "label": r.label,
+                    "target": r.target,
+                    "request_sha256": hex_sha256(&r.request),
+                })).collect::<Vec<_>>(),
+                "cost": approval.cost,
             }),
             "pending",
         )?;
@@ -969,6 +1180,9 @@ impl Engine {
             .map(|e| {
                 let mut a = e.approval.clone();
                 a.request = None;
+                for r in &mut a.extra_requests {
+                    r.request = Vec::new();
+                }
                 a
             })
             .collect()
@@ -1245,6 +1459,21 @@ impl Engine {
                 }))
                 .await
             }
+            Action::SessionChange { profile, change } => {
+                blocking(Box::new(move |e| {
+                    e.change_session(&a, &profile, change)
+                        .map(|p| Outcome::Session(Box::new(p)))
+                }))
+                .await
+            }
+            Action::SessionMacroRun {
+                profile,
+                macro_name,
+                snapshot,
+            } => self
+                .run_session_macro(actor, &profile, &macro_name, snapshot)
+                .await
+                .map(|r| Outcome::MacroRun(Box::new(r))),
         }
     }
 }
