@@ -25,6 +25,7 @@ oxytalon-browser = { path = "crates/browser" }
 oxytalon-fuzz = { path = "crates/fuzz" }
 oxytalon-scan = { path = "crates/scan" }
 oxytalon-winsec = { path = "crates/winsec" }
+oxytalon-codec = { path = "crates/codec" }
 
 anyhow = "1"
 bytes = "1"

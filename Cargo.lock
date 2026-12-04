@@ -3074,6 +3074,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-codec"
+version = "0.1.0"
+dependencies = [
+ "oxytalon-http",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "oxytalon-core"
 version = "0.1.0"
 dependencies = [
