@@ -31,7 +31,8 @@ fn source_props() -> Value {
         "encoding": { "type": "string", "enum": ["utf8", "escaped"], "description": "utf8 (default) or escaped (\\r \\n \\t \\\\ \\xNN)." },
         "normalize_crlf": { "type": "boolean", "description": "Default true: bare \\n in the head becomes \\r\\n." },
         "http_version": { "type": "string", "enum": ["1.1", "1.0", "2"], "description": "With url: the HTTP version (default 1.1)." },
-        "marker": { "type": "string", "description": "Insertion point marker around each value in the request (default §, U+00A7). Two comma-separated strings for different opening and closing markers: `{{,}}`." }
+        "marker": { "type": "string", "description": "Insertion point marker around each value in the request (default §, U+00A7). Two comma-separated strings for different opening and closing markers: `{{,}}`." },
+        "session_profile": { "type": "string", "description": super::SESSION_PROFILE }
     })
 }
 
@@ -474,6 +475,7 @@ async fn fuzz_start(ctx: &Ctx, a: &Args<'_>) -> R {
         update_content_length: a.flag("update_content_length")?,
         baseline: a.flag("baseline")?,
         dry_run,
+        session_profile: a.str("session_profile")?,
     };
     let r = ctx.client().start_fuzz(ctx.req(req)).await;
     if dry_run {
@@ -511,6 +513,7 @@ async fn race_start(ctx: &Ctx, a: &Args<'_>) -> R {
         update_content_length: a.flag("update_content_length")?,
         timeout_ms: timeout_ms(a)?,
         dry_run,
+        session_profile: a.str("session_profile")?,
     };
     let r = ctx.client().start_race(ctx.req(req)).await;
     if dry_run {

@@ -169,6 +169,175 @@ service OxyTalon {
   // as `report.generate`). Includes the engagement, scope, dates, findings
   // with redacted evidence excerpts and the audit-log verification result.
   rpc GenerateReport(GenerateReportRequest) returns (GenerateReportReply);
+
+  // Session profiles: a cookie jar, variables, extraction and injection
+  // rules and macros, used by replay sends, fuzz jobs and races (their
+  // `session_profile` fields). Changes are audited as `session.*` and are
+  // state changes for the agent policy.
+  rpc ListSessionProfiles(ListSessionProfilesRequest) returns (ListSessionProfilesReply);
+  rpc GetSessionProfile(GetSessionProfileRequest) returns (SessionProfile);
+  rpc CreateSessionProfile(CreateSessionProfileRequest) returns (SessionProfile);
+  rpc DeleteSessionProfile(DeleteSessionProfileRequest) returns (SessionProfile);
+  rpc UpdateSessionProfile(UpdateSessionProfileRequest) returns (SessionProfile);
+  // Run a macro now and show what it extracted (a send: agents need
+  // approval, and every step counts against the budget). Audited as
+  // `session.macro.run`.
+  rpc RunSessionMacro(RunSessionMacroRequest) returns (RunSessionMacroReply);
+  // The flows a session profile sent for a flow (macro steps, a retried
+  // first attempt), or the link of a flow a profile sent.
+  rpc ListSessionFlows(ListSessionFlowsRequest) returns (ListSessionFlowsReply);
+}
+
+// An extraction rule (response -> variable) or injection rule (variable ->
+// request).
+message SessionRule {
+  uint32 id = 1;
+  // "extract" or "inject".
+  string kind = 2;
+  string variable = 3;
+  // Extract: "regex", "form", "meta", "json", "header", "cookie". Inject:
+  // "query", "body", "param" (query and body), "header", "cookie".
+  string location = 4;
+  // The header, parameter, cookie, input or meta name, the JSON path
+  // (`data.items[0].token`), or the regex.
+  string name = 5;
+  // Regex capture group (0 is the whole match).
+  uint32 group = 6;
+  // Inject query and form values without percent-encoding.
+  bool raw = 7;
+  bool enabled = 8;
+  // Output: "extract csrf from form:csrf". Input: when `location` is empty,
+  // a spec "VARIABLE=LOCATION:NAME" (`csrf=form:csrf`) read with `kind`.
+  string text = 9;
+}
+message SessionMacroStep {
+  // scheme://host:port
+  string target = 1;
+  optional string sni = 2;
+  string http_version = 3;
+  bytes request = 4;
+  string request_line = 5;
+}
+message SessionMacro {
+  string name = 1;
+  // "manual", "before" (every request), "every:N", "on-status:CODE[,CODE]"
+  // or "on-match:REGEX" (run, then send the request once more).
+  string trigger = 2;
+  repeated SessionMacroStep steps = 3;
+  // Applied to every step's response, after the profile's own rules.
+  repeated SessionRule extract = 4;
+}
+message SessionCookie {
+  string name = 1;
+  string value = 2;
+  string domain = 3;
+  bool host_only = 4;
+  string path = 5;
+  bool secure = 6;
+  bool http_only = 7;
+  // Unset for a session cookie.
+  optional int64 expires_ms = 8;
+  int64 created_ms = 9;
+}
+message SessionVariable {
+  string name = 1;
+  string value = 2;
+  int64 updated_ms = 3;
+  string source = 4;
+}
+message SessionProfile {
+  int64 id = 1;
+  string name = 2;
+  repeated SessionRule rules = 3;
+  repeated SessionMacro macros = 4;
+  // Proxied traffic to these hosts (`host` or `*.domain`) updates the jar.
+  repeated string track_hosts = 5;
+  bool use_jar = 6;
+  repeated SessionCookie cookies = 7;
+  repeated SessionVariable variables = 8;
+  // Main requests sent with the profile (for every:N).
+  uint64 requests = 9;
+  int64 created_ms = 10;
+  int64 updated_ms = 11;
+}
+message ListSessionProfilesRequest {}
+message ListSessionProfilesReply { repeated SessionProfile profiles = 1; }
+// A profile by name or id.
+message GetSessionProfileRequest { string profile = 1; }
+message CreateSessionProfileRequest { string name = 1; }
+message DeleteSessionProfileRequest { string profile = 1; }
+message AddSessionMacro {
+  string name = 1;
+  string trigger = 2;
+  // The requests, copied now: flows, replay sessions or raw requests.
+  repeated JobSource steps = 3;
+  repeated SessionRule extract = 4;
+}
+message SetSessionVariable {
+  string name = 1;
+  // Unset removes the variable.
+  optional string value = 2;
+}
+message SessionHosts { repeated string hosts = 1; }
+message UpdateSessionProfileRequest {
+  string profile = 1;
+  oneof change {
+    SessionRule add_rule = 2;
+    uint32 remove_rule = 3;
+    AddSessionMacro add_macro = 4;
+    string remove_macro = 5;
+    bool clear_jar = 6;
+    // Take the cookies a flow's request sent and its response set.
+    int64 seed_jar_from_flow = 7;
+    SetSessionVariable set_variable = 8;
+    // Track browser cookies (proxied traffic) for these hosts; empty stops.
+    SessionHosts set_track_hosts = 9;
+    bool use_jar = 10;
+  }
+}
+message RunSessionMacroRequest {
+  string profile = 1;
+  string macro = 2;
+}
+message SessionStepRun {
+  string macro = 1;
+  uint32 step = 2;
+  string url = 3;
+  string request_line = 4;
+  optional int64 flow_id = 5;
+  optional uint32 status = 6;
+  optional string error = 7;
+  bool refused = 8;
+}
+message SessionExtracted {
+  string variable = 1;
+  string value = 2;
+  string rule = 3;
+  optional int64 flow_id = 4;
+}
+message RunSessionMacroReply {
+  repeated SessionStepRun steps = 1;
+  repeated SessionExtracted extracted = 2;
+  SessionProfile profile = 3;
+}
+message ListSessionFlowsRequest { int64 flow_id = 1; }
+message SessionFlowLink {
+  int64 flow_id = 1;
+  optional int64 main_flow_id = 2;
+  string profile = 3;
+  optional string macro = 4;
+  optional uint32 step = 5;
+  // "macro" or "attempt" (a main request that was retried).
+  string role = 6;
+}
+message ListSessionFlowsReply { repeated SessionFlowLink links = 1; }
+message SessionChanged { string name = 1; }
+// A further request an approval shows: a session macro step.
+message ApprovalRequest {
+  string label = 1;
+  string target = 2;
+  bytes request = 3;
+  uint64 request_len = 4;
 }
 
 // Where a job's base request comes from.
@@ -246,6 +415,9 @@ message StartFuzzRequest {
   bool baseline = 11;
   // Check and describe the job (id 0, state "preview"); send nothing.
   bool dry_run = 12;
+  // Send every request with this session profile (applied after the
+  // payloads are placed).
+  optional string session_profile = 13;
 }
 message StartRaceRequest {
   JobSource source = 1;
@@ -260,6 +432,9 @@ message StartRaceRequest {
   uint32 timeout_ms = 7;
   // Check and describe the race; send nothing.
   bool dry_run = 8;
+  // Prepare the copies with this session profile (its before macros run
+  // once; every copy gets the same values).
+  optional string session_profile = 9;
 }
 message Job {
   int64 id = 1;
@@ -595,6 +770,9 @@ message Approval {
   // Requests the action would send (a job's planned requests); the budget
   // counts them all.
   uint64 cost = 16;
+  // A session profile's macro requests the action may send, in order.
+  // Bytes are empty in listings.
+  repeated ApprovalRequest extra_requests = 17;
 }
 message ApprovalOutcome {
   bool ok = 1;
@@ -750,6 +928,7 @@ message Event {
     FindingChanged finding_changed = 51;
     CheckChanged check_changed = 52;
     JobUpdated job_updated = 53;
+    SessionChanged session_changed = 54;
   }
 }
 message InterceptHeld {
@@ -1193,12 +1372,16 @@ message SendReplayRequest {
   uint32 timeout_ms = 3;
   // Cap on the returned response head and body, as in GetFlow.
   uint32 max_bytes = 4;
+  // Send with this session profile (jar, rules, macros).
+  optional string session_profile = 5;
 }
 message SendReplayReply {
   int64 session_id = 1;
   FlowSummary flow = 2;
   // Unset when no response arrived (see flow.error).
   optional FlowMessage response = 3;
+  // Flows the session profile's macros sent for this request.
+  repeated int64 session_flows = 4;
 }
 
 message DiffFlowsRequest {

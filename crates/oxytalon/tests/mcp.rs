@@ -919,3 +919,167 @@ async fn an_agent_fuzzes_and_races_under_supervision() {
     .await;
     engine.shutting_down(&Origin::System);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_sends_with_a_session_profile() {
+    use oxytalon_core::jobs::JobSource;
+    use oxytalon_core::replay::ReplaySource;
+    use oxytalon_core::session::{SessionChange, Trigger};
+
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let port = origin(received.clone()).await;
+    let me = Origin::User("t".into());
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    engine.new_engagement(&me, "lab", scope).unwrap();
+    for (name, req) in [
+        ("form", "GET /form HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        (
+            "act",
+            "GET /act?t={{tok}} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        ),
+    ] {
+        engine
+            .create_replay_session(
+                &me,
+                Some(name),
+                ReplaySource::Raw {
+                    url: format!("http://127.0.0.1:{port}"),
+                    request: req.as_bytes().to_vec(),
+                    sni: None,
+                    http_version: None,
+                },
+            )
+            .unwrap();
+    }
+    engine
+        .change_session(&me, "lab", SessionChange::Create)
+        .unwrap();
+    engine
+        .change_session(
+            &me,
+            "lab",
+            SessionChange::AddMacro {
+                name: "fetch".into(),
+                trigger: Trigger::Before,
+                steps: vec![JobSource::Session("form".into())],
+                extract: vec![
+                    oxytalon_core::session::SessionRule::parse_spec(
+                        oxytalon_core::session::SessionRuleKind::Extract,
+                        "tok=regex:you sent GET /(\\w+)",
+                    )
+                    .unwrap(),
+                ],
+            },
+        )
+        .unwrap();
+    tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+    let d = dir.path().to_path_buf();
+
+    let (m, call) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || {
+            let mut m = Mcp::start(&p, &d.join("mcp.log"));
+            m.call(
+                "initialize",
+                json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+            );
+            m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            // Reads need no approval.
+            let l = m.ok("sessions_list", json!({}));
+            assert_eq!(l["profiles"][0]["name"], "lab");
+            let g = m.ok("session_get", json!({ "profile": "lab" }));
+            assert_eq!(g["macros"][0]["trigger"], "before");
+            assert!(g["macros"][0]["steps"][0].as_str().unwrap().contains("GET /form"));
+            let id = m.request(
+                "tools/call",
+                json!({ "name": "replay_send", "arguments": { "session": "act", "session_profile": "lab", "wait_s": 30 }, "_meta": { "progressToken": "s-1" } }),
+            );
+            (m, id)
+        }
+    })
+    .await;
+    let pending = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || wait_pending(&p, &d)
+    })
+    .await;
+    assert_eq!(pending["action"], "replay.send");
+    assert_eq!(pending["cost"], 2, "the send and its macro step: {pending}");
+    let extra = pending["extra_requests"].as_array().unwrap();
+    assert_eq!(extra.len(), 1, "{pending}");
+    assert!(extra[0]["label"].as_str().unwrap().contains("macro fetch"));
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "nothing before approval"
+    );
+    let aid = pending["id"].as_u64().unwrap().to_string();
+    let (code, v) = blocking({
+        let (p, d, aid) = (p.clone(), d.clone(), aid.clone());
+        move || oxy(&p, &d, &["approvals", "show", &aid])
+    })
+    .await;
+    assert_eq!(code, 0);
+    assert!(
+        String::from_utf8_lossy(
+            &v["data"]["extra_requests"][0]["request"]
+                .as_array()
+                .map(|a| a
+                    .iter()
+                    .map(|b| b.as_u64().unwrap() as u8)
+                    .collect::<Vec<u8>>())
+                .unwrap_or_else(|| v["data"]["extra_requests"][0]["request"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .as_bytes()
+                    .to_vec())
+        )
+        .contains("GET /form")
+            || v.to_string().contains("GET /form"),
+        "the person sees the macro request: {v}"
+    );
+    let (code, v) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["approvals", "approve", &aid])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    blocking({
+        let received = received.clone();
+        move || {
+            let mut m = m;
+            let r = m.response(call);
+            let sent: Value =
+                serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(sent["flow"]["status"], 200, "{sent}");
+            let got = received.lock().unwrap().clone();
+            assert_eq!(got.len(), 2);
+            assert!(got[0].starts_with(b"GET /form "));
+            assert!(
+                got[1].starts_with(b"GET /act?t=form "),
+                "{:?}",
+                String::from_utf8_lossy(&got[1])
+            );
+            let links = m.ok("session_flows", json!({ "flow_id": sent["flow"]["id"] }));
+            assert_eq!(links["links"][0]["macro"], "fetch");
+        }
+    })
+    .await;
+    engine.shutting_down(&Origin::System);
+}

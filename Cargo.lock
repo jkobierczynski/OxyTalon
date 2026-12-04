@@ -3098,6 +3098,7 @@ dependencies = [
  "oxytalon-proxy",
  "oxytalon-replay",
  "oxytalon-scan",
+ "oxytalon-session",
  "oxytalon-store",
  "oxytalon-winsec",
  "regex",
@@ -3241,6 +3242,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "oxytalon-session"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "oxytalon-model",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

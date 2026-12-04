@@ -38,6 +38,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
 use crate::replay::{ReplaySource, target_of};
+use crate::session::{SessionSel, SessionUse};
 use crate::{Engine, EventKind};
 pub use oxytalon_fuzz::{Attack, AutoKind, Grep, GrepKind, Markers, PayloadSet, Processor, Source};
 pub use oxytalon_replay::race::MAX_RACE as MAX_RACE_REQUESTS;
@@ -188,6 +189,9 @@ pub struct FuzzSpec {
     /// Send the base request (every point at its default) first, as result
     /// 0; anomaly hints compare against it.
     pub baseline: bool,
+    /// Send every request with this session profile (applied after the
+    /// payloads are placed).
+    pub session: Option<SessionSel>,
 }
 
 /// A race, as asked for.
@@ -201,6 +205,9 @@ pub struct RaceSpec {
     pub payloads: Option<PayloadSet>,
     pub update_content_length: bool,
     pub timeout_ms: u64,
+    /// Prepare the requests with this session profile: the macros due run
+    /// once before the race and every copy gets the same values.
+    pub session: Option<SessionSel>,
 }
 
 /// A fuzz spec resolved against the project: what the job will send.
@@ -323,6 +330,7 @@ impl PreparedFuzz {
             "limits": spec.limits,
             "grep": spec.grep,
             "update_content_length": spec.update_content_length,
+            "session": spec.session.as_ref().map(|s| &s.profile),
             "markers": [String::from_utf8_lossy(&self.markers.start), String::from_utf8_lossy(&self.markers.end)],
         })
     }
@@ -350,7 +358,11 @@ impl PreparedFuzz {
             },
             spec.limits.concurrency,
             spec.limits.rate_per_s,
-        )
+        ) + &spec
+            .session
+            .as_ref()
+            .map(|s| format!("; session profile {}", s.profile))
+            .unwrap_or_default()
     }
 }
 
@@ -499,6 +511,11 @@ impl Engine {
         spec: FuzzSpec,
     ) -> Result<JobRecord, Error> {
         let prep = self.prepare_fuzz(&spec)?;
+        let session = spec
+            .session
+            .as_ref()
+            .map(|s| self.session_use(s))
+            .transpose()?;
         let marked = prep.marked();
         let config = prep.config(&spec);
         let args = serde_json::json!({
@@ -510,6 +527,7 @@ impl Engine {
             "limits": spec.limits,
             "request_len": marked.len(),
             "request_sha256": sha256_hex(&marked),
+            "session": spec.session.as_ref().map(|s| &s.profile),
         });
         let job = self.store().create_job(
             actor,
@@ -526,7 +544,7 @@ impl Engine {
         let engine = self.clone();
         let id = job.id;
         tokio::spawn(async move {
-            run_fuzz(engine, id, Arc::new(prep), spec, live, rx).await;
+            run_fuzz(engine, id, Arc::new(prep), spec, session, live, rx).await;
         });
         Ok(job)
     }
@@ -538,6 +556,11 @@ impl Engine {
         spec: RaceSpec,
     ) -> Result<JobRecord, Error> {
         let prep = self.prepare_race(&spec)?;
+        let session = spec
+            .session
+            .as_ref()
+            .map(|s| self.session_use(s))
+            .transpose()?;
         let n = prep.requests.len() as u64;
         let mode = if prep.target.http_version == HttpVersion::Http2 {
             "single_packet"
@@ -550,11 +573,13 @@ impl Engine {
             "variants": spec.payloads.as_ref().map(set_json),
             "timeout_ms": spec.timeout_ms,
             "update_content_length": spec.update_content_length,
+            "session": spec.session.as_ref().map(|s| &s.profile),
         });
         let args = serde_json::json!({
             "target": target_text(&prep.target),
             "requests": n,
             "mode": mode,
+            "session": spec.session.as_ref().map(|s| &s.profile),
             "request_len": prep.request.len(),
             "request_sha256": sha256_hex(&prep.request),
         });
@@ -573,7 +598,7 @@ impl Engine {
         let engine = self.clone();
         let id = job.id;
         tokio::spawn(async move {
-            run_race(engine, id, prep, spec, live, rx).await;
+            run_race(engine, id, prep, spec, session, live, rx).await;
         });
         Ok(job)
     }
@@ -1032,6 +1057,7 @@ async fn run_fuzz(
     id: i64,
     prep: Arc<PreparedFuzz>,
     spec: FuzzSpec,
+    session: Option<Arc<SessionUse>>,
     live: Arc<LiveJob>,
     mut ctl: watch::Receiver<Control>,
 ) {
@@ -1103,7 +1129,7 @@ async fn run_fuzz(
             prep.plan.payloads(seq - u64::from(spec.baseline))
         };
         let task = {
-            let (engine, prep, t, opts, target, baseline, ctl) = (
+            let (engine, prep, t, opts, target, baseline, ctl, session) = (
                 engine.clone(),
                 prep.clone(),
                 t.clone(),
@@ -1111,6 +1137,7 @@ async fn run_fuzz(
                 target.clone(),
                 baseline.clone(),
                 ctl.clone(),
+                session.clone(),
             );
             let stop = spec.limits.stop.clone();
             async move {
@@ -1122,14 +1149,31 @@ async fn run_fuzz(
                     .map(|p| p.as_deref().map(payload_text))
                     .collect();
                 let mut result = empty_result(id, seq, texts);
+                let send = async {
+                    match &session {
+                        Some(u) => engine
+                            .session_send(u, &opts.origin, &target, &bytes, &opts, true)
+                            .await
+                            .map(|s| (s.sent, s.links)),
+                        None => oxytalon_replay::send(engine.connector(), &target, &bytes, &opts)
+                            .await
+                            .map(|s| (s, Vec::new())),
+                    }
+                };
                 let sent = tokio::select! {
-                    r = oxytalon_replay::send(engine.connector(), &target, &bytes, &opts) => r,
+                    r = send => r,
                     _ = cancelled(ctl) => return Ok::<(), Error>(()),
                 };
                 let result = match sent {
-                    Ok(sent) => {
+                    Ok((sent, links)) => {
                         let base = *baseline.lock().unwrap_or_else(|p| p.into_inner());
                         let r = record(&engine, sent, result, &prep.matchers, base).await?;
+                        if !links.is_empty() {
+                            let (engine, main) = (engine.clone(), r.flow_id);
+                            tokio::task::spawn_blocking(move || engine.link_session(&links, main))
+                                .await
+                                .map_err(|e| Error::internal(e.to_string()))??;
+                        }
                         if is_baseline && !r.refused {
                             *baseline.lock().unwrap_or_else(|p| p.into_inner()) =
                                 Some((r.status, r.length));
@@ -1137,8 +1181,10 @@ async fn run_fuzz(
                         r
                     }
                     // The request cannot be built (an HTTP/2 head that does
-                    // not parse with this payload): nothing was sent.
+                    // not parse with this payload), or a session macro step
+                    // was refused: the request was not sent.
                     Err(e) => {
+                        result.refused = e.code == ErrorCode::OutOfScope;
                         result.error = Some(e.message);
                         let engine2 = engine.clone();
                         let r = result.clone();
@@ -1197,6 +1243,7 @@ async fn run_race(
     id: i64,
     prep: PreparedRace,
     spec: RaceSpec,
+    session: Option<Arc<SessionUse>>,
     live: Arc<LiveJob>,
     ctl: watch::Receiver<Control>,
 ) {
@@ -1219,8 +1266,31 @@ async fn run_race(
     opts.update_content_length = spec.update_content_length;
     opts.timeout = Duration::from_millis(spec.timeout_ms);
     let target = target_of(&prep.target);
+    let mut requests = prep.requests.clone();
+    let mut links = Vec::new();
+    let mut session_note = None;
+    if let Some(u) = &session {
+        let batch = tokio::select! {
+            r = engine.session_prepare_batch(u, &live.actor, &target, &prep.requests, &opts) => r,
+            _ = cancelled(ctl.clone()) => {
+                t.finish(&live, true, None);
+                return;
+            }
+        };
+        match batch {
+            Ok((r, l, note)) => {
+                requests = r;
+                links = l;
+                session_note = Some(note);
+            }
+            Err(e) => {
+                t.finish(&live, false, Some(e.message));
+                return;
+            }
+        }
+    }
     let report = tokio::select! {
-        r = oxytalon_replay::race::race(engine.connector(), &target, &prep.requests, &opts) => r,
+        r = oxytalon_replay::race::race(engine.connector(), &target, &requests, &opts) => r,
         _ = cancelled(ctl) => {
             t.finish(&live, true, None);
             return;
@@ -1243,12 +1313,41 @@ async fn run_race(
         if let Some(o) = item.timing.release_offset_us {
             offsets.push(o);
         }
+        let mut flow = item.flow;
+        if let Some(u) = &session {
+            if item.refusal.is_none() {
+                engine.session_learn_response(u, &requests[i], &target, &flow);
+            }
+            if let Some(n) = &session_note {
+                flow.hooks.push(oxytalon_model::HookEvent {
+                    stage: "session".into(),
+                    action: "applied".into(),
+                    direction: "request".into(),
+                    actor: None,
+                    detail: Some(n.clone()),
+                });
+            }
+            if requests[i] != prep.requests[i] {
+                let m = oxytalon_session::Message::parse(&prep.requests[i]);
+                flow.original_request = Some(oxytalon_model::CapturedMessage {
+                    head: m.head().to_vec(),
+                    body: m.body().to_vec(),
+                    body_truncated: false,
+                });
+            }
+        }
         let sent = oxytalon_replay::Sent {
-            flow: item.flow,
+            flow,
             refusal: item.refusal,
         };
         match record(&engine, sent, r, &[], None).await {
-            Ok(r) => account(&t, &r, &StopOn::default()),
+            Ok(r) => {
+                if !links.is_empty() {
+                    let l = std::mem::take(&mut links);
+                    let _ = engine.link_session(&l, r.flow_id);
+                }
+                account(&t, &r, &StopOn::default())
+            }
             Err(e) => {
                 failure = Some(e.message);
                 break;

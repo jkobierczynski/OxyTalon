@@ -140,6 +140,7 @@ fn spec(source: JobSource, attack: Attack, sets: Vec<PayloadSet>) -> FuzzSpec {
         grep: Vec::new(),
         update_content_length: false,
         baseline: false,
+        session: None,
     }
 }
 
@@ -688,6 +689,7 @@ async fn http1_race_arrives_together() {
         payloads: Some(set(&["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"])),
         update_content_length: false,
         timeout_ms: 5000,
+        session: None,
     };
     let job = engine.start_race(&me(), race).unwrap();
     let done = wait_done(&engine, job.id).await;
@@ -780,6 +782,7 @@ async fn http2_race_is_a_single_packet() {
             payloads: None,
             update_content_length: false,
             timeout_ms: 5000,
+            session: None,
         };
         let job = engine.start_race(&me(), race).unwrap();
         let done = wait_done(&engine, job.id).await;

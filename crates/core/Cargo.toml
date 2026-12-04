@@ -15,6 +15,7 @@ oxytalon-net.workspace = true
 oxytalon-proxy.workspace = true
 oxytalon-replay.workspace = true
 oxytalon-scan.workspace = true
+oxytalon-session.workspace = true
 oxytalon-store.workspace = true
 regex.workspace = true
 serde.workspace = true

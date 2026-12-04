@@ -22,6 +22,7 @@ pub mod decoder;
 mod findings;
 pub mod fuzzer;
 mod scope;
+mod sessions;
 mod sitemap;
 
 const ROW_H: f32 = 20.0;
@@ -41,6 +42,7 @@ pub enum View {
     Fuzzer,
     SiteMap,
     Decoder,
+    Sessions,
 }
 
 impl View {
@@ -55,6 +57,7 @@ impl View {
             "fuzzer" => View::Fuzzer,
             "sitemap" | "site-map" => View::SiteMap,
             "decoder" => View::Decoder,
+            "sessions" => View::Sessions,
             _ => return None,
         })
     }
@@ -232,6 +235,10 @@ pub struct App {
     agent: agent::AgentUi,
     // Findings.
     findings: findings::FindingsUi,
+    /// Session profiles (the Sessions view, and the pickers).
+    profiles: sessions::SessionsUi,
+    /// The session profile Replay sends with (empty: none).
+    replay_profile: String,
     fuzzer: fuzzer::FuzzerUi,
     scope: scope::ScopeUi,
     sitemap: sitemap::SiteMapUi,
@@ -309,6 +316,8 @@ impl App {
             diff_title: String::new(),
             agent: agent::AgentUi::default(),
             findings: findings::FindingsUi::default(),
+            profiles: sessions::SessionsUi::default(),
+            replay_profile: String::new(),
             fuzzer: fuzzer::FuzzerUi::default(),
             scope: scope::ScopeUi::default(),
             sitemap: sitemap::SiteMapUi::default(),
@@ -396,6 +405,8 @@ impl App {
         self.findings = findings::FindingsUi::default();
         self.scope = scope::ScopeUi::default();
         self.sitemap_reset();
+        self.profiles = sessions::SessionsUi::default();
+        self.replay_profile.clear();
     }
 
     // ---- Messages from the backend ------------------------------------
@@ -437,6 +448,7 @@ impl App {
         if self.view == View::SiteMap {
             self.sitemap_reload();
         }
+        self.sessions_reload();
     }
 
     fn on_event(&mut self, e: pb::Event) {
@@ -445,8 +457,10 @@ impl App {
         self.agent_event(&e.actor, &kind);
         self.findings_event(&kind);
         self.sitemap_event(&kind);
+        self.sessions_event(&kind);
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
+            K::SessionChanged(_) => {}
             K::InterceptHeld(h) => {
                 self.queue.on_held(&h);
                 if self.held_selected.is_none() {
@@ -701,6 +715,10 @@ impl App {
             | Reply::Job(_)
             | Reply::JobResults(..)
             | Reply::Flow(FlowPurpose::JobResult, _)) => self.fuzzer_reply(r),
+            r @ (Reply::Sessions(_)
+            | Reply::SessionSaved(_)
+            | Reply::SessionDeleted(_)
+            | Reply::MacroRun(_)) => self.sessions_reply(r),
         }
     }
 
@@ -715,6 +733,7 @@ impl App {
         }
         self.agent_error(op);
         self.scope_error(op, &err);
+        self.sessions_error(op);
         if self.fuzzer_error(op, &err) {
             return;
         }
@@ -780,11 +799,12 @@ impl App {
             .is_modified()
             .then(|| self.replay_editor.bytes().to_vec());
         self.replay_sending = true;
-        self.backend.send_replay(
+        self.backend.send_replay_with(
             id,
             req,
             self.replay_update_cl,
             self.replay_timeout_s.saturating_mul(1000),
+            Some(self.replay_profile.clone()).filter(|p| !p.is_empty()),
         );
     }
 
@@ -828,6 +848,7 @@ impl App {
             (Key::Num7, View::Fuzzer),
             (Key::Num8, View::SiteMap),
             (Key::Num9, View::Decoder),
+            (Key::Num0, View::Sessions),
         ] {
             if pressed(cmd(k)) {
                 self.view = v;
@@ -915,7 +936,7 @@ impl App {
             View::Project => {}
             View::Agent => self.agent_shortcuts(ctx),
             View::Findings => self.findings_shortcuts(ctx),
-            View::Fuzzer | View::SiteMap | View::Decoder => {}
+            View::Fuzzer | View::SiteMap | View::Decoder | View::Sessions => {}
         }
     }
 
@@ -954,6 +975,17 @@ impl App {
                 .on_hover_text("Hosts and paths seen in the traffic (Ctrl+8)");
             ui.selectable_value(&mut self.view, View::Decoder, "Decoder")
                 .on_hover_text("Decode, encode and hash bytes, step by step (Ctrl+9)");
+            let n = self.profiles.list.len();
+            ui.selectable_value(
+                &mut self.view,
+                View::Sessions,
+                if n > 0 {
+                    format!("Sessions ({n})")
+                } else {
+                    "Sessions".into()
+                },
+            )
+            .on_hover_text("Session profiles: cookie jar, CSRF tokens, macros (Ctrl+0)");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = match &self.conn {
                     ConnState::Idle => (Color32::GRAY, "no project".to_string()),
@@ -2198,6 +2230,10 @@ impl App {
                 self.send_replay();
             }
             ui.checkbox(&mut self.replay_update_cl, "update Content-Length");
+            let names = self.profiles.names();
+            ui.label("session")
+                .on_hover_text("Send with a session profile: its macros run first, its cookie jar and variables go into the request (Sessions view)");
+            sessions::picker(ui, "replay-session-profile", &mut self.replay_profile, &names);
             ui.label("timeout");
             ui.add(
                 egui::DragValue::new(&mut self.replay_timeout_s)
@@ -2498,6 +2534,7 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         self.findings_tick(&ctx);
         self.sitemap_tick(&ctx);
+        self.sessions_tick();
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -2510,6 +2547,7 @@ impl eframe::App for App {
             View::Fuzzer => self.fuzzer_view(ui),
             View::SiteMap => self.sitemap_view(ui),
             View::Decoder => self.decoder_view(ui),
+            View::Sessions => self.sessions_view(ui),
         });
         self.decoder_pickup();
         self.engagement_dialog(&ctx);

@@ -17,6 +17,7 @@ use oxytalon_store::{FlowReader, ReplayUpdate, SessionRef, StoredMessage};
 pub use oxytalon_store::{ReplaySend, ReplaySession, SessionTarget};
 use serde::Serialize;
 
+use crate::session::SessionSel;
 use crate::{Engine, FlowRecord, FlowSummary, MessageDetail, cut};
 
 /// Where a new session's request comes from.
@@ -59,6 +60,8 @@ pub struct ReplaySendOptions {
     pub timeout: Option<Duration>,
     /// Cap on the response head and body returned (0: the `get_flow` default).
     pub max_bytes: usize,
+    /// Send with this session profile (jar, rules, macros).
+    pub session: Option<SessionSel>,
 }
 
 /// The outcome of a send that reached the wire (or failed on it).
@@ -68,6 +71,9 @@ pub struct ReplaySendResult {
     pub flow: FlowSummary,
     /// The response as captured, cut at `max_bytes`; `None` when none arrived.
     pub response: Option<MessageDetail>,
+    /// Flows a session profile's macros sent for this request (and a first
+    /// attempt that was retried), oldest first.
+    pub session_flows: Vec<i64>,
 }
 
 /// Which message of two flows to compare.
@@ -336,13 +342,39 @@ impl Engine {
             }
             send_opts.timeout = t;
         }
-        let sent = oxytalon_replay::send(
-            &self.connector,
-            &target_of(&session.target),
-            &session.request,
-            &send_opts,
-        )
-        .await?;
+        let target = target_of(&session.target);
+        let (sent, links) = match &opts.session {
+            Some(sel) => {
+                let u = self.session_use(sel)?;
+                let s = match self
+                    .session_send(&u, actor, &target, &session.request, &send_opts, true)
+                    .await
+                {
+                    Ok(s) => s,
+                    Err(e) => {
+                        // A macro step was refused: the request was not sent.
+                        let _ = self.store().append_audit(
+                            actor,
+                            "replay.send",
+                            &serde_json::json!({
+                                "session_id": session.id,
+                                "name": session.name,
+                                "profile": u.name,
+                                "error": e.message,
+                            }),
+                            e.code.as_str(),
+                        );
+                        return Err(e);
+                    }
+                };
+                (s.sent, Some((u.name.clone(), s.links)))
+            }
+            None => (
+                oxytalon_replay::send(&self.connector, &target, &session.request, &send_opts)
+                    .await?,
+                None,
+            ),
+        };
         let result = match (&sent.refusal, &sent.flow.error) {
             (Some(_), _) => ErrorCode::OutOfScope.as_str(),
             (None, Some(_)) => "error",
@@ -351,11 +383,25 @@ impl Engine {
         let engine = self.clone();
         let actor = actor.clone();
         let session_id = session.id;
+        let session_flows: Vec<i64> = links
+            .as_ref()
+            .map(|(_, l)| l.iter().map(|l| l.flow_id).collect())
+            .unwrap_or_default();
+        let extra = links.as_ref().map(
+            |(name, _)| serde_json::json!({ "profile": name, "session_flows": session_flows }),
+        );
         let detail = tokio::task::spawn_blocking(move || {
             let id = engine.record_flow(sent.flow)?;
-            engine
-                .store()
-                .record_replay_send(&actor, &session, id.0, result)?;
+            if let Some((_, l)) = &links {
+                engine.link_session(l, Some(id.0))?;
+            }
+            engine.store().record_replay_send_with(
+                &actor,
+                &session,
+                id.0,
+                result,
+                extra.as_ref(),
+            )?;
             engine.get_flow(id.0, opts.max_bytes, 0)
         })
         .await
@@ -370,6 +416,7 @@ impl Engine {
             session_id,
             flow: summary_of(&detail.flow),
             response: detail.response,
+            session_flows,
         })
     }
 
@@ -520,6 +567,7 @@ mod tests {
             update_content_length: false,
             timeout: Some(Duration::from_secs(5)),
             max_bytes: 0,
+            session: None,
         };
         // Replay sends bypass the proxy's hook stages: a rule that would
         // rewrite the request and an intercept that would hold it change nothing.
