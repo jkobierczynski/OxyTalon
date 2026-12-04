@@ -10,10 +10,12 @@ pub mod path_traversal;
 pub mod sqli;
 pub mod xss;
 
+#[macro_use]
 pub(crate) mod common;
 pub mod injection;
 pub mod params;
 pub mod probes;
+pub mod session;
 
 /// Every built-in active rule.
 pub fn all() -> Vec<Box<dyn ActiveRule>> {

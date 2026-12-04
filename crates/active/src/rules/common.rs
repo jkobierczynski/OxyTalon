@@ -6,6 +6,51 @@
 //! `MessageFormat`, commons-text) the ascanrules classes rely on. The
 //! differential helper backs the LDAP (40015) and XPath (90021) rules.
 
+/// Implements the fixed part of [`crate::rule::ActiveRule`] for a probe rule;
+/// `$run` is an `async fn(&Cx)` doing the scan.
+macro_rules! probe_rule {
+    (
+        $ty:ident, $id:literal, $name:literal, zap: $zap:literal, cwe: $cwe:literal, wasc: $wasc:literal,
+        $cat:ident, $scope:ident, $alerts:ident, $run:path $(, intrusive: $intr:literal)?
+    ) => {
+        pub struct $ty;
+
+        impl $crate::rule::ActiveRule for $ty {
+            fn id(&self) -> &'static str {
+                $id
+            }
+            fn name(&self) -> &'static str {
+                $name
+            }
+            fn zap_plugin_id(&self) -> u32 {
+                $zap
+            }
+            fn cwe(&self) -> u32 {
+                $cwe
+            }
+            fn wasc(&self) -> u32 {
+                $wasc
+            }
+            fn category(&self) -> $crate::rule::Category {
+                $crate::rule::Category::$cat
+            }
+            fn alerts(&self) -> &'static [&'static $crate::rule::AlertDef] {
+                &$alerts
+            }
+            fn scope(&self) -> $crate::rule::RuleScope {
+                $crate::rule::RuleScope::$scope
+            }
+            fn intrusive(&self) -> bool {
+                false $(|| $intr)?
+            }
+            fn scan<'a>(&'a self, cx: &'a $crate::rule::Cx<'a>) -> $crate::probe::BoxFuture<'a, ()> {
+                Box::pin($run(cx))
+            }
+        }
+    };
+}
+
+
 use crate::diff::{strip_off_both, word_distance};
 use crate::encode::unescape_html4;
 use crate::policy::Strength;
