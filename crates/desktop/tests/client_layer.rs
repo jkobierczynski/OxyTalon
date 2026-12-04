@@ -847,7 +847,9 @@ fn fuzz_and_race_through_the_client_layer() {
         Reply::Flow(FlowPurpose::JobResult, f) => Some(f.clone()),
         _ => None,
     });
-    assert_eq!(flow.origin, "user:local", "the job's actor");
+    // The job's actor: the person running the app (`user:<OS user>`).
+    assert!(job.actor.starts_with("user:"), "{}", job.actor);
+    assert_eq!(flow.origin, job.actor, "flows carry the job's actor");
     // A filter syntax error is the filter's.
     results.filter = "status>>".into();
     let (at, req) = results.reset(Some(job.id)).unwrap();
