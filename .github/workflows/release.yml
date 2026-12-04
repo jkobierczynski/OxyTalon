@@ -100,7 +100,9 @@ jobs:
       - name: Install toolchain from rust-toolchain.toml
         run: |
           rustup show active-toolchain || rustup toolchain install
-          rustup target add "$CLI_TARGET" "$DESKTOP_TARGET"
+          rustup target add "$CLI_TARGET"
+          # Not the same target twice in one call: the downloads race.
+          if [ "$DESKTOP_TARGET" != "$CLI_TARGET" ]; then rustup target add "$DESKTOP_TARGET"; fi
       - name: Install musl tools (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
@@ -152,7 +154,8 @@ jobs:
             done
             case "$PLATFORM" in
               linux-*) echo "ldd oxytalon-desktop:"; ldd "$desktop" ;;
-              macos-*) otool -L "$desktop"; codesign -dv ./OxyTalon.app 2>&1 | grep -E '^(Identifier|Signature|Format)' || true ;;
+              macos-*) otool -L "$desktop"; codesign -dv ./OxyTalon.app 2>&1 | grep -E '^(Identifier|Signature|Format)' || true
+                codesign --verify --deep --strict ./OxyTalon.app && echo "codesign --verify --deep --strict: ok" ;;
             esac
             set -x
             $run "$cli" --version
