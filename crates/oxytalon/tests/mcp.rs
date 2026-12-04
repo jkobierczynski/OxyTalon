@@ -443,6 +443,18 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(q["flows"][0]["url"], format!("http://127.0.0.1:{port}/login?x=1"));
         let e = m.err("flows_query", json!({ "query": "hots:x" }));
         assert_eq!(e["code"], "invalid_argument");
+        // The site map: read-only, hosts then paths, each with its query.
+        assert_eq!(ann("sitemap")["readOnlyHint"], true);
+        let sm = m.ok("sitemap", json!({}));
+        assert_eq!(sm["nodes"][0]["name"], "127.0.0.1", "{sm}");
+        let sm = m.ok("sitemap", json!({ "host": "127.0.0.1" }));
+        let names: Vec<&str> = sm["nodes"].as_array().unwrap().iter().map(|n| n["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"login"), "{sm}");
+        let login = sm["nodes"].as_array().unwrap().iter().find(|n| n["name"] == "login").unwrap();
+        let q = m.ok("flows_query", json!({ "query": login["query"] }));
+        assert_eq!(q["count"], login["flows"], "{login}");
+        let e = m.err("sitemap", json!({ "filter": "resp.body~x" }));
+        assert_eq!(e["code"], "invalid_argument");
         let f = m.ok("flow_get", json!({ "id": 1, "part": "response", "max_bytes": 100 }));
         let body = &f["response"]["body"];
         assert_eq!(body["truncated"], true);
