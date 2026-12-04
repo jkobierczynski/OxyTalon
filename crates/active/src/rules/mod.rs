@@ -10,6 +10,7 @@ pub mod xss;
 pub(crate) mod common;
 pub mod injection;
 pub mod params;
+pub mod probes;
 
 /// Every built-in active rule.
 pub fn all() -> Vec<Box<dyn ActiveRule>> {
