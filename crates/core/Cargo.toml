@@ -13,6 +13,7 @@ oxytalon-fuzz.workspace = true
 oxytalon-http.workspace = true
 oxytalon-model.workspace = true
 oxytalon-net.workspace = true
+oxytalon-oast.workspace = true
 oxytalon-proxy.workspace = true
 oxytalon-replay.workspace = true
 oxytalon-active.workspace = true

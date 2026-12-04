@@ -29,8 +29,19 @@ oxytalon-session = { path = "crates/session" }
 oxytalon-winsec = { path = "crates/winsec" }
 oxytalon-codec = { path = "crates/codec" }
 oxytalon-checks = { path = "crates/checks" }
+oxytalon-oast = { path = "crates/oast" }
 
 anyhow = "1"
+# OAST (approved 2026-12-04): the interactsh client's crypto. RSA-2048 keys,
+# RSA-OAEP-SHA256 and AES-256-CFB, pure Rust, MIT OR Apache-2.0.
+aes = "0.9"
+base64 = "0.23"
+cfb-mode = "0.9"
+rand = "0.10"
+rsa = "0.10"
+# The OAST interactsh client and self-hosted listener: the HTTP stack tonic already uses.
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1"] }
 bytes = "1"
 h2 = "0.4"
 # Request and response types used by h2's API.
@@ -83,6 +94,14 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
+
+# RSA key generation is slow without optimisation; tests generate keys.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.crypto-primes]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3
 
 # Release builds (also used by .github/workflows/release.yml).
 [profile.release]
