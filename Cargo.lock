@@ -3116,6 +3116,7 @@ name = "oxytalon-api"
 version = "0.1.0"
 dependencies = [
  "hyper-util",
+ "oxytalon-active",
  "oxytalon-core",
  "oxytalon-model",
  "oxytalon-net",
@@ -3180,6 +3181,7 @@ dependencies = [
  "bytes",
  "h2",
  "http",
+ "oxytalon-active",
  "oxytalon-checks",
  "oxytalon-fuzz",
  "oxytalon-http",

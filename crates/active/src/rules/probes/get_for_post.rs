@@ -50,14 +50,21 @@ fn query_from_form(body: &str) -> Option<String> {
     }
     params.sort();
     params.dedup();
-    Some(params.iter().map(|(k, v)| format!("{}={}", form_encode(k), form_encode(v))).collect::<Vec<_>>().join("&"))
+    Some(
+        params
+            .iter()
+            .map(|(k, v)| format!("{}={}", form_encode(k), form_encode(v)))
+            .collect::<Vec<_>>()
+            .join("&"),
+    )
 }
-
 
 async fn run(cx: &Cx<'_>) {
     let base = cx.base_request();
-    let is_form = header(base, "content-type")
-        .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/x-www-form-urlencoded"));
+    let is_form = header(base, "content-type").is_some_and(|ct| {
+        ct.to_ascii_lowercase()
+            .contains("application/x-www-form-urlencoded")
+    });
     if cx.stopped() || !method(base).eq_ignore_ascii_case("POST") || !is_form {
         return;
     }
@@ -73,7 +80,12 @@ async fn run(cx: &Cx<'_>) {
     let original = ComparableResponse::new(orig.status, orig.body_str(), &[], "");
     let get = ComparableResponse::new(resp.status, resp.body_str(), &[], "");
     if original.compare_with(&get) >= REQUIRED_SIMILARITY {
-        cx.report(ALERT.raise(None::<String>, request_line_of(&resp)).payload(path), &resp);
+        cx.report(
+            ALERT
+                .raise(None::<String>, request_line_of(&resp))
+                .payload(path),
+            &resp,
+        );
     }
 }
 
@@ -99,8 +111,13 @@ mod tests {
 
     #[tokio::test]
     async fn get_accepted_is_found() {
-        let (f, sent) = run_with(&GetForPost, post(), html(200, "<html><p>Welcome a</p></html>"), Strength::Medium,
-            |_| html(200, "<html><p>Welcome a</p></html>"))
+        let (f, sent) = run_with(
+            &GetForPost,
+            post(),
+            html(200, "<html><p>Welcome a</p></html>"),
+            Strength::Medium,
+            |_| html(200, "<html><p>Welcome a</p></html>"),
+        )
         .await;
         assert_eq!(f.len(), 1);
         assert!(sent[0].starts_with("GET /login?pass=b&user=a HTTP/1.1\r\n"));
@@ -108,8 +125,13 @@ mod tests {
 
     #[tokio::test]
     async fn get_refused_is_quiet() {
-        let (f, _) = run_with(&GetForPost, post(), html(200, "<html><p>Welcome a</p></html>"), Strength::Medium,
-            |_| html(405, "Method Not Allowed"))
+        let (f, _) = run_with(
+            &GetForPost,
+            post(),
+            html(200, "<html><p>Welcome a</p></html>"),
+            Strength::Medium,
+            |_| html(405, "Method Not Allowed"),
+        )
         .await;
         assert!(f.is_empty());
     }

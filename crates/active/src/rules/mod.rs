@@ -5,6 +5,9 @@
 
 use crate::rule::ActiveRule;
 
+pub mod command_injection;
+pub mod path_traversal;
+pub mod sqli;
 pub mod xss;
 
 pub(crate) mod common;
@@ -14,7 +17,12 @@ pub mod probes;
 
 /// Every built-in active rule.
 pub fn all() -> Vec<Box<dyn ActiveRule>> {
-    let mut rules: Vec<Box<dyn ActiveRule>> = vec![Box::new(xss::CrossSiteScripting)];
+    let mut rules: Vec<Box<dyn ActiveRule>> = vec![
+        Box::new(xss::CrossSiteScripting),
+        Box::new(sqli::SqlInjection),
+        Box::new(path_traversal::PathTraversal),
+        Box::new(command_injection::CommandInjection),
+    ];
     // --- ZAP active rule ports (phase6/active-rules) ---
     rules.extend::<Vec<Box<dyn ActiveRule>>>(vec![
         Box::new(injection::sql_timing::SqlInjectionMySqlTiming),
@@ -37,6 +45,26 @@ pub fn all() -> Vec<Box<dyn ActiveRule>> {
         Box::new(injection::xxe::Xxe),
         Box::new(injection::soap_xml::SoapXmlInjection),
         Box::new(injection::crlf::CrlfInjection),
+        Box::new(params::external_redirect::ExternalRedirect),
+        Box::new(params::remote_file_include::RemoteFileInclude),
+        Box::new(params::parameter_tamper::ParameterTamper),
+        Box::new(params::format_string::FormatString),
+        Box::new(params::buffer_overflow::BufferOverflow),
+        Box::new(params::padding_oracle::PaddingOracle),
+        Box::new(params::parameter_pollution::ParameterPollution),
+        Box::new(probes::directory_browsing::DirectoryBrowsing),
+        Box::new(probes::env_file::EnvFile),
+        Box::new(probes::htaccess::HtAccess),
+        Box::new(probes::trace_axd::TraceAxd),
+        Box::new(probes::elmah::Elmah),
+        Box::new(probes::hidden_files::HiddenFilesRule),
+        Box::new(probes::git_disclosure::GitDisclosure),
+        Box::new(probes::svn_disclosure::SvnDisclosure),
+        Box::new(probes::backup_files::BackupFiles),
+        Box::new(probes::insecure_methods::InsecureMethods),
+        Box::new(probes::spring_actuator::SpringActuator),
+        Box::new(probes::cloud_metadata::CloudMetadata),
+        Box::new(probes::get_for_post::GetForPost),
     ]);
     // --- end ZAP active rule ports ---
     rules

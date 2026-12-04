@@ -111,7 +111,7 @@ pub(super) fn tools() -> Vec<Tool> {
                             "dry_run": { "type": "boolean" }
                         }),
                     ),
-                    wait,
+                    wait.clone(),
                 ),
                 &[],
             ),
@@ -169,6 +169,48 @@ pub(super) fn tools() -> Vec<Tool> {
             idempotent: true,
             open_world: false,
         },
+        Tool {
+            name: "active_scan_start",
+            title: "Start an active scan",
+            description: "Start an active scan (kind active_scan): run the attack rules (active_rules_list) over the chosen targets, varying each insertion point, through the scope-checked connector; redirects are never followed. Targets: from_flows (captured flow ids), subtree (every flow under a site-map host and path prefix, newest per route) or raw (url with request). Rules found so far: reflected XSS, SQL injection, path traversal and OS command injection. Points default to query, form, json, multipart and xml (path, cookies and parameter names are opt-in). Findings land in the findings store with source \"active\" (findings_list source=active) with the rule, ZAP alert, CWE, insertion point and the payload. Under policy ask a person approves the whole scan once (targets, policy, request estimate); your hourly budget must cover every estimated request, and a policy with intrusive rules must set include_intrusive. Out-of-scope requests are refused, counted and never sent. Use dry_run first to see the plan and the request estimate. Returns the job; follow it with job_status and read findings_list source=active.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "from_flows": { "type": "array", "items": { "type": "integer" }, "description": "Captured flow ids to scan." },
+                        "subtree": { "type": "object", "properties": { "host": { "type": "string" }, "path": { "type": "string", "description": "Path prefix, e.g. /api (empty: the whole host)." } }, "required": ["host"], "additionalProperties": false, "description": "Scan every flow under a site-map subtree." },
+                        "raw": { "type": "object", "properties": { "url": { "type": "string" }, "request": { "type": "string" }, "encoding": { "type": "string", "enum": ["utf8", "escaped"] }, "http_version": { "type": "string", "enum": ["1.1", "1.0", "2"] } }, "required": ["url", "request"], "additionalProperties": false, "description": "Scan one raw request." },
+                        "strength": { "type": "string", "enum": ["low", "medium", "high", "insane"], "description": "Payloads per rule (default medium)." },
+                        "threshold": { "type": "string", "enum": ["low", "medium", "high"], "description": "Confidence to report at (default low)." },
+                        "include_intrusive": { "type": "boolean", "description": "Also run intrusive rules (state-changing or heavy); off by default." },
+                        "rules": { "type": "object", "additionalProperties": { "type": "boolean" }, "description": "Per-rule on/off, by rule id; a rule set true runs even if others are off." },
+                        "only_rules": { "type": "array", "items": { "type": "string" }, "description": "Run only these rule ids (disables the rest)." },
+                        "points": { "type": "array", "items": { "type": "string", "enum": ["query", "form", "json", "multipart", "xml", "path", "cookies", "names"] }, "description": "Insertion points (default query, form, json, multipart, xml)." },
+                        "headers": { "type": "array", "items": { "type": "string" }, "description": "Header names to attack; \"default\" adds User-Agent, Referer, X-Forwarded-For." },
+                        "concurrency": { "type": "integer", "minimum": 1, "maximum": 64 },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 1000000, "description": "Hard cap (default 5000)." },
+                        "per_host": { "type": "integer", "minimum": 0, "description": "Per-host request cap (0: no extra cap)." },
+                        "timeout_s": { "type": "number", "minimum": 0.001, "maximum": 600, "description": "Per request (default 15)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "record_all": { "type": "boolean", "description": "Record every probe as a flow, not only those that back a finding." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "dry_run": { "type": "boolean", "description": "Describe the scan (targets, rules, request estimate); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &[],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        ro(
+            "active_rules_list",
+            "List active-scan rules",
+            "The active-scan rules and whether the project's default policy runs each: id, name, ZAP plugin id, CWE, WASC, category, scope, whether it is intrusive, and the alerts it can raise. Use the ids with active_scan_start's rules/only_rules.",
+            obj(json!({}), &[]),
+        ),
     ]
 }
 
@@ -180,6 +222,8 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "job_status" => job_status(ctx, a).await,
         "job_results" => job_results(ctx, a).await,
         "job_cancel" => job_cancel(ctx, a).await,
+        "active_scan_start" => active_scan_start(ctx, a).await,
+        "active_rules_list" => active_rules_list(ctx, a).await,
         _ => return None,
     })
 }
@@ -624,4 +668,234 @@ async fn job_cancel(ctx: &Ctx, a: &Args<'_>) -> R {
         .await?
         .into_inner();
     Ok(json!({ "job": job_json(&j), "result": json_or_text("\"cancel requested\"") }))
+}
+
+/// Decode a raw request string (with its `encoding`) from an object.
+fn decode_raw(o: &serde_json::Map<String, Value>) -> Result<Vec<u8>, ToolError> {
+    let text = o
+        .get("request")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::invalid("raw needs request"))?;
+    let bytes = match o.get("encoding").and_then(Value::as_str) {
+        None | Some("utf8") => text.as_bytes().to_vec(),
+        Some("escaped") => crate::render::unescape(text).map_err(ToolError::invalid)?,
+        Some(x) => {
+            return Err(ToolError::invalid(format!(
+                "encoding must be utf8 or escaped, not {x:?}"
+            )));
+        }
+    };
+    if bytes.is_empty() {
+        return Err(ToolError::invalid("raw request is empty"));
+    }
+    Ok(crate::render::normalize_crlf(&bytes))
+}
+
+fn active_targets(a: &Args<'_>) -> Result<pb::start_active_scan_request::Targets, ToolError> {
+    use pb::start_active_scan_request::Targets;
+    let flows = a.0.get("from_flows").filter(|v| !v.is_null());
+    let subtree = a.0.get("subtree").filter(|v| !v.is_null());
+    let raw = a.0.get("raw").filter(|v| !v.is_null());
+    match (flows, subtree, raw) {
+        (Some(f), None, None) => {
+            let ids = f
+                .as_array()
+                .ok_or_else(|| ToolError::invalid("from_flows is an array of flow ids"))?
+                .iter()
+                .map(|x| {
+                    x.as_i64()
+                        .ok_or_else(|| ToolError::invalid("from_flows holds flow ids"))
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(Targets::Flows(pb::FlowIds { ids }))
+        }
+        (None, Some(s), None) => {
+            let o = s
+                .as_object()
+                .ok_or_else(|| ToolError::invalid("subtree is an object"))?;
+            let host = o
+                .get("host")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::invalid("subtree needs host"))?
+                .to_string();
+            let path = o
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            Ok(Targets::Subtree(pb::SubtreeTarget { host, path }))
+        }
+        (None, None, Some(r)) => {
+            let o = r
+                .as_object()
+                .ok_or_else(|| ToolError::invalid("raw is an object"))?;
+            let url = o
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::invalid("raw needs url"))?
+                .to_string();
+            let request = decode_raw(o)?;
+            let http_version = super::http_version(
+                o.get("http_version")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            )?
+            .unwrap_or_default();
+            Ok(Targets::Raw(pb::RawTarget {
+                url,
+                request,
+                sni: None,
+                http_version,
+            }))
+        }
+        _ => Err(ToolError::invalid(
+            "give one target: from_flows, subtree, or raw",
+        )),
+    }
+}
+
+fn active_policy(a: &Args<'_>) -> Result<pb::ActivePolicy, ToolError> {
+    use std::collections::HashMap;
+    let mut rules: HashMap<String, pb::ActiveRuleSetting> = HashMap::new();
+    if let Some(v) = a.0.get("rules").filter(|v| !v.is_null()) {
+        let o = v
+            .as_object()
+            .ok_or_else(|| ToolError::invalid("rules is an object of id -> bool"))?;
+        for (id, on) in o {
+            let enabled = on
+                .as_bool()
+                .ok_or_else(|| ToolError::invalid("rules values are booleans"))?;
+            rules.insert(
+                id.clone(),
+                pb::ActiveRuleSetting {
+                    enabled: Some(enabled),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    let only: Vec<String> = super::strings(a, "only_rules")?;
+    let base_enabled = only.is_empty();
+    for id in only {
+        rules.insert(
+            id,
+            pb::ActiveRuleSetting {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        );
+    }
+    Ok(pb::ActivePolicy {
+        enabled: base_enabled,
+        strength: a.str("strength")?.unwrap_or_else(|| "medium".into()),
+        threshold: a.str("threshold")?.unwrap_or_else(|| "low".into()),
+        include_intrusive: a.flag("include_intrusive")?,
+        categories: Vec::new(),
+        rules,
+    })
+}
+
+fn active_points(a: &Args<'_>) -> Result<Option<pb::ActivePoints>, ToolError> {
+    let names = super::strings(a, "points")?;
+    let headers = super::strings(a, "headers")?;
+    if names.is_empty() && headers.is_empty() {
+        return Ok(None);
+    }
+    let mut p = pb::ActivePoints::default();
+    if !names.is_empty() {
+        p.query = Some(false);
+        p.form = Some(false);
+        p.json = Some(false);
+        p.multipart = Some(false);
+        p.xml = Some(false);
+        p.path = Some(false);
+        p.cookies = Some(false);
+        p.names = Some(false);
+        for k in &names {
+            match k.as_str() {
+                "query" => p.query = Some(true),
+                "form" => p.form = Some(true),
+                "json" => p.json = Some(true),
+                "multipart" => p.multipart = Some(true),
+                "xml" => p.xml = Some(true),
+                "path" => p.path = Some(true),
+                "cookies" => p.cookies = Some(true),
+                "names" => p.names = Some(true),
+                o => return Err(ToolError::invalid(format!("unknown insertion point {o:?}"))),
+            }
+        }
+    }
+    for h in headers {
+        if h.eq_ignore_ascii_case("default") {
+            p.default_headers = true;
+        } else {
+            p.headers.push(h);
+        }
+    }
+    Ok(Some(p))
+}
+
+async fn active_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let max_duration_ms = match a.num("max_duration_s")? {
+        Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+        _ => 0,
+    };
+    let req = pb::StartActiveScanRequest {
+        targets: Some(active_targets(a)?),
+        policy: Some(active_policy(a)?),
+        points: active_points(a)?,
+        limits: Some(pb::JobLimits {
+            concurrency: a.uint("concurrency")?.unwrap_or(0) as u32,
+            rate_per_s: a.num("rate_per_s")?.unwrap_or(0.0),
+            max_requests: a.uint("max_requests")?.unwrap_or(0),
+            timeout_ms: timeout_ms(a)?,
+            stop_on_status: Vec::new(),
+            stop_error_rate: None,
+            stop_time_ms: None,
+        }),
+        per_host: a.uint("per_host")?.unwrap_or(0),
+        max_duration_ms,
+        record_all: a.flag("record_all")?,
+        session_profile: a.str("session_profile")?,
+        dry_run,
+    };
+    let r = ctx.client().start_active_scan(ctx.req(req)).await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call active_scan_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); read findings with findings_list source=active; job_cancel id={id} stops it"
+        ));
+    }
+    Ok(v)
+}
+
+async fn active_rules_list(ctx: &Ctx, _a: &Args<'_>) -> R {
+    let r = ctx
+        .client()
+        .list_active_rules(ctx.req(pb::ListActiveRulesRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "rules": r.rules.iter().map(|x| json!({
+            "id": x.id,
+            "name": x.name,
+            "zap_plugin_id": x.zap_plugin_id,
+            "cwe": x.cwe,
+            "wasc": x.wasc,
+            "category": x.category,
+            "scope": x.scope,
+            "intrusive": x.intrusive,
+            "enabled": x.enabled,
+            "alerts": x.alerts,
+        })).collect::<Vec<_>>()
+    }))
 }

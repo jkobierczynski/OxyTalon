@@ -37,6 +37,9 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
+use crate::active::{
+    ActiveProbe, ActiveShared, ActiveSpec, PreparedActive, response_from_flow, target_for,
+};
 use crate::replay::{ReplaySource, target_of};
 use crate::session::{SessionSel, SessionUse};
 use crate::{Engine, EventKind};
@@ -605,6 +608,79 @@ impl Engine {
             run_race(engine, id, prep, spec, session, live, rx).await;
         });
         Ok(job)
+    }
+
+    /// Start an active scan now, as `actor` (agents come through
+    /// [`crate::Engine::perform`]).
+    pub fn start_active(
+        self: &Arc<Self>,
+        actor: &Origin,
+        spec: ActiveSpec,
+    ) -> Result<JobRecord, Error> {
+        let prep = self.prepare_active(&spec)?;
+        let session = spec
+            .session
+            .as_ref()
+            .map(|s| self.session_use(s))
+            .transpose()?;
+        let target_text = format!("{} target(s)", prep.targets.len());
+        let request = prep
+            .targets
+            .first()
+            .map(|t| t.request.clone())
+            .unwrap_or_default();
+        let config = prep.plan();
+        let args = serde_json::json!({
+            "targets": prep.targets.len(),
+            "rules": prep.rules.iter().map(|r| r.id()).collect::<Vec<_>>(),
+            "estimated_requests": prep.estimated_requests,
+            "has_intrusive": prep.has_intrusive,
+            "record_all": spec.record_all,
+            "session": spec.session.as_ref().map(|s| &s.profile),
+        });
+        let job = self.store().create_job(
+            actor,
+            "active_scan",
+            &target_text,
+            &request,
+            &config,
+            prep.units.len() as u64,
+            "active.start",
+            &args,
+        )?;
+        let (live, rx) = self.register_job(job.id, actor);
+        self.publish_job(&job.actor, job.id, "active_scan", &progress_of(&job));
+        let engine = self.clone();
+        let id = job.id;
+        tokio::spawn(async move {
+            run_active(engine, id, prep, spec, session, live, rx).await;
+        });
+        Ok(job)
+    }
+
+    /// What [`Self::start_active`] would start, without sending or storing
+    /// anything: id 0, state `preview`. The plan is in `config`.
+    pub fn preview_active(&self, actor: &Origin, spec: &ActiveSpec) -> Result<JobRecord, Error> {
+        let prep = self.prepare_active(spec)?;
+        Ok(JobRecord {
+            id: 0,
+            kind: "active_scan".into(),
+            actor: actor.to_string(),
+            state: "preview".into(),
+            target: format!("{} target(s)", prep.targets.len()),
+            request_len: 0,
+            request: Vec::new(),
+            config: prep.plan(),
+            total: prep.units.len() as u64,
+            sent: 0,
+            refused: 0,
+            errors: 0,
+            created_ms: now_ms(),
+            started_ms: None,
+            finished_ms: None,
+            message: Some(prep.summary()),
+            summary: None,
+        })
     }
 
     /// What [`Self::start_fuzz`] would start, without sending or storing
@@ -1369,4 +1445,239 @@ async fn run_race(
         "released": offsets.len(),
     }));
     t.finish(&live, false, failure);
+}
+
+async fn run_active(
+    engine: Arc<Engine>,
+    id: i64,
+    prep: PreparedActive,
+    spec: ActiveSpec,
+    session: Option<Arc<SessionUse>>,
+    live: Arc<LiveJob>,
+    mut ctl: watch::Receiver<Control>,
+) {
+    let t = Arc::new(Tracker {
+        engine: engine.clone(),
+        id,
+        kind: "active_scan",
+        actor: live.actor.to_string(),
+        p: Mutex::new(JobProgress {
+            state: "running".into(),
+            total: prep.units.len() as u64,
+            started_ms: Some(now_ms()),
+            ..Default::default()
+        }),
+        last: Mutex::new(Instant::now()),
+        stop: Mutex::new(None),
+    });
+    t.flush(true);
+
+    let is_agent = matches!(live.actor, Origin::Agent(_));
+    let mut opts = SendOptions::new(live.actor.clone());
+    opts.timeout = Duration::from_millis(spec.limits.timeout_ms);
+    let deadline = spec
+        .limits
+        .max_duration_ms
+        .map(|ms| Instant::now() + Duration::from_millis(ms));
+    let shared = Arc::new(ActiveShared {
+        engine: engine.clone(),
+        limiter: tokio::sync::Mutex::new(RateLimiter::new(spec.limits.rate_per_s, 1)),
+        sent: std::sync::atomic::AtomicU64::new(0),
+        refused: std::sync::atomic::AtomicU64::new(0),
+        failed: std::sync::atomic::AtomicU64::new(0),
+        max_requests: spec.limits.max_requests,
+        per_host: spec.limits.per_host,
+        host_counts: Mutex::new(HashMap::new()),
+        deadline,
+        stopped: AtomicBool::new(false),
+        opts,
+        session: session.clone(),
+    });
+    let prep = Arc::new(prep);
+    let spec = Arc::new(spec);
+    let result_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+
+    // One baseline exchange per target (direct, scope-checked).
+    let mut baselines: Vec<Option<oxytalon_active::Response>> =
+        Vec::with_capacity(prep.targets.len());
+    for tgt in &prep.targets {
+        let target = target_for(&tgt.target);
+        shared.sent.fetch_add(1, Ordering::SeqCst);
+        let sent = match &session {
+            Some(u) => engine
+                .session_send(
+                    u,
+                    &shared.opts.origin,
+                    &target,
+                    &tgt.request,
+                    &shared.opts,
+                    true,
+                )
+                .await
+                .map(|s| s.sent),
+            None => {
+                oxytalon_replay::send(engine.connector(), &target, &tgt.request, &shared.opts).await
+            }
+        };
+        let base = match sent {
+            Ok(s) if s.refusal.is_none() && s.flow.response.is_some() => {
+                Some(response_from_flow(&s.flow, &engine.decode_limits()))
+            }
+            Ok(s) if s.refusal.is_some() => {
+                shared.refused.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+            Err(e) if e.code == oxytalon_model::ErrorCode::OutOfScope => {
+                shared.refused.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+            _ => {
+                shared.failed.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+        };
+        baselines.push(base);
+    }
+    let baselines = Arc::new(baselines);
+
+    let sem = Arc::new(Semaphore::new(spec.limits.concurrency as usize));
+    let record_all = spec.record_all;
+    let mut set: JoinSet<()> = JoinSet::new();
+    let mut was_cancelled = false;
+    let done = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let new_findings = Arc::new(std::sync::atomic::AtomicU64::new(0));
+
+    for unit in &prep.units {
+        let unit = *unit;
+        if !runnable(&mut ctl, &t).await {
+            was_cancelled = true;
+            break;
+        }
+        if shared.is_stopped() {
+            if let Some(why) = stop_message(&shared) {
+                t.request_stop(why);
+            }
+            break;
+        }
+        if is_agent && engine.agents_stopped() {
+            *live.reason.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some("agents were stopped (kill switch)".into());
+            was_cancelled = true;
+            break;
+        }
+        if baselines[unit.target].is_none() {
+            done.fetch_add(1, Ordering::SeqCst);
+            continue;
+        }
+        let permit = tokio::select! {
+            p = sem.clone().acquire_owned() => p.expect("the semaphore stays open"),
+            _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }
+        };
+        let (engine, prep, spec, shared, baselines, t, result_seq, done, new_findings, actor) = (
+            engine.clone(),
+            prep.clone(),
+            spec.clone(),
+            shared.clone(),
+            baselines.clone(),
+            t.clone(),
+            result_seq.clone(),
+            done.clone(),
+            new_findings.clone(),
+            live.actor.clone(),
+        );
+        set.spawn(async move {
+            let _permit = permit;
+            let tgt = &prep.targets[unit.target];
+            let base = baselines[unit.target].clone().expect("checked above");
+            let rule = &prep.rules[unit.rule];
+            let rule_id: &'static str = rule.id();
+            let eff = spec.policy.effective(rule.as_ref());
+            let point = unit.point.map(|pi| prep.points[unit.target][pi].clone());
+            let probe = ActiveProbe {
+                shared: shared.clone(),
+                target: target_for(&tgt.target),
+                host: tgt.target.host.clone(),
+                buffer: Mutex::new(Vec::new()),
+            };
+            let findings = {
+                let cx = oxytalon_active::Cx::new(
+                    &probe,
+                    tgt.request.clone(),
+                    base,
+                    point,
+                    eff.strength,
+                    eff.threshold,
+                );
+                rule.scan(&cx).await;
+                cx.take_findings()
+            };
+            let buffer =
+                std::mem::take(&mut *probe.buffer.lock().unwrap_or_else(|p| p.into_inner()));
+            if !findings.is_empty() || record_all {
+                let tgt = tgt.clone();
+                let n = tokio::task::spawn_blocking(move || {
+                    engine.record_active_unit(
+                        id,
+                        &actor,
+                        &tgt,
+                        buffer,
+                        rule_id,
+                        findings,
+                        record_all,
+                        &result_seq,
+                    )
+                })
+                .await;
+                if let Ok(Ok(n)) = n {
+                    new_findings.fetch_add(n, Ordering::SeqCst);
+                }
+            }
+            done.fetch_add(1, Ordering::SeqCst);
+            update_active_progress(&t, &shared, &done, &new_findings);
+        });
+        while set.try_join_next().is_some() {}
+    }
+    loop {
+        if was_cancelled {
+            shared.stopped.store(true, Ordering::SeqCst);
+            set.abort_all();
+        }
+        tokio::select! {
+            next = set.join_next() => if next.is_none() { break },
+            _ = cancelled(ctl.clone()), if !was_cancelled => was_cancelled = true,
+        }
+    }
+    update_active_progress(&t, &shared, &done, &new_findings);
+    t.finish(&live, was_cancelled, None);
+}
+
+fn stop_message(shared: &ActiveShared) -> Option<String> {
+    if shared.deadline.is_some_and(|d| Instant::now() >= d) {
+        Some("stopped: the scan reached its time limit".into())
+    } else if shared.sent.load(Ordering::SeqCst) >= shared.max_requests {
+        Some("stopped: the request budget was reached".into())
+    } else {
+        None
+    }
+}
+
+fn update_active_progress(
+    t: &Tracker,
+    shared: &ActiveShared,
+    done: &std::sync::atomic::AtomicU64,
+    new_findings: &std::sync::atomic::AtomicU64,
+) {
+    {
+        let mut p = t.lock();
+        p.sent = done.load(Ordering::SeqCst);
+        p.refused = shared.refused.load(Ordering::SeqCst);
+        p.errors = shared.failed.load(Ordering::SeqCst);
+        p.summary = Some(serde_json::json!({
+            "requests_sent": shared.sent.load(Ordering::SeqCst),
+            "refused": shared.refused.load(Ordering::SeqCst),
+            "failed": shared.failed.load(Ordering::SeqCst),
+            "new_findings": new_findings.load(Ordering::SeqCst),
+        }));
+    }
+    t.flush(false);
 }

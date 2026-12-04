@@ -133,6 +133,22 @@ service OxyTalon {
   // HTTP/1.x with last-byte sync over N connections, HTTP/2 with every
   // stream's final frame in one write. The summary reports the timing.
   rpc StartRace(StartRaceRequest) returns (Job);
+  // Start an active scan (kind "active_scan"): run the attack rules over the
+  // chosen targets (recorded flows, a site-map subtree, or a raw request),
+  // varying each insertion point. Every probe goes through the scope-checked
+  // connector; redirects are never followed. Findings land in the findings
+  // store with source "active". For agents this is one approval (the
+  // targets, policy and request estimate); the budget counts every estimated
+  // request, and a policy with intrusive rules must be opted in. `dry_run`
+  // checks and describes the scan (id 0, state "preview") and sends nothing.
+  rpc StartActiveScan(StartActiveScanRequest) returns (Job);
+  // The active-scan rules and how the project's default policy runs each.
+  rpc ListActiveRules(ListActiveRulesRequest) returns (ListActiveRulesReply);
+  // The project's default active-scan policy.
+  rpc GetActivePolicy(GetActivePolicyRequest) returns (ActivePolicy);
+  // Set the project's default active-scan policy (people only; audited as
+  // `active.policy.set`).
+  rpc SetActivePolicy(SetActivePolicyRequest) returns (ActivePolicy);
   // Newest first, without request bytes.
   rpc ListJobs(ListJobsRequest) returns (ListJobsReply);
   rpc GetJob(GetJobRequest) returns (Job);
@@ -461,6 +477,110 @@ message StartRaceRequest {
   // once; every copy gets the same values).
   optional string session_profile = 9;
 }
+// Which insertion points an active scan varies. Unset booleans take the
+// defaults: query, form, json, multipart and xml on; path, cookies and
+// parameter names off. `headers` is the header names to attack (empty means
+// none unless `default_headers` is set).
+message ActivePoints {
+  optional bool query = 1;
+  optional bool form = 2;
+  optional bool json = 3;
+  optional bool multipart = 4;
+  optional bool xml = 5;
+  optional bool path = 6;
+  optional bool cookies = 7;
+  // Also attack parameter/key/cookie/header names.
+  optional bool names = 8;
+  // Header names to inject into (e.g. User-Agent, Referer).
+  repeated string headers = 9;
+  // Add the built-in header list (User-Agent, Referer, X-Forwarded-For).
+  bool default_headers = 10;
+}
+// A per-rule override in an active-scan policy. Unset fields follow the
+// policy.
+message ActiveRuleSetting {
+  optional bool enabled = 1;
+  // "low", "medium", "high", "insane".
+  optional string strength = 2;
+  // "low", "medium", "high".
+  optional string threshold = 3;
+}
+message ActiveCategorySetting {
+  // "xss", "injection", "traversal", "disclosure", "misconfiguration",
+  // "dos", "other".
+  string category = 1;
+  bool enabled = 2;
+}
+// An active-scan policy: which rules run and how hard.
+message ActivePolicy {
+  // Whether rules the policy doesn't single out run (default true).
+  bool enabled = 1;
+  // "low", "medium", "high", "insane" (default "medium").
+  string strength = 2;
+  // "low", "medium", "high" (default "low").
+  string threshold = 3;
+  // Whether intrusive rules run. Off by default.
+  bool include_intrusive = 4;
+  // Per-category on/off.
+  repeated ActiveCategorySetting categories = 5;
+  // Per-rule overrides, by rule id.
+  map<string, ActiveRuleSetting> rules = 6;
+}
+message StartActiveScanRequest {
+  // Where the attack requests go and what is varied.
+  oneof targets {
+    // Specific recorded flows.
+    FlowIds flows = 1;
+    // Every flow under a site-map subtree (host and path prefix).
+    SubtreeTarget subtree = 2;
+    // A raw request with its URL.
+    RawTarget raw = 3;
+  }
+  ActivePolicy policy = 4;
+  ActivePoints points = 5;
+  JobLimits limits = 6;
+  // Per-host request cap (0 means no extra cap beyond max_requests).
+  uint64 per_host = 7;
+  // Stop after this long (0 means no time limit).
+  uint64 max_duration_ms = 8;
+  // Record every probe as a flow, not only those that back a finding.
+  bool record_all = 9;
+  // Send every probe through this session profile (authenticated scan).
+  optional string session_profile = 10;
+  // Check and describe the scan (id 0, state "preview"); send nothing.
+  bool dry_run = 11;
+}
+message FlowIds { repeated int64 ids = 1; }
+message SubtreeTarget {
+  string host = 1;
+  // Path prefix; empty means the whole host.
+  string path = 2;
+}
+message RawTarget {
+  string url = 1;
+  bytes request = 2;
+  optional string sni = 3;
+  // "HTTP/1.1" or "HTTP/2" (also "1.1", "2"); empty infers from the request.
+  string http_version = 4;
+}
+message ListActiveRulesRequest {}
+message ListActiveRulesReply { repeated ActiveRuleInfo rules = 1; }
+message ActiveRuleInfo {
+  string id = 1;
+  string name = 2;
+  uint32 zap_plugin_id = 3;
+  uint32 cwe = 4;
+  uint32 wasc = 5;
+  string category = 6;
+  bool intrusive = 7;
+  // "param", "page" or "host".
+  string scope = 8;
+  // Whether the project's default policy runs it.
+  bool enabled = 9;
+  repeated string alerts = 10;
+}
+message GetActivePolicyRequest {}
+message SetActivePolicyRequest { ActivePolicy policy = 1; }
 message Job {
   int64 id = 1;
   string kind = 2;
@@ -558,7 +678,7 @@ message FindingFilter {
   // "example.com" or "*.example.com".
   optional string host = 4;
   optional string check_id = 5;
-  // "passive" or "template".
+  // "passive", "template" or "active".
   optional string source = 6;
 }
 message ListFindingsRequest {
@@ -629,12 +749,15 @@ message Finding {
   optional uint32 cwe = 27;
   optional uint32 wasc = 28;
   repeated string references = 29;
-  // What raised it: "passive" (the passive checks) or "template".
+  // What raised it: "passive" (the passive checks), "template" or "active"
+  // (an active-scan rule).
   string source = 30;
   // Template findings: the template (id, file, tags, authors,
   // classification), the matcher names, extracted values and payloads
   // (redacted), the request's method and URL, and the job id.
   optional string template_json = 31;
+  // Active findings: the attack payload that triggered it (redacted).
+  optional string payload = 32;
 }
 message Occurrence {
   int64 flow_id = 1;

@@ -80,6 +80,14 @@ ALTER TABLE findings ADD COLUMN template_json TEXT;
 pub const SOURCE_PASSIVE: &str = "passive";
 /// The `source` of findings template scans raise.
 pub const SOURCE_TEMPLATE: &str = "template";
+/// The `source` of findings active-scan rules raise.
+pub const SOURCE_ACTIVE: &str = "active";
+
+/// Migration 12: for active-scan findings, the attack payload that
+/// triggered the finding (first occurrence; redacted like evidence).
+pub(crate) const PAYLOAD_MIGRATION: &str = r#"
+ALTER TABLE findings ADD COLUMN payload TEXT;
+"#;
 
 /// Occurrences that keep their own evidence; later ones are counted and
 /// linked to their flow only, so a noisy site does not grow the database.
@@ -126,6 +134,9 @@ pub struct Finding {
     /// what matched (first occurrence).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<serde_json::Value>,
+    /// For active findings: the payload that triggered it (first occurrence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<String>,
     /// Distinct flows that showed it.
     pub occurrences: u64,
     pub first_flow_id: Option<i64>,
@@ -269,7 +280,7 @@ fn parse_enum<T: serde::de::DeserializeOwned>(s: &str, what: &str) -> rusqlite::
 const COLS: &str = "id, dedup_key, check_id, title, severity, confidence, scheme, host, port, path, \
     param, url, description, remediation, evidence_json, status, status_by, status_ms, status_note, \
     raised_by, occurrences, first_flow_id, last_flow_id, created_ms, updated_ms, zap_alert, cwe, wasc, \
-    references_json, source, template_json";
+    references_json, source, template_json, payload";
 
 fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
     let key: String = r.get(1)?;
@@ -326,6 +337,7 @@ fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
         template: r
             .get::<_, Option<String>>(30)?
             .and_then(|j| serde_json::from_str(&j).ok()),
+        payload: r.get(31)?,
     })
 }
 
@@ -339,7 +351,7 @@ impl Store {
         issues: &[Issue],
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
-        self.record_issues_from(flow, issues, &[], None, raised_by)
+        self.record_issues_from(flow, issues, &[], &[], None, raised_by)
     }
 
     /// [`Self::record_issues`] for template findings: `source` is
@@ -355,7 +367,20 @@ impl Store {
             .iter()
             .map(|(i, d)| (i.clone(), Some(d.clone())))
             .unzip();
-        self.record_issues_from(flow, &list, &details, Some(SOURCE_TEMPLATE), raised_by)
+        self.record_issues_from(flow, &list, &details, &[], Some(SOURCE_TEMPLATE), raised_by)
+    }
+
+    /// [`Self::record_issues`] for active-scan findings: `source` is
+    /// [`SOURCE_ACTIVE`] and each issue has the payload that triggered it
+    /// (`payloads` is parallel to `issues`; kept from the first occurrence).
+    pub fn record_active_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        payloads: &[Option<String>],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_ACTIVE), raised_by)
     }
 
     fn record_issues_from(
@@ -363,6 +388,7 @@ impl Store {
         flow: &FindingFlow<'_>,
         issues: &[Issue],
         details: &[Option<serde_json::Value>],
+        payloads: &[Option<String>],
         source: Option<&str>,
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
@@ -379,6 +405,7 @@ impl Store {
                 .and_then(Option::as_ref)
                 .map(to_json)
                 .transpose()?;
+            let payload = payloads.get(n).and_then(Option::as_deref);
             let key = dedup_key(issue, &host, flow.path);
             let mut evidence = issue.evidence.clone();
             evidence.flow_id = Some(flow.id);
@@ -398,9 +425,9 @@ impl Store {
                         "INSERT INTO findings (dedup_key, check_id, title, severity, severity_rank,
                             confidence, scheme, host, port, path, param, url, description,
                             remediation, evidence_json, raised_by, created_ms, updated_ms,
-                            zap_alert, cwe, wasc, references_json, source, template_json)
+                            zap_alert, cwe, wasc, references_json, source, template_json, payload)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                            ?16, ?17, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                            ?16, ?17, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
                         params![
                             key,
                             issue.check_id,
@@ -427,6 +454,7 @@ impl Store {
                                 .transpose()?,
                             source,
                             template_json,
+                            payload,
                         ],
                     )
                     .map_err(db_err)?;
@@ -784,6 +812,58 @@ mod tests {
         let json = serde_json::to_value(f).unwrap();
         assert_eq!(json["zap_alert"], "10035-1");
         assert_eq!(json["cwe"], 319);
+    }
+
+    #[test]
+    fn active_findings_have_their_source_and_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let a = issue("active/sql-injection", Dedup::Path, Some("query:id"));
+        let r = s
+            .record_active_issues(
+                &flow(1, "acme.test", "/item"),
+                std::slice::from_ref(&a),
+                &[Some("1'".into())],
+                &Origin::User("t".into()),
+            )
+            .unwrap();
+        assert!(r[0].new);
+        // The same rule, host, path and point again: one finding, the first payload kept.
+        let again = s
+            .record_active_issues(
+                &flow(2, "acme.test", "/item"),
+                std::slice::from_ref(&a),
+                &[Some("1\"".into())],
+                &Origin::User("t".into()),
+            )
+            .unwrap();
+        assert_eq!(again[0].finding_id, r[0].finding_id);
+        let f = s
+            .findings(&FindingFilter {
+                source: Some(SOURCE_ACTIVE.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].source, "active");
+        assert_eq!(f[0].payload.as_deref(), Some("1'"));
+        assert_eq!(f[0].occurrences, 2);
+        assert!(f[0].template.is_none());
+        // Passive findings have no payload and are not listed as active.
+        s.record_issues(
+            &flow(3, "acme.test", "/"),
+            &[issue("hsts", Dedup::Host, None)],
+            &Origin::System,
+        )
+        .unwrap();
+        let p = s
+            .findings(&FindingFilter {
+                source: Some(SOURCE_PASSIVE.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(p.len(), 1);
+        assert!(p[0].payload.is_none());
     }
 
     #[test]
