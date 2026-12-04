@@ -234,12 +234,22 @@ jobs:
         with:
           name: release-${{ needs.meta.outputs.version }}
           path: dist
-      - name: Create draft release
+      - name: Create a draft release, or add to the existing one
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --draft --verify-tag --generate-notes \
-            --title "OxyTalon $TAG"
+          # Publishing a release on GitHub's Releases page creates the tag,
+          # which starts this workflow: add the files to that release
+          # instead of making a second, draft one. Drafts count too.
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)
+          if [ -n "$id" ]; then
+            echo "Release $id exists for $TAG: uploading to it."
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --generate-notes \
+              --title "OxyTalon $TAG"
+          fi

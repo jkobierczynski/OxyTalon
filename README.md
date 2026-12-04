@@ -51,7 +51,7 @@ The binaries are not code-signed (that needs paid certificates), so the first la
 
 `oxytalon --version` and the desktop app's title bar show the version and the git commit it was built from.
 
-**Releases (maintainers).** Set the version in `Cargo.toml` (`[workspace.package]`), merge, then push a tag `vVERSION` on `main`. `.github/workflows/release.yml` builds all platforms, smoke-tests each archive on its runner, writes `SHA256SUMS`, attests the archives and creates a **draft** release; review it and publish. The tag must equal `v` plus the crate version, or the workflow stops. To test the builds without a release, run the workflow by hand (`gh workflow run release.yml --ref BRANCH`); the archives are then workflow artifacts.
+**Releases (maintainers).** Set the version in `Cargo.toml` (`[workspace.package]`), merge, then push a tag `vVERSION` on `main`. `.github/workflows/release.yml` builds all platforms, smoke-tests each archive on its runner, writes `SHA256SUMS`, attests the archives and creates a **draft** release; review it and publish. If you instead publish a release for a new tag on GitHub's Releases page (which creates the tag), the workflow adds the files to that release and makes no draft; they appear about 10 minutes later. The tag must equal `v` plus the crate version, or the workflow stops. To test the builds without a release, run the workflow by hand (`gh workflow run release.yml --ref BRANCH`); the archives are then workflow artifacts.
 
 ## Build from source
 
