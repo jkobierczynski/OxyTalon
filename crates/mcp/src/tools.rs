@@ -1744,6 +1744,9 @@ mod tests {
             "approval_status",
             "findings_list",
             "finding_get",
+            "sessions_list",
+            "session_get",
+            "session_flows",
         ] {
             let t = get(n);
             assert!(
@@ -1754,6 +1757,13 @@ mod tests {
         // Writes.
         let send = get("replay_send");
         assert!(!send.read_only && send.destructive && !send.idempotent && send.open_world);
+        assert!(
+            send.input_schema["properties"]
+                .get("session_profile")
+                .is_some()
+        );
+        let test = get("session_macro_test");
+        assert!(!test.read_only && test.open_world && !test.idempotent);
         let fwd = get("intercept_forward");
         assert!(!fwd.read_only && fwd.destructive && fwd.open_world);
         let drop = get("intercept_drop");
@@ -1778,6 +1788,7 @@ mod tests {
             "rule_set_enabled",
             "rule_remove",
             "finding_set_status",
+            "session_macro_test",
         ] {
             assert!(
                 get(n).input_schema["properties"].get("wait_s").is_some(),
