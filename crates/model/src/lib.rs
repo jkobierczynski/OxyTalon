@@ -1,11 +1,15 @@
 //! Types shared by every OxyTalon crate. No I/O lives here.
 
 pub mod error;
+pub mod finding;
 pub mod flow;
 pub mod scope;
 pub mod target;
 
 pub use error::{Error, ErrorCode};
+pub use finding::{
+    Confidence, Dedup, EVIDENCE_MAX, Evidence, FindingStatus, Issue, Location, Severity, clip,
+};
 pub use flow::{CapturedMessage, FlowId, HookEvent, HttpVersion, NewFlow, Scheme, TlsInfo};
 pub use scope::{
     Decision, HostPattern, Layer, PortRange, Rule, Scope, ScopeLayers, SystemScope, Target,

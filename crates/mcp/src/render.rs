@@ -20,6 +20,9 @@ pub const MAX_FLOWS: u32 = 100;
 /// Audit entries by default, and the most a call may ask for.
 pub const DEFAULT_AUDIT: u32 = 20;
 pub const MAX_AUDIT: u32 = 100;
+/// Findings per `findings_list` page by default, and the most.
+pub const DEFAULT_FINDINGS: u32 = 20;
+pub const MAX_FINDINGS: u32 = 100;
 /// Diff lines returned per message part.
 pub const MAX_DIFF_LINES: usize = 300;
 /// Longest single text field (URLs, errors, summaries) in listings.

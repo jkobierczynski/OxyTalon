@@ -1,0 +1,821 @@
+//! Findings (migration 6): issues raised by checks, de-duplicated per check,
+//! host, path (for host-wide checks: per host) and parameter, with every
+//! flow that showed them linked as an occurrence. Status changes are
+//! audited in the same transaction.
+
+use oxytalon_model::{
+    Confidence, Dedup, Error, ErrorCode, Evidence, FindingStatus, Issue, Origin, Scheme, Severity,
+};
+use rusqlite::{OptionalExtension, Row, params};
+use serde::Serialize;
+
+use crate::{Store, append_audit_tx, db_err, now_ms};
+
+pub(crate) const MIGRATION: &str = r#"
+CREATE TABLE findings (
+    id            INTEGER PRIMARY KEY,
+    dedup_key     TEXT NOT NULL UNIQUE,
+    check_id      TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    severity      TEXT NOT NULL,
+    severity_rank INTEGER NOT NULL,
+    confidence    TEXT NOT NULL,
+    scheme        TEXT NOT NULL,
+    host          TEXT NOT NULL,
+    port          INTEGER NOT NULL,
+    path          TEXT NOT NULL,
+    param         TEXT,
+    url           TEXT NOT NULL,
+    description   TEXT NOT NULL,
+    remediation   TEXT NOT NULL,
+    evidence_json TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'open',
+    status_by     TEXT,
+    status_ms     INTEGER,
+    status_note   TEXT,
+    raised_by     TEXT NOT NULL,
+    occurrences   INTEGER NOT NULL DEFAULT 0,
+    first_flow_id INTEGER,
+    last_flow_id  INTEGER,
+    created_ms    INTEGER NOT NULL,
+    updated_ms    INTEGER NOT NULL
+);
+CREATE INDEX findings_rank ON findings (severity_rank DESC, id);
+CREATE INDEX findings_host ON findings (host);
+
+CREATE TABLE finding_occurrences (
+    finding_id    INTEGER NOT NULL REFERENCES findings(id),
+    flow_id       INTEGER NOT NULL,
+    seen_ms       INTEGER NOT NULL,
+    evidence_json TEXT,
+    PRIMARY KEY (finding_id, flow_id)
+) WITHOUT ROWID;
+CREATE INDEX finding_occurrences_flow ON finding_occurrences (flow_id);
+
+CREATE TABLE scan_state (
+    key   TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
+"#;
+
+/// Occurrences that keep their own evidence; later ones are counted and
+/// linked to their flow only, so a noisy site does not grow the database.
+pub const OCCURRENCE_EVIDENCE_MAX: i64 = 20;
+/// Most findings one listing returns.
+pub const MAX_FINDINGS_LIMIT: usize = 5000;
+/// Occurrences returned by [`Store::finding`] (newest first).
+pub const OCCURRENCES_SHOWN: usize = 50;
+
+/// A de-duplicated finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    pub id: i64,
+    pub check_id: String,
+    pub title: String,
+    pub severity: Severity,
+    pub confidence: Confidence,
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    /// The path of the first occurrence (for host-wide checks, any path of the host).
+    pub path: String,
+    pub param: Option<String>,
+    /// `scheme://host[:port]/path`, without the query (which may hold secrets).
+    pub url: String,
+    /// Host-wide (`host`) or per path (`path`).
+    pub dedup: Dedup,
+    pub description: String,
+    pub remediation: String,
+    /// Evidence of the first occurrence.
+    pub evidence: Evidence,
+    pub status: FindingStatus,
+    pub status_by: Option<String>,
+    pub status_ms: Option<i64>,
+    pub status_note: Option<String>,
+    /// Who raised it: `system` for the passive scanner.
+    pub raised_by: String,
+    /// Distinct flows that showed it.
+    pub occurrences: u64,
+    pub first_flow_id: Option<i64>,
+    pub last_flow_id: Option<i64>,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+}
+
+/// One flow that showed a finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Occurrence {
+    pub flow_id: i64,
+    pub seen_ms: i64,
+    /// Kept for the first [`OCCURRENCE_EVIDENCE_MAX`] occurrences.
+    pub evidence: Option<Evidence>,
+}
+
+/// A finding with its newest occurrences.
+#[derive(Debug, Clone, Serialize)]
+pub struct FindingDetail {
+    pub finding: Finding,
+    /// Newest first, at most [`OCCURRENCES_SHOWN`].
+    pub occurrences: Vec<Occurrence>,
+}
+
+/// Which findings to list. Empty lists mean "any".
+#[derive(Debug, Clone, Default)]
+pub struct FindingFilter {
+    pub severities: Vec<Severity>,
+    pub min_severity: Option<Severity>,
+    pub statuses: Vec<FindingStatus>,
+    /// `example.com` or `*.example.com`.
+    pub host: Option<oxytalon_model::HostPattern>,
+    pub check_id: Option<String>,
+    /// 0 means [`MAX_FINDINGS_LIMIT`].
+    pub limit: usize,
+    pub offset: usize,
+}
+
+impl FindingFilter {
+    pub fn matches(&self, f: &Finding) -> bool {
+        (self.severities.is_empty() || self.severities.contains(&f.severity))
+            && self.min_severity.is_none_or(|m| f.severity >= m)
+            && (self.statuses.is_empty() || self.statuses.contains(&f.status))
+            && self.host.as_ref().is_none_or(|h| h.matches(&f.host))
+            && self.check_id.as_ref().is_none_or(|c| *c == f.check_id)
+    }
+}
+
+/// The flow an issue was found in.
+#[derive(Debug, Clone)]
+pub struct FindingFlow<'a> {
+    pub id: i64,
+    pub scheme: Scheme,
+    pub host: &'a str,
+    pub port: u16,
+    /// Path without the query.
+    pub path: &'a str,
+    pub started_ms: i64,
+}
+
+/// What recording one issue did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Recorded {
+    pub finding_id: i64,
+    /// A new finding was created.
+    pub new: bool,
+    /// This flow was not linked to the finding before.
+    pub new_occurrence: bool,
+    /// A finding marked fixed was seen again in a newer flow and is open again.
+    pub reopened: bool,
+}
+
+/// Counts for [`Store::finding_counts`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct FindingCounts {
+    pub total: u64,
+    /// Per severity, info to critical.
+    pub by_severity: [u64; 5],
+    pub open: u64,
+}
+
+fn dedup_key(issue: &Issue, host: &str, path: &str) -> String {
+    let path = match issue.dedup {
+        Dedup::Host => "",
+        Dedup::Path => path,
+    };
+    format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        issue.check_id,
+        host.to_ascii_lowercase(),
+        path,
+        issue.param.as_deref().unwrap_or("")
+    )
+}
+
+pub fn url_of(scheme: Scheme, host: &str, port: u16, path: &str) -> String {
+    let default = matches!((scheme, port), (Scheme::Http, 80) | (Scheme::Https, 443));
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    if default {
+        format!("{}://{host}{path}", scheme.as_str())
+    } else {
+        format!("{}://{host}:{port}{path}", scheme.as_str())
+    }
+}
+
+fn to_json<T: Serialize>(v: &T) -> Result<String, Error> {
+    serde_json::to_string(v).map_err(|e| Error::internal(e.to_string()))
+}
+
+fn parse_enum<T: serde::de::DeserializeOwned>(s: &str, what: &str) -> rusqlite::Result<T> {
+    serde_json::from_value(serde_json::Value::String(s.to_string())).map_err(|_| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            format!("stored {what} {s:?} is not valid").into(),
+        )
+    })
+}
+
+const COLS: &str = "id, dedup_key, check_id, title, severity, confidence, scheme, host, port, path, \
+    param, url, description, remediation, evidence_json, status, status_by, status_ms, status_note, \
+    raised_by, occurrences, first_flow_id, last_flow_id, created_ms, updated_ms";
+
+fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
+    let key: String = r.get(1)?;
+    let evidence: String = r.get(14)?;
+    Ok(Finding {
+        id: r.get(0)?,
+        // A host-wide key has an empty path part.
+        dedup: if key.split('\u{1f}').nth(2) == Some("") {
+            Dedup::Host
+        } else {
+            Dedup::Path
+        },
+        check_id: r.get(2)?,
+        title: r.get(3)?,
+        severity: parse_enum(&r.get::<_, String>(4)?, "severity")?,
+        confidence: parse_enum(&r.get::<_, String>(5)?, "confidence")?,
+        scheme: r.get(6)?,
+        host: r.get(7)?,
+        port: r.get(8)?,
+        path: r.get(9)?,
+        param: r.get(10)?,
+        url: r.get(11)?,
+        description: r.get(12)?,
+        remediation: r.get(13)?,
+        evidence: serde_json::from_str(&evidence).map_err(|_| {
+            rusqlite::Error::FromSqlConversionFailure(
+                14,
+                rusqlite::types::Type::Text,
+                "stored evidence is not valid".into(),
+            )
+        })?,
+        status: parse_enum(&r.get::<_, String>(15)?, "status")?,
+        status_by: r.get(16)?,
+        status_ms: r.get(17)?,
+        status_note: r.get(18)?,
+        raised_by: r.get(19)?,
+        occurrences: r.get::<_, i64>(20)?.max(0) as u64,
+        first_flow_id: r.get(21)?,
+        last_flow_id: r.get(22)?,
+        created_ms: r.get(23)?,
+        updated_ms: r.get(24)?,
+    })
+}
+
+impl Store {
+    /// Record what the checks found in one flow, in one transaction.
+    /// Recording the same flow again changes nothing (occurrences are
+    /// unique per flow), so rescans are idempotent.
+    pub fn record_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        if issues.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now = now_ms();
+        let host = flow.host.to_ascii_lowercase();
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let mut out = Vec::with_capacity(issues.len());
+        for issue in issues {
+            let key = dedup_key(issue, &host, flow.path);
+            let mut evidence = issue.evidence.clone();
+            evidence.flow_id = Some(flow.id);
+            let evidence_json = to_json(&evidence)?;
+            let existing: Option<(i64, String, Option<i64>, i64)> = tx
+                .query_row(
+                    "SELECT id, status, status_ms, occurrences FROM findings WHERE dedup_key = ?1",
+                    [&key],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .map_err(db_err)?;
+            let (id, new, status, status_ms, count) = match existing {
+                Some((id, status, status_ms, count)) => (id, false, status, status_ms, count),
+                None => {
+                    tx.execute(
+                        "INSERT INTO findings (dedup_key, check_id, title, severity, severity_rank,
+                            confidence, scheme, host, port, path, param, url, description,
+                            remediation, evidence_json, raised_by, created_ms, updated_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                            ?16, ?17, ?17)",
+                        params![
+                            key,
+                            issue.check_id,
+                            issue.title,
+                            issue.severity.as_str(),
+                            issue.severity.rank(),
+                            issue.confidence.as_str(),
+                            flow.scheme.as_str(),
+                            host,
+                            flow.port,
+                            flow.path,
+                            issue.param,
+                            url_of(flow.scheme, &host, flow.port, flow.path),
+                            issue.description,
+                            issue.remediation,
+                            evidence_json,
+                            raised_by.to_string(),
+                            now,
+                        ],
+                    )
+                    .map_err(db_err)?;
+                    (tx.last_insert_rowid(), true, "open".to_string(), None, 0)
+                }
+            };
+            let keep = (count < OCCURRENCE_EVIDENCE_MAX).then_some(evidence_json.as_str());
+            let linked = tx
+                .execute(
+                    "INSERT OR IGNORE INTO finding_occurrences (finding_id, flow_id, seen_ms, evidence_json)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![id, flow.id, now, keep],
+                )
+                .map_err(db_err)?
+                == 1;
+            let mut reopened = false;
+            if linked {
+                tx.execute(
+                    "UPDATE findings SET occurrences = occurrences + 1,
+                        first_flow_id = coalesce(min(first_flow_id, ?2), ?2),
+                        last_flow_id = coalesce(max(last_flow_id, ?2), ?2),
+                        updated_ms = ?3
+                     WHERE id = ?1",
+                    params![id, flow.id, now],
+                )
+                .map_err(db_err)?;
+                // Seen again after it was marked fixed: a regression.
+                if status == "fixed" && status_ms.is_some_and(|ms| flow.started_ms > ms) {
+                    tx.execute(
+                        "UPDATE findings SET status = 'open', status_by = 'system', status_ms = ?2,
+                            status_note = ?3 WHERE id = ?1",
+                        params![id, now, format!("seen again in flow {}", flow.id)],
+                    )
+                    .map_err(db_err)?;
+                    append_audit_tx(
+                        &tx,
+                        &Origin::System,
+                        "finding.reopen",
+                        &serde_json::json!({
+                            "id": id,
+                            "check": issue.check_id,
+                            "flow_id": flow.id,
+                        }),
+                        "ok",
+                    )?;
+                    reopened = true;
+                }
+            }
+            out.push(Recorded {
+                finding_id: id,
+                new,
+                new_occurrence: linked,
+                reopened,
+            });
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(out)
+    }
+
+    /// Findings matching `filter`, most severe first (then oldest first).
+    pub fn findings(&self, filter: &FindingFilter) -> Result<Vec<Finding>, Error> {
+        let mut sql = format!("SELECT {COLS} FROM findings WHERE 1=1");
+        let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        let mut arg = |v: rusqlite::types::Value| {
+            args.push(v);
+            format!("?{}", args.len())
+        };
+        if !filter.severities.is_empty() {
+            let list: Vec<String> = filter
+                .severities
+                .iter()
+                .map(|s| arg(i64::from(s.rank()).into()))
+                .collect();
+            sql.push_str(&format!(" AND severity_rank IN ({})", list.join(",")));
+        }
+        if let Some(m) = filter.min_severity {
+            sql.push_str(&format!(
+                " AND severity_rank >= {}",
+                arg(i64::from(m.rank()).into())
+            ));
+        }
+        if !filter.statuses.is_empty() {
+            let list: Vec<String> = filter
+                .statuses
+                .iter()
+                .map(|s| arg(s.as_str().to_string().into()))
+                .collect();
+            sql.push_str(&format!(" AND status IN ({})", list.join(",")));
+        }
+        if let Some(c) = &filter.check_id {
+            sql.push_str(&format!(" AND check_id = {}", arg(c.clone().into())));
+        }
+        let limit = match filter.limit {
+            0 => MAX_FINDINGS_LIMIT,
+            n => n.min(MAX_FINDINGS_LIMIT),
+        };
+        sql.push_str(" ORDER BY severity_rank DESC, id");
+        let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(args), finding_row)
+            .map_err(db_err)?;
+        // The host pattern is applied here (wildcards are not SQL patterns).
+        let mut out = Vec::new();
+        let mut skipped = 0;
+        for r in rows {
+            let f = r.map_err(db_err)?;
+            if filter.host.as_ref().is_some_and(|h| !h.matches(&f.host)) {
+                continue;
+            }
+            if skipped < filter.offset {
+                skipped += 1;
+                continue;
+            }
+            out.push(f);
+            if out.len() == limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn finding(&self, id: i64) -> Result<FindingDetail, Error> {
+        let finding = self
+            .conn
+            .query_row(
+                &format!("SELECT {COLS} FROM findings WHERE id = ?1"),
+                [id],
+                finding_row,
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("no finding with id {id}")))?;
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT flow_id, seen_ms, evidence_json FROM finding_occurrences
+                 WHERE finding_id = ?1 ORDER BY flow_id DESC LIMIT ?2",
+            )
+            .map_err(db_err)?;
+        let occurrences = stmt
+            .query_map(params![id, OCCURRENCES_SHOWN as i64], |r| {
+                let ev: Option<String> = r.get(2)?;
+                Ok(Occurrence {
+                    flow_id: r.get(0)?,
+                    seen_ms: r.get(1)?,
+                    evidence: ev.and_then(|e| serde_json::from_str(&e).ok()),
+                })
+            })
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        Ok(FindingDetail {
+            finding,
+            occurrences,
+        })
+    }
+
+    /// Change a finding's status, audited as `finding.set_status` in the
+    /// same transaction.
+    pub fn set_finding_status(
+        &mut self,
+        actor: &Origin,
+        id: i64,
+        status: FindingStatus,
+        note: Option<&str>,
+    ) -> Result<Finding, Error> {
+        let note = note.map(str::trim).filter(|n| !n.is_empty());
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let (check, from): (String, String) = tx
+            .query_row(
+                "SELECT check_id, status FROM findings WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("no finding with id {id}")))?;
+        let now = now_ms();
+        tx.execute(
+            "UPDATE findings SET status = ?2, status_by = ?3, status_ms = ?4, status_note = ?5,
+                updated_ms = ?4 WHERE id = ?1",
+            params![id, status.as_str(), actor.to_string(), now, note],
+        )
+        .map_err(db_err)?;
+        append_audit_tx(
+            &tx,
+            actor,
+            "finding.set_status",
+            &serde_json::json!({
+                "id": id,
+                "check": check,
+                "from": from,
+                "to": status.as_str(),
+                "note": note,
+            }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        Ok(self.finding(id)?.finding)
+    }
+
+    pub fn finding_counts(&self) -> Result<FindingCounts, Error> {
+        let mut c = FindingCounts::default();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT severity_rank, status = 'open', count(*) FROM findings GROUP BY 1, 2")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            let (rank, open, n) = row.map_err(db_err)?;
+            let n = n.max(0) as u64;
+            c.total += n;
+            if let Some(slot) = c.by_severity.get_mut(rank.clamp(0, 4) as usize) {
+                *slot += n;
+            }
+            if open {
+                c.open += n;
+            }
+        }
+        Ok(c)
+    }
+
+    /// A counter in `scan_state` (0 when unset).
+    pub fn scan_state(&self, key: &str) -> Result<i64, Error> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM scan_state WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(db_err)?
+            .unwrap_or(0))
+    }
+
+    pub fn set_scan_state(&self, key: &str, value: i64) -> Result<(), Error> {
+        self.conn
+            .execute(
+                "INSERT INTO scan_state (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Up to `limit` flow ids after `after`, ascending, and how many follow them.
+    pub fn flow_ids_after(&self, after: i64, limit: usize) -> Result<(Vec<i64>, u64), Error> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM flows WHERE id > ?1 ORDER BY id LIMIT ?2")
+            .map_err(db_err)?;
+        let ids = stmt
+            .query_map(params![after, limit as i64], |r| r.get(0))
+            .map_err(db_err)?
+            .collect::<Result<Vec<i64>, _>>()
+            .map_err(db_err)?;
+        let last = ids.last().copied().unwrap_or(after);
+        let remaining: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM flows WHERE id > ?1", [last], |r| {
+                r.get(0)
+            })
+            .map_err(db_err)?;
+        Ok((ids, remaining.max(0) as u64))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxytalon_model::Location;
+
+    fn issue(check: &str, dedup: Dedup, param: Option<&str>) -> Issue {
+        Issue {
+            check_id: check.into(),
+            title: format!("{check} title"),
+            severity: Severity::Low,
+            confidence: Confidence::High,
+            dedup,
+            param: param.map(Into::into),
+            description: "d".into(),
+            remediation: "r".into(),
+            evidence: Evidence {
+                flow_id: None,
+                location: Location::ResponseHead,
+                start: Some(0),
+                end: Some(4),
+                excerpt: "HTTP".into(),
+            },
+        }
+    }
+
+    fn flow(id: i64, host: &'static str, path: &'static str) -> FindingFlow<'static> {
+        FindingFlow {
+            id,
+            scheme: Scheme::Https,
+            host,
+            port: 443,
+            path,
+            started_ms: now_ms(),
+        }
+    }
+
+    #[test]
+    fn deduplicated_counted_linked_and_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let sys = Origin::System;
+        // One host-wide and one per-path issue on many pages of one site.
+        for id in 1..=30 {
+            let path: &'static str = if id % 2 == 0 { "/a" } else { "/b" };
+            let r = s
+                .record_issues(
+                    &flow(id, "WWW.acme.test", path),
+                    &[
+                        issue("hsts", Dedup::Host, None),
+                        issue("stack-trace", Dedup::Path, None),
+                    ],
+                    &sys,
+                )
+                .unwrap();
+            assert_eq!(r[0].new, id == 1);
+            assert!(r[0].new_occurrence);
+        }
+        // The same flows again (a rescan): nothing changes.
+        for id in 1..=30 {
+            let r = s
+                .record_issues(
+                    &flow(id, "www.acme.test", "/a"),
+                    &[issue("hsts", Dedup::Host, None)],
+                    &sys,
+                )
+                .unwrap();
+            assert!(!r[0].new && !r[0].new_occurrence);
+        }
+        let all = s.findings(&FindingFilter::default()).unwrap();
+        assert_eq!(all.len(), 3, "{all:#?}");
+        let hsts = all.iter().find(|f| f.check_id == "hsts").unwrap();
+        assert_eq!(hsts.occurrences, 30);
+        assert_eq!(hsts.dedup, Dedup::Host);
+        assert_eq!(hsts.host, "www.acme.test");
+        assert_eq!((hsts.first_flow_id, hsts.last_flow_id), (Some(1), Some(30)));
+        assert_eq!(hsts.url, "https://www.acme.test/b");
+        let per_path: Vec<_> = all.iter().filter(|f| f.check_id == "stack-trace").collect();
+        assert_eq!(per_path.len(), 2);
+        assert!(per_path.iter().all(|f| f.occurrences == 15));
+        // Parameters split findings.
+        s.record_issues(
+            &flow(31, "www.acme.test", "/"),
+            &[issue("cookie-secure", Dedup::Host, Some("sid"))],
+            &sys,
+        )
+        .unwrap();
+        s.record_issues(
+            &flow(32, "www.acme.test", "/"),
+            &[issue("cookie-secure", Dedup::Host, Some("lang"))],
+            &sys,
+        )
+        .unwrap();
+        assert_eq!(s.findings(&FindingFilter::default()).unwrap().len(), 5);
+
+        // Evidence is kept for the first occurrences only; all are linked.
+        let d = s.finding(hsts.id).unwrap();
+        assert_eq!(d.occurrences.len(), 30);
+        assert_eq!(d.occurrences[0].flow_id, 30);
+        assert!(d.occurrences[0].evidence.is_none());
+        assert_eq!(
+            d.occurrences
+                .last()
+                .unwrap()
+                .evidence
+                .as_ref()
+                .unwrap()
+                .flow_id,
+            Some(1)
+        );
+        assert_eq!(d.finding.evidence.flow_id, Some(1));
+    }
+
+    #[test]
+    fn status_changes_are_audited_and_fixed_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let r = s
+            .record_issues(
+                &flow(1, "a.test", "/"),
+                &[issue("x", Dedup::Path, None)],
+                &Origin::System,
+            )
+            .unwrap();
+        let id = r[0].finding_id;
+        let me = Origin::User("t".into());
+        let f = s
+            .set_finding_status(&me, id, FindingStatus::Fixed, Some(" patched "))
+            .unwrap();
+        assert_eq!(f.status, FindingStatus::Fixed);
+        assert_eq!(f.status_by.as_deref(), Some("user:t"));
+        assert_eq!(f.status_note.as_deref(), Some("patched"));
+        let last = s.audit_entries(1).unwrap().pop().unwrap();
+        assert_eq!(last.action, "finding.set_status");
+        assert_eq!(last.args["from"], "open");
+        assert_eq!(last.args["to"], "fixed");
+        // An older flow does not reopen it; a newer one does.
+        let mut old = flow(2, "a.test", "/");
+        old.started_ms = 0;
+        let r = s
+            .record_issues(&old, &[issue("x", Dedup::Path, None)], &Origin::System)
+            .unwrap();
+        assert!(!r[0].reopened);
+        let mut newer = flow(3, "a.test", "/");
+        newer.started_ms = now_ms() + 1000;
+        let r = s
+            .record_issues(&newer, &[issue("x", Dedup::Path, None)], &Origin::System)
+            .unwrap();
+        assert!(r[0].reopened);
+        assert_eq!(s.finding(id).unwrap().finding.status, FindingStatus::Open);
+        assert_eq!(s.audit_entries(1).unwrap()[0].action, "finding.reopen");
+        s.verify_audit().unwrap();
+        assert_eq!(
+            s.set_finding_status(&me, 99, FindingStatus::Open, None)
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+    }
+
+    #[test]
+    fn filters() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let mut hi = issue("hi", Dedup::Path, None);
+        hi.severity = Severity::High;
+        s.record_issues(&flow(1, "a.acme.test", "/"), &[hi], &Origin::System)
+            .unwrap();
+        s.record_issues(
+            &flow(2, "other.test", "/"),
+            &[issue("lo", Dedup::Path, None)],
+            &Origin::System,
+        )
+        .unwrap();
+        let all = s.findings(&FindingFilter::default()).unwrap();
+        assert_eq!(all[0].check_id, "hi", "most severe first");
+        let f = |filter: FindingFilter| -> Vec<String> {
+            s.findings(&filter)
+                .unwrap()
+                .into_iter()
+                .map(|f| f.check_id)
+                .collect()
+        };
+        assert_eq!(
+            f(FindingFilter {
+                min_severity: Some(Severity::Medium),
+                ..Default::default()
+            }),
+            ["hi"]
+        );
+        assert_eq!(
+            f(FindingFilter {
+                severities: vec![Severity::Low],
+                ..Default::default()
+            }),
+            ["lo"]
+        );
+        assert_eq!(
+            f(FindingFilter {
+                host: Some("*.acme.test".parse().unwrap()),
+                ..Default::default()
+            }),
+            ["hi"]
+        );
+        assert_eq!(
+            f(FindingFilter {
+                statuses: vec![FindingStatus::Confirmed],
+                ..Default::default()
+            }),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            f(FindingFilter {
+                limit: 1,
+                offset: 1,
+                ..Default::default()
+            }),
+            ["lo"]
+        );
+        let c = s.finding_counts().unwrap();
+        assert_eq!((c.total, c.open, c.by_severity[3]), (2, 2, 1));
+    }
+}

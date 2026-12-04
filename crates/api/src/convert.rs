@@ -4,12 +4,18 @@ use oxytalon_core::replay::{
     BodyDiff, DiffSide, FlowDiff, LineOp, ReplaySend, ReplaySendResult, ReplaySession, TextDiff,
 };
 use oxytalon_core::{
+    CheckView, Finding, FindingCounts, FindingDetail, FindingFilter, PassiveStatus, Report,
+    RescanProgress,
+};
+use oxytalon_core::{
     EngagementInfo, Event, EventKind, FlowDetail, FlowPage, FlowSummary, HeldItem,
     InterceptSettings, MatchKind, MatchReplaceRule, MessageDetail, Part, RuleDirection, RulePart,
     RuleSpec,
 };
 use oxytalon_model::scope::SystemScope;
-use oxytalon_model::{Error, HttpVersion, Rule, Scope, ScopeLayers};
+use oxytalon_model::{
+    Error, Evidence, FindingStatus, HttpVersion, Rule, Scope, ScopeLayers, Severity,
+};
 use oxytalon_net::AddressDecision;
 
 use crate::pb;
@@ -166,6 +172,29 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             status: status.map(u32::from),
             origin,
         }),
+        EventKind::FindingRaised {
+            id,
+            check_id,
+            title,
+            severity,
+            host,
+            flow_id,
+            reopened,
+        } => Kind::FindingRaised(pb::FindingRaised {
+            id,
+            check_id,
+            title,
+            severity,
+            host,
+            flow_id,
+            reopened,
+        }),
+        EventKind::FindingChanged { id, status } => {
+            Kind::FindingChanged(pb::FindingChanged { id, status })
+        }
+        EventKind::CheckChanged { id, enabled } => {
+            Kind::CheckChanged(pb::CheckChanged { id, enabled })
+        }
     };
     pb::Event {
         seq: e.seq,
@@ -581,6 +610,166 @@ pub fn approval_to_pb(a: oxytalon_core::agent::Approval) -> pb::Approval {
             flow_id: o.flow_id,
             result_json: o.result.to_string(),
         }),
+    }
+}
+
+/// The serde name of a unit enum value (`false_positive`, `host`).
+fn name<T: serde::Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => String::new(),
+    }
+}
+
+pub fn finding_filter_from_pb(
+    f: Option<pb::FindingFilter>,
+    limit: u32,
+    offset: u32,
+) -> Result<FindingFilter, Error> {
+    let f = f.unwrap_or_default();
+    Ok(FindingFilter {
+        severities: f
+            .severities
+            .iter()
+            .flat_map(|s| s.split(','))
+            .filter(|s| !s.trim().is_empty())
+            .map(Severity::parse)
+            .collect::<Result<_, _>>()?,
+        min_severity: f.min_severity.as_deref().map(Severity::parse).transpose()?,
+        statuses: f
+            .statuses
+            .iter()
+            .flat_map(|s| s.split(','))
+            .filter(|s| !s.trim().is_empty())
+            .map(FindingStatus::parse)
+            .collect::<Result<_, _>>()?,
+        host: f
+            .host
+            .filter(|h| !h.trim().is_empty())
+            .map(|h| h.trim().parse())
+            .transpose()?,
+        check_id: f.check_id.filter(|c| !c.is_empty()),
+        limit: limit as usize,
+        offset: offset as usize,
+    })
+}
+
+pub fn evidence_to_pb(e: Evidence) -> pb::Evidence {
+    pb::Evidence {
+        flow_id: e.flow_id,
+        location: e.location.as_str().to_string(),
+        start: e.start,
+        end: e.end,
+        excerpt: e.excerpt,
+    }
+}
+
+pub fn finding_to_pb(f: Finding) -> pb::Finding {
+    pb::Finding {
+        id: f.id,
+        check_id: f.check_id,
+        title: f.title,
+        severity: f.severity.as_str().to_string(),
+        confidence: f.confidence.as_str().to_string(),
+        scheme: f.scheme,
+        host: f.host,
+        port: u32::from(f.port),
+        path: f.path,
+        param: f.param,
+        url: f.url,
+        dedup: name(&f.dedup),
+        description: f.description,
+        remediation: f.remediation,
+        evidence: Some(evidence_to_pb(f.evidence)),
+        status: f.status.as_str().to_string(),
+        status_by: f.status_by,
+        status_ms: f.status_ms,
+        status_note: f.status_note,
+        raised_by: f.raised_by,
+        occurrences: f.occurrences,
+        first_flow_id: f.first_flow_id,
+        last_flow_id: f.last_flow_id,
+        created_ms: f.created_ms,
+        updated_ms: f.updated_ms,
+    }
+}
+
+pub fn finding_detail_to_pb(d: FindingDetail) -> pb::GetFindingReply {
+    pb::GetFindingReply {
+        finding: Some(finding_to_pb(d.finding)),
+        occurrences: d
+            .occurrences
+            .into_iter()
+            .map(|o| pb::Occurrence {
+                flow_id: o.flow_id,
+                seen_ms: o.seen_ms,
+                evidence: o.evidence.map(evidence_to_pb),
+            })
+            .collect(),
+    }
+}
+
+pub fn finding_counts_to_pb(c: FindingCounts) -> pb::FindingCounts {
+    pb::FindingCounts {
+        total: c.total,
+        open: c.open,
+        info: c.by_severity[0],
+        low: c.by_severity[1],
+        medium: c.by_severity[2],
+        high: c.by_severity[3],
+        critical: c.by_severity[4],
+    }
+}
+
+pub fn check_to_pb(c: CheckView) -> pb::CheckInfo {
+    pb::CheckInfo {
+        source: name(&c.info.source),
+        dedup: name(&c.info.dedup),
+        severity: c.info.severity.as_str().to_string(),
+        confidence: c.info.confidence.as_str().to_string(),
+        id: c.info.id,
+        name: c.info.name,
+        description: c.info.description,
+        remediation: c.info.remediation,
+        docs: c.info.docs,
+        enabled: c.enabled,
+    }
+}
+
+pub fn passive_status_to_pb(s: PassiveStatus) -> pb::PassiveScanStatusReply {
+    pb::PassiveScanStatusReply {
+        checks_enabled: s.checks_enabled as u32,
+        checks_total: s.checks_total as u32,
+        queue_capacity: s.queue_capacity as u32,
+        queued: s.queued,
+        scanned: s.scanned,
+        skipped: s.skipped,
+        dropped: s.dropped,
+        issues: s.issues,
+        new_findings: s.new_findings,
+        errors: s.errors,
+        rescan_cursor: s.rescan_cursor,
+        findings: Some(finding_counts_to_pb(s.findings)),
+    }
+}
+
+pub fn rescan_to_pb(p: RescanProgress) -> pb::RescanPassiveReply {
+    pb::RescanPassiveReply {
+        processed: p.processed,
+        scanned: p.scanned,
+        issues: p.issues,
+        new_findings: p.new_findings,
+        remaining: p.remaining,
+        cursor: p.cursor,
+    }
+}
+
+pub fn report_to_pb(r: Report) -> pb::GenerateReportReply {
+    pb::GenerateReportReply {
+        format: r.format.extension().to_string(),
+        media_type: r.media_type.to_string(),
+        findings: r.findings as u32,
+        content: r.content,
     }
 }
 

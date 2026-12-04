@@ -233,6 +233,13 @@ pub enum Reply {
     AgentPolicy(pb::AgentPolicy),
     /// What agents did: their flows (newest first) and the audit tail.
     AgentFeed(Vec<pb::FlowSummary>, Vec<pb::AuditEntry>),
+    /// Findings matching the view's filter, and the project's counts.
+    Findings(pb::ListFindingsReply),
+    /// One finding with its occurrences.
+    Finding(Box<pb::GetFindingReply>),
+    /// A status change succeeded.
+    FindingUpdated(Box<pb::Finding>),
+    PassiveStatus(pb::PassiveScanStatusReply),
     /// A managed browser was launched.
     BrowserOpened(Box<oxytalon_browser::Launched>),
     /// A managed browser exited (process id, how it ended or why waiting failed).
@@ -844,6 +851,73 @@ impl Backend {
         self.call("ResumeAgents", |mut c| async move {
             let r = c.resume_agents(pb::ResumeAgentsRequest {}).await?;
             Ok(Reply::AgentPolicy(r.into_inner()))
+        });
+    }
+
+    pub fn list_findings(&self, filter: pb::FindingFilter) {
+        self.call("ListFindings", move |mut c| async move {
+            let r = c
+                .list_findings(pb::ListFindingsRequest {
+                    filter: Some(filter),
+                    limit: 0,
+                    offset: 0,
+                })
+                .await?;
+            Ok(Reply::Findings(r.into_inner()))
+        });
+    }
+
+    pub fn get_finding(&self, id: i64) {
+        self.call("GetFinding", move |mut c| async move {
+            let r = c.get_finding(pb::GetFindingRequest { id }).await?;
+            Ok(Reply::Finding(Box::new(r.into_inner())))
+        });
+    }
+
+    pub fn set_finding_status(&self, id: i64, status: &'static str, note: Option<String>) {
+        self.call("SetFindingStatus", move |mut c| async move {
+            let r = c
+                .set_finding_status(pb::SetFindingStatusRequest {
+                    id,
+                    status: status.into(),
+                    note,
+                })
+                .await?;
+            Ok(Reply::FindingUpdated(Box::new(r.into_inner())))
+        });
+    }
+
+    pub fn passive_status(&self) {
+        self.call("PassiveScanStatus", |mut c| async move {
+            let r = c
+                .passive_scan_status(pb::PassiveScanStatusRequest {})
+                .await?;
+            Ok(Reply::PassiveStatus(r.into_inner()))
+        });
+    }
+
+    /// Rescan stored flows to the end, batch by batch, then report.
+    pub fn rescan_passive(&self, restart: bool) {
+        self.call("RescanPassive", move |mut c| async move {
+            let (mut processed, mut new_findings, mut first) = (0, 0, true);
+            loop {
+                let p = c
+                    .rescan_passive(pb::RescanPassiveRequest {
+                        batch: 0,
+                        restart: restart && first,
+                    })
+                    .await?
+                    .into_inner();
+                first = false;
+                processed += p.processed;
+                new_findings += p.new_findings;
+                if p.remaining == 0 || p.processed == 0 {
+                    break;
+                }
+            }
+            Ok(Reply::Info(format!(
+                "rescan done: {processed} flows, {new_findings} new findings"
+            )))
         });
     }
 
