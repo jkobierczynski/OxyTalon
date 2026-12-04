@@ -65,6 +65,7 @@ pub fn all() -> Vec<Box<dyn ActiveRule>> {
         Box::new(probes::spring_actuator::SpringActuator),
         Box::new(probes::cloud_metadata::CloudMetadata),
         Box::new(probes::get_for_post::GetForPost),
+        Box::new(probes::user_agent::UserAgent),
     ]);
     // --- end ZAP active rule ports ---
     rules

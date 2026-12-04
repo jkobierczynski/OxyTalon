@@ -71,3 +71,4 @@ pub mod spring_actuator;
 pub(crate) mod sqlite_read;
 pub mod svn_disclosure;
 pub mod trace_axd;
+pub mod user_agent;
