@@ -26,7 +26,9 @@ static ALERT: AlertDef = AlertDef {
     description: "Check for differences in response based on fuzzed User Agent (eg. mobile sites, access as a Search \
         Engine Crawler). Compares the response statuscode and the hashcode of the response body with the original \
         response.",
-    solution: "",
+    // ZAP has no solution text; the engine requires one.
+    solution: "Check that the different responses for these User-Agents (mobile sites, search engine \
+        crawlers) are intended and do not expose content or functions other users cannot reach.",
     references: &["https://owasp.org/www-project-web-security-testing-guide/"],
 };
 
