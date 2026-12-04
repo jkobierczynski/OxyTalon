@@ -184,8 +184,20 @@ const DOCS: &[(&str, &str)] = &[
         "Host-scoped: requests cloud metadata paths (AWS/GCP/Azure/OCI/Alibaba/IBM/OpenStack) through the target with the metadata service in the Host header, and reports a response containing that provider's metadata indicators.",
     ),
     (
+        "active/cors",
+        "Host-scoped: resends the request with a probe Origin header and reads the Access-Control-Allow-Origin response header, reporting a reflected origin, `*`, or `null` (higher confidence when Access-Control-Allow-Credentials is true).",
+    ),
+    (
+        "active/forbidden-bypass",
+        "When the base response is 403, resends the request with trusted-client headers (X-Forwarded-For and friends) and path rewrites (trailing slash, `/.`, `%2e`) and reports a variant the server answers with success.",
+    ),
+    (
         "active/get-for-post",
         "Resends a form POST as a GET with the fields in the query and reports when the answer is the same page (ZAP's ComparableResponse ≥ 0.95), meaning the endpoint accepts either method.",
+    ),
+    (
+        "active/shellshock",
+        "Intrusive: sends the Shellshock (CVE-2014-6271) `() { :;};` payload in the User-Agent and Referer headers and confirms either by a unique marker echoed back (content check) or by the server pausing for a requested time (timing check, confirmed across repeats).",
     ),
     (
         "active/user-agent",

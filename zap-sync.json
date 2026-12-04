@@ -1752,6 +1752,51 @@
       "ours": [
         "crates/active/src/rules/session/stored_xss.rs"
       ]
+    },
+    {
+      "class": "CorsScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 40040,
+      "check": "active/cors",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/CorsScanRule.java"
+      ],
+      "messages": [
+        "ascanbeta.cors."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/cors.rs"
+      ]
+    },
+    {
+      "class": "ForbiddenBypassScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 40038,
+      "check": "active/forbidden-bypass",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/ForbiddenBypassScanRule.java"
+      ],
+      "messages": [
+        "ascanbeta.forbiddenbypass."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/forbidden_bypass.rs"
+      ]
+    },
+    {
+      "class": "ShellShockScanRule",
+      "addon": "ascanrules",
+      "plugin_id": 10048,
+      "check": "active/shellshock",
+      "upstream": [
+        "addOns/ascanrules/src/main/java/org/zaproxy/zap/extension/ascanrules/ShellShockScanRule.java"
+      ],
+      "messages": [
+        "ascanrules.shellshock."
+      ],
+      "ours": [
+        "crates/active/src/rules/probes/shellshock.rs"
+      ]
     }
   ],
   "data_files": [
@@ -1839,20 +1884,10 @@
       "plugin_id": 40048,
       "reason": "Newer React/Next SSR RCE rule; not ported yet."
     },
-    "ShellShockScanRule": {
-      "addon": "ascanrules",
-      "plugin_id": 10048,
-      "reason": "Ported separately by the parent engine thread (follow-up PR)."
-    },
     "SourceCodeDisclosureWebInfScanRule": {
       "addon": "ascanrules",
       "plugin_id": 10045,
       "reason": "WEB-INF Java class/source disclosure and decompile; not ported yet."
-    },
-    "CorsScanRule": {
-      "addon": "ascanrulesBeta",
-      "plugin_id": 40040,
-      "reason": "Ported separately by the parent engine thread (follow-up PR)."
     },
     "CrossDomainScanRule": {
       "addon": "ascanrulesBeta",
@@ -1863,11 +1898,6 @@
       "addon": "ascanrulesBeta",
       "plugin_id": 20012,
       "reason": "Anti-CSRF token checks need form/session handling the active engine does not have yet."
-    },
-    "ForbiddenBypassScanRule": {
-      "addon": "ascanrulesBeta",
-      "plugin_id": 40038,
-      "reason": "Ported separately by the parent engine thread (follow-up PR)."
     },
     "HttPoxyScanRule": {
       "addon": "ascanrulesBeta",
