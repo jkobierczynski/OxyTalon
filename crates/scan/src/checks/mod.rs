@@ -1,5 +1,9 @@
 //! Built-in passive checks. Each has a stable id, documentation and tests
 //! with positive and negative cases next to it.
+//!
+//! Most are ports of ZAP rules ([`crate::zap`]); the modules here hold
+//! OxyTalon's own checks, and in [`extra`] what they add to a port that
+//! covers the same ground.
 
 use oxytalon_model::{Confidence, Dedup, Issue, Severity};
 
@@ -7,14 +11,13 @@ use crate::{Check, CheckInfo, CheckSource, Exchange};
 
 mod cache;
 mod content;
-mod cookies;
-mod cors;
 mod disclosure;
+pub(crate) mod extra;
 mod headers;
 mod secrets;
 mod url;
 
-type RunFn = fn(&CheckInfo, &Exchange<'_>, &mut Vec<Issue>);
+pub(crate) type RunFn = fn(&CheckInfo, &Exchange<'_>, &mut Vec<Issue>);
 
 /// A check written as a Rust function.
 struct Builtin {
@@ -44,39 +47,40 @@ pub(crate) struct Def {
     pub run: RunFn,
 }
 
+fn info(d: &Def) -> CheckInfo {
+    CheckInfo {
+        id: d.id.into(),
+        name: d.name.into(),
+        severity: d.severity,
+        confidence: d.confidence,
+        dedup: d.dedup,
+        description: d.description.into(),
+        remediation: d.remediation.into(),
+        docs: d.docs.into(),
+        source: CheckSource::Builtin,
+        zap_ids: Vec::new(),
+        taxonomy: Default::default(),
+    }
+}
+
 fn build(d: &Def) -> Box<dyn Check> {
     Box::new(Builtin {
-        info: CheckInfo {
-            id: d.id.into(),
-            name: d.name.into(),
-            severity: d.severity,
-            confidence: d.confidence,
-            dedup: d.dedup,
-            description: d.description.into(),
-            remediation: d.remediation.into(),
-            docs: d.docs.into(),
-            source: CheckSource::Builtin,
-        },
+        info: info(d),
         run: d.run,
     })
 }
 
-/// Every built-in check, in a stable order.
+/// Every built-in check, in a stable order: the ZAP ports, then
+/// OxyTalon's own.
 pub fn builtin() -> Vec<Box<dyn Check>> {
-    [
-        headers::DEFS,
-        cookies::DEFS,
-        disclosure::DEFS,
-        secrets::DEFS,
-        content::DEFS,
-        cors::DEFS,
-        url::DEFS,
-        cache::DEFS,
-    ]
-    .iter()
-    .flat_map(|defs| defs.iter())
-    .map(build)
-    .collect()
+    let mut all = crate::zap::ports();
+    all.extend(
+        [headers::DEFS, disclosure::DEFS, secrets::DEFS, cache::DEFS]
+            .iter()
+            .flat_map(|defs| defs.iter())
+            .map(build),
+    );
+    all
 }
 
 /// Directive `name` of a `;`- or `,`-separated header value, lower-cased

@@ -146,7 +146,8 @@ Documentation: $REPO_URL#readme
 Use OxyTalon only against systems you are authorised to test.
 
 Licensed under MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
-Third-party licences: THIRD-PARTY-LICENSES.txt.
+Third-party licences: THIRD-PARTY-LICENSES.txt. Notices for code and data taken
+from other projects (ZAP scan rules, Retire.js database): NOTICE.
 EOF
 
 # Same modes whatever the umask: binaries 0755, everything else 0644.

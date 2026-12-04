@@ -346,6 +346,7 @@ impl Engine {
             status: flow.status.unwrap_or(0),
             request: Message::new(&flow.request.head, &req_decoded.body),
             response: Message::new(&resp.head, &resp_decoded.body),
+            cache: Default::default(),
         };
         let issues = {
             let disabled = self.passive.disabled();

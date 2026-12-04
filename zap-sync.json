@@ -1,0 +1,993 @@
+{
+  "_comment": "Upstream ZAP rules ported to OxyTalon checks. Maintained with scripts/zap_drift.py; see docs/RULE_UPDATES.md.",
+  "repository": "https://github.com/zaproxy/zap-extensions.git",
+  "branch": "main",
+  "commit": "19d3626179bb631edf6058f46d4cd14e6fac4088",
+  "data_commit": "19d3626179bb631edf6058f46d4cd14e6fac4088",
+  "addons": {
+    "pscanrules": {
+      "java": "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules",
+      "messages": "addOns/pscanrules/src/main/resources/org/zaproxy/zap/extension/pscanrules/resources/Messages.properties",
+      "status": "release"
+    },
+    "pscanrulesBeta": {
+      "java": "addOns/pscanrulesBeta/src/main/java/org/zaproxy/zap/extension/pscanrulesBeta",
+      "messages": "addOns/pscanrulesBeta/src/main/resources/org/zaproxy/zap/extension/pscanrulesBeta/resources/Messages.properties",
+      "status": "beta"
+    },
+    "retire": {
+      "java": "addOns/retire/src/main/java/org/zaproxy/addon/retire",
+      "messages": "addOns/retire/src/main/resources/org/zaproxy/addon/retire/resources/Messages.properties",
+      "status": "release"
+    }
+  },
+  "rules": [
+    {
+      "class": "AntiClickjackingScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10020,
+      "check": "frame-protection",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/AntiClickjackingScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.anticlickjacking."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/anti_clickjacking.rs"
+      ]
+    },
+    {
+      "class": "ApplicationErrorScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 90022,
+      "check": "application-error",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/ApplicationErrorScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/ResourceIdentificationUtils.java"
+      ],
+      "messages": [
+        "pscanrules.applicationerrors."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/application_error.rs"
+      ]
+    },
+    {
+      "class": "BigRedirectsScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10044,
+      "check": "big-redirect",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/BigRedirectsScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.bigredirects."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/big_redirects.rs"
+      ]
+    },
+    {
+      "class": "CacheControlScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10015,
+      "check": "cache-control",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/CacheControlScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/ResourceIdentificationUtils.java"
+      ],
+      "messages": [
+        "pscanrules.cachecontrol."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/cache_control.rs"
+      ]
+    },
+    {
+      "class": "CharsetMismatchScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 90011,
+      "check": "charset-mismatch",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/CharsetMismatchScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.charsetmismatch."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/charset_mismatch.rs"
+      ]
+    },
+    {
+      "class": "ContentSecurityPolicyMissingScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10038,
+      "check": "csp",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/ContentSecurityPolicyMissingScanRule.java",
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/CspUtils.java"
+      ],
+      "messages": [
+        "pscanrules.contentsecuritypolicymissing."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/csp_missing.rs"
+      ]
+    },
+    {
+      "class": "ContentSecurityPolicyScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10055,
+      "check": "csp",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/ContentSecurityPolicyScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.csp."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/content_security_policy.rs"
+      ]
+    },
+    {
+      "class": "ContentTypeMissingScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10019,
+      "check": "content-type-missing",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/ContentTypeMissingScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.contenttypemissing."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/content_type_missing.rs"
+      ]
+    },
+    {
+      "class": "CookieHttpOnlyScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10010,
+      "check": "cookie-httponly",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/CookieHttpOnlyScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/CookieUtils.java"
+      ],
+      "messages": [
+        "pscanrules.cookiehttponly."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/cookie_http_only.rs"
+      ]
+    },
+    {
+      "class": "CookieLooselyScopedScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 90033,
+      "check": "cookie-loosely-scoped",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/CookieLooselyScopedScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/CookieUtils.java"
+      ],
+      "messages": [
+        "pscanrules.cookielooselyscoped."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/cookie_loosely_scoped.rs"
+      ]
+    },
+    {
+      "class": "CookieSameSiteScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10054,
+      "check": "cookie-samesite",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/CookieSameSiteScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/CookieUtils.java"
+      ],
+      "messages": [
+        "pscanrules.cookiesamesite."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/cookie_same_site.rs"
+      ]
+    },
+    {
+      "class": "CookieSecureFlagScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10011,
+      "check": "cookie-secure",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/CookieSecureFlagScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/CookieUtils.java"
+      ],
+      "messages": [
+        "pscanrules.cookiesecureflag."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/cookie_secure_flag.rs"
+      ]
+    },
+    {
+      "class": "CrossDomainMisconfigurationScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10098,
+      "check": "cors",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/CrossDomainMisconfigurationScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.crossdomain."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/cross_domain_misconfiguration.rs"
+      ]
+    },
+    {
+      "class": "CrossDomainScriptInclusionScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10017,
+      "check": "cross-domain-script",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/CrossDomainScriptInclusionScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.crossdomainscriptinclusion."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/cross_domain_script.rs"
+      ]
+    },
+    {
+      "class": "CsrfCountermeasuresScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10202,
+      "check": "csrf-token-missing",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/CsrfCountermeasuresScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.noanticsrftokens."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/csrf_countermeasures.rs"
+      ]
+    },
+    {
+      "class": "DirectoryBrowsingScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10033,
+      "check": "directory-listing",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/DirectoryBrowsingScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.directorybrowsing."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/directory_browsing.rs"
+      ]
+    },
+    {
+      "class": "HashDisclosureScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10097,
+      "check": "hash-disclosure",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/HashDisclosureScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/ResourceIdentificationUtils.java"
+      ],
+      "messages": [
+        "pscanrules.hashdisclosure."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/hash_disclosure.rs"
+      ]
+    },
+    {
+      "class": "HeartBleedScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10034,
+      "check": "heartbleed",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/HeartBleedScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.heartbleed."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/heartbleed.rs"
+      ]
+    },
+    {
+      "class": "InPageBannerInfoLeakScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10009,
+      "check": "in-page-banner",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/InPageBannerInfoLeakScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.inpagebanner."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/in_page_banner.rs"
+      ]
+    },
+    {
+      "class": "InfoPrivateAddressDisclosureScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 2,
+      "check": "internal-ip",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/InfoPrivateAddressDisclosureScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.infoprivateaddressdisclosure."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/private_address.rs"
+      ]
+    },
+    {
+      "class": "InfoSessionIdUrlScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 3,
+      "check": "session-id-in-url",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/InfoSessionIdUrlScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.infosessionidurl."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/session_id_url.rs"
+      ]
+    },
+    {
+      "class": "InformationDisclosureDebugErrorsScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10023,
+      "check": "debug-error-message",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/InformationDisclosureDebugErrorsScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/ResourceIdentificationUtils.java"
+      ],
+      "messages": [
+        "pscanrules.informationdisclosuredebugerrors."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/debug_errors.rs"
+      ]
+    },
+    {
+      "class": "InformationDisclosureInUrlScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10024,
+      "check": "sensitive-url",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/InformationDisclosureInUrlScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.informationdisclosureinurl."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/info_disclosure_url.rs"
+      ]
+    },
+    {
+      "class": "InformationDisclosureReferrerScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10025,
+      "check": "sensitive-referrer",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/InformationDisclosureReferrerScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/PiiUtils.java"
+      ],
+      "messages": [
+        "pscanrules.informationdisclosurereferrer."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/info_disclosure_referrer.rs"
+      ]
+    },
+    {
+      "class": "InformationDisclosureSuspiciousCommentsScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10027,
+      "check": "suspicious-comments",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/InformationDisclosureSuspiciousCommentsScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/ResourceIdentificationUtils.java"
+      ],
+      "messages": [
+        "pscanrules.informationdisclosuresuspiciouscomments."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/suspicious_comments.rs"
+      ]
+    },
+    {
+      "class": "InsecureAuthenticationScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10105,
+      "check": "weak-authentication",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/InsecureAuthenticationScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.authenticationcredentialscaptured.",
+        "pscanrules.insecureauthentication."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/insecure_authentication.rs"
+      ]
+    },
+    {
+      "class": "InsecureFormLoadScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10041,
+      "check": "insecure-form-load",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/InsecureFormLoadScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.insecureformload."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/insecure_form_load.rs"
+      ]
+    },
+    {
+      "class": "InsecureFormPostScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10042,
+      "check": "insecure-form-post",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/InsecureFormPostScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.insecureformpost."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/insecure_form_post.rs"
+      ]
+    },
+    {
+      "class": "InsecureJsfViewStatePassiveScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 90001,
+      "check": "insecure-jsf-viewstate",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/InsecureJsfViewStatePassiveScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.insecurejsfviewstate."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/jsf_viewstate.rs"
+      ]
+    },
+    {
+      "class": "JsoScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 90002,
+      "check": "java-serialization",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/JsoScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.jso."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/jso.rs"
+      ]
+    },
+    {
+      "class": "LinkTargetScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10108,
+      "check": "reverse-tabnabbing",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/LinkTargetScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.linktarget."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/link_target.rs"
+      ]
+    },
+    {
+      "class": "MixedContentScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10040,
+      "check": "mixed-content",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/MixedContentScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.mixedcontent."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/mixed_content.rs"
+      ]
+    },
+    {
+      "class": "ModernAppDetectionScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10109,
+      "check": "modern-web-app",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/ModernAppDetectionScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.modernapp."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/modern_app.rs"
+      ]
+    },
+    {
+      "class": "PiiScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10062,
+      "check": "pii",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/PiiScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/PiiUtils.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/ResourceIdentificationUtils.java"
+      ],
+      "messages": [
+        "pscanrules.pii."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/pii.rs"
+      ]
+    },
+    {
+      "class": "PolyfillCdnScriptScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10115,
+      "check": "polyfill-cdn",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/PolyfillCdnScriptScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.polyfillcdnscript."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/polyfill_cdn.rs"
+      ]
+    },
+    {
+      "class": "RetrievedFromCacheScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10050,
+      "check": "retrieved-from-cache",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/RetrievedFromCacheScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.retrievedfromcache."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/retrieved_from_cache.rs"
+      ]
+    },
+    {
+      "class": "ServerHeaderInfoLeakScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10036,
+      "check": "server-banner",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/ServerHeaderInfoLeakScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.serverheader.",
+        "pscanrules.serverheaderinfoleak.",
+        "pscanrules.serverheaderversioninfoleak."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/server_header.rs"
+      ]
+    },
+    {
+      "class": "ServerSideVersionScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 20020,
+      "check": "server-version-vulnerable",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/ServerSideVersionScanRule.java",
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/ApacheHttpdAdvisories.java",
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/KnownVulnerabilities.java",
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/NginxAdvisories.java",
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/PhpAdvisories.java"
+      ],
+      "messages": [
+        "pscanrules.serversideversion."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/server_side_version.rs"
+      ]
+    },
+    {
+      "class": "StrictTransportSecurityScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10035,
+      "check": "hsts",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/StrictTransportSecurityScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.stricttransportsecurity."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/strict_transport_security.rs"
+      ]
+    },
+    {
+      "class": "SubResourceIntegrityAttributeScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 90003,
+      "check": "sri-missing",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/SubResourceIntegrityAttributeScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.sri-integrity."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/sri_missing.rs"
+      ]
+    },
+    {
+      "class": "TimestampDisclosureScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10096,
+      "check": "timestamp-disclosure",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/TimestampDisclosureScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/ResourceIdentificationUtils.java"
+      ],
+      "messages": [
+        "pscanrules.timestampdisclosure."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/timestamp.rs"
+      ]
+    },
+    {
+      "class": "UserControlledCharsetScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10030,
+      "check": "user-controlled-charset",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/UserControlledCharsetScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.usercontrolledcharset."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/user_controlled_charset.rs"
+      ]
+    },
+    {
+      "class": "UserControlledCookieScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10029,
+      "check": "cookie-poisoning",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/UserControlledCookieScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.usercontrolledcookie."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/cookie_poisoning.rs"
+      ]
+    },
+    {
+      "class": "UserControlledHTMLAttributesScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10031,
+      "check": "user-controlled-html-attribute",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/UserControlledHTMLAttributesScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.usercontrolledhtmlattributes."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/html_attributes.rs"
+      ]
+    },
+    {
+      "class": "UserControlledJavascriptEventScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10043,
+      "check": "user-controlled-js-event",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/UserControlledJavascriptEventScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.usercontrolledjavascriptevent."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/javascript_event.rs"
+      ]
+    },
+    {
+      "class": "UserControlledOpenRedirectScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10028,
+      "check": "off-site-redirect",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/UserControlledOpenRedirectScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.usercontrolledopenredirect."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/open_redirect.rs"
+      ]
+    },
+    {
+      "class": "ViewstateScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10032,
+      "check": "viewstate",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/ViewstateScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.viewstate."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/viewstate.rs"
+      ]
+    },
+    {
+      "class": "XAspNetVersionScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10061,
+      "check": "x-aspnet-version",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/XAspNetVersionScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.xaspnetversion."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/x_aspnet_version.rs"
+      ]
+    },
+    {
+      "class": "XBackendServerInformationLeakScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10039,
+      "check": "x-backend-server",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/XBackendServerInformationLeakScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.xbackendserver."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/x_backend_server.rs"
+      ]
+    },
+    {
+      "class": "XChromeLoggerDataInfoLeakScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10052,
+      "check": "x-chromelogger-data",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/XChromeLoggerDataInfoLeakScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.xchromeloggerdata."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/x_chrome_logger_data.rs"
+      ]
+    },
+    {
+      "class": "XContentTypeOptionsScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10021,
+      "check": "x-content-type-options",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/XContentTypeOptionsScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.xcontenttypeoptions."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/x_content_type_options.rs"
+      ]
+    },
+    {
+      "class": "XDebugTokenScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10056,
+      "check": "x-debug-token",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/XDebugTokenScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.xdebugtoken."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/x_debug_token.rs"
+      ]
+    },
+    {
+      "class": "XPoweredByHeaderInfoLeakScanRule",
+      "addon": "pscanrules",
+      "plugin_id": 10037,
+      "check": "x-powered-by",
+      "upstream": [
+        "addOns/pscanrules/src/main/java/org/zaproxy/zap/extension/pscanrules/XPoweredByHeaderInfoLeakScanRule.java"
+      ],
+      "messages": [
+        "pscanrules.xpoweredbyheaderinfoleak."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/x_powered_by.rs"
+      ]
+    },
+    {
+      "class": "JsFunctionScanRule",
+      "addon": "pscanrulesBeta",
+      "plugin_id": 10110,
+      "check": "dangerous-js-functions",
+      "upstream": [
+        "addOns/pscanrulesBeta/src/main/java/org/zaproxy/zap/extension/pscanrulesBeta/JsFunctionScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/ResourceIdentificationUtils.java"
+      ],
+      "messages": [
+        "pscanbeta.jsfunction."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/js_function.rs"
+      ]
+    },
+    {
+      "class": "PermissionsPolicyScanRule",
+      "addon": "pscanrulesBeta",
+      "plugin_id": 10063,
+      "check": "permissions-policy",
+      "upstream": [
+        "addOns/pscanrulesBeta/src/main/java/org/zaproxy/zap/extension/pscanrulesBeta/PermissionsPolicyScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/ResourceIdentificationUtils.java"
+      ],
+      "messages": [
+        "pscanbeta.permissionspolicymissing."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/permissions_policy.rs"
+      ]
+    },
+    {
+      "class": "ServletParameterPollutionScanRule",
+      "addon": "pscanrulesBeta",
+      "plugin_id": 10026,
+      "check": "parameter-override",
+      "upstream": [
+        "addOns/pscanrulesBeta/src/main/java/org/zaproxy/zap/extension/pscanrulesBeta/ServletParameterPollutionScanRule.java"
+      ],
+      "messages": [
+        "pscanbeta.servletparameterpollution."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/params/parameter_override.rs"
+      ]
+    },
+    {
+      "class": "SiteIsolationScanRule",
+      "addon": "pscanrulesBeta",
+      "plugin_id": 90004,
+      "check": "site-isolation",
+      "upstream": [
+        "addOns/pscanrulesBeta/src/main/java/org/zaproxy/zap/extension/pscanrulesBeta/SiteIsolationScanRule.java"
+      ],
+      "messages": [
+        "pscanbeta.site-isolation."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/headers/site_isolation.rs"
+      ]
+    },
+    {
+      "class": "SourceCodeDisclosureScanRule",
+      "addon": "pscanrulesBeta",
+      "plugin_id": 10099,
+      "check": "source-code-disclosure",
+      "upstream": [
+        "addOns/pscanrulesBeta/src/main/java/org/zaproxy/zap/extension/pscanrulesBeta/SourceCodeDisclosureScanRule.java",
+        "addOns/commonlib/src/main/java/org/zaproxy/addon/commonlib/ResourceIdentificationUtils.java"
+      ],
+      "messages": [
+        "pscanbeta.sourcecodedisclosure."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/source_code_disclosure.rs"
+      ]
+    },
+    {
+      "class": "RetireScanRule",
+      "addon": "retire",
+      "plugin_id": 10003,
+      "check": "vulnerable-js-library",
+      "upstream": [
+        "addOns/retire/src/main/java/org/zaproxy/addon/retire/RetireScanRule.java",
+        "addOns/retire/src/main/java/org/zaproxy/addon/retire/Result.java",
+        "addOns/retire/src/main/java/org/zaproxy/addon/retire/RetireUtil.java",
+        "addOns/retire/src/main/java/org/zaproxy/addon/retire/model/Extractors.java",
+        "addOns/retire/src/main/java/org/zaproxy/addon/retire/model/Identifiers.java",
+        "addOns/retire/src/main/java/org/zaproxy/addon/retire/model/Repo.java",
+        "addOns/retire/src/main/java/org/zaproxy/addon/retire/model/RepoEntry.java",
+        "addOns/retire/src/main/java/org/zaproxy/addon/retire/model/Vulnerability.java"
+      ],
+      "messages": [
+        "retire."
+      ],
+      "ours": [
+        "crates/scan/src/zap/rules/content/vulnerable_js.rs"
+      ]
+    }
+  ],
+  "data_files": [
+    {
+      "upstream": "addOns/pscanrules/src/main/zapHomeFiles/xml/application_errors.xml",
+      "ours": "crates/scan/data/application_errors.xml"
+    },
+    {
+      "upstream": "addOns/pscanrules/src/main/zapHomeFiles/xml/debug-error-messages.txt",
+      "ours": "crates/scan/data/debug-error-messages.txt"
+    },
+    {
+      "upstream": "addOns/pscanrules/src/main/zapHomeFiles/xml/URL-information-disclosure-messages.txt",
+      "ours": "crates/scan/data/URL-information-disclosure-messages.txt"
+    },
+    {
+      "upstream": "addOns/pscanrulesBeta/src/main/zapHomeFiles/txt/js-function-list.txt",
+      "ours": "crates/scan/data/js-function-list.txt"
+    },
+    {
+      "upstream": "addOns/retire/src/main/resources/org/zaproxy/addon/retire/resources/jsrepository.json",
+      "ours": "crates/scan/data/jsrepository.json"
+    },
+    {
+      "upstream": "addOns/pscanrules/src/main/resources/org/zaproxy/zap/extension/pscanrules/resources/php-known-vulnerabilities.json",
+      "ours": "crates/scan/data/php-known-vulnerabilities.json"
+    },
+    {
+      "upstream": "addOns/pscanrules/src/main/resources/org/zaproxy/zap/extension/pscanrules/resources/apache-known-vulnerabilities.json",
+      "ours": "crates/scan/data/apache-known-vulnerabilities.json"
+    },
+    {
+      "upstream": "addOns/pscanrules/src/main/resources/org/zaproxy/zap/extension/pscanrules/resources/nginx-known-vulnerabilities.json",
+      "ours": "crates/scan/data/nginx-known-vulnerabilities.json"
+    }
+  ],
+  "skipped": {
+    "CacheableScanRule": {
+      "addon": "pscanrulesBeta",
+      "plugin_id": 10049,
+      "reason": "Informational on every response (storable or not), so a finding per path everywhere; the security-relevant case, authenticated content that shared caches may store, is OxyTalon's cacheable-credentials check."
+    },
+    "UsernameIdorScanRule": {
+      "addon": "pscanrules",
+      "plugin_id": 10057,
+      "reason": "Looks for hashes of the user names configured in a ZAP context; OxyTalon has no list of test users to hash yet."
+    },
+    "ZapVersionScanRule": {
+      "addon": "pscanrules",
+      "plugin_id": 10116,
+      "reason": "Reports an out-of-date ZAP installation, which OxyTalon is not."
+    }
+  }
+}

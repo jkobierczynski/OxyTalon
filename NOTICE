@@ -1,0 +1,31 @@
+OxyTalon
+Copyright the OxyTalon authors
+
+OxyTalon is licensed under either of the Apache License, Version 2.0
+(LICENSE-APACHE) or the MIT license (LICENSE-MIT), at your option. The parts
+listed below come from Apache-2.0 projects and keep their notices; each such
+file names its source in a header comment.
+
+OWASP ZAP add-ons (https://github.com/zaproxy/zap-extensions)
+Copyright the ZAP development team, licensed under the Apache License, Version 2.0:
+- crates/scan/src/zap/rules/: passive scan rules ported from the pscanrules,
+  pscanrulesBeta and retire add-ons (and helpers from commonlib), including
+  their alert texts. Each file names the ZAP class it was ported from;
+  zap-sync.json lists the upstream files and the pinned commit.
+- crates/scan/data/: data files copied unchanged from the pscanrules,
+  pscanrulesBeta and retire add-ons (zap-sync.json lists their upstream paths).
+
+brainproxy (https://github.com/r4nd0mth1ngs/brainproxy)
+Copyright 2026 the brainproxy authors, licensed under the Apache License, Version 2.0:
+- crates/scan/src/zap/rules/, crates/scan/src/zap/message.rs and
+  crates/scan/src/zap/util.rs: adapted from brainproxy's Rust ports of the ZAP
+  passive rules (crates/core/src/scan/passive/). Each file names its
+  brainproxy source.
+- zap-sync.json, scripts/zap_drift.py, scripts/test_zap_drift.py,
+  .github/workflows/zap-drift.yml and docs/RULE_UPDATES.md: adapted from
+  brainproxy's ZAP drift tracking.
+
+Retire.js (https://github.com/RetireJS/retire.js)
+Copyright the Retire.js authors, licensed under the Apache License, Version 2.0:
+- crates/scan/data/jsrepository.json: the Retire.js vulnerable JavaScript
+  library database, as ZAP's retire add-on ships it.

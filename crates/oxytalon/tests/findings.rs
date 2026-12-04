@@ -1,6 +1,8 @@
 //! Passive checks end to end: traffic through the proxy to a local origin
 //! with known problems produces the expected findings (and a refused request
-//! none), and `oxytalon findings|checks|scan|report` work against them.
+//! none), and `oxytalon findings|checks|scan|report` work against them. The
+//! `/zap` and `/go` pages trigger a representative set of the ZAP rule ports,
+//! whose findings carry ZAP's alert id, CWE and WASC.
 
 use std::path::Path;
 use std::process::Command;
@@ -13,6 +15,30 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+/// A test card number (Luhn-valid) and a bcrypt hash: ZAP's PII and hash
+/// rules report them, redacted.
+const CARD: &str = "4111111111111111";
+const BCRYPT: &str = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+
+/// A page for the ZAP rule ports: version headers, a debug token, scripts
+/// from polyfill.io and an old jQuery, a TODO comment, a POST form without
+/// an anti-CSRF token whose field echoes the `q` parameter, a card number,
+/// a bcrypt hash and a SQL error.
+fn zap_page() -> (String, String) {
+    (
+        "X-Powered-By: PHP/5.4.0\r\nX-AspNet-Version: 4.0.30319\r\nX-Debug-Token: 1a2b3c\r\n"
+            .to_string(),
+        format!(
+            "<html><head><script src=\"https://polyfill.io/v3/polyfill.min.js\"></script>\
+             <script src=\"/js/jquery-1.8.1.min.js\"></script></head><body>\
+             <!-- TODO: remove the admin backdoor -->\
+             <form method=\"post\" action=\"/login\"><input name=\"user\" value=\"hello123\">\
+             <input type=\"password\" name=\"pw\"></form>\
+             <p>Credit card number: {CARD}</p><p>Hash: {BCRYPT}</p>\
+             <p>You have an error in your SQL syntax</p></body></html>"
+        ),
+    )
+}
 
 /// Run the CLI with stdout in a file, not a pipe (see cli.rs).
 fn oxy(project: &Path, args: &[&str]) -> (i32, serde_json::Value) {
@@ -58,7 +84,15 @@ async fn origin() -> u16 {
                     .find_map(|l| l.strip_prefix("Origin: "))
                     .unwrap_or("")
                     .to_string();
-                let (extra, body) = if path.starts_with("/files/") {
+                if path.starts_with("/go?") {
+                    // An open redirect: the target comes from the `url` parameter.
+                    let resp = "HTTP/1.1 302 Found\r\nLocation: http://evil.example/landing\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = s.write_all(resp.as_bytes()).await;
+                    return;
+                }
+                let (extra, body) = if path.starts_with("/zap") {
+                    zap_page()
+                } else if path.starts_with("/files/") {
                     (
                         String::new(),
                         "<html><head><title>Index of /files</title></head><body><h1>Index of /files</h1></body></html>".to_string(),
@@ -157,13 +191,24 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
     .await;
     assert!(page.contains("Traceback"), "{page}");
     get(proxy, &format!("http://localhost:{port}/files/")).await;
+    let zap = get(
+        proxy,
+        &format!("http://localhost:{port}/zap;jsessionid=0123456789ABCDEF0123?q=hello123"),
+    )
+    .await;
+    assert!(zap.contains("SQL syntax"), "{zap}");
+    get(
+        proxy,
+        &format!("http://localhost:{port}/go?url=http://evil.example/landing"),
+    )
+    .await;
     // Out of scope: refused by the proxy, recorded without a response.
     let refused = get(proxy, "http://192.0.2.1:9/app").await;
     assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
-    // The proxy records flows after answering: wait until all three are checked.
+    // The proxy records flows after answering: wait until all five are checked.
     for _ in 0..500 {
         let s = engine.passive_status().unwrap();
-        if s.scanned + s.skipped >= 3 {
+        if s.scanned + s.skipped >= 5 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -175,7 +220,7 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
         let p = pp.as_path();
         let (code, v) = oxy(p, &["scan", "passive"]);
         assert_eq!(code, 0, "{v}");
-        assert_eq!(v["data"]["scanned"], 2, "{v}");
+        assert_eq!(v["data"]["scanned"], 4, "{v}");
         assert_eq!(v["data"]["skipped"], 1, "the refused flow: {v}");
         assert_eq!(v["data"]["dropped"], 0);
 
@@ -195,9 +240,54 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
             "server-banner",
             "stack-trace",
             "x-content-type-options",
+            // ZAP rule ports, from /zap and /go.
+            "application-error",
+            "cross-domain-script",
+            "csrf-token-missing",
+            "hash-disclosure",
+            "off-site-redirect",
+            "pii",
+            "polyfill-cdn",
+            "server-version-vulnerable",
+            "session-id-in-url",
+            "suspicious-comments",
+            "user-controlled-html-attribute",
+            "vulnerable-js-library",
+            "x-aspnet-version",
+            "x-debug-token",
+            "x-powered-by",
         ] {
             assert!(ids.contains(&want.to_string()), "{want} missing: {ids:?}");
         }
+        // No check reports the same thing twice: one finding per check,
+        // place, parameter and ZAP alert.
+        let findings = v["data"]["findings"].as_array().unwrap();
+        let mut keys: Vec<String> = findings
+            .iter()
+            .map(|f| {
+                format!(
+                    "{} {} {} {} {}",
+                    f["check_id"], f["host"], f["path"], f["param"], f["zap_alert"]
+                )
+            })
+            .collect();
+        let n = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "duplicate findings: {v}");
+        // ZAP ports carry ZAP's classification; OxyTalon's own checks don't.
+        let csrf = findings
+            .iter()
+            .find(|f| f["check_id"] == "csrf-token-missing")
+            .unwrap();
+        assert_eq!(csrf["zap_alert"], "10202", "{csrf}");
+        assert_eq!(csrf["cwe"], 352, "{csrf}");
+        assert_eq!(csrf["wasc"], 9, "{csrf}");
+        let trace = findings
+            .iter()
+            .find(|f| f["check_id"] == "stack-trace")
+            .unwrap();
+        assert!(trace["zap_alert"].is_null(), "{trace}");
         // HTTP only: no HSTS or Secure-cookie findings; the refused host never appears.
         assert!(!ids.contains(&"hsts".to_string()), "{ids:?}");
         assert!(!ids.contains(&"cookie-secure".to_string()), "{ids:?}");
@@ -207,13 +297,37 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
             !text.contains(TOKEN) && !text.contains("s3cr3tvalue"),
             "{text}"
         );
+        assert!(
+            !text.contains(CARD)
+                && !text.contains(BCRYPT)
+                && !text.contains("0123456789ABCDEF0123"),
+            "card number, hash and session id redacted: {text}"
+        );
         let total = v["data"]["counts"]["total"].as_u64().unwrap();
         let open = v["data"]["counts"]["open"].as_u64().unwrap();
         assert_eq!(total, open);
 
         let (_, v) = oxy(p, &["findings", "list", "--severity", "high"]);
+        assert!(
+            check_ids(&v).contains(&"secret-in-response".to_string()),
+            "{v}"
+        );
+        let high = v["data"]["findings"].as_array().unwrap().len();
+        let (_, v) = oxy(p, &["findings", "list", "--check", "secret-in-response"]);
         assert_eq!(check_ids(&v), ["secret-in-response"]);
         let secret = v["data"]["findings"][0]["id"].as_i64().unwrap().to_string();
+
+        // A ZAP port's finding in full: alert id, CWE, WASC and references.
+        let (_, v) = oxy(p, &["findings", "list", "--check", "csrf-token-missing"]);
+        let csrf = v["data"]["findings"][0]["id"].as_i64().unwrap().to_string();
+        let (code, v) = oxy(p, &["findings", "show", &csrf]);
+        assert_eq!(code, 0, "{v}");
+        let f = &v["data"]["finding"];
+        assert_eq!(f["zap_alert"], "10202", "{f}");
+        assert!(
+            f["references"].as_array().is_some_and(|r| !r.is_empty()),
+            "{f}"
+        );
 
         let (code, v) = oxy(p, &["findings", "show", &secret]);
         assert_eq!(code, 0, "{v}");
@@ -251,8 +365,16 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
         // Checks: list, disable, enable.
         let (_, v) = oxy(p, &["checks", "list"]);
         let checks = v["data"]["checks"].as_array().unwrap();
-        assert_eq!(checks.len(), 19);
+        assert_eq!(checks.len(), 64);
         assert!(checks.iter().all(|c| c["enabled"] == true));
+        let zap_ids = |id: &str| checks.iter().find(|c| c["id"] == id).unwrap()["zap_ids"].clone();
+        assert_eq!(zap_ids("hsts"), serde_json::json!([10035]));
+        assert_eq!(zap_ids("csp"), serde_json::json!([10038, 10055]));
+        assert!(
+            zap_ids("stack-trace")
+                .as_array()
+                .is_none_or(|a| a.is_empty())
+        );
         let (code, v) = oxy(p, &["checks", "disable", "server-banner"]);
         assert_eq!(code, 0, "{v}");
         assert_eq!(v["data"]["enabled"], false);
@@ -267,8 +389,8 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
                 &["scan", "passive", "--rescan", "--restart", "--batch", "1"],
             );
             assert_eq!(code, 0, "{v}");
-            assert_eq!(v["data"]["processed"], 3, "{v}");
-            assert_eq!(v["data"]["scanned"], 2, "{v}");
+            assert_eq!(v["data"]["processed"], 5, "{v}");
+            assert_eq!(v["data"]["scanned"], 4, "{v}");
             assert_eq!(v["data"]["new_findings"], 0, "{v}");
             assert_eq!(v["data"]["remaining"], 0, "{v}");
         }
@@ -300,6 +422,7 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
             let content = std::fs::read_to_string(&path).unwrap();
             assert!(content.contains("findings e2e"), "{format}");
             assert!(!content.contains(TOKEN), "{format}: secret redacted");
+            assert!(!content.contains(CARD), "{format}: card number redacted");
             match format {
                 "html" => {
                     assert!(content.starts_with("<!DOCTYPE html>"));
@@ -316,6 +439,10 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
                         let results = v["runs"][0]["results"].as_array().unwrap();
                         assert_eq!(results.len() as u64, total);
                         assert!(results.iter().any(|r| r["suppressions"].is_array()));
+                        assert!(
+                            content.contains("external/cwe/cwe-352"),
+                            "CWE tags on ZAP rules"
+                        );
                     } else {
                         assert_eq!(v["report"]["audit"]["ok"], true);
                     }
@@ -336,7 +463,7 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
                 "high",
             ],
         );
-        assert_eq!(v["data"]["findings"], 1);
+        assert_eq!(v["data"]["findings"].as_u64().unwrap() as usize, high);
     })
     .await;
 

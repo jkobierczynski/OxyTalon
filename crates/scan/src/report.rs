@@ -309,6 +309,10 @@ fn markdown(r: &ReportInput) -> String {
         if let Some(p) = &f.param {
             let _ = writeln!(o, "- **Parameter:** {}", escape_md(p));
         }
+        let class = classification(f);
+        if !class.is_empty() {
+            let _ = writeln!(o, "- **Classification:** {}", escape_md(&class));
+        }
         let _ = writeln!(
             o,
             "- **Occurrences:** {} (flows {}-{}), first seen {}, last updated {}\n",
@@ -327,8 +331,36 @@ fn markdown(r: &ReportInput) -> String {
             md_code(&excerpt(f))
         );
         let _ = writeln!(o, "**Remediation:** {}\n", escape_md(&f.remediation));
+        if !f.taxonomy.references.is_empty() {
+            let _ = writeln!(o, "**References:**\n");
+            for r in &f.taxonomy.references {
+                let _ = writeln!(o, "- {}", escape_md(r));
+            }
+            let _ = writeln!(o);
+        }
     }
     o
+}
+
+/// `ZAP alert 10035-1, CWE-319, WASC-15`: the parts a finding has.
+fn classification(f: &Finding) -> String {
+    let t = &f.taxonomy;
+    let mut parts = Vec::new();
+    if let Some(a) = &t.zap_alert {
+        parts.push(format!("ZAP alert {a}"));
+    }
+    if let Some(c) = t.cwe {
+        parts.push(format!("CWE-{c}"));
+    }
+    if let Some(w) = t.wasc {
+        parts.push(format!("WASC-{w}"));
+    }
+    parts.join(", ")
+}
+
+/// A reference that may be shown as a link: plain http(s) only.
+fn linkable(r: &str) -> bool {
+    (r.starts_with("https://") || r.starts_with("http://")) && !r.contains(char::is_whitespace)
 }
 
 const CSS: &str = "body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:1100px;margin:2em auto;padding:0 1em;color:#1b1f24;line-height:1.45}\
@@ -446,6 +478,10 @@ fn html(r: &ReportInput) -> String {
         if let Some(p) = &f.param {
             dl(&mut o, "Parameter", p.clone());
         }
+        let class = classification(f);
+        if !class.is_empty() {
+            dl(&mut o, "Classification", class);
+        }
         dl(
             &mut o,
             "Occurrences",
@@ -467,9 +503,18 @@ fn html(r: &ReportInput) -> String {
         );
         let _ = writeln!(
             o,
-            "<p><strong>Remediation:</strong> {}</p>\n</div>",
+            "<p><strong>Remediation:</strong> {}</p>",
             e(&f.remediation)
         );
+        if !f.taxonomy.references.is_empty() {
+            let _ = writeln!(o, "<p><strong>References:</strong></p>\n<ul>");
+            // As text, not links: the report has no outgoing references.
+            for r in &f.taxonomy.references {
+                let _ = writeln!(o, "<li>{}</li>", e(r));
+            }
+            let _ = writeln!(o, "</ul>");
+        }
+        let _ = writeln!(o, "</div>");
     }
     let _ = writeln!(o, "</body>\n</html>");
     o
@@ -535,15 +580,24 @@ fn sarif(r: &ReportInput) -> serde_json::Value {
     let rules_json: Vec<_> = rules
         .iter()
         .map(|f| {
-            json!({
+            // GitHub code scanning reads CWE tags in this form.
+            let mut tags = vec!["security".to_string()];
+            if let Some(c) = f.taxonomy.cwe {
+                tags.push(format!("external/cwe/cwe-{c}"));
+            }
+            let mut rule = json!({
                 "id": f.check_id,
                 "name": f.check_id,
                 "shortDescription": { "text": f.title },
                 "fullDescription": { "text": f.description },
                 "help": { "text": f.remediation },
                 "defaultConfiguration": { "level": sarif_level(f.severity) },
-                "properties": { "tags": ["security"], "security-severity": security_severity(f.severity) },
-            })
+                "properties": { "tags": tags, "security-severity": security_severity(f.severity) },
+            });
+            if let Some(uri) = f.taxonomy.references.iter().find(|r| linkable(r)) {
+                rule["helpUri"] = json!(uri);
+            }
+            rule
         })
         .collect();
     let results: Vec<_> = r
@@ -575,6 +629,16 @@ fn sarif(r: &ReportInput) -> serde_json::Value {
                     "security-severity": security_severity(f.severity),
                 },
             });
+            let t = &f.taxonomy;
+            for (k, v) in [
+                ("zapAlert", json!(t.zap_alert)),
+                ("cwe", json!(t.cwe)),
+                ("wasc", json!(t.wasc)),
+            ] {
+                if !v.is_null() {
+                    result["properties"][k] = v;
+                }
+            }
             if f.status == FindingStatus::FalsePositive {
                 result["suppressions"] = json!([{
                     "kind": "external",
@@ -654,6 +718,15 @@ mod tests {
             last_flow_id: Some(9),
             created_ms: 1_796_300_000_000,
             updated_ms: 1_796_300_000_000,
+            taxonomy: oxytalon_model::Taxonomy {
+                zap_alert: Some("10035-1".into()),
+                cwe: Some(319),
+                wasc: Some(15),
+                references: vec![
+                    "https://owasp.test/hsts".into(),
+                    format!("javascript:alert(1) {XSS}"),
+                ],
+            },
         }
     }
 
@@ -721,6 +794,8 @@ mod tests {
             assert!(!h.contains(needle), "{needle}");
         }
         assert!(h.contains("default-src 'none'"));
+        assert!(h.contains("<dt>Classification</dt><dd>ZAP alert 10035-1, CWE-319, WASC-15</dd>"));
+        assert!(h.contains("<li>https://owasp.test/hsts</li>"));
         // Secrets are redacted even if a stored excerpt held one.
         assert!(!h.contains("AKIAIOSFODNN7EXAMPLE"));
         assert!(h.contains("verified: hash chain intact over 12 entries"));
@@ -751,6 +826,14 @@ mod tests {
         assert!(m.contains("````text\n```\n"), "{m}");
         assert!(!m.contains("AKIAIOSFODNN7EXAMPLE"));
         assert!(m.contains("## Scope") && m.contains("Audit log | verified"));
+        assert!(
+            m.contains("- **Classification:** ZAP alert 10035-1, CWE-319, WASC-15"),
+            "{m}"
+        );
+        assert!(
+            m.contains("**References:**\n\n- https://owasp.test/hsts\n"),
+            "{m}"
+        );
         assert_eq!(escape_md("a|b*c_[x](y)"), "a\\|b\\*c\\_\\[x\\]\\(y\\)");
     }
 
@@ -761,6 +844,8 @@ mod tests {
         assert_eq!(v["report"]["counts"]["high"], 1);
         assert_eq!(v["findings"].as_array().unwrap().len(), 3);
         assert_eq!(v["findings"][0]["status"], "false_positive");
+        assert_eq!(v["findings"][0]["cwe"], 319);
+        assert_eq!(v["findings"][0]["zap_alert"], "10035-1");
         assert!(!v.to_string().contains("AKIAIOSFODNN7EXAMPLE"));
     }
 
@@ -824,6 +909,15 @@ mod tests {
                 ["accepted", "underReview", "rejected"].contains(&sup["status"].as_str().unwrap())
             );
         }
+        assert_eq!(rules[0]["helpUri"], "https://owasp.test/hsts");
+        assert!(
+            rules[0]["properties"]["tags"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("external/cwe/cwe-319"))
+        );
+        assert_eq!(results[0]["properties"]["zapAlert"], "10035-1");
+        assert_eq!(results[0]["properties"]["cwe"], 319);
         assert_eq!(results[0]["level"], "error");
         assert_eq!(results[1]["level"], "note");
         assert_eq!(run["invocations"][0]["executionSuccessful"], true);
