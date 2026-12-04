@@ -174,6 +174,57 @@ async fn flows_end_to_end() {
         assert_eq!(v["data"]["flows"][0]["id"], 2);
         assert_eq!(v["data"]["flows"].as_array().unwrap().len(), 1);
 
+        // The site map: hosts, then paths, parents before children.
+        let (code, v) = oxy(p, &["sitemap"]);
+        assert_eq!(code, 0, "{v}");
+        let nodes = v["data"]["nodes"].as_array().unwrap();
+        let tree: Vec<(u64, &str)> = nodes
+            .iter()
+            .map(|n| {
+                (
+                    n["level"].as_u64().unwrap_or(0),
+                    n["name"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            tree,
+            [
+                (0, "api.acme.test"),
+                (1, "login"),
+                (1, "v1"),
+                (0, "cdn.acme.test"),
+                (1, "upload"),
+                (0, "db.acme.test"),
+                (1, "/"),
+            ],
+            "{v}"
+        );
+        assert_eq!(nodes[0]["flows"], 2);
+        assert_eq!(nodes[0]["status_5xx"], 1);
+        let (_, v) = oxy(
+            p,
+            &[
+                "sitemap",
+                "--host",
+                "api.acme.test",
+                "--under",
+                "/v1",
+                "--depth",
+                "1",
+            ],
+        );
+        assert_eq!(v["data"]["nodes"][0]["name"], "err");
+        assert_eq!(
+            v["data"]["nodes"][0]["query"],
+            "host:\"api.acme.test\" AND (path=\"/v1/err\" OR path:\"/v1/err/*\")"
+        );
+        let (code, v) = oxy(p, &["sitemap", "--filter", "resp.body~x"]);
+        assert_eq!(
+            (code, v["error"]["code"].as_str()),
+            (2, Some("invalid_argument"))
+        );
+
         let (code, v) = oxy(p, &["flows", "query", "hots:x"]);
         assert_eq!(
             (code, v["error"]["code"].as_str()),
@@ -286,6 +337,12 @@ async fn flows_end_to_end() {
         assert_eq!(
             (code, v["data"]["flows"][0]["id"].as_i64()),
             (0, Some(2)),
+            "{v}"
+        );
+        let (code, v) = oxy(&pp, &["--oneshot", "sitemap", "--depth", "1"]);
+        assert_eq!(
+            (code, v["data"]["nodes"].as_array().map(Vec::len)),
+            (0, Some(5)),
             "{v}"
         );
         let (code, _) = oxy(&pp, &["--oneshot", "flows", "tail"]);

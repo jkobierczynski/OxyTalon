@@ -192,6 +192,36 @@ impl Endpoint {
     }
 }
 
+/// What a scope check is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CheckFor {
+    /// The Project view's "Check a URL" field.
+    Url,
+    /// A host in History or the site map (colouring and scope actions).
+    Host,
+}
+
+/// A `CheckScope` result with what was asked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScopeCheck {
+    pub purpose: CheckFor,
+    pub host: String,
+    pub port: u16,
+    pub path: Option<String>,
+    pub result: Result<pb::CheckScopeReply, ApiError>,
+}
+
+/// Which site map level a reply is for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SiteMapKey {
+    /// Bumped when the filter changes; older replies are dropped.
+    pub generation: u64,
+    /// `None` for the host list.
+    pub host: Option<String>,
+    pub under: String,
+    pub after: Option<String>,
+}
+
 /// Which view asked for a flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowPurpose {
@@ -270,6 +300,13 @@ pub enum Reply {
     JobResults(ResultsRequest, pb::ListJobResultsReply),
     /// A managed browser was launched.
     BrowserOpened(Box<oxytalon_browser::Launched>),
+    /// A `CheckScope` answer (or why there is none), for its purpose.
+    ScopeChecked(Box<ScopeCheck>),
+    /// `SetWorkingScope` succeeded with this scope (`None`: cleared).
+    WorkingScopeSet(Option<pb::Scope>),
+    EngagementOpened(pb::Engagement),
+    /// One `SiteMap` page for the request it answers.
+    SiteMap(SiteMapKey, Box<Result<pb::SiteMapReply, ApiError>>),
     /// A managed browser exited (process id, how it ended or why waiting failed).
     BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
@@ -992,6 +1029,76 @@ impl Backend {
         self.call("ResumeAgents", |mut c| async move {
             let r = c.resume_agents(pb::ResumeAgentsRequest {}).await?;
             Ok(Reply::AgentPolicy(r.into_inner()))
+        });
+    }
+
+    /// Resolve `host` and report the scope decision. Failures (a name that
+    /// does not resolve) come back in the reply, for the view that asked.
+    pub fn check_scope(&self, purpose: CheckFor, host: String, port: u16, path: Option<String>) {
+        self.call("CheckScope", move |mut c| async move {
+            let result = c
+                .check_scope(pb::CheckScopeRequest {
+                    host: host.clone(),
+                    port: port.into(),
+                    path: path.clone(),
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(ApiError::from);
+            Ok(Reply::ScopeChecked(Box::new(ScopeCheck {
+                purpose,
+                host,
+                port,
+                path,
+                result,
+            })))
+        });
+    }
+
+    /// Replace the working scope (`None` clears it). It narrows the
+    /// engagement scope and can never widen it; the daemon audits it.
+    pub fn set_working_scope(&self, scope: Option<pb::Scope>) {
+        self.call("SetWorkingScope", move |mut c| async move {
+            c.set_working_scope(pb::SetWorkingScopeRequest {
+                scope: scope.clone(),
+            })
+            .await?;
+            Ok(Reply::WorkingScopeSet(scope))
+        });
+    }
+
+    /// Open a new engagement with this scope (the only way to widen it;
+    /// write-once and audited by the daemon).
+    pub fn new_engagement(&self, name: String, scope: pb::Scope) {
+        self.call("NewEngagement", move |mut c| async move {
+            let r = c
+                .new_engagement(pb::NewEngagementRequest {
+                    name,
+                    scope: Some(scope),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::EngagementOpened(r.engagement.unwrap_or_default()))
+        });
+    }
+
+    /// One level of the site map (`depth` levels below `key`).
+    pub fn site_map(&self, key: SiteMapKey, filter: String, depth: u32, limit: u32) {
+        self.call("SiteMap", move |mut c| async move {
+            let r = c
+                .site_map(pb::SiteMapRequest {
+                    filter,
+                    host: key.host.clone().unwrap_or_default(),
+                    under: key.under.clone(),
+                    depth,
+                    limit,
+                    after: key.after.clone(),
+                    max_flows: 0,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(ApiError::from);
+            Ok(Reply::SiteMap(key, Box::new(r)))
         });
     }
 

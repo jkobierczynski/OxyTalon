@@ -140,6 +140,34 @@ Stages see HTTP/1.x messages as the exact bytes (bodies as on the wire, chunked 
 
 `oxytalon flows show 12 --decoded` shows each body with chunked framing and content codings undone, and says what was undone (or left in place, and why: an unknown coding, corrupt data, a body cut at the capture limit, the 10 MiB decode limit). `flows show 12 --raw response --decoded > resp.txt` writes the original head followed by the decoded body. Nothing is decoded by default, and the stored bytes never change. The desktop app's flow view has a **Decoded** toggle next to Sent/Original.
 
+### Site map
+
+The site map is a tree of hosts, then path segments, built from recorded flows. Each node has its flow count, methods, status classes (1xx to 5xx, no response), scope refusals, errors, ports and schemes, and the query that selects its flows. The daemon computes it in SQL (`SiteMap`), one level at a time, bounded: at most `--limit` nodes in all (default 200, at most 2000), over the newest 100 000 flows by default (`window_limited` says when older flows were left out), with `next_after` to page the first level on.
+
+```
+oxytalon sitemap                                  # hosts, two levels deep
+oxytalon sitemap --host shop.acme.test --under /api --depth 3
+oxytalon sitemap --filter 'status>=500'           # only flows matching a field filter (no head or body search)
+```
+
+Agents get the same through the read-only MCP tool `sitemap`. In the desktop app's **Site map** view (Ctrl+8), hosts are coloured by scope (green in scope, amber refused by the working scope, red refused by the engagement or the system scope); clicking a node filters History to it, and the tree refreshes as flows are recorded. Screenshot: `docs/screenshots/desktop/sitemap.png`.
+
+### Decoder
+
+`oxytalon decode` and `oxytalon encode` run a chain of steps on bytes, on your machine, without a daemon:
+
+```
+oxytalon decode url base64 url -t 'cSUzRCUzQ3NjcmlwdCUzRQ%3D%3D'   # q=<script>
+oxytalon decode --smart --in cookie.txt           # guess each next step until nothing fits
+oxytalon decode base64 gzip --in body.b64 --raw > body.bin
+oxytalon encode url-full base64 -t 'https://acme.test/?q=a b'
+oxytalon encode sha256 --in file.bin
+```
+
+Codecs: `url` (component) and `url-full`, `base64` and `base64url` (decoding accepts either alphabet and missing padding, and says so), `hex`, `html` (entities), `js` (`\uXXXX`, `\u{...}`, `\xNN`, `\n`...; `unicode` and `js-hex` encode every character), `gzip`, `deflate`, `br` and `zstd` (decode only, at most 16 MiB out), `jwt` (decode only: header and payload as JSON, with alg, `iat`/`nbf`/`exp` as dates and whether it has expired; the signature is never verified), and the hashes `sha224`, `sha256`, `sha384`, `sha512` (encode only; MD5 and SHA-1 are not available yet). An invalid input fails with the step and the byte position. The output is JSON with each step's length and notes, and the result as text or hex; `--raw` writes only the result's bytes.
+
+The desktop app's **Decoder** view (Ctrl+9) does the same: Decode, Encode and Hash menus add steps, **Smart decode** guesses the next one, and each step's output is shown in the exact-bytes editor with its hex. **→ Decoder** in History, Intercept and Replay sends the selected bytes (or the whole message); for a held request or a replay request, **Write back** puts the result in place of the selection. Screenshot: `docs/screenshots/desktop/decoder.png`.
+
 ### Match and replace
 
 Rules are stored in the project and apply in order to every message of their direction:
@@ -269,7 +297,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check`, `flows_query`, `flow_get`, `flow_diff`, `replay_create`, `replay_list`, `replay_get`, `replay_edit`, `replay_send`, `intercept_list`, `intercept_get`, `intercept_forward`, `intercept_drop`, `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove`, `audit_tail`, `approval_status`, `findings_list`, `finding_get`, `finding_set_status`, and for jobs `fuzz_start`, `race_start`, `jobs_list`, `job_status`, `job_results`, `job_cancel` (see [Fuzzer and race mode](#fuzzer-and-race-mode)). Each carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (only `replay_send`, `intercept_forward`, `fuzz_start` and `race_start` put traffic on the wire, so only they are open-world). Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
+**Tools.** `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check`, `flows_query`, `flow_get`, `flow_diff`, `replay_create`, `replay_list`, `replay_get`, `replay_edit`, `replay_send`, `intercept_list`, `intercept_get`, `intercept_forward`, `intercept_drop`, `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove`, `audit_tail`, `approval_status`, `findings_list`, `finding_get`, `finding_set_status`, `sitemap`, and for jobs `fuzz_start`, `race_start`, `jobs_list`, `job_status`, `job_results`, `job_cancel` (see [Fuzzer and race mode](#fuzzer-and-race-mode)). Each carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (only `replay_send`, `intercept_forward`, `fuzz_start` and `race_start` put traffic on the wire, so only they are open-world). Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
 
 **Sizes.** No result is unbounded. A tool result is at most 24 KiB of JSON text; long strings and lists are cut with explicit markers (`...[cut: N bytes in all]`, `{"truncated": "N more items not shown; ..."}`). Heads and bodies come in slices of 4 KiB by default (`max_bytes` up to 16 KiB), each saying `truncated`, which bytes are shown and the call that reads on (`flow_get with id=12, part=response, offset=4096`). Flow pages hold 20 rows by default (`limit` up to 100), audit tails 20 (up to 100), diffs up to 300 lines. Message bytes are marked as untrusted data from the target.
 
@@ -460,6 +488,19 @@ Scope file format (`--scope-file`, `-` for stdin):
 }
 ```
 
+**In the desktop app.** The Project view shows the three layers. The working scope is edited in place (allow and deny rules with host pattern, cidr, ports and path; each row's error is shown as you type, as the daemon would report it) and set with **Apply** or removed with **Clear**; it can only narrow the engagement. **New engagement…** opens a dialog with a name and rules, prefilled from the current engagement, and lists the change before **Open engagement**. **Check a URL** shows the decision for each resolved address and which layer decided. In History and the Site map, a flow's or host's context menu, and the detail of a flow that scope refused, offer what fits: **Add host to working scope** when the engagement allows the host, otherwise **New engagement with this host added…** (the same dialog, prefilled; nothing changes until you confirm). Scope is never widened without that confirmation. Screenshots: `docs/screenshots/desktop/project-scope.png`, `history-scope-menu.png`, `scope-new-engagement.png`.
+
+#### Scope for lab platforms
+
+Training platforms such as the PortSwigger Web Security Academy give every lab its own random host (`0ac5004f03a1d2e8.web-security-academy.net`). Open one engagement for the platform once, then narrow the working scope to each lab:
+
+```
+oxytalon engagement new --name academy --allow '*.web-security-academy.net' --allow '*.exploit-server.net'
+oxytalon scope set-working --allow 0ac5004f03a1d2e8.web-security-academy.net   # per lab
+```
+
+In the desktop app, right-click the lab's first flow and choose **Add host to working scope**. A host outside the engagement (a CDN the lab loads, say) is refused and recorded; **New engagement with this host added…** (or with `*.parent` added) widens only after you confirm, and the new engagement is in the audit log.
+
 ## Layout
 
 | Crate | Role |
@@ -469,6 +510,7 @@ Scope file format (`--scope-file`, `-` for stdin):
 | `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language (in SQL and in memory), match-and-replace rules, findings. |
 | `crates/replay` | Replay: byte-exact resend through the connector, HTTP/2 sends, message diff, race mode (last-byte and single-packet sync). |
 | `crates/fuzz` | Fuzzer building blocks, no I/O: insertion points (marked and automatic), attack plans, payload sources and processors, grep, rate limiter. |
+| `crates/codec` | The Decoder: URL, base64, hex, HTML, JS escapes, decompression, JWT and SHA-2, as a chain of steps with smart decode. No I/O. Used by the CLI and the desktop app. |
 | `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
 | `crates/scan` | Passive checks (the `Check` trait and the built-in checks), secret detection and redaction, report rendering (Markdown, HTML, JSON, SARIF). No I/O. |
 | `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue), agent policy and the approval queue, the passive scanner and findings, the job manager (fuzz and race jobs). Knows nothing about interfaces. |
