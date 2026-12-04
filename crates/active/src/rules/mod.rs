@@ -5,11 +5,19 @@
 
 use crate::rule::ActiveRule;
 
+pub mod command_injection;
+pub mod path_traversal;
+pub mod sqli;
 pub mod xss;
 
 /// Every built-in active rule.
 pub fn all() -> Vec<Box<dyn ActiveRule>> {
-    vec![Box::new(xss::CrossSiteScripting)]
+    vec![
+        Box::new(xss::CrossSiteScripting),
+        Box::new(sqli::SqlInjection),
+        Box::new(path_traversal::PathTraversal),
+        Box::new(command_injection::CommandInjection),
+    ]
 }
 
 #[cfg(test)]
