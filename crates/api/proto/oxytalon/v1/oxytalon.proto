@@ -87,10 +87,11 @@ service OxyTalon {
   // Agents. A caller names itself an agent with the request metadata
   // `x-oxytalon-actor: agent:NAME` (the MCP server does). Calls by an agent
   // that send traffic or change state (SendReplay, DeleteReplaySession,
-  // SetIntercept, ForwardIntercepted, DropIntercepted and the match-and-replace
-  // changes) pass the project's agent policy: with mode "ask" they are held
-  // as pending approvals and the call fails with ABORTED, error code
-  // `pending_approval` and the approval id in the metadata key
+  // SetIntercept, ForwardIntercepted, DropIntercepted, the match-and-replace
+  // changes, SetFindingStatus and SetCheckEnabled) pass the project's agent
+  // policy: with mode "ask" they are held as pending approvals and the call
+  // fails with ABORTED, error code `pending_approval` and the approval id in
+  // the metadata key
   // `x-oxytalon-approval`; the action runs, exactly as requested, when a
   // person approves it. Agents cannot open engagements, change scope, start
   // or stop the proxy, stop the daemon, change the policy or decide
@@ -135,6 +136,34 @@ service OxyTalon {
   rpc ControlJob(ControlJobRequest) returns (Job);
   // A page of a job's results, sorted and filtered.
   rpc ListJobResults(ListJobResultsRequest) returns (ListJobResultsReply);
+  // Findings. Passive checks run on every stored flow that has a response
+  // and is in scope (never on refused flows), off the proxy's path; issues
+  // are de-duplicated per check, host, path (host-wide checks: per host)
+  // and parameter, and every flow that showed one is linked to it.
+  // Listings are most severe first.
+  rpc ListFindings(ListFindingsRequest) returns (ListFindingsReply);
+  // A finding with its newest occurrences (flows and evidence).
+  rpc GetFinding(GetFindingRequest) returns (GetFindingReply);
+  // Triage: open, confirmed, false_positive or fixed (audited as
+  // `finding.set_status`). For agents this passes the agent policy.
+  rpc SetFindingStatus(SetFindingStatusRequest) returns (Finding);
+  // The passive checks and whether each is enabled in this project.
+  rpc ListChecks(ListChecksRequest) returns (ListChecksReply);
+  // Enable or disable a check (audited as `scan.check.enable|disable`). For
+  // agents this passes the agent policy.
+  rpc SetCheckEnabled(SetCheckEnabledRequest) returns (CheckInfo);
+  // The passive scanner's counters, including flows dropped because its
+  // queue was full.
+  rpc PassiveScanStatus(PassiveScanStatusRequest) returns (PassiveScanStatusReply);
+  // Run the enabled checks over stored flows, a batch per call, from a
+  // cursor kept in the project. Call again until `remaining` is 0; safe to
+  // interrupt and to repeat (a flow already linked to a finding is not
+  // counted again).
+  rpc RescanPassive(RescanPassiveRequest) returns (RescanPassiveReply);
+  // A report over the findings: "md", "html", "json" or "sarif" (audited
+  // as `report.generate`). Includes the engagement, scope, dates, findings
+  // with redacted evidence excerpts and the audit-log verification result.
+  rpc GenerateReport(GenerateReportRequest) returns (GenerateReportReply);
 }
 
 // Where a job's base request comes from.
@@ -314,6 +343,183 @@ message JobUpdated {
   uint64 errors = 7;
   optional string message = 8;
 }
+// Empty lists and unset fields match everything.
+message FindingFilter {
+  // "info", "low", "medium", "high", "critical".
+  repeated string severities = 1;
+  optional string min_severity = 2;
+  // "open", "confirmed", "false_positive", "fixed".
+  repeated string statuses = 3;
+  // "example.com" or "*.example.com".
+  optional string host = 4;
+  optional string check_id = 5;
+}
+message ListFindingsRequest {
+  FindingFilter filter = 1;
+  // 0 means all (at most 5000).
+  uint32 limit = 2;
+  uint32 offset = 3;
+}
+message FindingCounts {
+  uint64 total = 1;
+  uint64 open = 2;
+  uint64 info = 3;
+  uint64 low = 4;
+  uint64 medium = 5;
+  uint64 high = 6;
+  uint64 critical = 7;
+}
+message ListFindingsReply {
+  repeated Finding findings = 1;
+  // Over all findings in the project, not only the listed ones.
+  FindingCounts counts = 2;
+}
+message Evidence {
+  optional int64 flow_id = 1;
+  // "url", "request_head", "request_body", "response_head", "response_body"
+  // (bodies decoded).
+  string location = 2;
+  // Byte range of the match in that part.
+  optional uint64 start = 3;
+  optional uint64 end = 4;
+  // At most 512 bytes; secrets, cookie values and tokens are redacted.
+  string excerpt = 5;
+}
+message Finding {
+  int64 id = 1;
+  string check_id = 2;
+  string title = 3;
+  string severity = 4;
+  // "low", "medium" or "high".
+  string confidence = 5;
+  string scheme = 6;
+  string host = 7;
+  uint32 port = 8;
+  string path = 9;
+  optional string param = 10;
+  // scheme://host[:port]/path, without the query.
+  string url = 11;
+  // "host" (one finding per host) or "path".
+  string dedup = 12;
+  string description = 13;
+  string remediation = 14;
+  // Of the first occurrence.
+  Evidence evidence = 15;
+  string status = 16;
+  optional string status_by = 17;
+  optional int64 status_ms = 18;
+  optional string status_note = 19;
+  // "system" for the passive scanner.
+  string raised_by = 20;
+  // Distinct flows that showed it.
+  uint64 occurrences = 21;
+  optional int64 first_flow_id = 22;
+  optional int64 last_flow_id = 23;
+  int64 created_ms = 24;
+  int64 updated_ms = 25;
+}
+message Occurrence {
+  int64 flow_id = 1;
+  int64 seen_ms = 2;
+  // Kept for the first 20 occurrences of a finding.
+  optional Evidence evidence = 3;
+}
+message GetFindingRequest { int64 id = 1; }
+message GetFindingReply {
+  Finding finding = 1;
+  // Newest first, at most 50.
+  repeated Occurrence occurrences = 2;
+}
+message SetFindingStatusRequest {
+  int64 id = 1;
+  string status = 2;
+  optional string note = 3;
+}
+message CheckInfo {
+  string id = 1;
+  string name = 2;
+  // The usual severity of its findings.
+  string severity = 3;
+  string confidence = 4;
+  string dedup = 5;
+  string description = 6;
+  string remediation = 7;
+  // What exactly is checked, and when it is not raised.
+  string docs = 8;
+  // "builtin" (later also declarative checks and plugins).
+  string source = 9;
+  bool enabled = 10;
+}
+message ListChecksRequest {}
+message ListChecksReply { repeated CheckInfo checks = 1; }
+message SetCheckEnabledRequest {
+  string id = 1;
+  bool enabled = 2;
+}
+message PassiveScanStatusRequest {}
+message PassiveScanStatusReply {
+  uint32 checks_enabled = 1;
+  uint32 checks_total = 2;
+  uint32 queue_capacity = 3;
+  // Since the daemon started:
+  uint64 queued = 4;
+  uint64 scanned = 5;
+  // No response (refused, failed) or out of scope.
+  uint64 skipped = 6;
+  // Not scanned because the queue was full; a rescan covers them.
+  uint64 dropped = 7;
+  uint64 issues = 8;
+  uint64 new_findings = 9;
+  uint64 errors = 10;
+  // The last flow id a rescan reached.
+  int64 rescan_cursor = 11;
+  FindingCounts findings = 12;
+}
+message RescanPassiveRequest {
+  // Flows per call; 0 means 500 (at most 5000).
+  uint32 batch = 1;
+  // Start again from the first flow.
+  bool restart = 2;
+}
+message RescanPassiveReply {
+  uint64 processed = 1;
+  // With a response and in scope.
+  uint64 scanned = 2;
+  uint64 issues = 3;
+  uint64 new_findings = 4;
+  uint64 remaining = 5;
+  int64 cursor = 6;
+}
+message GenerateReportRequest {
+  // "md", "html", "json" or "sarif".
+  string format = 1;
+  FindingFilter filter = 2;
+}
+message GenerateReportReply {
+  string format = 1;
+  string media_type = 2;
+  uint32 findings = 3;
+  string content = 4;
+}
+// The passive scanner created a finding, or one marked fixed was seen
+// again (`reopened`). Not sent for further occurrences.
+message FindingRaised {
+  int64 id = 1;
+  string check_id = 2;
+  string title = 3;
+  string severity = 4;
+  string host = 5;
+  int64 flow_id = 6;
+  bool reopened = 7;
+}
+message FindingChanged {
+  int64 id = 1;
+  string status = 2;
+}
+message CheckChanged {
+  string id = 1;
+  bool enabled = 2;
+}
 
 message GetAgentPolicyRequest {}
 message SetAgentPolicyRequest {
@@ -359,7 +565,8 @@ message Approval {
   string actor = 2;
   // "replay.send", "intercept.forward", "intercept.forward_edited",
   // "intercept.drop", "intercept.set", "replay.delete",
-  // "match_replace.add|update|move|delete", "fuzz.start", "race.start",
+  // "match_replace.add|update|move|delete", "finding.set_status",
+  // "scan.check.enable|disable", "fuzz.start", "race.start",
   // "job.pause|resume|cancel".
   string action = 3;
   // "send" (counts against the budget), "change", or "halt" (pausing or
@@ -534,7 +741,10 @@ message Event {
     ApprovalRequested approval_requested = 40;
     ApprovalDecided approval_decided = 41;
     AgentPolicyChanged agent_policy_changed = 42;
-    JobUpdated job_updated = 50;
+    FindingRaised finding_raised = 50;
+    FindingChanged finding_changed = 51;
+    CheckChanged check_changed = 52;
+    JobUpdated job_updated = 53;
   }
 }
 message InterceptHeld {

@@ -18,6 +18,7 @@ use crate::state::{
 };
 
 mod agent;
+mod findings;
 pub mod fuzzer;
 
 const ROW_H: f32 = 20.0;
@@ -33,6 +34,7 @@ pub enum View {
     Replay,
     Project,
     Agent,
+    Findings,
     Fuzzer,
 }
 
@@ -44,6 +46,7 @@ impl View {
             "replay" => View::Replay,
             "project" => View::Project,
             "agent" => View::Agent,
+            "findings" => View::Findings,
             "fuzzer" => View::Fuzzer,
             _ => return None,
         })
@@ -220,6 +223,8 @@ pub struct App {
     diff_title: String,
     // Agent.
     agent: agent::AgentUi,
+    // Findings.
+    findings: findings::FindingsUi,
     fuzzer: fuzzer::FuzzerUi,
 }
 
@@ -293,6 +298,7 @@ impl App {
             diff_rows: Vec::new(),
             diff_title: String::new(),
             agent: agent::AgentUi::default(),
+            findings: findings::FindingsUi::default(),
             fuzzer: fuzzer::FuzzerUi::default(),
         };
         let last = if app.config.last_was_remote {
@@ -374,6 +380,7 @@ impl App {
         self.response_shown = None;
         self.diff_rows.clear();
         self.agent = agent::AgentUi::default();
+        self.findings = findings::FindingsUi::default();
     }
 
     // ---- Messages from the backend ------------------------------------
@@ -409,6 +416,7 @@ impl App {
             self.backend.get_replay(id);
         }
         self.agent_reload();
+        self.findings_reload();
         self.fuzzer_reload();
     }
 
@@ -416,6 +424,7 @@ impl App {
         use pb::event::Kind as K;
         let Some(kind) = e.kind else { return };
         self.agent_event(&e.actor, &kind);
+        self.findings_event(&kind);
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
             K::InterceptHeld(h) => {
@@ -479,6 +488,8 @@ impl App {
             K::MatchReplaceChanged(_) => {}
             // See `agent_event`.
             K::ApprovalRequested(_) | K::ApprovalDecided(_) | K::AgentPolicyChanged(_) => {}
+            // See `findings_event`.
+            K::FindingRaised(_) | K::FindingChanged(_) | K::CheckChanged(_) => {}
             K::JobUpdated(u) => self.fuzzer_event(&u),
         }
     }
@@ -652,6 +663,10 @@ impl App {
             | Reply::Decided(_)
             | Reply::AgentPolicy(_)
             | Reply::AgentFeed(..)) => self.agent_reply(r),
+            r @ (Reply::Findings(_)
+            | Reply::Finding(_)
+            | Reply::FindingUpdated(_)
+            | Reply::PassiveStatus(_)) => self.findings_reply(r),
             r @ (Reply::FuzzBase(_)
             | Reply::JobStarted(_)
             | Reply::Jobs(_)
@@ -769,7 +784,8 @@ impl App {
             (Key::Num3, View::Replay),
             (Key::Num4, View::Project),
             (Key::Num5, View::Agent),
-            (Key::Num6, View::Fuzzer),
+            (Key::Num6, View::Findings),
+            (Key::Num7, View::Fuzzer),
         ] {
             if pressed(cmd(k)) {
                 self.view = v;
@@ -847,6 +863,7 @@ impl App {
             }
             View::Project => {}
             View::Agent => self.agent_shortcuts(ctx),
+            View::Findings => self.findings_shortcuts(ctx),
             View::Fuzzer => {}
         }
     }
@@ -876,9 +893,12 @@ impl App {
             let agent_label = self.agent_tab_label();
             ui.selectable_value(&mut self.view, View::Agent, agent_label)
                 .on_hover_text("Agent approvals, policy and kill switch (Ctrl+5)");
+            let findings_label = self.findings_tab_label();
+            ui.selectable_value(&mut self.view, View::Findings, findings_label)
+                .on_hover_text("Findings of the passive checks (Ctrl+6)");
             let fuzzer_label = self.fuzzer_tab_label();
             ui.selectable_value(&mut self.view, View::Fuzzer, fuzzer_label)
-                .on_hover_text("Fuzz and race jobs (Ctrl+6)");
+                .on_hover_text("Fuzz and race jobs (Ctrl+7)");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = match &self.conn {
                     ConnState::Idle => (Color32::GRAY, "no project".to_string()),
@@ -977,7 +997,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new("⌨ Shortcuts").weak()).on_hover_text(
-                    "Ctrl+1 to Ctrl+5: views\n\
+                    "Ctrl+1 to Ctrl+7: views\n\
                      Ctrl+F: focus the filter\n\
                      Ctrl+I: intercept on/off\n\
                      Intercept: Ctrl+Enter forward (edited bytes if changed), \
@@ -985,6 +1005,7 @@ impl App {
                      Replay: Ctrl+Enter send, Ctrl+S save\n\
                      History: Up/Down select, Ctrl+R send to Replay\n\
                      Agent: Ctrl+Enter approve, Ctrl+D reject, Ctrl+R reason\n\
+                     Findings: Up/Down select\n\
                      Ctrl+Shift+K: stop all agents (kill switch)",
                 );
             });
@@ -2391,6 +2412,7 @@ impl eframe::App for App {
             self.handle(m);
         }
         self.shortcuts(&ctx);
+        self.findings_tick(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -2399,6 +2421,7 @@ impl eframe::App for App {
             View::Replay => self.replay_view(ui),
             View::Project => self.project_view(ui),
             View::Agent => self.agent_view(ui),
+            View::Findings => self.findings_view(ui),
             View::Fuzzer => self.fuzzer_view(ui),
         });
         if self.show_log {

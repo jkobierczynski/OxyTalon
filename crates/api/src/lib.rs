@@ -969,6 +969,50 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn list_findings(
+        &self,
+        req: Request<pb::ListFindingsRequest>,
+    ) -> Result<Response<pb::ListFindingsReply>, Status> {
+        let r = req.into_inner();
+        let filter =
+            convert::finding_filter_from_pb(r.filter, r.limit, r.offset).map_err(to_status)?;
+        let (findings, counts) = blocking(&self.engine, move |e| {
+            Ok((e.findings(&filter)?, e.passive_status()?.findings))
+        })
+        .await?;
+        Ok(Response::new(pb::ListFindingsReply {
+            findings: findings.into_iter().map(convert::finding_to_pb).collect(),
+            counts: Some(convert::finding_counts_to_pb(counts)),
+        }))
+    }
+
+    async fn get_finding(
+        &self,
+        req: Request<pb::GetFindingRequest>,
+    ) -> Result<Response<pb::GetFindingReply>, Status> {
+        let id = req.into_inner().id;
+        let d = blocking(&self.engine, move |e| e.finding(id)).await?;
+        Ok(Response::new(convert::finding_detail_to_pb(d)))
+    }
+
+    async fn set_finding_status(
+        &self,
+        req: Request<pb::SetFindingStatusRequest>,
+    ) -> Result<Response<pb::Finding>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let status = oxytalon_model::FindingStatus::parse(&r.status).map_err(to_status)?;
+        let action = Action::FindingSetStatus {
+            id: r.id,
+            status,
+            note: r.note,
+        };
+        match self.perform(&actor, action).await? {
+            Outcome::Finding(f) => Ok(Response::new(convert::finding_to_pb(*f))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn list_job_results(
         &self,
         req: Request<pb::ListJobResultsRequest>,
@@ -997,6 +1041,69 @@ impl OxyTalon for Service {
                 .collect(),
             total_matching: page.total_matching,
         }))
+    }
+
+    async fn list_checks(
+        &self,
+        _req: Request<pb::ListChecksRequest>,
+    ) -> Result<Response<pb::ListChecksReply>, Status> {
+        Ok(Response::new(pb::ListChecksReply {
+            checks: self
+                .engine
+                .checks()
+                .into_iter()
+                .map(convert::check_to_pb)
+                .collect(),
+        }))
+    }
+
+    async fn set_check_enabled(
+        &self,
+        req: Request<pb::SetCheckEnabledRequest>,
+    ) -> Result<Response<pb::CheckInfo>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let action = Action::CheckSet {
+            id: r.id,
+            enabled: r.enabled,
+        };
+        match self.perform(&actor, action).await? {
+            Outcome::Check(c) => Ok(Response::new(convert::check_to_pb(*c))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn passive_scan_status(
+        &self,
+        _req: Request<pb::PassiveScanStatusRequest>,
+    ) -> Result<Response<pb::PassiveScanStatusReply>, Status> {
+        let s = blocking(&self.engine, |e| e.passive_status()).await?;
+        Ok(Response::new(convert::passive_status_to_pb(s)))
+    }
+
+    async fn rescan_passive(
+        &self,
+        req: Request<pb::RescanPassiveRequest>,
+    ) -> Result<Response<pb::RescanPassiveReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let p = blocking(&self.engine, move |e| {
+            e.rescan_passive(&actor, r.batch as usize, r.restart)
+        })
+        .await?;
+        Ok(Response::new(convert::rescan_to_pb(p)))
+    }
+
+    async fn generate_report(
+        &self,
+        req: Request<pb::GenerateReportRequest>,
+    ) -> Result<Response<pb::GenerateReportReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let format = oxytalon_core::ReportFormat::parse(&r.format).map_err(to_status)?;
+        let filter = convert::finding_filter_from_pb(r.filter, 0, 0).map_err(to_status)?;
+        let report = blocking(&self.engine, move |e| e.report(&actor, format, &filter)).await?;
+        Ok(Response::new(convert::report_to_pb(report)))
     }
 }
 
@@ -1051,6 +1158,10 @@ pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
 
 pub type Client = pb::oxy_talon_client::OxyTalonClient<tonic::transport::Channel>;
 
+/// Largest reply a client accepts (reports over thousands of findings
+/// exceed tonic's 4 MiB default).
+pub const MAX_MESSAGE: usize = 64 << 20;
+
 /// Run the engine inside this process and return a client for it, for
 /// one-shot use (CI, containers). The client speaks the same API over an
 /// in-memory stream, so one-shot commands behave exactly like daemon ones.
@@ -1086,7 +1197,8 @@ pub async fn in_process(project: &Path, system: SystemScopeSource) -> Result<One
         .await
         .map_err(|e| Error::internal(format!("in-process engine: {e}")))?;
     Ok(OneShot {
-        client: pb::oxy_talon_client::OxyTalonClient::new(channel),
+        client: pb::oxy_talon_client::OxyTalonClient::new(channel)
+            .max_decoding_message_size(MAX_MESSAGE),
         engine,
         server,
     })
@@ -1128,7 +1240,7 @@ pub async fn connect(project: &Path) -> Result<Client, Error> {
                 format!("no daemon is running for this project ({e})"),
             )
         })?;
-    Ok(pb::oxy_talon_client::OxyTalonClient::new(channel))
+    Ok(pb::oxy_talon_client::OxyTalonClient::new(channel).max_decoding_message_size(MAX_MESSAGE))
 }
 
 /// Resolves on Ctrl-C or SIGTERM (Ctrl-C, Ctrl-Break or console close on
@@ -1167,7 +1279,7 @@ pub async fn connect_remote(r: &remote::Remote) -> Result<Client, Error> {
         }))
         .await
         .map_err(|e| Error::internal(format!("remote daemon: {e}")))?;
-    Ok(pb::oxy_talon_client::OxyTalonClient::new(channel))
+    Ok(pb::oxy_talon_client::OxyTalonClient::new(channel).max_decoding_message_size(MAX_MESSAGE))
 }
 
 /// Join this process's standard input and output to the project's daemon

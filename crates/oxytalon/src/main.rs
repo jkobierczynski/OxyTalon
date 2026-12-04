@@ -188,6 +188,27 @@ enum Command {
     /// Agent policy, budget and kill switch.
     #[command(subcommand)]
     Agent(AgentCmd),
+    /// Findings raised by the passive checks: list, show, triage.
+    #[command(subcommand)]
+    Findings(FindingsCmd),
+    /// Passive checks: list, show, enable, disable.
+    #[command(subcommand)]
+    Checks(ChecksCmd),
+    /// Scanning. `scan passive` shows the passive scanner's counters;
+    /// `--rescan` runs the checks over stored flows.
+    #[command(subcommand)]
+    Scan(ScanCmd),
+    /// Write a report over the findings: Markdown, a self-contained HTML
+    /// file, JSON or SARIF 2.1.0.
+    Report {
+        #[arg(long, value_parser = ["md", "markdown", "html", "json", "sarif"])]
+        format: String,
+        /// Output file (`-` for stdout).
+        #[arg(long)]
+        out: PathBuf,
+        #[command(flatten)]
+        filter: FindingFilterArgs,
+    },
     /// Fuzz jobs: insertion points, payloads, attack types; status, results,
     /// pause, resume, cancel. `fuzz list` shows every job, races included.
     #[command(subcommand)]
@@ -201,6 +222,96 @@ enum Command {
     /// needs OpenSSH 9.4); not for direct use.
     #[command(hide = true)]
     Bridge,
+}
+
+#[derive(Args, Default)]
+struct FindingFilterArgs {
+    /// Only these severities (info, low, medium, high, critical; comma-separated or repeated).
+    #[arg(long, value_delimiter = ',')]
+    severity: Vec<String>,
+    /// Only this severity and above.
+    #[arg(long)]
+    min_severity: Option<String>,
+    /// Only these statuses (open, confirmed, false_positive, fixed; comma-separated or repeated).
+    #[arg(long, value_delimiter = ',')]
+    status: Vec<String>,
+    /// Only this host (`example.com` or `*.example.com`).
+    #[arg(long)]
+    host: Option<String>,
+    /// Only this check id.
+    #[arg(long)]
+    check: Option<String>,
+}
+
+impl FindingFilterArgs {
+    fn to_pb(&self) -> pb::FindingFilter {
+        pb::FindingFilter {
+            severities: self.severity.clone(),
+            min_severity: self.min_severity.clone(),
+            statuses: self.status.clone(),
+            host: self.host.clone(),
+            check_id: self.check.clone(),
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum FindingsCmd {
+    /// Findings, most severe first.
+    List {
+        #[command(flatten)]
+        filter: FindingFilterArgs,
+        /// At most this many (0: all, up to 5000).
+        #[arg(long, default_value_t = 0)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+    },
+    /// One finding: description, remediation, evidence and the flows that showed it.
+    Show { id: i64 },
+    /// Triage a finding (audited).
+    SetStatus {
+        id: i64,
+        #[arg(value_parser = ["open", "confirmed", "false_positive", "false-positive", "fixed"])]
+        status: String,
+        /// Why (kept with the finding and in the audit log).
+        #[arg(long)]
+        note: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ChecksCmd {
+    /// Every passive check and whether it is enabled in this project.
+    List,
+    /// One check with its documentation.
+    Show {
+        id: String,
+    },
+    Enable {
+        id: String,
+    },
+    Disable {
+        id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ScanCmd {
+    /// The passive scanner: counters (flows scanned, skipped, dropped under
+    /// load) or, with --rescan, run the enabled checks over stored flows.
+    Passive {
+        /// Run the checks over stored flows, in batches, from where the last
+        /// rescan stopped (safe to interrupt and run again).
+        #[arg(long)]
+        rescan: bool,
+        /// With --rescan: start from the first flow.
+        #[arg(long, requires = "rescan")]
+        restart: bool,
+        /// Flows per batch.
+        #[arg(long, default_value_t = 500)]
+        batch: u32,
+    },
 }
 
 #[derive(Subcommand)]
@@ -777,7 +888,7 @@ fn main() -> ExitCode {
             | Command::Mcp { .. }
             // stdout carries the daemon's bytes only.
             | Command::Bridge
-    );
+    ) || matches!(&cli.command, Command::Report { out, .. } if out.as_os_str() == "-");
     let out = Output {
         json: (cli.json || !std::io::stdout().is_terminal()) && !raw,
     };
@@ -1368,6 +1479,14 @@ waiting for the browser to exit..."
         }
         Command::Approvals(cmd) => approvals(cmd, &mut client().await?, out).await?,
         Command::Agent(cmd) => agent(cmd, &mut client().await?, out).await?,
+        Command::Findings(cmd) => findings(cmd, &mut client().await?, out).await?,
+        Command::Checks(cmd) => checks(cmd, &mut client().await?, out).await?,
+        Command::Scan(cmd) => scan(cmd, &mut client().await?, out).await?,
+        Command::Report {
+            format,
+            out: file,
+            filter,
+        } => report(&format, &file, &filter, &mut client().await?, out).await?,
         Command::Rules(cmd) => rules(cmd, &mut client().await?, out).await?,
         Command::Replay(cmd) => replay(cmd, &mut client().await?, out).await?,
         Command::Fuzz(cmd) => fuzz::fuzz(cmd, &mut client().await?, out).await?,
@@ -1694,6 +1813,331 @@ async fn agent(cmd: AgentCmd, c: &mut Client, out: &Output) -> Result<(), Error>
     .map_err(st)?
     .into_inner();
     out.ok(&p, || human_policy(&p));
+    Ok(())
+}
+
+fn human_findings(fs: &[pb::Finding]) -> String {
+    if fs.is_empty() {
+        return "no findings".into();
+    }
+    fs.iter()
+        .map(|f| {
+            format!(
+                "{:>5}  {:<8} {:<14} {:>5}x  {}  {}{}",
+                f.id,
+                f.severity,
+                f.status,
+                f.occurrences,
+                clip(&f.title, 70),
+                clip(&f.url, 80),
+                f.param
+                    .as_deref()
+                    .map(|p| format!(" [{}]", clip(p, 40)))
+                    .unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn human_counts(c: &pb::FindingCounts) -> String {
+    format!(
+        "{} findings ({} open): {} critical, {} high, {} medium, {} low, {} info",
+        c.total, c.open, c.critical, c.high, c.medium, c.low, c.info
+    )
+}
+
+fn human_evidence(e: &pb::Evidence) -> String {
+    let range = match (e.start, e.end) {
+        (Some(a), Some(b)) => format!(" bytes {a}-{b}"),
+        _ => String::new(),
+    };
+    format!(
+        "flow {} {}{range}:\n    {}",
+        e.flow_id.map_or("?".to_string(), |f| f.to_string()),
+        e.location,
+        e.excerpt.replace('\n', "\n    ")
+    )
+}
+
+async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    match cmd {
+        FindingsCmd::List {
+            filter,
+            limit,
+            offset,
+        } => {
+            let r = c
+                .list_findings(pb::ListFindingsRequest {
+                    filter: Some(filter.to_pb()),
+                    limit,
+                    offset,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                let mut s = human_findings(&r.findings);
+                if let Some(counts) = &r.counts {
+                    s.push_str(&format!("\n{}", human_counts(counts)));
+                }
+                s
+            });
+        }
+        FindingsCmd::Show { id } => {
+            let r = c
+                .get_finding(pb::GetFindingRequest { id })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                let Some(f) = &r.finding else {
+                    return String::new();
+                };
+                let mut s = format!(
+                    "#{} {}\n  severity: {} (confidence {})\n  status: {}{}{}\n  check: {}\n  url: {}\n",
+                    f.id,
+                    f.title,
+                    f.severity,
+                    f.confidence,
+                    f.status,
+                    f.status_by.as_deref().map(|b| format!(" by {b}")).unwrap_or_default(),
+                    f.status_note.as_deref().map(|n| format!(": {n}")).unwrap_or_default(),
+                    f.check_id,
+                    f.url
+                );
+                if let Some(p) = &f.param {
+                    s.push_str(&format!("  parameter: {p}\n"));
+                }
+                s.push_str(&format!(
+                    "  occurrences: {} (flows {}-{}), per {}\n\n{}\n\nRemediation: {}\n",
+                    f.occurrences,
+                    f.first_flow_id.unwrap_or(0),
+                    f.last_flow_id.unwrap_or(0),
+                    f.dedup,
+                    f.description,
+                    f.remediation
+                ));
+                if let Some(e) = &f.evidence {
+                    s.push_str(&format!("\nEvidence: {}\n", human_evidence(e)));
+                }
+                if !r.occurrences.is_empty() {
+                    s.push_str(&format!(
+                        "\nFlows (newest first): {}",
+                        r.occurrences
+                            .iter()
+                            .map(|o| o.flow_id.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                s
+            });
+        }
+        FindingsCmd::SetStatus { id, status, note } => {
+            let f = c
+                .set_finding_status(pb::SetFindingStatusRequest {
+                    id,
+                    status: status.replace('-', "_"),
+                    note,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&f, || format!("finding {} is now {}", f.id, f.status));
+        }
+    }
+    Ok(())
+}
+
+async fn checks(cmd: ChecksCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let set = async |c: &mut Client, id: String, enabled: bool| -> Result<pb::CheckInfo, Error> {
+        Ok(
+            c.set_check_enabled(pb::SetCheckEnabledRequest { id, enabled })
+                .await
+                .map_err(st)?
+                .into_inner(),
+        )
+    };
+    match cmd {
+        ChecksCmd::List => {
+            let r = c
+                .list_checks(pb::ListChecksRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                r.checks
+                    .iter()
+                    .map(|k| {
+                        format!(
+                            "{:<24} {:<8} {:<8} {}",
+                            k.id,
+                            if k.enabled { "enabled" } else { "disabled" },
+                            k.severity,
+                            k.name
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        ChecksCmd::Show { id } => {
+            let r = c
+                .list_checks(pb::ListChecksRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            let k = r
+                .checks
+                .into_iter()
+                .find(|k| k.id == id)
+                .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("no check {id:?}")))?;
+            out.ok(&k, || {
+                format!(
+                    "{} ({}): {}\n  severity {}, confidence {}, one finding per {}\n\n{}\n\nChecked: {}\n\nRemediation: {}",
+                    k.id,
+                    if k.enabled { "enabled" } else { "disabled" },
+                    k.name,
+                    k.severity,
+                    k.confidence,
+                    k.dedup,
+                    k.description,
+                    k.docs,
+                    k.remediation
+                )
+            });
+        }
+        ChecksCmd::Enable { id } => {
+            let k = set(c, id, true).await?;
+            out.ok(&k, || format!("check {} enabled", k.id));
+        }
+        ChecksCmd::Disable { id } => {
+            let k = set(c, id, false).await?;
+            out.ok(&k, || format!("check {} disabled", k.id));
+        }
+    }
+    Ok(())
+}
+
+fn human_passive(s: &pb::PassiveScanStatusReply) -> String {
+    let mut out = format!(
+        "passive checks: {} of {} enabled\nsince the daemon started: {} flows scanned, {} skipped (no response or out of scope), {} queued, {} errors\nissues: {}, new findings: {}\nrescan cursor: flow {}",
+        s.checks_enabled,
+        s.checks_total,
+        s.scanned,
+        s.skipped,
+        s.queued,
+        s.errors,
+        s.issues,
+        s.new_findings,
+        s.rescan_cursor
+    );
+    if s.dropped > 0 {
+        out.push_str(&format!(
+            "\nWARNING: {} flows were not scanned because the queue ({}) was full; run `oxytalon scan passive --rescan --restart`",
+            s.dropped, s.queue_capacity
+        ));
+    }
+    if let Some(c) = &s.findings {
+        out.push_str(&format!("\n{}", human_counts(c)));
+    }
+    out
+}
+
+async fn scan(cmd: ScanCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let ScanCmd::Passive {
+        rescan,
+        restart,
+        batch,
+    } = cmd;
+    if !rescan {
+        let s = c
+            .passive_scan_status(pb::PassiveScanStatusRequest {})
+            .await
+            .map_err(st)?
+            .into_inner();
+        out.ok(&s, || human_passive(&s));
+        return Ok(());
+    }
+    let mut total = pb::RescanPassiveReply::default();
+    let mut first = true;
+    loop {
+        let p = c
+            .rescan_passive(pb::RescanPassiveRequest {
+                batch,
+                restart: restart && first,
+            })
+            .await
+            .map_err(st)?
+            .into_inner();
+        first = false;
+        total.processed += p.processed;
+        total.scanned += p.scanned;
+        total.issues += p.issues;
+        total.new_findings += p.new_findings;
+        total.remaining = p.remaining;
+        total.cursor = p.cursor;
+        if !out.json {
+            eprintln!(
+                "rescanned {} flows ({} remaining)",
+                total.processed, p.remaining
+            );
+        }
+        if p.remaining == 0 || p.processed == 0 {
+            break;
+        }
+    }
+    out.ok(&total, || {
+        format!(
+            "rescan done: {} flows looked at, {} scanned (with a response, in scope), {} issues, {} new findings; cursor at flow {}",
+            total.processed, total.scanned, total.issues, total.new_findings, total.cursor
+        )
+    });
+    Ok(())
+}
+
+async fn report(
+    format: &str,
+    file: &Path,
+    filter: &FindingFilterArgs,
+    c: &mut Client,
+    out: &Output,
+) -> Result<(), Error> {
+    let r = c
+        .generate_report(pb::GenerateReportRequest {
+            format: format.to_string(),
+            filter: Some(filter.to_pb()),
+        })
+        .await
+        .map_err(st)?
+        .into_inner();
+    let to_stdout = file.as_os_str() == "-";
+    if to_stdout {
+        use std::io::Write;
+        let mut so = std::io::stdout().lock();
+        so.write_all(r.content.as_bytes())
+            .and_then(|()| so.flush())
+            .map_err(|e| Error::internal(e.to_string()))?;
+        return Ok(());
+    }
+    std::fs::write(file, r.content.as_bytes())
+        .map_err(|e| Error::invalid(format!("{}: {e}", file.display())))?;
+    let data = serde_json::json!({
+        "format": r.format,
+        "media_type": r.media_type,
+        "findings": r.findings,
+        "bytes": r.content.len(),
+        "out": file,
+    });
+    out.ok(&data, || {
+        format!(
+            "wrote {} report with {} findings to {}",
+            r.format,
+            r.findings,
+            file.display()
+        )
+    });
     Ok(())
 }
 

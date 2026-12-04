@@ -20,12 +20,16 @@ mod hooks;
 pub mod jobs;
 pub mod proxy;
 pub mod replay;
+pub mod scan;
 
 pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};
 pub use oxytalon_http::DecodeInfo;
+pub use oxytalon_scan::report::Format as ReportFormat;
 pub use oxytalon_store::ReindexProgress;
+pub use oxytalon_store::{Finding, FindingCounts, FindingDetail, FindingFilter, Occurrence};
 pub use oxytalon_store::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
 pub use proxy::BrowserLaunch;
+pub use scan::{CheckView, PassiveStatus, Report, RescanProgress};
 
 /// The administrator-owned system scope file. Deliberately not configurable by
 /// flag or environment variable: nothing a tester or agent controls can move it.
@@ -127,6 +131,27 @@ pub enum EventKind {
         path: String,
         status: Option<u16>,
         origin: String,
+    },
+    /// The passive scanner created a finding, or one marked fixed was seen
+    /// again (`reopened`). Not sent for further occurrences of a finding.
+    FindingRaised {
+        id: i64,
+        check_id: String,
+        title: String,
+        severity: String,
+        host: String,
+        flow_id: i64,
+        reopened: bool,
+    },
+    /// A finding's status was changed.
+    FindingChanged {
+        id: i64,
+        status: String,
+    },
+    /// A passive check was enabled or disabled.
+    CheckChanged {
+        id: String,
+        enabled: bool,
     },
 }
 
@@ -297,6 +322,8 @@ pub struct Engine {
     agents: Mutex<agent::AgentState>,
     /// Running jobs' control handles.
     jobs: Mutex<jobs::LiveJobs>,
+    /// The passive scanner's queue, checks and counters.
+    passive: scan::Passive,
 }
 
 /// Read the system scope file. Absent is fine; present-but-unusable refuses all traffic.
@@ -369,6 +396,7 @@ impl Engine {
         let reader = store.flow_reader()?;
         let rules = hooks::compile_all(&store.match_replace_rules()?);
         let agent_policy = agent::load_policy(&store)?;
+        let disabled_checks = scan::load_disabled(&store)?;
         let (system_scope, watch_path) = match system {
             SystemScopeSource::File(p) => (load_system_scope(&p), Some(p)),
             SystemScopeSource::Fixed(s) => (s, None),
@@ -396,7 +424,9 @@ impl Engine {
             intercept: Mutex::new(hooks::Intercept::default()),
             agents: Mutex::new(agent::AgentState::new(agent_policy)),
             jobs: Mutex::new(jobs::LiveJobs::new()),
+            passive: scan::Passive::new(disabled_checks),
         });
+        scan::start(&engine)?;
         engine.store().append_audit(
             &Origin::System,
             "engine.start",
@@ -535,6 +565,8 @@ impl Engine {
     ) -> Result<oxytalon_model::FlowId, Error> {
         let id = self.store().insert_flow(&flow)?;
         self.after_hooks(id.0, &flow);
+        // After storage, off this thread: never slows the producer.
+        self.passive.submit(id.0);
         let path = oxytalon_store::path_of(&flow.target).to_string();
         self.publish(
             &flow.origin,
@@ -706,6 +738,7 @@ impl Engine {
         self.reject_all_pending(actor, "the daemon stopped before a person decided");
         self.interrupt_jobs();
         let _ = self.stop_proxy(actor);
+        self.drain_passive();
         let _ = self
             .store()
             .append_audit(actor, "engine.stop", &serde_json::json!({}), "ok");
@@ -721,7 +754,11 @@ async fn watch_system_scope(engine: Weak<Engine>, path: PathBuf) {
         let p = path.clone();
         let next = match tokio::task::spawn_blocking(move || load_system_scope(&p)).await {
             Ok(s) => s,
-            Err(e) => SystemScope::Unreadable(e.to_string()),
+            // The read panicked: fail closed, as for an unreadable file.
+            Err(e) if e.is_panic() => SystemScope::Unreadable(e.to_string()),
+            // Cancelled because the runtime is shutting down: the file did
+            // not change, so record nothing.
+            Err(_) => return,
         };
         match engine.upgrade() {
             Some(engine) => engine.update_system_scope(next),

@@ -140,6 +140,16 @@ impl ByteBuffer {
         }
     }
 
+    /// Replace `range` with pasted `text`, character by character as typing
+    /// would (so control pictures copied from this editor become their
+    /// bytes again), but with every CR kept. Returns the cursor after it.
+    pub fn paste(&mut self, range: Range<usize>, text: &str) -> usize {
+        let bytes = decode(text);
+        let start = range.start.min(self.bytes.len());
+        self.splice(range, &bytes);
+        start + bytes.len()
+    }
+
     /// Replace `range` with `with`, updating the text for that range only.
     pub fn splice(&mut self, range: Range<usize>, with: &[u8]) {
         let range = range.start.min(self.bytes.len())..range.end.min(self.bytes.len());
@@ -256,6 +266,16 @@ mod tests {
         // Typing a control picture is the byte it pictures.
         type_at(&mut b, 0, "␀", false);
         assert_eq!(b.bytes()[0], 0);
+    }
+
+    #[test]
+    fn paste_keeps_cr_and_replaces_the_selection() {
+        let mut b = ByteBuffer::new(b"GET / HTTP/1.1\r\nX: 1\r\n\r\n".to_vec());
+        // Replace "X: 1" with two headers pasted with CRLF.
+        let at = b.paste(16..20, "A: 1\r\nB: \u{2400}2");
+        assert_eq!(b.bytes(), b"GET / HTTP/1.1\r\nA: 1\r\nB: \x002\r\n\r\n");
+        assert_eq!(at, 16 + 11);
+        assert_eq!(b.text(), encode(b.bytes()));
     }
 
     #[test]

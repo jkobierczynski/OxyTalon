@@ -17,8 +17,7 @@ use crate::flows::FlowReader;
 use crate::query::{self, Query};
 use crate::{Store, append_audit_tx, db_err, now_ms};
 
-/// Agreed with the passive-checks work as migration 7 (jobs); renumbered by
-/// whichever branch merges second.
+/// Migration 7, after the findings tables (migration 6).
 pub(crate) const MIGRATION: &str = r#"
 CREATE TABLE jobs (
     id            INTEGER PRIMARY KEY,

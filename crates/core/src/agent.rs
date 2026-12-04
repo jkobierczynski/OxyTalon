@@ -230,6 +230,17 @@ pub enum Action {
         id: i64,
         op: JobOp,
     },
+    /// Triage a finding.
+    FindingSetStatus {
+        id: i64,
+        status: oxytalon_model::FindingStatus,
+        note: Option<String>,
+    },
+    /// Enable or disable a passive check.
+    CheckSet {
+        id: String,
+        enabled: bool,
+    },
 }
 
 impl Action {
@@ -270,6 +281,9 @@ impl Action {
             Action::JobControl {
                 op: JobOp::Cancel, ..
             } => "job.cancel",
+            Action::FindingSetStatus { .. } => "finding.set_status",
+            Action::CheckSet { enabled: true, .. } => "scan.check.enable",
+            Action::CheckSet { .. } => "scan.check.disable",
         }
     }
 }
@@ -292,6 +306,8 @@ pub enum Outcome {
     },
     /// A job was started, paused, resumed or cancelled.
     Job(Box<JobRecord>),
+    Finding(Box<oxytalon_store::Finding>),
+    Check(Box<crate::scan::CheckView>),
 }
 
 /// What [`Engine::perform`] did.
@@ -859,6 +875,28 @@ impl Engine {
                 format!("{} job {id}", op.as_str()),
                 serde_json::json!({ "job_id": id, "op": op }),
             ),
+            Action::FindingSetStatus { id, status, note } => {
+                let f = self.finding(*id)?.finding;
+                (
+                    format!(
+                        "mark finding {id} ({}, {}) as {}{}",
+                        f.title,
+                        f.host,
+                        status.as_str(),
+                        note.as_deref()
+                            .map(|n| format!(": {n}"))
+                            .unwrap_or_default()
+                    ),
+                    serde_json::json!({ "id": id, "from": f.status, "to": status, "note": note }),
+                )
+            }
+            Action::CheckSet { id, enabled } => (
+                format!(
+                    "{} passive check {id:?}",
+                    if *enabled { "enable" } else { "disable" }
+                ),
+                serde_json::json!({ "check": id, "enabled": enabled }),
+            ),
         };
         Ok(Approval {
             id: 0,
@@ -1190,6 +1228,20 @@ impl Engine {
             Action::JobControl { id, op } => {
                 blocking(Box::new(move |e| {
                     e.control_job(&a, id, op).map(|j| Outcome::Job(Box::new(j)))
+                }))
+                .await
+            }
+            Action::FindingSetStatus { id, status, note } => {
+                blocking(Box::new(move |e| {
+                    e.set_finding_status(&a, id, status, note.as_deref())
+                        .map(|f| Outcome::Finding(Box::new(f)))
+                }))
+                .await
+            }
+            Action::CheckSet { id, enabled } => {
+                blocking(Box::new(move |e| {
+                    e.set_check_enabled(&a, &id, enabled)
+                        .map(|c| Outcome::Check(Box::new(c)))
                 }))
                 .await
             }

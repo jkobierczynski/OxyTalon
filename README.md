@@ -6,7 +6,7 @@ One long-running daemon owns all state and exposes one typed gRPC API. The CLI, 
 
 The full design is in [docs/design.md](docs/design.md).
 
-> **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) brought match-and-replace, the intercept queue, replay, decoded bodies, the desktop app and the managed browser. Phase 3 (AI surface) adds an MCP server for external agents, with attribution, an approval queue, budgets and a kill switch (see [AI agents](#ai-agents-mcp)). Phase 4 (automation) has begun with the [fuzzer and race mode](#fuzzer-and-race-mode), run as jobs from the CLI, the desktop app and MCP.
+> **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) brought match-and-replace, the intercept queue, replay, decoded bodies, the desktop app and the managed browser. Phase 3 (AI surface) adds an MCP server for external agents, with attribution, an approval queue, budgets and a kill switch (see [AI agents](#ai-agents-mcp)). Phase 4 (automation) has begun: [passive checks, findings and reports](#passive-checks-findings-and-reports), and the [fuzzer and race mode](#fuzzer-and-race-mode), run as jobs from the CLI, the desktop app and MCP.
 
 ## Build
 
@@ -189,7 +189,7 @@ oxytalon race --session redeem --payloads list:A1,B2,C3             # one varian
 - **Race**: HTTP/1.x targets get last-byte sync (N connections, all but the last byte sent, then the last bytes back to back); HTTP/2 targets get single-packet sync (N streams on one connection, every stream's final DATA frame released in one TCP write). The report gives the release spread, the number of writes the final frames took, and per request the release offset, time to first byte and completion, in microseconds. On loopback, measured in the tests: HTTP/2 10 streams released in 1 write, 85 µs between the first and last stream reaching the origin; HTTP/1.1 10 connections (10 variants) released within 68 µs, arriving within about 260 µs. Run `cargo test -p oxytalon-core --test jobs -- --nocapture race` to measure on your machine.
 - **Jobs** have a state: `queued`, `running`, `paused`, `done`, `cancelled`, `failed`, or `interrupted` (the daemon stopped or restarted while the job ran; it is not resumed). Every change is a `JobUpdated` event (`oxytalon events`), throttled to about four a second while running. Flows carry the job's actor as their origin. Audit: `fuzz.start`, `race.start`, `job.pause`, `job.resume`, `job.cancel`, `job.finish`, `job.interrupted`.
 
-The desktop app's **Fuzzer** view (Ctrl+6) loads a replay session or flow (or **Fuzz** in History and Replay), marks points in the exact-bytes editor (select, then **Mark §…§**), sets payloads, attack, limits and grep, previews and starts. The jobs list and the results table update live; the table is virtualised, sorted by the daemon when you click a sortable header, filtered with the query language, and selecting a row shows its request and response. Race jobs show their timing. Screenshots: `docs/screenshots/desktop/fuzzer-*.png`.
+The desktop app's **Fuzzer** view (Ctrl+7) loads a replay session or flow (or **Fuzz** in History and Replay), marks points in the exact-bytes editor (select, then **Mark §…§**), sets payloads, attack, limits and grep, previews and starts. The jobs list and the results table update live; the table is virtualised, sorted by the daemon when you click a sortable header, filtered with the query language, and selecting a row shows its request and response. Race jobs show their timing. Screenshots: `docs/screenshots/desktop/fuzzer-*.png`.
 
 **Agents** start jobs with the MCP tools `fuzz_start` and `race_start`. Under policy `ask` the whole job is one approval showing the base request with its points marked, the payload counts, the planned request count and the limits; the budget counts the planned requests, so a job larger than what is left of the budget is refused. `jobs_list`, `job_status` (with `wait_s`), `job_results` (20 rows by default, at most 100, with `next_offset`) and `job_cancel` follow it; reading needs no approval, and an agent may pause or cancel its own jobs without asking (it cannot touch other jobs).
 
@@ -222,7 +222,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check`, `flows_query`, `flow_get`, `flow_diff`, `replay_create`, `replay_list`, `replay_get`, `replay_edit`, `replay_send`, `intercept_list`, `intercept_get`, `intercept_forward`, `intercept_drop`, `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove`, `audit_tail`, `approval_status`, and for jobs `fuzz_start`, `race_start`, `jobs_list`, `job_status`, `job_results`, `job_cancel` (see [Fuzzer and race mode](#fuzzer-and-race-mode)). Each carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (only `replay_send`, `intercept_forward`, `fuzz_start` and `race_start` put traffic on the wire, so only they are open-world). Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
+**Tools.** `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check`, `flows_query`, `flow_get`, `flow_diff`, `replay_create`, `replay_list`, `replay_get`, `replay_edit`, `replay_send`, `intercept_list`, `intercept_get`, `intercept_forward`, `intercept_drop`, `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove`, `audit_tail`, `approval_status`, `findings_list`, `finding_get`, `finding_set_status`, and for jobs `fuzz_start`, `race_start`, `jobs_list`, `job_status`, `job_results`, `job_cancel` (see [Fuzzer and race mode](#fuzzer-and-race-mode)). Each carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (only `replay_send`, `intercept_forward`, `fuzz_start` and `race_start` put traffic on the wire, so only they are open-world). Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
 
 **Sizes.** No result is unbounded. A tool result is at most 24 KiB of JSON text; long strings and lists are cut with explicit markers (`...[cut: N bytes in all]`, `{"truncated": "N more items not shown; ..."}`). Heads and bodies come in slices of 4 KiB by default (`max_bytes` up to 16 KiB), each saying `truncated`, which bytes are shown and the call that reads on (`flow_get with id=12, part=response, offset=4096`). Flow pages hold 20 rows by default (`limit` up to 100), audit tails 20 (up to 100), diffs up to 300 lines. Message bytes are marked as untrusted data from the target.
 
@@ -232,7 +232,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 
 Every API call can name its caller an agent (`x-oxytalon-actor: agent:NAME`; the MCP server always does, with `--agent-name` or the MCP client's own name). The daemon records that actor: flows the agent sends have origin `agent:NAME` (`oxytalon flows query 'origin~"agent:"'`), and its calls appear under that actor in the audit log.
 
-Calls by an agent that send traffic or change state (replay send, replay delete, intercept forward, drop and on/off, every match-and-replace change, fuzz and race jobs, resuming a job) pass the project's agent policy:
+Calls by an agent that send traffic or change state (replay send, replay delete, intercept forward, drop and on/off, every match-and-replace change, finding status changes, enabling or disabling a passive check, fuzz and race jobs, resuming a job) pass the project's agent policy:
 
 - **ask** (the default): the action is held as a *pending approval* until a person approves or rejects it. Sends are held with a copy of the exact bytes and target; the approved send uses that copy, whatever happened to the session since.
 - **auto**: allowed without asking, within scope and budget.
@@ -264,6 +264,41 @@ Every decision is audited: `approval.request` (by the agent, with the bytes' SHA
 For CI and containers, `--oneshot` runs the engine inside the CLI process for one command and exits, with the same API and the same checks: `oxytalon --oneshot scope check https://www.acme.test`. Only one engine (daemon or one-shot) can own a project at a time.
 
 Every command prints a JSON envelope when stdout is not a terminal (or with `--json`): `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. Exit codes: `0` success, `1` error, `2` invalid arguments, `3` not found, `4` out of scope, `5` held for approval (`pending_approval`).
+
+### Passive checks, findings and reports
+
+Every recorded flow is checked by the passive scanner after it is stored, off the proxy's path: the flow's id goes on a bounded queue (4096) and one worker thread runs the checks. A full queue never slows the proxy; the flow is not scanned, a `dropped` counter goes up and a warning is logged (`oxytalon scan passive` and the desktop show it), and `oxytalon scan passive --rescan --restart` catches up. Only flows with a response (refused flows have none) whose resolved address the current scope allows are checked. Checks see the decoded body (chunked framing and content codings undone, first 1 MiB) of the response the target sent (before match-and-replace or intercept edits).
+
+19 built-in checks (`oxytalon checks list`, `oxytalon checks show ID` for what each looks at):
+
+| Group | Checks |
+| --- | --- |
+| Security headers | `hsts` (HTTPS only), `csp`, `x-content-type-options`, `frame-protection`, `referrer-policy` |
+| Cookies | `cookie-secure` (HTTPS only), `cookie-httponly`, `cookie-samesite` |
+| Information disclosure | `server-banner`, `stack-trace` (Java, .NET, Python, PHP, Node.js, Ruby, Go), `debug-page`, `internal-ip` |
+| Secrets | `secret-in-response` (private keys; AWS, GitHub, GitLab, Slack, Stripe, Google, Anthropic and OpenAI key formats), `jwt-in-response` |
+| Other | `mixed-content`, `directory-listing`, `cors` (reflected or `null` origin with credentials, `*` with credentials), `sensitive-url` (tokens and session ids in the query string), `cacheable-credentials` |
+
+**Findings** are de-duplicated: one per check and host for host-wide problems (a missing header), one per check, host and path (and parameter, such as the cookie name or secret kind) for the rest, with every flow that showed it counted and linked (evidence is kept for the first 20). Evidence is the flow id, the part and byte range, and an excerpt of at most 512 bytes; secrets, cookie values and URL tokens appear only as a short prefix and their length (`AKIA...[redacted, 20 chars]`). Status is `open`, `confirmed`, `false_positive` or `fixed`, with who changed it, when and a note; each change is audited (`finding.set_status`). A finding marked fixed is reopened (audited `finding.reopen`) when a flow recorded after that shows it again.
+
+```
+oxytalon findings list [--severity high,critical | --min-severity medium] [--status open] [--host '*.acme.test'] [--check cors]
+oxytalon findings show 12                              # description, evidence, remediation, the flows
+oxytalon findings set-status 12 false-positive --note "test key, revoked"   # open|confirmed|false-positive|fixed
+oxytalon checks list | show ID | enable ID | disable ID   # per project, audited
+oxytalon scan passive                                  # scanner counters since the daemon started
+oxytalon scan passive --rescan [--restart] [--batch 500]   # run the enabled checks over stored flows
+oxytalon report --format html --out report.html [filters as for findings list]
+oxytalon report --format sarif --out oxytalon.sarif --min-severity low
+```
+
+A rescan works through stored flows in batches from a cursor kept in the project, so an interrupted rescan resumes where it stopped (`--restart` starts from the first flow). It is idempotent: a flow already counted for a finding is not counted again.
+
+**Reports** cover the findings matching the filters, most severe first, with the engagement name and dates, the scope (system, engagement and working layers), the filters, who generated it, the audit-log verification result, and each finding's description, remediation, evidence excerpt (redacted again on output) and flows. Formats: `md` (Markdown; target-controlled text is escaped or fenced), `html` (one self-contained file with inline styles only, a Content-Security-Policy that forbids scripts and remote loads, and every value escaped), `json`, and `sarif` (SARIF 2.1.0 for code-scanning tools; false positives are marked as suppressed). Generating a report is audited (`report.generate`).
+
+The desktop app's **Findings** view (Ctrl+6) lists findings with severity checkboxes, counts and a status filter; the detail shows the evidence with **Open flow in History**, every flow it was seen in, and Confirm, False positive, Fixed and Reopen with a note. It shows the scanner's counters (and a red warning if flows were dropped) and a **Rescan flows** button. Screenshots: `docs/screenshots/desktop/findings-*.png`.
+
+Agents read findings with `findings_list` and `finding_get`; `finding_set_status` is a change, held for approval under `ask`.
 
 ### Managed browser
 
@@ -322,7 +357,7 @@ oxytalon --remote ssh://me@vps.example.com/home/me/acme mcp --agent-name claude 
 
 **The URL** is `ssh://[user@]host[:port]/absolute/project/path`. User and port given in the URL are passed to ssh (`-l`, `-p`); left out, your ssh config decides. Spaces in the path can be written as `%20` (the canonical form) or as is. A path with `:` is refused (ssh cannot forward to such a socket). Passwords in the URL are refused. `--remote` and `--project` exclude each other (on the command line either one wins over the other's environment variable).
 
-**Commands.** Every command works with `--remote`, including `mcp`, `events tail`, `flows tail` and the `--raw` forms, except: `daemon` (it runs only on the machine that holds the project; any other command starts it over ssh, `--no-start` refuses), `--oneshot` (the engine would run on this machine), and `bridge` (internal). `init` and the daemon start run `oxytalon --json --project P init|status` on the VPS over ssh. Files you name in commands (`--scope-file`, `--raw FILE`, `ca export --out`) are on your machine. Errors say what failed: ssh missing, authentication, unknown or changed host key, cannot reach the server, remote binary not found, project missing, no daemon.
+**Commands.** Every command works with `--remote`, including `mcp`, `events tail`, `flows tail` and the `--raw` forms, except: `daemon` (it runs only on the machine that holds the project; any other command starts it over ssh, `--no-start` refuses), `--oneshot` (the engine would run on this machine), and `bridge` (internal). `init` and the daemon start run `oxytalon --json --project P init|status` on the VPS over ssh. Files you name in commands (`--scope-file`, `--raw FILE`, `ca export --out`, `report --out`) are on your machine. Errors say what failed: ssh missing, authentication, unknown or changed host key, cannot reach the server, remote binary not found, project missing, no daemon.
 
 **ssh client.** `ssh` (`ssh.exe` on Windows) on `PATH`, or `--ssh PATH` / `OXYTALON_SSH`. With OpenSSH 9.4 or newer (for example Ubuntu 24.04's 9.6, or the 9.5 measured on GitHub's Windows runner) the control channel is `ssh -W /home/me/acme/run/daemon.sock host`. Older clients (Ubuntu 22.04's 8.9, Debian 12's 9.2) accept `-W` with a socket path but silently forward nothing, so for them OxyTalon runs `oxytalon --project P bridge` on the VPS instead, which joins ssh's standard input and output to the same socket (it needs the remote binary, like the daemon start). `--ssh-mode stdio-forward|bridge` (`OXYTALON_SSH_MODE`) overrides the choice. Each command opens one ssh connection, so connection sharing (`ControlMaster auto`, `ControlPersist 5m` in your ssh config; not on Windows) makes commands faster.
 
@@ -384,11 +419,12 @@ Scope file format (`--scope-file`, `-` for stdin):
 | --- | --- |
 | `crates/model` | Scope, origin and error types. No I/O. |
 | `crates/net` | The one outbound connector: resolve, check scope per address, dial only checked addresses. |
-| `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language (in SQL and in memory), match-and-replace rules. |
+| `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language (in SQL and in memory), match-and-replace rules, findings. |
 | `crates/replay` | Replay: byte-exact resend through the connector, HTTP/2 sends, message diff, race mode (last-byte and single-packet sync). |
 | `crates/fuzz` | Fuzzer building blocks, no I/O: insertion points (marked and automatic), attack plans, payload sources and processors, grep, rate limiter. |
 | `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
-| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue), agent policy and the approval queue, the job manager (fuzz and race jobs). Knows nothing about interfaces. |
+| `crates/scan` | Passive checks (the `Check` trait and the built-in checks), secret detection and redaction, report rendering (Markdown, HTML, JSON, SARIF). No I/O. |
+| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, intercept queue), agent policy and the approval queue, the passive scanner and findings, the job manager (fuzz and race jobs). Knows nothing about interfaces. |
 | `crates/api` | gRPC schema (`proto/`), server on a Unix socket (named pipe on Windows), client, and the remote client over ssh (`remote.rs`). Translation only. |
 | `crates/mcp` | The MCP server (`oxytalon mcp`): JSON-RPC over stdio, tools mapped onto the API. Translation only. |
 | `crates/desktop` | The desktop app (egui): a gRPC client of the daemon. |
