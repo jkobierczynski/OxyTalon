@@ -22,6 +22,9 @@ tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+oxytalon-winsec.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true
 tempfile.workspace = true

@@ -1097,6 +1097,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                     "daemon stopped".into()
                 });
             }
+            Err(e) if e.code == ErrorCode::PermissionDenied => return Err(e),
             Err(_) => out.ok(&serde_json::json!({ "stopped": false }), || {
                 "no daemon was running".into()
             }),
@@ -2738,7 +2739,9 @@ async fn remote_client(r: &oxytalon_api::remote::Remote, start: bool) -> Result<
 async fn client(project: &Path, start: bool) -> Result<Client, Error> {
     match oxytalon_api::connect(project).await {
         Ok(c) => return Ok(c),
-        Err(e) if !start => return Err(e),
+        // Refused (Windows: the pipe belongs to another user): starting a
+        // daemon would not help.
+        Err(e) if !start || e.code == ErrorCode::PermissionDenied => return Err(e),
         Err(_) => {}
     }
     if !project.join(oxytalon_core::PROJECT_MARKER).exists() {
@@ -2769,19 +2772,53 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
 
 /// Start a daemon for `project` in the background, logging to `run/daemon.log`.
 ///
-/// On Windows the child inherits every inheritable handle of this process
-/// (std spawns with `bInheritHandles`, and turning that off needs an unstable
-/// API or `unsafe`). If this command's stdout is a pipe, its reader sees end
-/// of file only when the daemon stops. See the README (Windows).
+/// It inherits only its stdin (null) and the log, never this command's
+/// stdout: if that is a pipe (`oxytalon status | ...`, an agent capturing
+/// output), a daemon holding it would keep the reader waiting until the
+/// daemon stops. On Unix std closes every other descriptor. On Windows std's
+/// `Command` passes every inheritable handle, so the daemon is started with
+/// `oxytalon_winsec::spawn_detached` (an explicit handle list).
 fn start_daemon(project: &Path) -> Result<(), Error> {
     let run_dir = project.join("run");
     std::fs::create_dir_all(&run_dir).map_err(|e| Error::internal(e.to_string()))?;
+    #[cfg(windows)]
+    oxytalon_winsec::restrict_to_owner(&run_dir, true).map_err(|e| {
+        Error::internal(format!("cannot make {} owner-only: {e}", run_dir.display()))
+    })?;
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(run_dir.join("daemon.log"))
         .map_err(|e| Error::internal(e.to_string()))?;
     let exe = std::env::current_exe().map_err(|e| Error::internal(e.to_string()))?;
+    #[cfg(windows)]
+    {
+        use oxytalon_winsec::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+        let null = std::fs::File::open("NUL").map_err(|e| Error::internal(e.to_string()))?;
+        // No console (so no window, and closing this console or its Ctrl-C
+        // and Ctrl-Break do not reach it) and its own process group.
+        oxytalon_winsec::spawn_detached(
+            &exe,
+            &[
+                std::ffi::OsStr::new("--project"),
+                project.as_os_str(),
+                std::ffi::OsStr::new("daemon"),
+            ],
+            &null,
+            &log,
+            &log,
+            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+        )
+        .map_err(|e| Error::internal(format!("cannot start daemon: {e}")))?;
+    }
+    #[cfg(unix)]
+    start_daemon_unix(project, &exe, log)?;
+    tracing::debug!("started daemon");
+    Ok(())
+}
+
+#[cfg(unix)]
+fn start_daemon_unix(project: &Path, exe: &Path, log: std::fs::File) -> Result<(), Error> {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--project")
         .arg(project)
@@ -2792,24 +2829,11 @@ fn start_daemon(project: &Path) -> Result<(), Error> {
                 .map_err(|e| Error::internal(e.to_string()))?,
         )
         .stderr(log);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // Own process group, so the daemon outlives this terminal's Ctrl-C.
-        cmd.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        // No console (so no window, and closing this console or its Ctrl-C
-        // and Ctrl-Break do not reach it) and its own process group.
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
+    use std::os::unix::process::CommandExt;
+    // Own process group, so the daemon outlives this terminal's Ctrl-C.
+    cmd.process_group(0);
     cmd.spawn()
         .map_err(|e| Error::internal(format!("cannot start daemon: {e}")))?;
-    tracing::debug!("started daemon");
     Ok(())
 }
 

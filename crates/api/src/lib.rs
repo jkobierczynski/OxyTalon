@@ -1224,17 +1224,30 @@ impl OneShot {
 /// Connect to a project's daemon over its Unix socket (named pipe on Windows).
 pub async fn connect(project: &Path) -> Result<Client, Error> {
     let project = project.to_path_buf();
+    // A refusal by the transport (on Windows: the pipe is not served by this
+    // user) is reported as such, not as "no daemon": the caller must not
+    // start a daemon and try again.
+    let refused = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    let refused_in = refused.clone();
     // The URI is required by the API but unused: the connector dials the socket.
     let channel = tonic::transport::Endpoint::from_static("http://oxytalon.local")
         .connect_with_connector(tower::service_fn(move |_| {
             let project = project.clone();
+            let refused = refused_in.clone();
             async move {
-                let stream = transport::dial(&project).await?;
+                let stream = transport::dial(&project).await.inspect_err(|e| {
+                    if e.kind() == std::io::ErrorKind::PermissionDenied {
+                        *refused.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
+                    }
+                })?;
                 Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(stream))
             }
         }))
         .await
         .map_err(|e| {
+            if let Some(m) = refused.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                return Error::new(ErrorCode::PermissionDenied, m);
+            }
             Error::new(
                 ErrorCode::NotFound,
                 format!("no daemon is running for this project ({e})"),
@@ -1763,5 +1776,72 @@ mod tests {
             .unwrap();
         let err = serve(&p, no_system_scope()).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::Conflict, "{err:?}");
+    }
+
+    /// The daemon's pipe has the owner-only descriptor (read back from a
+    /// client end), and a client's connection passes the server check.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pipe_is_owner_only_and_the_server_is_checked() {
+        let (_dir, p) = short_project();
+        let daemon = tokio::spawn({
+            let p = p.clone();
+            async move { serve(&p, no_system_scope()).await }
+        });
+        let mut c = None;
+        for _ in 0..100 {
+            if let Ok(client) = connect(&p).await {
+                c = Some(client);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut c = c.expect("daemon reachable");
+        // `dial` is what `connect` uses: it opens and checks.
+        let pipe = transport::dial(&p).await.unwrap();
+        let user = oxytalon_winsec::current_user_sid().unwrap();
+        let sddl =
+            oxytalon_winsec::handle_sddl(std::os::windows::io::AsHandle::as_handle(&pipe)).unwrap();
+        eprintln!("daemon pipe: {sddl}");
+        let handle = std::os::windows::io::AsHandle::as_handle(&pipe);
+        assert_eq!(oxytalon_winsec::handle_owner(handle).unwrap(), user);
+        assert!(sddl.contains("D:P("), "{sddl}");
+        assert!(
+            oxytalon_winsec::grants_only_me(&sddl, true).unwrap(),
+            "{sddl}"
+        );
+        assert!(!sddl.contains(";WD)") && !sddl.contains(";AN)") && !sddl.contains(";BA)"));
+        oxytalon_winsec::verify_pipe_server(&pipe).unwrap();
+        drop(pipe);
+        c.shutdown(pb::ShutdownRequest {}).await.unwrap();
+        drop(c);
+        tokio::time::timeout(Duration::from_secs(10), daemon)
+            .await
+            .expect("daemon stops")
+            .unwrap()
+            .unwrap();
+    }
+
+    /// A squatter's pipe (here: one owned by Administrators, which only an
+    /// administrator can create; the CI runner is one) is refused by the
+    /// client with `PermissionDenied`, not taken for "no daemon".
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn client_refuses_a_squatted_pipe() {
+        let (_dir, p) = short_project();
+        let name = pipe_name(&std::fs::canonicalize(&p).unwrap());
+        let squatter = oxytalon_winsec::create_pipe_with_sddl(
+            tokio::net::windows::named_pipe::ServerOptions::new().first_pipe_instance(true),
+            &name,
+            "O:BAD:(A;;FA;;;WD)",
+        );
+        let Ok(_squatter) = squatter else {
+            eprintln!("SKIPPED: cannot create a pipe owned by Administrators: {squatter:?}");
+            return;
+        };
+        let err = connect(&p).await.expect_err("squatted pipe refused");
+        assert_eq!(err.code, ErrorCode::PermissionDenied, "{err:?}");
+        assert!(err.message.contains("squatting"), "{}", err.message);
+        assert!(err.message.contains(&name), "{}", err.message);
     }
 }

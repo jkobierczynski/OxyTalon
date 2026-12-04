@@ -11,8 +11,9 @@
 //! - `dial(project)`: one client connection.
 //!
 //! Today that is a Unix socket on Unix and a named pipe on Windows, both
-//! reachable only from this machine and only by the project owner (plus the
-//! machine's administrators); see the platform notes below.
+//! reachable only from this machine and only by the project owner (plus
+//! root on Unix and SYSTEM on Windows); see the platform notes below. On
+//! Windows the client also checks that the pipe is served by its own user.
 //!
 //! The third pair is client-only: [`ssh::dial`] reaches a remote daemon's
 //! Unix socket through the system ssh client (`ssh -W`, see
@@ -142,40 +143,34 @@ mod unix {
     }
 }
 
-/// Access control on Windows. The pipe is created without a security
-/// descriptor, so it gets the default one. Measured on a `windows-latest`
-/// runner (3 December 2026) for a pipe created by a plain user:
+/// Access control on Windows (all Win32 calls are in `oxytalon-winsec`).
 ///
-/// ```text
-/// D:(A;;FR;;;WD)(A;;FR;;;AN)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;<owner SID>)
-/// ```
-///
-/// That matches the CreateNamedPipeW documentation: full control for SYSTEM,
-/// administrators and the creator, read for Everyone and anonymous. (An
-/// elevated creator is not listed; its token's owner is Administrators.)
-///
-/// - Only the owner, administrators and SYSTEM can open the pipe for writing,
-///   and every gRPC call writes. A second, non-admin local user was refused
-///   (`InOut` and `Out`: access denied). This matches the Unix socket (owner
-///   and root), so a local caller is treated as the project owner.
-/// - **Not owner-only for read**: anyone local could open it read-only (that
-///   user's `In` open succeeded). Each client gets its own instance, so such a
-///   client sees only the HTTP/2 preface the server sends on that instance,
-///   never another client's traffic, but it can hold instances open (local
-///   denial of service). The fix is an explicit DACL such as
-///   `D:P(A;;GA;;;<owner SID>)(A;;GA;;;SY)`, which needs `unsafe` Win32 calls
-///   (or a reviewed crate wrapping them); see the README.
+/// - Every instance of the pipe is created with an explicit security
+///   descriptor (`oxytalon_winsec::pipe_descriptor`):
+///   `O:<user SID>D:P(A;;FA;;;<user SID>)(A;;FA;;;SY)`. Owner is the user
+///   who runs the daemon; the protected DACL grants that user and SYSTEM
+///   full access and nobody else anything. Windows' default pipe descriptor,
+///   measured on a `windows-latest` runner (3 December 2026) as
+///   `D:(A;;FR;;;WD)(A;;FR;;;AN)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;<owner>)`,
+///   let Everyone open the pipe read-only and hold instances open (a local
+///   denial of service); that is gone. Administrators are not listed: on
+///   Unix root can connect, and on Windows an administrator can still take
+///   ownership or debug the daemon, but other accounts get no access by
+///   default. The same user, elevated or not, matches the user entry.
 /// - `reject_remote_clients(true)`: never reachable over the network (SMB).
 /// - `first_pipe_instance(true)`: if another process holds the name, the
-///   daemon refuses to start instead of joining that pipe. Later instances
-///   are created before the previous one is handed to tonic, so the name
-///   does not lapse while the daemon runs. Another user cannot add instances
-///   to our pipe: that needs `FILE_CREATE_PIPE_INSTANCE`, which only the
-///   full-control entries grant.
-/// - Not covered: a pipe created under this name by another local user
-///   *before* the daemon starts. The daemon then fails to start (`Conflict`),
-///   but `connect` would talk to that pipe. Closing this needs a server-owner
-///   check in the client (`GetNamedPipeServerProcessId`), also `unsafe`.
+///   daemon refuses to start (`Conflict`) instead of joining that pipe.
+///   Later instances are created before the previous one is handed to
+///   tonic, so the name does not lapse while the daemon runs. Another user
+///   cannot add instances to our pipe: that needs `FILE_CREATE_PIPE_INSTANCE`.
+/// - Pipe squatting (another local user creates the name before the daemon
+///   starts): the client checks every connection (`dial`) with
+///   `oxytalon_winsec::verify_pipe_server`. The pipe's owner, and the user of
+///   the server process (`GetNamedPipeServerProcessId`, then its token) when
+///   Windows lets us read it, must be the current user; otherwise `connect`
+///   fails with `PermissionDenied` and the CLI does not start a daemon.
+/// - The client asks for `SECURITY_IDENTIFICATION` (tokio's default), so
+///   even a squatter cannot impersonate it.
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -213,23 +208,25 @@ mod windows {
         o
     }
 
+    /// Create an instance of the pipe, owner-only (see the module notes).
+    fn create(options: &ServerOptions, name: &str) -> std::io::Result<NamedPipeServer> {
+        oxytalon_winsec::create_pipe(options, name)
+    }
+
     /// Create the first instance of the project's pipe. Fails with
     /// `Conflict` if any process already holds the name.
     pub(crate) fn bind(project: &Path) -> Result<Listener, Error> {
         let name = canonical_pipe_name(project)?;
-        let first = server_options()
-            .first_pipe_instance(true)
-            .create(&name)
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::PermissionDenied {
-                    Error::new(
-                        ErrorCode::Conflict,
-                        format!("named pipe {name} is already in use by another process"),
-                    )
-                } else {
-                    Error::internal(format!("{name}: {e}"))
-                }
-            })?;
+        let first = create(server_options().first_pipe_instance(true), &name).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                Error::new(
+                    ErrorCode::Conflict,
+                    format!("named pipe {name} is already in use by another process"),
+                )
+            } else {
+                Error::internal(format!("{name}: {e}"))
+            }
+        })?;
         Ok(Listener { name, first })
     }
 
@@ -247,7 +244,7 @@ mod windows {
                         Some(server) => server,
                         // Creating the previous one failed (for example all
                         // instances are in use): retry instead of stopping.
-                        None => match server_options().create(&name) {
+                        None => match create(&server_options(), &name) {
                             Ok(server) => server,
                             Err(e) => {
                                 tracing::warn!(pipe = %name, error = %e, "cannot create pipe instance");
@@ -263,7 +260,7 @@ mod windows {
                         _ = tx.closed() => return,
                     };
                     // The next instance first, so the name does not lapse.
-                    match server_options().create(&name) {
+                    match create(&server_options(), &name) {
                         Ok(next) => waiting = Some(next),
                         Err(e) => {
                             tracing::warn!(pipe = %name, error = %e, "cannot create pipe instance")
@@ -352,21 +349,34 @@ mod windows {
         }
     }
 
-    /// Open the project's pipe. Tokio's client defaults ask for
-    /// `SECURITY_IDENTIFICATION`, so the server cannot impersonate the caller.
+    /// Open the project's pipe and check that this user's process serves it.
+    /// Tokio's client defaults ask for `SECURITY_IDENTIFICATION`, so the
+    /// server cannot impersonate the caller.
     pub(crate) async fn dial(project: &Path) -> std::io::Result<NamedPipeClient> {
         let name = canonical_pipe_name(project)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.message))?;
         let mut busy = 0;
-        loop {
+        let client = loop {
             match ClientOptions::new().open(&name) {
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && busy < 100 => {
                     busy += 1;
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-                r => return r,
+                r => break r?,
             }
-        }
+        };
+        // Is this our daemon, or a pipe another user created first?
+        oxytalon_winsec::verify_pipe_server(&client).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                std::io::Error::new(e.kind(), format!("{name}: {e}"))
+            } else {
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("{name}: cannot check who serves the pipe, refusing it: {e}"),
+                )
+            }
+        })?;
+        Ok(client)
     }
 }
 

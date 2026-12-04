@@ -45,6 +45,13 @@ pub const PROJECT_MARKER: &str = oxytalon_store::DB_FILE;
 
 /// Create a project directory and return its absolute path.
 pub fn create_project(dir: &Path) -> Result<PathBuf, Error> {
+    #[cfg(windows)]
+    if !dir.join(PROJECT_MARKER).exists() {
+        // Owner-only before anything is written into it.
+        std::fs::create_dir_all(dir)
+            .map_err(|e| Error::internal(format!("cannot create {}: {e}", dir.display())))?;
+        restrict_dir(dir)?;
+    }
     let store = Store::create(dir)?;
     std::fs::canonicalize(store.dir()).map_err(|e| Error::internal(e.to_string()))
 }
@@ -349,6 +356,49 @@ fn system_state(s: &SystemScope) -> &'static str {
     }
 }
 
+/// Windows: give a directory the owner-only ACL (current user and SYSTEM,
+/// protected, inherited by everything inside): the counterpart of mode 0700.
+#[cfg(windows)]
+fn restrict_dir(dir: &Path) -> Result<(), Error> {
+    oxytalon_winsec::restrict_to_owner(dir, true)
+        .map(|_| ())
+        .map_err(|e| Error::internal(format!("cannot make {} owner-only: {e}", dir.display())))
+}
+
+/// Windows: make an existing project owner-only, logging what changed.
+/// Projects created before this release (or copied in) inherited the ACL of
+/// their parent directory, which outside the user profile usually lets every
+/// local user read the CA key. The project directory's entries reach
+/// everything inside (`project.db`, `blobs/`, ...) that has no protected ACL
+/// of its own; `ca/`, `run/` and the keys are then made owner-only
+/// explicitly. A failure is logged, not fatal: the project stays usable.
+#[cfg(windows)]
+fn tighten_project(project: &Path) {
+    let ca = project.join("ca");
+    let targets = [
+        (project.to_path_buf(), true),
+        (ca.clone(), true),
+        (project.join("run"), true),
+        (ca.join("ca.key.pem"), false),
+        (ca.join("leaf.key.pem"), false),
+    ];
+    for (path, container) in targets {
+        if !path.exists() {
+            continue;
+        }
+        match oxytalon_winsec::restrict_to_owner(&path, container) {
+            Ok(None) => {}
+            Ok(Some(before)) => {
+                let after = oxytalon_winsec::path_dacl(&path).unwrap_or_else(|e| e.to_string());
+                tracing::warn!(path = %path.display(), %before, %after, "made owner-only (this user and SYSTEM)");
+            }
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "cannot make owner-only")
+            }
+        }
+    }
+}
+
 /// Take the project's engine lock, or fail if another engine holds it.
 fn lock_project(project: &Path) -> Result<std::fs::File, Error> {
     let path = lock_path(project);
@@ -360,6 +410,8 @@ fn lock_project(project: &Path) -> Result<std::fs::File, Error> {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| Error::internal(format!("{}: {e}", dir.display())))?;
     }
+    #[cfg(windows)]
+    restrict_dir(dir)?;
     let file = std::fs::File::options()
         .create(true)
         .truncate(false)
@@ -391,6 +443,8 @@ impl Engine {
         let mut store = Store::open(project)?;
         store.set_decode_limits(oxytalon_proxy::ProxyConfig::default().decode);
         let lock = lock_project(project)?;
+        #[cfg(windows)]
+        tighten_project(project);
         // Jobs a previous engine left live cannot continue.
         store.interrupt_jobs()?;
         let reader = store.flow_reader()?;

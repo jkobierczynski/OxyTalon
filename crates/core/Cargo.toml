@@ -23,6 +23,9 @@ sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+oxytalon-winsec.workspace = true
+
 [dev-dependencies]
 bytes.workspace = true
 h2.workspace = true

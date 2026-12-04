@@ -15,6 +15,9 @@ serde_json.workspace = true
 tokio.workspace = true
 tonic.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+oxytalon-winsec.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

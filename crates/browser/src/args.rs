@@ -157,48 +157,6 @@ pub fn build(l: &Launch<'_>) -> Vec<OsString> {
     args
 }
 
-/// Quote one argument for a Windows command line (the rules of
-/// `CommandLineToArgvW`, which Chromium follows).
-pub fn quote_windows(arg: &str) -> String {
-    if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\u{b}', '"']) {
-        return arg.to_string();
-    }
-    let mut out = String::from("\"");
-    let mut backslashes = 0;
-    for c in arg.chars() {
-        match c {
-            '\\' => backslashes += 1,
-            '"' => {
-                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
-                out.push('"');
-                backslashes = 0;
-            }
-            _ => {
-                out.extend(std::iter::repeat_n('\\', backslashes));
-                out.push(c);
-                backslashes = 0;
-            }
-        }
-    }
-    out.extend(std::iter::repeat_n('\\', backslashes * 2));
-    out.push('"');
-    out
-}
-
-/// A PowerShell single-quoted string literal. PowerShell also treats the
-/// typographic quotes as single quotes, so those are doubled too.
-pub fn quote_powershell(s: &str) -> String {
-    let mut out = String::from("'");
-    for c in s.chars() {
-        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
-            out.push(c);
-        }
-        out.push(c);
-    }
-    out.push('\'');
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,32 +238,5 @@ mod tests {
         }
         check_url("https://app.acme.test/?a=-b").unwrap();
         check_url("about:blank").unwrap();
-    }
-
-    #[test]
-    fn windows_quoting() {
-        assert_eq!(quote_windows("--no-first-run"), "--no-first-run");
-        assert_eq!(quote_windows(""), "\"\"");
-        assert_eq!(
-            quote_windows(
-                r"--user-data-dir=C:\Users\Jo Smith\AppData\Local\Temp\oxytalon-browser-1"
-            ),
-            r#""--user-data-dir=C:\Users\Jo Smith\AppData\Local\Temp\oxytalon-browser-1""#
-        );
-        // Backslashes are literal except before a quote or at the end of a quoted arg.
-        assert_eq!(quote_windows(r"a b\"), r#""a b\\""#);
-        assert_eq!(quote_windows(r#"say "hi""#), r#""say \"hi\"""#);
-        assert_eq!(quote_windows(r#"a\"b"#), r#""a\\\"b""#);
-    }
-
-    #[test]
-    fn powershell_quoting() {
-        assert_eq!(quote_powershell("C:\\a b\\c.exe"), "'C:\\a b\\c.exe'");
-        assert_eq!(quote_powershell("O'Brien"), "'O''Brien'");
-        assert_eq!(
-            quote_powershell("O\u{2019}Brien"),
-            "'O\u{2019}\u{2019}Brien'"
-        );
-        assert_eq!(quote_powershell("$(rm x)"), "'$(rm x)'");
     }
 }
