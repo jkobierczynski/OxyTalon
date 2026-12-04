@@ -23,6 +23,31 @@ const POINTS: [&str; 8] = [
     "names",
 ];
 
+/// The rule categories in the order the dialog groups them, with the label
+/// shown; the keys match `oxytalon_active::Category::as_str`. The last entry
+/// (`other`) also catches any category not listed above it.
+const RULE_CATEGORIES: &[(&str, &str)] = &[
+    ("injection", "Injection"),
+    ("xss", "Cross-site scripting"),
+    ("traversal", "Path traversal"),
+    ("disclosure", "Information disclosure"),
+    ("misconfiguration", "Misconfiguration"),
+    ("dos", "Denial of service"),
+    ("other", "Other"),
+];
+
+/// Whether a rule's `category` belongs in the group `key`. Unknown categories
+/// fall into `other`, so no rule is ever hidden.
+fn category_is(category: &str, key: &str) -> bool {
+    if category.eq_ignore_ascii_case(key) {
+        return true;
+    }
+    key == "other"
+        && !RULE_CATEGORIES
+            .iter()
+            .any(|(k, _)| *k != "other" && category.eq_ignore_ascii_case(k))
+}
+
 /// What the scan runs over.
 #[derive(Clone)]
 enum Target {
@@ -274,17 +299,70 @@ impl App {
                                 ui.spinner();
                                 ui.label(RichText::new("loading rules…").weak());
                             });
-                        }
-                        for (r, on) in &mut d.rules {
-                            let text = format!(
-                                "{}  ({}, ZAP {}, CWE-{}){}",
-                                r.name,
-                                r.id,
-                                r.zap_plugin_id,
-                                r.cwe,
-                                if r.intrusive { "  INTRUSIVE" } else { "" }
-                            );
-                            ui.checkbox(on, text);
+                        } else {
+                            let total = d.rules.len();
+                            let on_total = d.rules.iter().filter(|(_, on)| *on).count();
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Enable all").clicked() {
+                                    for (_, on) in &mut d.rules {
+                                        *on = true;
+                                    }
+                                }
+                                if ui.small_button("Disable all").clicked() {
+                                    for (_, on) in &mut d.rules {
+                                        *on = false;
+                                    }
+                                }
+                                ui.label(RichText::new(format!("{on_total} of {total} on")).weak());
+                            });
+                            // Group by category under collapsible headers so the
+                            // list stays short; a category header toggles its rules.
+                            egui::ScrollArea::vertical()
+                                .max_height(280.0)
+                                .show(ui, |ui| {
+                                    for (key, label) in RULE_CATEGORIES {
+                                        let idx: Vec<usize> = d
+                                            .rules
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, (r, _))| category_is(&r.category, key))
+                                            .map(|(i, _)| i)
+                                            .collect();
+                                        if idx.is_empty() {
+                                            continue;
+                                        }
+                                        let on_here = idx.iter().filter(|&&i| d.rules[i].1).count();
+                                        let mut all = on_here == idx.len();
+                                        egui::CollapsingHeader::new(RichText::new(format!(
+                                            "{label}  ({on_here}/{})",
+                                            idx.len()
+                                        )))
+                                        .id_salt(*key)
+                                        .default_open(false)
+                                        .show(ui, |ui| {
+                                            if ui
+                                                .checkbox(&mut all, "all in this category")
+                                                .changed()
+                                            {
+                                                for &i in &idx {
+                                                    d.rules[i].1 = all;
+                                                }
+                                            }
+                                            for &i in &idx {
+                                                let (r, on) = &mut d.rules[i];
+                                                let text = format!(
+                                                    "{}  ({}, ZAP {}, CWE-{}){}",
+                                                    r.name,
+                                                    r.id,
+                                                    r.zap_plugin_id,
+                                                    r.cwe,
+                                                    if r.intrusive { "  INTRUSIVE" } else { "" }
+                                                );
+                                                ui.checkbox(on, text);
+                                            }
+                                        });
+                                    }
+                                });
                         }
                         ui.checkbox(
                             &mut d.intrusive,
