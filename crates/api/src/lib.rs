@@ -18,6 +18,7 @@ use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
 
 pub mod convert;
+pub mod remote;
 mod signal;
 mod transport;
 
@@ -140,17 +141,26 @@ struct Service {
 impl Service {
     /// Who is calling. Only the project owner (and administrators) can open
     /// the local socket or pipe (see `transport`), so a local caller is the user
-    /// running the daemon; remote callers will be identified by token (phase 6).
+    /// running the daemon; token holders arrive in phase 6.
+    ///
+    /// A client that came over ssh (`ssh -W` to the socket, user agent
+    /// [`remote::REMOTE_USER_AGENT`]) is the same user, logged in over ssh;
+    /// its calls are recorded as `user:NAME@remote` (`agent:NAME@remote`).
+    /// Self-declared, like the agent name: attribution, not a boundary.
     fn actor<T>(&self, req: &Request<T>) -> Origin {
+        let suffix = if is_remote(req.metadata()) {
+            "@remote"
+        } else {
+            ""
+        };
         // Validated by `admission` before the call got here.
-        if let Ok(Some(agent)) = declared_actor(req.metadata()) {
-            return agent;
+        if let Ok(Some(Origin::Agent(name))) = declared_actor(req.metadata()) {
+            return Origin::Agent(format!("{name}{suffix}"));
         }
-        Origin::User(
-            std::env::var("USER")
-                .or_else(|_| std::env::var("USERNAME"))
-                .unwrap_or_else(|_| "local".into()),
-        )
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "local".into());
+        Origin::User(format!("{user}{suffix}"))
     }
 }
 
@@ -167,6 +177,13 @@ impl Service {
             Performed::Pending(a) => Err(pending_status(&a)),
         }
     }
+}
+
+/// Whether the request came from a remote client (over ssh).
+fn is_remote(md: &tonic::metadata::MetadataMap) -> bool {
+    md.get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ua| ua.starts_with(remote::REMOTE_USER_AGENT))
 }
 
 /// Checks every request before it reaches the service: a declared actor must
@@ -997,6 +1014,74 @@ pub async fn connect(project: &Path) -> Result<Client, Error> {
             )
         })?;
     Ok(pb::oxy_talon_client::OxyTalonClient::new(channel))
+}
+
+/// Resolves on Ctrl-C or SIGTERM (Ctrl-C, Ctrl-Break or console close on
+/// Windows): for clients that hold child processes (ssh) they must end.
+pub async fn stop_signal() {
+    signal::stop().await
+}
+
+/// Connect to a remote project's daemon over ssh (see [`remote`]). Fails
+/// with `NotFound` when ssh works but no daemon listens there (start one
+/// with [`remote::Remote::start_daemon`]); every other error names what
+/// failed (ssh missing, authentication, host key, ...). The connection is
+/// re-established, with a new ssh process, after it drops.
+pub async fn connect_remote(r: &remote::Remote) -> Result<Client, Error> {
+    // Dial once here, so the caller gets ssh's own reason for a failure;
+    // tonic's connector gets this stream and dials again on reconnects.
+    let first = transport::ssh::dial(r).await?;
+    let first = Arc::new(std::sync::Mutex::new(Some(first)));
+    let r = r.clone();
+    let channel = tonic::transport::Endpoint::from_static("http://oxytalon.remote")
+        .user_agent(remote::REMOTE_USER_AGENT)
+        .map_err(|e| Error::internal(e.to_string()))?
+        .connect_with_connector(tower::service_fn(move |_| {
+            let first = first.clone();
+            let r = r.clone();
+            async move {
+                let taken = first.lock().ok().and_then(|mut f| f.take());
+                let stream = match taken {
+                    Some(s) => s,
+                    None => transport::ssh::dial(&r)
+                        .await
+                        .map_err(|e| std::io::Error::other(e.message))?,
+                };
+                Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(stream))
+            }
+        }))
+        .await
+        .map_err(|e| Error::internal(format!("remote daemon: {e}")))?;
+    Ok(pb::oxy_talon_client::OxyTalonClient::new(channel))
+}
+
+/// Join this process's standard input and output to the project's daemon
+/// socket until either side closes: `oxytalon bridge`, the remote end of the
+/// control channel for ssh clients whose `-W` cannot reach a Unix socket
+/// (OpenSSH before 9.4). Fails with `NotFound` (exit 3) when no daemon runs.
+pub async fn bridge_stdio(project: &Path) -> Result<(), Error> {
+    let mut stream = transport::dial(project).await.map_err(|e| {
+        Error::new(
+            ErrorCode::NotFound,
+            format!("no daemon is running for this project ({e})"),
+        )
+    })?;
+    let mut stdio = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
+    match tokio::io::copy_bidirectional(&mut stdio, &mut stream).await {
+        Ok(_) => Ok(()),
+        // The client or the daemon went away: the end of the connection.
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(Error::internal(format!("bridge: {e}"))),
+    }
 }
 
 #[cfg(test)]

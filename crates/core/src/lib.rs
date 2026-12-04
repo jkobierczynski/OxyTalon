@@ -701,7 +701,11 @@ async fn watch_system_scope(engine: Weak<Engine>, path: PathBuf) {
         let p = path.clone();
         let next = match tokio::task::spawn_blocking(move || load_system_scope(&p)).await {
             Ok(s) => s,
-            Err(e) => SystemScope::Unreadable(e.to_string()),
+            // The read panicked: fail closed, as for an unreadable file.
+            Err(e) if e.is_panic() => SystemScope::Unreadable(e.to_string()),
+            // Cancelled because the runtime is shutting down: the file did
+            // not change, so record nothing.
+            Err(_) => return,
         };
         match engine.upgrade() {
             Some(engine) => engine.update_system_scope(next),

@@ -35,6 +35,38 @@ struct Cli {
         default_value = "."
     )]
     project: PathBuf,
+    /// A project on another machine, reached over ssh:
+    /// `ssh://[user@]host[:port]/absolute/project/path`. ssh runs without
+    /// prompts (keys from an agent or ~/.ssh/config; the host key must be
+    /// known). Not with --project (on the command line, either one beats
+    /// the other's environment variable).
+    #[arg(
+        long,
+        global = true,
+        env = "OXYTALON_REMOTE",
+        value_name = "URL",
+        value_parser = parse_remote
+    )]
+    remote: Option<oxytalon_api::remote::RemoteUrl>,
+    /// The oxytalon binary on the remote host, when it is not on the PATH of
+    /// non-interactive ssh sessions.
+    #[arg(long, global = true, env = "OXYTALON_REMOTE_BIN", value_name = "PATH")]
+    remote_bin: Option<String>,
+    /// The ssh client [default: ssh on PATH].
+    #[arg(long, global = true, env = "OXYTALON_SSH", value_name = "PATH")]
+    ssh: Option<PathBuf>,
+    /// How to reach a remote daemon's socket: `stdio-forward` (`ssh -W`,
+    /// OpenSSH 9.4 and later), `bridge` (`ssh host oxytalon bridge`, any
+    /// ssh) or `auto` (by the ssh client's version).
+    #[arg(
+        long,
+        global = true,
+        env = "OXYTALON_SSH_MODE",
+        default_value = "auto",
+        value_name = "MODE",
+        value_parser = ["auto", "stdio-forward", "bridge"]
+    )]
+    ssh_mode: String,
     /// Print the JSON envelope even on a terminal.
     #[arg(long, global = true)]
     json: bool,
@@ -51,7 +83,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create a project directory.
+    /// Create a project directory (with --remote: on the remote host, over ssh).
     Init,
     /// Run the daemon in the foreground.
     Daemon,
@@ -97,7 +129,9 @@ enum Command {
     /// Open a managed browser: a Chromium-family browser with a throwaway
     /// profile, using this project's proxy (started on a free loopback port
     /// if it is not running) and trusting this project's certificates in
-    /// that profile only. Nothing outside the profile is changed.
+    /// that profile only. Nothing outside the profile is changed. With
+    /// --remote, the proxy runs on the remote host: the command forwards a
+    /// local loopback port to it over ssh and waits for the browser.
     Browser {
         /// Browser executable (default: $OXYTALON_BROWSER, else Google Chrome,
         /// Chromium, Microsoft Edge or Brave from their standard locations).
@@ -152,6 +186,11 @@ enum Command {
     /// Agent policy, budget and kill switch.
     #[command(subcommand)]
     Agent(AgentCmd),
+    /// Join stdin and stdout to this project's daemon socket. Run over ssh by
+    /// remote clients whose ssh cannot forward to a Unix socket (`ssh -W`
+    /// needs OpenSSH 9.4); not for direct use.
+    #[command(hide = true)]
+    Bridge,
 }
 
 #[derive(Subcommand)]
@@ -559,6 +598,14 @@ enum ProxyCmd {
     Stop,
     /// Show whether the proxy is running and where.
     Status,
+    /// With --remote: forward a local loopback port to the remote proxy
+    /// (`ssh -N -L`), starting the proxy there if needed, and keep it open
+    /// until interrupted. Point any HTTP client at the printed address.
+    Forward {
+        /// The local end [default: 127.0.0.1 on a free port]. Loopback only.
+        #[arg(long)]
+        listen: Option<std::net::SocketAddr>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -652,8 +699,45 @@ impl Output {
     }
 }
 
+/// Parse the command line. `--project` and `--remote` exclude each other;
+/// one given on the command line wins over the other's environment variable.
+fn parse_cli() -> Result<Cli, clap::Error> {
+    use clap::parser::ValueSource;
+    use clap::{CommandFactory, FromArgMatches};
+
+    let mut cmd = Cli::command();
+    let m = cmd.try_get_matches_from_mut(std::env::args_os())?;
+    let mut cli = Cli::from_arg_matches(&m)?;
+    if cli.remote.is_some() {
+        let project = m.value_source("project");
+        let remote = m.value_source("remote");
+        let (cl, env) = (
+            Some(ValueSource::CommandLine),
+            Some(ValueSource::EnvVariable),
+        );
+        if project == remote {
+            let how = if project == env {
+                "OXYTALON_PROJECT and OXYTALON_REMOTE are both set"
+            } else {
+                "--project and --remote cannot be used together"
+            };
+            return Err(cmd.error(
+                clap::error::ErrorKind::ArgumentConflict,
+                format!("{how}: a project is either local or remote"),
+            ));
+        } else if project == cl && remote == env {
+            // --project on the command line beats OXYTALON_REMOTE.
+            cli.remote = None;
+        } else if project == env && remote == cl {
+            // --remote on the command line beats OXYTALON_PROJECT.
+            cli.project = PathBuf::from(".");
+        }
+    }
+    Ok(cli)
+}
+
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let cli = match parse_cli() {
         Ok(cli) => cli,
         Err(e) => {
             use clap::error::ErrorKind;
@@ -681,6 +765,8 @@ fn main() -> ExitCode {
             | Command::Approvals(ApprovalsCmd::Show { raw: true, .. })
             // stdout carries the MCP protocol only.
             | Command::Mcp { .. }
+            // stdout carries the daemon's bytes only.
+            | Command::Bridge
     );
     let out = Output {
         json: (cli.json || !std::io::stdout().is_terminal()) && !raw,
@@ -717,7 +803,32 @@ fn system_scope() -> oxytalon_core::SystemScopeSource {
     oxytalon_core::SystemScopeSource::File(PathBuf::from(oxytalon_core::SYSTEM_SCOPE_PATH))
 }
 
+fn parse_remote(s: &str) -> Result<oxytalon_api::remote::RemoteUrl, String> {
+    oxytalon_api::remote::RemoteUrl::parse(s).map_err(|e| e.message)
+}
+
+/// The remote project of `--remote`, with its ssh settings.
+fn remote_of(cli: &Cli) -> Result<Option<oxytalon_api::remote::Remote>, Error> {
+    let Some(url) = cli.remote.clone() else {
+        return Ok(None);
+    };
+    let mut r = oxytalon_api::remote::Remote::new(url);
+    if let Some(ssh) = cli.ssh.clone().filter(|p| !p.as_os_str().is_empty()) {
+        r.ssh = ssh;
+    }
+    if let Some(bin) = cli.remote_bin.clone().filter(|b| !b.is_empty()) {
+        r.remote_bin = bin;
+    }
+    r.mode = cli.ssh_mode.parse()?;
+    Ok(Some(r))
+}
+
 async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
+    if cli.remote.is_some() && cli.oneshot {
+        return Err(Error::invalid(
+            "--oneshot runs the engine in this process; it cannot be used with --remote",
+        ));
+    }
     if !cli.oneshot {
         return dispatch(cli, out, None).await;
     }
@@ -733,9 +844,11 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             | Command::Mcp { .. }
             | Command::Approvals(_)
             | Command::Browser { .. }
+            | Command::Bridge
+            | Command::Proxy(ProxyCmd::Forward { .. })
     ) {
         return Err(Error::invalid(
-            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail, intercept, mcp, approvals or browser",
+            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail, intercept, mcp, approvals, browser, bridge or proxy forward",
         ));
     }
     let oneshot = oxytalon_api::in_process(&cli.project, system_scope()).await?;
@@ -748,11 +861,93 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
 async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<ExitCode, Error> {
     let project = cli.project.clone();
     let start = !cli.no_start;
-    let client = async || match oneshot {
-        Some(c) => Ok(c),
-        None => client(&project, start).await,
+    let remote = remote_of(&cli)?;
+    let client = async || match (oneshot, &remote) {
+        (Some(c), _) => Ok(c),
+        (None, Some(r)) => remote_client(r, start).await,
+        (None, None) => client(&project, start).await,
     };
+    if let Some(r) = &remote {
+        match &cli.command {
+            Command::Daemon => {
+                return Err(Error::invalid(
+                    "`daemon` runs only on the machine that holds the project; with --remote, \
+                     the daemon is started over ssh by any other command (or run \
+                     `oxytalon --project P daemon` on the remote host)",
+                ));
+            }
+            Command::Bridge => {
+                return Err(Error::invalid(
+                    "`bridge` is for the remote host, not --remote",
+                ));
+            }
+            Command::Init => {
+                let data = r.init().await?;
+                out.ok(&data, || {
+                    format!(
+                        "created project in {} on {}",
+                        data["project"].as_str().unwrap_or(&r.url.path),
+                        r.url.host_label()
+                    )
+                });
+                return Ok(ExitCode::SUCCESS);
+            }
+            Command::Stop => {
+                match oxytalon_api::connect_remote(r).await {
+                    Ok(mut c) => {
+                        c.shutdown(pb::ShutdownRequest {}).await.map_err(st)?;
+                        out.ok(&serde_json::json!({ "stopped": true }), || {
+                            "daemon stopped".into()
+                        });
+                    }
+                    Err(e) if e.code == ErrorCode::NotFound => out
+                        .ok(&serde_json::json!({ "stopped": false }), || {
+                            "no daemon was running".into()
+                        }),
+                    Err(e) => return Err(e),
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            _ => {}
+        }
+    }
     match cli.command {
+        Command::Bridge => {
+            oxytalon_api::bridge_stdio(&project).await?;
+        }
+        Command::Proxy(ProxyCmd::Forward { listen }) => {
+            let Some(r) = &remote else {
+                return Err(Error::invalid(
+                    "`proxy forward` forwards a remote project's proxy; use it with --remote \
+                     (a local proxy is reached directly at the address `proxy status` shows)",
+                ));
+            };
+            let mut c = client().await?;
+            let (reported, started) = oxytalon_browser::ensure_proxy(&mut c).await?;
+            let target = oxytalon_api::remote::forward_target(&reported)?;
+            let mut fwd = r.forward(target, listen).await?;
+            let info = serde_json::json!({
+                "listen": fwd.local().to_string(),
+                "remote_proxy": target.to_string(),
+                "proxy_started": started,
+                "remote": r.url.to_string(),
+            });
+            // Printed now (the command runs until interrupted), one JSON line.
+            out.ok(&info, || {
+                format!(
+                    "proxy on {} forwarded to {} (remote {}{})\nkeep this running; Ctrl-C stops the forward",
+                    r.url.host_label(),
+                    fwd.local(),
+                    target,
+                    if started { ", started for this forward" } else { "" }
+                )
+            });
+            tokio::select! {
+                e = fwd.closed() => return Err(e),
+                // Ctrl-C or SIGTERM: end ssh too (dropping `fwd`).
+                _ = oxytalon_api::stop_signal() => {}
+            }
+        }
         Command::Init => {
             let store = oxytalon_core::create_project(&project)?;
             out.ok(&serde_json::json!({ "project": store }), || {
@@ -903,6 +1098,9 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
             browser_args,
         } => {
             let mut c = client().await?;
+            // A remote proxy is reached through an ssh forward that lives in
+            // this process, so the command waits for the browser.
+            let wait = wait || remote.is_some();
             let running = oxytalon_browser::open(
                 &mut c,
                 &oxytalon_browser::Options {
@@ -910,8 +1108,9 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                     url,
                     extra_args: browser_args,
                     detach: !wait,
-                    // The CLI reaches the daemon over its local socket or pipe.
-                    daemon_is_local: true,
+                    // The CLI reaches a local daemon over its socket or pipe.
+                    daemon_is_local: remote.is_none(),
+                    remote: remote.clone(),
                 },
             )
             .await?;
@@ -951,9 +1150,26 @@ the profile is removed by a later `oxytalon browser` once this browser has exite
 waiting for the browser to exit..."
                 );
             }
-            let exited = tokio::task::spawn_blocking(move || running.wait())
-                .await
-                .map_err(|e| Error::internal(e.to_string()))??;
+            // The ssh forward of a remote proxy is held here, so a stop
+            // signal can end it (a process killed by a signal runs no
+            // destructors and would leave ssh running).
+            let mut running = running;
+            let forward = running.take_forward();
+            let waiter = tokio::task::spawn_blocking(move || running.wait());
+            let exited = tokio::select! {
+                r = waiter => r.map_err(|e| Error::internal(e.to_string()))??,
+                _ = oxytalon_api::stop_signal(), if forward.is_some() => {
+                    drop(forward);
+                    // Let the forward's task kill ssh, then leave without
+                    // waiting for the browser.
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    out.err(&Error::internal(
+                        "interrupted: the proxy forward is closed; the browser keeps running without it",
+                    ));
+                    std::process::exit(1);
+                }
+            };
+            drop(forward);
             out.ok(
                 &serde_json::json!({ "launched": launched, "waited": true, "exited": exited }),
                 || match &exited.cleanup_error {
@@ -2027,6 +2243,36 @@ async fn write_raw(c: &mut Client, id: i64, part: RawPart, decoded: bool) -> Res
         eprintln!("{n}");
     }
     Ok(())
+}
+
+/// Connect to a remote project's daemon over ssh, starting one there (over
+/// ssh: `oxytalon --project P status`) if none answers.
+async fn remote_client(r: &oxytalon_api::remote::Remote, start: bool) -> Result<Client, Error> {
+    match oxytalon_api::connect_remote(r).await {
+        Ok(c) => return Ok(c),
+        Err(e) if !start || e.code != ErrorCode::NotFound => return Err(e),
+        Err(_) => {}
+    }
+    r.start_daemon().await?;
+    let mut last = None;
+    // `status` returned once the daemon answered; connecting is immediate.
+    for _ in 0..5 {
+        match oxytalon_api::connect_remote(r).await {
+            Ok(c) => return Ok(c),
+            Err(e) => last = Some(e),
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let e = last.unwrap_or_else(|| Error::internal("no connection"));
+    Err(Error::new(
+        e.code,
+        format!(
+            "started the daemon on {} but could not reach it: {} (its log is {}/run/daemon.log there)",
+            r.url.host_label(),
+            e.message,
+            r.url.path
+        ),
+    ))
 }
 
 /// Connect to the project's daemon, starting one in the background if needed.

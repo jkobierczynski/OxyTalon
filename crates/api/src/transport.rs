@@ -12,9 +12,13 @@
 //!
 //! Today that is a Unix socket on Unix and a named pipe on Windows, both
 //! reachable only from this machine and only by the project owner (plus the
-//! machine's administrators); see the platform notes below. A further
-//! transport (for example a remote daemon) is added here, selected in this
-//! module, without changing `serve`, `connect` or their callers.
+//! machine's administrators); see the platform notes below.
+//!
+//! The third pair is client-only: [`ssh::dial`] reaches a remote daemon's
+//! Unix socket through the system ssh client (`ssh -W`, see
+//! [`crate::remote`]). The daemon side is unchanged: to it, a remote client is
+//! a local connection made by the user's own sshd session, which is why the
+//! socket's owner-only permission is the access control for remote use too.
 
 use std::path::{Path, PathBuf};
 
@@ -365,3 +369,126 @@ mod windows {
         }
     }
 }
+
+/// The remote connector: gRPC over the standard input and output of the
+/// system ssh client. No listener: the remote daemon serves its Unix socket
+/// as usual.
+pub(crate) mod ssh {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use oxytalon_model::Error;
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+    use tokio::process::{Child, ChildStdin, ChildStdout};
+
+    use crate::remote::{self, Remote, StderrTail};
+
+    /// One connection: an ssh process. Killed when dropped.
+    pub(crate) struct SshStream {
+        // Field order: the pipes close before the child is killed.
+        stdin: ChildStdin,
+        stdout: ChildStdout,
+        /// Bytes read while waiting for the daemon to answer, not yet consumed.
+        first: Vec<u8>,
+        _stderr: StderrTail,
+        _child: Child,
+    }
+
+    /// Start ssh (`-W` to the remote socket, or the remote bridge for old
+    /// OpenSSH clients) and wait until the daemon has sent its first bytes
+    /// (the HTTP/2 server preface). Until then every failure is ssh's, and
+    /// its standard error says which: authentication, host key, no daemon.
+    pub(crate) async fn dial(r: &Remote) -> Result<SshStream, Error> {
+        let args = if r.uses_stdio_forward().await? {
+            r.stdio_forward_args()
+        } else {
+            r.bridge_args()
+        };
+        let mut child = r
+            .ssh_command(args, true)
+            .spawn()
+            .map_err(|e| r.spawn_error(&e))?;
+        let stderr = StderrTail::start(child.stderr.take());
+        let (Some(stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(Error::internal("ssh: no pipes"));
+        };
+        let mut first = vec![0u8; 4096];
+        let read = tokio::time::timeout(super::SSH_CONNECT_TIMEOUT, stdout.read(&mut first)).await;
+        match read {
+            Ok(Ok(n)) if n > 0 => {
+                first.truncate(n);
+                Ok(SshStream {
+                    stdin,
+                    stdout,
+                    first,
+                    _stderr: stderr,
+                    _child: child,
+                })
+            }
+            Ok(_) => {
+                drop(stdin);
+                let status =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
+                let code = match status {
+                    Ok(Ok(s)) => s.code(),
+                    _ => {
+                        let _ = child.start_kill();
+                        None
+                    }
+                };
+                let text = stderr.finish().await;
+                Err(r.ssh_error(remote::Context::Connect, code, &text))
+            }
+            Err(_) => {
+                let _ = child.start_kill();
+                let text = stderr.finish().await;
+                let mut e = r.ssh_error(remote::Context::Connect, None, &text);
+                e.message = format!(
+                    "no answer from the daemon at {} within {} s: {}",
+                    r.url,
+                    super::SSH_CONNECT_TIMEOUT.as_secs(),
+                    e.message
+                );
+                Err(e)
+            }
+        }
+    }
+
+    impl AsyncRead for SshStream {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if !self.first.is_empty() {
+                let n = self.first.len().min(buf.remaining());
+                buf.put_slice(&self.first[..n]);
+                self.first.drain(..n);
+                return Poll::Ready(Ok(()));
+            }
+            Pin::new(&mut self.stdout).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for SshStream {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Pin::new(&mut self.stdin).poll_write(cx, buf)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.stdin).poll_flush(cx)
+        }
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.stdin).poll_shutdown(cx)
+        }
+    }
+}
+
+/// Longest wait for ssh to connect, authenticate and hear from the daemon.
+const SSH_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
