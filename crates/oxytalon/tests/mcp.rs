@@ -1079,3 +1079,148 @@ async fn an_agent_sends_with_a_session_profile() {
     .await;
     engine.shutting_down(&Origin::System);
 }
+
+const DOTENV: &str = r#"id: dotenv-exposed
+info:
+  name: Exposed .env file
+  author: oxytalon
+  severity: high
+  tags: exposure
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/.env"
+    matchers:
+      - type: word
+        words:
+          - "you sent GET /.env"
+"#;
+
+const INTRUSIVE: &str = r#"id: intrusive-thing
+info:
+  name: Changes state
+  author: oxytalon
+  severity: low
+  tags: intrusive
+http:
+  - method: POST
+    path:
+      - "{{BaseURL}}/delete"
+    matchers:
+      - type: status
+        status:
+          - 200
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_runs_templates_under_supervision() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    std::fs::create_dir_all(p.join("checks")).unwrap();
+    std::fs::write(p.join("checks/dotenv.yaml"), DOTENV).unwrap();
+    std::fs::write(p.join("checks/intrusive.yaml"), INTRUSIVE).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let port = origin(received.clone()).await;
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+    let url = format!("http://127.0.0.1:{port}/");
+
+    let (m, call) = blocking({
+        let (p, d, url) = (p.clone(), d.clone(), url.clone());
+        move || {
+            let mut m = Mcp::start(&p, &d.join("mcp.log"));
+            m.call(
+                "initialize",
+                json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+            );
+            m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            // The project's templates; the intrusive one only when opted in.
+            let l = m.ok("templates_list", json!({}));
+            assert_eq!(l["total"], 1, "{l}");
+            assert_eq!(l["templates"][0]["id"], "dotenv-exposed");
+            assert!(l["filtered"].to_string().contains("intrusive"), "{l}");
+            let l = m.ok("templates_list", json!({ "include_tags": ["intrusive"] }));
+            assert_eq!(l["total"], 2, "{l}");
+            // The plan: nothing sent, no approval.
+            let dry = m.ok("template_scan_start", json!({ "urls": [url], "dry_run": true }));
+            assert_eq!(dry["plan"]["state"], "preview", "{dry}");
+            assert_eq!(dry["plan"]["config"]["templates"], 1);
+            assert_eq!(dry["plan"]["config"]["estimate"], 1);
+            let id = m.request(
+                "tools/call",
+                json!({ "name": "template_scan_start", "arguments": { "urls": [url], "include_tags": ["intrusive"], "rate_per_s": 100, "wait_s": 30 } }),
+            );
+            (m, id)
+        }
+    })
+    .await;
+    let pending = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || wait_pending(&p, &d)
+    })
+    .await;
+    assert_eq!(pending["action"], "template_scan.start");
+    assert_eq!(pending["cost"], 2, "{pending}");
+    let summary = pending["summary"].as_str().unwrap();
+    assert!(
+        summary.starts_with("OPT-IN"),
+        "the approval shows the opt-in: {summary}"
+    );
+    assert!(summary.contains("2 template(s)"), "{summary}");
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "nothing before approval"
+    );
+    let aid = pending["id"].as_u64().unwrap();
+    let (code, v) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["approvals", "approve", &aid.to_string()])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+
+    blocking({
+        let received = received.clone();
+        move || {
+            let mut m = m;
+            let r = m.response(call);
+            let started: Value =
+                serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let job = started["job_id"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{started}"));
+            let s = m.ok("job_status", json!({ "id": job, "wait_s": 30 }));
+            assert_eq!(s["job"]["state"], "done", "{s}");
+            assert_eq!(s["job"]["kind"], "template_scan");
+            assert_eq!(s["job"]["sent"], 2);
+            assert_eq!(s["job"]["summary"]["matches"], 2, "{s}");
+            assert_eq!(received.lock().unwrap().len(), 2);
+            let f = m.ok("findings_list", json!({ "source": "template" }));
+            let rows = f["findings"].as_array().unwrap();
+            assert_eq!(rows.len(), 2, "{f}");
+            assert!(rows.iter().all(|r| r["source"] == "template"));
+            m
+        }
+    })
+    .await;
+    engine.shutting_down(&Origin::System);
+}

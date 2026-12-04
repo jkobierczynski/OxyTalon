@@ -305,6 +305,9 @@ fn markdown(r: &ReportInput) -> String {
             let _ = writeln!(o, "- **Note:** {}", escape_md(n));
         }
         let _ = writeln!(o, "- **Check:** `{}`", f.check_id.replace('`', ""));
+        if let Some(t) = template_line(f) {
+            let _ = writeln!(o, "- **Source:** {}", escape_md(&t));
+        }
         let _ = writeln!(o, "- **URL:** {}", escape_md(&f.url));
         if let Some(p) = &f.param {
             let _ = writeln!(o, "- **Parameter:** {}", escape_md(p));
@@ -342,10 +345,37 @@ fn markdown(r: &ReportInput) -> String {
     o
 }
 
-/// `ZAP alert 10035-1, CWE-319, WASC-15`: the parts a finding has.
+/// `template git-config (tags: config, exposure)` for template findings.
+fn template_line(f: &Finding) -> Option<String> {
+    let t = f.template.as_ref()?;
+    let id = t["template_id"].as_str()?;
+    let tags: Vec<&str> = t["tags"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+        .unwrap_or_default();
+    let mut s = format!("template {id}");
+    if !tags.is_empty() {
+        s.push_str(&format!(" (tags: {})", tags.join(", ")));
+    }
+    if let Some(job) = t["job_id"].as_i64() {
+        s.push_str(&format!(", scan job {job}"));
+    }
+    Some(s)
+}
+
+/// `ZAP alert 10035-1, CWE-319, WASC-15`: the parts a finding has
+/// (templates: CVE ids and the CVSS score too).
 fn classification(f: &Finding) -> String {
     let t = &f.taxonomy;
     let mut parts = Vec::new();
+    if let Some(c) = f.template.as_ref().map(|t| &t["classification"]) {
+        if let Some(ids) = c["cve_ids"].as_array() {
+            parts.extend(ids.iter().filter_map(|x| x.as_str()).map(str::to_string));
+        }
+        if let Some(score) = c["cvss_score"].as_f64() {
+            parts.push(format!("CVSS {score}"));
+        }
+    }
     if let Some(a) = &t.zap_alert {
         parts.push(format!("ZAP alert {a}"));
     }
@@ -474,6 +504,9 @@ fn html(r: &ReportInput) -> String {
         }
         dl(&mut o, "Confidence", f.confidence.as_str().to_string());
         dl(&mut o, "Check", f.check_id.clone());
+        if let Some(t) = template_line(f) {
+            dl(&mut o, "Source", t);
+        }
         dl(&mut o, "URL", f.url.clone());
         if let Some(p) = &f.param {
             dl(&mut o, "Parameter", p.clone());
@@ -627,6 +660,7 @@ fn sarif(r: &ReportInput) -> serde_json::Value {
                     "evidenceFlowId": f.evidence.flow_id,
                     "evidenceLocation": f.evidence.location.as_str(),
                     "security-severity": security_severity(f.severity),
+                    "source": f.source,
                 },
             });
             let t = &f.taxonomy;
@@ -638,6 +672,13 @@ fn sarif(r: &ReportInput) -> serde_json::Value {
                 if !v.is_null() {
                     result["properties"][k] = v;
                 }
+            }
+            if let Some(tpl) = &f.template {
+                result["properties"]["template"] = json!({
+                    "id": tpl["template_id"],
+                    "tags": tpl["tags"],
+                    "classification": tpl["classification"],
+                });
             }
             if f.status == FindingStatus::FalsePositive {
                 result["suppressions"] = json!([{
@@ -713,6 +754,8 @@ mod tests {
             status_ms: Some(1),
             status_note: Some(format!("note {XSS}")),
             raised_by: "system".into(),
+            source: "passive".into(),
+            template: None,
             occurrences: 3,
             first_flow_id: Some(7),
             last_flow_id: Some(9),
@@ -922,6 +965,31 @@ mod tests {
         assert_eq!(results[1]["level"], "note");
         assert_eq!(run["invocations"][0]["executionSuccessful"], true);
         assert_eq!(run["invocations"][0]["endTimeUtc"], "2026-12-03T12:13:20Z");
+    }
+
+    #[test]
+    fn template_findings_show_their_template() {
+        let mut i = input();
+        let f = &mut i.findings[0];
+        f.check_id = "template:git-config".into();
+        f.source = "template".into();
+        f.template = Some(serde_json::json!({
+            "template_id": "git-config",
+            "tags": ["config", "git", "exposure"],
+            "classification": { "cve_ids": ["CVE-2024-1234"], "cvss_score": 7.5 },
+            "job_id": 3,
+        }));
+        let md = render(&i, Format::Markdown);
+        assert!(md.contains(r"template git-config \(tags: config, git, exposure\), scan job 3"));
+        assert!(md.contains("CVE-2024-1234, CVSS 7.5"));
+        let html = render(&i, Format::Html);
+        assert!(html.contains("template git-config"));
+        let sarif: serde_json::Value = serde_json::from_str(&render(&i, Format::Sarif)).unwrap();
+        let p = &sarif["runs"][0]["results"][0]["properties"];
+        assert_eq!(p["source"], "template");
+        assert_eq!(p["template"]["id"], "git-config");
+        let json: serde_json::Value = serde_json::from_str(&render(&i, Format::Json)).unwrap();
+        assert_eq!(json["findings"][0]["source"], "template");
     }
 
     #[test]

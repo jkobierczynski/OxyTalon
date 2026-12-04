@@ -699,7 +699,7 @@ impl App {
             r @ (Reply::ScopeChecked(_)
             | Reply::WorkingScopeSet(_)
             | Reply::EngagementOpened(_)) => self.scope_reply(r),
-            r @ Reply::SiteMap(..) => self.sitemap_reply(r),
+            r @ (Reply::SiteMap(..) | Reply::TemplateScan(_)) => self.sitemap_reply(r),
             r @ (Reply::Approvals(_)
             | Reply::Approval(_)
             | Reply::Decided(_)
@@ -734,6 +734,9 @@ impl App {
         self.agent_error(op);
         self.scope_error(op, &err);
         self.sessions_error(op);
+        if self.templates_error(op, &err) {
+            return;
+        }
         if self.fuzzer_error(op, &err) {
             return;
         }

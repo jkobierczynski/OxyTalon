@@ -68,6 +68,19 @@ ALTER TABLE findings ADD COLUMN wasc INTEGER;
 ALTER TABLE findings ADD COLUMN references_json TEXT;
 "#;
 
+/// Migration 11: where a finding comes from (`template` for template scans;
+/// NULL, shown as `passive`, for the passive checks) and, for templates, the
+/// template's details (id, tags, classification, what matched).
+pub(crate) const SOURCE_MIGRATION: &str = r#"
+ALTER TABLE findings ADD COLUMN source TEXT;
+ALTER TABLE findings ADD COLUMN template_json TEXT;
+"#;
+
+/// The `source` of findings the passive checks raise.
+pub const SOURCE_PASSIVE: &str = "passive";
+/// The `source` of findings template scans raise.
+pub const SOURCE_TEMPLATE: &str = "template";
+
 /// Occurrences that keep their own evidence; later ones are counted and
 /// linked to their flow only, so a noisy site does not grow the database.
 pub const OCCURRENCE_EVIDENCE_MAX: i64 = 20;
@@ -107,6 +120,12 @@ pub struct Finding {
     pub status_note: Option<String>,
     /// Who raised it: `system` for the passive scanner.
     pub raised_by: String,
+    /// `passive` or `template`.
+    pub source: String,
+    /// For template findings: the template's id, tags, classification and
+    /// what matched (first occurrence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<serde_json::Value>,
     /// Distinct flows that showed it.
     pub occurrences: u64,
     pub first_flow_id: Option<i64>,
@@ -141,6 +160,8 @@ pub struct FindingFilter {
     /// `example.com` or `*.example.com`.
     pub host: Option<oxytalon_model::HostPattern>,
     pub check_id: Option<String>,
+    /// `passive` or `template`.
+    pub source: Option<String>,
     /// 0 means [`MAX_FINDINGS_LIMIT`].
     pub limit: usize,
     pub offset: usize,
@@ -153,6 +174,7 @@ impl FindingFilter {
             && (self.statuses.is_empty() || self.statuses.contains(&f.status))
             && self.host.as_ref().is_none_or(|h| h.matches(&f.host))
             && self.check_id.as_ref().is_none_or(|c| *c == f.check_id)
+            && self.source.as_ref().is_none_or(|s| *s == f.source)
     }
 }
 
@@ -247,7 +269,7 @@ fn parse_enum<T: serde::de::DeserializeOwned>(s: &str, what: &str) -> rusqlite::
 const COLS: &str = "id, dedup_key, check_id, title, severity, confidence, scheme, host, port, path, \
     param, url, description, remediation, evidence_json, status, status_by, status_ms, status_note, \
     raised_by, occurrences, first_flow_id, last_flow_id, created_ms, updated_ms, zap_alert, cwe, wasc, \
-    references_json";
+    references_json, source, template_json";
 
 fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
     let key: String = r.get(1)?;
@@ -298,6 +320,12 @@ fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
                 .and_then(|j| serde_json::from_str(&j).ok())
                 .unwrap_or_default(),
         },
+        source: r
+            .get::<_, Option<String>>(29)?
+            .unwrap_or_else(|| SOURCE_PASSIVE.to_string()),
+        template: r
+            .get::<_, Option<String>>(30)?
+            .and_then(|j| serde_json::from_str(&j).ok()),
     })
 }
 
@@ -311,6 +339,33 @@ impl Store {
         issues: &[Issue],
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], None, raised_by)
+    }
+
+    /// [`Self::record_issues`] for template findings: `source` is
+    /// [`SOURCE_TEMPLATE`] and each issue has the template's details
+    /// (kept from the first occurrence). De-duplicated the same way.
+    pub fn record_template_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[(Issue, serde_json::Value)],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        let (list, details): (Vec<Issue>, Vec<Option<serde_json::Value>>) = issues
+            .iter()
+            .map(|(i, d)| (i.clone(), Some(d.clone())))
+            .unzip();
+        self.record_issues_from(flow, &list, &details, Some(SOURCE_TEMPLATE), raised_by)
+    }
+
+    fn record_issues_from(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        details: &[Option<serde_json::Value>],
+        source: Option<&str>,
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
         if issues.is_empty() {
             return Ok(Vec::new());
         }
@@ -318,7 +373,12 @@ impl Store {
         let host = flow.host.to_ascii_lowercase();
         let tx = self.conn.transaction().map_err(db_err)?;
         let mut out = Vec::with_capacity(issues.len());
-        for issue in issues {
+        for (n, issue) in issues.iter().enumerate() {
+            let template_json = details
+                .get(n)
+                .and_then(Option::as_ref)
+                .map(to_json)
+                .transpose()?;
             let key = dedup_key(issue, &host, flow.path);
             let mut evidence = issue.evidence.clone();
             evidence.flow_id = Some(flow.id);
@@ -338,9 +398,9 @@ impl Store {
                         "INSERT INTO findings (dedup_key, check_id, title, severity, severity_rank,
                             confidence, scheme, host, port, path, param, url, description,
                             remediation, evidence_json, raised_by, created_ms, updated_ms,
-                            zap_alert, cwe, wasc, references_json)
+                            zap_alert, cwe, wasc, references_json, source, template_json)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                            ?16, ?17, ?17, ?18, ?19, ?20, ?21)",
+                            ?16, ?17, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                         params![
                             key,
                             issue.check_id,
@@ -365,6 +425,8 @@ impl Store {
                             (!issue.taxonomy.references.is_empty())
                                 .then(|| to_json(&issue.taxonomy.references))
                                 .transpose()?,
+                            source,
+                            template_json,
                         ],
                     )
                     .map_err(db_err)?;
@@ -456,6 +518,12 @@ impl Store {
         }
         if let Some(c) = &filter.check_id {
             sql.push_str(&format!(" AND check_id = {}", arg(c.clone().into())));
+        }
+        if let Some(src) = &filter.source {
+            sql.push_str(&format!(
+                " AND coalesce(source, '{SOURCE_PASSIVE}') = {}",
+                arg(src.clone().into())
+            ));
         }
         let limit = match filter.limit {
             0 => MAX_FINDINGS_LIMIT,
@@ -716,6 +784,65 @@ mod tests {
         let json = serde_json::to_value(f).unwrap();
         assert_eq!(json["zap_alert"], "10035-1");
         assert_eq!(json["cwe"], 319);
+    }
+
+    #[test]
+    fn template_findings_have_their_source_and_details() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let details = serde_json::json!({ "template_id": "git-config", "tags": ["git"] });
+        let t = issue("template:git-config", Dedup::Path, None);
+        let r = s
+            .record_template_issues(
+                &flow(1, "acme.test", "/.git/config"),
+                &[(t.clone(), details.clone())],
+                &Origin::System,
+            )
+            .unwrap();
+        assert!(r[0].new);
+        // The same template on the same path again: one finding, two flows.
+        let again = s
+            .record_template_issues(
+                &flow(2, "acme.test", "/.git/config"),
+                &[(t, details.clone())],
+                &Origin::System,
+            )
+            .unwrap();
+        assert_eq!(again[0].finding_id, r[0].finding_id);
+        assert!(!again[0].new);
+        s.record_issues(
+            &flow(3, "acme.test", "/"),
+            &[issue("hsts", Dedup::Host, None)],
+            &Origin::System,
+        )
+        .unwrap();
+        let all = s.findings(&FindingFilter::default()).unwrap();
+        assert_eq!(all.len(), 2);
+        let only = |src: &str| {
+            s.findings(&FindingFilter {
+                source: Some(src.into()),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let tpl = only(SOURCE_TEMPLATE);
+        assert_eq!(tpl.len(), 1);
+        assert_eq!(tpl[0].source, "template");
+        assert_eq!(tpl[0].template.as_ref(), Some(&details));
+        assert_eq!(tpl[0].occurrences, 2);
+        let passive = only(SOURCE_PASSIVE);
+        assert_eq!(passive.len(), 1);
+        assert_eq!(passive[0].source, "passive");
+        assert!(passive[0].template.is_none());
+        let f = s.finding(tpl[0].id).unwrap().finding;
+        assert_eq!(f.template.as_ref(), Some(&details));
+        assert!(
+            FindingFilter {
+                source: Some("template".into()),
+                ..Default::default()
+            }
+            .matches(&f)
+        );
     }
 
     #[test]
