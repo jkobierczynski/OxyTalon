@@ -219,6 +219,14 @@ const DOCS: &[(&str, &str)] = &[
         "active/file-upload",
         "Replaces a multipart file part with harmless HTML/SVG/text marker files, finds where they are served, and reports an HTML or SVG file served back inline as a renderable type (stored XSS). Intrusive (files remain on the server).",
     ),
+    (
+        "active/stored-xss",
+        "Injects a random script marker into each parameter, re-fetches the same page, and reports the marker served back unescaped in an HTML context (persistent cross-site scripting). Intrusive (the marker is stored).",
+    ),
+    (
+        "active/jwt",
+        "Finds a JSON Web Token in the request, cracks an HS256 signature offline against a common-secret list, then forges tokens (flipped signature, stripped signature, alg:none, past-expiry, kid path traversal) and reports each the server accepts in place of the real token. Intrusive.",
+    ),
 ];
 
 fn repo_root() -> PathBuf {

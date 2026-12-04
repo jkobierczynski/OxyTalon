@@ -75,6 +75,8 @@ pub fn all() -> Vec<Box<dyn ActiveRule>> {
         Box::new(session::slacker_cookie::SlackerCookie),
         Box::new(session::soap_action_spoofing::SoapActionSpoofing),
         Box::new(session::file_upload::FileUpload),
+        Box::new(session::stored_xss::StoredXss),
+        Box::new(session::jwt::JwtWeaknesses),
     ]);
     // --- end ZAP active rule ports ---
     rules
