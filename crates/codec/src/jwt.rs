@@ -42,9 +42,9 @@ pub fn decode(input: &[u8], now_s: i64) -> Result<Output, CodecError> {
     };
     let header = part(0, "header")?;
     let payload = part(1, "payload")?;
-    let signature = base64_decode(parts[2].as_bytes(), true)
-        .map_err(|e| CodecError::new(format!("signature: {}", e.message)))?
-        .bytes;
+    // Never verified, so a signature that is not base64url (a tampered or
+    // truncated token) is reported, not an error.
+    let signature = base64_decode(parts[2].as_bytes(), true).map(|o| o.bytes);
     let alg = header.get("alg").and_then(Value::as_str).unwrap_or("");
     let mut summary = Map::new();
     summary.insert("alg".into(), json!(alg));
@@ -80,10 +80,17 @@ pub fn decode(input: &[u8], now_s: i64) -> Result<Output, CodecError> {
     if alg.eq_ignore_ascii_case("none") {
         notes.push("alg none: the token is unsigned".into());
     }
-    summary.insert(
-        "signature".into(),
-        json!(format!("{} bytes, not verified", signature.len())),
-    );
+    let signature = match signature {
+        Ok(b) => format!("{} bytes, not verified", b.len()),
+        Err(e) => {
+            notes.push(format!("signature is not base64url: {}", e.message));
+            format!(
+                "not base64url ({} characters), not verified",
+                parts[2].len()
+            )
+        }
+    };
+    summary.insert("signature".into(), json!(signature));
     let v = json!({ "header": header, "payload": payload, "summary": summary });
     let mut o = Output::new(
         serde_json::to_string_pretty(&v)

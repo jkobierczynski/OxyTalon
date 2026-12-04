@@ -235,6 +235,11 @@ fn jwt_is_decoded_never_verified() {
     let o = run_at(Op::decode(Codec::Jwt), none.as_bytes(), 0).unwrap();
     assert!(o.notes.iter().any(|n| n.contains("unsigned")));
     assert!(o.notes.iter().any(|n| n.contains("does not expire")));
+    // A signature that is not base64url (cut short, tampered): decoded
+    // anyway, with a note.
+    let cut = format!("{}.x", t.rsplit_once('.').unwrap().0);
+    let o = run_at(Op::decode(Codec::Jwt), cut.as_bytes(), 0).unwrap();
+    assert!(o.notes.iter().any(|n| n.contains("not base64url")));
     // A part that is not JSON.
     let bad = format!(
         "{}.e30.",

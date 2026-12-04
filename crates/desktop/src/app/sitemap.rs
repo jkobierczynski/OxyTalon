@@ -227,7 +227,10 @@ impl App {
                 "▸"
             };
             if ui
-                .add_enabled(expandable, egui::Button::new(arrow).frame(false).small())
+                .add_enabled_ui(expandable, |ui| {
+                    ui.add_sized([14.0, 18.0], egui::Button::new(arrow).frame(false))
+                })
+                .inner
                 .clicked()
             {
                 self.sitemap_toggle(n);

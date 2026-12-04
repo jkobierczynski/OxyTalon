@@ -79,15 +79,17 @@ fn rules_editor(ui: &mut egui::Ui, salt: &str, draft: &mut ScopeDraft) -> bool {
                     ui.end_row();
                     for (i, r) in rows.iter_mut().enumerate() {
                         let field = |ui: &mut egui::Ui, v: &mut String, w: f32, hint: &str| {
-                            ui.add(
+                            // Sized explicitly: a grid cell would shrink it to
+                            // the column's width from the frame before.
+                            ui.add_sized(
+                                [w, 20.0],
                                 egui::TextEdit::singleline(v)
-                                    .desired_width(w)
                                     .font(egui::FontId::monospace(13.0))
                                     .hint_text(hint),
                             )
                             .changed()
                         };
-                        changed |= field(ui, &mut r.host, 240.0, "*.example.com");
+                        changed |= field(ui, &mut r.host, 330.0, "*.example.com");
                         changed |= field(ui, &mut r.cidr, 140.0, "10.0.0.0/8");
                         changed |= field(ui, &mut r.ports, 110.0, "443, 8000-8100");
                         changed |= field(ui, &mut r.path, 130.0, "/api");

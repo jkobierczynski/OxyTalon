@@ -317,7 +317,7 @@ impl App {
             }
             ui.separator();
             if ui
-                .button("✨ Smart decode")
+                .button("Smart decode")
                 .on_hover_text("Guess the next decoding step from the last output")
                 .clicked()
             {

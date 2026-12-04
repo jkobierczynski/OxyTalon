@@ -290,7 +290,7 @@ impl Advice {
         let refused: Vec<&pb::AddressDecision> =
             r.addresses.iter().filter(|a| !a.allowed).collect();
         let by = |layer: &str| refused.iter().find(|a| a.layer == layer);
-        let why = |a: &pb::AddressDecision| format!("{} ({} scope): {}", a.ip, a.layer, a.reason);
+        let why = |a: &pb::AddressDecision| format!("{}: {}", a.ip, a.reason);
         if let Some(a) = by("system") {
             Advice::System { reason: why(a) }
         } else if let Some(a) = by("engagement") {
