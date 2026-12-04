@@ -35,10 +35,12 @@ use oxytalon_model::{CapturedMessage, Error, ErrorCode, HookEvent, NewFlow, Orig
 use oxytalon_replay::{SendOptions, Sent, Target};
 use oxytalon_session::{Compiled, Macro, ProfileConfig, ProfileState, Rule, RuleKind, Step};
 pub use oxytalon_session::{
-    Cookie, CookieJar, Location, Rule as SessionRule, RuleKind as SessionRuleKind, Trigger,
-    Variable,
+    Cookie, CookieJar, Location, Macro as SessionMacro, ProfileConfig as SessionConfig,
+    ProfileState as SessionState, Rule as SessionRule, RuleKind as SessionRuleKind,
+    Step as SessionStep, Trigger, Variable,
 };
-use oxytalon_store::{SessionFlowLink, StoredProfile, now_ms};
+pub use oxytalon_store::SessionFlowLink;
+use oxytalon_store::{StoredProfile, now_ms};
 use serde::Serialize;
 
 use crate::jobs::JobSource;

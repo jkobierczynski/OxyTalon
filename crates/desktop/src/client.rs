@@ -795,6 +795,7 @@ impl Backend {
                     update_content_length,
                     timeout_ms,
                     max_bytes: crate::state::VIEW_BYTES,
+                    session_profile: None,
                 })
                 .await?;
             Ok(Reply::ReplaySent(Box::new(r.into_inner())))

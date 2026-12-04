@@ -20,6 +20,7 @@ use tokio_stream::StreamExt;
 use oxytalon_model::target;
 
 mod fuzz;
+mod session;
 
 #[derive(Parser)]
 #[command(
@@ -217,6 +218,11 @@ enum Command {
     /// together (HTTP/1.x last-byte sync, HTTP/2 single packet) and print
     /// the timing.
     Race(fuzz::RaceArgs),
+    /// Session profiles: a cookie jar, variables (CSRF tokens), extraction
+    /// and injection rules and macros (log in, fetch a fresh token), used
+    /// with `--session-profile` by `replay send`, `fuzz start` and `race`.
+    #[command(subcommand)]
+    Session(session::SessionCmd),
     /// Join stdin and stdout to this project's daemon socket. Run over ssh by
     /// remote clients whose ssh cannot forward to a Unix socket (`ssh -W`
     /// needs OpenSSH 9.4); not for direct use.
@@ -435,6 +441,11 @@ enum ReplayCmd {
         /// Write exactly the response bytes to stdout.
         #[arg(long)]
         raw: bool,
+        /// Send with this session profile (`oxytalon session`): its macros
+        /// run as configured, its cookie jar and variables go into the
+        /// request, and the response updates them.
+        #[arg(long = "session-profile", visible_alias = "profile", alias = "session")]
+        session_profile: Option<String>,
     },
 }
 
@@ -1492,6 +1503,7 @@ waiting for the browser to exit..."
         Command::Replay(cmd) => replay(cmd, &mut client().await?, out).await?,
         Command::Fuzz(cmd) => fuzz::fuzz(cmd, &mut client().await?, out).await?,
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
+        Command::Session(cmd) => session::session(cmd, &mut client().await?, out).await?,
         Command::Diff { a, b, request, raw } => {
             let r = client()
                 .await?
@@ -2495,6 +2507,7 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
             update_content_length,
             timeout,
             raw,
+            session_profile,
         } => {
             if !(timeout > 0.0 && timeout <= 600.0) {
                 return Err(Error::invalid(
@@ -2507,6 +2520,7 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                     update_content_length,
                     timeout_ms: ((timeout * 1000.0).ceil() as u32).max(1),
                     max_bytes: 0,
+                    session_profile,
                 })
                 .await
                 .map_err(st)?
@@ -2528,6 +2542,16 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                     flow.status.map_or("-".into(), |v| v.to_string()),
                     flow.duration_ms.map_or("-".into(), |v| format!("{v} ms")),
                 );
+                if !r.session_flows.is_empty() {
+                    text += &format!(
+                        "  (session flows {})",
+                        r.session_flows
+                            .iter()
+                            .map(i64::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
                 if let Some(m) = &r.response {
                     text += "\n";
                     for p in [&m.head, &m.body].into_iter().flatten() {

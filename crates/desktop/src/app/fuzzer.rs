@@ -288,6 +288,7 @@ impl Form {
             update_content_length: self.update_cl,
             baseline: self.baseline,
             dry_run,
+            session_profile: None,
         })
     }
 
@@ -317,6 +318,7 @@ impl Form {
             update_content_length: self.update_cl,
             timeout_ms: self.timeout_ms()?,
             dry_run,
+            session_profile: None,
         })
     }
 }

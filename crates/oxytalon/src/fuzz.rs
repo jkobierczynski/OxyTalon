@@ -33,6 +33,12 @@ pub(crate) struct SourceArgs {
     /// `1.1` (default) or `2` (with `--target`).
     #[arg(long, requires = "target")]
     http_version: Option<String>,
+    /// Send with this session profile (`oxytalon session`): its macros run
+    /// as configured (fresh CSRF token, login), its cookie jar and variables
+    /// go into each request after the payloads are placed. (`--session`
+    /// names the replay session to take the request from.)
+    #[arg(long = "session-profile", visible_alias = "profile")]
+    session_profile: Option<String>,
 }
 
 impl SourceArgs {
@@ -553,6 +559,7 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                 update_content_length,
                 baseline,
                 dry_run,
+                session_profile: source.session_profile.clone(),
             };
             let mut j = c.start_fuzz(req).await.map_err(st)?.into_inner();
             if wait_for && !dry_run {
@@ -682,6 +689,7 @@ pub(crate) async fn race(a: RaceArgs, c: &mut Client, out: &Output) -> Result<()
         update_content_length: a.update_content_length,
         timeout_ms: timeout_ms(a.timeout)?,
         dry_run: a.dry_run,
+        session_profile: a.source.session_profile.clone(),
     };
     let job = c.start_race(req).await.map_err(st)?.into_inner();
     if a.dry_run || a.no_wait {

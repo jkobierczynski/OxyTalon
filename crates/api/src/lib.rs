@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode};
 use oxytalon_core::replay::{DiffSide, ReplayEdit, ReplaySendOptions, ReplaySource};
+use oxytalon_core::session::SessionChange;
 use oxytalon_core::{Engine, EventKind, SystemScopeSource};
 use oxytalon_model::{Error, ErrorCode, Origin};
 use tokio::sync::Notify;
@@ -165,6 +166,22 @@ impl Service {
 }
 
 impl Service {
+    /// A session profile change, through the agent policy.
+    async fn session_change(
+        &self,
+        actor: &Origin,
+        profile: String,
+        change: SessionChange,
+    ) -> Result<Response<pb::SessionProfile>, Status> {
+        match self
+            .perform(actor, Action::SessionChange { profile, change })
+            .await?
+        {
+            Outcome::Session(p) => Ok(Response::new(convert::session_to_pb(*p))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     /// Run a sending or state-changing call through the agent policy.
     async fn perform(&self, actor: &Origin, action: Action) -> Result<Outcome, Status> {
         match self
@@ -762,6 +779,7 @@ impl OxyTalon for Service {
             update_content_length: r.update_content_length,
             timeout: (r.timeout_ms != 0).then(|| Duration::from_millis(r.timeout_ms.into())),
             max_bytes: r.max_bytes as usize,
+            session: convert::session_sel_from_pb(r.session_profile),
         };
         let action = Action::ReplaySend {
             session: r.session,
@@ -882,6 +900,83 @@ impl OxyTalon for Service {
         let r = req.into_inner();
         let a = blocking(&self.engine, move |e| e.reject(&actor, r.id, &r.reason)).await?;
         Ok(Response::new(convert::approval_to_pb(a)))
+    }
+
+    async fn list_session_profiles(
+        &self,
+        _req: Request<pb::ListSessionProfilesRequest>,
+    ) -> Result<Response<pb::ListSessionProfilesReply>, Status> {
+        let profiles = blocking(&self.engine, |e| e.list_sessions()).await?;
+        Ok(Response::new(pb::ListSessionProfilesReply {
+            profiles: profiles.into_iter().map(convert::session_to_pb).collect(),
+        }))
+    }
+
+    async fn get_session_profile(
+        &self,
+        req: Request<pb::GetSessionProfileRequest>,
+    ) -> Result<Response<pb::SessionProfile>, Status> {
+        let r = req.into_inner();
+        let p = blocking(&self.engine, move |e| e.get_session(&r.profile)).await?;
+        Ok(Response::new(convert::session_to_pb(p)))
+    }
+
+    async fn create_session_profile(
+        &self,
+        req: Request<pb::CreateSessionProfileRequest>,
+    ) -> Result<Response<pb::SessionProfile>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        self.session_change(&actor, r.name, SessionChange::Create)
+            .await
+    }
+
+    async fn delete_session_profile(
+        &self,
+        req: Request<pb::DeleteSessionProfileRequest>,
+    ) -> Result<Response<pb::SessionProfile>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        self.session_change(&actor, r.profile, SessionChange::Delete)
+            .await
+    }
+
+    async fn update_session_profile(
+        &self,
+        req: Request<pb::UpdateSessionProfileRequest>,
+    ) -> Result<Response<pb::SessionProfile>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let change = convert::session_change_from_pb(r.change).map_err(to_status)?;
+        self.session_change(&actor, r.profile, change).await
+    }
+
+    async fn run_session_macro(
+        &self,
+        req: Request<pb::RunSessionMacroRequest>,
+    ) -> Result<Response<pb::RunSessionMacroReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let action = Action::SessionMacroRun {
+            profile: r.profile,
+            macro_name: r.r#macro,
+            snapshot: None,
+        };
+        match self.perform(&actor, action).await? {
+            Outcome::MacroRun(run) => Ok(Response::new(convert::macro_run_to_pb(*run))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn list_session_flows(
+        &self,
+        req: Request<pb::ListSessionFlowsRequest>,
+    ) -> Result<Response<pb::ListSessionFlowsReply>, Status> {
+        let id = req.into_inner().flow_id;
+        let links = blocking(&self.engine, move |e| e.session_flow_links(id)).await?;
+        Ok(Response::new(pb::ListSessionFlowsReply {
+            links: links.into_iter().map(convert::session_link_to_pb).collect(),
+        }))
     }
 
     async fn start_fuzz(

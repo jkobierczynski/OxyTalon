@@ -195,6 +195,7 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             errors,
             message,
         }),
+        EventKind::SessionChanged { name } => Kind::SessionChanged(pb::SessionChanged { name }),
         EventKind::FindingRaised {
             id,
             check_id,
@@ -479,6 +480,7 @@ pub fn send_result_to_pb(r: ReplaySendResult) -> pb::SendReplayReply {
         session_id: r.session_id,
         flow: Some(flow_summary_to_pb(r.flow)),
         response: r.response.map(message_to_pb),
+        session_flows: r.session_flows,
     }
 }
 
@@ -618,6 +620,16 @@ pub fn approval_to_pb(a: oxytalon_core::agent::Approval) -> pb::Approval {
         }
         .into(),
         cost: a.cost,
+        extra_requests: a
+            .extra_requests
+            .into_iter()
+            .map(|r| pb::ApprovalRequest {
+                label: r.label,
+                target: r.target,
+                request: r.request,
+                request_len: r.request_len,
+            })
+            .collect(),
         summary: a.summary,
         args_json: a.args.to_string(),
         target: a.target,
@@ -823,6 +835,7 @@ pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
             .collect(),
         update_content_length: r.update_content_length,
         baseline: r.baseline,
+        session: session_sel(r.session_profile),
     })
 }
 
@@ -838,6 +851,7 @@ pub fn race_spec_from_pb(r: pb::StartRaceRequest) -> Result<RaceSpec, Error> {
         } else {
             u64::from(r.timeout_ms)
         },
+        session: session_sel(r.session_profile),
     })
 }
 
@@ -1015,5 +1029,203 @@ mod tests {
         assert_eq!(json["data"]["base64"], "/wBhYg==");
         assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(super::base64(b"f"), "Zg==");
+    }
+}
+
+fn session_sel(p: Option<String>) -> Option<oxytalon_core::session::SessionSel> {
+    p.map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .map(oxytalon_core::session::SessionSel::named)
+}
+
+/// A `session_profile` field as a selection (empty means none).
+pub fn session_sel_from_pb(p: Option<String>) -> Option<oxytalon_core::session::SessionSel> {
+    session_sel(p)
+}
+
+pub fn session_rule_to_pb(r: &oxytalon_core::session::SessionRule) -> pb::SessionRule {
+    pb::SessionRule {
+        id: r.id,
+        kind: r.kind.as_str().into(),
+        variable: r.variable.clone(),
+        location: r.location.as_str().into(),
+        name: r.name.clone(),
+        group: r.group,
+        raw: r.raw,
+        enabled: r.enabled,
+        text: r.describe(),
+    }
+}
+
+/// A rule from the wire: typed fields, or a `VAR=LOCATION:NAME` spec in
+/// `text` when `location` is empty. `default_kind` applies when `kind` is empty.
+pub fn session_rule_from_pb(
+    r: pb::SessionRule,
+    default_kind: oxytalon_core::session::SessionRuleKind,
+) -> Result<oxytalon_core::session::SessionRule, Error> {
+    use oxytalon_core::session::{Location, SessionRule, SessionRuleKind};
+    let kind = if r.kind.is_empty() {
+        default_kind
+    } else {
+        SessionRuleKind::parse(&r.kind)?
+    };
+    let mut rule = if r.location.is_empty() {
+        SessionRule::parse_spec(kind, &r.text)?
+    } else {
+        SessionRule {
+            id: 0,
+            enabled: true,
+            kind,
+            variable: r.variable,
+            location: Location::parse(&r.location)?,
+            name: r.name,
+            group: r.group,
+            raw: false,
+        }
+    };
+    rule.raw = r.raw;
+    if r.location.is_empty() && r.group != 0 {
+        rule.group = r.group;
+    }
+    rule.validate()?;
+    Ok(rule)
+}
+
+pub fn session_to_pb(p: oxytalon_core::session::SessionProfile) -> pb::SessionProfile {
+    pb::SessionProfile {
+        id: p.id,
+        name: p.name,
+        rules: p.config.rules.iter().map(session_rule_to_pb).collect(),
+        macros: p
+            .config
+            .macros
+            .iter()
+            .map(|m| pb::SessionMacro {
+                name: m.name.clone(),
+                trigger: m.trigger.text(),
+                steps: m
+                    .steps
+                    .iter()
+                    .map(|s| pb::SessionMacroStep {
+                        target: s.url(),
+                        sni: s.sni.clone(),
+                        http_version: s.http_version.as_str().into(),
+                        request: s.request.clone(),
+                        request_line: s.first_line(),
+                    })
+                    .collect(),
+                extract: m.extract.iter().map(session_rule_to_pb).collect(),
+            })
+            .collect(),
+        track_hosts: p.config.track_hosts,
+        use_jar: p.config.use_jar,
+        cookies: p
+            .state
+            .jar
+            .cookies
+            .into_iter()
+            .map(|c| pb::SessionCookie {
+                name: c.name,
+                value: c.value,
+                domain: c.domain,
+                host_only: c.host_only,
+                path: c.path,
+                secure: c.secure,
+                http_only: c.http_only,
+                expires_ms: c.expires_ms,
+                created_ms: c.created_ms,
+            })
+            .collect(),
+        variables: p
+            .state
+            .vars
+            .into_iter()
+            .map(|(name, v)| pb::SessionVariable {
+                name,
+                value: v.value,
+                updated_ms: v.updated_ms,
+                source: v.source,
+            })
+            .collect(),
+        requests: p.state.requests,
+        created_ms: p.created_ms,
+        updated_ms: p.updated_ms,
+    }
+}
+
+pub fn session_change_from_pb(
+    c: Option<pb::update_session_profile_request::Change>,
+) -> Result<oxytalon_core::session::SessionChange, Error> {
+    use oxytalon_core::session::{SessionChange, SessionRuleKind, Trigger};
+    use pb::update_session_profile_request::Change as C;
+    Ok(match c {
+        None => return Err(Error::invalid("say what to change")),
+        Some(C::AddRule(r)) => SessionChange::AddRule(session_rule_from_pb(r, SessionRuleKind::Extract)?),
+        Some(C::RemoveRule(id)) => SessionChange::RemoveRule(id),
+        Some(C::AddMacro(m)) => SessionChange::AddMacro {
+            name: m.name,
+            trigger: Trigger::parse(if m.trigger.is_empty() { "before" } else { &m.trigger })?,
+            steps: m
+                .steps
+                .into_iter()
+                .map(|s| job_source_from_pb(Some(s)))
+                .collect::<Result<_, _>>()?,
+            extract: m
+                .extract
+                .into_iter()
+                .map(|r| session_rule_from_pb(r, SessionRuleKind::Extract))
+                .collect::<Result<_, _>>()?,
+        },
+        Some(C::RemoveMacro(m)) => SessionChange::RemoveMacro(m),
+        Some(C::ClearJar(true)) => SessionChange::ClearJar,
+        Some(C::ClearJar(false)) => return Err(Error::invalid("clear_jar must be true")),
+        Some(C::SeedJarFromFlow(f)) => SessionChange::SeedJar(f),
+        Some(C::SetVariable(v)) => SessionChange::SetVariable {
+            name: v.name,
+            value: v.value,
+        },
+        Some(C::SetTrackHosts(h)) => SessionChange::SetTracking(h.hosts),
+        Some(C::UseJar(on)) => SessionChange::UseJar(on),
+    })
+}
+
+pub fn macro_run_to_pb(r: oxytalon_core::session::MacroRun) -> pb::RunSessionMacroReply {
+    pb::RunSessionMacroReply {
+        steps: r
+            .steps
+            .into_iter()
+            .map(|s| pb::SessionStepRun {
+                r#macro: s.macro_name,
+                step: s.step,
+                url: s.url,
+                request_line: s.request_line,
+                flow_id: s.flow_id,
+                status: s.status.map(u32::from),
+                error: s.error,
+                refused: s.refused,
+            })
+            .collect(),
+        extracted: r
+            .extracted
+            .into_iter()
+            .map(|e| pb::SessionExtracted {
+                variable: e.variable,
+                value: e.value,
+                rule: e.rule,
+                flow_id: e.flow_id,
+            })
+            .collect(),
+        profile: Some(session_to_pb(r.session)),
+    }
+}
+
+pub fn session_link_to_pb(l: oxytalon_core::session::SessionFlowLink) -> pb::SessionFlowLink {
+    pb::SessionFlowLink {
+        flow_id: l.flow_id,
+        main_flow_id: l.main_flow_id,
+        profile: l.profile,
+        r#macro: l.macro_name,
+        step: l.step,
+        role: l.role,
     }
 }
