@@ -94,6 +94,11 @@ async fn lab() -> (u16, Arc<Lab>) {
                 let body = String::from_utf8_lossy(&buf[head_end..]).into_owned();
                 let line = head.lines().next().unwrap_or_default().to_string();
                 let session = cookie(&head, "session");
+                if line.starts_with("GET /login") {
+                    // A slow login page: concurrent sends' macros overlap
+                    // unless the engine runs them one at a time.
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
                 let (status, set_cookie, text) = if line.starts_with("GET /login") {
                     lab.page_views.fetch_add(1, Ordering::SeqCst);
                     let mut tokens = lab.tokens.lock().unwrap();
