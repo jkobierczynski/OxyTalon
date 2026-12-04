@@ -131,6 +131,8 @@ oxytalon intercept off
 
 Turning intercept off forwards everything held, unchanged; so does stopping the daemon (it waits up to 5 s for those exchanges to finish). A held HTTP/2 stream that its client resets leaves the queue; an HTTP/1.1 client that disconnects is noticed when its message is released. An edited forward changes what was sent, so it is recorded on the flow (original and sent request) and in the audit log as `intercept.forward_edited` with the actor and the flow id; plain forwards and drops are audited as `intercept.forward` and `intercept.drop`. Intercept settings are not saved: every daemon starts with intercept off.
 
+To work on a held request in Replay without releasing it, use **Send to Replay** (Ctrl+R) in the desktop app's Intercept view: it creates a replay session from the bytes in the editor, your edits included, while the request stays held. From the CLI: `oxytalon intercept show 7 --raw > req.txt`, then `oxytalon replay new --target https://host --raw req.txt`.
+
 ### Replay
 
 A replay session holds a target (scheme, host, port, optional SNI override, HTTP version) and a request as raw bytes, plus the history of its sends. HTTP/1.x requests are sent byte for byte: nothing is normalised, so malformed requests, bare LF, duplicate headers and odd spacing reach the target as written. Every send goes through the scope-checked connector (the path, the `Host` header and an SNI override are checked too), is stored as a flow with you as its origin, and is written to the audit log as `replay.send`. An out-of-scope send is refused, recorded and audited, and exits with code 4.

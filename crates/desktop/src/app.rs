@@ -712,6 +712,17 @@ impl App {
         self.backend.get_intercepted(id);
     }
 
+    /// A replay session from the held request, as it is in the editor.
+    fn held_to_replay(&mut self) {
+        let Some(it) = &self.held_item else { return };
+        let url = format!("{}://{}:{}", it.scheme, url_host(&it.host), it.port);
+        self.backend.create_replay_raw(
+            url,
+            self.held_editor.bytes().to_vec(),
+            it.http_version.clone(),
+        );
+    }
+
     fn forward_selected(&mut self, edited: bool) {
         let Some(id) = self.held_selected else { return };
         if self.held_item.is_none() {
@@ -818,6 +829,15 @@ impl App {
                 }
                 if pressed(cmd(Key::D)) {
                     self.drop_selected();
+                }
+                if pressed(cmd(Key::R))
+                    && !self.held_decoded
+                    && self
+                        .held_item
+                        .as_ref()
+                        .is_some_and(|i| i.direction == "request")
+                {
+                    self.held_to_replay();
                 }
             }
             View::Replay => {
@@ -1001,7 +1021,7 @@ impl App {
                      Ctrl+F: focus the filter\n\
                      Ctrl+I: intercept on/off\n\
                      Intercept: Ctrl+Enter forward (edited bytes if changed), \
-                     Ctrl+Shift+Enter forward unchanged, Ctrl+D drop\n\
+                     Ctrl+Shift+Enter forward unchanged, Ctrl+D drop, Ctrl+R send to Replay\n\
                      Replay: Ctrl+Enter send, Ctrl+S save\n\
                      History: Up/Down select, Ctrl+R send to Replay\n\
                      Agent: Ctrl+Enter approve, Ctrl+D reject, Ctrl+R reason\n\
@@ -1921,6 +1941,22 @@ impl App {
             {
                 self.drop_selected();
             }
+            ui.separator();
+            let is_request = self
+                .held_item
+                .as_ref()
+                .is_some_and(|i| i.direction == "request");
+            if ui
+                .add_enabled(
+                    ready && is_request && !self.held_decoded,
+                    egui::Button::new("Send to Replay"),
+                )
+                .on_hover_text("Create a Replay session from the bytes in the editor, your edits included (Ctrl+R). The held request stays held: forward or drop it as usual.")
+                .on_disabled_hover_text("Only for held requests, and with Decoded off (the replay sends exactly these bytes)")
+                .clicked()
+            {
+                self.held_to_replay();
+            }
             if modified {
                 ui.label(RichText::new("edited: plain Forward discards the edits").color(AMBER));
             }
@@ -2432,6 +2468,15 @@ impl eframe::App for App {
                 self.backend.query(req);
             }
         }
+    }
+}
+
+/// A host for a URL: IPv6 literals in brackets.
+fn url_host(host: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
     }
 }
 

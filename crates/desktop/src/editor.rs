@@ -12,6 +12,51 @@ use egui::{Align2, Color32, FontId, Key, Rect, Sense, Stroke, TextFormat, Vec2};
 use crate::bytes::{self, ByteBuffer};
 
 pub const MARKER: Color32 = Color32::from_rgb(255, 150, 60);
+/// Fuzzer insertion-point markers (`§`).
+pub const SIGN: Color32 = Color32::from_rgb(90, 200, 120);
+
+/// How a run of the editor's text is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run {
+    Plain = 0,
+    /// A byte shown as a symbol (control character, DEL, byte >= 0x80).
+    Marker = 1,
+    /// The first byte of a `§` pair, drawn as `§`.
+    Sign = 2,
+    /// The second byte of a `§` pair, drawn as nothing.
+    Hidden = 3,
+}
+
+/// Split the editor's canonical text (one character per byte) into runs to
+/// draw. With `section_signs`, each C2 A7 pair (UTF-8 `§`) becomes a `§`
+/// and a hidden character, so the drawn text keeps one character per byte
+/// and the cursor positions stay right.
+fn display_runs(text: &str, section_signs: bool) -> Vec<(Run, String)> {
+    const C2: char = '\u{28C2}';
+    const A7: char = '\u{28A7}';
+    let chars: Vec<char> = text.chars().collect();
+    let mut runs: Vec<(Run, String)> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let pieces: &[(Run, char)] = if section_signs && c == C2 && chars.get(i + 1) == Some(&A7) {
+            i += 1;
+            &[(Run::Sign, '§'), (Run::Hidden, A7)]
+        } else if bytes::is_marker(c) {
+            &[(Run::Marker, c)]
+        } else {
+            &[(Run::Plain, c)]
+        };
+        for &(kind, ch) in pieces {
+            match runs.last_mut() {
+                Some((k, s)) if *k == kind => s.push(ch),
+                _ => runs.push((kind, ch.to_string())),
+            }
+        }
+        i += 1;
+    }
+    runs
+}
 const HEX_LINE_H: f32 = 18.0;
 /// Text font size; also used by the hex pane.
 const FONT: f32 = 13.0;
@@ -30,6 +75,11 @@ pub struct ByteEditor {
     /// Enter types CR LF (raw HTTP/1 heads want CRLF).
     pub enter_crlf: bool,
     pub wrap: bool,
+    /// Draw each `§` (the UTF-8 bytes C2 A7, the fuzzer's insertion-point
+    /// marker) as one highlighted `§` instead of its two byte symbols. Only
+    /// the drawing changes: the bytes, the cursor (still one step per byte)
+    /// and the hex pane stay exact.
+    pub section_signs: bool,
 }
 
 impl ByteEditor {
@@ -45,7 +95,14 @@ impl ByteEditor {
             hex_anchor: 0,
             enter_crlf: true,
             wrap: true,
+            section_signs: false,
         }
+    }
+
+    /// Draw `§` markers as one symbol (see [`ByteEditor::section_signs`]).
+    pub fn with_section_signs(mut self) -> Self {
+        self.section_signs = true;
+        self
     }
 
     /// Load new bytes; they become the "unmodified" reference.
@@ -202,6 +259,7 @@ impl ByteEditor {
             self.push_cursor = false;
         }
         let wrap = self.wrap;
+        let section_signs = self.section_signs;
         // Colour the byte markers; everything else is plain monospace.
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
             let mut job = LayoutJob::default();
@@ -209,21 +267,19 @@ impl ByteEditor {
                 job.wrap.max_width = wrap_width;
             }
             let font = FontId::monospace(FONT);
-            let plain = TextFormat::simple(font.clone(), ui.visuals().text_color());
-            let marker = TextFormat::simple(font, MARKER);
-            let s = buf.as_str();
-            let mut start = 0;
-            let mut last_marker = false;
-            for (i, c) in s.char_indices() {
-                let m = bytes::is_marker(c);
-                if m != last_marker && i > start {
-                    let f = if last_marker { &marker } else { &plain };
-                    job.append(&s[start..i], 0.0, f.clone());
-                    start = i;
-                }
-                last_marker = m;
+            let formats = [
+                TextFormat::simple(font.clone(), ui.visuals().text_color()),
+                TextFormat::simple(font.clone(), MARKER),
+                TextFormat {
+                    background: SIGN.gamma_multiply(0.25),
+                    ..TextFormat::simple(font, SIGN)
+                },
+                // The second byte of a `§`: nearly no width, not visible.
+                TextFormat::simple(FontId::monospace(1.0), Color32::TRANSPARENT),
+            ];
+            for (kind, run) in display_runs(buf.as_str(), section_signs) {
+                job.append(&run, 0.0, formats[kind as usize].clone());
             }
-            job.append(&s[start..], 0.0, if last_marker { marker } else { plain });
             ui.fonts_mut(|f| f.layout_job(job))
         };
         let mut changed = false;
@@ -564,6 +620,42 @@ pub fn hex_string(b: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section_signs_keep_one_character_per_byte() {
+        let text = bytes::encode("a=\u{a7}x\u{a7}&\r\n".as_bytes());
+        let runs = display_runs(&text, true);
+        let drawn: String = runs.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(drawn.chars().count(), text.chars().count());
+        let kinds: Vec<Run> = runs.iter().map(|(k, _)| *k).collect();
+        assert_eq!(
+            kinds,
+            [
+                Run::Plain,
+                Run::Sign,
+                Run::Hidden,
+                Run::Plain,
+                Run::Sign,
+                Run::Hidden,
+                Run::Plain,
+                Run::Marker,
+                Run::Plain
+            ]
+        );
+        // Off: every byte keeps its own symbol.
+        assert!(
+            display_runs(&text, false)
+                .iter()
+                .all(|(k, _)| *k != Run::Sign)
+        );
+        // A lone C2 is not a marker pair.
+        let lone = bytes::encode(&[0xc2, b'x']);
+        assert!(
+            display_runs(&lone, true)
+                .iter()
+                .all(|(k, _)| *k != Run::Sign)
+        );
+    }
 
     #[test]
     fn editor_tracks_modification() {
