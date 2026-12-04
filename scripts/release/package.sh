@@ -19,6 +19,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 STAGE="$WORK/$NAME"
 mkdir -p "$STAGE" "$OUT"
+OUT=$(cd "$OUT" && pwd)
 
 case "$PLATFORM" in
   windows-*)
@@ -154,11 +155,12 @@ chmod -R u=rwX,go=rX "$STAGE"
 ARCHIVE="$OUT/$NAME.$EXT"
 case "$PLATFORM" in
   windows-*)
-    # Windows paths for 7-Zip (Git Bash converts these arguments).
-    (cd "$WORK" && 7z a -tzip -mx=9 "$(cd "$OUT" && pwd)/$NAME.zip" "$NAME" >/dev/null)
+    # Git Bash converts the path arguments to Windows paths for 7-Zip.
+    (cd "$WORK" && 7z a -tzip -mx=9 "$ARCHIVE" "$NAME" >/dev/null)
     ;;
   *)
     tar -C "$WORK" -czf "$ARCHIVE" "$NAME"
     ;;
 esac
+test -s "$ARCHIVE"
 echo "$ARCHIVE"
