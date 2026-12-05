@@ -128,15 +128,30 @@ fn human_connections(conns: &[pb::WsConnection]) -> String {
     lines.join("\n")
 }
 
-/// A payload as one line of text: printable text as is, other bytes escaped.
-fn one_line(bytes: &[u8]) -> String {
+/// Bytes as hex pairs.
+fn hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A payload on one line: binary messages (and text that is not UTF-8) as
+/// hex, text as is with only control characters escaped.
+fn one_line(opcode: &str, bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
-        Ok(s) => s.chars().flat_map(char::escape_debug).collect(),
-        Err(_) => bytes
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<Vec<_>>()
-            .join(" "),
+        Ok(s) if opcode != "binary" => s
+            .chars()
+            .map(|c| match c {
+                '\n' => "\\n".to_string(),
+                '\r' => "\\r".to_string(),
+                '\t' => "\\t".to_string(),
+                c if c.is_control() => format!("\\x{:02x}", c as u32),
+                c => c.to_string(),
+            })
+            .collect(),
+        _ => hex(bytes),
     }
 }
 
@@ -159,12 +174,12 @@ fn human_messages(msgs: &[pb::WsMessage], t0: i64, full: bool, footer: bool) -> 
         let body = if m.opcode == "close" && m.payload.len() >= 2 {
             let code = u16::from_be_bytes([m.payload[0], m.payload[1]]);
             format!("code {code} {}", String::from_utf8_lossy(&m.payload[2..]))
-        } else if full && std::str::from_utf8(&m.payload).is_ok() {
+        } else if full && m.opcode != "binary" && std::str::from_utf8(&m.payload).is_ok() {
             String::from_utf8_lossy(&m.payload).into_owned()
         } else if full {
-            one_line(&m.payload)
+            one_line(&m.opcode, &m.payload)
         } else {
-            clip(&one_line(&m.payload), 160)
+            clip(&one_line(&m.opcode, &m.payload), 160)
         };
         let mut note = String::new();
         if m.truncated {

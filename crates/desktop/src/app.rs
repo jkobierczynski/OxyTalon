@@ -25,6 +25,7 @@ pub mod fuzzer;
 mod scope;
 mod sessions;
 mod sitemap;
+mod websockets;
 
 const ROW_H: f32 = 20.0;
 const RED: Color32 = Color32::from_rgb(235, 90, 80);
@@ -44,6 +45,7 @@ pub enum View {
     SiteMap,
     Decoder,
     Sessions,
+    WebSockets,
 }
 
 impl View {
@@ -59,6 +61,7 @@ impl View {
             "sitemap" | "site-map" => View::SiteMap,
             "decoder" => View::Decoder,
             "sessions" => View::Sessions,
+            "websockets" | "ws" => View::WebSockets,
             _ => return None,
         })
     }
@@ -245,6 +248,7 @@ pub struct App {
     sitemap: sitemap::SiteMapUi,
     active: active::ActiveUi,
     decoder: decoder::DecoderUi,
+    ws: websockets::WsUi,
 }
 
 impl App {
@@ -325,6 +329,7 @@ impl App {
             sitemap: sitemap::SiteMapUi::default(),
             active: active::ActiveUi::default(),
             decoder: decoder::DecoderUi::default(),
+            ws: websockets::WsUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -409,6 +414,7 @@ impl App {
         self.scope = scope::ScopeUi::default();
         self.sitemap_reset();
         self.profiles = sessions::SessionsUi::default();
+        self.ws = websockets::WsUi::default();
         self.replay_profile.clear();
     }
 
@@ -723,6 +729,7 @@ impl App {
             | Reply::SessionSaved(_)
             | Reply::SessionDeleted(_)
             | Reply::MacroRun(_)) => self.sessions_reply(r),
+            r @ (Reply::WsConnections(_) | Reply::WsMessages(..)) => self.ws_reply(r),
         }
     }
 
@@ -946,7 +953,7 @@ impl App {
             View::Project => {}
             View::Agent => self.agent_shortcuts(ctx),
             View::Findings => self.findings_shortcuts(ctx),
-            View::Fuzzer | View::SiteMap | View::Decoder | View::Sessions => {}
+            View::Fuzzer | View::SiteMap | View::Decoder | View::Sessions | View::WebSockets => {}
         }
     }
 
@@ -996,6 +1003,8 @@ impl App {
                 },
             )
             .on_hover_text("Session profiles: cookie jar, CSRF tokens, macros (Ctrl+0)");
+            ui.selectable_value(&mut self.view, View::WebSockets, "WebSockets")
+                .on_hover_text("WebSocket connections and their messages");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (color, text) = match &self.conn {
                     ConnState::Idle => (Color32::GRAY, "no project".to_string()),
@@ -2556,6 +2565,7 @@ impl eframe::App for App {
         self.findings_tick(&ctx);
         self.sitemap_tick(&ctx);
         self.sessions_tick();
+        self.ws_tick(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -2569,6 +2579,7 @@ impl eframe::App for App {
             View::SiteMap => self.sitemap_view(ui),
             View::Decoder => self.decoder_view(ui),
             View::Sessions => self.sessions_view(ui),
+            View::WebSockets => self.websockets_view(ui),
         });
         self.decoder_pickup();
         self.active_dialog(&ctx);
