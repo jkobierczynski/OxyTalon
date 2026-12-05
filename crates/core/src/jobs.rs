@@ -38,7 +38,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
 use crate::active::{
-    ActiveProbe, ActiveShared, ActiveSpec, PreparedActive, response_from_flow, target_for,
+    ActiveProbe, ActiveShared, ActiveSpec, PreparedActive, RuleOast, response_from_flow, target_for,
 };
 use crate::replay::{ReplaySource, target_of};
 use crate::session::{SessionSel, SessionUse};
@@ -1447,6 +1447,37 @@ async fn run_race(
     t.finish(&live, false, failure);
 }
 
+/// A probe whose callback may land after the rule that sent its payload has
+/// finished, with everything needed to record the finding when it does.
+struct OobWatch {
+    probe: oxytalon_active::oast::OastProbe,
+    finding: oxytalon_active::Finding,
+    target: crate::active::ActiveTarget,
+    rule_id: &'static str,
+}
+
+/// How many times the end-of-scan sweep polls each outstanding probe, and how
+/// long it waits between polls: about 6 s for a late callback to arrive.
+const OOB_SWEEP_ROUNDS: usize = 4;
+const OOB_SWEEP_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Fold the received callbacks into the finding: note which protocols called
+/// back. The raw callback bytes are untrusted and deliberately not included.
+fn oob_finding(
+    mut finding: oxytalon_active::Finding,
+    hits: &[oxytalon_active::oast::OastHit],
+) -> oxytalon_active::Finding {
+    let mut kinds: Vec<&str> = hits.iter().map(|h| h.kind.as_str()).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let note = format!("out-of-band callback received ({})", kinds.join(", "));
+    finding.other_info = Some(match finding.other_info.take() {
+        Some(s) if !s.is_empty() => format!("{s} {note}"),
+        _ => note,
+    });
+    finding
+}
+
 async fn run_active(
     engine: Arc<Engine>,
     id: i64,
@@ -1479,6 +1510,20 @@ async fn run_active(
         .limits
         .max_duration_ms
         .map(|ms| Instant::now() + Duration::from_millis(ms));
+    // Start OAST only when a rule in this scan needs out-of-band callbacks and
+    // the project has it configured. A start failure is logged, not fatal: the
+    // out-of-band rules then skip their checks.
+    let oast = if prep.rules.iter().any(|r| r.needs_oast()) {
+        match engine.oast().await {
+            Ok(backend) => backend.map(|b| Arc::new(RuleOast::new(b))),
+            Err(e) => {
+                tracing::warn!(error = %e.message, "active scan: OAST unavailable, skipping out-of-band checks");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let shared = Arc::new(ActiveShared {
         engine: engine.clone(),
         limiter: tokio::sync::Mutex::new(RateLimiter::new(spec.limits.rate_per_s, 1)),
@@ -1492,10 +1537,14 @@ async fn run_active(
         stopped: AtomicBool::new(false),
         opts,
         session: session.clone(),
+        oast: oast.clone(),
     });
     let prep = Arc::new(prep);
     let spec = Arc::new(spec);
     let result_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    // Probes to sweep for late out-of-band callbacks once the scan's units
+    // finish. Empty unless an out-of-band rule registered a watch.
+    let oob: Arc<Mutex<Vec<OobWatch>>> = Arc::new(Mutex::new(Vec::new()));
 
     // One baseline exchange per target (direct, scope-checked).
     let mut baselines: Vec<Option<oxytalon_active::Response>> =
@@ -1573,7 +1622,7 @@ async fn run_active(
             p = sem.clone().acquire_owned() => p.expect("the semaphore stays open"),
             _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }
         };
-        let (engine, prep, spec, shared, baselines, t, result_seq, done, new_findings, actor) = (
+        let (engine, prep, spec, shared, baselines, t, result_seq, done, new_findings, actor, oob) = (
             engine.clone(),
             prep.clone(),
             spec.clone(),
@@ -1584,6 +1633,7 @@ async fn run_active(
             done.clone(),
             new_findings.clone(),
             live.actor.clone(),
+            oob.clone(),
         );
         set.spawn(async move {
             let _permit = permit;
@@ -1599,7 +1649,11 @@ async fn run_active(
                 host: tgt.target.host.clone(),
                 buffer: Mutex::new(Vec::new()),
             };
-            let findings = {
+            let (findings, watches) = {
+                let oast = shared
+                    .oast
+                    .as_deref()
+                    .map(|r| r as &dyn oxytalon_active::oast::Oast);
                 let cx = oxytalon_active::Cx::new(
                     &probe,
                     tgt.request.clone(),
@@ -1607,10 +1661,22 @@ async fn run_active(
                     point,
                     eff.strength,
                     eff.threshold,
-                );
+                )
+                .with_oast(oast);
                 rule.scan(&cx).await;
-                cx.take_findings()
+                (cx.take_findings(), cx.take_oob_watches())
             };
+            if !watches.is_empty() {
+                let mut g = oob.lock().unwrap_or_else(|p| p.into_inner());
+                for (probe, finding) in watches {
+                    g.push(OobWatch {
+                        probe,
+                        finding,
+                        target: tgt.clone(),
+                        rule_id,
+                    });
+                }
+            }
             let buffer =
                 std::mem::take(&mut *probe.buffer.lock().unwrap_or_else(|p| p.into_inner()));
             if !findings.is_empty() || record_all {
@@ -1647,8 +1713,85 @@ async fn run_active(
             _ = cancelled(ctl.clone()), if !was_cancelled => was_cancelled = true,
         }
     }
+    // Sweep for out-of-band callbacks that land after a rule finished sending.
+    if !was_cancelled && let Some(oast) = &oast {
+        let pending = std::mem::take(&mut *oob.lock().unwrap_or_else(|p| p.into_inner()));
+        sweep_oob(
+            &engine,
+            id,
+            &live.actor,
+            oast.as_ref(),
+            pending,
+            &result_seq,
+            &new_findings,
+            &mut ctl,
+        )
+        .await;
+    }
     update_active_progress(&t, &shared, &done, &new_findings);
     t.finish(&live, was_cancelled, None);
+}
+
+/// Poll each outstanding probe a few times and record a finding for every one
+/// that got a callback. A callback can arrive after the rule that sent the
+/// payload has finished, so this runs once the scan's units are done.
+#[allow(clippy::too_many_arguments)]
+async fn sweep_oob(
+    engine: &Arc<Engine>,
+    id: i64,
+    actor: &Origin,
+    oast: &RuleOast,
+    mut pending: Vec<OobWatch>,
+    result_seq: &Arc<std::sync::atomic::AtomicU64>,
+    new_findings: &Arc<std::sync::atomic::AtomicU64>,
+    ctl: &mut watch::Receiver<Control>,
+) {
+    use oxytalon_active::oast::Oast as _;
+    if pending.is_empty() {
+        return;
+    }
+    for round in 0..OOB_SWEEP_ROUNDS {
+        if round > 0 {
+            tokio::select! {
+                _ = tokio::time::sleep(OOB_SWEEP_INTERVAL) => {}
+                _ = cancelled(ctl.clone()) => return,
+            }
+        }
+        let mut still = Vec::new();
+        for w in pending {
+            let hits = oast.poll(&w.probe).await.unwrap_or_default();
+            if hits.is_empty() {
+                still.push(w);
+                continue;
+            }
+            let finding = oob_finding(w.finding, &hits);
+            let engine = engine.clone();
+            let actor = actor.clone();
+            let target = w.target;
+            let rule_id = w.rule_id;
+            let result_seq = result_seq.clone();
+            let recorded = tokio::task::spawn_blocking(move || {
+                engine.record_active_unit(
+                    id,
+                    &actor,
+                    &target,
+                    Vec::new(),
+                    rule_id,
+                    vec![finding],
+                    false,
+                    &result_seq,
+                )
+            })
+            .await;
+            if let Ok(Ok(n)) = recorded {
+                new_findings.fetch_add(n, Ordering::SeqCst);
+            }
+        }
+        pending = still;
+        if pending.is_empty() {
+            return;
+        }
+    }
 }
 
 fn stop_message(shared: &ActiveShared) -> Option<String> {
@@ -1680,4 +1823,58 @@ fn update_active_progress(
         }));
     }
     t.flush(false);
+}
+
+#[cfg(test)]
+mod oob_tests {
+    use super::oob_finding;
+    use oxytalon_active::oast::{OastHit, OastHitKind};
+    use oxytalon_active::rule::AlertDef;
+    use oxytalon_model::{Confidence, Severity};
+
+    static ALERT: AlertDef = AlertDef {
+        alert_ref: "test",
+        name: "Test",
+        severity: Severity::High,
+        confidence: Confidence::High,
+        cwe: 0,
+        wasc: 0,
+        description: "",
+        solution: "",
+        references: &[],
+    };
+
+    fn hit(kind: OastHitKind) -> OastHit {
+        OastHit {
+            kind,
+            remote_addr: None,
+        }
+    }
+
+    #[test]
+    fn notes_the_callback_protocols_sorted_and_unique() {
+        let f = oob_finding(
+            ALERT.raise(None, "evidence"),
+            &[
+                hit(OastHitKind::Http),
+                hit(OastHitKind::Dns),
+                hit(OastHitKind::Dns),
+            ],
+        );
+        assert_eq!(
+            f.other_info.as_deref(),
+            Some("out-of-band callback received (dns, http)")
+        );
+    }
+
+    #[test]
+    fn keeps_existing_other_info() {
+        let base = ALERT
+            .raise(None, "evidence")
+            .other_info("sent to http://x.oast");
+        let f = oob_finding(base, &[hit(OastHitKind::Http)]);
+        let info = f.other_info.unwrap();
+        assert!(info.starts_with("sent to http://x.oast"));
+        assert!(info.ends_with("out-of-band callback received (http)"));
+    }
 }

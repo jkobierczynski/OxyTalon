@@ -471,7 +471,7 @@ The desktop app has **Active scan…** on a flow in History (button and context 
 
 ### Out-of-band testing (OAST)
 
-Blind vulnerabilities (SSRF, blind XXE, out-of-band command, SQL or template injection) show up as a callback: the payload makes the target contact a URL we watch. OAST is **off** for every project until you choose a provider. This release builds the core (callback URLs, polling, `oast` commands); the rules that use it, and the Nuclei templates that need interactsh, come next.
+Blind vulnerabilities (SSRF, blind XXE, out-of-band command, SQL or template injection) show up as a callback: the payload makes the target contact a URL we watch. OAST is **off** for every project until you choose a provider. The core (callback URLs, polling, `oast` commands) and the active-scan wiring are in place: a rule mints a probe, sends it, and the scan sweeps for callbacks that land after the rule finishes. The out-of-band rules that use it, and the Nuclei templates that need interactsh, come next.
 
 ```sh
 oxytalon oast configure --provider interactsh                        # ProjectDiscovery's public servers (oast.fun, oast.pro, ...)

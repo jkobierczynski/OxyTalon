@@ -256,6 +256,66 @@ pub(crate) struct ActiveShared {
     /// When set, every probe goes through this session profile (cookies,
     /// variables and due macros), so the scan can be authenticated.
     pub session: Option<std::sync::Arc<crate::session::SessionUse>>,
+    /// The out-of-band callback backend handed to rules that need it, started
+    /// only when a rule in the scan asks for OAST and the project has it on.
+    pub oast: Option<std::sync::Arc<RuleOast>>,
+}
+
+/// Adapts the daemon's OAST backend to the active crate's I/O-free
+/// [`av::oast::Oast`] shape. Stateless: an [`av::oast::OastProbe`] carries the
+/// id, url and host, so it reconstructs the backend probe to poll.
+pub(crate) struct RuleOast {
+    backend: std::sync::Arc<dyn oxytalon_oast::Oast>,
+}
+
+impl RuleOast {
+    pub fn new(backend: std::sync::Arc<dyn oxytalon_oast::Oast>) -> Self {
+        Self { backend }
+    }
+}
+
+fn backend_probe(p: &av::oast::OastProbe) -> oxytalon_oast::Probe {
+    oxytalon_oast::Probe {
+        id: p.id.clone(),
+        url: p.url.clone(),
+        host: p.host.clone(),
+    }
+}
+
+impl av::oast::Oast for RuleOast {
+    fn register(&self) -> av::probe::BoxFuture<'_, Result<av::oast::OastProbe, String>> {
+        Box::pin(async move {
+            let p = self.backend.register().await.map_err(|e| e.message)?;
+            Ok(av::oast::OastProbe {
+                host_carries_id: p.host_carries_id(),
+                id: p.id,
+                url: p.url,
+                host: p.host,
+            })
+        })
+    }
+
+    fn poll<'a>(
+        &'a self,
+        probe: &'a av::oast::OastProbe,
+    ) -> av::probe::BoxFuture<'a, Result<Vec<av::oast::OastHit>, String>> {
+        Box::pin(async move {
+            let backend = backend_probe(probe);
+            let hits = self.backend.poll(&backend).await.map_err(|e| e.message)?;
+            Ok(hits
+                .into_iter()
+                .map(|i| av::oast::OastHit {
+                    kind: match i.kind {
+                        oxytalon_oast::InteractionKind::Http => av::oast::OastHitKind::Http,
+                        oxytalon_oast::InteractionKind::Dns => av::oast::OastHitKind::Dns,
+                        oxytalon_oast::InteractionKind::Smtp => av::oast::OastHitKind::Smtp,
+                        oxytalon_oast::InteractionKind::Other(s) => av::oast::OastHitKind::Other(s),
+                    },
+                    remote_addr: Some(i.remote_addr).filter(|s| !s.is_empty()),
+                })
+                .collect())
+        })
+    }
 }
 
 impl ActiveShared {
@@ -875,5 +935,77 @@ mod tests {
             "{}",
             r.issue.evidence.excerpt
         );
+    }
+}
+
+#[cfg(test)]
+mod oast_adapter_tests {
+    use super::RuleOast;
+    use oxytalon_active::oast::{Oast as _, OastHitKind};
+    use oxytalon_oast::{
+        BoxFuture, Interaction, InteractionKind, Oast as BackendOast, Probe, Provider,
+    };
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    /// A fake backend: one probe, and a poll that returns one interaction of a
+    /// chosen protocol so the adapter's kind mapping can be checked.
+    struct FakeBackend {
+        protocol: &'static str,
+    }
+
+    impl BackendOast for FakeBackend {
+        fn register(&self) -> BoxFuture<'_, oxytalon_oast::Result<Probe>> {
+            Box::pin(async {
+                Ok(Probe {
+                    id: "deadbeef".into(),
+                    url: "http://deadbeef.oast.test".into(),
+                    host: "deadbeef.oast.test".into(),
+                })
+            })
+        }
+        fn poll<'a>(
+            &'a self,
+            _probe: &'a Probe,
+        ) -> BoxFuture<'a, oxytalon_oast::Result<Vec<Interaction>>> {
+            let kind = InteractionKind::parse(self.protocol);
+            Box::pin(async move {
+                Ok(vec![Interaction {
+                    kind,
+                    remote_addr: "203.0.113.5".into(),
+                    at: SystemTime::now(),
+                    raw: "ignored".into(),
+                }])
+            })
+        }
+        fn provider(&self) -> &str {
+            "fake"
+        }
+        fn kind(&self) -> Provider {
+            Provider::Interactsh
+        }
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn adapts_register_and_maps_the_hit_kind() {
+        let adapter = RuleOast::new(Arc::new(FakeBackend { protocol: "dns" }));
+        let probe = adapter.register().await.unwrap();
+        assert_eq!(probe.id, "deadbeef");
+        assert!(probe.host_carries_id, "host contains the id");
+        let hits = adapter.poll(&probe).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].kind, OastHitKind::Dns);
+        assert_eq!(hits[0].remote_addr.as_deref(), Some("203.0.113.5"));
+    }
+
+    #[tokio::test]
+    async fn maps_an_unknown_protocol_to_other() {
+        let adapter = RuleOast::new(Arc::new(FakeBackend { protocol: "ldap" }));
+        let probe = adapter.register().await.unwrap();
+        let hits = adapter.poll(&probe).await.unwrap();
+        assert_eq!(hits[0].kind, OastHitKind::Other("ldap".into()));
     }
 }
