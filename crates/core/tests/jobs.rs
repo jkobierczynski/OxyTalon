@@ -424,7 +424,10 @@ async fn cancel_stops_promptly_and_nothing_follows() {
     let done = wait_done(&engine, job.id).await;
     let took = t.elapsed();
     eprintln!("cancel took {took:?}");
-    assert!(took < Duration::from_millis(500), "{took:?}");
+    // The slow origin answers after 2 s: well under that means the cancel
+    // did not wait for the requests in flight. (500 ms was too tight for a
+    // busy Windows runner.)
+    assert!(took < Duration::from_millis(1000), "{took:?}");
     assert_eq!(done.state, "cancelled");
     let n = seen.lock().unwrap().len();
     tokio::time::sleep(Duration::from_millis(300)).await;
