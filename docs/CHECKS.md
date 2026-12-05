@@ -123,6 +123,7 @@ The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBet
 | `active/soap-xml-injection` | 90029 | 91 | 0 | injection | high, low | no | Changes an XML/SOAP value and injects XML tags into it, reporting when the server parses the injected XML (the changed value reflected, or an XML/SOAP error) rather than treating it as text. |
 | `active/crlf-injection` | 40003 | 113 | 25 | injection | medium | no | Injects carriage-return/line-feed sequences with an extra header (and a cookie) into the value and reports when the injected header appears in the response (HTTP response splitting / header injection). |
 | `active/external-redirect` | 20019 | 601 | 38 | misconfiguration | high | no | Injects an off-site URL (several forms) into the value and reports when the response redirects there via a Location or Refresh header, a meta refresh, or a JavaScript location assignment. |
+| `active/ssrf` | 40046 | 918 | 20 | injection | high | no | Out-of-band: puts a unique callback URL (from the project's OAST backend) into a parameter; a callback from the server is proof the parameter drives a server-side request. Each insertion point gets its own URL, so a callback names the parameter. Needs OAST configured (`oxytalon oast configure`); does nothing without it. A late callback is caught by the scan's end-of-scan sweep. |
 | `active/remote-file-include` | 7 | 98 | 5 | injection | high | no | Injects a URL to `www.google.com` (ZAP's in-band form) as the value and reports when the fetched page's title appears in the response, meaning the server fetched the remote file. |
 | `active/parameter-tamper` | 40008 | 472 | 20 | injection | medium | no | Sends empty and odd values and a request with the parameter removed, and reports a Java stack trace or a database/VBScript error page that the normal response does not have. |
 | `active/format-string` | 30002 | 134 | 6 | injection | medium | no | Sends C format-string specifiers (`%n%s…`, Microsoft `%N!s`) and reports a 500 that harmless controls of the same length do not provoke, indicating the value reaches a format function. |
@@ -177,7 +178,6 @@ The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBet
 | 40013 (SessionFixationScanRule) | ascanrulesBeta | Needs a logged-in scan session (login configuration) the active engine lacks. |
 | 43 (SourceCodeDisclosureFileInclusionScanRule) | ascanrulesBeta | Source disclosure via local file inclusion; not ported yet. |
 | 10045 (SourceCodeDisclosureWebInfScanRule) | ascanrules | WEB-INF Java class/source disclosure and decompile; not ported yet. |
-| 40046 (SsrfScanRule) | ascanrulesBeta | Server-side request forgery needs an out-of-band (OAST) listener; out of scope. |
 | 40047 (Text4ShellScanRule) | ascanrulesBeta | Text4Shell needs an out-of-band (OAST) listener; out of scope. |
 | 40023 (UsernameEnumerationScanRule) | ascanrulesBeta | Needs a login form and a known/unknown user pair (auth configuration) the active engine lacks. |
 | 90030 (WSDLFilePassiveScanRule) | soap | Passive WSDL file disclosure rule, outside the active-scan scope ported here. |

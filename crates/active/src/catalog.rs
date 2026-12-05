@@ -116,6 +116,10 @@ const DOCS: &[(&str, &str)] = &[
         "Injects an off-site URL (several forms) into the value and reports when the response redirects there via a Location or Refresh header, a meta refresh, or a JavaScript location assignment.",
     ),
     (
+        "active/ssrf",
+        "Out-of-band: puts a unique callback URL (from the project's OAST backend) into a parameter; a callback from the server is proof the parameter drives a server-side request. Each insertion point gets its own URL, so a callback names the parameter. Needs OAST configured (`oxytalon oast configure`); does nothing without it. A late callback is caught by the scan's end-of-scan sweep.",
+    ),
+    (
         "active/remote-file-include",
         "Injects a URL to `www.google.com` (ZAP's in-band form) as the value and reports when the fetched page's title appears in the response, meaning the server fetched the remote file.",
     ),

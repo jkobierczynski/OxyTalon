@@ -49,6 +49,7 @@ pub fn all() -> Vec<Box<dyn ActiveRule>> {
         Box::new(injection::soap_xml::SoapXmlInjection),
         Box::new(injection::crlf::CrlfInjection),
         Box::new(params::external_redirect::ExternalRedirect),
+        Box::new(params::ssrf::Ssrf),
         Box::new(params::remote_file_include::RemoteFileInclude),
         Box::new(params::parameter_tamper::ParameterTamper),
         Box::new(params::format_string::FormatString),

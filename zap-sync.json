@@ -1334,6 +1334,21 @@
       ]
     },
     {
+      "class": "SsrfScanRule",
+      "addon": "ascanrulesBeta",
+      "plugin_id": 40046,
+      "check": "active/ssrf",
+      "upstream": [
+        "addOns/ascanrulesBeta/src/main/java/org/zaproxy/zap/extension/ascanrulesBeta/SsrfScanRule.java"
+      ],
+      "messages": [
+        "ascanrulesBeta.ssrf."
+      ],
+      "ours": [
+        "crates/active/src/rules/params/ssrf.rs"
+      ]
+    },
+    {
       "class": "RemoteFileIncludeScanRule",
       "addon": "ascanrules",
       "plugin_id": 7,
@@ -1938,11 +1953,6 @@
       "addon": "ascanrulesBeta",
       "plugin_id": 43,
       "reason": "Source disclosure via local file inclusion; not ported yet."
-    },
-    "SsrfScanRule": {
-      "addon": "ascanrulesBeta",
-      "plugin_id": 40046,
-      "reason": "Server-side request forgery needs an out-of-band (OAST) listener; out of scope."
     },
     "Text4ShellScanRule": {
       "addon": "ascanrulesBeta",
