@@ -11,6 +11,7 @@ publish.workspace = true
 oxytalon-checks.workspace = true
 oxytalon-fuzz.workspace = true
 oxytalon-http.workspace = true
+oxytalon-import.workspace = true
 oxytalon-model.workspace = true
 oxytalon-net.workspace = true
 oxytalon-oast.workspace = true

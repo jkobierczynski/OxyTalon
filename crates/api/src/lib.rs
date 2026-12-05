@@ -1202,6 +1202,49 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn import_api(
+        &self,
+        req: Request<pb::ImportApiRequest>,
+    ) -> Result<Response<pb::ImportApiReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let spec = oxytalon_core::import::ImportSpec {
+            data: r.data,
+            name: r.name,
+            base_url: r.base_url,
+            include_unsafe: r.include_unsafe,
+            dry_run: r.dry_run,
+        };
+        let report = self
+            .engine
+            .import_api(&actor, spec)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(convert::import_report_to_pb(report)))
+    }
+
+    async fn list_imports(
+        &self,
+        _req: Request<pb::ListImportsRequest>,
+    ) -> Result<Response<pb::ListImportsReply>, Status> {
+        let imports = blocking(&self.engine, |e| e.imports()).await?;
+        Ok(Response::new(pb::ListImportsReply {
+            imports: imports
+                .into_iter()
+                .map(convert::import_summary_to_pb)
+                .collect(),
+        }))
+    }
+
+    async fn get_import(
+        &self,
+        req: Request<pb::GetImportRequest>,
+    ) -> Result<Response<pb::GetImportReply>, Status> {
+        let id = req.into_inner().id;
+        let d = blocking(&self.engine, move |e| e.import(id)).await?;
+        Ok(Response::new(convert::import_detail_to_pb(d)))
+    }
+
     async fn list_active_rules(
         &self,
         _req: Request<pb::ListActiveRulesRequest>,

@@ -3336,6 +3336,7 @@ dependencies = [
  "oxytalon-checks",
  "oxytalon-fuzz",
  "oxytalon-http",
+ "oxytalon-import",
  "oxytalon-model",
  "oxytalon-net",
  "oxytalon-oast",
@@ -3399,6 +3400,17 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "oxytalon-import"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "oxytalon-model",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
 ]
 
 [[package]]

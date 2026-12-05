@@ -22,6 +22,7 @@ use oxytalon_model::target;
 mod access;
 mod active;
 mod fuzz;
+mod import;
 mod oast;
 mod session;
 mod templates;
@@ -232,6 +233,11 @@ enum Command {
     /// replies served the same protected resource (broken access control).
     #[command(subcommand)]
     Access(access::AccessCmd),
+    /// API import: record an OpenAPI 3, Swagger 2 or HAR file as flows
+    /// (unsent requests tagged with their operation) to replay and scan;
+    /// list and show imports.
+    #[command(subcommand)]
+    Import(import::ImportCmd),
     /// WebSocket connections the proxy captured and their messages: list,
     /// show (filter by direction, kind or text; `--follow` to tail), and
     /// send (replay a handshake on a new connection and send messages).
@@ -1638,6 +1644,7 @@ waiting for the browser to exit..."
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
         Command::Access(cmd) => access::access(cmd, &mut client().await?, out).await?,
+        Command::Import(cmd) => import::import(cmd, &mut client().await?, out).await?,
         Command::Ws(cmd) => ws::ws(cmd, &mut client().await?, out).await?,
         Command::Templates(cmd) => templates::templates(cmd, &mut client().await?, out).await?,
         Command::Oast(cmd) => oast::oast(cmd, &mut client().await?, out).await?,

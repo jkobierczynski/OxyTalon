@@ -19,6 +19,7 @@ pub mod access;
 pub mod active;
 pub mod agent;
 mod hooks;
+pub mod import;
 pub mod jobs;
 pub mod oast;
 pub mod proxy;
