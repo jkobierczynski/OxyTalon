@@ -66,20 +66,21 @@ mod tests {
 
     #[test]
     fn parses_go_times() {
+        // Microseconds: Windows' SystemTime has 100 ns resolution.
         let t = |s| {
             parse_rfc3339(s)
                 .map(|t| t.duration_since(UNIX_EPOCH).unwrap())
-                .map(|d| (d.as_secs(), d.subsec_nanos()))
+                .map(|d| (d.as_secs(), d.subsec_micros()))
         };
         assert_eq!(t("1970-01-01T00:00:00Z"), Some((0, 0)));
         assert_eq!(t("2024-02-29T12:00:00Z"), Some((1_709_208_000, 0)));
         assert_eq!(
             t("2024-02-29T14:00:00.5+02:00"),
-            Some((1_709_208_000, 500_000_000))
+            Some((1_709_208_000, 500_000))
         );
         assert_eq!(
             t("2024-02-29T12:00:00.123456789123Z"),
-            Some((1_709_208_000, 123_456_789))
+            Some((1_709_208_000, 123_456))
         );
         assert_eq!(t("2024-02-29"), None);
         assert_eq!(t("2024-13-01T00:00:00Z"), None);
