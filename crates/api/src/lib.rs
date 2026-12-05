@@ -1187,6 +1187,21 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn run_access_scan(
+        &self,
+        req: Request<pb::RunAccessScanRequest>,
+    ) -> Result<Response<pb::AccessScanReply>, Status> {
+        let actor = self.actor(&req);
+        let spec = convert::access_spec_from_pb(req.into_inner());
+        match self
+            .perform(&actor, Action::AccessScan(Box::new(spec)))
+            .await?
+        {
+            Outcome::Access(report) => Ok(Response::new(convert::access_report_to_pb(*report))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn list_active_rules(
         &self,
         _req: Request<pb::ListActiveRulesRequest>,

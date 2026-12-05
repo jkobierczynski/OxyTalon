@@ -1689,6 +1689,45 @@ pub fn oast_interaction_to_pb(i: oxytalon_core::oast::Interaction) -> pb::OastIn
     }
 }
 
+pub fn access_spec_from_pb(r: pb::RunAccessScanRequest) -> oxytalon_core::access::AccessSpec {
+    oxytalon_core::access::AccessSpec {
+        flows: r.flows,
+        profiles: r.profiles,
+        baseline_profile: r.baseline_profile,
+        similarity: r.similarity,
+    }
+}
+
+pub fn access_report_to_pb(report: oxytalon_core::access::AccessReport) -> pb::AccessScanReply {
+    use oxytalon_core::access::AccessVerdict;
+    let comparisons = report
+        .comparisons
+        .into_iter()
+        .map(|c| {
+            let (verdict, similarity) = match c.verdict {
+                AccessVerdict::SameResource { similarity } => ("same_resource", similarity),
+                AccessVerdict::Enforced => ("enforced", 0.0),
+                AccessVerdict::Different { similarity } => ("different", similarity),
+                AccessVerdict::BaselineNotProtected => ("baseline_not_protected", 0.0),
+                AccessVerdict::TestError => ("test_error", 0.0),
+            };
+            pb::AccessComparison {
+                flow_id: c.flow_id,
+                profile: c.profile,
+                verdict: verdict.to_string(),
+                similarity,
+                baseline_status: u32::from(c.baseline_status),
+                test_status: c.test_status.map_or(0, u32::from),
+                test_flow_id: c.test_flow_id,
+            }
+        })
+        .collect();
+    pb::AccessScanReply {
+        comparisons,
+        findings: report.findings,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

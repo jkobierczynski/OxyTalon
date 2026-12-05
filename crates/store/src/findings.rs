@@ -82,6 +82,8 @@ pub const SOURCE_PASSIVE: &str = "passive";
 pub const SOURCE_TEMPLATE: &str = "template";
 /// The `source` of findings active-scan rules raise.
 pub const SOURCE_ACTIVE: &str = "active";
+/// The `source` of findings the access-control comparison raises.
+pub const SOURCE_ACCESS: &str = "access";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -381,6 +383,19 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_ACTIVE), raised_by)
+    }
+
+    /// [`Self::record_issues`] for access-control findings: `source` is
+    /// [`SOURCE_ACCESS`] and each issue's payload names the test profile that
+    /// was served the resource (`payloads` is parallel to `issues`).
+    pub fn record_access_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        payloads: &[Option<String>],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_ACCESS), raised_by)
     }
 
     fn record_issues_from(

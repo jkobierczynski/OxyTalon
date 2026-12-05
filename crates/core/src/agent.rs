@@ -233,6 +233,10 @@ pub enum Action {
     /// approval shows the targets, policy and estimate, and flags when the
     /// policy includes intrusive rules (the agent must opt in to those).
     ActiveScanStart(Box<ActiveSpec>),
+    /// Replay flows under test identities and flag broken access control.
+    /// A Send-class action: its cost is one request per flow per identity
+    /// (plus the baseline).
+    AccessScan(Box<crate::access::AccessSpec>),
     /// Start a template scan. Planned when asked for: the person approves
     /// the templates, targets and estimate that run.
     TemplateScanStart(Box<crate::templates::TemplateScanSpec>),
@@ -272,6 +276,7 @@ impl Action {
             | Action::FuzzStart(_)
             | Action::RaceStart(_)
             | Action::ActiveScanStart(_)
+            | Action::AccessScan(_)
             | Action::TemplateScanStart(_)
             | Action::SessionMacroRun { .. } => ActionClass::Send,
             Action::JobControl {
@@ -298,6 +303,7 @@ impl Action {
             Action::FuzzStart(_) => "fuzz.start",
             Action::RaceStart(_) => "race.start",
             Action::ActiveScanStart(_) => "active.start",
+            Action::AccessScan(_) => "access.scan",
             Action::TemplateScanStart(_) => "template_scan.start",
             Action::JobControl {
                 op: JobOp::Pause, ..
@@ -339,6 +345,8 @@ pub enum Outcome {
     Check(Box<crate::scan::CheckView>),
     Session(Box<SessionProfile>),
     MacroRun(Box<MacroRun>),
+    /// An access-control comparison report.
+    Access(Box<crate::access::AccessReport>),
 }
 
 /// What [`Engine::perform`] did.
@@ -754,6 +762,11 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::AccessScan(spec) => {
+                // One baseline send plus one per test profile, for each flow.
+                let per_flow = spec.profiles.len() as u64 + 1;
+                (spec.flows.len() as u64).saturating_mul(per_flow)
+            }
             Action::TemplateScanStart(spec) => {
                 crate::templates::agent_dirs(actor, &spec.dirs)?;
                 let plan = self.plan_template_scan(spec).await?;
@@ -1021,6 +1034,34 @@ impl Engine {
                 let mut args = prep.plan();
                 args["record_all"] = serde_json::json!(spec.record_all);
                 (prep.summary(), args)
+            }
+            Action::AccessScan(spec) => {
+                if let Some(&first) = spec.flows.first()
+                    && let Ok((t, req, _, _)) =
+                        self.replay_source(crate::replay::ReplaySource::Flow(first))
+                {
+                    target = Some(format!(
+                        "{}://{}:{} {}",
+                        t.scheme.as_str(),
+                        t.host,
+                        t.port,
+                        t.http_version.as_str()
+                    ));
+                    request = Some(req);
+                }
+                (
+                    format!(
+                        "access-control scan: replay {} flow(s) under {} test profile(s)",
+                        spec.flows.len(),
+                        spec.profiles.len()
+                    ),
+                    serde_json::json!({
+                        "flows": spec.flows,
+                        "profiles": spec.profiles,
+                        "baseline_profile": spec.baseline_profile,
+                        "similarity": spec.similarity,
+                    }),
+                )
             }
             Action::TemplateScanStart(spec) => {
                 let plan = spec
@@ -1515,6 +1556,10 @@ impl Engine {
                     .map_err(|e| Error::internal(e.to_string()))?
                     .map(|j| Outcome::Job(Box::new(j)))
             }
+            Action::AccessScan(spec) => self
+                .access_scan(&a, *spec)
+                .await
+                .map(|r| Outcome::Access(Box::new(r))),
             Action::TemplateScanStart(spec) => self
                 .start_template_scan(&a, *spec)
                 .await
