@@ -595,6 +595,7 @@ mod tests {
                     enabled: true,
                     filter: None,
                     responses: true,
+                    websockets: false,
                 },
             )
             .unwrap();

@@ -6,9 +6,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
-use oxytalon_model::{CapturedMessage, Error, ErrorCode, HookEvent, NewFlow, Origin};
+use oxytalon_model::{
+    CapturedMessage, Error, ErrorCode, HookEvent, NewFlow, NewWsMessage, Origin, WsDirection,
+};
 use oxytalon_proxy::pipeline::{HeadLines, set_content_length, split_raw};
-use oxytalon_proxy::{BoxFuture, Direction, Interest, Message, Outcome, Stage, Verdict};
+use oxytalon_proxy::{
+    BoxFuture, Direction, Interest, Message, Outcome, Stage, Verdict, WsAction, WsVerdict,
+};
 use oxytalon_store::{MatchKind, MatchReplaceRule, Query, RuleDirection, RulePart};
 use regex::bytes::{NoExpand, Regex, RegexBuilder};
 use serde::Serialize;
@@ -400,13 +404,18 @@ pub struct InterceptSettings {
     pub filter: Option<String>,
     /// Hold responses too, not only requests.
     pub responses: bool,
+    /// Hold WebSocket text and binary messages too: client-to-server ones,
+    /// and server-to-client ones with `responses`. The filter matches the
+    /// connection's handshake flow.
+    pub websockets: bool,
 }
 
 /// A held message.
 #[derive(Debug, Clone, Serialize)]
 pub struct HeldItem {
     pub id: u64,
-    /// `request` or `response`.
+    /// `request` or `response`; for WebSocket messages `to_server` or
+    /// `to_client`.
     pub direction: String,
     pub scheme: String,
     pub host: String,
@@ -430,6 +439,10 @@ pub struct HeldItem {
     /// With a decoded view: what was undone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decoding: Option<oxytalon_http::DecodeInfo>,
+    /// A WebSocket message: `raw` is its payload (decompressed), `method`
+    /// its opcode, `target` the handshake path and `http_version`
+    /// `WebSocket`.
+    pub websocket: bool,
 }
 
 /// What to do with a held message.
@@ -493,7 +506,8 @@ impl Intercept {
         actor: &Origin,
     ) -> Result<HeldItem, Error> {
         let entry = self.queue.remove(&id).ok_or_else(|| not_held(id))?;
-        if decision != InterceptDecision::Drop {
+        // A released WebSocket message is sent at once; no flow to wait for.
+        if decision != InterceptDecision::Drop && !entry.item.websocket {
             self.in_flight += 1;
         }
         // The receiver is gone only if the client left; the item is gone either way.
@@ -508,6 +522,115 @@ impl Intercept {
     fn wants(&self, msg: &Message) -> bool {
         self.settings.enabled && (msg.direction == Direction::Request || self.settings.responses)
     }
+
+    /// Whether WebSocket messages going `direction` on the connection whose
+    /// handshake is `flow` are held.
+    pub(crate) fn holds_ws(&self, direction: WsDirection, flow: &NewFlow) -> bool {
+        self.settings.enabled
+            && self.settings.websockets
+            && (direction == WsDirection::ToServer || self.settings.responses)
+            && self
+                .filter
+                .as_ref()
+                .is_none_or(|q| q.matches_flow(None, flow))
+    }
+}
+
+/// Hold a WebSocket message of the connection whose handshake is `flow`,
+/// if intercept holds it; the future resolves with the decision.
+pub(crate) fn hold_ws(
+    weak: &Weak<Engine>,
+    flow: &NewFlow,
+    m: &NewWsMessage,
+) -> BoxFuture<'static, WsVerdict> {
+    let forward =
+        || -> BoxFuture<'static, WsVerdict> { Box::pin(std::future::ready(WsVerdict::forward())) };
+    let Some(engine) = weak.upgrade() else {
+        return forward();
+    };
+    let held = {
+        let mut state = engine.intercept();
+        state.holds_ws(m.direction, flow).then(|| {
+            state.next_id += 1;
+            let id = state.next_id;
+            let item = HeldItem {
+                id,
+                direction: m.direction.as_str().into(),
+                scheme: flow.scheme.as_str().into(),
+                host: flow.host.clone(),
+                port: flow.port,
+                method: m.opcode.as_str().into(),
+                target: flow.target.clone(),
+                http_version: "WebSocket".into(),
+                status: None,
+                held_ms: crate::now_ms(),
+                raw_len: m.payload.len() as u64,
+                raw: m.payload.clone(),
+                decoded_raw: None,
+                decoding: None,
+                websocket: true,
+            };
+            let (tx, rx) = oneshot::channel();
+            state.queue.insert(
+                id,
+                Entry {
+                    item: item.clone(),
+                    tx,
+                },
+            );
+            (item, rx)
+        })
+    };
+    let Some((item, rx)) = held else {
+        return forward();
+    };
+    engine.publish(
+        &Origin::Proxy,
+        EventKind::InterceptHeld {
+            id: item.id,
+            direction: item.direction.clone(),
+            method: item.method.clone(),
+            host: item.host.clone(),
+            port: item.port,
+            target: item.target.clone(),
+            http_version: item.http_version.clone(),
+        },
+    );
+    let guard = Abandon {
+        engine: weak.clone(),
+        id: item.id,
+        armed: true,
+    };
+    let started = Instant::now();
+    Box::pin(async move {
+        // Owned by the future: dropping it before a decision abandons the item.
+        let mut guard = guard;
+        let Ok((decision, actor)) = rx.await else {
+            return WsVerdict::forward();
+        };
+        guard.armed = false;
+        let note = |action: &str| {
+            Some(format!(
+                "intercept: {action} by {actor} (item {}, held {} ms)",
+                guard.id,
+                started.elapsed().as_millis()
+            ))
+        };
+        match decision {
+            InterceptDecision::Forward => WsVerdict {
+                action: WsAction::Forward,
+                note: note("forwarded"),
+            },
+            InterceptDecision::ForwardEdited { raw, .. } => WsVerdict {
+                action: WsAction::Replace(raw),
+                note: note("forwarded_edited"),
+            },
+            InterceptDecision::Drop => WsVerdict {
+                action: WsAction::Drop,
+                note: note("dropped"),
+            },
+        }
+    })
 }
 
 fn not_held(id: u64) -> Error {
@@ -588,6 +711,7 @@ impl Stage for InterceptStage {
                     raw,
                     decoded_raw: None,
                     decoding: None,
+                    websocket: false,
                 };
                 let (tx, rx) = oneshot::channel();
                 state.queue.insert(
@@ -838,6 +962,7 @@ impl Engine {
                 enabled: settings.enabled,
                 filter: settings.filter.clone(),
                 responses: settings.responses,
+                websockets: settings.websockets,
             },
         );
         if !settings.enabled {
@@ -880,7 +1005,8 @@ impl Engine {
     /// content codings undone. Edit that and forward it with `decoded` set.
     pub fn intercepted_item_view(&self, id: u64, decoded: bool) -> Result<HeldItem, Error> {
         let mut item = self.intercept().item(id)?;
-        if decoded {
+        // A WebSocket payload is already decompressed.
+        if decoded && !item.websocket {
             let (head, body) = split_raw(&item.raw);
             let d = oxytalon_http::decode_message(&head, &body, false, &self.decode_limits());
             let mut raw = head;
@@ -921,6 +1047,11 @@ impl Engine {
                 "forwarding decoded needs the edited message (head and decoded body)",
             ));
         }
+        if decoded && self.intercept().item(id)?.websocket {
+            return Err(Error::invalid(
+                "a WebSocket message is held decompressed; forward the edited payload without decoded",
+            ));
+        }
         let decision = match edited {
             Some(raw) => InterceptDecision::ForwardEdited {
                 raw,
@@ -946,20 +1077,22 @@ impl Engine {
         let action = decision_action(&decision);
         let mut item = self.intercept().decide(id, decision, actor)?;
         item.raw = Vec::new();
-        // An edited forward is audited with its flow, when the flow is stored.
-        if action != "forwarded_edited" {
+        // An edited HTTP forward is audited with its flow, when the flow is
+        // stored; a WebSocket message has no flow of its own.
+        if action != "forwarded_edited" || item.websocket {
             self.store().append_audit(
                 actor,
-                if action == "dropped" {
-                    "intercept.drop"
-                } else {
-                    "intercept.forward"
+                match action {
+                    "dropped" => "intercept.drop",
+                    "forwarded_edited" => "intercept.forward_edited",
+                    _ => "intercept.forward",
                 },
                 &serde_json::json!({
                     "item": id,
                     "direction": item.direction,
                     "host": item.host,
                     "target": item.target,
+                    "websocket": item.websocket,
                 }),
                 "ok",
             )?;

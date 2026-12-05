@@ -117,6 +117,51 @@ enum State {
     },
 }
 
+/// What fed bytes were, in order; see [`Decoder::feed_events`].
+#[derive(Debug)]
+pub enum Event {
+    /// These input bytes belong to a control frame (`control`) or to the
+    /// frames of a data message.
+    Bytes {
+        range: std::ops::Range<usize>,
+        control: bool,
+    },
+    /// A message completed.
+    Message(NewWsMessage),
+}
+
+/// One whole frame (FIN set). `rsv1` marks a compressed message; `mask` is
+/// required for frames a client sends.
+pub fn encode_frame(
+    opcode: WsOpcode,
+    payload: &[u8],
+    rsv1: bool,
+    mask: Option<[u8; 4]>,
+) -> Vec<u8> {
+    let mut f = Vec::with_capacity(payload.len() + 14);
+    f.push(0x80 | if rsv1 { 0x40 } else { 0 } | opcode.wire());
+    let m = if mask.is_some() { 0x80 } else { 0 };
+    match payload.len() {
+        n if n < 126 => f.push(m | n as u8),
+        n if n <= 0xffff => {
+            f.push(m | 126);
+            f.extend_from_slice(&(n as u16).to_be_bytes());
+        }
+        n => {
+            f.push(m | 127);
+            f.extend_from_slice(&(n as u64).to_be_bytes());
+        }
+    }
+    match mask {
+        Some(k) => {
+            f.extend_from_slice(&k);
+            f.extend(payload.iter().enumerate().map(|(i, b)| b ^ k[i % 4]));
+        }
+        None => f.extend_from_slice(payload),
+    }
+    f
+}
+
 /// Decodes one direction of a WebSocket connection.
 pub struct Decoder {
     direction: WsDirection,
@@ -160,16 +205,50 @@ impl Decoder {
         self.failed.as_deref()
     }
 
+    /// Between messages: no frame or message is part-way through, so the
+    /// next byte fed starts a new frame of a new message (or a control
+    /// frame).
+    pub fn idle(&self) -> bool {
+        self.failed.is_none()
+            && matches!(self.state, State::Header)
+            && self.header.is_empty()
+            && self.message.is_none()
+    }
+
+    /// Change how many payload bytes are kept per message, from the next
+    /// message on.
+    pub fn set_cap(&mut self, cap: usize) {
+        self.cap = cap;
+    }
+
     /// Feed bytes as they pass; returns the messages they complete.
-    pub fn feed(&mut self, mut bytes: &[u8], at_ms: i64) -> Vec<NewWsMessage> {
+    pub fn feed(&mut self, bytes: &[u8], at_ms: i64) -> Vec<NewWsMessage> {
+        self.feed_events(bytes, at_ms)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Message(m) => Some(m),
+                Event::Bytes { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Feed bytes as they pass; returns, in order, which of them belong to
+    /// control frames or to data frames, and the messages they complete. A
+    /// relay uses it to hold the exact bytes of one message.
+    pub fn feed_events(&mut self, bytes: &[u8], at_ms: i64) -> Vec<Event> {
         let mut out = Vec::new();
-        while !bytes.is_empty() && self.failed.is_none() {
+        let mut pos = 0;
+        while pos < bytes.len() && self.failed.is_none() {
             match &mut self.state {
                 State::Header => {
                     let want = header_len(&self.header);
-                    let take = (want - self.header.len()).min(bytes.len());
-                    self.header.extend_from_slice(&bytes[..take]);
-                    bytes = &bytes[take..];
+                    let take = (want - self.header.len()).min(bytes.len() - pos);
+                    self.header.extend_from_slice(&bytes[pos..pos + take]);
+                    out.push(Event::Bytes {
+                        range: pos..pos + take,
+                        control: self.header[0] & 0x0f >= 8,
+                    });
+                    pos += take;
                     if self.header.len() == header_len(&self.header) {
                         if let Err(e) = self.start_frame() {
                             self.failed = Some(e);
@@ -187,9 +266,8 @@ impl Decoder {
                     control,
                     ..
                 } => {
-                    let n = (*left).min(bytes.len() as u64) as usize;
-                    let mut chunk = bytes[..n].to_vec();
-                    bytes = &bytes[n..];
+                    let n = (*left).min((bytes.len() - pos) as u64) as usize;
+                    let mut chunk = bytes[pos..pos + n].to_vec();
                     if let Some(m) = mask {
                         for (i, b) in chunk.iter_mut().enumerate() {
                             *b ^= m[(*offset + i) % 4];
@@ -198,6 +276,11 @@ impl Decoder {
                     *left -= n as u64;
                     *offset += n;
                     let (control, done) = (*control, *left == 0);
+                    out.push(Event::Bytes {
+                        range: pos..pos + n,
+                        control,
+                    });
+                    pos += n;
                     self.payload(&chunk, control);
                     if done {
                         self.end_frame(at_ms, &mut out);
@@ -301,14 +384,14 @@ impl Decoder {
         );
     }
 
-    fn end_frame(&mut self, at_ms: i64, out: &mut Vec<NewWsMessage>) {
+    fn end_frame(&mut self, at_ms: i64, out: &mut Vec<Event>) {
         let State::Payload { control, fin, .. } = self.state else {
             return;
         };
         self.state = State::Header;
         if control {
             if let Some(c) = self.control.take() {
-                out.push(self.emit(c, at_ms));
+                out.push(Event::Message(self.emit(c, at_ms)));
             }
             return;
         }
@@ -337,7 +420,7 @@ impl Decoder {
                 self.inflate_broken = self.inflate_broken && !reset;
             }
         }
-        out.push(self.emit(m, at_ms));
+        out.push(Event::Message(self.emit(m, at_ms)));
     }
 
     fn emit(&self, m: Partial, at_ms: i64) -> NewWsMessage {
@@ -356,6 +439,8 @@ impl Decoder {
             compressed: m.compressed,
             decode_error: m.error,
             at_ms,
+            hook: None,
+            original: None,
         }
     }
 }
@@ -612,6 +697,64 @@ mod tests {
         assert_eq!(
             negotiated(&[b"x-webkit-deflate-frame"]),
             (Compression::Opaque, Compression::Opaque)
+        );
+    }
+
+    #[test]
+    fn encoded_frames_decode_back() {
+        for n in [0usize, 5, 125, 126, 300, 70_000] {
+            let payload: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+            for mask in [None, Some([9, 8, 7, 6])] {
+                let f = encode_frame(WsOpcode::Binary, &payload, false, mask);
+                assert_eq!(f, frame(true, 2, false, &payload, mask), "{n} bytes");
+                let mut d = Decoder::new(WsDirection::ToServer, Compression::None, 1 << 20);
+                let got = d.feed(&f, 0);
+                assert_eq!(got.len(), 1);
+                assert_eq!(got[0].payload, payload);
+                assert!(d.idle());
+            }
+        }
+    }
+
+    #[test]
+    fn events_say_which_bytes_are_control_and_which_data() {
+        let k = Some([1, 2, 3, 4]);
+        let first = frame(false, 1, false, b"hel", k);
+        let ping = frame(true, 9, false, b"p", k);
+        let last = frame(true, 0, false, b"lo", k);
+        let wire = [first.clone(), ping.clone(), last.clone()].concat();
+        let mut d = Decoder::new(WsDirection::ToServer, Compression::None, 1024);
+        assert!(d.idle());
+        let (mut control, mut data, mut messages) = (Vec::new(), Vec::new(), Vec::new());
+        let mut idle_after = Vec::new();
+        for (n, chunk) in wire.chunks(3).enumerate() {
+            for e in d.feed_events(chunk, 0) {
+                match e {
+                    Event::Bytes {
+                        range,
+                        control: true,
+                    } => control.extend_from_slice(&chunk[range]),
+                    Event::Bytes { range, .. } => data.extend_from_slice(&chunk[range]),
+                    Event::Message(m) => messages.push((m.opcode, text(&m))),
+                }
+            }
+            idle_after.push((n, d.idle()));
+        }
+        assert_eq!(control, ping);
+        assert_eq!(data, [first, last].concat());
+        assert_eq!(
+            messages,
+            [
+                (WsOpcode::Ping, "p".into()),
+                (WsOpcode::Text, "hello".into())
+            ]
+        );
+        // Only idle once the whole message is through.
+        let last_chunk = idle_after.len() - 1;
+        assert!(
+            idle_after
+                .iter()
+                .all(|&(n, idle)| idle == (n == last_chunk))
         );
     }
 }

@@ -32,7 +32,7 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "ws_messages",
             "Read WebSocket messages",
-            "The messages of one WebSocket connection, by its handshake flow id, in order: fragments joined, unmasked and decompressed (permessage-deflate). Each has seq, direction (to_server or to_client), opcode, length and the payload (UTF-8 text as is, other bytes escaped; cut at 4096 bytes). Page with after_seq = the last seq returned.",
+            "The messages of one WebSocket connection, by its handshake flow id, in order: fragments joined, unmasked and decompressed (permessage-deflate). Each has seq, direction (to_server or to_client), opcode, length and the payload (UTF-8 text as is, other bytes escaped; cut at 4096 bytes). A message intercept decided has a hook note; an edited one also has original, the payload as first sent. Page with after_seq = the last seq returned.",
             obj(
                 json!({
                     "flow_id": { "type": "integer", "description": "The handshake flow id (from ws_connections)." },
@@ -133,6 +133,13 @@ async fn messages(ctx: &Ctx, a: &Args<'_>) -> R {
             }
             if let Some(e) = &m.decode_error {
                 row["decode_error"] = json!(e);
+            }
+            if let Some(h) = &m.hook {
+                row["hook"] = json!(h);
+            }
+            if let Some(o) = &m.original {
+                let (text, encoding, _) = bytes_text(&o[..o.len().min(PAYLOAD_MAX)]);
+                row["original"] = json!({ "payload": text, "encoding": encoding });
             }
             row
         })

@@ -1159,7 +1159,8 @@ message Event {
 }
 message InterceptHeld {
   uint64 id = 1;
-  // "request" or "response".
+  // "request" or "response"; for WebSocket messages "to_server" or
+  // "to_client" (method is then the opcode, http_version "WebSocket").
   string direction = 2;
   string method = 3;
   string host = 4;
@@ -1170,7 +1171,7 @@ message InterceptHeld {
 // action: "forwarded", "forwarded_edited", "dropped", or "abandoned" (the
 // client went away first). The event's actor is who decided.
 message InterceptReleased { uint64 id = 1; string action = 2; }
-message InterceptChanged { bool enabled = 1; optional string filter = 2; bool responses = 3; }
+message InterceptChanged { bool enabled = 1; optional string filter = 2; bool responses = 3; bool websockets = 4; }
 message MatchReplaceChanged {}
 message EngagementOpened { int64 id = 1; string name = 2; }
 message WorkingScopeChanged {}
@@ -1440,6 +1441,10 @@ message InterceptSettings {
   optional string filter = 2;
   // Hold responses too.
   bool responses = 3;
+  // Hold WebSocket text and binary messages too: client-to-server ones,
+  // and server-to-client ones when `responses` is set. The filter matches
+  // the connection's handshake flow.
+  bool websockets = 4;
 }
 message ListInterceptedRequest {}
 message ListInterceptedReply { repeated InterceptedItem items = 1; }
@@ -1451,7 +1456,8 @@ message GetInterceptedRequest {
 // A held message. `raw` is empty in listings.
 message InterceptedItem {
   uint64 id = 1;
-  // "request" or "response".
+  // "request" or "response"; for WebSocket messages "to_server" or
+  // "to_client".
   string direction = 2;
   string scheme = 3;
   string host = 4;
@@ -1471,6 +1477,10 @@ message InterceptedItem {
   // forward it with `ForwardInterceptedRequest.decoded`.
   bytes decoded_raw = 13;
   optional Decoding decoding = 14;
+  // A WebSocket message: `raw` is its payload (decompressed), `method` its
+  // opcode ("text" or "binary"), `target` the handshake path, and
+  // `http_version` "WebSocket". Forward an edited payload as `raw`.
+  bool websocket = 15;
 }
 message ForwardInterceptedRequest {
   uint64 id = 1;
@@ -1897,4 +1907,8 @@ message WsMessage {
   bool compressed = 9;
   optional string decode_error = 10;
   int64 at_ms = 11;
+  // Intercept decided it: how, by whom, after how long.
+  optional string hook = 12;
+  // Edited by intercept: the payload as first sent (up to 1 MiB).
+  optional bytes original = 13;
 }

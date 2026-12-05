@@ -246,6 +246,7 @@ impl InterceptQueue {
             method: h.method.clone(),
             target: h.target.clone(),
             http_version: h.http_version.clone(),
+            websocket: h.http_version == "WebSocket",
             ..Default::default()
         });
     }

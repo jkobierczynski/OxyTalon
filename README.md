@@ -224,7 +224,7 @@ Parts: `start-line` (HTTP/2: each pseudo-header line), `header` (the value of `-
 Off when the daemon starts. When on, matching requests (and with `--responses`, responses) wait in a queue until someone forwards or drops them, from the CLI, the desktop app or an agent; every client sees the queue live through `InterceptHeld` and `InterceptReleased` events. Holding one message never blocks other connections or other HTTP/2 streams.
 
 ```
-oxytalon intercept on 'host:api.acme.test AND method:POST' [--responses]
+oxytalon intercept on 'host:api.acme.test AND method:POST' [--responses] [--websockets]
 oxytalon intercept list                               # held messages, oldest first
 oxytalon intercept show 7 --raw > req.txt             # exactly the bytes that would be sent
 oxytalon intercept forward 7                          # unchanged
@@ -255,7 +255,20 @@ The desktop app's **WebSockets** view lists the connections and, for the selecte
 
 ![WebSockets view: a live chat's messages, decompressed, with a JSON payload](docs/screenshots/desktop/websockets.png)
 
-Agents read the same through the MCP tools `ws_connections` and `ws_messages`. Next are intercepting and editing messages, and replaying and fuzzing them over a new connection (see [docs/ROADMAP.md](docs/ROADMAP.md)). WebSockets over HTTP/2 (RFC 8441) are not captured yet. Browsers open them over HTTP/1.1 through the proxy.
+Agents read the same through the MCP tools `ws_connections` and `ws_messages`.
+
+**Intercepting messages.** With `oxytalon intercept on --websockets` (or **Hold WebSockets** in the desktop Intercept view), text and binary messages to the server wait in the intercept queue next to HTTP messages. Messages to the client are held too when you add `--responses`. The intercept filter matches the connection's handshake flow, so `oxytalon intercept on --websockets 'path:/chat'` holds only that socket's messages. A held message shows its payload, decompressed. Forward it as it came, forward an edited payload, or drop it:
+
+```sh
+oxytalon intercept list                          # DIR "ws ->" or "ws <-", METHOD the opcode
+oxytalon intercept show 9 --raw > msg.json       # the payload
+oxytalon intercept forward 9 --raw msg.json      # sent with the same opcode, as one uncompressed frame
+oxytalon intercept drop 9                        # never sent
+```
+
+Control frames (ping, pong, close) are never held. A held message does stall its own direction, pings included, until you decide it; the other direction keeps flowing. If the relay fails meanwhile, the item leaves the queue; a peer that simply disconnects is noticed when the message is released, as with HTTP/1.1. A message larger than 16 MiB passes through without being held, and so does everything on a connection that negotiated an extension other than `permessage-deflate`. With `permessage-deflate` and context takeover, an edited or dropped compressed message would leave the receiver's compression state out of step. From then on the relay sends that direction's compressed messages decompressed, which the extension allows. Each decision is stored on the message: `ws show` prints it, along with the original payload of an edited message (the desktop has an **Original** toggle). Decisions are audited as `intercept.forward`, `intercept.forward_edited` and `intercept.drop`. Agents use the same `intercept_*` MCP tools, with the same approvals.
+
+Next is replaying and fuzzing messages over a new connection (see [docs/ROADMAP.md](docs/ROADMAP.md)). WebSockets over HTTP/2 (RFC 8441) are not captured yet. Browsers open them over HTTP/1.1 through the proxy.
 
 ### Replay
 

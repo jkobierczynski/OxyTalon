@@ -139,7 +139,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// A payload on one line: binary messages (and text that is not UTF-8) as
 /// hex, text as is with only control characters escaped.
-fn one_line(opcode: &str, bytes: &[u8]) -> String {
+pub(crate) fn one_line(opcode: &str, bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(s) if opcode != "binary" => s
             .chars()
@@ -191,6 +191,12 @@ fn human_messages(msgs: &[pb::WsMessage], t0: i64, full: bool, footer: bool) -> 
         }
         if let Some(e) = &m.decode_error {
             note.push_str(&format!(" [not decoded: {e}]"));
+        }
+        if let Some(h) = &m.hook {
+            note.push_str(&format!(" [{h}]"));
+        }
+        if let Some(o) = &m.original {
+            note.push_str(&format!(" [was: {}]", clip(&one_line(&m.opcode, o), 80)));
         }
         let secs = (m.at_ms - t0) as f64 / 1000.0;
         lines.push(format!(

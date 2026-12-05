@@ -242,6 +242,7 @@ fn history_intercept_and_replay_through_the_client_layer() {
         enabled: true,
         filter: Some("path:/held".into()),
         responses: false,
+        websockets: false,
     });
     h.reply("intercept on", |r| match r {
         Reply::Intercept(s) if s.enabled => Some(()),
@@ -468,6 +469,7 @@ fn decoded_bodies_through_the_client_layer() {
         enabled: true,
         filter: Some("path:/held-gz".into()),
         responses: true,
+        websockets: false,
     });
     h.reply("intercept on", |r| match r {
         Reply::Intercept(s) if s.enabled => Some(()),

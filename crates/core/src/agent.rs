@@ -570,6 +570,15 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// The first line of some bytes, for summaries.
+/// "request", "response", or "WebSocket text message to_server".
+fn held_kind(item: &HeldItem) -> String {
+    if item.websocket {
+        format!("WebSocket {} message {}", item.method, item.direction)
+    } else {
+        item.direction.clone()
+    }
+}
+
 fn first_line(b: &[u8]) -> String {
     let line = b.split(|c| *c == b'\n').next().unwrap_or_default();
     clip(String::from_utf8_lossy(line).trim_end(), 200)
@@ -914,7 +923,7 @@ impl Engine {
                 };
                 let s = format!(
                     "{what} held {} #{id} to {}: {}",
-                    item.direction,
+                    held_kind(&item),
                     item.host,
                     first_line(&bytes)
                 );
@@ -924,6 +933,7 @@ impl Engine {
                     serde_json::json!({
                         "item": id,
                         "direction": item.direction,
+                        "websocket": item.websocket,
                         "edited": raw.is_some(),
                         "update_content_length": update_content_length,
                         "decoded": decoded,
@@ -935,12 +945,15 @@ impl Engine {
                 target = Some(format!("{}://{}:{}", item.scheme, item.host, item.port));
                 let s = format!(
                     "drop held {} #{id} to {}: {}",
-                    item.direction,
+                    held_kind(&item),
                     item.host,
                     first_line(&item.raw)
                 );
                 request = Some(item.raw);
-                (s, serde_json::json!({ "item": id }))
+                (
+                    s,
+                    serde_json::json!({ "item": id, "websocket": item.websocket }),
+                )
             }
             Action::RuleAdd(spec) => (
                 format!(
