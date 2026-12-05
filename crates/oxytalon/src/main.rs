@@ -19,6 +19,7 @@ use tokio_stream::StreamExt;
 
 use oxytalon_model::target;
 
+mod access;
 mod active;
 mod fuzz;
 mod oast;
@@ -226,6 +227,10 @@ enum Command {
     /// raw request; status, results, cancel, rules and policy.
     #[command(subcommand)]
     Active(active::ActiveCmd),
+    /// Access-control comparison: replay flows under test identities and flag
+    /// replies served the same protected resource (broken access control).
+    #[command(subcommand)]
+    Access(access::AccessCmd),
     /// Nuclei-format HTTP templates: check a directory, list, run a scan
     /// (a template_scan job), status, results, cancel; the project's
     /// default template directories. Templates are never downloaded: clone
@@ -320,8 +325,8 @@ struct FindingFilterArgs {
     /// Only this check id.
     #[arg(long)]
     check: Option<String>,
-    /// Only findings from this source: passive, template or active.
-    #[arg(long, value_parser = ["passive", "template", "active"])]
+    /// Only findings from this source: passive, template, active or access.
+    #[arg(long, value_parser = ["passive", "template", "active", "access"])]
     source: Option<String>,
 }
 
@@ -1620,6 +1625,7 @@ waiting for the browser to exit..."
         Command::Fuzz(cmd) => fuzz::fuzz(cmd, &mut client().await?, out).await?,
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
+        Command::Access(cmd) => access::access(cmd, &mut client().await?, out).await?,
         Command::Templates(cmd) => templates::templates(cmd, &mut client().await?, out).await?,
         Command::Oast(cmd) => oast::oast(cmd, &mut client().await?, out).await?,
         Command::Session(cmd) => session::session(cmd, &mut client().await?, out).await?,

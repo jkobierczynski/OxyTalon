@@ -142,6 +142,11 @@ service OxyTalon {
   // request, and a policy with intrusive rules must be opted in. `dry_run`
   // checks and describes the scan (id 0, state "preview") and sends nothing.
   rpc StartActiveScan(StartActiveScanRequest) returns (Job);
+  // Replay flows under test identities (session profiles) and flag replies that
+  // match the baseline identity's: broken access control. Sends one request per
+  // flow per profile (plus a baseline); findings are recorded. Audited as
+  // `access.scan`.
+  rpc RunAccessScan(RunAccessScanRequest) returns (AccessScanReply);
   // The active-scan rules and how the project's default policy runs each.
   rpc ListActiveRules(ListActiveRulesRequest) returns (ListActiveRulesReply);
   // The project's default active-scan policy.
@@ -578,6 +583,37 @@ message RawTarget {
   optional string sni = 3;
   // "HTTP/1.1" or "HTTP/2" (also "1.1", "2"); empty infers from the request.
   string http_version = 4;
+}
+message RunAccessScanRequest {
+  // Recorded flows to replay.
+  repeated int64 flows = 1;
+  // Test identities (session profile names) to replay each flow under.
+  repeated string profiles = 2;
+  // Identity to establish the baseline under; empty replays the recorded
+  // request as-is (the identity it was captured with).
+  optional string baseline_profile = 3;
+  // Body similarity at or above which two 2xx replies are the same resource
+  // (0 uses the default, 0.90).
+  double similarity = 4;
+}
+message AccessScanReply {
+  repeated AccessComparison comparisons = 1;
+  // New broken-access-control findings raised.
+  uint64 findings = 2;
+}
+message AccessComparison {
+  int64 flow_id = 1;
+  string profile = 2;
+  // "same_resource", "enforced", "different", "baseline_not_protected" or
+  // "test_error".
+  string verdict = 3;
+  // Body similarity, when the verdict carries one.
+  double similarity = 4;
+  uint32 baseline_status = 5;
+  // 0 when the replay produced no response.
+  uint32 test_status = 6;
+  // The recorded replay flow, when one was recorded.
+  optional int64 test_flow_id = 7;
 }
 message ListActiveRulesRequest {}
 message ListActiveRulesReply { repeated ActiveRuleInfo rules = 1; }

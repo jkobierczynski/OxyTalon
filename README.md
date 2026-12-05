@@ -469,6 +469,18 @@ Findings land in the same findings store, with source `active`, the rule, ZAP al
 
 The desktop app has **Active scan…** on a flow in History (button and context menu) and on every host and folder in the Site map. It opens a dialog for the rules, strength, threshold, insertion points and limits, with **Preview** and **Start scan**. The scan shows in the Fuzzer view's job list with its progress and a cancel button, and its findings in Findings, with source and payload.
 
+### Access-control comparison
+
+Broken access control is about *who* is served a resource, not what a request contains, so it is found by replaying the same request as a different identity and seeing whether the resource still comes back. Browse the app as a privileged user so its requests are recorded, then run an access scan naming one or more **test profiles** — a lower-privilege user, or an unauthenticated one (a [session profile](#session-handling-csrf-tokens-cookie-jar-macros) each). For every selected flow OxyTalon replays the request to establish a baseline (as-is, the identity it was captured with, or under `--baseline-profile`), then once per test profile, and compares each reply to the baseline:
+
+```sh
+oxytalon access run --flow 42 --flow 43 --profile user-b --profile anon   # replay two flows as two identities
+oxytalon access run --flow 42 --profile anon --baseline-profile admin      # baseline under a named profile
+oxytalon access run --flow 42 --profile user-b --similarity 0.95           # stricter "same resource" bar
+```
+
+A test identity served an **equivalent** reply (same status class, and a 2xx body at least `--similarity` similar to the baseline's, default 0.90) means access control is not enforced for that request: a **Broken access control** finding (High, Medium confidence, CWE-285), recorded under the `access` source (`oxytalon findings --source access`) with the numbers for a person to confirm. A deny or a login redirect (401, 403, 3xx) is reported as *enforced*; same status but different content (each identity's own data) is *different* and not flagged. The replays go through the scope-checked connector like any other send, so an out-of-scope target is refused and never reached, and the scan is one audited action (`access.scan`) that counts against an agent's budget. This fits the Web Security Academy's large access-control topic.
+
 ### Out-of-band testing (OAST)
 
 Blind vulnerabilities (SSRF, blind XXE, out-of-band command, SQL or template injection) show up as a callback: the payload makes the target contact a URL we watch. OAST is **off** for every project until you choose a provider. The core (callback URLs, polling, `oast` commands) and the active-scan wiring are in place: a rule mints a probe, sends it, and the scan sweeps for callbacks that land after the rule finishes. The first out-of-band rule, `active/ssrf`, ships; more rules and the Nuclei templates that need interactsh come next.

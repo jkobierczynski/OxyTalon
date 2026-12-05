@@ -722,7 +722,7 @@ impl Engine {
 }
 
 /// The request target (path and query) of a raw request's start line.
-fn request_target(raw: &[u8]) -> String {
+pub(crate) fn request_target(raw: &[u8]) -> String {
     let head = raw.split(|&b| b == b'\n').next().unwrap_or(raw);
     let line = String::from_utf8_lossy(head);
     line.split(' ').nth(1).unwrap_or("/").to_string()
