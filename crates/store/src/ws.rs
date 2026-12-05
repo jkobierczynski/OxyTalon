@@ -1,4 +1,4 @@
-//! WebSocket messages (migration 14), each linked to the flow of its
+//! WebSocket messages (migrations 14 and 15), each linked to the flow of its
 //! handshake. Written by the proxy's capture as messages pass; read through
 //! the [`FlowReader`].
 
@@ -26,6 +26,13 @@ CREATE TABLE ws_messages (
 );
 "#;
 
+/// Intercept decisions on messages (migration 15): what decided a held
+/// message, and its payload before an edit.
+pub(crate) const MIGRATION_HOOK: &str = r#"
+ALTER TABLE ws_messages ADD COLUMN hook TEXT;
+ALTER TABLE ws_messages ADD COLUMN original BLOB;
+"#;
+
 /// Most messages one read returns.
 pub const MAX_WS_LIMIT: usize = 5000;
 /// Messages a read returns when no limit is given.
@@ -47,6 +54,13 @@ pub struct WsMessage {
     pub compressed: bool,
     pub decode_error: Option<String>,
     pub at_ms: i64,
+    /// When intercept decided it: how (forwarded, edited or dropped), by
+    /// whom, and after how long.
+    pub hook: Option<String>,
+    /// When it was edited: the payload as first sent (the payload is what
+    /// went on).
+    #[serde(skip)]
+    pub original: Option<Vec<u8>>,
 }
 
 /// A WebSocket connection: its handshake flow and message counts.
@@ -91,8 +105,8 @@ impl Store {
             let mut stmt = tx
                 .prepare_cached(
                     "INSERT INTO ws_messages (flow_id, seq, direction, opcode, payload, length,
-                         truncated, compressed, decode_error, at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                         truncated, compressed, decode_error, at_ms, hook, original)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 )
                 .map_err(db_err)?;
             for (i, m) in messages.iter().enumerate() {
@@ -107,6 +121,8 @@ impl Store {
                     m.compressed,
                     m.decode_error,
                     m.at_ms,
+                    m.hook,
+                    m.original,
                 ])
                 .map_err(db_err)?;
             }
@@ -130,6 +146,8 @@ fn row_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<WsMessage> {
         compressed: r.get(8)?,
         decode_error: r.get(9)?,
         at_ms: r.get(10)?,
+        hook: r.get(11)?,
+        original: r.get(12)?,
     })
 }
 
@@ -199,7 +217,7 @@ impl FlowReader {
         params.push(SqlValue::Integer(limit as i64));
         let sql = format!(
             "SELECT id, flow_id, seq, direction, opcode, payload, length, truncated, compressed,
-                    decode_error, at_ms
+                    decode_error, at_ms, hook, original
              FROM ws_messages WHERE {cond} ORDER BY seq LIMIT ?{}",
             params.len()
         );

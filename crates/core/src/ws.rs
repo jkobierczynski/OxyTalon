@@ -2,12 +2,14 @@
 //! messages to a [`WsQueue`]; one task per connection records the handshake
 //! flow, then stores the messages in batches on the blocking pool, so the
 //! relay never waits on the database. Reads go through the flow reader.
+//! While intercept holds WebSocket messages, the queue puts them in the
+//! engine's intercept queue (see [`crate::hooks`]).
 
 use std::sync::Weak;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use oxytalon_model::{Error, NewFlow, NewWsMessage};
-use oxytalon_proxy::WsSink;
+use oxytalon_model::{Error, NewFlow, NewWsMessage, WsDirection};
+use oxytalon_proxy::{BoxFuture, WsSink, WsVerdict};
 pub use oxytalon_store::ws::{WsConnection, WsMessage, WsQuery};
 use tokio::sync::mpsc;
 
@@ -23,6 +25,9 @@ const WS_BATCH: usize = 256;
 pub(crate) struct WsQueue {
     tx: mpsc::Sender<NewWsMessage>,
     dropped: AtomicU64,
+    engine: Weak<Engine>,
+    /// The handshake, for intercept filters.
+    flow: NewFlow,
 }
 
 impl WsSink for WsQueue {
@@ -30,6 +35,16 @@ impl WsSink for WsQueue {
         if self.tx.try_send(message).is_err() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    fn holds(&self, direction: WsDirection) -> bool {
+        self.engine
+            .upgrade()
+            .is_some_and(|e| e.intercept().holds_ws(direction, &self.flow))
+    }
+
+    fn hold(&self, message: &NewWsMessage) -> BoxFuture<'static, WsVerdict> {
+        crate::hooks::hold_ws(&self.engine, &self.flow, message)
     }
 }
 
@@ -48,6 +63,8 @@ impl Drop for WsQueue {
 /// Record the handshake `flow` and return the queue for its messages.
 pub(crate) fn capture(engine: Weak<Engine>, flow: NewFlow) -> Box<dyn WsSink> {
     let (tx, mut rx) = mpsc::channel::<NewWsMessage>(WS_QUEUE);
+    let handshake = flow.clone();
+    let weak = engine.clone();
     tokio::spawn(async move {
         let Some(e) = engine.upgrade() else {
             return;
@@ -81,6 +98,8 @@ pub(crate) fn capture(engine: Weak<Engine>, flow: NewFlow) -> Box<dyn WsSink> {
     Box::new(WsQueue {
         tx,
         dropped: AtomicU64::new(0),
+        engine: weak,
+        flow: handshake,
     })
 }
 

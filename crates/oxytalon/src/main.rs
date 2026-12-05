@@ -545,6 +545,10 @@ enum InterceptCmd {
         /// Hold responses too.
         #[arg(long)]
         responses: bool,
+        /// Hold WebSocket text and binary messages too (server-to-client ones
+        /// with --responses). FILTER matches the connection's handshake.
+        #[arg(long)]
+        websockets: bool,
     },
     /// Stop holding; everything held is forwarded unchanged.
     Off,
@@ -555,7 +559,8 @@ enum InterceptCmd {
     /// Show one held message.
     Show {
         id: u64,
-        /// Write exactly the held bytes to stdout (to edit and pass to `forward --raw`).
+        /// Write exactly the held bytes to stdout (to edit and pass to
+        /// `forward --raw`); for a WebSocket message, its payload.
         #[arg(long)]
         raw: bool,
         /// Show the body with chunked framing and content codings undone
@@ -567,7 +572,8 @@ enum InterceptCmd {
     /// Forward a held message, unchanged or edited.
     Forward {
         id: u64,
-        /// Forward these bytes (head and body) instead, from a file or `-` for stdin.
+        /// Forward these bytes (head and body; for a WebSocket message, the
+        /// payload) instead, from a file or `-` for stdin.
         #[arg(long, value_name = "FILE")]
         raw: Option<PathBuf>,
         /// With --raw: set Content-Length to the edited body's length.
@@ -1650,13 +1656,18 @@ waiting for the browser to exit..."
 
 async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
     match cmd {
-        InterceptCmd::On { filter, responses } => {
+        InterceptCmd::On {
+            filter,
+            responses,
+            websockets,
+        } => {
             let filter = filter.join(" ");
             let r = c
                 .set_intercept(pb::InterceptSettings {
                     enabled: true,
                     filter: (!filter.trim().is_empty()).then_some(filter),
                     responses,
+                    websockets,
                 })
                 .await
                 .map_err(st)?
@@ -1731,10 +1742,14 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                         ),
                         _ => (&item.raw, String::new()),
                     };
+                    let text = if item.websocket {
+                        crate::ws::one_line(&item.method, bytes)
+                    } else {
+                        String::from_utf8_lossy(bytes).into_owned()
+                    };
                     format!(
-                        "{}{marker}\n\n{}",
-                        human_held(std::slice::from_ref(&item)),
-                        String::from_utf8_lossy(bytes)
+                        "{}{marker}\n\n{text}",
+                        human_held(std::slice::from_ref(&item))
                     )
                 });
             }
@@ -2450,8 +2465,13 @@ async fn rules(cmd: RulesCmd, c: &mut Client, out: &Output) -> Result<(), Error>
 fn human_intercept(s: &pb::InterceptSettings, held: Option<usize>) -> String {
     let mut text = if s.enabled {
         format!(
-            "intercept on: holding requests{} of {}",
+            "intercept on: holding requests{}{} of {}",
             if s.responses { " and responses" } else { "" },
+            match (s.websockets, s.responses) {
+                (false, _) => "",
+                (true, false) => ", and WebSocket messages to the server,",
+                (true, true) => ", and WebSocket messages both ways,",
+            },
             s.filter
                 .as_deref()
                 .map_or("all flows".to_string(), |f| format!("flows matching `{f}`"))
@@ -2480,6 +2500,8 @@ fn human_held(items: &[pb::InterceptedItem]) -> String {
     for i in items {
         let what = match (i.direction.as_str(), i.status) {
             ("response", Some(s)) => format!("resp {s}"),
+            ("to_server", _) => "ws ->".to_string(),
+            ("to_client", _) => "ws <-".to_string(),
             (d, _) => d.to_string(),
         };
         lines.push(format!(

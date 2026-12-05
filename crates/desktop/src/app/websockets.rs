@@ -47,6 +47,8 @@ pub struct WsUi {
     search: String,
     format: Format,
     follow: bool,
+    /// Show an edited message's payload as first sent.
+    original: bool,
     last_poll: Option<Instant>,
 }
 
@@ -302,11 +304,15 @@ impl App {
                     } else {
                         ("←", GREEN)
                     };
-                    let kind = if m.compressed {
+                    let mut kind = if m.compressed {
                         format!("{}+z", m.opcode)
                     } else {
                         m.opcode.clone()
                     };
+                    if m.hook.is_some() {
+                        // Decided by intercept: edited (✎) or let through (·).
+                        kind.push(if m.original.is_some() { '✎' } else { '·' });
+                    }
                     let line = format!(
                         "{:>6}  {:>9.3}s  {arrow} {kind:<9} {:>8}  {}",
                         m.seq,
@@ -363,6 +369,13 @@ impl App {
             if let Some(e) = &m.decode_error {
                 ui.label(RichText::new(format!("not decoded: {e}")).color(RED));
             }
+            if let Some(h) = &m.hook {
+                ui.label(RichText::new(h).color(AMBER));
+            }
+            if m.original.is_some() {
+                ui.toggle_value(&mut self.ws.original, "Original")
+                    .on_hover_text("Show the payload as first sent, before the intercept edit");
+            }
             ui.separator();
             ui.selectable_value(&mut self.ws.format, Format::Text, "Text");
             ui.selectable_value(&mut self.ws.format, Format::Json, "JSON");
@@ -372,6 +385,12 @@ impl App {
                     .copy_text(String::from_utf8_lossy(&m.payload).into_owned());
             }
         });
+        let mut m = m;
+        if self.ws.original
+            && let Some(o) = m.original.take()
+        {
+            m.payload = o;
+        }
         let mut text = payload_text(&m, self.ws.format);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])

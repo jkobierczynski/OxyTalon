@@ -101,6 +101,7 @@ pub enum EventKind {
         enabled: bool,
         filter: Option<String>,
         responses: bool,
+        websockets: bool,
     },
     /// Match-and-replace rules were added, changed, moved or deleted.
     MatchReplaceChanged,

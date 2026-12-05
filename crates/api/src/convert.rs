@@ -140,10 +140,12 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             enabled,
             filter,
             responses,
+            websockets,
         } => Kind::InterceptChanged(pb::InterceptChanged {
             enabled,
             filter,
             responses,
+            websockets,
         }),
         EventKind::MatchReplaceChanged => Kind::MatchReplaceChanged(pb::MatchReplaceChanged {}),
         EventKind::ApprovalRequested {
@@ -373,6 +375,7 @@ pub fn intercept_settings_to_pb(s: InterceptSettings) -> pb::InterceptSettings {
         enabled: s.enabled,
         filter: s.filter,
         responses: s.responses,
+        websockets: s.websockets,
     }
 }
 
@@ -381,6 +384,7 @@ pub fn intercept_settings_from_pb(s: pb::InterceptSettings) -> InterceptSettings
         enabled: s.enabled,
         filter: s.filter,
         responses: s.responses,
+        websockets: s.websockets,
     }
 }
 
@@ -400,6 +404,7 @@ pub fn held_item_to_pb(i: HeldItem) -> pb::InterceptedItem {
         raw_len: i.raw_len,
         decoded_raw: i.decoded_raw.unwrap_or_default(),
         decoding: i.decoding.map(decoding_to_pb),
+        websocket: i.websocket,
     }
 }
 
@@ -602,6 +607,17 @@ pub fn serialize_bytes<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok
             m.serialize_entry("base64", &base64(bytes))?;
             m.end()
         }
+    }
+}
+
+/// [`serialize_bytes`] for optional bytes (`null` when unset).
+pub fn serialize_opt_bytes<S: serde::Serializer>(
+    bytes: &Option<Vec<u8>>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    match bytes {
+        Some(b) => serialize_bytes(b, s),
+        None => s.serialize_none(),
     }
 }
 
@@ -1783,6 +1799,8 @@ pub fn ws_message_to_pb(m: oxytalon_core::ws::WsMessage) -> pb::WsMessage {
         compressed: m.compressed,
         decode_error: m.decode_error,
         at_ms: m.at_ms,
+        hook: m.hook,
+        original: m.original,
     }
 }
 

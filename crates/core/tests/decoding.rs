@@ -381,6 +381,7 @@ async fn intercept_edits_a_response_decoded() {
                 enabled: true,
                 filter: Some("path:/gzip/*".into()),
                 responses: true,
+                websockets: false,
             },
         )
         .unwrap();

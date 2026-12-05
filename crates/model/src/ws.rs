@@ -63,6 +63,22 @@ impl WsOpcode {
         })
     }
 
+    /// The RFC 6455 opcode number.
+    pub fn wire(self) -> u8 {
+        match self {
+            WsOpcode::Text => 1,
+            WsOpcode::Binary => 2,
+            WsOpcode::Close => 8,
+            WsOpcode::Ping => 9,
+            WsOpcode::Pong => 10,
+        }
+    }
+
+    /// Text or binary: a message that carries data (not a control frame).
+    pub fn is_data(self) -> bool {
+        matches!(self, WsOpcode::Text | WsOpcode::Binary)
+    }
+
     /// The RFC 6455 opcode.
     pub fn from_wire(op: u8) -> Option<Self> {
         Some(match op {
@@ -94,4 +110,12 @@ pub struct NewWsMessage {
     /// then holds the compressed bytes.
     pub decode_error: Option<String>,
     pub at_ms: i64,
+    /// What intercept did with it, when it was held: `forwarded`,
+    /// `forwarded_edited` or `dropped`, by whom, and how long it was held.
+    #[serde(default)]
+    pub hook: Option<String>,
+    /// For an edited message: the payload as the sender sent it (`payload`
+    /// is what was forwarded).
+    #[serde(default)]
+    pub original: Option<Vec<u8>>,
 }

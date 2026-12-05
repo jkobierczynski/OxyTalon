@@ -270,13 +270,13 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "intercept_list",
             "Intercept queue",
-            "The intercept settings (on/off, filter, responses) and the messages held now, oldest first. A held message waits until forwarded or dropped.",
+            "The intercept settings (on/off, filter, responses, websockets) and the messages held now, oldest first. A held message waits until forwarded or dropped. WebSocket messages (websocket=true) go to_server or to_client; method is their opcode.",
             obj(json!({}), &[]),
         ),
         ro(
             "intercept_get",
             "Read a held message",
-            "One held message: where it goes and its exact bytes as they would be forwarded (cut at max_bytes; read on with offset). With decoded=true also decoded_raw: the head as held followed by the body with chunked framing and content codings undone, ready to edit and forward with intercept_forward decoded=true.",
+            "One held message: where it goes and its exact bytes as they would be forwarded (cut at max_bytes; read on with offset); for a WebSocket message, its payload, decompressed. With decoded=true (HTTP only) also decoded_raw: the head as held followed by the body with chunked framing and content codings undone, ready to edit and forward with intercept_forward decoded=true.",
             obj(
                 json!({
                     "id": { "type": "integer" },
@@ -290,7 +290,7 @@ fn base_tools() -> Vec<Tool> {
         Tool {
             name: "intercept_forward",
             title: "Forward a held message",
-            description: "Release a held message to its destination, unchanged, or replaced by edited raw bytes (request). Edits are recorded on the flow next to the original and audited. May need a person's approval (see wait_s).",
+            description: "Release a held message to its destination, unchanged, or replaced by edited raw bytes (request); for a WebSocket message, request is the new payload, sent as one uncompressed frame. Edits are recorded next to the original and audited. May need a person's approval (see wait_s).",
             input_schema: obj(
                 merge(
                     merge(
@@ -1436,6 +1436,7 @@ async fn intercept_list(ctx: &Ctx) -> R {
                 "url": url_of(&i.scheme, &i.host, i.port, &i.target),
                 "status": i.status,
                 "http_version": i.http_version,
+                "websocket": i.websocket,
                 "len": i.raw_len,
                 "held_ms": i.held_ms,
             })
@@ -1460,6 +1461,7 @@ async fn intercept_get(ctx: &Ctx, a: &Args<'_>) -> R {
         "url": url_of(&i.scheme, &i.host, i.port, &i.target),
         "http_version": i.http_version,
         "status": i.status,
+        "websocket": i.websocket,
         "raw": render::part(&slice_part(&i.raw, offset, max), |next| {
             format!("call intercept_get with id={id}, offset={next}")
         }),

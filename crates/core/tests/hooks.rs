@@ -495,6 +495,7 @@ async fn intercept_forward_edit_and_drop() {
                 enabled: true,
                 filter: Some("path:/held*".into()),
                 responses: false,
+                websockets: false,
             },
         )
         .unwrap();
@@ -628,6 +629,7 @@ async fn holding_does_not_block_other_connections_or_streams() {
                 enabled: true,
                 filter: Some("path:/hold".into()),
                 responses: false,
+                websockets: false,
             },
         )
         .unwrap();
@@ -767,6 +769,7 @@ async fn responses_can_be_held_and_a_stopping_daemon_forwards_held_messages() {
                 enabled: true,
                 filter: Some("path:/r*".into()),
                 responses: true,
+                websockets: false,
             },
         )
         .unwrap();

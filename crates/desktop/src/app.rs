@@ -210,6 +210,7 @@ pub struct App {
     icpt_filter_input: String,
     focus_icpt_filter: bool,
     icpt_responses: bool,
+    icpt_websockets: bool,
     held_selected: Option<u64>,
     held_item: Option<pb::InterceptedItem>,
     held_editor: ByteEditor,
@@ -298,6 +299,7 @@ impl App {
             icpt_filter_input: String::new(),
             focus_icpt_filter: false,
             icpt_responses: false,
+            icpt_websockets: false,
             held_selected: None,
             held_item: None,
             held_editor: ByteEditor::new("held", false).with_decoder_button(),
@@ -498,9 +500,11 @@ impl App {
                     enabled: c.enabled,
                     filter: c.filter.clone(),
                     responses: c.responses,
+                    websockets: c.websockets,
                 };
                 self.icpt_filter_input = c.filter.unwrap_or_default();
                 self.icpt_responses = c.responses;
+                self.icpt_websockets = c.websockets;
             }
             K::ProxyStarted(p) => {
                 self.proxy = Some(pb::ProxyStatusReply {
@@ -578,6 +582,7 @@ impl App {
             Reply::Intercept(s) => {
                 self.icpt_filter_input = s.filter.clone().unwrap_or_default();
                 self.icpt_responses = s.responses;
+                self.icpt_websockets = s.websockets;
                 self.queue.settings = s;
             }
             Reply::InterceptList(items) => {
@@ -790,12 +795,14 @@ impl App {
 
     fn forward_selected(&mut self, edited: bool) {
         let Some(id) = self.held_selected else { return };
-        if self.held_item.is_none() {
-            return;
-        }
+        let Some(it) = &self.held_item else { return };
+        // A WebSocket payload is held decompressed, with no framing to fix.
+        let (update_cl, decoded) = match it.websocket {
+            true => (false, false),
+            false => (self.held_update_cl, self.held_decoded),
+        };
         let raw = edited.then(|| self.held_editor.bytes().to_vec());
-        self.backend
-            .forward(id, raw, self.held_update_cl, self.held_decoded);
+        self.backend.forward(id, raw, update_cl, decoded);
     }
 
     fn drop_selected(&mut self) {
@@ -849,6 +856,7 @@ impl App {
             enabled,
             filter: (!filter.is_empty()).then(|| filter.to_string()),
             responses: self.icpt_responses,
+            websockets: self.icpt_websockets,
         });
     }
 
@@ -1918,7 +1926,11 @@ impl App {
             let resp_changed = ui
                 .checkbox(&mut self.icpt_responses, "Hold responses")
                 .changed();
-            if ui.button("Apply").clicked() || enter || resp_changed {
+            let ws_changed = ui
+                .checkbox(&mut self.icpt_websockets, "Hold WebSockets")
+                .on_hover_text("Hold WebSocket text and binary messages too: to the server, and to the client with Hold responses. The filter matches the connection's handshake. A held message stalls its direction, pings included.")
+                .changed();
+            if ui.button("Apply").clicked() || enter || resp_changed || ws_changed {
                 self.set_intercept(on);
             }
             ui.separator();
@@ -1945,7 +1957,21 @@ impl App {
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         for it in &self.queue.items {
-                            let label = if it.direction == "response" {
+                            let label = if it.websocket {
+                                format!(
+                                    "#{} ws {} {} {}:{}{}",
+                                    it.id,
+                                    if it.direction == "to_server" {
+                                        "→"
+                                    } else {
+                                        "←"
+                                    },
+                                    it.method,
+                                    it.host,
+                                    it.port,
+                                    path_and_query(&it.target).unwrap_or(&it.target)
+                                )
+                            } else if it.direction == "response" {
                                 format!(
                                     "#{} ← {} {}:{}{}",
                                     it.id,
@@ -2027,14 +2053,17 @@ impl App {
             {
                 self.forward_selected(true);
             }
-            if self.held_decoded {
+            let websocket = self.held_item.as_ref().is_some_and(|i| i.websocket);
+            if websocket {
+                ui.label(RichText::new("edits go out as one uncompressed frame").weak());
+            } else if self.held_decoded {
                 ui.label(RichText::new("sent decoded, Content-Length set").weak());
             } else {
                 ui.checkbox(&mut self.held_update_cl, "update Content-Length");
             }
             ui.separator();
             let was = self.held_decoded;
-            ui.add_enabled_ui(ready && !modified, |ui| {
+            ui.add_enabled_ui(ready && !modified && !websocket, |ui| {
                 ui.toggle_value(&mut self.held_decoded, "Decoded")
                     .on_hover_text("Edit the body with chunked framing and content codings undone. Forward edited then sends it without Content-Encoding (and Transfer-Encoding), with Content-Length set. Undo your edits to switch.");
             });
