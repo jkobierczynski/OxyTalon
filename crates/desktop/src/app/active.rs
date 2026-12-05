@@ -52,7 +52,15 @@ fn category_is(category: &str, key: &str) -> bool {
 #[derive(Clone)]
 enum Target {
     Flow(i64),
-    Subtree { host: String, path: String },
+    /// Several flows, such as an import's requests.
+    Flows {
+        ids: Vec<i64>,
+        label: String,
+    },
+    Subtree {
+        host: String,
+        path: String,
+    },
 }
 
 pub struct ActiveDialog {
@@ -100,6 +108,7 @@ impl ActiveDialog {
     fn title(&self) -> String {
         match &self.target {
             Target::Flow(id) => format!("flow #{id}"),
+            Target::Flows { label, .. } => label.clone(),
             Target::Subtree { host, path } if path.is_empty() => host.clone(),
             Target::Subtree { host, path } => format!("{host}{path}"),
         }
@@ -122,6 +131,7 @@ impl ActiveDialog {
         use pb::start_active_scan_request::Targets;
         let targets = match &self.target {
             Target::Flow(id) => Targets::Flows(pb::FlowIds { ids: vec![*id] }),
+            Target::Flows { ids, .. } => Targets::Flows(pb::FlowIds { ids: ids.clone() }),
             Target::Subtree { host, path } => Targets::Subtree(pb::SubtreeTarget {
                 host: host.clone(),
                 path: path.clone(),
@@ -200,6 +210,11 @@ impl App {
     /// "Active scan…" on a History flow.
     pub(super) fn open_active_flow(&mut self, id: i64) {
         self.open_active(Target::Flow(id));
+    }
+
+    /// "Active scan…" on several flows (an import's requests).
+    pub(super) fn open_active_flows(&mut self, ids: Vec<i64>, label: String) {
+        self.open_active(Target::Flows { ids, label });
     }
 
     /// "Active scan…" on a site-map node: its host and path subtree.

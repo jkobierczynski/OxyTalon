@@ -15,6 +15,9 @@ use tonic::Status;
 
 use crate::state::PageRequest;
 
+/// Largest file the desktop sends for import (the daemon's limit).
+const IMPORT_MAX: u64 = 32 << 20;
+
 /// An RPC error as shown to the user: the daemon's error code
 /// (`out_of_scope`, `invalid_argument`...) or the transport's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,6 +330,12 @@ pub enum Reply {
     WsMessages(i64, Vec<pb::WsMessage>),
     /// A WebSocket replay finished: the new connection.
     WsReplayed(pb::ReplayWebSocketReply),
+    /// API imports, newest first.
+    Imports(Vec<pb::ImportSummary>),
+    /// One import with its requests.
+    Import(Box<pb::GetImportReply>),
+    /// An import ran (or was previewed, with `dry_run`).
+    Imported(Box<pb::ImportApiReply>),
     /// A managed browser exited (process id, how it ended or why waiting failed).
     BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
@@ -1156,6 +1165,60 @@ impl Backend {
         self.call("ReplayWebSocket", move |mut c| async move {
             let r = c.replay_web_socket(req).await?;
             Ok(Reply::WsReplayed(r.into_inner()))
+        });
+    }
+
+    /// Read a file here (the daemon may be remote) and import it.
+    pub fn import_api(
+        &self,
+        path: std::path::PathBuf,
+        name: String,
+        base_url: Option<String>,
+        include_unsafe: bool,
+        dry_run: bool,
+    ) {
+        self.call("ImportApi", move |mut c| async move {
+            let invalid = |message: String| ApiError {
+                code: "invalid_argument".into(),
+                message,
+            };
+            let meta = tokio::fs::metadata(&path)
+                .await
+                .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+            if meta.len() > IMPORT_MAX {
+                return Err(invalid(format!(
+                    "{} is larger than {} MiB",
+                    path.display(),
+                    IMPORT_MAX >> 20
+                )));
+            }
+            let data = tokio::fs::read(&path)
+                .await
+                .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+            let r = c
+                .import_api(pb::ImportApiRequest {
+                    data,
+                    name,
+                    base_url,
+                    include_unsafe,
+                    dry_run,
+                })
+                .await?;
+            Ok(Reply::Imported(Box::new(r.into_inner())))
+        });
+    }
+
+    pub fn list_imports(&self) {
+        self.call("ListImports", |mut c| async move {
+            let r = c.list_imports(pb::ListImportsRequest {}).await?;
+            Ok(Reply::Imports(r.into_inner().imports))
+        });
+    }
+
+    pub fn get_import(&self, id: i64) {
+        self.call("GetImport", move |mut c| async move {
+            let r = c.get_import(pb::GetImportRequest { id }).await?;
+            Ok(Reply::Import(Box::new(r.into_inner())))
         });
     }
 

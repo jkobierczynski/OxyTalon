@@ -335,9 +335,12 @@ oxytalon active scan --from-flow 41 --from-flow 42
 - **Unsafe methods.** PUT, PATCH and DELETE operations are left out unless `--include-unsafe`, so a scan over an import does not change or delete data by accident. HAR entries were already sent, so they are all kept.
 - **Base URL.** `--base-url` replaces the file's scheme, host and port. A path in it replaces the API's base path. You need it when the description names no server or a relative one (`/api/v3`).
 - **Scope.** Hosts outside scope are listed. Their requests are still recorded, but sending them is refused.
+![Imports tab: the Swagger Petstore imported against a local lab, each request with its flow id and operation](docs/screenshots/desktop/imports.png)
+
+- **Desktop.** The **Imports** tab does the same. Type the file's path or drop the file on the window, optionally set a base URL, then press **Preview** or **Import**. The file is read on your machine, so this works with a remote daemon too. Each import lists its requests: click one to open it in History. **Show in History** filters History to the import's requests, and **Active scan…** plans a scan over all of them. You review the plan before anything is sent.
 - **Agents.** Agents use the MCP tool `api_import`, giving the file as `path` or `content`, plus `imports_list` and `import_get`.
 
-Postman collections, GraphQL introspection, a desktop view and scans that take a whole import come next (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+Postman collections and GraphQL introspection come next (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 ### Fuzzer and race mode
 

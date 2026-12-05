@@ -54,7 +54,7 @@ No new dependencies: the frame codec is ours, and permessage-deflate uses `flate
 - Later: JWT, OAuth and OIDC-aware sessions, refresh tokens, request signing (HMAC, SigV4).
 
 ### 3. API-first testing
-- **Import into seed flows:** HAR, OpenAPI 3 and Swagger 2 (JSON or YAML via our existing YAML parser), Postman collections with environments, and GraphQL introspection. Each operation becomes a stored, unsent request with example values from its schema, tagged with its source operation. *OpenAPI 3, Swagger 2 and HAR done (`oxytalon import`, MCP `api_import`); Postman, GraphQL and a desktop view next.*
+- **Import into seed flows:** HAR, OpenAPI 3 and Swagger 2 (JSON or YAML via our existing YAML parser), Postman collections with environments, and GraphQL introspection. Each operation becomes a stored, unsent request with example values from its schema, tagged with its source operation. *OpenAPI 3, Swagger 2 and HAR done (`oxytalon import`, MCP `api_import`, desktop Imports tab with Active scan over an import); Postman and GraphQL next.*
 - **Feed scans:** active, access and template scans accept an import as their target. Findings point back to the operation and parameter.
 - **Safety:** PUT, PATCH, DELETE and GraphQL mutations are opt-in. Plans are previewed with request estimates, as active scans are today.
 
