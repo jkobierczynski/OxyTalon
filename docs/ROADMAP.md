@@ -43,7 +43,7 @@ Each item is one or two pull requests, done in-thread. Each comes with an end-to
 No new dependencies: the frame codec is ours, and permessage-deflate uses `flate2`, which we already have.
 - **W1 Capture and history.** Parse frames on the upgraded tunnel instead of blind relay. Handle fragmentation reassembly, permessage-deflate, ping/pong and close. Store messages linked to the handshake flow (direction, opcode, text or binary, timestamps). Add `oxytalon ws list/show`, MCP read tools and a desktop WebSockets view. Add malformed-frame regression tests. *Done.*
 - **W2 Intercept.** Hold, edit, drop and forward messages in each direction, reusing the intercept queue and its agent approval. *Done.*
-- **W3 Replay and fuzz.** Open a new connection by recreating the handshake through a session profile, send or edit messages, and fuzz one message with the existing payload sets. All of it goes through the scope-checked connector. *Replay done (`ws send`, desktop composer, MCP `ws_send`); fuzzing next.*
+- **W3 Replay and fuzz.** Open a new connection by recreating the handshake through a session profile, send or edit messages, and fuzz one message with the existing payload sets. All of it goes through the scope-checked connector. *Done (`ws send`, desktop composer, MCP `ws_send`; fuzzing: `fuzz start --ws`, MCP `fuzz_start` with `ws`, desktop Fuzzer's WebSocket mode — each payload on a new connection after the client's earlier messages, the result counts the server's replies).*
 - Also: passive checks on handshakes (missing Origin check, plaintext `ws://`, token in URL).
 
 ### 2. Identity matrix (extends access-control comparison)

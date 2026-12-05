@@ -100,6 +100,13 @@ pub struct Form {
     pub grep_regex: bool,
     pub update_cl: bool,
     pub baseline: bool,
+    /// Fuzz a WebSocket message instead of an HTTP request.
+    pub ws: bool,
+    /// Settle time in seconds (with `ws`).
+    pub ws_settle_s: String,
+    /// When set, the job fuzzes the WebSocket connection whose handshake is
+    /// this flow (with `ws`): the template is its last client message.
+    pub from_flow: Option<i64>,
     pub race_count: String,
     /// Race one request per payload of the first set instead of copies.
     pub race_variants: bool,
@@ -130,6 +137,9 @@ impl Default for Form {
             grep_regex: false,
             update_cl: false,
             baseline: true,
+            ws: false,
+            ws_settle_s: "1".into(),
+            from_flow: None,
             race_count: "10".into(),
             race_variants: false,
             session_profile: String::new(),
@@ -200,6 +210,13 @@ impl SetForm {
 
 impl Form {
     fn source(&self, request: Vec<u8>) -> Result<pb::JobSource, String> {
+        if self.ws
+            && let Some(id) = self.from_flow
+        {
+            return Ok(pb::JobSource {
+                source: Some(pb::job_source::Source::FlowId(id)),
+            });
+        }
         if self.url.trim().is_empty() {
             return Err(
                 "load a base request (replay session or flow), or type the target URL".into(),
@@ -253,7 +270,7 @@ impl Form {
             .map(|s| s.parse().map_err(|_| format!("stop on status: {s:?}")))
             .collect::<Result<Vec<u32>, _>>()?;
         Ok(pb::StartFuzzRequest {
-            source: Some(self.source(request)?),
+            source: Some(self.source(request.clone())?),
             marker_start,
             marker_end,
             auto_points: self.auto,
@@ -292,6 +309,16 @@ impl Form {
             baseline: self.baseline,
             dry_run,
             session_profile: Some(self.session_profile.clone()).filter(|p| !p.is_empty()),
+            ws: self.ws.then(|| pb::WsFuzz {
+                settle_ms: self
+                    .ws_settle_s
+                    .parse::<f64>()
+                    .map(|s| (s * 1000.0).round().clamp(0.0, 30_000.0) as u32)
+                    .unwrap_or(0),
+                // The editor's bytes are the message to fuzz (its insertion
+                // points marked); empty means the captured last message.
+                message: request,
+            }),
         })
     }
 
@@ -666,6 +693,15 @@ impl App {
     /// Load a flow as the base request and show the Fuzzer.
     pub(super) fn fuzz_flow(&mut self, id: i64) {
         self.backend.fuzz_base_from_flow(id);
+        self.fuzzer.tab = Tab::Setup;
+        self.view = View::Fuzzer;
+    }
+
+    /// Fuzz the WebSocket connection whose handshake is flow `id`.
+    pub(super) fn fuzz_ws_connection(&mut self, id: i64) {
+        self.fuzzer.form.ws = true;
+        self.fuzzer.form.from_flow = Some(id);
+        self.fuzzer.form.url.clear();
         self.fuzzer.tab = Tab::Setup;
         self.view = View::Fuzzer;
     }
@@ -1229,6 +1265,28 @@ impl App {
         changed |= ui
             .checkbox(&mut form.update_cl, "Update Content-Length (HTTP/1.x)")
             .changed();
+        if mode == Mode::Fuzz {
+            changed |= ui
+                .checkbox(
+                    &mut form.ws,
+                    "Fuzz a WebSocket message (the source flow is the captured handshake; the template is its last client message)",
+                )
+                .changed();
+            if form.ws {
+                ui.horizontal(|ui| {
+                    ui.label("Reply settle (s)").on_hover_text(
+                        "Quiet time to wait for the server's replies after the payload message",
+                    );
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut form.ws_settle_s)
+                                .desired_width(80.0)
+                                .hint_text("1"),
+                        )
+                        .changed();
+                });
+            }
+        }
         ui.horizontal(|ui| {
             ui.label("Session profile").on_hover_text(
                 "Every request gets the profile's cookies and variables (after the payloads are placed); its macros run as configured (Sessions view)",

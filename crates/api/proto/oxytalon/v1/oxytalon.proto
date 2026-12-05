@@ -492,6 +492,20 @@ message StartFuzzRequest {
   // Send every request with this session profile (applied after the
   // payloads are placed).
   optional string session_profile = 13;
+  // Fuzz a WebSocket message instead of an HTTP request: the source is a
+  // captured WebSocket handshake flow; the template is that connection's
+  // last client message (marked); every earlier client message is sent
+  // first, each payload on a new connection. Unset means HTTP.
+  optional WsFuzz ws = 14;
+}
+message WsFuzz {
+  // Quiet time to wait for the server's replies after the payload message;
+  // 0 means the default (1 s), at most 30 s.
+  uint32 settle_ms = 1;
+  // Send this message instead of the connection's last client message;
+  // mark the insertion points in it (the captured message usually has
+  // none). Empty means the captured message.
+  bytes message = 2;
 }
 message StartRaceRequest {
   JobSource source = 1;

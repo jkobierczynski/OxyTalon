@@ -459,6 +459,7 @@ impl App {
         };
         let mut open = false;
         let mut compose = false;
+        let mut fuzz_ws = false;
         ui.horizontal(|ui| {
             if let Some(c) = self.ws.conns.iter().find(|c| c.flow_id == flow_id) {
                 let scheme = if c.scheme == "https" { "wss" } else { "ws" };
@@ -496,6 +497,13 @@ impl App {
                 .clicked()
             {
                 compose = true;
+            }
+            if ui
+                .button("Fuzz…")
+                .on_hover_text("Fuzz this connection's last client message, each payload on a new connection (Fuzzer view)")
+                .clicked()
+            {
+                fuzz_ws = true;
             }
         });
         let shown: Vec<usize> = (0..self.ws.messages.len())
@@ -557,6 +565,9 @@ impl App {
         }
         if compose {
             self.compose(None);
+        }
+        if fuzz_ws {
+            self.fuzz_ws_connection(flow_id);
         }
         if open {
             self.view = View::History;

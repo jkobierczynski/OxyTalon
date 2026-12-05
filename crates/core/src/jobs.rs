@@ -26,13 +26,16 @@ use std::time::{Duration, Instant};
 
 use oxytalon_fuzz::grep::{MAX_GREPS, Matcher};
 use oxytalon_fuzz::{Plan, RateLimiter, Template, count_lines, count_words};
-use oxytalon_model::{Error, ErrorCode, HttpVersion, NewFlow, Origin};
+use oxytalon_model::{
+    Error, ErrorCode, HttpVersion, NewFlow, NewWsMessage, Origin, WsDirection, WsOpcode,
+};
 use oxytalon_replay::SendOptions;
 use oxytalon_replay::race::{MAX_RACE, RaceReport};
 use oxytalon_store::{
     JobProgress, JobRecord, JobResult, ResultPage, ResultQuery, SessionRef, SessionTarget, now_ms,
 };
 use serde::Serialize;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
@@ -42,9 +45,12 @@ use crate::active::{
 };
 use crate::replay::{ReplaySource, target_of};
 use crate::session::{SessionSel, SessionUse};
+pub use crate::ws::WsStep;
+use crate::ws::{DEFAULT_SETTLE, MAX_STEPS, WsQuery};
 use crate::{Engine, EventKind};
 pub use oxytalon_fuzz::{Attack, AutoKind, Grep, GrepKind, Markers, PayloadSet, Processor, Source};
 pub use oxytalon_replay::race::MAX_RACE as MAX_RACE_REQUESTS;
+pub use oxytalon_store::ws::{MAX_WS_LIMIT, WsMessage};
 pub use oxytalon_store::{
     JobRecord as Job, JobResult as JobResultRow, ResultPage as JobResultPage,
     ResultQuery as JobResultQuery, ResultSort,
@@ -195,6 +201,23 @@ pub struct FuzzSpec {
     /// Send every request with this session profile (applied after the
     /// payloads are placed).
     pub session: Option<SessionSel>,
+    /// Fuzz a WebSocket message instead of an HTTP request: the source is a
+    /// captured WebSocket handshake flow, the template is that connection's
+    /// last client message, and every payload goes out on a new connection
+    /// after the client's earlier messages. `None` means HTTP.
+    pub ws: Option<WsFuzzSpec>,
+}
+
+/// The WebSocket part of a fuzz spec.
+#[derive(Debug, Clone)]
+pub struct WsFuzzSpec {
+    /// Quiet time to wait for the server's replies after the payload
+    /// message; zero means the default.
+    pub settle: Duration,
+    /// Send this message instead of the connection's last client message
+    /// (the insertion points are marked in it). Empty or `None` means the
+    /// captured message.
+    pub message: Option<Vec<u8>>,
 }
 
 /// A race, as asked for.
@@ -226,6 +249,22 @@ pub struct PreparedFuzz {
     /// Requests the job will send: baseline plus attack, capped.
     pub planned: u64,
     pub matchers: Vec<Matcher>,
+    /// Set when the job fuzzes a WebSocket message.
+    pub ws: Option<PreparedWs>,
+}
+
+/// A resolved WebSocket fuzz: what opens every connection and what is sent
+/// before the payload.
+#[derive(Debug, Clone)]
+pub struct PreparedWs {
+    /// The handshake, as captured (a session profile rewrites it later).
+    pub handshake: Vec<u8>,
+    /// The client's earlier messages, in order.
+    pub prior: Vec<WsStep>,
+    /// The fuzzed message's opcode.
+    pub opcode: WsOpcode,
+    /// Quiet time to wait for the server's replies.
+    pub settle: Duration,
 }
 
 /// A race spec resolved against the project.
@@ -335,6 +374,10 @@ impl PreparedFuzz {
             "update_content_length": spec.update_content_length,
             "session": spec.session.as_ref().map(|s| &s.profile),
             "markers": [String::from_utf8_lossy(&self.markers.start), String::from_utf8_lossy(&self.markers.end)],
+            "websocket": self.ws.as_ref().map(|w| serde_json::json!({
+                "prior_messages": w.prior.len(),
+                "settle_ms": w.settle.as_millis() as u64,
+            })),
         })
     }
 
@@ -361,11 +404,21 @@ impl PreparedFuzz {
             },
             spec.limits.concurrency,
             spec.limits.rate_per_s,
-        ) + &spec
-            .session
+        ) + &self
+            .ws
             .as_ref()
-            .map(|s| format!("; session profile {}", s.profile))
+            .map(|w| {
+                format!(
+                    "; websocket: {} earlier message(s) sent first on each connection",
+                    w.prior.len()
+                )
+            })
             .unwrap_or_default()
+            + &spec
+                .session
+                .as_ref()
+                .map(|s| format!("; session profile {}", s.profile))
+                .unwrap_or_default()
     }
 }
 
@@ -419,10 +472,26 @@ impl Engine {
             .iter()
             .map(Grep::compile)
             .collect::<Result<Vec<_>, _>>()?;
-        let (target, request) = self.resolve_job_source(&spec.source)?;
-        let (template, markers) = match &spec.points {
-            PointSpec::Markers(m) => (Template::parse(&request, m)?, m.clone()),
-            PointSpec::Auto(kinds) => (Template::auto(&request, kinds)?, Markers::default()),
+        let (target, request, ws) = match &spec.ws {
+            None => {
+                let (target, request) = self.resolve_job_source(&spec.source)?;
+                (target, request, None)
+            }
+            Some(w) => {
+                let (target, request, ws) = self.prepare_ws(spec, w)?;
+                (target, request, Some(ws))
+            }
+        };
+        let (template, markers) = match (&spec.points, &ws) {
+            (PointSpec::Markers(m), _) => (Template::parse(&request, m)?, m.clone()),
+            (PointSpec::Auto(kinds), None) => {
+                (Template::auto(&request, kinds)?, Markers::default())
+            }
+            (PointSpec::Auto(_), Some(_)) => {
+                return Err(Error::invalid(
+                    "a WebSocket fuzz marks its points in the message; do not use auto points",
+                ));
+            }
         };
         let plan = Plan::new(spec.attack, template.points.len(), spec.sets.clone())?;
         let attack_count = plan.count();
@@ -442,7 +511,83 @@ impl Engine {
             attack_count,
             planned,
             matchers,
+            ws,
         })
+    }
+
+    /// Resolve a WebSocket fuzz: the handshake flow, the client's earlier
+    /// messages (sent first on every connection), and the message whose
+    /// payload carries the points.
+    fn prepare_ws(
+        &self,
+        spec: &FuzzSpec,
+        w: &WsFuzzSpec,
+    ) -> Result<(SessionTarget, Vec<u8>, PreparedWs), Error> {
+        let flow_id = match &spec.source {
+            JobSource::Flow(id) => *id,
+            _ => {
+                return Err(Error::invalid(
+                    "a WebSocket fuzz takes a captured WebSocket handshake flow as its source",
+                ));
+            }
+        };
+        let (raw_target, handshake, _, _) = self.replay_source(ReplaySource::Flow(flow_id))?;
+        let target = target_of(&raw_target);
+        let messages = self.ws_messages(
+            flow_id,
+            &WsQuery {
+                direction: Some(WsDirection::ToServer),
+                limit: MAX_WS_LIMIT,
+                ..Default::default()
+            },
+        )?;
+        let data: Vec<&WsMessage> = messages.iter().filter(|m| m.opcode.is_data()).collect();
+        let Some(last) = data.last() else {
+            return Err(Error::invalid(
+                "the connection has no client messages to fuzz",
+            ));
+        };
+        if let Some(m) = data.iter().find(|m| m.truncated) {
+            return Err(Error::invalid(format!(
+                "client message {} was cut at the capture limit; it cannot be replayed exactly",
+                m.seq
+            )));
+        }
+        let prior: Vec<WsStep> = data[..data.len() - 1]
+            .iter()
+            .map(|m| WsStep {
+                opcode: m.opcode,
+                payload: m.payload.clone(),
+            })
+            .collect();
+        if prior.len() + 1 > MAX_STEPS {
+            return Err(Error::invalid(format!(
+                "at most {MAX_STEPS} messages per connection; the fuzz would send {}",
+                prior.len() + 1
+            )));
+        }
+        let settle = if w.settle.is_zero() {
+            DEFAULT_SETTLE
+        } else {
+            w.settle
+        };
+        // The HTTP-version and settle-time checks (each payload re-sends the
+        // handshake plus the earlier messages, then the payload).
+        oxytalon_replay::ws::check(&target, &prior, settle)?;
+        let message = match w.message.as_deref() {
+            Some(m) if !m.is_empty() => m.to_vec(),
+            _ => last.payload.clone(),
+        };
+        Ok((
+            raw_target,
+            message,
+            PreparedWs {
+                handshake,
+                prior,
+                opcode: last.opcode,
+                settle,
+            },
+        ))
     }
 
     /// Check a race spec and build its requests.
@@ -535,6 +680,10 @@ impl Engine {
             "request_len": marked.len(),
             "request_sha256": sha256_hex(&marked),
             "session": spec.session.as_ref().map(|s| &s.profile),
+            "websocket": prep.ws.as_ref().map(|w| serde_json::json!({
+                "prior_messages": w.prior.len(),
+                "settle_ms": w.settle.as_millis() as u64,
+            })),
         });
         let job = self.store().create_job(
             actor,
@@ -995,6 +1144,132 @@ pub(crate) async fn cancelled(mut ctl: watch::Receiver<Control>) {
 /// The baseline's status and length.
 pub(crate) type Baseline = Option<(Option<u16>, Option<u64>)>;
 
+/// Send one WebSocket fuzz payload on its own connection: the handshake
+/// (rewritten by the session profile when there is one), the client's
+/// earlier messages, then the payload; count and grep the server's replies.
+/// Records the connection and its messages like a captured one. Returns
+/// `None` when the job was cancelled mid-payload.
+#[allow(clippy::too_many_arguments)]
+async fn ws_payload(
+    engine: &Arc<Engine>,
+    ws: &PreparedWs,
+    session: Option<&Arc<SessionUse>>,
+    target: &oxytalon_replay::Target,
+    payload: Vec<u8>,
+    mut result: JobResult,
+    matchers: &[Matcher],
+    baseline: Arc<Mutex<Baseline>>,
+    is_baseline: bool,
+    opts: &SendOptions,
+    ctl: &watch::Receiver<Control>,
+) -> Result<Option<JobResult>, Error> {
+    let mut handshake = ws.handshake.clone();
+    let mut links = Vec::new();
+    if let Some(u) = session {
+        let (mut prepared, l, _) = engine
+            .session_prepare_batch(
+                u,
+                &opts.origin,
+                target,
+                std::slice::from_ref(&handshake),
+                opts,
+            )
+            .await?;
+        handshake = prepared.remove(0);
+        links = l;
+    }
+    let mut steps = ws.prior.clone();
+    steps.push(WsStep {
+        opcode: ws.opcode,
+        payload,
+    });
+    let started = Instant::now();
+    let sent = match tokio::select! {
+        r = oxytalon_replay::ws::exchange(
+            engine.connector(),
+            target,
+            &handshake,
+            &steps,
+            ws.settle,
+            opts,
+        ) => r,
+        _ = cancelled(ctl.clone()) => return Ok(None),
+    } {
+        Ok(s) => s,
+        // The exchange refuses to run (only a check that prepare already
+        // made): nothing was sent.
+        Err(e) => {
+            result.refused = e.code == ErrorCode::OutOfScope;
+            result.error = Some(e.message.clone());
+            let engine2 = engine.clone();
+            let r = result.clone();
+            tokio::task::spawn_blocking(move || engine2.store().insert_job_result(&r))
+                .await
+                .map_err(|e| Error::internal(e.to_string()))??;
+            return Ok(Some(result));
+        }
+    };
+    let base = *baseline.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(r) = &sent.refusal {
+        result.refused = true;
+        result.error = Some(r.message.clone());
+    } else {
+        let replies: Vec<&NewWsMessage> = sent.replies().collect();
+        let mut text: Vec<u8> = Vec::new();
+        for m in &replies {
+            if m.opcode == WsOpcode::Text {
+                text.extend_from_slice(&m.payload);
+            }
+        }
+        result.status = sent.flow.status;
+        result.length = Some(replies.iter().map(|m| m.length).sum());
+        result.time_ms = Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX));
+        result.words = Some(count_words(&text));
+        result.lines = Some(count_lines(&text));
+        result.matches = matchers.iter().map(|m| m.find(&text)).collect();
+        result.error = sent.flow.error.clone();
+        result.extra = Some(json!({ "replies": replies.len() }));
+        if is_baseline {
+            *baseline.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some((result.status, result.length));
+        } else if let Some((bs, bl)) = base {
+            if result.status != bs {
+                result.anomalies.push("status".into());
+            }
+            if result.length != bl {
+                result.anomalies.push("length".into());
+            }
+        }
+    }
+    let refused = result.refused;
+    let flow = sent.flow;
+    let messages = sent.messages;
+    let engine2 = engine.clone();
+    let r2 = result.clone();
+    result.flow_id = tokio::task::spawn_blocking(move || -> Result<Option<i64>, Error> {
+        let id = if refused {
+            None
+        } else {
+            Some(engine2.record_flow(flow)?.0)
+        };
+        if let Some(id) = id {
+            engine2.store().insert_ws_messages(id, 0, &messages)?;
+        }
+        engine2.store().insert_job_result(&r2)?;
+        Ok(id)
+    })
+    .await
+    .map_err(|e| Error::internal(e.to_string()))??;
+    if !links.is_empty() {
+        let engine2 = engine.clone();
+        let main = result.flow_id;
+        tokio::task::spawn_blocking(move || engine2.link_session(&links, main))
+            .await
+            .map_err(|e| Error::internal(e.to_string()))??;
+    }
+    Ok(Some(result))
+}
+
 /// Metrics of a recorded exchange.
 struct Metrics {
     status: Option<u16>,
@@ -1231,49 +1506,78 @@ async fn run_fuzz(
                     .map(|p| p.as_deref().map(payload_text))
                     .collect();
                 let mut result = empty_result(id, seq, texts);
-                let send = async {
-                    match &session {
-                        Some(u) => engine
-                            .session_send(u, &opts.origin, &target, &bytes, &opts, true)
-                            .await
-                            .map(|s| (s.sent, s.links)),
-                        None => oxytalon_replay::send(engine.connector(), &target, &bytes, &opts)
-                            .await
-                            .map(|s| (s, Vec::new())),
+                let result = if let Some(ws) = &prep.ws {
+                    // One WebSocket connection per payload: the handshake,
+                    // the client's earlier messages, then the payload.
+                    match ws_payload(
+                        &engine,
+                        ws,
+                        session.as_ref(),
+                        &target,
+                        bytes,
+                        result,
+                        &prep.matchers,
+                        baseline.clone(),
+                        is_baseline,
+                        &opts,
+                        &ctl,
+                    )
+                    .await?
+                    {
+                        Some(r) => r,
+                        None => return Ok::<(), Error>(()),
                     }
-                };
-                let sent = tokio::select! {
-                    r = send => r,
-                    _ = cancelled(ctl) => return Ok::<(), Error>(()),
-                };
-                let result = match sent {
-                    Ok((sent, links)) => {
-                        let base = *baseline.lock().unwrap_or_else(|p| p.into_inner());
-                        let r = record(&engine, sent, result, &prep.matchers, base).await?;
-                        if !links.is_empty() {
-                            let (engine, main) = (engine.clone(), r.flow_id);
-                            tokio::task::spawn_blocking(move || engine.link_session(&links, main))
+                } else {
+                    let send = async {
+                        match &session {
+                            Some(u) => engine
+                                .session_send(u, &opts.origin, &target, &bytes, &opts, true)
+                                .await
+                                .map(|s| (s.sent, s.links)),
+                            None => {
+                                oxytalon_replay::send(engine.connector(), &target, &bytes, &opts)
+                                    .await
+                                    .map(|s| (s, Vec::new()))
+                            }
+                        }
+                    };
+                    let sent = tokio::select! {
+                        r = send => r,
+                        _ = cancelled(ctl) => return Ok::<(), Error>(()),
+                    };
+                    match sent {
+                        Ok((sent, links)) => {
+                            let base = *baseline.lock().unwrap_or_else(|p| p.into_inner());
+                            let r = record(&engine, sent, result, &prep.matchers, base).await?;
+                            if !links.is_empty() {
+                                let (engine, main) = (engine.clone(), r.flow_id);
+                                tokio::task::spawn_blocking(move || {
+                                    engine.link_session(&links, main)
+                                })
                                 .await
                                 .map_err(|e| Error::internal(e.to_string()))??;
+                            }
+                            if is_baseline && !r.refused {
+                                *baseline.lock().unwrap_or_else(|p| p.into_inner()) =
+                                    Some((r.status, r.length));
+                            }
+                            r
                         }
-                        if is_baseline && !r.refused {
-                            *baseline.lock().unwrap_or_else(|p| p.into_inner()) =
-                                Some((r.status, r.length));
-                        }
-                        r
-                    }
-                    // The request cannot be built (an HTTP/2 head that does
-                    // not parse with this payload), or a session macro step
-                    // was refused: the request was not sent.
-                    Err(e) => {
-                        result.refused = e.code == ErrorCode::OutOfScope;
-                        result.error = Some(e.message);
-                        let engine2 = engine.clone();
-                        let r = result.clone();
-                        tokio::task::spawn_blocking(move || engine2.store().insert_job_result(&r))
+                        // The request cannot be built (an HTTP/2 head that does
+                        // not parse with this payload), or a session macro step
+                        // was refused: the request was not sent.
+                        Err(e) => {
+                            result.refused = e.code == ErrorCode::OutOfScope;
+                            result.error = Some(e.message);
+                            let engine2 = engine.clone();
+                            let r = result.clone();
+                            tokio::task::spawn_blocking(move || {
+                                engine2.store().insert_job_result(&r)
+                            })
                             .await
                             .map_err(|e| Error::internal(e.to_string()))??;
-                        result
+                            result
+                        }
                     }
                 };
                 account(&t, &result, &stop);
