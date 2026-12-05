@@ -260,6 +260,15 @@ service OxyTalon {
   rpc OastRegister(OastRegisterRequest) returns (OastProbe);
   // The interactions seen for a probe since its last poll.
   rpc OastPoll(OastPollRequest) returns (OastPollReply);
+
+  // API import. An OpenAPI 3 or Swagger 2 description (JSON or YAML), or a
+  // HAR capture, recorded as flows: each operation becomes a request that
+  // was never sent ("seed flow"), tagged with the operation it came from,
+  // for replay and scans to start from. HAR entries keep their responses.
+  // Sends nothing; audited as `import.create`.
+  rpc ImportApi(ImportApiRequest) returns (ImportApiReply);
+  rpc ListImports(ListImportsRequest) returns (ListImportsReply);
+  rpc GetImport(GetImportRequest) returns (GetImportReply);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->
@@ -1950,4 +1959,68 @@ message WsMessage {
   optional string hook = 12;
   // Edited by intercept: the payload as first sent (up to 1 MiB).
   optional bytes original = 13;
+}
+
+message ImportApiRequest {
+  // The file's contents (at most 32 MiB).
+  bytes data = 1;
+  // What to call the import (usually the file name).
+  string name = 2;
+  // Where the requests go: its scheme, host and port replace the file's,
+  // and its path, when it has one, the API's base path. Needed when the
+  // description names no server or a relative one.
+  optional string base_url = 3;
+  // Keep PUT, PATCH and DELETE operations (left out by default).
+  bool include_unsafe = 4;
+  // Parse and report; record nothing.
+  bool dry_run = 5;
+}
+message ImportSummary {
+  int64 id = 1;
+  int64 created_ms = 2;
+  string created_by = 3;
+  // "openapi", "swagger" or "har".
+  string kind = 4;
+  string name = 5;
+  optional string title = 6;
+  uint64 operations = 7;
+  uint64 skipped = 8;
+}
+message ImportOperation {
+  // What it came from: "getPet: GET /pets/{petId}", or a HAR entry.
+  string operation = 1;
+  string method = 2;
+  string url = 3;
+  // The recorded flow; unset on a dry run.
+  optional int64 flow_id = 4;
+  // The recorded response's status (HAR entries).
+  optional uint32 status = 5;
+}
+message ImportSkipped {
+  string label = 1;
+  string reason = 2;
+}
+// A host the requests go to that scope does not allow.
+message ImportHost {
+  // host:port
+  string host = 1;
+  uint64 requests = 2;
+  string reason = 3;
+}
+message ImportApiReply {
+  // Unset on a dry run.
+  optional ImportSummary import = 1;
+  string kind = 2;
+  optional string title = 3;
+  repeated ImportOperation operations = 4;
+  repeated ImportSkipped skipped = 5;
+  repeated ImportHost out_of_scope = 6;
+}
+message ListImportsRequest {}
+message ListImportsReply { repeated ImportSummary imports = 1; }
+message GetImportRequest { int64 id = 1; }
+message GetImportReply {
+  ImportSummary import = 1;
+  repeated ImportOperation operations = 2;
+  repeated ImportSkipped skipped = 3;
 }

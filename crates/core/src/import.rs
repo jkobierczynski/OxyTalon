@@ -1,0 +1,264 @@
+//! API import: record an OpenAPI, Swagger or HAR file as flows.
+//!
+//! Each operation becomes a stored request that was never sent (a "seed
+//! flow"), tagged with the operation it came from. Seed flows are ordinary
+//! flows: replay, fuzzing, active scans and access scans start from them
+//! by id. HAR entries keep the response they recorded and go through the
+//! passive scanner like proxied traffic.
+//!
+//! Importing sends nothing, so it needs no approval. Hosts outside scope
+//! are reported (sending to them will be refused); their requests are kept
+//! so a base URL can be chosen later.
+
+use std::collections::BTreeMap;
+
+use oxytalon_import::{BaseUrl, Options};
+use oxytalon_model::{CapturedMessage, Error, HookEvent, HttpVersion, NewFlow, Origin};
+use oxytalon_store::NewImport;
+pub use oxytalon_store::{ImportDetail, ImportSkipped, ImportSummary};
+use serde::Serialize;
+
+use crate::{Engine, EventKind, cut};
+
+/// An import to run.
+#[derive(Debug, Clone, Default)]
+pub struct ImportSpec {
+    /// The file's contents.
+    pub data: Vec<u8>,
+    /// What to call it (usually the file name).
+    pub name: String,
+    /// Where the requests go, replacing the file's server.
+    pub base_url: Option<String>,
+    /// Keep PUT, PATCH and DELETE operations.
+    pub include_unsafe: bool,
+    /// Parse and report; record nothing.
+    pub dry_run: bool,
+}
+
+/// One request of an import.
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportOperation {
+    pub operation: String,
+    pub method: String,
+    pub url: String,
+    /// The recorded flow; `None` on a dry run.
+    pub flow_id: Option<i64>,
+    /// The recorded response's status (HAR only).
+    pub status: Option<u16>,
+}
+
+/// A host the import's requests go to that scope does not allow.
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportHost {
+    /// `host:port`.
+    pub host: String,
+    pub requests: u64,
+    pub reason: String,
+}
+
+/// The result of an import.
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportReport {
+    /// The stored import; `None` on a dry run.
+    pub import: Option<ImportSummary>,
+    pub kind: String,
+    pub title: Option<String>,
+    pub operations: Vec<ImportOperation>,
+    pub skipped: Vec<ImportSkipped>,
+    pub out_of_scope: Vec<ImportHost>,
+}
+
+impl Engine {
+    /// All imports, newest first.
+    pub fn imports(&self) -> Result<Vec<ImportSummary>, Error> {
+        self.store().imports()
+    }
+
+    /// An import with its requests.
+    pub fn import(&self, id: i64) -> Result<ImportDetail, Error> {
+        self.store().import(id)
+    }
+
+    /// Parse an API description or HAR file and, unless `dry_run`, record
+    /// each request as a flow. Audited as `import.create`.
+    pub async fn import_api(
+        &self,
+        actor: &Origin,
+        spec: ImportSpec,
+    ) -> Result<ImportReport, Error> {
+        let name = spec.name.trim();
+        let name = if name.is_empty() { "import" } else { name };
+        let name: String = name.chars().take(200).collect();
+        let opts = Options {
+            base_url: spec
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .map(BaseUrl::parse)
+                .transpose()?,
+            include_unsafe: spec.include_unsafe,
+        };
+        let parsed = tokio::task::spawn_blocking(move || oxytalon_import::parse(&spec.data, &opts))
+            .await
+            .map_err(|e| Error::internal(format!("import: {e}")))??;
+        let kind = parsed.kind.as_str().to_string();
+
+        // Scope, once per host and port.
+        let mut hosts: BTreeMap<(String, u16), u64> = BTreeMap::new();
+        for op in &parsed.operations {
+            *hosts.entry((op.host.clone(), op.port)).or_default() += 1;
+        }
+        let mut out_of_scope = Vec::new();
+        for ((host, port), requests) in hosts {
+            let reason = match self.check(&host, port, None).await {
+                Ok(r) if r.any_allowed() => continue,
+                Ok(r) => r.refusal().message,
+                Err(e) => e.message,
+            };
+            out_of_scope.push(ImportHost {
+                host: authority(&host, port),
+                requests,
+                reason,
+            });
+        }
+
+        let now = oxytalon_store::now_ms();
+        let flows: Vec<(NewFlow, String)> = parsed
+            .operations
+            .iter()
+            .map(|op| {
+                let (response, status, started_ms, duration_ms) = match &op.response {
+                    Some(r) => (
+                        Some(CapturedMessage {
+                            head: r.head.clone(),
+                            body: r.body.clone(),
+                            body_truncated: false,
+                        }),
+                        Some(r.status),
+                        r.started_ms.unwrap_or(now),
+                        r.duration_ms,
+                    ),
+                    None => (None, None, now, None),
+                };
+                let flow = NewFlow {
+                    origin: actor.clone(),
+                    scheme: op.scheme,
+                    host: op.host.clone(),
+                    port: op.port,
+                    ip: None,
+                    http_version: HttpVersion::Http11,
+                    method: op.method.clone(),
+                    target: op.target.clone(),
+                    request: CapturedMessage {
+                        head: op.head.clone(),
+                        body: op.body.clone(),
+                        body_truncated: false,
+                    },
+                    response,
+                    status,
+                    started_ms,
+                    ttfb_ms: None,
+                    duration_ms,
+                    tls: None,
+                    error: None,
+                    original_request: None,
+                    original_response: None,
+                    hooks: vec![HookEvent {
+                        stage: "import".into(),
+                        action: kind.clone(),
+                        direction: "request".into(),
+                        actor: Some(actor.clone()),
+                        detail: Some(format!("{name}: {}", op.label)),
+                    }],
+                };
+                (flow, op.label.clone())
+            })
+            .collect();
+
+        let mut operations: Vec<ImportOperation> = parsed
+            .operations
+            .iter()
+            .map(|op| ImportOperation {
+                operation: op.label.clone(),
+                method: op.method.clone(),
+                url: op.url(),
+                flow_id: None,
+                status: op.response.as_ref().map(|r| r.status),
+            })
+            .collect();
+        let skipped: Vec<ImportSkipped> = parsed
+            .skipped
+            .iter()
+            .map(|s| ImportSkipped {
+                label: s.label.clone(),
+                reason: s.reason.clone(),
+            })
+            .collect();
+        if spec.dry_run {
+            return Ok(ImportReport {
+                import: None,
+                kind,
+                title: parsed.title,
+                operations,
+                skipped,
+                out_of_scope,
+            });
+        }
+        if flows.is_empty() {
+            return Err(Error::invalid(match skipped.first() {
+                Some(s) => format!(
+                    "nothing to import: {} left out ({}: {})",
+                    skipped.len(),
+                    s.label,
+                    s.reason
+                ),
+                None => "nothing to import: the file holds no requests".into(),
+            }));
+        }
+        let import = NewImport {
+            kind: kind.clone(),
+            name,
+            title: parsed.title.clone(),
+            skipped: skipped.clone(),
+        };
+        let summary = self.store().record_import(actor, &import, &flows)?;
+        let detail = self.store().import(summary.id)?;
+        for (op, stored) in operations.iter_mut().zip(&detail.operations) {
+            op.flow_id = Some(stored.flow_id);
+        }
+        for ((flow, _), stored) in flows.iter().zip(&detail.operations) {
+            if flow.response.is_some() {
+                self.passive.submit(stored.flow_id);
+            }
+            self.publish(
+                actor,
+                EventKind::FlowRecorded {
+                    id: stored.flow_id,
+                    method: cut(flow.method.clone()),
+                    host: cut(flow.host.clone()),
+                    path: cut(oxytalon_store::path_of(&flow.target).to_string()),
+                    status: flow.status,
+                    origin: flow.origin.to_string(),
+                },
+            );
+        }
+        Ok(ImportReport {
+            import: Some(summary),
+            kind,
+            title: parsed.title,
+            operations,
+            skipped,
+            out_of_scope,
+        })
+    }
+}
+
+/// `host:port`, with brackets around an IPv6 address.
+fn authority(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}

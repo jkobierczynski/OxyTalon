@@ -1851,6 +1851,86 @@ pub fn ws_replay_result_to_pb(r: oxytalon_core::ws::WsReplayResult) -> pb::Repla
     }
 }
 
+pub fn import_summary_to_pb(s: oxytalon_core::import::ImportSummary) -> pb::ImportSummary {
+    pb::ImportSummary {
+        id: s.id,
+        created_ms: s.created_ms,
+        created_by: s.created_by,
+        kind: s.kind,
+        name: s.name,
+        title: s.title,
+        operations: s.operations,
+        skipped: s.skipped,
+    }
+}
+
+fn import_skipped_to_pb(s: oxytalon_core::import::ImportSkipped) -> pb::ImportSkipped {
+    pb::ImportSkipped {
+        label: s.label,
+        reason: s.reason,
+    }
+}
+
+pub fn import_report_to_pb(r: oxytalon_core::import::ImportReport) -> pb::ImportApiReply {
+    pb::ImportApiReply {
+        import: r.import.map(import_summary_to_pb),
+        kind: r.kind,
+        title: r.title,
+        operations: r
+            .operations
+            .into_iter()
+            .map(|o| pb::ImportOperation {
+                operation: o.operation,
+                method: o.method,
+                url: o.url,
+                flow_id: o.flow_id,
+                status: o.status.map(u32::from),
+            })
+            .collect(),
+        skipped: r.skipped.into_iter().map(import_skipped_to_pb).collect(),
+        out_of_scope: r
+            .out_of_scope
+            .into_iter()
+            .map(|h| pb::ImportHost {
+                host: h.host,
+                requests: h.requests,
+                reason: h.reason,
+            })
+            .collect(),
+    }
+}
+
+pub fn import_detail_to_pb(d: oxytalon_core::import::ImportDetail) -> pb::GetImportReply {
+    pb::GetImportReply {
+        import: Some(import_summary_to_pb(d.summary)),
+        operations: d
+            .operations
+            .into_iter()
+            .map(|o| {
+                let host = if o.host.contains(':') {
+                    format!("[{}]", o.host)
+                } else {
+                    o.host
+                };
+                let default = matches!((o.scheme.as_str(), o.port), ("http", 80) | ("https", 443));
+                let authority = if default {
+                    host
+                } else {
+                    format!("{host}:{}", o.port)
+                };
+                pb::ImportOperation {
+                    operation: o.operation,
+                    method: o.method,
+                    url: format!("{}://{authority}{}", o.scheme, o.target),
+                    flow_id: Some(o.flow_id),
+                    status: o.status.map(u32::from),
+                }
+            })
+            .collect(),
+        skipped: d.skipped.into_iter().map(import_skipped_to_pb).collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

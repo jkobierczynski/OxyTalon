@@ -11,6 +11,7 @@ use tonic::Status;
 use crate::Ctx;
 use crate::render::{self, DEFAULT_PART_BYTES, MAX_FIELD, MAX_PART_BYTES, clip};
 
+mod imports;
 mod jobs;
 mod sessions;
 mod templates;
@@ -101,6 +102,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(templates::tools());
     all.extend(sessions::tools());
     all.extend(ws::tools());
+    all.extend(imports::tools());
     all
 }
 
@@ -834,7 +836,10 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
                     Some(r) => r,
                     None => match ws::call(ctx, other, &a).await {
                         Some(r) => r,
-                        None => Err(ToolError::invalid(format!("unknown tool {other}"))),
+                        None => match imports::call(ctx, other, &a).await {
+                            Some(r) => r,
+                            None => Err(ToolError::invalid(format!("unknown tool {other}"))),
+                        },
                     },
                 },
             },
@@ -1884,6 +1889,8 @@ mod tests {
             "session_flows",
             "ws_connections",
             "ws_messages",
+            "imports_list",
+            "import_get",
         ] {
             let t = get(n);
             assert!(
@@ -1918,6 +1925,9 @@ mod tests {
         assert!(get("replay_edit").destructive);
         let ws = get("ws_send");
         assert!(!ws.read_only && ws.destructive && ws.open_world);
+        // Importing records requests but sends nothing.
+        let import = get("api_import");
+        assert!(!import.read_only && !import.destructive && !import.open_world);
         // Tools that can be held for approval say how long they wait.
         for n in [
             "replay_send",

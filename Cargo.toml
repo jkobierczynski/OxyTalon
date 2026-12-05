@@ -30,6 +30,7 @@ oxytalon-winsec = { path = "crates/winsec" }
 oxytalon-codec = { path = "crates/codec" }
 oxytalon-checks = { path = "crates/checks" }
 oxytalon-oast = { path = "crates/oast" }
+oxytalon-import = { path = "crates/import" }
 
 anyhow = "1"
 # OAST (approved 2026-12-04): the interactsh client's crypto. RSA-2048 keys,

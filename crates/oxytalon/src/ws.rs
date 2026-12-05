@@ -83,7 +83,7 @@ pub(crate) enum WsCmd {
 }
 
 /// A file's bytes, or stdin's for `-`.
-fn read_input(p: &std::path::Path) -> Result<Vec<u8>, Error> {
+pub(crate) fn read_input(p: &std::path::Path) -> Result<Vec<u8>, Error> {
     if p.as_os_str() == "-" {
         use std::io::Read;
         let mut buf = Vec::new();
