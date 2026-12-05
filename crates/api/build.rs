@@ -9,6 +9,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         // Raw bytes print as text when they are UTF-8, otherwise as base64.
         .field_attribute(
+            ".oxytalon.v1.WsMessage.payload",
+            "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
+        )
+        .field_attribute(
+            ".oxytalon.v1.ListWsMessagesRequest.contains",
+            "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
+        )
+        .field_attribute(
             ".oxytalon.v1.Part.data",
             "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
         )

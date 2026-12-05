@@ -1728,6 +1728,64 @@ pub fn access_report_to_pb(report: oxytalon_core::access::AccessReport) -> pb::A
     }
 }
 
+pub fn ws_connection_to_pb(c: oxytalon_core::ws::WsConnection) -> pb::WsConnection {
+    pb::WsConnection {
+        flow_id: c.flow_id,
+        scheme: c.scheme,
+        host: c.host,
+        port: u32::from(c.port),
+        path: c.path,
+        started_ms: c.started_ms,
+        messages: c.messages,
+        to_server: c.to_server,
+        to_client: c.to_client,
+        last_ms: c.last_ms,
+    }
+}
+
+pub fn ws_query_from_pb(
+    r: &pb::ListWsMessagesRequest,
+) -> Result<oxytalon_core::ws::WsQuery, Error> {
+    use oxytalon_model::{WsDirection, WsOpcode};
+    let direction = match r.direction.as_str() {
+        "" => None,
+        d => Some(WsDirection::parse(d).ok_or_else(|| {
+            Error::invalid(format!("unknown direction {d:?}: to_server or to_client"))
+        })?),
+    };
+    let opcode = match r.opcode.as_str() {
+        "" => None,
+        o => Some(WsOpcode::parse(o).ok_or_else(|| {
+            Error::invalid(format!(
+                "unknown opcode {o:?}: text, binary, close, ping or pong"
+            ))
+        })?),
+    };
+    Ok(oxytalon_core::ws::WsQuery {
+        direction,
+        opcode,
+        contains: (!r.contains.is_empty()).then(|| r.contains.clone()),
+        after_seq: r.after_seq,
+        limit: r.limit as usize,
+    })
+}
+
+pub fn ws_message_to_pb(m: oxytalon_core::ws::WsMessage) -> pb::WsMessage {
+    pb::WsMessage {
+        id: m.id,
+        flow_id: m.flow_id,
+        seq: m.seq,
+        direction: m.direction.as_str().to_string(),
+        opcode: m.opcode.as_str().to_string(),
+        payload: m.payload,
+        length: m.length,
+        truncated: m.truncated,
+        compressed: m.compressed,
+        decode_error: m.decode_error,
+        at_ms: m.at_ms,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

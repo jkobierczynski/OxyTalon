@@ -14,6 +14,7 @@ use crate::render::{self, DEFAULT_PART_BYTES, MAX_FIELD, MAX_PART_BYTES, clip};
 mod jobs;
 mod sessions;
 mod templates;
+mod ws;
 
 /// A tool and its behaviour hints.
 #[derive(Debug, Clone)]
@@ -99,6 +100,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(jobs::tools());
     all.extend(templates::tools());
     all.extend(sessions::tools());
+    all.extend(ws::tools());
     all
 }
 
@@ -814,7 +816,10 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
                 Some(r) => r,
                 None => match templates::call(ctx, other, &a).await {
                     Some(r) => r,
-                    None => Err(ToolError::invalid(format!("unknown tool {other}"))),
+                    None => match ws::call(ctx, other, &a).await {
+                        Some(r) => r,
+                        None => Err(ToolError::invalid(format!("unknown tool {other}"))),
+                    },
                 },
             },
         },
@@ -1852,6 +1857,8 @@ mod tests {
             "sessions_list",
             "session_get",
             "session_flows",
+            "ws_connections",
+            "ws_messages",
         ] {
             let t = get(n);
             assert!(

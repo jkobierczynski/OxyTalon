@@ -43,6 +43,12 @@ service OxyTalon {
   // message also carries its body with chunked framing and content codings
   // undone, and what was undone.
   rpc GetFlow(GetFlowRequest) returns (GetFlowReply);
+  // WebSocket connections captured by the proxy (handshake flows answered
+  // 101), newest first, with message counts.
+  rpc ListWsConnections(ListWsConnectionsRequest) returns (ListWsConnectionsReply);
+  // The messages of one WebSocket connection, by its handshake flow id, in
+  // order: fragments joined, unmasked and decompressed.
+  rpc ListWsMessages(ListWsMessagesRequest) returns (ListWsMessagesReply);
   // Decode the bodies of flows stored before decoded search existed, a
   // batch per call, so body search and the full-text index see them
   // decoded. Call again until `remaining` is 0; safe to interrupt.
@@ -1841,4 +1847,54 @@ message OastInteraction {
 }
 message OastPollReply {
   repeated OastInteraction interactions = 1;
+}
+
+message ListWsConnectionsRequest {
+  // 0 means the default page (200); at most 5000.
+  uint32 limit = 1;
+  uint32 offset = 2;
+}
+message ListWsConnectionsReply { repeated WsConnection connections = 1; }
+message WsConnection {
+  // The handshake flow.
+  int64 flow_id = 1;
+  string scheme = 2;
+  string host = 3;
+  uint32 port = 4;
+  string path = 5;
+  int64 started_ms = 6;
+  uint64 messages = 7;
+  uint64 to_server = 8;
+  uint64 to_client = 9;
+  optional int64 last_ms = 10;
+}
+message ListWsMessagesRequest {
+  int64 flow_id = 1;
+  // "to_server" or "to_client"; empty means both.
+  string direction = 2;
+  // "text", "binary", "close", "ping" or "pong"; empty means all.
+  string opcode = 3;
+  // Only messages whose captured payload contains these bytes.
+  bytes contains = 4;
+  // Only messages after this sequence number (for following a connection).
+  optional int64 after_seq = 5;
+  // 0 means 200; at most 5000.
+  uint32 limit = 6;
+}
+message ListWsMessagesReply { repeated WsMessage messages = 1; }
+message WsMessage {
+  int64 id = 1;
+  int64 flow_id = 2;
+  // Order within the connection, from 0.
+  int64 seq = 3;
+  string direction = 4;
+  string opcode = 5;
+  // Up to 1 MiB; see length and truncated.
+  bytes payload = 6;
+  uint64 length = 7;
+  bool truncated = 8;
+  // Sent with permessage-deflate (payload is decompressed unless decode_error).
+  bool compressed = 9;
+  optional string decode_error = 10;
+  int64 at_ms = 11;
 }

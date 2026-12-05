@@ -27,6 +27,7 @@ pub mod framing;
 pub mod head;
 pub mod io;
 pub mod stored;
+pub mod ws;
 
 pub use body::{BodyDecoder, Progress};
 pub use decode::{DecodeInfo, DecodeLimits, Decoded, decode_message};

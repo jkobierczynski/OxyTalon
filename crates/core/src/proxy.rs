@@ -51,6 +51,12 @@ impl FlowSink for Sink {
             }
         });
     }
+
+    /// The handshake is recorded and the messages stored off the relay's path.
+    fn record_websocket(&self, flow: NewFlow) -> Option<Box<dyn oxytalon_proxy::WsSink>> {
+        self.0.upgrade()?;
+        Some(crate::ws::capture(self.0.clone(), flow))
+    }
 }
 
 impl Engine {

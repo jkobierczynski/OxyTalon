@@ -38,6 +38,14 @@ use crate::tls::{self, ALPN_H2, ALPN_HTTP11};
 /// Where captured flows go. The engine implements this with its flow store.
 pub trait FlowSink: Send + Sync + 'static {
     fn record(&self, flow: NewFlow);
+
+    /// Record the handshake of a WebSocket connection (`101` with
+    /// `Upgrade: websocket`) and return where its messages go, or `None` to
+    /// relay it without capture. The default does the latter.
+    fn record_websocket(&self, flow: NewFlow) -> Option<Box<dyn crate::ws::WsSink>> {
+        self.record(flow);
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -683,11 +691,39 @@ impl Session {
             Ok(truncated) => {
                 response.body_truncated = truncated;
                 f.response = Some(response);
-                inner.sink.record(f);
+                let websocket = rframing == Framing::Tunnel
+                    && resp.status() == 101
+                    && resp.header_has_token("upgrade", "websocket");
+                let ws_sink = if websocket {
+                    inner.sink.record_websocket(f)
+                } else {
+                    inner.sink.record(f);
+                    None
+                };
                 if rframing == Framing::Tunnel {
-                    // WebSocket or another upgraded protocol: relay without capture.
                     let up = self.upstream.as_mut().expect("connected");
-                    let _ = tunnel(client, cbuf, &mut up.io, &mut up.buf).await;
+                    match ws_sink {
+                        // WebSocket: relay and capture the messages.
+                        Some(sink) => {
+                            let ext = resp.header_values("sec-websocket-extensions");
+                            let ext: Vec<&[u8]> = ext.iter().map(|v| v.as_ref()).collect();
+                            let (to_server, to_client) = oxytalon_http::ws::negotiated(&ext);
+                            let _ = crate::ws::relay(
+                                client,
+                                cbuf,
+                                &mut up.io,
+                                &mut up.buf,
+                                to_server,
+                                to_client,
+                                sink.as_ref(),
+                            )
+                            .await;
+                        }
+                        // Another upgraded protocol: relay without capture.
+                        None => {
+                            let _ = tunnel(client, cbuf, &mut up.io, &mut up.buf).await;
+                        }
+                    }
                     Next::Close
                 } else if close_after
                     || rframing == Framing::CloseDelimited

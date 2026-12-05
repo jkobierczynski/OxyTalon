@@ -3329,6 +3329,7 @@ name = "oxytalon-core"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "flate2",
  "h2",
  "http",
  "oxytalon-active",

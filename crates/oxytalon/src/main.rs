@@ -25,6 +25,7 @@ mod fuzz;
 mod oast;
 mod session;
 mod templates;
+mod ws;
 
 #[derive(Parser)]
 #[command(
@@ -231,6 +232,10 @@ enum Command {
     /// replies served the same protected resource (broken access control).
     #[command(subcommand)]
     Access(access::AccessCmd),
+    /// WebSocket connections the proxy captured and their messages: list,
+    /// show (filter by direction, kind or text; `--follow` to tail).
+    #[command(subcommand)]
+    Ws(ws::WsCmd),
     /// Nuclei-format HTTP templates: check a directory, list, run a scan
     /// (a template_scan job), status, results, cancel; the project's
     /// default template directories. Templates are never downloaded: clone
@@ -1626,6 +1631,7 @@ waiting for the browser to exit..."
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
         Command::Access(cmd) => access::access(cmd, &mut client().await?, out).await?,
+        Command::Ws(cmd) => ws::ws(cmd, &mut client().await?, out).await?,
         Command::Templates(cmd) => templates::templates(cmd, &mut client().await?, out).await?,
         Command::Oast(cmd) => oast::oast(cmd, &mut client().await?, out).await?,
         Command::Session(cmd) => session::session(cmd, &mut client().await?, out).await?,
