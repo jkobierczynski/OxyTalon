@@ -21,6 +21,7 @@ mod catalog;
 pub mod diff;
 pub mod encode;
 pub mod html;
+pub mod oast;
 pub mod points;
 pub mod policy;
 pub mod probe;

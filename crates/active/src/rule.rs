@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use oxytalon_model::{Confidence, Location, Severity};
 use serde::Serialize;
 
+use crate::oast::{Oast, OastProbe};
 use crate::points::{self, InsertionPoint};
 use crate::policy::{Strength, Threshold};
 use crate::probe::{BoxFuture, Probe, ProbeError, Response};
@@ -169,6 +170,13 @@ pub trait ActiveRule: Send + Sync {
     fn intrusive(&self) -> bool {
         false
     }
+    /// Whether the rule needs an out-of-band callback backend (OAST). A scan
+    /// starts OAST only when at least one of its rules says yes; when the
+    /// project has no OAST configured, [`Cx::oast`] is `None` and the rule skips
+    /// its out-of-band checks.
+    fn needs_oast(&self) -> bool {
+        false
+    }
     /// Run the rule for one unit of work (one insertion point, for `Param`).
     fn scan<'a>(&'a self, cx: &'a Cx<'a>) -> BoxFuture<'a, ()>;
 }
@@ -187,8 +195,12 @@ pub struct Cx<'a> {
     strength: Strength,
     threshold: Threshold,
     probe: &'a dyn Probe,
+    oast: Option<&'a dyn Oast>,
     findings: Mutex<Vec<Finding>>,
     below_threshold: Mutex<usize>,
+    /// Probes whose callback may arrive after the rule finishes, each with the
+    /// finding to raise then. The engine sweeps these at the end of the scan.
+    oob_watches: Mutex<Vec<(OastProbe, Finding)>>,
 }
 
 impl<'a> Cx<'a> {
@@ -208,9 +220,51 @@ impl<'a> Cx<'a> {
             strength,
             threshold,
             probe,
+            oast: None,
             findings: Mutex::new(Vec::new()),
             below_threshold: Mutex::new(0),
+            oob_watches: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Attach an out-of-band callback backend, used by rules that need it.
+    /// Absent by default (and when the project has no OAST configured).
+    pub fn with_oast(mut self, oast: Option<&'a dyn Oast>) -> Self {
+        self.oast = oast;
+        self
+    }
+
+    /// The out-of-band callback backend, or `None` when OAST is off. A rule that
+    /// needs it should skip its out-of-band checks silently when this is `None`.
+    pub fn oast(&self) -> Option<&'a dyn Oast> {
+        self.oast
+    }
+
+    /// Record a finding to raise if `probe` gets a callback after the rule has
+    /// finished sending. The engine polls watched probes once at the end of the
+    /// scan. `resp` is the exchange that carried the payload, so the finding is
+    /// linked to that flow. A finding below the scan threshold is counted, not
+    /// watched.
+    pub fn watch_oast(&self, probe: OastProbe, mut finding: Finding, resp: &Response) {
+        if !self.threshold.passes(finding.confidence) {
+            *self.below_threshold.lock().unwrap() += 1;
+            return;
+        }
+        if let Some(id) = resp.flow_id
+            && !finding.evidence_flow_ids.contains(&id)
+        {
+            finding.evidence_flow_ids.push(id);
+        }
+        if finding.attack_request.is_empty() {
+            finding.attack_request = resp.request.clone();
+        }
+        self.oob_watches.lock().unwrap().push((probe, finding));
+    }
+
+    /// Take the probes to sweep for late callbacks, with the finding to raise
+    /// for each.
+    pub fn take_oob_watches(&self) -> Vec<(OastProbe, Finding)> {
+        std::mem::take(&mut self.oob_watches.lock().unwrap())
     }
 
     pub fn base_request(&self) -> &[u8] {
