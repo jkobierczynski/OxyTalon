@@ -22,6 +22,7 @@ mod agent;
 pub mod decoder;
 mod findings;
 pub mod fuzzer;
+mod imports;
 mod scope;
 mod sessions;
 mod sitemap;
@@ -46,6 +47,7 @@ pub enum View {
     Decoder,
     Sessions,
     WebSockets,
+    Imports,
 }
 
 impl View {
@@ -62,6 +64,7 @@ impl View {
             "decoder" => View::Decoder,
             "sessions" => View::Sessions,
             "websockets" | "ws" => View::WebSockets,
+            "imports" | "import" => View::Imports,
             _ => return None,
         })
     }
@@ -205,6 +208,8 @@ pub struct App {
     /// What the detail view currently shows, to reload it when this changes.
     detail_key: Option<(i64, Side, bool, bool, u64)>,
     scroll_to_selected: bool,
+    /// Widths of the top bar's tabs and status, from the last one-row frame.
+    top_widths: (f32, f32),
     // Intercept.
     queue: InterceptQueue,
     icpt_filter_input: String,
@@ -250,6 +255,7 @@ pub struct App {
     active: active::ActiveUi,
     decoder: decoder::DecoderUi,
     ws: websockets::WsUi,
+    imports: imports::ImportsUi,
 }
 
 impl App {
@@ -295,6 +301,7 @@ impl App {
             detail_view: ByteEditor::new("detail", true).with_decoder_button(),
             detail_key: None,
             scroll_to_selected: false,
+            top_widths: (0.0, 0.0),
             queue: InterceptQueue::default(),
             icpt_filter_input: String::new(),
             focus_icpt_filter: false,
@@ -332,6 +339,7 @@ impl App {
             active: active::ActiveUi::default(),
             decoder: decoder::DecoderUi::default(),
             ws: websockets::WsUi::default(),
+            imports: imports::ImportsUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -417,6 +425,7 @@ impl App {
         self.sitemap_reset();
         self.profiles = sessions::SessionsUi::default();
         self.ws = websockets::WsUi::default();
+        self.imports_reset();
         self.replay_profile.clear();
     }
 
@@ -737,6 +746,9 @@ impl App {
             r @ (Reply::WsConnections(_) | Reply::WsMessages(..) | Reply::WsReplayed(_)) => {
                 self.ws_reply(r)
             }
+            r @ (Reply::Imports(_) | Reply::Import(_) | Reply::Imported(_)) => {
+                self.imports_reply(r)
+            }
         }
     }
 
@@ -750,6 +762,7 @@ impl App {
             self.backend.list_replay();
         }
         self.ws_error(op, &err);
+        self.imports_error(op, &err);
         self.agent_error(op);
         self.scope_error(op, &err);
         self.sessions_error(op);
@@ -964,114 +977,148 @@ impl App {
             View::Project => {}
             View::Agent => self.agent_shortcuts(ctx),
             View::Findings => self.findings_shortcuts(ctx),
-            View::Fuzzer | View::SiteMap | View::Decoder | View::Sessions | View::WebSockets => {}
+            View::Fuzzer
+            | View::SiteMap
+            | View::Decoder
+            | View::Sessions
+            | View::WebSockets
+            | View::Imports => {}
         }
     }
 
     // ---- Layout ---------------------------------------------------------
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.heading(RichText::new("OxyTalon").strong());
-            ui.separator();
-            let held = self.queue.items.len();
-            for (v, label) in [
-                (View::History, "History".to_string()),
-                (
-                    View::Intercept,
-                    if held > 0 {
-                        format!("Intercept ({held})")
-                    } else {
-                        "Intercept".into()
-                    },
-                ),
-                (View::Replay, "Replay".into()),
-                (View::Project, "Project".into()),
-            ] {
-                ui.selectable_value(&mut self.view, v, label);
-            }
-            let agent_label = self.agent_tab_label();
-            ui.selectable_value(&mut self.view, View::Agent, agent_label)
-                .on_hover_text("Agent approvals, policy and kill switch (Ctrl+5)");
-            let findings_label = self.findings_tab_label();
-            ui.selectable_value(&mut self.view, View::Findings, findings_label)
-                .on_hover_text("Findings of the passive checks (Ctrl+6)");
-            let fuzzer_label = self.fuzzer_tab_label();
-            ui.selectable_value(&mut self.view, View::Fuzzer, fuzzer_label)
-                .on_hover_text("Fuzz and race jobs (Ctrl+7)");
-            ui.selectable_value(&mut self.view, View::SiteMap, "Site map")
-                .on_hover_text("Hosts and paths seen in the traffic (Ctrl+8)");
-            ui.selectable_value(&mut self.view, View::Decoder, "Decoder")
-                .on_hover_text("Decode, encode and hash bytes, step by step (Ctrl+9)");
-            let n = self.profiles.list.len();
-            ui.selectable_value(
-                &mut self.view,
-                View::Sessions,
-                if n > 0 {
-                    format!("Sessions ({n})")
-                } else {
-                    "Sessions".into()
-                },
-            )
-            .on_hover_text("Session profiles: cookie jar, CSRF tokens, macros (Ctrl+0)");
-            ui.selectable_value(&mut self.view, View::WebSockets, "WebSockets")
-                .on_hover_text("WebSocket connections and their messages");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (color, text) = match &self.conn {
-                    ConnState::Idle => (Color32::GRAY, "no project".to_string()),
-                    ConnState::Connecting => (AMBER, "connecting…".into()),
-                    ConnState::Starting => (AMBER, "starting daemon…".into()),
-                    ConnState::Connected => (GREEN, "connected".into()),
-                    ConnState::Disconnected(_) => (RED, "daemon not running · retrying".into()),
-                    ConnState::Failed(_) => (RED, "cannot start daemon".into()),
-                };
-                let r = ui.label(RichText::new(format!("● {text}")).color(color));
-                match &self.conn {
-                    ConnState::Disconnected(why) => {
-                        r.on_hover_text(why);
-                    }
-                    ConnState::Failed(e) => {
-                        r.on_hover_text(e.to_string());
-                    }
-                    _ => {}
-                }
-                ui.separator();
-                let icpt = self.queue.settings.enabled;
-                if ui
-                    .selectable_label(
-                        icpt,
-                        RichText::new(if icpt {
-                            "Intercept ON"
-                        } else {
-                            "Intercept off"
-                        })
-                        .color(if icpt {
-                            AMBER
-                        } else {
-                            ui.visuals().text_color()
-                        }),
-                    )
-                    .on_hover_text("Toggle intercept (Ctrl+I)")
-                    .clicked()
-                {
-                    self.set_intercept(!icpt);
-                }
-                ui.separator();
-                match &self.proxy {
-                    Some(p) if p.running => {
-                        ui.label(RichText::new(format!("proxy {}", p.listen)).color(GREEN));
-                    }
-                    Some(_) => {
-                        ui.label(RichText::new("proxy stopped").weak());
-                    }
-                    None => {}
-                }
-                if let Some(p) = &self.project {
-                    ui.separator();
-                    ui.label(RichText::new(p.label()).weak());
-                }
+        // One row when the tabs and the status fit (widths from the last
+        // one-row frame); otherwise the status gets a row of its own, so
+        // nothing is drawn over the tabs.
+        let (tabs_w, status_w) = self.top_widths;
+        let one_row = tabs_w == 0.0 || tabs_w + status_w + 16.0 <= ui.available_width();
+        if one_row {
+            ui.horizontal(|ui| {
+                let tabs = ui.horizontal(|ui| self.top_tabs(ui)).response.rect.width();
+                let status = ui
+                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.top_status(ui)
+                    })
+                    .response
+                    .rect
+                    .width();
+                self.top_widths = (tabs, status);
             });
-        });
+        } else {
+            ui.horizontal_wrapped(|ui| self.top_tabs(ui));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.top_status(ui)
+            });
+        }
+    }
+
+    fn top_tabs(&mut self, ui: &mut egui::Ui) {
+        ui.heading(RichText::new("OxyTalon").strong());
+        ui.separator();
+        let held = self.queue.items.len();
+        for (v, label) in [
+            (View::History, "History".to_string()),
+            (
+                View::Intercept,
+                if held > 0 {
+                    format!("Intercept ({held})")
+                } else {
+                    "Intercept".into()
+                },
+            ),
+            (View::Replay, "Replay".into()),
+            (View::Project, "Project".into()),
+        ] {
+            ui.selectable_value(&mut self.view, v, label);
+        }
+        let agent_label = self.agent_tab_label();
+        ui.selectable_value(&mut self.view, View::Agent, agent_label)
+            .on_hover_text("Agent approvals, policy and kill switch (Ctrl+5)");
+        let findings_label = self.findings_tab_label();
+        ui.selectable_value(&mut self.view, View::Findings, findings_label)
+            .on_hover_text("Findings of the passive checks (Ctrl+6)");
+        let fuzzer_label = self.fuzzer_tab_label();
+        ui.selectable_value(&mut self.view, View::Fuzzer, fuzzer_label)
+            .on_hover_text("Fuzz and race jobs (Ctrl+7)");
+        ui.selectable_value(&mut self.view, View::SiteMap, "Site map")
+            .on_hover_text("Hosts and paths seen in the traffic (Ctrl+8)");
+        ui.selectable_value(&mut self.view, View::Decoder, "Decoder")
+            .on_hover_text("Decode, encode and hash bytes, step by step (Ctrl+9)");
+        let n = self.profiles.list.len();
+        ui.selectable_value(
+            &mut self.view,
+            View::Sessions,
+            if n > 0 {
+                format!("Sessions ({n})")
+            } else {
+                "Sessions".into()
+            },
+        )
+        .on_hover_text("Session profiles: cookie jar, CSRF tokens, macros (Ctrl+0)");
+        ui.selectable_value(&mut self.view, View::WebSockets, "WebSockets")
+            .on_hover_text("WebSocket connections and their messages");
+        ui.selectable_value(&mut self.view, View::Imports, "Imports")
+            .on_hover_text("Import OpenAPI, Swagger or HAR files as requests");
+    }
+
+    fn top_status(&mut self, ui: &mut egui::Ui) {
+        let (color, text) = match &self.conn {
+            ConnState::Idle => (Color32::GRAY, "no project".to_string()),
+            ConnState::Connecting => (AMBER, "connecting…".into()),
+            ConnState::Starting => (AMBER, "starting daemon…".into()),
+            ConnState::Connected => (GREEN, "connected".into()),
+            ConnState::Disconnected(_) => (RED, "daemon not running · retrying".into()),
+            ConnState::Failed(_) => (RED, "cannot start daemon".into()),
+        };
+        let r = ui.label(RichText::new(format!("● {text}")).color(color));
+        match &self.conn {
+            ConnState::Disconnected(why) => {
+                r.on_hover_text(why);
+            }
+            ConnState::Failed(e) => {
+                r.on_hover_text(e.to_string());
+            }
+            _ => {}
+        }
+        ui.separator();
+        let icpt = self.queue.settings.enabled;
+        if ui
+            .selectable_label(
+                icpt,
+                RichText::new(if icpt {
+                    "Intercept ON"
+                } else {
+                    "Intercept off"
+                })
+                .color(if icpt {
+                    AMBER
+                } else {
+                    ui.visuals().text_color()
+                }),
+            )
+            .on_hover_text("Toggle intercept (Ctrl+I)")
+            .clicked()
+        {
+            self.set_intercept(!icpt);
+        }
+        ui.separator();
+        match &self.proxy {
+            Some(p) if p.running => {
+                ui.label(RichText::new(format!("proxy {}", p.listen)).color(GREEN));
+            }
+            Some(_) => {
+                ui.label(RichText::new("proxy stopped").weak());
+            }
+            None => {}
+        }
+        if let Some(p) = &self.project {
+            ui.separator();
+            // Cut to the space left, so it never covers the tabs.
+            ui.add(egui::Label::new(RichText::new(p.label()).weak()).truncate())
+                .on_hover_text(p.label());
+        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -2598,6 +2645,7 @@ impl eframe::App for App {
         self.sitemap_tick(&ctx);
         self.sessions_tick();
         self.ws_tick(&ctx);
+        self.imports_tick(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -2612,6 +2660,7 @@ impl eframe::App for App {
             View::Decoder => self.decoder_view(ui),
             View::Sessions => self.sessions_view(ui),
             View::WebSockets => self.websockets_view(ui),
+            View::Imports => self.imports_view(ui),
         });
         self.decoder_pickup();
         self.active_dialog(&ctx);
