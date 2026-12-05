@@ -730,3 +730,158 @@ async fn a_captured_handshake_is_replayed_on_a_new_connection() {
 fn text_of_stored(m: &WsMessage) -> String {
     String::from_utf8_lossy(&m.payload).into_owned()
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_websocket_fuzz_sends_each_payload_on_a_new_connection() {
+    use oxytalon_core::jobs::{
+        Attack, FuzzSpec, Grep, GrepKind, JobLimits, JobSource, Markers, PayloadSet, PointSpec,
+        WsFuzzSpec,
+    };
+
+    let (port, heard) = multi_origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (e, proxy) = engine(dir.path(), port).await;
+
+    // Capture one connection through the proxy: the client's only message
+    // is the one the fuzz job would replace.
+    let mut c = TcpStream::connect(proxy).await.unwrap();
+    c.write_all(
+        format!(
+            "GET http://127.0.0.1:{port}/chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Upgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let (head, _) = read_head(&mut c).await;
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    // A masked text frame: mask key 0x01020304 over "seed".
+    let mask = [1u8, 2, 3, 4];
+    let masked: Vec<u8> = b"seed"
+        .iter()
+        .enumerate()
+        .map(|(i, b)| b ^ mask[i % 4])
+        .collect();
+    let mut frame = vec![0x81, 0x80 | 4];
+    frame.extend_from_slice(&mask);
+    frame.extend_from_slice(&masked);
+    c.write_all(&frame).await.unwrap();
+    // Wait until the proxy has stored the message.
+    let start = Instant::now();
+    loop {
+        if let Some(conn) = e.ws_connections(0, 0).unwrap().first() {
+            let n = e
+                .ws_messages(conn.flow_id, &WsQuery::default())
+                .unwrap()
+                .len();
+            if n >= 1 {
+                break;
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "message not stored"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(c);
+    let start = Instant::now();
+    let captured = loop {
+        if let Some(conn) = e.ws_connections(0, 0).unwrap().into_iter().next() {
+            break conn.flow_id;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "not recorded");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let before = e.ws_connections(0, 0).unwrap().len();
+
+    // Fuzz the message: every payload on its own connection, after nothing.
+    let spec = FuzzSpec {
+        source: JobSource::Flow(captured),
+        points: PointSpec::Markers(Markers::default()),
+        attack: Attack::Sniper,
+        sets: vec![PayloadSet::list(vec![b"hello".to_vec(), b"exit".to_vec()])],
+        limits: JobLimits::default(),
+        grep: vec![Grep {
+            kind: GrepKind::Literal,
+            pattern: "echo: hello".into(),
+        }],
+        update_content_length: false,
+        baseline: false,
+        session: None,
+        ws: Some(WsFuzzSpec {
+            settle: Duration::from_millis(300),
+            message: Some("§1§".as_bytes().to_vec()),
+        }),
+    };
+    let job = e.start_fuzz(&me(), spec).unwrap();
+    assert_eq!(
+        job.config["websocket"]["prior_messages"], 0,
+        "{}",
+        job.config
+    );
+    let start = Instant::now();
+    let done = loop {
+        let j = e.get_job(job.id).unwrap();
+        if !oxytalon_store::job_state_live(&j.state) {
+            break j;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "job stuck");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(done.state.as_str(), "done", "{:?}", done.message);
+    assert_eq!(done.sent, 2);
+
+    // Both payloads went out on their own connections and were echoed.
+    let results = e
+        .job_results(
+            job.id,
+            oxytalon_core::jobs::JobResultQuery {
+                limit: 100,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(results.results.len(), 2);
+    let mut matched = 0;
+    for r in &results.results {
+        assert_eq!(r.status, Some(101), "{:?}", r.error);
+        assert_eq!(r.error, None);
+        let replies = r.extra.as_ref().expect("replies")["replies"]
+            .as_u64()
+            .unwrap();
+        assert!(replies >= 1);
+        assert!(r.length.unwrap_or(0) > 0);
+        matched += usize::from(r.matches.iter().any(|m| m.is_some()));
+    }
+    assert_eq!(matched, 1, "only the hello payload matched the grep");
+
+    // Two new connections were recorded with their messages.
+    assert_eq!(e.ws_connections(0, 0).unwrap().len(), before + 2);
+
+    // Auto points are refused for a WebSocket fuzz.
+    let spec = FuzzSpec {
+        points: PointSpec::Auto(Vec::new()),
+        ..FuzzSpec {
+            source: JobSource::Flow(captured),
+            points: PointSpec::Markers(Markers::default()),
+            attack: Attack::Sniper,
+            sets: vec![PayloadSet::list(vec![b"x".to_vec()])],
+            limits: JobLimits::default(),
+            grep: Vec::new(),
+            update_content_length: false,
+            baseline: false,
+            session: None,
+            ws: Some(WsFuzzSpec {
+                settle: Duration::from_millis(100),
+                message: Some("§1§".as_bytes().to_vec()),
+            }),
+        }
+    };
+    assert!(e.prepare_fuzz(&spec).is_err());
+    drop(heard);
+}

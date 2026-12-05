@@ -150,6 +150,21 @@ pub(crate) enum FuzzCmd {
         /// Send the base request first; results flag status and length that differ from it.
         #[arg(long)]
         baseline: bool,
+        /// Fuzz a WebSocket message instead of an HTTP request: --from-flow
+        /// is a captured WebSocket handshake flow, the template is its last
+        /// client message (marked), and every payload goes out on a new
+        /// connection after the client's earlier messages.
+        #[arg(long, requires = "from_flow")]
+        ws: bool,
+        /// Seconds of quiet to wait for the server's replies after the
+        /// payload message (with --ws; default 1, at most 30).
+        #[arg(long, default_value_t = 1.0)]
+        ws_settle: f64,
+        /// Send this message instead of the connection's last client
+        /// message (with --ws); mark the insertion points in it. A file or
+        /// `-` for stdin.
+        #[arg(long, value_name = "FILE")]
+        ws_message: Option<PathBuf>,
         /// Show what would be sent (points, counts, limits); send nothing.
         #[arg(long)]
         dry_run: bool,
@@ -512,6 +527,9 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
             grep_regex,
             update_content_length,
             baseline,
+            ws,
+            ws_settle,
+            ws_message,
             dry_run,
             wait: wait_for,
         } => {
@@ -531,6 +549,10 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                     regex: true,
                 }))
                 .collect();
+            let ws_message = match &ws_message {
+                Some(p) => read_raw(p)?,
+                None => Vec::new(),
+            };
             let req = pb::StartFuzzRequest {
                 source: Some(source.to_pb()?),
                 marker_start,
@@ -560,6 +582,13 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                 baseline,
                 dry_run,
                 session_profile: source.session_profile.clone(),
+                ws: ws.then(|| {
+                    let ms = (ws_settle.clamp(0.0, 30.0) * 1000.0).round();
+                    pb::WsFuzz {
+                        settle_ms: u32::try_from(ms as u64).unwrap_or(u32::MAX),
+                        message: ws_message.clone(),
+                    }
+                }),
             };
             let mut j = c.start_fuzz(req).await.map_err(st)?.into_inner();
             if wait_for && !dry_run {

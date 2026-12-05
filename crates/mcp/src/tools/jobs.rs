@@ -79,6 +79,7 @@ pub(super) fn tools() -> Vec<Tool> {
                             "stop_on_status": { "type": "array", "items": { "type": "integer" }, "description": "End the job when a response has one of these statuses (429, 503...)." },
                             "stop_error_rate": { "type": "number", "minimum": 0, "maximum": 1, "description": "End the job when this share of requests fail (after 20)." },
                             "stop_time_ms": { "type": "integer", "minimum": 1, "description": "End the job when a response takes this long." },
+                            "ws": { "type": "object", "properties": { "settle_ms": { "type": "integer", "minimum": 1, "maximum": 30000, "description": "Quiet time to wait for the server's replies after the payload message (default 1000)." }, "message": { "type": "string", "description": "Send this message instead of the connection's last client message; mark the insertion points in it (utf8)." } }, "additionalProperties": false, "description": "Fuzz a WebSocket message instead of an HTTP request: from_flow is a captured WebSocket handshake flow, the insertion points are marked in its last client message (or ws.message), and every payload goes out on a new connection after the client's earlier messages. Results count the server's replies." },
                             "grep": { "type": "array", "items": { "type": "object", "properties": { "pattern": { "type": "string" }, "regex": { "type": "boolean" } }, "required": ["pattern"], "additionalProperties": false }, "description": "Look for text (case-insensitive) or a regex (first group extracted) in each response." },
                             "baseline": { "type": "boolean", "description": "Send the unmodified request first; results then flag status and length that differ from it." },
                             "update_content_length": { "type": "boolean" },
@@ -502,6 +503,25 @@ async fn fuzz_start(ctx: &Ctx, a: &Args<'_>) -> R {
         Some(_) => return Err(ToolError::invalid("stop_on_status must be an array")),
     };
     let dry_run = a.flag("dry_run")?;
+    let ws = match a.0.get("ws") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let o = v
+                .as_object()
+                .ok_or_else(|| ToolError::invalid("ws must be an object"))?;
+            let settle_ms = o.get("settle_ms").and_then(Value::as_u64).unwrap_or(0);
+            let message = o
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::as_bytes)
+                .map(<[u8]>::to_vec)
+                .unwrap_or_default();
+            Some(pb::WsFuzz {
+                settle_ms: u32::try_from(settle_ms).unwrap_or(u32::MAX),
+                message,
+            })
+        }
+    };
     let req = pb::StartFuzzRequest {
         source: Some(source(a)?),
         marker_start,
@@ -524,6 +544,7 @@ async fn fuzz_start(ctx: &Ctx, a: &Args<'_>) -> R {
         baseline: a.flag("baseline")?,
         dry_run,
         session_profile: a.str("session_profile")?,
+        ws,
     };
     let r = ctx.client().start_fuzz(ctx.req(req)).await;
     if dry_run {
