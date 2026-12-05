@@ -8,9 +8,9 @@
 //! straight out with the system resolver. Nothing here can reach a host
 //! other than the configured OAST servers.
 //!
-//! HTTPS verifies the server against the system's PEM bundle
-//! (`SSL_CERT_FILE`, else the usual Linux, BSD and macOS paths). Windows has
-//! no PEM bundle: set `SSL_CERT_FILE`, or name the server with `http://`.
+//! HTTPS verifies the server against `SSL_CERT_FILE` when it is set, else the
+//! operating system's trust store (`rustls-native-certs`: the Windows
+//! certificate store, the macOS keychain, the usual Linux and BSD bundles).
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -30,37 +30,25 @@ pub const TIMEOUT: Duration = Duration::from_secs(15);
 /// Largest reply body read (a poll with many interactions).
 pub const MAX_REPLY: usize = 16 << 20;
 
-/// Where the system's CA bundle usually is.
-const BUNDLES: &[&str] = &[
-    "/etc/ssl/certs/ca-certificates.crt",
-    "/etc/pki/tls/certs/ca-bundle.crt",
-    "/etc/ssl/ca-bundle.pem",
-    "/etc/pki/tls/cacert.pem",
-    "/etc/ssl/cert.pem",
-    "/usr/local/etc/ssl/cert.pem",
-    "/usr/local/share/certs/ca-root-nss.crt",
-];
-
+/// The roots that verify an interactsh server: the PEM file in
+/// `SSL_CERT_FILE` when set, else the operating system's trust store.
 fn load_roots() -> std::result::Result<rustls::RootCertStore, String> {
-    let env = std::env::var_os("SSL_CERT_FILE").map(std::path::PathBuf::from);
-    let candidates = env
-        .iter()
-        .cloned()
-        .chain(BUNDLES.iter().map(std::path::PathBuf::from));
-    for path in candidates {
-        let Ok(iter) = CertificateDer::pem_file_iter(&path) else {
-            continue;
-        };
-        let mut roots = rustls::RootCertStore::empty();
-        let (added, _) = roots.add_parsable_certificates(iter.flatten());
-        if added > 0 {
-            return Ok(roots);
-        }
+    let mut roots = rustls::RootCertStore::empty();
+    if let Some(path) = std::env::var_os("SSL_CERT_FILE") {
+        let iter = CertificateDer::pem_file_iter(&path)
+            .map_err(|e| format!("cannot read SSL_CERT_FILE: {e}"))?;
+        roots.add_parsable_certificates(iter.flatten());
+    } else {
+        let native = rustls_native_certs::load_native_certs();
+        roots.add_parsable_certificates(native.certs);
     }
-    Err(
-        "no CA bundle found to verify the interactsh server (set SSL_CERT_FILE to a PEM bundle, or name the server with http://)"
-            .into(),
-    )
+    if roots.is_empty() {
+        return Err(
+            "no CA certificates found to verify the interactsh server (set SSL_CERT_FILE to a PEM bundle, or name the server with http://)"
+                .into(),
+        );
+    }
+    Ok(roots)
 }
 
 /// The TLS client config, built once.
@@ -164,4 +152,19 @@ where
         .to_bytes();
     conn.abort();
     Ok(Reply { status, body })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_system_trust_store_has_roots() {
+        // With SSL_CERT_FILE unset this reads the OS store: the Windows
+        // certificate store, the macOS keychain or the Linux bundle. CI runs
+        // it on all three.
+        if std::env::var_os("SSL_CERT_FILE").is_some() {
+            return;
+        }
+        let roots = super::load_roots().expect("the OS trust store loads");
+        assert!(roots.len() > 10, "only {} roots", roots.len());
+    }
 }

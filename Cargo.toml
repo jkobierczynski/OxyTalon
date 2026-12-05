@@ -57,6 +57,7 @@ serde-saphyr = { version = "2.2", default-features = false, features = ["deseria
 regex = "1"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 # ring, not aws-lc-rs: no CMake or NASM needed, static musl builds stay simple.
+rustls-native-certs = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }
 # Desktop app toolkit (approved for phase 2, decided after prototypes/REPORT.md).
