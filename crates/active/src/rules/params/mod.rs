@@ -10,3 +10,4 @@ pub mod padding_oracle;
 pub mod parameter_pollution;
 pub mod parameter_tamper;
 pub mod remote_file_include;
+pub mod ssrf;
