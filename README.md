@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/oxytalon-logo-dark.svg">
+    <img src="docs/oxytalon-logo.svg" alt="OxyTalon" width="420">
+  </picture>
+</p>
+
 # OxyTalon
 
 A web security testing platform in Rust, in the class of Burp Suite, Caido and OWASP ZAP.
