@@ -4,10 +4,11 @@
 //! 90023, Apache-2.0) by way of brainproxy's `scan/active/rules/params/xxe.rs`
 //! (Apache-2.0).
 //!
-//! Local file reflection (an external entity whose content is echoed back) and
+//! Local file reflection (an external entity whose content is echoed back),
 //! local file inclusion (a fixed `file://` target whose content shows in the
-//! response). ZAP's out-of-band checks (remote entity through a callback
-//! service) are out of scope: they need an out-of-band listener. Page-scoped;
+//! response), and — when OAST is configured — out-of-band inclusion: an
+//! external entity that points at a callback URL we watch, so a vulnerable
+//! parser that fetches it is caught even when nothing is reflected. Page-scoped;
 //! only runs on XML request bodies.
 
 use std::sync::LazyLock;
@@ -15,9 +16,10 @@ use std::sync::LazyLock;
 use oxytalon_model::{Confidence, Severity};
 use regex::Regex;
 
+use crate::oast::{OastHit, OastProbe};
 use crate::probe::BoxFuture;
 use crate::raw::{split_head_body, update_content_length};
-use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
+use crate::rule::{ActiveRule, AlertDef, Category, Cx, Finding, RuleScope};
 
 static ALERT: AlertDef = AlertDef {
     alert_ref: "90023",
@@ -126,6 +128,9 @@ impl ActiveRule for Xxe {
     fn scope(&self) -> RuleScope {
         RuleScope::Page
     }
+    fn needs_oast(&self) -> bool {
+        true
+    }
     fn scan<'a>(&'a self, cx: &'a Cx<'a>) -> BoxFuture<'a, ()> {
         Box::pin(run(cx))
     }
@@ -169,6 +174,64 @@ async fn run(cx: &Cx<'_>) {
             );
             return;
         }
+    }
+    // Out-of-band inclusion: an external entity that points at a callback URL.
+    // A parser that resolves it reaches out to us, which is proof even when
+    // nothing is reflected. Only when OAST is configured.
+    oob_test(cx).await;
+}
+
+/// The out-of-band payload and the finding for `probe`, before any callback
+/// note. The entity targets the callback URL instead of a local file.
+fn oob_payload(probe: &OastProbe) -> String {
+    format!("{}<foo>&zapxxe;</foo>", header_for(&probe.url))
+}
+
+fn oob_finding(probe: &OastProbe, payload: &str) -> Finding {
+    ALERT
+        .raise(None::<String>, probe.url.clone())
+        .payload(payload.to_string())
+        .confidence(Confidence::High)
+        .other_info(format!(
+            "An external entity pointing at an out-of-band URL ({}) minted for this scan was resolved by the \
+             XML parser.",
+            probe.url
+        ))
+}
+
+/// One-line note of the protocols a callback arrived over, sorted and unique.
+fn kinds_note(hits: &[OastHit]) -> String {
+    let mut kinds: Vec<&str> = hits.iter().map(|h| h.kind.as_str()).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    format!("out-of-band callback received ({})", kinds.join(", "))
+}
+
+async fn oob_test(cx: &Cx<'_>) {
+    let Some(oast) = cx.oast() else {
+        return;
+    };
+    if cx.stopped() {
+        return;
+    }
+    let Ok(probe) = oast.register().await else {
+        return;
+    };
+    let payload = oob_payload(&probe);
+    let Ok(resp) = cx.send(with_body(cx.base_request(), &payload)).await else {
+        return;
+    };
+    match oast.poll(&probe).await {
+        Ok(hits) if !hits.is_empty() => {
+            let finding = oob_finding(&probe, &payload).other_info(format!(
+                "An external entity pointing at an out-of-band URL ({}) minted for this scan was resolved by \
+                 the XML parser. {}",
+                probe.url,
+                kinds_note(&hits)
+            ));
+            cx.report(finding, &resp);
+        }
+        _ => cx.watch_oast(probe.clone(), oob_finding(&probe, &payload), &resp),
     }
 }
 
@@ -246,6 +309,100 @@ mod tests {
         let cx = Cx::new(&probe, raw, base, None, Strength::Medium, Threshold::Low);
         Xxe.scan(&cx).await;
         assert_eq!(cx.take_findings().len(), 0);
+    }
+
+    use crate::oast::{Oast, OastHitKind, OastProbe};
+    use std::sync::Mutex;
+
+    /// A fake OAST backend: mints sequential probes, reports a callback for any
+    /// probe id it was told fired.
+    struct FakeOast {
+        next: Mutex<u32>,
+        fired: Mutex<Vec<String>>,
+    }
+    impl FakeOast {
+        fn new() -> Self {
+            Self {
+                next: Mutex::new(0),
+                fired: Mutex::new(Vec::new()),
+            }
+        }
+        fn fire(&self, id: &str) {
+            self.fired.lock().unwrap().push(id.to_string());
+        }
+    }
+    impl Oast for FakeOast {
+        fn register(&self) -> BoxFuture<'_, Result<OastProbe, String>> {
+            let mut n = self.next.lock().unwrap();
+            *n += 1;
+            let id = format!("probe{n:02}");
+            Box::pin(async move {
+                Ok(OastProbe {
+                    url: format!("http://{id}.oast.test/x"),
+                    host: format!("{id}.oast.test"),
+                    host_carries_id: true,
+                    id,
+                })
+            })
+        }
+        fn poll<'a>(&'a self, probe: &'a OastProbe) -> BoxFuture<'a, Result<Vec<OastHit>, String>> {
+            let hit = self.fired.lock().unwrap().contains(&probe.id);
+            Box::pin(async move {
+                Ok(if hit {
+                    vec![OastHit {
+                        kind: OastHitKind::Http,
+                        remote_addr: None,
+                    }]
+                } else {
+                    vec![]
+                })
+            })
+        }
+    }
+
+    fn benign_probe() -> FakeProbe {
+        FakeProbe::new(|_| {
+            Ok(Response::new(
+                200,
+                vec![("Content-Type".into(), "application/xml".into())],
+                b"<r>bob</r>".to_vec(),
+            ))
+        })
+    }
+
+    #[tokio::test]
+    async fn out_of_band_callback_is_found() {
+        let raw = xml_req("<?xml version=\"1.0\"?><user><name>bob</name></user>");
+        let oast = FakeOast::new();
+        // The parser fetches the entity URL: the only probe this scan mints fires.
+        oast.fire("probe01");
+        let base = Response::new(200, vec![], b"<r>bob</r>".to_vec());
+        let probe = benign_probe();
+        let cx = Cx::new(&probe, raw, base, None, Strength::Medium, Threshold::Low)
+            .with_oast(Some(&oast));
+        Xxe.scan(&cx).await;
+        let f = cx.take_findings();
+        assert_eq!(f.len(), 1, "the out-of-band inclusion is reported");
+        assert_eq!(f[0].confidence, Confidence::High);
+        assert!(f[0].other_info.as_deref().unwrap().contains("http"));
+        assert!(cx.take_oob_watches().is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_callback_leaves_a_watch() {
+        let raw = xml_req("<?xml version=\"1.0\"?><user><name>bob</name></user>");
+        let oast = FakeOast::new();
+        let base = Response::new(200, vec![], b"<r>bob</r>".to_vec());
+        let probe = benign_probe();
+        let cx = Cx::new(&probe, raw, base, None, Strength::Medium, Threshold::Low)
+            .with_oast(Some(&oast));
+        Xxe.scan(&cx).await;
+        assert!(cx.take_findings().is_empty());
+        assert_eq!(
+            cx.take_oob_watches().len(),
+            1,
+            "left for the end-of-scan sweep"
+        );
     }
 
     #[test]
