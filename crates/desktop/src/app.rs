@@ -734,7 +734,9 @@ impl App {
             | Reply::SessionSaved(_)
             | Reply::SessionDeleted(_)
             | Reply::MacroRun(_)) => self.sessions_reply(r),
-            r @ (Reply::WsConnections(_) | Reply::WsMessages(..)) => self.ws_reply(r),
+            r @ (Reply::WsConnections(_) | Reply::WsMessages(..) | Reply::WsReplayed(_)) => {
+                self.ws_reply(r)
+            }
         }
     }
 
@@ -747,6 +749,7 @@ impl App {
             }
             self.backend.list_replay();
         }
+        self.ws_error(op, &err);
         self.agent_error(op);
         self.scope_error(op, &err);
         self.sessions_error(op);

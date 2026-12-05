@@ -4,14 +4,19 @@
 //! open it polls once a second: the connection list, and the selected
 //! connection's messages after the last one it has, so a live connection
 //! scrolls in as it runs.
+//!
+//! **Send…** (or **Resend…** on a message the client sent) opens a composer
+//! that replays the connection's handshake on a new connection and sends a
+//! message on it, optionally after the client's earlier messages; the new
+//! connection is then selected.
 
 use std::time::{Duration, Instant};
 
 use egui::{Color32, RichText};
 use oxytalon_api::pb;
 
-use super::{AMBER, App, BLUE, GREEN, RED, View};
-use crate::client::Reply;
+use super::{AMBER, App, BLUE, GREEN, RED, View, sessions};
+use crate::client::{ApiError, Reply};
 
 /// Messages kept per connection in the view; older ones are dropped.
 const KEEP: usize = 20_000;
@@ -50,6 +55,39 @@ pub struct WsUi {
     /// Show an edited message's payload as first sent.
     original: bool,
     last_poll: Option<Instant>,
+    compose: Option<Compose>,
+}
+
+/// A message to send on a new connection.
+struct Compose {
+    /// The handshake flow to replay.
+    flow_id: i64,
+    text: String,
+    binary: bool,
+    /// The client's data messages before the one being resent.
+    prelude: Vec<pb::WsMessage>,
+    use_prelude: bool,
+    settle_ms: u32,
+    profile: String,
+    sending: bool,
+    /// What the last send did.
+    result: Option<(String, Color32)>,
+}
+
+impl Compose {
+    fn new(flow_id: i64) -> Self {
+        Self {
+            flow_id,
+            text: String::new(),
+            binary: false,
+            prelude: Vec::new(),
+            use_prelude: false,
+            settle_ms: 1000,
+            profile: String::new(),
+            sending: false,
+            result: None,
+        }
+    }
 }
 
 impl WsUi {
@@ -181,7 +219,168 @@ impl App {
                     self.ws.dropped += n;
                 }
             }
+            Reply::WsReplayed(r) => {
+                if let Some(c) = self.ws.compose.as_mut() {
+                    c.sending = false;
+                    let status = r.status.map_or("no answer".into(), |s| s.to_string());
+                    let mut text = format!(
+                        "connection #{}: handshake {status}, {} message(s)",
+                        r.flow_id,
+                        r.messages.len()
+                    );
+                    if let Some(e) = &r.error {
+                        text.push_str(&format!(" — {e}"));
+                    }
+                    let color = if r.error.is_some() { AMBER } else { GREEN };
+                    c.result = Some((text, color));
+                    // Further sends replay the same handshake.
+                }
+                self.ws.select(r.flow_id);
+                self.ws.last_poll = None;
+                self.backend.list_ws_connections();
+            }
             _ => {}
+        }
+    }
+
+    pub(super) fn ws_error(&mut self, op: &str, err: &ApiError) {
+        if op == "ReplayWebSocket"
+            && let Some(c) = self.ws.compose.as_mut()
+        {
+            c.sending = false;
+            c.result = Some((format!("not sent: {}", err.message), RED));
+        }
+    }
+
+    /// Open the composer for the selected connection; with `from`, resend
+    /// that client message.
+    fn compose(&mut self, from: Option<&pb::WsMessage>) {
+        let Some(flow_id) = self.ws.selected else {
+            return;
+        };
+        let mut c = Compose::new(flow_id);
+        if let Some(m) = from {
+            c.text = String::from_utf8_lossy(&m.payload).into_owned();
+            c.binary = m.opcode == "binary";
+            c.prelude = self
+                .ws
+                .messages
+                .iter()
+                .filter(|p| {
+                    p.seq < m.seq
+                        && p.direction == "to_server"
+                        && (p.opcode == "text" || p.opcode == "binary")
+                })
+                .cloned()
+                .collect();
+            c.use_prelude = !c.prelude.is_empty();
+        }
+        if let Some(old) = &self.ws.compose {
+            c.settle_ms = old.settle_ms;
+            c.profile = old.profile.clone();
+        }
+        self.backend.list_sessions();
+        self.ws.compose = Some(c);
+    }
+
+    fn ws_compose(&mut self, ui: &mut egui::Ui) {
+        let names = self.profiles.names();
+        let Some(c) = self.ws.compose.as_mut() else {
+            return;
+        };
+        let mut close = false;
+        let mut send = None;
+        ui.horizontal(|ui| {
+            ui.heading("Send on a new connection");
+            if ui.small_button("✕").on_hover_text("Close").clicked() {
+                close = true;
+            }
+        });
+        ui.label(
+            RichText::new(format!(
+                "Replays handshake flow #{} to open a new connection, sends the message, waits for replies, then closes.",
+                c.flow_id
+            ))
+            .small()
+            .color(Color32::GRAY),
+        );
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut c.binary, false, "Text");
+            ui.selectable_value(&mut c.binary, true, "Binary");
+        });
+        egui::ScrollArea::vertical()
+            .max_height(220.0)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut c.text)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(8)
+                        .hint_text("message payload"),
+                );
+            });
+        if !c.prelude.is_empty() {
+            ui.checkbox(
+                &mut c.use_prelude,
+                format!("first send the client's {} earlier message(s)", c.prelude.len()),
+            )
+            .on_hover_text("Replay what the client sent before this message (login, subscribe…), in order, so the server is in the same state.");
+        }
+        ui.horizontal(|ui| {
+            ui.label("wait for replies");
+            ui.add(
+                egui::DragValue::new(&mut c.settle_ms)
+                    .range(50..=30_000)
+                    .suffix(" ms"),
+            )
+            .on_hover_text("After each message, wait until the server has been quiet this long");
+        });
+        ui.horizontal(|ui| {
+            ui.label("session");
+            sessions::picker(ui, "ws-session-profile", &mut c.profile, &names);
+        });
+        ui.horizontal(|ui| {
+            let label = if c.sending { "Sending…" } else { "Send" };
+            if ui
+                .add_enabled(!c.sending, egui::Button::new(RichText::new(label).strong()))
+                .clicked()
+            {
+                let opcode = if c.binary { "binary" } else { "text" };
+                let mut messages: Vec<pb::WsStep> = if c.use_prelude {
+                    c.prelude
+                        .iter()
+                        .map(|m| pb::WsStep {
+                            opcode: m.opcode.clone(),
+                            payload: m.payload.clone(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                messages.push(pb::WsStep {
+                    opcode: opcode.into(),
+                    payload: c.text.clone().into_bytes(),
+                });
+                c.sending = true;
+                c.result = None;
+                send = Some(pb::ReplayWebSocketRequest {
+                    flow_id: c.flow_id,
+                    handshake: None,
+                    messages,
+                    session_profile: Some(c.profile.clone()).filter(|p| !p.is_empty()),
+                    settle_ms: c.settle_ms,
+                    timeout_ms: 0,
+                });
+            }
+        });
+        if let Some((text, color)) = &c.result {
+            ui.label(RichText::new(text).color(*color));
+        }
+        if close {
+            self.ws.compose = None;
+        }
+        if let Some(req) = send {
+            self.backend.replay_web_socket(req);
         }
     }
 
@@ -201,6 +400,15 @@ impl App {
                 );
             });
             return;
+        }
+        if self.ws.compose.is_some() {
+            egui::Panel::right("ws-compose")
+                .resizable(true)
+                .default_size(380.0)
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    self.ws_compose(ui);
+                });
         }
         egui::Panel::bottom("ws-detail")
             .resizable(true)
@@ -222,8 +430,13 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for c in &self.ws.conns {
                 let scheme = if c.scheme == "https" { "wss" } else { "ws" };
+                let by = if c.origin == "proxy" {
+                    String::new()
+                } else {
+                    format!("  ↻ {}", c.origin)
+                };
                 let text = format!(
-                    "#{}  {scheme}://{}:{}{}\n{} messages  → {}  ← {}",
+                    "#{}  {scheme}://{}:{}{}\n{} messages  → {}  ← {}{by}",
                     c.flow_id, c.host, c.port, c.path, c.messages, c.to_server, c.to_client
                 );
                 let selected = self.ws.selected == Some(c.flow_id);
@@ -245,6 +458,7 @@ impl App {
             return;
         };
         let mut open = false;
+        let mut compose = false;
         ui.horizontal(|ui| {
             if let Some(c) = self.ws.conns.iter().find(|c| c.flow_id == flow_id) {
                 let scheme = if c.scheme == "https" { "wss" } else { "ws" };
@@ -275,6 +489,14 @@ impl App {
             ui.separator();
             ui.checkbox(&mut self.ws.follow, "Live")
                 .on_hover_text("Fetch new messages once a second");
+            ui.separator();
+            if ui
+                .button("Send…")
+                .on_hover_text("Open a new connection with this handshake and send a message")
+                .clicked()
+            {
+                compose = true;
+            }
         });
         let shown: Vec<usize> = (0..self.ws.messages.len())
             .filter(|&i| self.ws.shown(&self.ws.messages[i]))
@@ -333,6 +555,9 @@ impl App {
         if let Some(seq) = pick {
             self.ws.selected_msg = Some(seq);
         }
+        if compose {
+            self.compose(None);
+        }
         if open {
             self.view = View::History;
             self.select_flow(flow_id);
@@ -348,6 +573,7 @@ impl App {
         let Some(m) = self.ws.messages.iter().find(|m| m.seq == seq).cloned() else {
             return;
         };
+        let mut resend = false;
         ui.horizontal(|ui| {
             let dir = if m.direction == "to_server" {
                 "→ to server"
@@ -384,7 +610,19 @@ impl App {
                 ui.ctx()
                     .copy_text(String::from_utf8_lossy(&m.payload).into_owned());
             }
+            if m.direction == "to_server"
+                && (m.opcode == "text" || m.opcode == "binary")
+                && ui
+                    .button("Resend…")
+                    .on_hover_text("Edit this message and send it on a new connection")
+                    .clicked()
+            {
+                resend = true;
+            }
         });
+        if resend {
+            self.compose(Some(&m));
+        }
         let mut m = m;
         if self.ws.original
             && let Some(o) = m.original.take()

@@ -233,7 +233,8 @@ enum Command {
     #[command(subcommand)]
     Access(access::AccessCmd),
     /// WebSocket connections the proxy captured and their messages: list,
-    /// show (filter by direction, kind or text; `--follow` to tail).
+    /// show (filter by direction, kind or text; `--follow` to tail), and
+    /// send (replay a handshake on a new connection and send messages).
     #[command(subcommand)]
     Ws(ws::WsCmd),
     /// Nuclei-format HTTP templates: check a directory, list, run a scan

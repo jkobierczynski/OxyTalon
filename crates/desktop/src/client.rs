@@ -325,6 +325,8 @@ pub enum Reply {
     WsConnections(Vec<pb::WsConnection>),
     /// Messages of one connection (by handshake flow id), after a sequence number.
     WsMessages(i64, Vec<pb::WsMessage>),
+    /// A WebSocket replay finished: the new connection.
+    WsReplayed(pb::ReplayWebSocketReply),
     /// A managed browser exited (process id, how it ended or why waiting failed).
     BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
@@ -1115,6 +1117,14 @@ impl Backend {
                 })
                 .await?;
             Ok(Reply::WsMessages(flow_id, r.into_inner().messages))
+        });
+    }
+
+    /// Open a new WebSocket connection and send messages on it.
+    pub fn replay_web_socket(&self, req: pb::ReplayWebSocketRequest) {
+        self.call("ReplayWebSocket", move |mut c| async move {
+            let r = c.replay_web_socket(req).await?;
+            Ok(Reply::WsReplayed(r.into_inner()))
         });
     }
 

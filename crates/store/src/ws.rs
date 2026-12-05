@@ -76,6 +76,9 @@ pub struct WsConnection {
     pub to_server: u64,
     pub to_client: u64,
     pub last_ms: Option<i64>,
+    /// Who opened it: `proxy` for a captured connection, the user or agent
+    /// for a replay.
+    pub origin: String,
 }
 
 /// Which messages of a connection to read.
@@ -165,7 +168,7 @@ impl FlowReader {
                         COUNT(m.id),
                         COALESCE(SUM(m.direction = 'to_server'), 0),
                         COALESCE(SUM(m.direction = 'to_client'), 0),
-                        MAX(m.at_ms)
+                        MAX(m.at_ms), f.origin
                  FROM flows f LEFT JOIN ws_messages m ON m.flow_id = f.id
                  WHERE f.status = 101
                  GROUP BY f.id ORDER BY f.id DESC LIMIT ?1 OFFSET ?2",
@@ -184,6 +187,7 @@ impl FlowReader {
                     to_server: r.get::<_, i64>(7)? as u64,
                     to_client: r.get::<_, i64>(8)? as u64,
                     last_ms: r.get(9)?,
+                    origin: r.get(10)?,
                 })
             })
             .map_err(db_err)?;

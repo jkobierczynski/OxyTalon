@@ -573,6 +573,22 @@ impl Args<'_> {
     fn flag(&self, k: &str) -> Result<bool, ToolError> {
         Ok(self.bool(k)?.unwrap_or(false))
     }
+    fn strs(&self, k: &str) -> Result<Vec<String>, ToolError> {
+        match self.0.get(k) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| ToolError::invalid(format!("{k} must hold strings")))
+                })
+                .collect(),
+            Some(_) => Err(ToolError::invalid(format!(
+                "{k} must be an array of strings"
+            ))),
+        }
+    }
     /// `request` decoded per `encoding` and `normalize_crlf`.
     fn request(&self) -> Result<Option<Vec<u8>>, ToolError> {
         let Some(text) = self.str("request")? else {
@@ -1370,7 +1386,14 @@ async fn decided_result(ctx: &Ctx, ap: &pb::Approval, max_bytes: u32) -> R {
             data: Some(json!({ "approval_id": ap.id, "approved_by": by, "flow_id": o.flow_id })),
         });
     }
-    let mut v = if ap.action == "replay.send"
+    let mut v = if ap.action == "ws.replay"
+        && let Some(flow_id) = o.flow_id
+    {
+        let r: Value = serde_json::from_str(&o.result_json).unwrap_or_default();
+        let status = r.get("status").and_then(Value::as_u64);
+        let error = r.get("error").and_then(Value::as_str);
+        ws::replay_json(ctx, flow_id, status, error).await?
+    } else if ap.action == "replay.send"
         && let Some(flow_id) = o.flow_id
     {
         let f = ctx
@@ -1893,9 +1916,12 @@ mod tests {
         let create = get("replay_create");
         assert!(!create.read_only && !create.destructive && !create.open_world);
         assert!(get("replay_edit").destructive);
+        let ws = get("ws_send");
+        assert!(!ws.read_only && ws.destructive && ws.open_world);
         // Tools that can be held for approval say how long they wait.
         for n in [
             "replay_send",
+            "ws_send",
             "intercept_forward",
             "intercept_drop",
             "rule_add",

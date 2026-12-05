@@ -268,7 +268,24 @@ oxytalon intercept drop 9                        # never sent
 
 Control frames (ping, pong, close) are never held. A held message does stall its own direction, pings included, until you decide it; the other direction keeps flowing. If the relay fails meanwhile, the item leaves the queue; a peer that simply disconnects is noticed when the message is released, as with HTTP/1.1. A message larger than 16 MiB passes through without being held, and so does everything on a connection that negotiated an extension other than `permessage-deflate`. With `permessage-deflate` and context takeover, an edited or dropped compressed message would leave the receiver's compression state out of step. From then on the relay sends that direction's compressed messages decompressed, which the extension allows. Each decision is stored on the message: `ws show` prints it, along with the original payload of an edited message (the desktop has an **Original** toggle). Decisions are audited as `intercept.forward`, `intercept.forward_edited` and `intercept.drop`. Agents use the same `intercept_*` MCP tools, with the same approvals.
 
-Next is replaying and fuzzing messages over a new connection (see [docs/ROADMAP.md](docs/ROADMAP.md)). WebSockets over HTTP/2 (RFC 8441) are not captured yet. Browsers open them over HTTP/1.1 through the proxy.
+**Replaying a connection.** `oxytalon ws send` opens a *new* connection with a captured handshake and sends messages on it, in order. After each message it waits until the server has been quiet for the settle time (default 1 s). It answers pings, closes with code 1000 at the end, and prints every message both ways. The new connection is recorded like a captured one, with you as its origin, so `ws list` and the desktop view show it. It is audited as `ws.replay`. The handshake goes through the same scope-checked connector as Replay. Your messages go out as uncompressed frames, and compressed replies are decoded.
+
+```sh
+oxytalon ws send 42 '{"action":"subscribe","room":"admin"}'          # one text message on a new connection
+oxytalon ws send 42 '{"auth":"..."}' '{"action":"history"}' --settle-ms 500
+oxytalon ws send 42 --file payload.bin --binary                       # binary, from a file
+oxytalon flows show 42 --raw request > hs.txt                         # edit the handshake, e.g. its Origin
+oxytalon ws send 42 --handshake hs.txt 'hello'                        # cross-site WebSocket hijacking check
+oxytalon ws send 42 --session-profile alice 'whoami'                  # handshake under a session profile
+```
+
+A handshake the target refuses, such as a 403 to a foreign `Origin`, is recorded and reported, not treated as an error. In the desktop app, **Send…** above a connection's messages, or **Resend…** on a message the client sent, opens a composer. It can first resend the client's earlier messages, such as a login or subscribe, so the server is in the same state. The new connection opens in the view, marked with who opened it.
+
+![Resending a captured chat message with the room changed: the new connection returns another room's history](docs/screenshots/desktop/websockets-resend.png)
+
+Agents use the MCP tool `ws_send`; under the ask policy a person approves it first and sees the handshake and messages.
+
+Next is fuzzing a message with the existing payload sets (see [docs/ROADMAP.md](docs/ROADMAP.md)). WebSockets over HTTP/2 (RFC 8441) are not captured yet. Browsers open them over HTTP/1.1 through the proxy.
 
 ### Replay
 

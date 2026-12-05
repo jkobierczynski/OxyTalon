@@ -1263,6 +1263,21 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn replay_web_socket(
+        &self,
+        req: Request<pb::ReplayWebSocketRequest>,
+    ) -> Result<Response<pb::ReplayWebSocketReply>, Status> {
+        let actor = self.actor(&req);
+        let spec = convert::ws_replay_spec_from_pb(req.into_inner()).map_err(to_status)?;
+        match self
+            .perform(&actor, Action::WsReplay(Box::new(spec)))
+            .await?
+        {
+            Outcome::WsReplayed(r) => Ok(Response::new(convert::ws_replay_result_to_pb(*r))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn list_jobs(
         &self,
         req: Request<pb::ListJobsRequest>,

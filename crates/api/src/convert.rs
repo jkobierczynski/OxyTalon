@@ -1756,6 +1756,7 @@ pub fn ws_connection_to_pb(c: oxytalon_core::ws::WsConnection) -> pb::WsConnecti
         to_server: c.to_server,
         to_client: c.to_client,
         last_ms: c.last_ms,
+        origin: c.origin,
     }
 }
 
@@ -1801,6 +1802,52 @@ pub fn ws_message_to_pb(m: oxytalon_core::ws::WsMessage) -> pb::WsMessage {
         at_ms: m.at_ms,
         hook: m.hook,
         original: m.original,
+    }
+}
+
+/// A WebSocket replay request as the engine's spec.
+pub fn ws_replay_spec_from_pb(
+    r: pb::ReplayWebSocketRequest,
+) -> Result<oxytalon_core::ws::WsReplaySpec, Error> {
+    use oxytalon_core::ws::{DEFAULT_SETTLE, WsReplaySpec, WsStep};
+    let messages = r
+        .messages
+        .into_iter()
+        .map(|m| {
+            let opcode = oxytalon_model::WsOpcode::parse(&m.opcode)
+                .filter(|o| o.is_data())
+                .ok_or_else(|| {
+                    Error::invalid(format!(
+                        "unknown message opcode {:?}: use text or binary",
+                        m.opcode
+                    ))
+                })?;
+            Ok(WsStep {
+                opcode,
+                payload: m.payload,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let mut spec = WsReplaySpec::new(r.flow_id, messages);
+    spec.handshake = r.handshake;
+    spec.session = session_sel(r.session_profile);
+    spec.settle = match r.settle_ms {
+        0 => DEFAULT_SETTLE,
+        n => std::time::Duration::from_millis(n.into()),
+    };
+    if r.timeout_ms > 0 {
+        spec.timeout = std::time::Duration::from_millis(r.timeout_ms.into());
+    }
+    Ok(spec)
+}
+
+pub fn ws_replay_result_to_pb(r: oxytalon_core::ws::WsReplayResult) -> pb::ReplayWebSocketReply {
+    pb::ReplayWebSocketReply {
+        flow_id: r.flow_id,
+        status: r.status.map(u32::from),
+        error: r.error,
+        messages: r.messages.into_iter().map(ws_message_to_pb).collect(),
+        session_flows: r.session_flows,
     }
 }
 

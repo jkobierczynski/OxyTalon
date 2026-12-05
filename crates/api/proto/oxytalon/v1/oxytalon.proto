@@ -49,6 +49,12 @@ service OxyTalon {
   // The messages of one WebSocket connection, by its handshake flow id, in
   // order: fragments joined, unmasked and decompressed.
   rpc ListWsMessages(ListWsMessagesRequest) returns (ListWsMessagesReply);
+  // Open a new WebSocket connection from a stored handshake (optionally
+  // edited, optionally under a session profile) and send messages on it.
+  // The connection and every message are recorded like a captured one and
+  // audited as `ws.replay`. An agent's replay is a send: it may need a
+  // person's approval.
+  rpc ReplayWebSocket(ReplayWebSocketRequest) returns (ReplayWebSocketReply);
   // Decode the bodies of flows stored before decoded search existed, a
   // batch per call, so body search and the full-text index see them
   // decoded. Call again until `remaining` is 0; safe to interrupt.
@@ -1877,6 +1883,9 @@ message WsConnection {
   uint64 to_server = 8;
   uint64 to_client = 9;
   optional int64 last_ms = 10;
+  // Who opened it: "proxy" for a captured connection, "user:NAME" or
+  // "agent:NAME" for a replay.
+  string origin = 11;
 }
 message ListWsMessagesRequest {
   int64 flow_id = 1;
@@ -1892,6 +1901,36 @@ message ListWsMessagesRequest {
   uint32 limit = 6;
 }
 message ListWsMessagesReply { repeated WsMessage messages = 1; }
+
+// One message to send: opcode "text" or "binary".
+message WsStep {
+  string opcode = 1;
+  bytes payload = 2;
+}
+message ReplayWebSocketRequest {
+  // The flow whose request opens the connection, and whose target it goes to.
+  int64 flow_id = 1;
+  // Send this handshake instead (raw HTTP/1.1), to the same target.
+  optional bytes handshake = 2;
+  repeated WsStep messages = 3;
+  optional string session_profile = 4;
+  // Quiet time to wait for replies after each message; 0 means 1000.
+  uint32 settle_ms = 5;
+  // Bound on the whole connection; 0 means 30000.
+  uint32 timeout_ms = 6;
+}
+message ReplayWebSocketReply {
+  // The new connection's handshake flow; its messages are stored under it.
+  int64 flow_id = 1;
+  // 101 when the connection opened.
+  optional uint32 status = 2;
+  // Why the connection failed or ended early.
+  optional string error = 3;
+  // Every message both ways, in order.
+  repeated WsMessage messages = 4;
+  // Flows a session profile's macros sent first.
+  repeated int64 session_flows = 5;
+}
 message WsMessage {
   int64 id = 1;
   int64 flow_id = 2;
