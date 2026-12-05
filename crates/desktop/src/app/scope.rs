@@ -590,7 +590,11 @@ impl App {
             );
             ui.horizontal(|ui| {
                 ui.label("Name");
-                ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(420.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.name)
+                        .hint_text("for example portswigger-labs")
+                        .desired_width(420.0),
+                );
             });
             if let Some(h) = &d.host {
                 ui.label(
@@ -668,11 +672,36 @@ impl App {
                 }
                 if d.sending {
                     ui.label(RichText::new("opening…").weak());
+                } else if let Some(why) = open_blocked(&d.name, validation.is_ok()) {
+                    ui.label(RichText::new(why).color(AMBER));
                 }
             });
         });
         if keep && self.scope.dialog.is_none() {
             self.scope.dialog = Some(d);
         }
+    }
+}
+
+/// Why "Open engagement" is disabled, when it is.
+fn open_blocked(name: &str, scope_ok: bool) -> Option<&'static str> {
+    match (name.trim().is_empty(), scope_ok) {
+        (true, true) => Some("Give the engagement a name."),
+        (true, false) => Some("Give the engagement a name and fix the scope above."),
+        (false, false) => Some("Fix the scope above."),
+        (false, true) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_blocked;
+
+    #[test]
+    fn says_why_an_engagement_cannot_open() {
+        assert_eq!(open_blocked(" ", true), Some("Give the engagement a name."));
+        assert_eq!(open_blocked("lab", false), Some("Fix the scope above."));
+        assert!(open_blocked("", false).unwrap().contains("name and fix"));
+        assert_eq!(open_blocked("lab", true), None);
     }
 }

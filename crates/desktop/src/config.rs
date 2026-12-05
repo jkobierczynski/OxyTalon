@@ -21,6 +21,9 @@ pub struct Config {
     /// Whether the project opened last was remote (reopened on start).
     #[serde(default)]
     pub last_was_remote: bool,
+    /// History hides flows that scope refused.
+    #[serde(default)]
+    pub hide_out_of_scope: bool,
 }
 
 /// A remote project the app opened.

@@ -139,6 +139,8 @@ oxytalon flows show 1234 --raw response | file -    # exactly the captured bytes
 oxytalon flows tail 'status>=500'                 # matching new flows, one JSON object per line
 ```
 
+Requests that scope refused are recorded too, with the reason, so nothing is lost. In the desktop History, **Hide out of scope** leaves them out. That covers things like a browser's background traffic before an engagement is open. The setting is remembered, and it is the same as adding `NOT error~"out of scope"` to the filter.
+
 `flows show` never returns unbounded output: each head and body is cut at `--max-bytes` (default 64 KiB) and says how many bytes it has and whether it was cut. `--raw` is the exception: it writes the whole message, as captured, and nothing else.
 
 ### Query language
