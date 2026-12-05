@@ -101,7 +101,7 @@ const DOCS: &[(&str, &str)] = &[
     ),
     (
         "active/xxe",
-        "Page-scoped: replaces an XML request body with one that declares an external entity (a local file, and a parameter entity) and reports when the file's contents or the entity expansion appears in the response.",
+        "Page-scoped: replaces an XML request body with one that declares an external entity and reports when the file's contents appear in the response (local file reflection, and a fixed `file://` inclusion). When OAST is configured, also sends an entity pointing at a unique callback URL and reports an out-of-band hit (blind XXE), caught immediately or by the scan's end-of-scan sweep.",
     ),
     (
         "active/soap-xml-injection",
