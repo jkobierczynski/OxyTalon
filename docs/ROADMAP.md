@@ -48,7 +48,7 @@ No new dependencies: the frame codec is ours, and permessage-deflate uses `flate
 
 ### 2. Identity matrix (extends access-control comparison)
 - **MCP tool and desktop dialog** for `access run`. The feature currently ships with CLI and gRPC only.
-- **Matrix view:** flows × identities with verdicts, including a built-in "unauthenticated" identity.
+- **Matrix view:** flows × identities with verdicts, including a built-in "unauthenticated" identity. *The built-in identity is done: `access run --profile unauthenticated` (MCP, desktop and gRPC likewise — it is just a profile name) replays each request with no session and its `Cookie` and `Authorization` headers stripped; the matrix view itself is next.*
 - **Horizontal IDOR:** discover object ids in each identity's own traffic (path segments, query, JSON), then swap them across identities and compare.
 - **Vertical checks:** method and verb swaps, and admin routes replayed as a lower role. Evidence records which identity sent each request.
 - Later: JWT, OAuth and OIDC-aware sessions, refresh tokens, request signing (HMAC, SigV4).

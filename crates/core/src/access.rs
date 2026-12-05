@@ -4,7 +4,8 @@
 //!
 //! You browse the app as a privileged identity so its requests are recorded,
 //! then run an access scan naming one or more **test profiles** — a
-//! lower-privilege user, or an unauthenticated one. For every selected flow the
+//! lower-privilege user, or the built-in `unauthenticated` identity (no
+//! session, credential headers stripped). For every selected flow the
 //! engine replays the request under each test profile and compares the reply to
 //! the flow's original (baseline) response. When the test identity is served an
 //! equivalent response, access control is not enforced for that request, which
@@ -45,6 +46,49 @@ pub enum AccessVerdict {
 /// Default body-similarity at or above which two 2xx responses are treated as
 /// the same resource.
 pub const DEFAULT_SIMILARITY: f64 = 0.90;
+
+/// The built-in unauthenticated test identity. A reserved profile name: the
+/// request is replayed without any session, with its credential headers
+/// (`Cookie`, `Authorization`) stripped, so a scan can test the anonymous
+/// user without a profile for one. Custom token headers need a real session
+/// profile.
+pub const UNAUTHENTICATED: &str = "unauthenticated";
+
+/// Credential headers the built-in unauthenticated identity strips.
+const CREDENTIAL_HEADERS: [&str; 2] = ["cookie", "authorization"];
+
+/// The request with its credential header lines removed: what the built-in
+/// [`UNAUTHENTICATED`] identity sends. Everything else, down to the byte
+/// order and line endings, is left as it was.
+pub fn strip_credentials(request: &[u8]) -> Vec<u8> {
+    use oxytalon_session::Message;
+    let m = Message::parse(request);
+    let drop: Vec<std::ops::Range<usize>> = m
+        .headers()
+        .iter()
+        .filter(|h| {
+            let name = String::from_utf8_lossy(&m.raw[h.name.clone()]).to_ascii_lowercase();
+            CREDENTIAL_HEADERS.contains(&name.as_str())
+        })
+        .map(|h| h.line.clone())
+        .collect();
+    if drop.is_empty() {
+        return request.to_vec();
+    }
+    let mut out = Vec::with_capacity(request.len());
+    let mut pos = 0;
+    for r in &drop {
+        out.extend_from_slice(&m.raw[pos..r.start]);
+        pos = r.end;
+        if m.raw[pos..].starts_with(b"\r\n") {
+            pos += 2;
+        } else if m.raw[pos..].starts_with(b"\n") {
+            pos += 1;
+        }
+    }
+    out.extend_from_slice(&m.raw[pos..]);
+    out
+}
 
 /// Split into lowercase word tokens, capped so a huge body cannot blow up the
 /// comparison.
@@ -113,6 +157,9 @@ pub struct AccessSpec {
     /// per test profile.
     pub flows: Vec<i64>,
     /// Test identities (session profile names) to replay each flow under.
+    /// The reserved name `unauthenticated` is the built-in anonymous
+    /// identity: the request goes out without a session and without its
+    /// `Cookie` and `Authorization` headers.
     pub profiles: Vec<String>,
     /// Profile to establish the baseline under. `None` replays the recorded
     /// request as-is (the identity it was captured with).
@@ -201,13 +248,21 @@ impl crate::Engine {
             };
 
             for profile in &spec.profiles {
-                let u = self.session_use(&crate::session::SessionSel::named(profile.clone()))?;
-                let sent = self
-                    .session_send(&u, actor, &send_target, &request, &opts, true)
-                    .await;
-                let (verdict, test_status, test_flow_id) = match sent {
-                    Ok(s) if s.sent.refusal.is_none() && s.sent.flow.response.is_some() => {
-                        let flow = s.sent.flow;
+                // The built-in unauthenticated identity sends the request
+                // without a session and without credential headers.
+                let outcome = if profile == UNAUTHENTICATED {
+                    let stripped = strip_credentials(&request);
+                    oxytalon_replay::send(self.connector(), &send_target, &stripped, &opts).await
+                } else {
+                    let u =
+                        self.session_use(&crate::session::SessionSel::named(profile.clone()))?;
+                    self.session_send(&u, actor, &send_target, &request, &opts, true)
+                        .await
+                        .map(|r| r.sent)
+                };
+                let (verdict, test_status, test_flow_id) = match outcome {
+                    Ok(s) if s.refusal.is_none() && s.flow.response.is_some() => {
+                        let flow = s.flow;
                         let test_resp = crate::active::response_from_flow(&flow, &limits);
                         let status = test_resp.status;
                         let verdict = classify(

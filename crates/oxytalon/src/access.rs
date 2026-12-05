@@ -19,8 +19,9 @@ pub(crate) struct RunArgs {
     /// Recorded flow id to replay (repeat for several).
     #[arg(long = "flow", required = true)]
     flows: Vec<i64>,
-    /// Test identity to replay under: a session profile name (repeat for
-    /// several).
+    /// Test identity to replay under: a session profile name, or
+    /// `unauthenticated` for the built-in anonymous identity (no session,
+    /// `Cookie` and `Authorization` stripped). Repeat for several identities.
     #[arg(long = "profile", required = true)]
     profiles: Vec<String>,
     /// Establish the baseline under this profile instead of replaying the
