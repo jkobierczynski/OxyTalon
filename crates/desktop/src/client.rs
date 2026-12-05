@@ -321,6 +321,10 @@ pub enum Reply {
     EngagementOpened(pb::Engagement),
     /// One `SiteMap` page for the request it answers.
     SiteMap(SiteMapKey, Box<Result<pb::SiteMapReply, ApiError>>),
+    /// WebSocket connections, newest first.
+    WsConnections(Vec<pb::WsConnection>),
+    /// Messages of one connection (by handshake flow id), after a sequence number.
+    WsMessages(i64, Vec<pb::WsMessage>),
     /// A managed browser exited (process id, how it ended or why waiting failed).
     BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
@@ -1084,6 +1088,33 @@ impl Backend {
         self.call("ResumeAgents", |mut c| async move {
             let r = c.resume_agents(pb::ResumeAgentsRequest {}).await?;
             Ok(Reply::AgentPolicy(r.into_inner()))
+        });
+    }
+
+    pub fn list_ws_connections(&self) {
+        self.call("ListWsConnections", |mut c| async move {
+            let r = c
+                .list_ws_connections(pb::ListWsConnectionsRequest {
+                    limit: 500,
+                    offset: 0,
+                })
+                .await?;
+            Ok(Reply::WsConnections(r.into_inner().connections))
+        });
+    }
+
+    /// Messages of a connection after `after_seq` (all when `None`).
+    pub fn list_ws_messages(&self, flow_id: i64, after_seq: Option<i64>) {
+        self.call("ListWsMessages", move |mut c| async move {
+            let r = c
+                .list_ws_messages(pb::ListWsMessagesRequest {
+                    flow_id,
+                    after_seq,
+                    limit: 5000,
+                    ..Default::default()
+                })
+                .await?;
+            Ok(Reply::WsMessages(flow_id, r.into_inner().messages))
         });
     }
 

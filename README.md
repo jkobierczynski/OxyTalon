@@ -251,6 +251,10 @@ oxytalon ws show 42 --follow                       # tail a live connection
 oxytalon flows show 42                             # the handshake itself
 ```
 
+The desktop app's **WebSockets** view lists the connections and, for the selected one, every message with its direction, kind and a one-line preview. You can filter by direction or text, and the list follows a live connection. The payload pane shows text, pretty-printed JSON or hex, and a link opens the handshake in History.
+
+![WebSockets view: a live chat's messages, decompressed, with a JSON payload](docs/screenshots/desktop/websockets.png)
+
 Agents read the same through the MCP tools `ws_connections` and `ws_messages`. Next are intercepting and editing messages, and replaying and fuzzing them over a new connection (see [docs/ROADMAP.md](docs/ROADMAP.md)). WebSockets over HTTP/2 (RFC 8441) are not captured yet. Browsers open them over HTTP/1.1 through the proxy.
 
 ### Replay
