@@ -237,6 +237,10 @@ pub enum Action {
     /// A Send-class action: its cost is one request per flow per identity
     /// (plus the baseline).
     AccessScan(Box<crate::access::AccessSpec>),
+    /// Open a new WebSocket connection from a stored handshake and send
+    /// messages on it. When planned, the handshake is resolved: the
+    /// approved replay sends what the person saw.
+    WsReplay(Box<crate::ws::WsReplaySpec>),
     /// Start a template scan. Planned when asked for: the person approves
     /// the templates, targets and estimate that run.
     TemplateScanStart(Box<crate::templates::TemplateScanSpec>),
@@ -277,6 +281,7 @@ impl Action {
             | Action::RaceStart(_)
             | Action::ActiveScanStart(_)
             | Action::AccessScan(_)
+            | Action::WsReplay(_)
             | Action::TemplateScanStart(_)
             | Action::SessionMacroRun { .. } => ActionClass::Send,
             Action::JobControl {
@@ -304,6 +309,7 @@ impl Action {
             Action::RaceStart(_) => "race.start",
             Action::ActiveScanStart(_) => "active.start",
             Action::AccessScan(_) => "access.scan",
+            Action::WsReplay(_) => "ws.replay",
             Action::TemplateScanStart(_) => "template_scan.start",
             Action::JobControl {
                 op: JobOp::Pause, ..
@@ -347,6 +353,7 @@ pub enum Outcome {
     MacroRun(Box<MacroRun>),
     /// An access-control comparison report.
     Access(Box<crate::access::AccessReport>),
+    WsReplayed(Box<crate::ws::WsReplayResult>),
 }
 
 /// What [`Engine::perform`] did.
@@ -592,6 +599,7 @@ fn outcome_of(r: &Result<Outcome, Error>) -> ApprovalOutcome {
             message: "ok".into(),
             flow_id: match o {
                 Outcome::ReplaySent(s) => Some(s.flow.id),
+                Outcome::WsReplayed(r) => Some(r.flow_id),
                 _ => None,
             },
             result: serde_json::to_value(o).unwrap_or_default(),
@@ -776,6 +784,13 @@ impl Engine {
                 let per_flow = spec.profiles.len() as u64 + 1;
                 (spec.flows.len() as u64).saturating_mul(per_flow)
             }
+            Action::WsReplay(spec) => {
+                let (_, handshake) = self.ws_replay_source(spec)?;
+                spec.handshake = Some(handshake);
+                let extra =
+                    snapshot_session(self, &mut spec.session)?.map_or(0, |c| c.extra_requests(1));
+                1 + extra
+            }
             Action::TemplateScanStart(spec) => {
                 crate::templates::agent_dirs(actor, &spec.dirs)?;
                 let plan = self.plan_template_scan(spec).await?;
@@ -861,6 +876,7 @@ impl Engine {
             Action::FuzzStart(spec) => spec.session.as_ref(),
             Action::RaceStart(spec) => spec.session.as_ref(),
             Action::ActiveScanStart(spec) => spec.session.as_ref(),
+            Action::WsReplay(spec) => spec.session.as_ref(),
             _ => None,
         };
         let session_info =
@@ -1047,6 +1063,35 @@ impl Engine {
                 let mut args = prep.plan();
                 args["record_all"] = serde_json::json!(spec.record_all);
                 (prep.summary(), args)
+            }
+            Action::WsReplay(spec) => {
+                let (t, handshake) = self.ws_replay_source(spec)?;
+                target = Some(format!("{} {}", t.url(), t.http_version.as_str()));
+                request = Some(handshake.clone());
+                let first = spec
+                    .messages
+                    .first()
+                    .map(|m| format!(", first: {}", first_line(&m.payload)))
+                    .unwrap_or_default();
+                (
+                    format!(
+                        "open a WebSocket to {} ({}) and send {} message(s){first}",
+                        t.url(),
+                        first_line(&handshake),
+                        spec.messages.len()
+                    ),
+                    serde_json::json!({
+                        "source_flow": spec.flow_id,
+                        "edited_handshake": spec.handshake.is_some(),
+                        "messages": spec.messages.iter().map(|m| serde_json::json!({
+                            "opcode": m.opcode.as_str(),
+                            "len": m.payload.len(),
+                            "preview": first_line(&m.payload),
+                        })).collect::<Vec<_>>(),
+                        "settle_ms": spec.settle.as_millis() as u64,
+                        "timeout_ms": spec.timeout.as_millis() as u64,
+                    }),
+                )
             }
             Action::AccessScan(spec) => {
                 if let Some(&first) = spec.flows.first()
@@ -1573,6 +1618,10 @@ impl Engine {
                 .access_scan(&a, *spec)
                 .await
                 .map(|r| Outcome::Access(Box::new(r))),
+            Action::WsReplay(spec) => self
+                .ws_replay(&a, *spec)
+                .await
+                .map(|r| Outcome::WsReplayed(Box::new(r))),
             Action::TemplateScanStart(spec) => self
                 .start_template_scan(&a, *spec)
                 .await

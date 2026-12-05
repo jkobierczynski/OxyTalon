@@ -36,6 +36,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 pub mod diff;
 mod http2;
 pub mod race;
+pub mod ws;
 
 /// How long a send may take, from connecting to the last response byte.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -483,8 +484,27 @@ async fn receive_h1(
     t0: Instant,
 ) -> Result<(), Error> {
     let mut buf = BytesMut::new();
+    let resp = receive_head(io, &mut buf, opts, p, t0).await?;
+    let framing = match response_framing(&resp, r.method.as_bytes()) {
+        // A 101 or a 2xx to CONNECT starts a tunnel: there is no body to read.
+        Ok(Framing::Tunnel) => Framing::Empty,
+        Ok(f) => f,
+        // Undelimitable: read to close; the anomalies are in the head.
+        Err(_) => Framing::CloseDelimited,
+    };
+    receive_body(io, &mut buf, framing, opts, p).await
+}
+
+/// Read a final response head into `p`; bytes after it stay in `buf`.
+async fn receive_head(
+    io: &mut Box<dyn Io>,
+    buf: &mut BytesMut,
+    opts: &SendOptions,
+    p: &mut Progress,
+    t0: Instant,
+) -> Result<oxytalon_http::head::ResponseHead, Error> {
     let resp = loop {
-        match read_response_head(io, &mut buf, opts.limits).await {
+        match read_response_head(io, buf, opts.limits).await {
             Ok(Some(h)) if h.is_interim() => continue,
             Ok(Some(h)) => break h,
             Ok(None) => {
@@ -505,24 +525,20 @@ async fn receive_h1(
     p.ttfb_at = Some(Instant::now());
     p.status = Some(resp.status());
     p.response_head = Some(resp.raw().to_vec());
-    let framing = match response_framing(&resp, r.method.as_bytes()) {
-        // A 101 or a 2xx to CONNECT starts a tunnel: there is no body to read.
-        Ok(Framing::Tunnel) => Framing::Empty,
-        Ok(f) => f,
-        // Undelimitable: read to close; the anomalies are in the head.
-        Err(_) => Framing::CloseDelimited,
-    };
+    Ok(resp)
+}
+
+/// Read a response body with `framing` into `p`.
+async fn receive_body(
+    io: &mut Box<dyn Io>,
+    buf: &mut BytesMut,
+    framing: Framing,
+    opts: &SendOptions,
+    p: &mut Progress,
+) -> Result<(), Error> {
     let mut sink = tokio::io::sink();
     // Capture straight into `p`, so a timeout mid-body keeps what arrived.
-    let result = forward_body(
-        io,
-        &mut buf,
-        &mut sink,
-        framing,
-        &mut p.body,
-        opts.capture_limit,
-    )
-    .await;
+    let result = forward_body(io, buf, &mut sink, framing, &mut p.body, opts.capture_limit).await;
     match result {
         Ok(f) => {
             p.body_truncated = f.truncated;

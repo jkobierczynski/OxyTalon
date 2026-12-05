@@ -15,6 +15,7 @@ oxytalon-http.workspace = true
 oxytalon-model.workspace = true
 oxytalon-net.workspace = true
 oxytalon-proxy.workspace = true
+rand.workspace = true
 serde.workspace = true
 tokio.workspace = true
 tracing.workspace = true

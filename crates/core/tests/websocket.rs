@@ -494,3 +494,239 @@ async fn held_messages_are_forwarded_edited_and_dropped() {
 fn text_of(m: &oxytalon_model::NewWsMessage) -> String {
     String::from_utf8_lossy(&m.payload).into_owned()
 }
+
+/// An origin for any number of connections: `/denied` gets a 403; otherwise
+/// it upgrades with permessage-deflate, answers each text message with a
+/// compressed "echo: ...", pings on "ping-me" (reporting the pong), and
+/// answers a close.
+async fn multi_origin() -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else {
+                return;
+            };
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let (head, rest) = read_head(&mut s).await;
+                if head.contains("/denied") {
+                    let _ = s
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\n\r\nnope!\n")
+                        .await;
+                    return;
+                }
+                s.write_all(
+                    b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                      Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\
+                      Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n",
+                )
+                .await
+                .unwrap();
+                let mut dec = Decoder::new(
+                    WsDirection::ToServer,
+                    WsCompression::Deflate { reset: false },
+                    1 << 20,
+                );
+                let mut z = Compress::new(Compression::default(), false);
+                let mut pending = rest;
+                let mut chunk = [0u8; 4096];
+                loop {
+                    for m in dec.feed(&pending, 0) {
+                        let text = String::from_utf8_lossy(&m.payload).into_owned();
+                        let _ = tx.send(format!("{} {text}", m.opcode.as_str()));
+                        let reply = match m.opcode {
+                            WsOpcode::Text if text == "ping-me" => {
+                                frame(true, 9, false, b"hi", None)
+                            }
+                            WsOpcode::Text => {
+                                let echo = format!("echo: {text}");
+                                frame(true, 1, true, &deflate(&mut z, echo.as_bytes()), None)
+                            }
+                            WsOpcode::Close => {
+                                let _ = s.write_all(&frame(true, 8, false, &m.payload, None)).await;
+                                return;
+                            }
+                            _ => continue,
+                        };
+                        s.write_all(&reply).await.unwrap();
+                    }
+                    assert!(dec.failed().is_none(), "{:?}", dec.failed());
+                    let n = s.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    pending = chunk[..n].to_vec();
+                }
+            });
+        }
+    });
+    (port, rx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_captured_handshake_is_replayed_on_a_new_connection() {
+    use oxytalon_core::ws::{WsReplaySpec, WsStep};
+
+    let (port, mut heard) = multi_origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (e, proxy) = engine(dir.path(), port).await;
+
+    // Capture one connection through the proxy.
+    let mut c = TcpStream::connect(proxy).await.unwrap();
+    c.write_all(
+        format!(
+            "GET http://127.0.0.1:{port}/chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Upgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let (head, _) = read_head(&mut c).await;
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    drop(c);
+    let start = Instant::now();
+    let captured = loop {
+        if let Some(conn) = e.ws_connections(0, 0).unwrap().into_iter().next() {
+            break conn.flow_id;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "not recorded");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    // Replay it with two messages.
+    let text = |s: &str| WsStep {
+        opcode: WsOpcode::Text,
+        payload: s.as_bytes().to_vec(),
+    };
+    let mut spec = WsReplaySpec::new(captured, vec![text("one"), text("ping-me")]);
+    spec.settle = Duration::from_millis(300);
+    let r = e.ws_replay(&me(), spec).await.unwrap();
+    assert_eq!(r.status, Some(101), "{:?}", r.error);
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_ne!(r.flow_id, captured);
+    let seen: Vec<(String, String)> = r
+        .messages
+        .iter()
+        .map(|m| {
+            let d = if m.direction == WsDirection::ToServer {
+                ">"
+            } else {
+                "<"
+            };
+            (format!("{d}{}", m.opcode.as_str()), text_of_stored(m))
+        })
+        .collect();
+    let want: Vec<(String, String)> = [
+        (">text", "one"),
+        ("<text", "echo: one"),
+        (">text", "ping-me"),
+        ("<ping", "hi"),
+        (">pong", "hi"),
+        (">close", "\u{3}\u{fffd}"),
+        ("<close", "\u{3}\u{fffd}"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    assert_eq!(seen, want);
+    assert!(
+        r.messages[1].compressed,
+        "the echo came compressed and was decoded"
+    );
+    // The origin decoded our uncompressed frames, and got the pong.
+    let mut got = Vec::new();
+    while let Ok(Some(m)) = tokio::time::timeout(Duration::from_millis(500), heard.recv()).await {
+        got.push(m);
+    }
+    assert_eq!(
+        got,
+        ["text one", "text ping-me", "pong hi", "close \u{3}\u{fffd}"]
+    );
+
+    // The new connection is listed and its messages are stored.
+    let conns = e.ws_connections(0, 0).unwrap();
+    assert_eq!(conns.len(), 2);
+    let by: Vec<(i64, &str)> = conns
+        .iter()
+        .map(|c| (c.flow_id, c.origin.as_str()))
+        .collect();
+    assert_eq!(by, [(r.flow_id, "user:tester"), (captured, "proxy")]);
+    let stored = e.ws_messages(r.flow_id, &WsQuery::default()).unwrap();
+    assert_eq!(stored, r.messages);
+    let flow = e.get_flow(r.flow_id, 0, 0).unwrap().flow;
+    assert_eq!(flow.origin, me());
+
+    // An edited handshake the target refuses: recorded, not an error.
+    let raw = format!(
+        "GET /denied HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n\
+         Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    let mut spec = WsReplaySpec::new(captured, vec![text("never")]);
+    spec.settle = Duration::from_millis(200);
+    spec.handshake = Some(raw.into_bytes());
+    let r = e.ws_replay(&me(), spec).await.unwrap();
+    assert_eq!(r.status, Some(403));
+    assert!(r.error.as_deref().unwrap_or("").contains("instead of 101"));
+    assert!(r.messages.is_empty());
+
+    // An agent's replay waits for a person, who sees the handshake.
+    use oxytalon_core::agent::{Action, Performed};
+    while heard.try_recv().is_ok() {}
+    let agent = Origin::Agent("bot".into());
+    let mut spec = WsReplaySpec::new(captured, vec![text("from-agent")]);
+    spec.settle = Duration::from_millis(200);
+    let held = match e
+        .perform(&agent, Action::WsReplay(Box::new(spec)))
+        .await
+        .unwrap()
+    {
+        Performed::Pending(a) => a,
+        Performed::Done(o) => panic!("ran without approval: {o:?}"),
+    };
+    assert_eq!(held.action, "ws.replay");
+    assert!(
+        held.summary.contains("open a WebSocket"),
+        "{}",
+        held.summary
+    );
+    assert!(held.summary.contains("from-agent"), "{}", held.summary);
+    assert!(
+        held.target
+            .as_deref()
+            .unwrap()
+            .contains(&format!("127.0.0.1:{port}"))
+    );
+    assert!(
+        String::from_utf8_lossy(held.request.as_deref().unwrap()).contains("GET /chat"),
+        "the approval shows the handshake"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(heard.try_recv().is_err(), "nothing is sent before approval");
+    let decided = e.approve(&me(), held.id).await.unwrap();
+    let outcome = decided.outcome.unwrap();
+    assert!(outcome.ok, "{outcome:?}");
+    let new = outcome.flow_id.expect("the new connection");
+    let stored = e.ws_messages(new, &WsQuery::default()).unwrap();
+    assert_eq!(text_of_stored(&stored[0]), "from-agent");
+    assert_eq!(e.get_flow(new, 0, 0).unwrap().flow.origin, agent);
+
+    // Only text and binary messages are sent.
+    let spec = WsReplaySpec::new(
+        captured,
+        vec![WsStep {
+            opcode: WsOpcode::Ping,
+            payload: Vec::new(),
+        }],
+    );
+    assert!(e.ws_replay(&me(), spec).await.is_err());
+}
+
+fn text_of_stored(m: &WsMessage) -> String {
+    String::from_utf8_lossy(&m.payload).into_owned()
+}

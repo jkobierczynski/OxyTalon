@@ -1,6 +1,7 @@
 //! `oxytalon ws`: WebSocket connections the proxy captured and their
-//! messages.
+//! messages, and replaying a connection.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Subcommand;
@@ -46,6 +47,52 @@ pub(crate) enum WsCmd {
         #[arg(long)]
         follow: bool,
     },
+    /// Open a new connection with a stored handshake and send messages on
+    /// it. Prints every message both ways; the connection is recorded like
+    /// a captured one (see `ws list`).
+    Send {
+        /// The handshake flow id (see `ws list`); the new connection goes
+        /// to its target.
+        flow: i64,
+        /// Messages to send, in order (text, or binary with --binary).
+        messages: Vec<String>,
+        /// Send this file's content as a message, after the MESSAGEs (`-`
+        /// reads stdin). Repeat for more.
+        #[arg(long, value_name = "FILE")]
+        file: Vec<PathBuf>,
+        /// Send the messages as binary instead of text.
+        #[arg(long)]
+        binary: bool,
+        /// Send this handshake instead (a raw HTTP/1.1 request, e.g. with a
+        /// different Origin), to the same target.
+        #[arg(long, value_name = "FILE")]
+        handshake: Option<PathBuf>,
+        /// Apply this session profile to the handshake.
+        #[arg(long)]
+        session_profile: Option<String>,
+        /// Wait until the server is quiet this long after each message.
+        #[arg(long, default_value_t = 1000)]
+        settle_ms: u32,
+        /// Give up on the whole connection after this many seconds.
+        #[arg(long, default_value_t = 30)]
+        timeout_s: u32,
+        /// Print whole payloads instead of one clipped line each.
+        #[arg(long)]
+        full: bool,
+    },
+}
+
+/// A file's bytes, or stdin's for `-`.
+fn read_input(p: &std::path::Path) -> Result<Vec<u8>, Error> {
+    if p.as_os_str() == "-" {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut buf)
+            .map_err(|e| Error::invalid(format!("stdin: {e}")))?;
+        return Ok(buf);
+    }
+    std::fs::read(p).map_err(|e| Error::invalid(format!("{}: {e}", p.display())))
 }
 
 pub(crate) async fn ws(cmd: WsCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
@@ -99,6 +146,58 @@ pub(crate) async fn ws(cmd: WsCmd, c: &mut Client, out: &Output) -> Result<(), E
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
         }
+        WsCmd::Send {
+            flow,
+            messages,
+            file,
+            binary,
+            handshake,
+            session_profile,
+            settle_ms,
+            timeout_s,
+            full,
+        } => {
+            let opcode = if binary { "binary" } else { "text" };
+            let mut payloads: Vec<Vec<u8>> = messages.into_iter().map(String::into_bytes).collect();
+            for f in &file {
+                payloads.push(read_input(f)?);
+            }
+            let handshake = handshake.as_deref().map(read_input).transpose()?;
+            let r = c
+                .replay_web_socket(pb::ReplayWebSocketRequest {
+                    flow_id: flow,
+                    handshake,
+                    messages: payloads
+                        .into_iter()
+                        .map(|payload| pb::WsStep {
+                            opcode: opcode.into(),
+                            payload,
+                        })
+                        .collect(),
+                    session_profile,
+                    settle_ms,
+                    timeout_ms: timeout_s.saturating_mul(1000),
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                let status = r.status.map_or("no answer".to_string(), |s| s.to_string());
+                let mut text = format!("connection {} (handshake {status})", r.flow_id);
+                if let Some(e) = &r.error {
+                    text.push_str(&format!(": {e}"));
+                }
+                if !r.session_flows.is_empty() {
+                    text.push_str(&format!("; session macro flows {:?}", r.session_flows));
+                }
+                if !r.messages.is_empty() {
+                    let t0 = r.messages[0].at_ms;
+                    text.push('\n');
+                    text.push_str(&human_messages(&r.messages, t0, full, false));
+                }
+                text
+            });
+        }
     }
     Ok(())
 }
@@ -108,19 +207,20 @@ fn human_connections(conns: &[pb::WsConnection]) -> String {
         return "no WebSocket connections captured yet".into();
     }
     let mut lines = vec![format!(
-        "{:>7}  {:<48}  {:>6}  {:>6}  {:>6}",
-        "FLOW", "TARGET", "MSGS", "OUT", "IN"
+        "{:>7}  {:<48}  {:>6}  {:>6}  {:>6}  {}",
+        "FLOW", "TARGET", "MSGS", "OUT", "IN", "OPENED BY"
     )];
     for c in conns {
         let scheme = if c.scheme == "https" { "wss" } else { "ws" };
         let target = format!("{scheme}://{}:{}{}", c.host, c.port, c.path);
         lines.push(format!(
-            "{:>7}  {:<48}  {:>6}  {:>6}  {:>6}",
+            "{:>7}  {:<48}  {:>6}  {:>6}  {:>6}  {}",
             c.flow_id,
             clip(&target, 48),
             c.messages,
             c.to_server,
-            c.to_client
+            c.to_client,
+            c.origin
         ));
     }
     lines.push(String::new());

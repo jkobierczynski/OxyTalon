@@ -4,16 +4,27 @@
 //! relay never waits on the database. Reads go through the flow reader.
 //! While intercept holds WebSocket messages, the queue puts them in the
 //! engine's intercept queue (see [`crate::hooks`]).
+//!
+//! [`Engine::ws_replay`] opens a new connection from a stored handshake and
+//! sends messages on it; the new connection is recorded like a captured one.
 
-use std::sync::Weak;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 
-use oxytalon_model::{Error, NewFlow, NewWsMessage, WsDirection};
+use oxytalon_model::{
+    CapturedMessage, Error, HookEvent, NewFlow, NewWsMessage, Origin, WsDirection,
+};
 use oxytalon_proxy::{BoxFuture, WsSink, WsVerdict};
-pub use oxytalon_store::ws::{WsConnection, WsMessage, WsQuery};
+use oxytalon_replay::SendOptions;
+pub use oxytalon_replay::ws::{DEFAULT_SETTLE, MAX_SETTLE, MAX_STEPS, WsStep};
+pub use oxytalon_store::ws::{MAX_WS_LIMIT, WsConnection, WsMessage, WsQuery};
+use serde::Serialize;
 use tokio::sync::mpsc;
 
 use crate::Engine;
+use crate::replay::{MAX_REPLAY_TIMEOUT, ReplaySource, target_of};
+use crate::session::SessionSel;
 
 /// Messages one connection may have queued for storage; past it, new ones
 /// are counted and dropped rather than slowing the relay.
@@ -116,5 +127,196 @@ impl Engine {
         // Not found when the flow does not exist.
         reader.flow(flow_id)?;
         reader.ws_messages(flow_id, q)
+    }
+}
+
+/// A WebSocket replay, as asked for.
+#[derive(Debug, Clone)]
+pub struct WsReplaySpec {
+    /// The flow whose request opens the new connection (and whose target it
+    /// goes to): usually a captured WebSocket handshake.
+    pub flow_id: i64,
+    /// Send this handshake instead, to the same target (for example with a
+    /// different `Origin`). An agent's approval fills it in, so the
+    /// approved replay sends what the person saw.
+    pub handshake: Option<Vec<u8>>,
+    /// Text or binary messages to send, in order.
+    pub messages: Vec<WsStep>,
+    /// Apply this session profile to the handshake (cookies, headers,
+    /// macros due).
+    pub session: Option<SessionSel>,
+    /// Quiet time to wait for replies after each message.
+    pub settle: Duration,
+    /// Bound on the whole connection.
+    pub timeout: Duration,
+}
+
+impl WsReplaySpec {
+    pub fn new(flow_id: i64, messages: Vec<WsStep>) -> Self {
+        Self {
+            flow_id,
+            handshake: None,
+            messages,
+            session: None,
+            settle: DEFAULT_SETTLE,
+            timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+/// What a WebSocket replay did.
+#[derive(Debug, Clone, Serialize)]
+pub struct WsReplayResult {
+    /// The new connection's handshake flow; its messages are stored under it.
+    pub flow_id: i64,
+    /// The handshake's status: 101 when the connection opened.
+    pub status: Option<u16>,
+    /// Why the connection failed or ended early, when it did.
+    pub error: Option<String>,
+    /// Every message both ways, in order.
+    pub messages: Vec<WsMessage>,
+    /// Flows a session profile's macros sent first.
+    pub session_flows: Vec<i64>,
+}
+
+impl Engine {
+    /// The target and handshake bytes a replay of `spec` sends (before any
+    /// session profile).
+    pub(crate) fn ws_replay_source(
+        &self,
+        spec: &WsReplaySpec,
+    ) -> Result<(oxytalon_replay::Target, Vec<u8>), Error> {
+        let (target, request, _, _) = self.replay_source(ReplaySource::Flow(spec.flow_id))?;
+        let target = target_of(&target);
+        let handshake = spec.handshake.clone().unwrap_or(request);
+        if handshake.is_empty() {
+            return Err(Error::invalid("the handshake is empty"));
+        }
+        if spec.timeout.is_zero() || spec.timeout > MAX_REPLAY_TIMEOUT {
+            return Err(Error::invalid(format!(
+                "the timeout must be between 1 ms and {} s",
+                MAX_REPLAY_TIMEOUT.as_secs()
+            )));
+        }
+        oxytalon_replay::ws::check(&target, &spec.messages, spec.settle)?;
+        Ok((target, handshake))
+    }
+
+    /// Open a new WebSocket connection with a stored handshake (optionally
+    /// edited, optionally under a session profile), send `spec.messages`,
+    /// and record the connection and every message, as a captured one is.
+    /// Audited as `ws.replay`. A scope refusal is recorded too, then
+    /// returned as an `out_of_scope` error; a handshake the target refuses
+    /// or a connection that fails is not an error: the result says why.
+    pub async fn ws_replay(
+        self: &Arc<Self>,
+        actor: &Origin,
+        spec: WsReplaySpec,
+    ) -> Result<WsReplayResult, Error> {
+        let (target, handshake) = self.ws_replay_source(&spec)?;
+        let mut opts = SendOptions::new(actor.clone());
+        opts.timeout = spec.timeout;
+        let session = spec
+            .session
+            .as_ref()
+            .map(|s| self.session_use(s))
+            .transpose()?;
+        let (sent_handshake, links, note) = match &session {
+            Some(u) => {
+                let (mut r, links, note) = self
+                    .session_prepare_batch(
+                        u,
+                        actor,
+                        &target,
+                        std::slice::from_ref(&handshake),
+                        &opts,
+                    )
+                    .await?;
+                (r.remove(0), links, Some(note))
+            }
+            None => (handshake.clone(), Vec::new(), None),
+        };
+        let mut sent = oxytalon_replay::ws::exchange(
+            self.connector(),
+            &target,
+            &sent_handshake,
+            &spec.messages,
+            spec.settle,
+            &opts,
+        )
+        .await?;
+        if let Some(u) = &session {
+            if sent.refusal.is_none() {
+                self.session_learn_response(u, &sent_handshake, &target, &sent.flow);
+            }
+            if let Some(n) = note {
+                sent.flow.hooks.push(HookEvent {
+                    stage: "session".into(),
+                    action: "applied".into(),
+                    direction: "request".into(),
+                    actor: None,
+                    detail: Some(n),
+                });
+            }
+            if sent_handshake != handshake {
+                let m = oxytalon_session::Message::parse(&handshake);
+                sent.flow.original_request = Some(CapturedMessage {
+                    head: m.head().to_vec(),
+                    body: m.body().to_vec(),
+                    body_truncated: false,
+                });
+            }
+        }
+        let status = sent.flow.status;
+        let error = sent.flow.error.clone();
+        let result = match (&sent.refusal, &error) {
+            (Some(_), _) => oxytalon_model::ErrorCode::OutOfScope.as_str(),
+            (None, Some(_)) => "error",
+            (None, None) => "ok",
+        };
+        let audit = serde_json::json!({
+            "source_flow": spec.flow_id,
+            "target": target.url(),
+            "edited_handshake": spec.handshake.is_some(),
+            "messages": spec.messages.len(),
+            "profile": session.as_ref().map(|u| u.name.clone()),
+            "error": error,
+        });
+        let session_flows: Vec<i64> = links.iter().map(|l| l.flow_id).collect();
+        let engine = self.clone();
+        let actor2 = actor.clone();
+        let messages = std::mem::take(&mut sent.messages);
+        let (flow_id, stored) = tokio::task::spawn_blocking(move || {
+            let id = engine.record_flow(sent.flow)?.0;
+            if !links.is_empty() {
+                engine.link_session(&links, Some(id))?;
+            }
+            engine.store().insert_ws_messages(id, 0, &messages)?;
+            let mut audit = audit;
+            audit["flow"] = serde_json::json!(id);
+            engine
+                .store()
+                .append_audit(&actor2, "ws.replay", &audit, result)?;
+            let q = WsQuery {
+                limit: MAX_WS_LIMIT,
+                ..Default::default()
+            };
+            Ok::<_, Error>((id, engine.reader().ws_messages(id, &q)?))
+        })
+        .await
+        .map_err(|e| Error::internal(e.to_string()))??;
+        if let Some(e) = sent.refusal {
+            return Err(Error::new(
+                e.code,
+                format!("{} (recorded as flow {flow_id})", e.message),
+            ));
+        }
+        Ok(WsReplayResult {
+            flow_id,
+            status,
+            error,
+            messages: stored,
+            session_flows,
+        })
     }
 }

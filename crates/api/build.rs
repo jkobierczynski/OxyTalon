@@ -13,6 +13,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
         )
         .field_attribute(
+            ".oxytalon.v1.WsStep.payload",
+            "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
+        )
+        .field_attribute(
+            ".oxytalon.v1.ReplayWebSocketRequest.handshake",
+            "#[serde(serialize_with = \"crate::convert::serialize_opt_bytes\")]",
+        )
+        .field_attribute(
             ".oxytalon.v1.WsMessage.original",
             "#[serde(serialize_with = \"crate::convert::serialize_opt_bytes\")]",
         )
