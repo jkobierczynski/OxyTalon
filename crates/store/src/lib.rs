@@ -24,6 +24,7 @@ pub mod rules;
 mod sessions;
 mod settings;
 pub mod sitemap;
+pub mod ws;
 
 pub use blob::BlobStore;
 pub use findings::{
@@ -103,6 +104,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     findings::SOURCE_MIGRATION,
     findings::PAYLOAD_MIGRATION,
     oast::MIGRATION,
+    ws::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

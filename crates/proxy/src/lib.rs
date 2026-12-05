@@ -10,9 +10,11 @@ pub mod pipeline;
 pub mod server;
 pub mod socks5;
 pub mod tls;
+pub mod ws;
 
 pub use ca::CertificateAuthority;
 pub use pipeline::{
     BODY_LIMIT, BoxFuture, Direction, Interest, Message, Outcome, Pipeline, Stage, Verdict,
 };
 pub use server::{FlowSink, Proxy, ProxyConfig, bind};
+pub use ws::{WS_CAPTURE_LIMIT, WsSink};

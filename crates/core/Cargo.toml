@@ -32,6 +32,7 @@ oxytalon-winsec.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
+flate2.workspace = true
 h2.workspace = true
 http.workspace = true
 rustls.workspace = true

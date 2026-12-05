@@ -5,6 +5,7 @@ pub mod finding;
 pub mod flow;
 pub mod scope;
 pub mod target;
+pub mod ws;
 
 pub use error::{Error, ErrorCode};
 pub use finding::{
@@ -15,6 +16,7 @@ pub use flow::{CapturedMessage, FlowId, HookEvent, HttpVersion, NewFlow, Scheme,
 pub use scope::{
     Decision, HostPattern, Layer, PortRange, Rule, Scope, ScopeLayers, SystemScope, Target,
 };
+pub use ws::{NewWsMessage, WsDirection, WsOpcode};
 
 /// Who caused an action. Recorded on every audit entry and, from phase 1, on every flow.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -1235,6 +1235,34 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::active_policy_to_pb(&saved)))
     }
 
+    async fn list_ws_connections(
+        &self,
+        req: Request<pb::ListWsConnectionsRequest>,
+    ) -> Result<Response<pb::ListWsConnectionsReply>, Status> {
+        let r = req.into_inner();
+        let (limit, offset) = (r.limit as usize, r.offset as usize);
+        let conns = blocking(&self.engine, move |e| e.ws_connections(limit, offset)).await?;
+        Ok(Response::new(pb::ListWsConnectionsReply {
+            connections: conns
+                .into_iter()
+                .map(convert::ws_connection_to_pb)
+                .collect(),
+        }))
+    }
+
+    async fn list_ws_messages(
+        &self,
+        req: Request<pb::ListWsMessagesRequest>,
+    ) -> Result<Response<pb::ListWsMessagesReply>, Status> {
+        let r = req.into_inner();
+        let q = convert::ws_query_from_pb(&r).map_err(to_status)?;
+        let id = r.flow_id;
+        let msgs = blocking(&self.engine, move |e| e.ws_messages(id, &q)).await?;
+        Ok(Response::new(pb::ListWsMessagesReply {
+            messages: msgs.into_iter().map(convert::ws_message_to_pb).collect(),
+        }))
+    }
+
     async fn list_jobs(
         &self,
         req: Request<pb::ListJobsRequest>,
