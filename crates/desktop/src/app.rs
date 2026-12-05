@@ -109,6 +109,19 @@ const COLS: [(Col, &str, f32); 10] = [
     (Col::Version, "Version", 72.0),
 ];
 
+/// Matches flows scope did not refuse.
+const IN_SCOPE_ONLY: &str = r#"NOT error~"out of scope""#;
+
+/// `filter`, narrowed to flows scope did not refuse when `hide` is set.
+fn history_query(filter: &str, hide: bool) -> String {
+    let filter = filter.trim();
+    match (hide, filter.is_empty()) {
+        (false, _) => filter.to_string(),
+        (true, true) => IN_SCOPE_ONLY.to_string(),
+        (true, false) => format!("({filter}) AND {IN_SCOPE_ONLY}"),
+    }
+}
+
 fn cell(f: &pb::FlowSummary, c: Col) -> String {
     match c {
         Col::Id => f.id.to_string(),
@@ -453,7 +466,7 @@ impl App {
         self.backend.status();
         self.backend.proxy_status();
         self.history
-            .reset(&self.filter_input, self.history.oldest_first);
+            .reset(&self.history_query(), self.history.oldest_first);
         self.queue.clear();
         self.backend.get_intercept();
         self.backend.list_intercepted();
@@ -861,9 +874,26 @@ impl App {
         }
     }
 
+    /// The History query: the filter, without flows scope refused when
+    /// those are hidden.
+    fn history_query(&self) -> String {
+        history_query(&self.filter_input, self.config.hide_out_of_scope)
+    }
+
+    fn save_config(&mut self) {
+        if let Some(path) = &self.config_path
+            && let Err(e) = self.config.save(path)
+        {
+            self.log.error(
+                "config",
+                ApiError::local(format!("{}: {e}", path.display())),
+            );
+        }
+    }
+
     fn apply_filter(&mut self) {
         self.history
-            .reset(&self.filter_input, self.history.oldest_first);
+            .reset(&self.history_query(), self.history.oldest_first);
     }
 
     fn set_intercept(&mut self, enabled: bool) {
@@ -1495,7 +1525,9 @@ impl App {
     // ---- History view ---------------------------------------------------
 
     fn history_view(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        // Wrapped, so the flow buttons move down on a narrow window instead
+        // of running off the edge.
+        ui.horizontal_wrapped(|ui| {
             ui.label("Filter");
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.filter_input)
@@ -1516,6 +1548,17 @@ impl App {
             }
             if ui.button("Clear").clicked() {
                 self.filter_input.clear();
+                self.apply_filter();
+            }
+            if ui
+                .checkbox(&mut self.config.hide_out_of_scope, "Hide out of scope")
+                .on_hover_text(
+                    "Hide requests scope refused (browser background traffic, other sites). \
+                     They stay on record; untick to see them.",
+                )
+                .changed()
+            {
+                self.save_config();
                 self.apply_filter();
             }
             ui.separator();
@@ -1631,7 +1674,8 @@ impl App {
                     .clicked()
                 {
                     let oldest = !self.history.oldest_first;
-                    self.history.reset(&self.filter_input, oldest);
+                    let q = self.history_query();
+                    self.history.reset(&q, oldest);
                 }
             } else {
                 r.on_hover_text("The API sorts by id only");
@@ -2687,6 +2731,19 @@ fn url_host(host: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_can_hide_out_of_scope_flows() {
+        assert_eq!(super::history_query(" host:a ", false), "host:a");
+        assert_eq!(
+            super::history_query("", true),
+            r#"NOT error~"out of scope""#
+        );
+        assert_eq!(
+            super::history_query("host:a OR host:b", true),
+            r#"(host:a OR host:b) AND NOT error~"out of scope""#
+        );
+    }
+
     use super::*;
 
     #[test]
