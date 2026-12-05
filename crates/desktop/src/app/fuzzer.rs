@@ -702,8 +702,11 @@ impl App {
         self.fuzzer.form.ws = true;
         self.fuzzer.form.from_flow = Some(id);
         self.fuzzer.form.url.clear();
+        self.fuzzer.flow_input = id.to_string();
         self.fuzzer.tab = Tab::Setup;
         self.view = View::Fuzzer;
+        // The editor starts from the connection's last client message.
+        self.backend.fuzz_ws_base_from_flow(id);
     }
 
     /// Use these bytes and target as the base request and show the Fuzzer.

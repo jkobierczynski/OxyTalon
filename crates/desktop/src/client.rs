@@ -913,6 +913,37 @@ impl Backend {
         });
     }
 
+    /// A WebSocket connection as the Fuzzer's base: the last client
+    /// message's payload in the editor (marked), the connection as source.
+    pub fn fuzz_ws_base_from_flow(&self, id: i64) {
+        self.call("GetFlow", move |mut c| async move {
+            let f = c
+                .get_flow(pb::GetFlowRequest {
+                    id,
+                    max_bytes: 512 << 10,
+                    offset: 0,
+                    decoded: false,
+                })
+                .await?
+                .into_inner()
+                .flow
+                .ok_or_else(|| ApiError::local("GetFlow returned no flow"))?;
+            let messages = c
+                .list_ws_messages(pb::ListWsMessagesRequest {
+                    flow_id: id,
+                    direction: "to_server".into(),
+                    limit: 5000,
+                    ..Default::default()
+                })
+                .await?
+                .into_inner()
+                .messages;
+            Ok(Reply::FuzzBase(Box::new(fuzz_ws_base_of_flow(
+                id, &f, &messages,
+            )?)))
+        });
+    }
+
     pub fn start_fuzz(&self, req: pb::StartFuzzRequest) {
         self.call("StartFuzz", move |mut c| async move {
             let j = c.start_fuzz(req).await?.into_inner();
@@ -1485,6 +1516,37 @@ pub fn fuzz_base_of_flow(f: &pb::Flow) -> Result<FuzzBase, ApiError> {
     })
 }
 
+/// The WebSocket connection `id`'s last client message, as the Fuzzer's
+/// base for a WebSocket fuzz: its payload goes in the editor, marked.
+pub fn fuzz_ws_base_of_flow(
+    id: i64,
+    f: &pb::Flow,
+    messages: &[pb::WsMessage],
+) -> Result<FuzzBase, ApiError> {
+    if f.host.is_empty() || f.port == 0 {
+        return Err(ApiError::local(format!("flow {id} has no target")));
+    }
+    let scheme = if f.scheme == "https" { "wss" } else { "ws" };
+    let last = messages
+        .iter()
+        .rfind(|m| m.direction == "to_server" && (m.opcode == "text" || m.opcode == "binary"))
+        .ok_or_else(|| {
+            ApiError::local(format!("connection #{id} has no client messages to fuzz"))
+        })?;
+    let sni = f
+        .tls
+        .as_ref()
+        .and_then(|t| t.sni.clone())
+        .filter(|s| !s.eq_ignore_ascii_case(&f.host));
+    Ok(FuzzBase {
+        label: format!("connection #{id}'s last client message"),
+        url: format!("{scheme}://{}:{}", f.host, f.port),
+        sni,
+        http_version: f.http_version.clone(),
+        request: last.payload.clone(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1589,5 +1651,50 @@ mod tests {
             }
             _ => panic!("expected an error"),
         }
+    }
+}
+
+#[cfg(test)]
+mod ws_base_tests {
+    use super::*;
+
+    fn flow() -> pb::Flow {
+        pb::Flow {
+            id: 49,
+            scheme: "https".into(),
+            host: "example.net".into(),
+            port: 443,
+            http_version: "HTTP/1.1".into(),
+            ..Default::default()
+        }
+    }
+
+    fn msg(direction: &str, opcode: &str, payload: &str) -> pb::WsMessage {
+        pb::WsMessage {
+            direction: direction.into(),
+            opcode: opcode.into(),
+            payload: payload.as_bytes().to_vec(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_last_client_message_is_the_base() {
+        let messages = vec![
+            msg("to_server", "text", "first"),
+            msg("to_client", "text", "echo: first"),
+            msg("to_server", "ping", "hi"),
+            msg("to_server", "text", "second"),
+        ];
+        let b = fuzz_ws_base_of_flow(49, &flow(), &messages).unwrap();
+        assert_eq!(b.label, "connection #49's last client message");
+        assert_eq!(b.url, "wss://example.net:443");
+        assert_eq!(b.request, b"second");
+    }
+
+    #[test]
+    fn a_connection_without_client_messages_is_refused() {
+        let messages = vec![msg("to_client", "text", "hello")];
+        assert!(fuzz_ws_base_of_flow(49, &flow(), &messages).is_err());
     }
 }
