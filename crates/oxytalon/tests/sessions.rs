@@ -159,6 +159,13 @@ async fn sessions_from_the_cli() {
         .new_engagement(&Origin::User("t".into()), "lab", scope)
         .unwrap();
     let server = tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+    // The CLI needs the daemon listening.
+    for _ in 0..250 {
+        if oxytalon_api::connect(&p).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     let form = dir.path().join("form.txt");
     std::fs::write(&form, b"GET /form HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
     let action = dir.path().join("do.txt");

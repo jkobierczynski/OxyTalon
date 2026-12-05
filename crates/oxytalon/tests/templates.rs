@@ -144,6 +144,13 @@ async fn templates_from_the_cli() {
         .new_engagement(&Origin::User("t".into()), "lab", scope)
         .unwrap();
     let server = tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+    // The CLI needs the daemon listening.
+    for _ in 0..250 {
+        if oxytalon_api::connect(&p).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     let url = format!("http://127.0.0.1:{port}/");
     let run = |args: Vec<String>| {
         let pp = p.clone();
