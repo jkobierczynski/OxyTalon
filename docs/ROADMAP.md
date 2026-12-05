@@ -1,0 +1,80 @@
+# Roadmap
+
+Last revised 2026-12-05, after an outside comparison with GulpSuite, Brainproxy, Burp Suite and Caido.
+
+## Position
+
+OxyTalon is **a policy-governed web security testing platform**. One daemon owns the state. GUI, CLI and MCP clients, human or AI, work against the same scope, budgets, approvals and audit trail. We are not cloning Burp feature by feature. A capability ships only when it goes through the same enforcement plane: scope-checked connector, agent policy and audit.
+
+## Where we stand (checked against the code, not the README)
+
+The outside review was based on documentation, and parts of it were out of date:
+
+| Review said | Actually |
+|---|---|
+| Active scanner: 4 built-in checks | **61 rules** (SQLi incl. 6 time-based DBMS variants, NoSQL, LDAP, XPath, SSTI, cmd injection, XXE, SSRF, stored XSS, JWT, GraphQL, CORS, host header, …). The README was stale; fixed together with this roadmap. |
+| Intruder: limited | All four Burp attack modes (sniper, battering ram, pitchfork, cluster bomb), plus race mode. |
+| OAST: initial SSRF only | interactsh + self-hosted HTTP listener, SSRF and out-of-band XXE rules, late-callback sweep. |
+| Access control: foundation | Comparison across session profiles shipped (#49). |
+
+The real gaps the review named are confirmed:
+
+- **WebSockets are relayed but not captured**: there is no history, inspection, editing or replay (`proxy/src/server.rs`: "relay without capture").
+- **No crawler.**
+- **No API import** (OpenAPI, Swagger, Postman, HAR or GraphQL schema).
+- **No DNS OAST listener** (there is a TODO in `oast/src/listener.rs`).
+- **No extension system.** WASM is designed (`docs/design.md`) but not built.
+- **No scan-to-scan comparison or retest.**
+
+## Order and why
+
+The review ordered the work as WebSockets → crawler → API → scanner → access matrix → DNS OAST → plugins. We keep WebSockets first and change the rest:
+
+1. **The access-control matrix moves up to #2.** The foundation is a week old, the extension is cheap, it is our clearest differentiator (identities × policy), and it covers the largest Web Security Academy topic.
+2. **API import comes before the crawler.** It is cheaper and deterministic. It builds the "seed flows" pipeline (operations become unsent requests that feed active and access scans) that the crawler reuses later.
+3. **Request smuggling gets its own slot** in scanner depth. It is a large Academy topic and a real-world class that our raw-bytes replay can already express.
+4. **The DNS OAST listener moves to the back.** It needs a domain delegated to the VPS, and Academy labs only allow Burp Collaborator anyway.
+
+## Phases
+
+Each item is one or two pull requests, done in-thread. Each comes with an end-to-end test against a local origin and docs.
+
+### 1. WebSockets as a first-class workflow
+No new dependencies: the frame codec is ours, and permessage-deflate uses `flate2`, which we already have.
+- **W1 Capture and history.** Parse frames on the upgraded tunnel instead of blind relay. Handle fragmentation reassembly, permessage-deflate, ping/pong and close. Store messages linked to the handshake flow (direction, opcode, text or binary, timestamps). Add `oxytalon ws list/show`, MCP read tools and a desktop WebSockets view. Add malformed-frame regression tests.
+- **W2 Intercept.** Hold, edit, drop and forward messages in each direction, reusing the intercept queue and its agent approval.
+- **W3 Replay and fuzz.** Open a new connection by recreating the handshake through a session profile, send or edit messages, and fuzz one message with the existing payload sets. All of it goes through the scope-checked connector.
+- Also: passive checks on handshakes (missing Origin check, plaintext `ws://`, token in URL).
+
+### 2. Identity matrix (extends access-control comparison)
+- **MCP tool and desktop dialog** for `access run`. The feature currently ships with CLI and gRPC only.
+- **Matrix view:** flows × identities with verdicts, including a built-in "unauthenticated" identity.
+- **Horizontal IDOR:** discover object ids in each identity's own traffic (path segments, query, JSON), then swap them across identities and compare.
+- **Vertical checks:** method and verb swaps, and admin routes replayed as a lower role. Evidence records which identity sent each request.
+- Later: JWT, OAuth and OIDC-aware sessions, refresh tokens, request signing (HMAC, SigV4).
+
+### 3. API-first testing
+- **Import into seed flows:** HAR, OpenAPI 3 and Swagger 2 (JSON or YAML via our existing YAML parser), Postman collections with environments, and GraphQL introspection. Each operation becomes a stored, unsent request with example values from its schema, tagged with its source operation.
+- **Feed scans:** active, access and template scans accept an import as their target. Findings point back to the operation and parameter.
+- **Safety:** PUT, PATCH, DELETE and GraphQL mutations are opt-in. Plans are previewed with request estimates, as active scans are today.
+
+### 4. Crawler
+- **C1 Static crawler:** links, forms, `robots.txt` and `sitemap.xml`, through a session profile. Depth, request, time and host limits. URL canonicalisation and dedup. Every request goes through the scope-checked connector. A reviewable crawl plan, then a "discovered / visited / excluded" report. The output is seed flows, as in phase 3.
+- **C2 SPA crawler:** drive the managed Chromium over CDP (CDP is a WebSocket, so it reuses the phase 1 codec). Click-through, route capture and form filling.
+
+### 5. Scanner depth and verification
+- **Request smuggling:** CL.TE, TE.CL, TE.TE obfuscation and H2 downgrade, using timing and differential-response detection. Intrusive, opt-in.
+- **More out-of-band rules:** OOB command, SQL and template injection, and the ~430 Nuclei templates that need interactsh.
+- **Other classes:** OAuth and OIDC misconfigurations, active CSRF verification, cache poisoning and cache deception.
+- **Verification tiers:** a confirmed, likely or informational label alongside confidence. Proof flows must reproduce on re-send.
+
+### 6. Findings over time
+- Scan-to-scan diff (new, fixed, reopened, still present).
+- **Retest a finding**, by replaying its evidence flows and re-running its rule.
+- A CI baseline mode: fail only on new findings, with SARIF output.
+
+### 7. Extensions
+- WASM plugins (wasmtime, component model, as designed) for passive checks, active rules, payload generators and processors. Every plugin call goes through the same scope, budget, approval and audit path. wasmtime is a new dependency and needs approval first.
+
+### Deferred
+DNS OAST listener (blocked on a delegated domain), HTTP/3 and QUIC, a visual workflow editor, team or multi-user engagements, PDF or Word reports, CVSS 4.0, and Burp extension compatibility (won't do).
