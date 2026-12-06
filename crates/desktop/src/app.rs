@@ -443,6 +443,7 @@ impl App {
             None => app.view = View::Project,
         }
         app.theme.apply(ctx);
+        crate::theme::apply_font_scale(ctx, app.config.font_scale_pct);
         Ok(app)
     }
 
@@ -1255,16 +1256,59 @@ impl App {
             .on_hover_text("Import OpenAPI, Swagger, HAR or Postman files as requests");
         ui.separator();
         ui.menu_button("Theme", |ui| {
-            for (t, label) in crate::theme::ALL {
-                if ui.selectable_label(self.theme == *t, *label).clicked() {
-                    self.theme = *t;
-                    self.theme.apply(ui.ctx());
-                    self.save_config();
+            // Grouped light to dark: the built-ins, the neutral greys, the
+            // tinted neutrals, then the accented looks.
+            use crate::theme::Theme::*;
+            let groups: [(&str, &[crate::theme::Theme]); 4] = [
+                ("", &[System, Light, Dark]),
+                (
+                    "Greys",
+                    &[SoftGrey, Silver, MidGrey, Steel, Graphite, Black],
+                ),
+                (
+                    "Tinted",
+                    &[Sand, Sage, Mist, Taupe, Slate, Moss, Espresso, Heather],
+                ),
+                ("Accented", &[SolarizedLight, SolarizedDark, HighContrast]),
+            ];
+            for (heading, themes) in groups {
+                if !heading.is_empty() {
+                    ui.separator();
+                    ui.label(egui::RichText::new(heading).weak().small());
+                }
+                for t in themes {
+                    if ui.selectable_label(self.theme == *t, t.label()).clicked() {
+                        self.theme = *t;
+                        self.config.theme = t.as_str().to_string();
+                        self.theme.apply(ui.ctx());
+                        self.save_config();
+                        ui.close();
+                    }
                 }
             }
         })
         .response
         .on_hover_text("Color theme (kept in the config file)");
+        ui.menu_button("Text size", |ui| {
+            let current = if self.config.font_scale_pct == 0 {
+                100
+            } else {
+                self.config.font_scale_pct
+            };
+            for (pct, label) in crate::theme::FONT_SIZES {
+                if ui
+                    .selectable_label(current == *pct, format!("{label} ({pct}%)"))
+                    .clicked()
+                {
+                    self.config.font_scale_pct = *pct;
+                    crate::theme::apply_font_scale(ui.ctx(), *pct);
+                    self.save_config();
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Scale the whole window's text and controls");
     }
 
     fn top_status(&mut self, ui: &mut egui::Ui) {

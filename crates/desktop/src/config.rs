@@ -27,6 +27,9 @@ pub struct Config {
     /// The color theme, one of `crate::theme::Theme::as_str()`.
     #[serde(default)]
     pub theme: String,
+    /// Text size as a whole-UI zoom percentage (0 or unset means 100%).
+    #[serde(default)]
+    pub font_scale_pct: u16,
 }
 
 /// A remote project the app opened.
