@@ -1176,6 +1176,7 @@ impl Backend {
         base_url: Option<String>,
         include_unsafe: bool,
         dry_run: bool,
+        env_path: Option<std::path::PathBuf>,
     ) {
         self.call("ImportApi", move |mut c| async move {
             let invalid = |message: String| ApiError {
@@ -1195,6 +1196,12 @@ impl Backend {
             let data = tokio::fs::read(&path)
                 .await
                 .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+            let env = match env_path {
+                Some(p) => tokio::fs::read(&p)
+                    .await
+                    .map_err(|e| invalid(format!("{}: {e}", p.display())))?,
+                None => Vec::new(),
+            };
             let r = c
                 .import_api(pb::ImportApiRequest {
                     data,
@@ -1202,6 +1209,7 @@ impl Backend {
                     base_url,
                     include_unsafe,
                     dry_run,
+                    env,
                 })
                 .await?;
             Ok(Reply::Imported(Box::new(r.into_inner())))

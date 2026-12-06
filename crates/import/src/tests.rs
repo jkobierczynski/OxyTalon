@@ -1,3 +1,5 @@
+use base64::Engine as _;
+
 use super::*;
 
 fn request(op: &Operation) -> String {
@@ -379,4 +381,165 @@ fn hostile_names_stay_inside_their_request() {
     assert!(!text.contains("Bad"), "{text}");
     assert!(text.contains("Ok-Header: line1  Injected: 2\r\n"), "{text}");
     assert_eq!(text.matches("\r\n").count(), 5, "{text}");
+}
+
+#[test]
+fn postman_collection_becomes_requests() {
+    let collection = r##"{
+      "info": { "name": "Lab", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+      "variable": [{ "key": "base", "value": "https://lab.example.net" }, { "key": "token", "value": "collection-token" }],
+      "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{token}}" }] },
+      "item": [
+        { "name": "Account", "item": [
+          { "name": "Who am I", "request": {
+              "method": "GET",
+              "url": { "raw": "{{base}}/whoami?details=full&junk=", "host": ["{{base}}"], "path": ["whoami"],
+                       "query": [ { "key": "details", "value": "full" }, { "key": "junk", "value": "", "disabled": true } ] } } }
+        ]},
+        { "name": "Login", "request": {
+            "method": "POST",
+            "header": [{ "key": "X-Trace", "value": "abc" }],
+            "url": "{{base}}/login",
+            "body": { "mode": "urlencoded", "urlencoded": [
+              { "key": "username", "value": "wiener" }, { "key": "password", "value": "peter", "disabled": true }] } } },
+        { "name": "GraphQL", "request": {
+            "method": "POST", "url": "{{base}}/graphql/v1",
+            "body": { "mode": "graphql", "graphql": { "query": "query { \"notifications\" { id } }", "variables": { "limit": 5 } } } } },
+        { "name": "Delete user", "request": { "method": "DELETE", "url": "{{base}}/user/1" } }
+      ]
+    }"##;
+    let env = br#"{"values": [{"key": "token", "value": "env-token", "enabled": true}]}"#;
+    let opts = Options {
+        base_url: None,
+        include_unsafe: false,
+        env: parse_env(env).unwrap(),
+    };
+    let p = parse(collection.as_bytes(), &opts).unwrap();
+    assert_eq!(p.kind, Kind::Postman);
+    assert_eq!(p.title.as_deref(), Some("Lab"));
+
+    // GET: variables from the collection and the environment, folder
+    // nesting, collection bearer auth. The `raw` URL is authoritative.
+    let get = find(&p, "Who am I");
+    assert_eq!(get.method, "GET");
+    assert_eq!(
+        get.url(),
+        "https://lab.example.net/whoami?details=full&junk="
+    );
+    let head = String::from_utf8_lossy(&get.head);
+    assert!(head.contains("Authorization: Bearer env-token"), "{head}");
+    assert!(
+        head.starts_with("GET /whoami?details=full&junk= HTTP/1.1\r\nHost: lab.example.net\r\n"),
+        "{head}"
+    );
+
+    // POST urlencoded: the disabled field is left out, Content-Length set.
+    let login = find(&p, "Login");
+    assert_eq!(login.method, "POST");
+    assert_eq!(login.url(), "https://lab.example.net/login");
+    let text = request(login);
+    assert!(text.contains("X-Trace: abc\r\n"), "{text}");
+    assert!(
+        text.contains("Content-Type: application/x-www-form-urlencoded\r\n"),
+        "{text}"
+    );
+    assert!(text.contains("username=wiener"), "{text}");
+    assert!(!text.contains("password"), "{text}");
+
+    // GraphQL mode becomes a JSON body.
+    let gql = find(&p, "GraphQL");
+    let text = request(gql);
+    assert!(
+        text.contains("Content-Type: application/json\r\n"),
+        "{text}"
+    );
+    assert!(text.contains("\"query\""), "{text}");
+    assert!(text.contains("\"limit\":5"), "{text}");
+
+    // DELETE is skipped like in OpenAPI unless asked for.
+    assert!(p.skipped.iter().any(|s| s.label == "Delete user"));
+    let opts = Options {
+        include_unsafe: true,
+        ..opts
+    };
+    let p = parse(collection.as_bytes(), &opts).unwrap();
+    assert!(p.operations.iter().any(|o| o.method == "DELETE"));
+}
+
+#[test]
+fn postman_relative_urls_need_a_base() {
+    let collection = r##"{
+      "info": { "name": "Rel", "schema": "postman" },
+      "item": [
+        { "name": "Local", "request": { "method": "GET", "url": "/admin/delete?csrf=t" } },
+        { "name": "Structured", "request": { "method": "GET",
+            "url": { "path": ["api", "v1"], "query": [
+              { "key": "page", "value": "2" }, { "key": "all", "value": "1", "disabled": true }] } } }
+      ]
+    }"##;
+    let p = parse(collection.as_bytes(), &Options::default()).unwrap();
+    assert!(
+        p.skipped
+            .iter()
+            .any(|s| s.reason.contains("give --base-url")),
+        "{:?}",
+        p.skipped
+    );
+
+    let base = BaseUrl::parse("http://127.0.0.1:8089/app/").unwrap();
+    let opts = Options {
+        base_url: Some(base),
+        ..Options::default()
+    };
+    let p = parse(collection.as_bytes(), &opts).unwrap();
+    assert_eq!(p.operations.len(), 2, "{:?}", p.skipped);
+    assert_eq!(
+        p.operations[0].url(),
+        "http://127.0.0.1:8089/app/admin/delete?csrf=t"
+    );
+    assert_eq!(
+        p.operations[1].url(),
+        "http://127.0.0.1:8089/app/api/v1?page=2"
+    );
+}
+
+#[test]
+fn postman_basic_and_apikey_auth_and_environment_shapes() {
+    let collection = r##"{
+      "info": { "name": "Auth", "schema": "postman" },
+      "item": [
+        { "name": "Basic", "request": { "method": "GET", "url": "https://h.example.net/",
+            "auth": { "type": "basic", "basic": [
+              { "key": "username", "value": "carlos" }, { "key": "password", "value": "secret" }] } } },
+        { "name": "Api key", "request": { "method": "GET", "url": "https://h.example.net/x",
+            "auth": { "type": "apikey", "apikey": [
+              { "key": "in", "value": "header" }, { "key": "key", "value": "X-Api-Key" },
+              { "key": "value", "value": "k1" }] } } }
+      ]
+    }"##;
+    let p = parse(collection.as_bytes(), &Options::default()).unwrap();
+    let basic = find(&p, "Basic");
+    let head = String::from_utf8_lossy(&basic.head);
+    let expected = format!(
+        "Authorization: Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("carlos:secret")
+    );
+    assert!(head.contains(&expected), "{head}");
+    let key = find(&p, "Api key");
+    assert!(
+        String::from_utf8_lossy(&key.head).contains("X-Api-Key: k1"),
+        "{}",
+        String::from_utf8_lossy(&key.head)
+    );
+
+    // Environment export shapes: wrapped, plain list, plain object; disabled
+    // values are skipped.
+    let env = parse_env(
+        br#"{"environment": {"values": [
+        {"key": "a", "value": "1"}, {"key": "b", "value": "2", "enabled": false}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(env, vec![("a".into(), "1".into())]);
+    let env = parse_env(br#"{"a": "1", "n": 2}"#).unwrap();
+    assert_eq!(env, vec![("a".into(), "1".into())]);
 }

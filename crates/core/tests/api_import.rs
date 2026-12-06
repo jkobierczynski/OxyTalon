@@ -95,6 +95,7 @@ fn spec(base_url: Option<String>, dry_run: bool) -> ImportSpec {
         base_url,
         include_unsafe: false,
         dry_run,
+        env: Vec::new(),
     }
 }
 

@@ -15,7 +15,8 @@ pub(crate) enum ImportCmd {
     /// PUT, PATCH and DELETE operations are left out unless
     /// `--include-unsafe`. Sends nothing.
     Add {
-        /// OpenAPI 3 or Swagger 2 (JSON or YAML), or HAR; `-` for stdin.
+        /// OpenAPI 3 or Swagger 2 (JSON or YAML), HAR, or a Postman
+        /// collection (v2.x); `-` for stdin.
         file: PathBuf,
         /// What to call the import (default: the file name).
         #[arg(long)]
@@ -29,6 +30,10 @@ pub(crate) enum ImportCmd {
         /// Keep PUT, PATCH and DELETE operations.
         #[arg(long = "include-unsafe")]
         include_unsafe: bool,
+        /// A Postman environment file; its enabled values override the
+        /// collection's own `variable` entries.
+        #[arg(long = "env")]
+        env: Option<PathBuf>,
         /// Show what would be imported; record nothing.
         #[arg(long = "dry-run")]
         dry_run: bool,
@@ -46,9 +51,14 @@ pub(crate) async fn import(cmd: ImportCmd, c: &mut Client, out: &Output) -> Resu
             name,
             base_url,
             include_unsafe,
+            env,
             dry_run,
         } => {
             let data = super::ws::read_input(&file)?;
+            let env = match &env {
+                Some(p) => super::ws::read_input(p)?,
+                None => Vec::new(),
+            };
             let name = name.unwrap_or_else(|| {
                 file.file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -61,6 +71,7 @@ pub(crate) async fn import(cmd: ImportCmd, c: &mut Client, out: &Output) -> Resu
                 base_url,
                 include_unsafe,
                 dry_run,
+                env,
             };
             let reply = c.import_api(req).await.map_err(st)?.into_inner();
             out.ok(&reply, || human_report(&reply));

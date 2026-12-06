@@ -1,4 +1,5 @@
-//! The Imports view: import an OpenAPI 3, Swagger 2 or HAR file (by path,
+//! The Imports view: import an OpenAPI 3, Swagger 2, HAR or Postman
+//! collection file (by path,
 //! or dropped on the window), preview it, and browse past imports. Each
 //! imported request is a flow that was never sent. Click one to open it in
 //! History, or scan them all with **Active scan…**.
@@ -24,6 +25,8 @@ pub struct ImportsUi {
     selected: Option<i64>,
     detail: Option<pb::GetImportReply>,
     path: String,
+    /// A Postman environment file; its values override the collection's.
+    env_path: String,
     name: String,
     base_url: String,
     include_unsafe: bool,
@@ -141,10 +144,12 @@ impl App {
             n => n.to_string(),
         };
         let base = Some(u.base_url.trim().to_string()).filter(|b| !b.is_empty());
+        let env_path =
+            Some(std::path::PathBuf::from(u.env_path.trim())).filter(|p| !p.as_os_str().is_empty());
         u.busy = true;
         u.error = None;
         self.backend
-            .import_api(path, name, base, u.include_unsafe, dry_run);
+            .import_api(path, name, base, u.include_unsafe, dry_run, env_path);
     }
 
     pub(super) fn imports_view(&mut self, ui: &mut egui::Ui) {
@@ -179,7 +184,7 @@ impl App {
     fn import_form(&mut self, ui: &mut egui::Ui) {
         ui.heading("Import a file");
         ui.label(
-            RichText::new("OpenAPI 3, Swagger 2 (JSON or YAML) or HAR. Type the path or drop the file on this window.")
+            RichText::new("OpenAPI 3, Swagger 2 (JSON or YAML), HAR or a Postman collection. Type the path or drop the file on this window.")
                 .weak(),
         );
         let u = &mut self.imports;
@@ -213,6 +218,16 @@ impl App {
                 ui.add(
                     egui::TextEdit::singleline(&mut u.base_url)
                         .hint_text("https://LAB.web-security-academy.net")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.end_row();
+                ui.label("Environment").on_hover_text(
+                    "A Postman environment file; its enabled values override the \
+                     collection's own variables (Postman collections only).",
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut u.env_path)
+                        .hint_text("optional; the file, by path")
                         .desired_width(f32::INFINITY),
                 );
                 ui.end_row();

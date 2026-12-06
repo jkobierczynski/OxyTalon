@@ -1,7 +1,8 @@
 //! API import: an API description or a HAR capture, turned into requests.
 //!
-//! [`parse`] reads OpenAPI 3.x and Swagger 2.0 descriptions (JSON or YAML)
-//! and HAR 1.2 captures. Each API operation becomes one HTTP/1.1 request
+//! [`parse`] reads OpenAPI 3.x and Swagger 2.0 descriptions (JSON or YAML),
+//! HAR 1.2 captures and Postman collections (v2.x, with environment files
+//! via [`parse_env`]). Each API operation becomes one HTTP/1.1 request
 //! with example values taken from its schema; each HAR entry becomes the
 //! request it recorded, with its response when the capture has one.
 //! Nothing here sends or stores anything: the engine records the result as
@@ -15,12 +16,14 @@
 mod example;
 mod har;
 mod openapi;
+mod postman;
 mod url;
 
 use oxytalon_model::{Error, Scheme};
 use serde::Serialize;
 use serde_json::Value;
 
+pub use postman::parse_env;
 pub use url::BaseUrl;
 
 /// Largest file [`parse`] reads.
@@ -39,6 +42,9 @@ pub struct Options {
     pub base_url: Option<BaseUrl>,
     /// Keep PUT, PATCH and DELETE operations from API descriptions.
     pub include_unsafe: bool,
+    /// Postman environment values, overriding the collection's own
+    /// `variable` entries (Postman only).
+    pub env: Vec<(String, String)>,
 }
 
 /// What the file was.
@@ -48,6 +54,7 @@ pub enum Kind {
     Har,
     OpenApi,
     Swagger,
+    Postman,
 }
 
 impl Kind {
@@ -56,6 +63,7 @@ impl Kind {
             Kind::Har => "har",
             Kind::OpenApi => "openapi",
             Kind::Swagger => "swagger",
+            Kind::Postman => "postman",
         }
     }
 }
@@ -131,6 +139,10 @@ pub fn parse(data: &[u8], opts: &Options) -> Result<Parsed, Error> {
         )));
     }
     let doc = read_document(data)?;
+    let is_postman = doc.get("item").is_some()
+        && doc.get("log").is_none()
+        && doc.get("openapi").is_none()
+        && doc.get("swagger").is_none();
     let mut parsed = if doc.get("log").and_then(|l| l.get("entries")).is_some() {
         har::parse(&doc, opts)?
     } else if let Some(v) = doc.get("openapi").map(version) {
@@ -147,9 +159,11 @@ pub fn parse(data: &[u8], opts: &Options) -> Result<Parsed, Error> {
             )));
         }
         openapi::parse(&doc, opts, Kind::Swagger)?
+    } else if is_postman {
+        postman::parse(&doc, opts, Kind::Postman)?
     } else {
         return Err(Error::invalid(
-            "not a HAR capture, OpenAPI 3 or Swagger 2 description (no \"log\", \"openapi\" or \"swagger\" at the top)",
+            "not a HAR capture, OpenAPI 3, Swagger 2 or Postman collection (no \"log\", \"openapi\", \"swagger\" or \"item\" at the top)",
         ));
     };
     if parsed.operations.len() > MAX_OPERATIONS {
