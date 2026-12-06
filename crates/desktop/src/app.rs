@@ -71,6 +71,27 @@ impl View {
     }
 }
 
+/// One saved version of a replay request: its own bytes and an edit
+/// history (snapshots, oldest first) with the position in it. Client-side
+/// only: versions live as long as the window does.
+struct ReplayVersion {
+    label: String,
+    bytes: Vec<u8>,
+    history: Vec<Vec<u8>>,
+    pos: usize,
+}
+
+impl ReplayVersion {
+    fn new(label: String, bytes: Vec<u8>) -> Self {
+        Self {
+            label,
+            history: vec![bytes.clone()],
+            bytes,
+            pos: 0,
+        }
+    }
+}
+
 /// A view mode of a History detail pane. `Render` is response-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DetailMode {
@@ -288,6 +309,10 @@ pub struct App {
     replay_selected: Option<i64>,
     replay: Option<pb::GetReplaySessionReply>,
     replay_editor: ByteEditor,
+    /// Request versions (Repeater-style tabs) for the selected session,
+    /// client-side only.
+    replay_versions: Vec<ReplayVersion>,
+    replay_version: usize,
     replay_update_cl: bool,
     replay_timeout_s: u32,
     replay_sending: bool,
@@ -377,6 +402,8 @@ impl App {
             replay_selected: None,
             replay: None,
             replay_editor: ByteEditor::new("replay", false).with_decoder_button(),
+            replay_versions: Vec::new(),
+            replay_version: 0,
             replay_update_cl: true,
             replay_timeout_s: 30,
             replay_sending: false,
@@ -475,6 +502,8 @@ impl App {
         self.detail_key = None;
         self.detail_req = DetailPane::new("detail-req");
         self.detail_resp = DetailPane::new("detail-resp");
+        self.replay_versions.clear();
+        self.replay_version = 0;
         self.queue = InterceptQueue::default();
         self.held_selected = None;
         self.held_item = None;
@@ -696,6 +725,11 @@ impl App {
                     && Some(s.id) == self.replay_selected
                 {
                     // Keep unsaved edits when only the send list changed.
+                    if self.replay_versions.is_empty() {
+                        self.replay_versions
+                            .push(ReplayVersion::new("1".into(), s.request.clone()));
+                        self.replay_version = 0;
+                    }
                     if !(same && self.replay_editor.is_modified()) {
                         self.replay_editor.set(s.request.clone());
                     }
@@ -894,6 +928,76 @@ impl App {
         }
     }
 
+    /// Snapshot the replay editor's current bytes into the active version's
+    /// history (dropping any redo tail), unless nothing changed.
+    fn replay_snapshot(&mut self) {
+        if self.replay_versions.is_empty() {
+            return;
+        }
+        let bytes = self.replay_editor.bytes().to_vec();
+        let v = &mut self.replay_versions[self.replay_version];
+        if v.history.last().map(|h| h.as_slice()) == Some(bytes.as_slice()) {
+            return;
+        }
+        v.history.truncate(v.pos + 1);
+        v.history.push(bytes);
+        v.pos = v.history.len() - 1;
+    }
+
+    /// Move one snapshot back (undo) or forward (redo) in the active
+    /// version's history; a change after navigating drops the redo tail.
+    fn replay_navigate(&mut self, back: bool) {
+        if self.replay_versions.is_empty() {
+            return;
+        }
+        let bytes = self.replay_editor.bytes().to_vec();
+        let v = &mut self.replay_versions[self.replay_version];
+        if back {
+            if v.pos == 0 {
+                return;
+            }
+            if v.history[v.pos].as_slice() != bytes.as_slice() {
+                v.history.truncate(v.pos + 1);
+                v.history.push(bytes);
+                v.pos = v.history.len() - 1;
+            }
+            v.pos -= 1;
+        } else {
+            if v.pos + 1 >= v.history.len() {
+                return;
+            }
+            v.pos += 1;
+        }
+        let restore = v.history[v.pos].clone();
+        self.replay_editor.set(restore);
+    }
+
+    /// Park the current editor bytes in the active version and switch to
+    /// version `k`.
+    fn replay_switch_version(&mut self, k: usize) {
+        if k >= self.replay_versions.len() || k == self.replay_version {
+            return;
+        }
+        let bytes = self.replay_editor.bytes().to_vec();
+        let v = &mut self.replay_versions[self.replay_version];
+        v.bytes = bytes.clone();
+        if v.history.last().map(|h| h.as_slice()) != Some(bytes.as_slice()) {
+            v.history.truncate(v.pos + 1);
+            v.history.push(bytes);
+            v.pos = v.history.len() - 1;
+        }
+        self.replay_version = k;
+        let restore = self.replay_versions[k].bytes.clone();
+        self.replay_editor.set(restore);
+    }
+
+    /// Clone the current request into a new version tab and switch to it.
+    fn replay_new_version(&mut self) {
+        let bytes = self.replay_editor.bytes().to_vec();
+        let label = (self.replay_versions.len() + 1).to_string();
+        self.replay_versions.push(ReplayVersion::new(label, bytes));
+        self.replay_switch_version(self.replay_versions.len() - 1);
+    }
     fn send_replay(&mut self) {
         let Some(id) = self.replay_selected else {
             return;
@@ -901,6 +1005,7 @@ impl App {
         if self.replay_sending || self.replay.is_none() {
             return;
         }
+        self.replay_snapshot();
         let req = self
             .replay_editor
             .is_modified()
@@ -920,6 +1025,8 @@ impl App {
             self.replay_selected = Some(id);
             self.replay = None;
             self.replay_editor.set(Vec::new());
+            self.replay_versions.clear();
+            self.replay_version = 0;
             self.response_shown = None;
             self.response_view.set(Vec::new());
             self.diff_a.clear();
@@ -2401,6 +2508,7 @@ impl App {
                 .on_hover_text("Ctrl+S")
                 .clicked()
             {
+                self.replay_snapshot();
                 self.backend
                     .save_replay(s.id, self.replay_editor.bytes().to_vec());
             }
@@ -2455,6 +2563,82 @@ impl App {
             RichText::new("Request (sent byte for byte; HTTP/2 targets: a rendered header block)")
                 .weak(),
         );
+        // Request versions (Repeater-style tabs) and the edit history.
+        ui.horizontal_wrapped(|ui| {
+            let modified = self.replay_editor.is_modified();
+            let mut switch = None;
+            for (k, v) in self.replay_versions.iter().enumerate() {
+                let dirty = modified && k == self.replay_version;
+                let label = if dirty {
+                    RichText::new(format!("{}*", v.label)).strong()
+                } else {
+                    RichText::new(v.label.clone())
+                };
+                let hovered = if dirty {
+                    "This version has unsaved edits"
+                } else {
+                    "Switch to this version of the request"
+                };
+                if ui
+                    .selectable_label(k == self.replay_version, label)
+                    .on_hover_text(hovered)
+                    .clicked()
+                {
+                    switch = Some(k);
+                }
+            }
+            if ui
+                .button("+")
+                .on_hover_text(
+                    "Copy this request into a new version (a new tab). Versions are kept \
+                     in this window only, for the selected session.",
+                )
+                .clicked()
+            {
+                self.replay_new_version();
+            }
+            if let Some(k) = switch {
+                self.replay_switch_version(k);
+            }
+            ui.separator();
+            let (can_back, can_fwd) = self
+                .replay_versions
+                .get(self.replay_version)
+                .map(|v| (v.pos > 0, v.pos + 1 < v.history.len()))
+                .unwrap_or((false, false));
+            if ui
+                .add_enabled(can_back, egui::Button::new("◀ Back"))
+                .on_hover_text("Go back one change in this version's edit history")
+                .clicked()
+            {
+                self.replay_navigate(true);
+            }
+            if let Some(v) = self.replay_versions.get(self.replay_version) {
+                ui.label(
+                    RichText::new(format!("change {} of {}", v.pos + 1, v.history.len())).weak(),
+                );
+            }
+            if ui
+                .add_enabled(can_fwd, egui::Button::new("Forward ▶"))
+                .on_hover_text("Go forward one change in this version's edit history")
+                .clicked()
+            {
+                self.replay_navigate(false);
+            }
+            if ui
+                .add_enabled(
+                    self.replay_editor.is_modified(),
+                    egui::Button::new("Snapshot"),
+                )
+                .on_hover_text(
+                    "Save the current edit as a named point in this version's history, \
+                     so Back returns here",
+                )
+                .clicked()
+            {
+                self.replay_snapshot();
+            }
+        });
         self.replay_editor.show(ui);
     }
 
