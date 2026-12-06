@@ -61,6 +61,12 @@ const CREDENTIAL_HEADERS: [&str; 2] = ["cookie", "authorization"];
 /// [`UNAUTHENTICATED`] identity sends. Everything else, down to the byte
 /// order and line endings, is left as it was.
 pub fn strip_credentials(request: &[u8]) -> Vec<u8> {
+    strip_headers(request, &CREDENTIAL_HEADERS)
+}
+
+/// The request with every header line named in `names` (lower case)
+/// removed; everything else is left byte for byte.
+pub fn strip_headers(request: &[u8], names: &[&str]) -> Vec<u8> {
     use oxytalon_session::Message;
     let m = Message::parse(request);
     let drop: Vec<std::ops::Range<usize>> = m
@@ -68,7 +74,7 @@ pub fn strip_credentials(request: &[u8]) -> Vec<u8> {
         .iter()
         .filter(|h| {
             let name = String::from_utf8_lossy(&m.raw[h.name.clone()]).to_ascii_lowercase();
-            CREDENTIAL_HEADERS.contains(&name.as_str())
+            names.contains(&name.as_str())
         })
         .map(|h| h.line.clone())
         .collect();

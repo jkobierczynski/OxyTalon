@@ -29,6 +29,7 @@ mod findings;
 pub mod fuzzer;
 mod imports;
 mod scope;
+mod sequencer;
 mod sessions;
 mod sitemap;
 mod websockets;
@@ -54,6 +55,7 @@ pub enum View {
     WebSockets,
     Imports,
     Crawler,
+    Sequencer,
 }
 
 impl View {
@@ -72,6 +74,7 @@ impl View {
             "websockets" | "ws" => View::WebSockets,
             "imports" | "import" => View::Imports,
             "crawler" | "crawl" => View::Crawler,
+            "sequencer" | "seq" => View::Sequencer,
             _ => return None,
         })
     }
@@ -352,6 +355,7 @@ pub struct App {
     ws: websockets::WsUi,
     imports: imports::ImportsUi,
     crawl: crawl::CrawlUi,
+    seq: sequencer::SequencerUi,
 }
 
 impl App {
@@ -441,6 +445,7 @@ impl App {
             ws: websockets::WsUi::default(),
             imports: imports::ImportsUi::default(),
             crawl: crawl::CrawlUi::default(),
+            seq: sequencer::SequencerUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -534,6 +539,7 @@ impl App {
         self.ws = websockets::WsUi::default();
         self.imports_reset();
         self.crawl_reset();
+        self.sequencer_reset();
         self.replay_profile.clear();
     }
 
@@ -869,6 +875,12 @@ impl App {
             | Reply::CrawlJobs(_)
             | Reply::CrawlJob(_)
             | Reply::CrawlPages(..)) => self.crawl_reply(r),
+            r @ (Reply::SeqStarted(_)
+            | Reply::SeqJobs(_)
+            | Reply::SeqJob(_)
+            | Reply::SeqTokens(..)
+            | Reply::SeqAnalysis(..)
+            | Reply::SeqFlow(..)) => self.sequencer_reply(r),
         }
     }
 
@@ -887,6 +899,9 @@ impl App {
         self.scope_error(op, &err);
         self.sessions_error(op);
         if self.crawl_error(op, &err) {
+            return;
+        }
+        if self.sequencer_error(op, &err) {
             return;
         }
         if self.templates_error(op, &err) {
@@ -1201,7 +1216,8 @@ impl App {
             | View::Sessions
             | View::WebSockets
             | View::Imports
-            | View::Crawler => {}
+            | View::Crawler
+            | View::Sequencer => {}
         }
     }
 
@@ -1282,6 +1298,8 @@ impl App {
             .on_hover_text("Import OpenAPI, Swagger, HAR or Postman files as requests");
         ui.selectable_value(&mut self.view, View::Crawler, "Crawler")
             .on_hover_text("Crawl a site from seed URLs; each page becomes a flow");
+        ui.selectable_value(&mut self.view, View::Sequencer, "Sequencer")
+            .on_hover_text("Token randomness: session ids, reset and CSRF tokens");
         ui.separator();
         ui.menu_button("Theme", |ui| {
             // Grouped light to dark: the built-ins, the neutral greys, the
@@ -2050,6 +2068,14 @@ impl App {
                     }
                     if ui.button(format!("Active scan #{id}…")).clicked() {
                         self.open_active_flow(id);
+                        ui.close();
+                    }
+                    if ui
+                        .button(format!("Send #{id} to Sequencer"))
+                        .on_hover_text("Test the randomness of a token this request gets")
+                        .clicked()
+                    {
+                        self.sequencer_from_flow(id);
                         ui.close();
                     }
                     ui.separator();
@@ -3199,6 +3225,7 @@ impl eframe::App for App {
         self.ws_tick(&ctx);
         self.imports_tick(&ctx);
         self.crawl_tick(&ctx);
+        self.sequencer_tick(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -3215,6 +3242,7 @@ impl eframe::App for App {
             View::WebSockets => self.websockets_view(ui),
             View::Imports => self.imports_view(ui),
             View::Crawler => self.crawl_view(ui),
+            View::Sequencer => self.sequencer_view(ui),
         });
         self.decoder_pickup();
         self.active_dialog(&ctx);

@@ -1208,6 +1208,39 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn start_sequencer_capture(
+        &self,
+        req: Request<pb::StartSequencerCaptureRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dry_run = r.dry_run;
+        let spec = convert::capture_spec_from_pb(r).map_err(to_status)?;
+        if dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_capture(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::SequencerCapture(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn analyze_tokens(
+        &self,
+        req: Request<pb::AnalyzeTokensRequest>,
+    ) -> Result<Response<pb::AnalyzeTokensReply>, Status> {
+        let r = req.into_inner();
+        let a = blocking(&self.engine, move |e| {
+            e.sequencer_analyze(r.tokens, r.job_id)
+        })
+        .await?;
+        Ok(Response::new(convert::analysis_to_pb(&a)))
+    }
+
     async fn run_access_scan(
         &self,
         req: Request<pb::RunAccessScanRequest>,

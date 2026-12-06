@@ -38,11 +38,11 @@ pub(crate) struct SourceArgs {
     /// go into each request after the payloads are placed. (`--session`
     /// names the replay session to take the request from.)
     #[arg(long = "session-profile", visible_alias = "profile")]
-    session_profile: Option<String>,
+    pub(crate) session_profile: Option<String>,
 }
 
 impl SourceArgs {
-    fn to_pb(&self) -> Result<pb::JobSource, Error> {
+    pub(crate) fn to_pb(&self) -> Result<pb::JobSource, Error> {
         use pb::job_source::Source;
         let source = match (&self.session, self.from_flow, &self.target, &self.raw) {
             (Some(s), None, None, _) => Source::Session(s.clone()),

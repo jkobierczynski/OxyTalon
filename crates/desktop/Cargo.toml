@@ -19,6 +19,7 @@ oxytalon-api.workspace = true
 oxytalon-codec.workspace = true
 oxytalon-browser.workspace = true
 oxytalon-model.workspace = true
+oxytalon-sequencer.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

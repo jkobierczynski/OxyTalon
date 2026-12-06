@@ -26,6 +26,7 @@ pub mod oast;
 pub mod proxy;
 pub mod replay;
 pub mod scan;
+pub mod sequencer;
 pub mod session;
 pub mod templates;
 pub mod ws;

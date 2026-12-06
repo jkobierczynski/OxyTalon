@@ -1136,10 +1136,12 @@ pub fn finding_filter_from_pb(
         check_id: f.check_id.filter(|c| !c.is_empty()),
         source: match f.source.as_deref().map(str::trim) {
             None | Some("") => None,
-            Some(s @ ("passive" | "template" | "active")) => Some(s.to_string()),
+            Some(s @ ("passive" | "template" | "active" | "access" | "sequencer")) => {
+                Some(s.to_string())
+            }
             Some(other) => {
                 return Err(Error::invalid(format!(
-                    "unknown finding source {other:?}; use passive, template or active"
+                    "unknown finding source {other:?}; use passive, template, active, access or sequencer"
                 )));
             }
         },
@@ -1327,6 +1329,51 @@ pub fn crawl_spec_from_pb(r: pb::StartCrawlRequest) -> oxytalon_core::crawl::Cra
         },
         max_duration_ms: r.max_duration_ms,
         session: session_sel(r.session_profile),
+    }
+}
+
+pub fn capture_spec_from_pb(
+    r: pb::StartSequencerCaptureRequest,
+) -> Result<oxytalon_core::sequencer::CaptureSpec, Error> {
+    use oxytalon_core::sequencer as sq;
+    let location = sq::Location::parse(&r.location).ok_or_else(|| {
+        Error::invalid(format!(
+            "unknown token location {:?}: cookie, header or body",
+            r.location
+        ))
+    })?;
+    Ok(sq::CaptureSpec {
+        source: job_source_from_pb(r.source)?,
+        extract: sq::Extract {
+            location,
+            name: r.name,
+            regex: r.regex.filter(|x| !x.trim().is_empty()),
+        },
+        samples: if r.samples == 0 {
+            sq::DEFAULT_SAMPLES
+        } else {
+            r.samples
+        },
+        rate: if r.rate_per_s <= 0.0 {
+            sq::DEFAULT_RATE
+        } else {
+            r.rate_per_s
+        },
+        concurrency: r.concurrency.max(1),
+        strip_cookies: !r.keep_cookies,
+        record_all: r.record_all,
+        max_duration_ms: r.max_duration_ms,
+        session: session_sel(r.session_profile),
+    })
+}
+
+pub fn analysis_to_pb(a: &oxytalon_core::sequencer::Analysis) -> pb::AnalyzeTokensReply {
+    pb::AnalyzeTokensReply {
+        analysis_json: serde_json::to_string(a).unwrap_or_default(),
+        samples: a.samples as u64,
+        effective_bits: a.effective_bits,
+        rating: a.rating.label().to_string(),
+        summary: a.summary.clone(),
     }
 }
 

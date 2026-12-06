@@ -511,6 +511,19 @@ pub enum Reply {
     CrawlJob(Box<pb::Job>),
     /// The pages one crawl fetched (job id, results in order).
     CrawlPages(i64, pb::ListJobResultsReply),
+    /// A capture's plan (dry run, state "preview") or the started capture.
+    SeqStarted(Box<pb::Job>),
+    /// Sequencer captures, newest first.
+    SeqJobs(Vec<pb::Job>),
+    /// One capture (after a poll or a pause, resume or cancel).
+    SeqJob(Box<pb::Job>),
+    /// The tokens a capture collected so far (job id, in order).
+    SeqTokens(i64, Vec<String>),
+    /// An analysis: of a capture (its id) or of pasted tokens (`None`).
+    SeqAnalysis(Option<i64>, Box<oxytalon_sequencer::Analysis>),
+    /// A flow to capture from: its id, target, and the cookies its
+    /// response sets (to pick the token from).
+    SeqFlow(i64, String, Vec<String>),
     /// A managed browser exited (process id, how it ended or why waiting failed).
     BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
@@ -1267,6 +1280,110 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::CrawlPages(job_id, r))
+        });
+    }
+
+    pub fn start_sequencer(&self, req: pb::StartSequencerCaptureRequest) {
+        self.call("StartSequencerCapture", move |mut c| async move {
+            let j = c.start_sequencer_capture(req).await?.into_inner();
+            Ok(Reply::SeqStarted(Box::new(j)))
+        });
+    }
+
+    /// The sequencer captures among the recent jobs.
+    pub fn list_sequencer_jobs(&self) {
+        self.call("ListSequencerJobs", |mut c| async move {
+            let r = c.list_jobs(pb::ListJobsRequest { limit: 200 }).await?;
+            let jobs = r
+                .into_inner()
+                .jobs
+                .into_iter()
+                .filter(|j| j.kind == "sequencer")
+                .collect();
+            Ok(Reply::SeqJobs(jobs))
+        });
+    }
+
+    pub fn get_sequencer_job(&self, id: i64) {
+        self.call("GetSequencerJob", move |mut c| async move {
+            let j = c.get_job(pb::GetJobRequest { id }).await?.into_inner();
+            Ok(Reply::SeqJob(Box::new(j)))
+        });
+    }
+
+    /// "pause", "resume" or "cancel" a capture.
+    pub fn control_sequencer(&self, id: i64, op: &'static str) {
+        self.call("ControlSequencer", move |mut c| async move {
+            let j = c
+                .control_job(pb::ControlJobRequest { id, op: op.into() })
+                .await?
+                .into_inner();
+            Ok(Reply::SeqJob(Box::new(j)))
+        });
+    }
+
+    /// The first `limit` tokens of a capture, in the order sent.
+    pub fn sequencer_tokens(&self, job_id: i64, limit: u32) {
+        self.call("SequencerTokens", move |mut c| async move {
+            let r = c
+                .list_job_results(pb::ListJobResultsRequest {
+                    job_id,
+                    limit,
+                    ..Default::default()
+                })
+                .await?
+                .into_inner();
+            let tokens = r
+                .results
+                .into_iter()
+                .filter_map(|x| x.payloads.into_iter().next().and_then(|p| p.value))
+                .collect();
+            Ok(Reply::SeqTokens(job_id, tokens))
+        });
+    }
+
+    /// Analyse a capture's tokens (`job_id`) or the tokens given.
+    pub fn analyze_tokens(&self, job_id: Option<i64>, tokens: Vec<String>) {
+        self.call("AnalyzeTokens", move |mut c| async move {
+            let r = c
+                .analyze_tokens(pb::AnalyzeTokensRequest { tokens, job_id })
+                .await?
+                .into_inner();
+            let a: oxytalon_sequencer::Analysis = serde_json::from_str(&r.analysis_json)
+                .map_err(|e| ApiError::local(format!("analysis: {e}")))?;
+            Ok(Reply::SeqAnalysis(job_id, Box::new(a)))
+        });
+    }
+
+    /// A flow to capture from: its target and the cookies its response sets.
+    pub fn sequencer_flow(&self, id: i64) {
+        self.call("SequencerFlow", move |mut c| async move {
+            let f = c
+                .get_flow(pb::GetFlowRequest {
+                    id,
+                    max_bytes: 64 * 1024,
+                    offset: 0,
+                    decoded: false,
+                })
+                .await?
+                .into_inner()
+                .flow
+                .ok_or_else(|| ApiError::local("GetFlow returned no flow"))?;
+            let head = f
+                .response
+                .as_ref()
+                .and_then(|m| m.head.as_ref())
+                .map(|p| p.data.clone())
+                .unwrap_or_default();
+            let target = format!(
+                "{} {}://{}:{}{}",
+                f.method, f.scheme, f.host, f.port, f.path
+            );
+            Ok(Reply::SeqFlow(
+                id,
+                target,
+                oxytalon_sequencer::cookie_names(&head),
+            ))
         });
     }
 

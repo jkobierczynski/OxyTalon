@@ -84,6 +84,8 @@ pub const SOURCE_TEMPLATE: &str = "template";
 pub const SOURCE_ACTIVE: &str = "active";
 /// The `source` of findings the access-control comparison raises.
 pub const SOURCE_ACCESS: &str = "access";
+/// The `source` of findings the sequencer raises (weak tokens).
+pub const SOURCE_SEQUENCER: &str = "sequencer";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -453,6 +455,26 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_ACCESS), raised_by)
+    }
+
+    /// [`Self::record_issues`] for sequencer findings: `source` is
+    /// [`SOURCE_SEQUENCER`] and each issue's payload names the token
+    /// analysed (`payloads` is parallel to `issues`).
+    pub fn record_sequencer_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        payloads: &[Option<String>],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(
+            flow,
+            issues,
+            &[],
+            payloads,
+            Some(SOURCE_SEQUENCER),
+            raised_by,
+        )
     }
 
     fn record_issues_from(
