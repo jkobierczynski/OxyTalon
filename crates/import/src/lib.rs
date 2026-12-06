@@ -14,6 +14,7 @@
 //! already sent, so they are all kept.
 
 mod example;
+mod graphql;
 mod har;
 mod openapi;
 mod postman;
@@ -55,6 +56,7 @@ pub enum Kind {
     OpenApi,
     Swagger,
     Postman,
+    Graphql,
 }
 
 impl Kind {
@@ -64,6 +66,7 @@ impl Kind {
             Kind::OpenApi => "openapi",
             Kind::Swagger => "swagger",
             Kind::Postman => "postman",
+            Kind::Graphql => "graphql",
         }
     }
 }
@@ -159,11 +162,15 @@ pub fn parse(data: &[u8], opts: &Options) -> Result<Parsed, Error> {
             )));
         }
         openapi::parse(&doc, opts, Kind::Swagger)?
+    } else if doc.get("data").and_then(|d| d.get("__schema")).is_some()
+        || doc.get("__schema").is_some()
+    {
+        graphql::parse(&doc, opts, Kind::Graphql)?
     } else if is_postman {
         postman::parse(&doc, opts, Kind::Postman)?
     } else {
         return Err(Error::invalid(
-            "not a HAR capture, OpenAPI 3, Swagger 2 or Postman collection (no \"log\", \"openapi\", \"swagger\" or \"item\" at the top)",
+            "not a HAR capture, OpenAPI 3, Swagger 2, Postman collection or GraphQL introspection result (no \"log\", \"openapi\", \"swagger\", \"item\" or \"__schema\" at the top)",
         ));
     };
     if parsed.operations.len() > MAX_OPERATIONS {
