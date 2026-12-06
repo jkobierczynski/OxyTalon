@@ -543,3 +543,125 @@ fn postman_basic_and_apikey_auth_and_environment_shapes() {
     let env = parse_env(br#"{"a": "1", "n": 2}"#).unwrap();
     assert_eq!(env, vec![("a".into(), "1".into())]);
 }
+
+// ---- GraphQL introspection -------------------------------------------------
+
+const GRAPHQL: &str = r##"{
+  "data": {
+    "__schema": {
+      "queryType": { "name": "Query" },
+      "mutationType": { "name": "Mutation" },
+      "subscriptionType": { "name": "Subscription" },
+      "types": [
+        { "kind": "OBJECT", "name": "Query", "fields": [
+          { "name": "users", "args": [
+              { "name": "role", "type": { "kind": "NON_NULL", "ofType": { "kind": "ENUM", "name": "Role" } } },
+              { "name": "first", "type": { "kind": "INT" } }
+            ],
+            "type": { "kind": "NON_NULL", "ofType": { "kind": "LIST", "ofType": { "kind": "OBJECT", "name": "User" } } } },
+          { "name": "user", "args": [
+              { "name": "id", "type": { "kind": "NON_NULL", "ofType": { "kind": "SCALAR", "name": "ID" } } }
+            ],
+            "type": { "kind": "OBJECT", "name": "User" } }
+        ]},
+        { "kind": "OBJECT", "name": "Mutation", "fields": [
+          { "name": "deleteUser", "args": [
+              { "name": "id", "type": { "kind": "NON_NULL", "ofType": { "kind": "SCALAR", "name": "ID" } } }
+            ],
+            "type": { "kind": "SCALAR", "name": "Boolean" } }
+        ]},
+        { "kind": "OBJECT", "name": "Subscription", "fields": [
+          { "name": "events", "args": [], "type": { "kind": "SCALAR", "name": "String" } }
+        ]},
+        { "kind": "OBJECT", "name": "User", "fields": [
+          { "name": "id", "args": [], "type": { "kind": "NON_NULL", "ofType": { "kind": "SCALAR", "name": "ID" } } },
+          { "name": "name", "args": [], "type": { "kind": "SCALAR", "name": "String" } },
+          { "name": "friends", "args": [], "type": { "kind": "LIST", "ofType": { "kind": "OBJECT", "name": "User" } } }
+        ]},
+        { "kind": "ENUM", "name": "Role", "enumValues": [ { "name": "ADMIN" }, { "name": "USER" } ] }
+      ]
+    }
+  }
+}"##;
+
+fn gql_opts(base: &str, include_unsafe: bool) -> Options {
+    Options {
+        base_url: Some(BaseUrl::parse(base).unwrap()),
+        include_unsafe,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn a_graphql_import_builds_a_request_per_root_field() {
+    let p = parse(
+        GRAPHQL.as_bytes(),
+        &gql_opts("http://api.example.com:4000/graphql", false),
+    )
+    .unwrap();
+    assert_eq!(p.kind, Kind::Graphql);
+    assert_eq!(
+        labels(&p),
+        vec![
+            "users: POST /graphql (query)",
+            "user: POST /graphql (query)"
+        ]
+    );
+
+    let users = find(&p, "users");
+    let raw = request(users);
+    assert!(
+        raw.starts_with("POST /graphql HTTP/1.1\r\nHost: api.example.com:4000\r\n"),
+        "{raw}"
+    );
+    assert!(raw.contains("Content-Type: application/json"), "{raw}");
+    assert!(
+        raw.contains("\"query\":\"query { users(role: \\\"ADMIN\\\") {"),
+        "{raw}"
+    );
+    assert!(raw.contains("operationName\":\"users"), "{raw}");
+
+    // Mutations are opt-in; subscriptions never come in.
+    assert!(
+        p.skipped
+            .iter()
+            .any(|s| s.reason.contains("mutations are opt-in")),
+        "{:?}",
+        p.skipped
+    );
+    assert!(
+        p.skipped.iter().any(|s| s.reason.contains("subscriptions")),
+        "{:?}",
+        p.skipped
+    );
+}
+
+#[test]
+fn graphql_mutations_are_opt_in_and_the_endpoint_defaults_to_slash_graphql() {
+    let p = parse(
+        GRAPHQL.as_bytes(),
+        &gql_opts("https://api.example.com", true),
+    )
+    .unwrap();
+    assert_eq!(labels(&p).len(), 3, "{:?}", labels(&p));
+    let del = find(&p, "deleteUser");
+    assert!(request(del).starts_with("POST /graphql HTTP/1.1\r\nHost: api.example.com\r\n"));
+    assert!(
+        request(del).contains("mutation { deleteUser(id: \\\"1\\\") }"),
+        "{}",
+        request(del)
+    );
+}
+
+#[test]
+fn a_graphql_import_without_a_base_url_is_refused() {
+    let err = parse(
+        GRAPHQL.as_bytes(),
+        &Options {
+            include_unsafe: true,
+            ..Options::default()
+        },
+    )
+    .unwrap_err();
+    assert!(err.message.contains("base_url"), "{}", err.message);
+}
