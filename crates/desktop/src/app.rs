@@ -16,6 +16,7 @@ use crate::editor::ByteEditor;
 use crate::state::{
     self, History, InterceptQueue, Log, VIEW_BYTES, decoded_message, decoding_label, held_bytes,
 };
+use crate::theme::Theme;
 
 mod active;
 mod agent;
@@ -179,6 +180,7 @@ pub enum Open {
 }
 
 pub struct App {
+    theme: Theme,
     backend: Backend,
     config: Config,
     config_path: Option<PathBuf>,
@@ -277,6 +279,7 @@ impl App {
         let backend = Backend::new(move || wake_ctx.request_repaint())?;
         let config_path = config::config_path();
         let config = config_path.as_deref().map(Config::load).unwrap_or_default();
+        let theme = Theme::from_config(&config.theme);
         let mut app = App {
             backend,
             config,
@@ -287,6 +290,7 @@ impl App {
             remote_bin_input: String::new(),
             conn: ConnState::Idle,
             view,
+            theme,
             log: Log::default(),
             show_log: false,
             status: None,
@@ -367,6 +371,7 @@ impl App {
             Some(Open::Remote(url, bin)) => app.open_remote(&url, bin.as_deref()),
             None => app.view = View::Project,
         }
+        app.theme.apply(ctx);
         Ok(app)
     }
 
@@ -1090,7 +1095,19 @@ impl App {
         ui.selectable_value(&mut self.view, View::WebSockets, "WebSockets")
             .on_hover_text("WebSocket connections and their messages");
         ui.selectable_value(&mut self.view, View::Imports, "Imports")
-            .on_hover_text("Import OpenAPI, Swagger or HAR files as requests");
+            .on_hover_text("Import OpenAPI, Swagger, HAR or Postman files as requests");
+        ui.separator();
+        ui.menu_button("Theme", |ui| {
+            for (t, label) in crate::theme::ALL {
+                if ui.selectable_label(self.theme == *t, *label).clicked() {
+                    self.theme = *t;
+                    self.theme.apply(ui.ctx());
+                    self.save_config();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Color theme (kept in the config file)");
     }
 
     fn top_status(&mut self, ui: &mut egui::Ui) {

@@ -24,6 +24,9 @@ pub struct Config {
     /// History hides flows that scope refused.
     #[serde(default)]
     pub hide_out_of_scope: bool,
+    /// The color theme, one of `crate::theme::Theme::as_str()`.
+    #[serde(default)]
+    pub theme: String,
 }
 
 /// A remote project the app opened.
