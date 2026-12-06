@@ -69,7 +69,7 @@ No new dependencies: the frame codec is ours, and permessage-deflate uses `flate
 - **Verification tiers:** a confirmed, likely or informational label alongside confidence. Proof flows must reproduce on re-send.
 
 ### 6. Findings over time
-- Scan-to-scan diff (new, fixed, reopened, still present).
+- Scan-to-scan diff (new, fixed, reopened, still present). *Done: `oxytalon findings diff --was JOB --now JOB`, MCP `findings_diff`, desktop Findings view's "Diff two scans" — a scan's window runs from its start to its finish, classification is by re-observation (a re-seen finding marked fixed is reopened by the store itself), read-only over any job that raised findings.*
 - **Retest a finding**, by replaying its evidence flows and re-running its rule.
 - A CI baseline mode: fail only on new findings, with SARIF output.
 

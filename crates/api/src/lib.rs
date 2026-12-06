@@ -1382,6 +1382,19 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn findings_diff(
+        &self,
+        req: Request<pb::FindingsDiffRequest>,
+    ) -> Result<Response<pb::FindingsDiffReply>, Status> {
+        let r = req.into_inner();
+        let filter = convert::finding_filter_from_pb(r.filter, 0, 0).map_err(to_status)?;
+        let report = blocking(&self.engine, move |e| {
+            e.findings_diff(r.was_job_id, r.now_job_id, &filter)
+        })
+        .await?;
+        Ok(Response::new(convert::findings_diff_to_pb(report)))
+    }
+
     async fn get_finding(
         &self,
         req: Request<pb::GetFindingRequest>,

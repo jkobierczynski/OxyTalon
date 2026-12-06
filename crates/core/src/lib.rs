@@ -33,7 +33,9 @@ pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};
 pub use oxytalon_http::DecodeInfo;
 pub use oxytalon_scan::report::Format as ReportFormat;
 pub use oxytalon_store::ReindexProgress;
-pub use oxytalon_store::{Finding, FindingCounts, FindingDetail, FindingFilter, Occurrence};
+pub use oxytalon_store::{
+    Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, Occurrence,
+};
 pub use oxytalon_store::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
 pub use oxytalon_store::{SiteMapPage, SiteNode, StatusCounts};
 pub use proxy::BrowserLaunch;

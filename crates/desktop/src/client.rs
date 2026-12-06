@@ -277,6 +277,7 @@ pub enum Reply {
     ReplayDeleted(i64),
     ReplaySent(Box<pb::SendReplayReply>),
     Diff(pb::DiffFlowsReply),
+    FindingsDiff(Box<pb::FindingsDiffReply>),
     Info(String),
     /// All approvals the daemon keeps, newest first (no bytes).
     Approvals(Vec<pb::Approval>),
@@ -1352,6 +1353,20 @@ impl Backend {
                 .map(|r| r.into_inner())
                 .map_err(ApiError::from);
             Ok(Reply::SiteMap(key, Box::new(r)))
+        });
+    }
+
+    /// Scan-to-scan diff: two finished job ids.
+    pub fn findings_diff(&self, was: i64, now: i64) {
+        self.call("FindingsDiff", move |mut c| async move {
+            let r = c
+                .findings_diff(pb::FindingsDiffRequest {
+                    was_job_id: was,
+                    now_job_id: now,
+                    filter: None,
+                })
+                .await?;
+            Ok(Reply::FindingsDiff(Box::new(r.into_inner())))
         });
     }
 

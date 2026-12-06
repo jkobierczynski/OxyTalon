@@ -745,6 +745,7 @@ impl App {
             r @ (Reply::Findings(_)
             | Reply::Finding(_)
             | Reply::FindingUpdated(_)
+            | Reply::FindingsDiff(_)
             | Reply::PassiveStatus(_)) => self.findings_reply(r),
             r @ (Reply::FuzzBase(_)
             | Reply::JobStarted(_)
