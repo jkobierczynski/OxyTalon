@@ -360,6 +360,8 @@ oxytalon crawl cancel 7
 
 By default a crawl stays on the seed hosts (`--cross-host` and `--host NAME` widen it, always inside scope), follows GET forms but not POST (`--submit-forms` opts in, since a POST can change state), obeys `robots.txt` (`--ignore-robots` turns it off), and stops at depth 3, 500 pages or `--max-duration` ms. Limits: `--max-depth`, `--max-pages`, `--per-host`, `--rate`. Over the API: `StartCrawl`.
 
+In the desktop app, the **Crawler** tab does the same: type seed URLs (or use **Crawl from here…** on a Site map node), set the limits, session profile and options, then **Preview** the plan or **Start crawl**. The crawl's pages appear as they are fetched, with their status, depth and how each was found (seed, link, form, sitemap); click one to open it in History. **Pause**, **Resume** and **Cancel** control a running crawl, **Active scan…** scans every page it fetched (you review the plan first), **Show in History** filters History to them, and **Crawl again…** puts a crawl's settings back in the form.
+
 ### Fuzzer and race mode
 
 A fuzz job takes a base request (a replay session, a flow, or a raw request with a target), finds its insertion points, and sends one request per combination of payloads. Points are marked in the bytes (`§value§`; `--marker` changes the markers, `--marker '{{,}}'` for a pair) or found automatically (`--auto`: query, form and JSON values and cookies; `--auto=query,header` to choose, headers included). The marked value is the point's default. HTTP/1.x requests are sent byte for byte with only the payload changed (`--update-content-length` is opt-in); HTTP/2 requests go through the replay HTTP/2 path.

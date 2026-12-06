@@ -232,22 +232,29 @@ impl Theme {
             }
             // The greys and tinted neutrals: a palette over the right base.
             _ => {
-                let (bg, text, accent) = self.palette().expect("palette theme");
-                let dark = luminance(bg) < 140;
-                ctx.set_theme(if dark {
-                    ThemePreference::Dark
-                } else {
-                    ThemePreference::Light
-                });
-                let mut v = if dark {
-                    Visuals::dark()
-                } else {
-                    Visuals::light()
-                };
-                paint(&mut v, bg, text, accent, dark);
-                ctx.set_visuals(v);
+                if let Some(v) = self.palette_visuals() {
+                    ctx.set_theme(if v.dark_mode {
+                        ThemePreference::Dark
+                    } else {
+                        ThemePreference::Light
+                    });
+                    ctx.set_visuals(v);
+                }
             }
         }
+    }
+
+    /// The visuals of a palette theme (`None` for the others).
+    fn palette_visuals(self) -> Option<Visuals> {
+        let (bg, text, accent) = self.palette()?;
+        let dark = luminance(bg) < 140;
+        let mut v = if dark {
+            Visuals::dark()
+        } else {
+            Visuals::light()
+        };
+        paint(&mut v, bg, text, accent, dark);
+        Some(v)
     }
 }
 
@@ -261,11 +268,10 @@ fn paint(v: &mut Visuals, bg: Color32, text: Color32, accent: Color32, dark: boo
     let control = mix(bg, lift, 0.10);
     let faint = mix(bg, lift, 0.04);
     let hover = mix(bg, lift, 0.18);
-    let on_accent = if luminance(accent) < 140 {
-        Color32::WHITE
-    } else {
-        Color32::BLACK
-    };
+    // A pressed control: the accent mixed into the panel, so its text stays
+    // readable. egui also draws strong (bold) text in the pressed colour, so
+    // that colour must be the theme's text, not a colour for on-the-accent.
+    let pressed = mix(bg, accent, 0.45);
     // Edit boxes / code blocks: brighter than the panel on light themes,
     // darker on dark ones, so inputs stand out.
     let extreme = if dark {
@@ -296,10 +302,10 @@ fn paint(v: &mut Visuals, bg: Color32, text: Color32, accent: Color32, dark: boo
     w.hovered.bg_stroke.color = accent;
     w.hovered.fg_stroke.color = text;
 
-    w.active.bg_fill = accent;
-    w.active.weak_bg_fill = accent;
+    w.active.bg_fill = pressed;
+    w.active.weak_bg_fill = pressed;
     w.active.bg_stroke.color = accent;
-    w.active.fg_stroke.color = on_accent;
+    w.active.fg_stroke.color = text;
 
     w.open.bg_fill = control;
     w.open.weak_bg_fill = control;
@@ -376,6 +382,29 @@ mod tests {
                 let diff = luminance(bg).abs_diff(luminance(text));
                 assert!(diff > 110, "{label}: text too close to background ({diff})");
             }
+        }
+    }
+
+    #[test]
+    fn strong_text_and_selection_stay_readable() {
+        // Headings and bold labels use the pressed-widget colour; selected
+        // items draw the text over the selection fill.
+        for (t, label) in ALL {
+            let Some(v) = t.palette_visuals() else {
+                continue;
+            };
+            let bg = luminance(v.panel_fill);
+            let strong = luminance(v.strong_text_color());
+            assert!(
+                bg.abs_diff(strong) > 110,
+                "{label}: strong text ({bg} vs {strong})"
+            );
+            let sel = luminance(v.selection.bg_fill);
+            let text = luminance(v.selection.stroke.color);
+            assert!(
+                sel.abs_diff(text) > 60,
+                "{label}: selection ({sel} vs {text})"
+            );
         }
     }
 

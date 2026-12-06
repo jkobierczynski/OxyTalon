@@ -176,6 +176,30 @@ fn classes(n: &pb::SiteNode) -> Vec<(&'static str, u64)> {
     .collect()
 }
 
+/// A node as a URL to crawl from: its first scheme and port (the default
+/// port left out), and its path with a trailing slash.
+fn node_url(n: &pb::SiteNode) -> String {
+    let scheme = n.schemes.first().cloned().unwrap_or_else(|| "https".into());
+    let default = if scheme == "http" { 80 } else { 443 };
+    let port = n.ports.first().copied().unwrap_or(default);
+    let host = if n.host.contains(':') {
+        format!("[{}]", n.host)
+    } else {
+        n.host.clone()
+    };
+    let port = if port == default {
+        String::new()
+    } else {
+        format!(":{port}")
+    };
+    let path = if n.path.starts_with('/') {
+        n.path.trim_end_matches('/')
+    } else {
+        ""
+    };
+    format!("{scheme}://{host}{port}{path}/")
+}
+
 impl App {
     fn sitemap_request(&mut self, host: Option<String>, under: String, after: Option<String>) {
         let k = SiteMapKey {
@@ -608,6 +632,10 @@ impl App {
                 self.open_active_subtree(&n.host, &n.path);
                 ui.close();
             }
+            if ui.button("Crawl from here…").clicked() {
+                self.crawl_from(node_url(n));
+                ui.close();
+            }
             ui.separator();
             self.scope_menu(ui, &host, port);
         });
@@ -757,6 +785,24 @@ impl App {
                     .clicked()
                 {
                     self.open_active_subtree(&host, &path);
+                }
+                let node = self
+                    .sitemap
+                    .hosts
+                    .iter()
+                    .find(|h| h.host == host)
+                    .cloned()
+                    .map(|mut n| {
+                        n.path = path.clone();
+                        n
+                    });
+                if let Some(n) = node
+                    && ui
+                        .button("Crawl from here…")
+                        .on_hover_text("Open the Crawler with this node as the seed")
+                        .clicked()
+                {
+                    self.crawl_from(node_url(&n));
                 }
             });
             self.scope_actions(ui, &host, port);
