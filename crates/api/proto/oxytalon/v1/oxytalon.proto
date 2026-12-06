@@ -1988,6 +1988,9 @@ message ImportApiRequest {
   bool include_unsafe = 4;
   // Parse and report; record nothing.
   bool dry_run = 5;
+  // A Postman environment file's contents; its enabled values override the
+  // collection's own `variable` entries (Postman only).
+  bytes env = 6;
 }
 message ImportSummary {
   int64 id = 1;

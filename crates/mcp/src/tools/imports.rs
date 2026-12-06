@@ -1,5 +1,6 @@
-//! API import tools: record an OpenAPI 3, Swagger 2 or HAR file as flows
-//! (nothing is sent), and list and show imports (read-only).
+//! API import tools: record an OpenAPI 3, Swagger 2, HAR or Postman
+//! collection file as flows (nothing is sent), and list and show imports
+//! (read-only).
 
 use oxytalon_api::pb;
 use serde_json::{Value, json};
@@ -19,8 +20,8 @@ pub(super) fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "api_import",
-            title: "Import an API description or HAR",
-            description: "Record an OpenAPI 3 or Swagger 2 description (JSON or YAML) or a HAR capture as flows: each operation becomes a stored request that was never sent, with example values from its schema, tagged with the operation it came from (HAR entries keep their responses). Nothing is sent and no approval is needed; audited as import.create with you as origin. Give the file as path (read by this MCP server) or content. PUT, PATCH and DELETE operations are left out unless include_unsafe. base_url (e.g. https://LAB.web-security-academy.net) replaces the file's server; use it when the file names none or a relative one, or to point a HAR at a new host. Use dry_run first to preview. Returns the import id, each request's flow_id (start replay_create, fuzz_start or active_scan_start from them), what was left out and why, and hosts outside scope.",
+            title: "Import an API description, HAR or Postman collection",
+            description: "Record an OpenAPI 3 or Swagger 2 description (JSON or YAML), a HAR capture or a Postman collection (v2.x, with an optional environment file) as flows: each operation becomes a stored request that was never sent, with example values from its schema, tagged with the operation it came from (HAR entries keep their responses). Nothing is sent and no approval is needed; audited as import.create with you as origin. Give the file as path (read by this MCP server) or content. PUT, PATCH and DELETE operations are left out unless include_unsafe. base_url (e.g. https://LAB.web-security-academy.net) replaces the file's server; use it when the file names none or a relative one, or to point a HAR at a new host. Use dry_run first to preview. Returns the import id, each request's flow_id (start replay_create, fuzz_start or active_scan_start from them), what was left out and why, and hosts outside scope.",
             input_schema: obj(
                 json!({
                     "path": { "type": "string", "description": "The file, on the machine this MCP server runs on." },
@@ -28,6 +29,7 @@ pub(super) fn tools() -> Vec<Tool> {
                     "name": { "type": "string", "description": "What to call the import (default: the file name)." },
                     "base_url": { "type": "string", "description": "http(s)://host[:port][/base/path]: where the requests go." },
                     "include_unsafe": { "type": "boolean", "description": "Keep PUT, PATCH and DELETE operations." },
+                    "env_path": { "type": "string", "description": "A Postman environment file (on this machine); its enabled values override the collection's own variables." },
                     "dry_run": { "type": "boolean", "description": "Parse and report; record nothing." }
                 }),
                 &[],
@@ -89,6 +91,13 @@ async fn import(ctx: &Ctx, a: &Args<'_>) -> R {
         (None, Some(c)) => (c.into_bytes(), "import".to_string()),
         (None, None) => return Err(ToolError::invalid("give path or content")),
     };
+    let env = match a.str("env_path")? {
+        Some(p) => {
+            let path = std::path::PathBuf::from(&p);
+            std::fs::read(&path).map_err(|e| ToolError::invalid(format!("{p}: {e}")))?
+        }
+        None => Vec::new(),
+    };
     let r = ctx
         .client()
         .import_api(ctx.req(pb::ImportApiRequest {
@@ -97,6 +106,7 @@ async fn import(ctx: &Ctx, a: &Args<'_>) -> R {
             base_url: a.str("base_url")?,
             include_unsafe: a.flag("include_unsafe")?,
             dry_run: a.flag("dry_run")?,
+            env,
         }))
         .await?
         .into_inner();

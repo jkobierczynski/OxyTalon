@@ -1214,6 +1214,7 @@ impl OxyTalon for Service {
             base_url: r.base_url,
             include_unsafe: r.include_unsafe,
             dry_run: r.dry_run,
+            env: r.env,
         };
         let report = self
             .engine

@@ -110,3 +110,89 @@ fn import_cli_end_to_end() {
     assert_ne!(code, 0);
     assert!(v.to_string().contains("not a HAR"), "{v}");
 }
+
+#[test]
+fn postman_import_cli_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let collection = dir.path().join("lab.json");
+    std::fs::write(
+        &collection,
+        r#"{
+      "info": { "name": "Lab", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+      "variable": [{ "key": "token", "value": "collection-token" }],
+      "item": [
+        { "name": "Admin panel", "request": { "method": "GET", "url": "{{base}}/admin?AdmId={{id}}" } },
+        { "name": "Delete", "request": { "method": "DELETE", "url": "{{base}}/user/1" } }
+      ]
+    }"#,
+    )
+    .unwrap();
+    let env = dir.path().join("env.json");
+    std::fs::write(
+        &env,
+        r#"{"values": [{"key": "base", "value": "http://127.0.0.1:9"},
+                        {"key": "id", "value": "42"}]}"#,
+    )
+    .unwrap();
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "import",
+            "add",
+            collection.to_str().unwrap(),
+            "--env",
+            env.to_str().unwrap(),
+            "--base-url",
+            "http://127.0.0.1:9",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["kind"], "postman");
+    assert_eq!(v["data"]["title"], "Lab");
+    let ops = v["data"]["operations"].as_array().unwrap();
+    assert_eq!(
+        ops.len(),
+        1,
+        "{}",
+        serde_json::to_string(&v["data"]).unwrap()
+    );
+    assert_eq!(ops[0]["url"], "http://127.0.0.1:9/admin?AdmId=42");
+    assert!(
+        v["data"]["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["label"] == "Delete")
+    );
+
+    // With --include-unsafe the DELETE is kept, and the collection kind is
+    // listed.
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "import",
+            "add",
+            collection.to_str().unwrap(),
+            "--env",
+            env.to_str().unwrap(),
+            "--base-url",
+            "http://127.0.0.1:9",
+            "--include-unsafe",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    let id = v["data"]["import"]["id"].as_i64().unwrap();
+    assert_eq!(v["data"]["operations"].as_array().unwrap().len(), 2);
+    let (code, v) = oxy(&p, &["--oneshot", "import", "show", &id.to_string()]);
+    assert_eq!(code, 0, "{v}");
+    let ops = v["data"]["operations"].as_array().unwrap();
+    assert!(
+        ops.iter()
+            .any(|o| o["operation"].as_str().unwrap().contains("DELETE"))
+    );
+}

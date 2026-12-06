@@ -33,6 +33,9 @@ pub struct ImportSpec {
     pub include_unsafe: bool,
     /// Parse and report; record nothing.
     pub dry_run: bool,
+    /// A Postman environment file's contents; its enabled values override
+    /// the collection's own `variable` entries.
+    pub env: Vec<u8>,
 }
 
 /// One request of an import.
@@ -98,6 +101,11 @@ impl Engine {
                 .map(BaseUrl::parse)
                 .transpose()?,
             include_unsafe: spec.include_unsafe,
+            env: if spec.env.is_empty() {
+                Vec::new()
+            } else {
+                oxytalon_import::parse_env(&spec.env)?
+            },
         };
         let parsed = tokio::task::spawn_blocking(move || oxytalon_import::parse(&spec.data, &opts))
             .await
