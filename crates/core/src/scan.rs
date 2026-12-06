@@ -300,6 +300,18 @@ fn describe_filter(f: &FindingFilter) -> Vec<String> {
     out
 }
 
+/// A scan-to-scan diff with the windows it compared.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FindingsDiffReport {
+    pub was_job: i64,
+    pub now_job: i64,
+    pub was_from_ms: i64,
+    pub was_to_ms: i64,
+    pub now_from_ms: i64,
+    pub now_to_ms: i64,
+    pub diff: oxytalon_store::FindingDiff,
+}
+
 impl Engine {
     /// Scan one stored flow with the enabled checks. `None` when it is not
     /// eligible (no response, no address, out of scope).
@@ -591,6 +603,42 @@ impl Engine {
 
     pub fn findings(&self, filter: &FindingFilter) -> Result<Vec<Finding>, Error> {
         self.store().findings(filter)
+    }
+
+    /// Scan-to-scan diff: which findings the `now` scan saw again, which are
+    /// new, which the `was` scan saw and the `now` scan did not, and which
+    /// had been marked fixed and came back. Both scans are finished jobs; a
+    /// scan's window runs from its start to its finish. Read-only: it
+    /// reports, it does not change statuses.
+    pub fn findings_diff(
+        &self,
+        was_job: i64,
+        now_job: i64,
+        filter: &FindingFilter,
+    ) -> Result<FindingsDiffReport, Error> {
+        let window = |id: i64| -> Result<(i64, i64), Error> {
+            let j = self.store().job(id)?;
+            let start = j.started_ms.unwrap_or(j.created_ms);
+            let end = j.finished_ms.ok_or_else(|| {
+                Error::invalid(format!(
+                    "job {id} is still {} ({}); diff two finished scans",
+                    j.state, j.kind
+                ))
+            })?;
+            Ok((start, end))
+        };
+        let was = window(was_job)?;
+        let now = window(now_job)?;
+        let diff = self.store().findings_diff(was, now, filter)?;
+        Ok(FindingsDiffReport {
+            was_job,
+            now_job,
+            was_from_ms: was.0,
+            was_to_ms: was.1,
+            now_from_ms: now.0,
+            now_to_ms: now.1,
+            diff,
+        })
     }
 
     pub fn finding(&self, id: i64) -> Result<FindingDetail, Error> {

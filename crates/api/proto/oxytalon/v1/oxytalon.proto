@@ -180,6 +180,9 @@ service OxyTalon {
   // and parameter, and every flow that showed one is linked to it.
   // Listings are most severe first.
   rpc ListFindings(ListFindingsRequest) returns (ListFindingsReply);
+  // Scan-to-scan diff: which findings the later scan saw again, which are
+  // new, which it did not see again, and which marked fixed came back.
+  rpc FindingsDiff(FindingsDiffRequest) returns (FindingsDiffReply);
   // A finding with its newest occurrences (flows and evidence).
   rpc GetFinding(GetFindingRequest) returns (GetFindingReply);
   // Triage: open, confirmed, false_positive or fixed (audited as
@@ -767,6 +770,26 @@ message FindingFilter {
   optional string check_id = 5;
   // "passive", "template" or "active".
   optional string source = 6;
+}
+message FindingsDiffRequest {
+  // The earlier scan's job id and the later scan's job id (any job that
+  // raised findings; both must be finished).
+  int64 was_job_id = 1;
+  int64 now_job_id = 2;
+  FindingFilter filter = 3;
+}
+message FindingsDiffReply {
+  // The windows compared, from each job's start to its finish.
+  int64 was_job_id = 1;
+  int64 now_job_id = 2;
+  int64 was_from_ms = 3;
+  int64 was_to_ms = 4;
+  int64 now_from_ms = 5;
+  int64 now_to_ms = 6;
+  repeated Finding still_present = 7;
+  repeated Finding new = 8;
+  repeated Finding fixed = 9;
+  repeated Finding reopened = 10;
 }
 message ListFindingsRequest {
   FindingFilter filter = 1;

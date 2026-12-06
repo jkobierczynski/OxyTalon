@@ -1158,6 +1158,22 @@ pub fn evidence_to_pb(e: Evidence) -> pb::Evidence {
     }
 }
 
+pub fn findings_diff_to_pb(r: oxytalon_core::scan::FindingsDiffReport) -> pb::FindingsDiffReply {
+    let f = |v: Vec<Finding>| v.into_iter().map(finding_to_pb).collect();
+    pb::FindingsDiffReply {
+        was_job_id: r.was_job,
+        now_job_id: r.now_job,
+        was_from_ms: r.was_from_ms,
+        was_to_ms: r.was_to_ms,
+        now_from_ms: r.now_from_ms,
+        now_to_ms: r.now_to_ms,
+        still_present: f(r.diff.still),
+        new: f(r.diff.new),
+        fixed: f(r.diff.fixed),
+        reopened: f(r.diff.reopened),
+    }
+}
+
 pub fn finding_to_pb(f: Finding) -> pb::Finding {
     pb::Finding {
         id: f.id,

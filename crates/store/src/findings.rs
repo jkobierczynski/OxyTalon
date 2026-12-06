@@ -343,6 +343,63 @@ fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
     })
 }
 
+/// A scan-to-scan diff: which findings the later scan saw again, which are
+/// new, which it did not see again (still marked open, so the retest is on
+/// you), and which were marked fixed and came back. "Seen by a scan" is an
+/// occurrence of the finding in the scan's time window.
+#[derive(Debug, Clone, Serialize)]
+pub struct FindingDiff {
+    /// Seen by both scans.
+    pub still: Vec<Finding>,
+    /// Seen by the later scan only, never marked fixed.
+    pub new: Vec<Finding>,
+    /// Seen by the earlier scan only.
+    pub fixed: Vec<Finding>,
+    /// Marked fixed, seen again by the later scan.
+    pub reopened: Vec<Finding>,
+}
+
+/// The WHERE conditions of [`FindingFilter`], as SQL appended to `WHERE
+/// 1=1`. The host pattern is not SQL; apply it to the rows in Rust.
+fn filter_sql(filter: &FindingFilter, args: &mut Vec<rusqlite::types::Value>) -> String {
+    let mut arg = |v: rusqlite::types::Value| {
+        args.push(v);
+        format!("?{}", args.len())
+    };
+    let mut sql = String::new();
+    if !filter.severities.is_empty() {
+        let list: Vec<String> = filter
+            .severities
+            .iter()
+            .map(|s| arg(i64::from(s.rank()).into()))
+            .collect();
+        sql.push_str(&format!(" AND severity_rank IN ({})", list.join(",")));
+    }
+    if let Some(m) = filter.min_severity {
+        sql.push_str(&format!(
+            " AND severity_rank >= {}",
+            arg(i64::from(m.rank()).into())
+        ));
+    }
+    if !filter.statuses.is_empty() {
+        let list: Vec<String> = filter
+            .statuses
+            .iter()
+            .map(|s| arg(s.as_str().to_string().into()))
+            .collect();
+        sql.push_str(&format!(" AND status IN ({})", list.join(",")));
+    }
+    if let Some(c) = &filter.check_id {
+        sql.push_str(&format!(" AND check_id = {}", arg(c.clone().into())));
+    }
+    if let Some(src) = &filter.source {
+        sql.push_str(&format!(
+            " AND coalesce(source, '{SOURCE_PASSIVE}') = {}",
+            arg(src.clone().into())
+        ));
+    }
+    sql
+}
 impl Store {
     /// Record what the checks found in one flow, in one transaction.
     /// Recording the same flow again changes nothing (occurrences are
@@ -531,48 +588,15 @@ impl Store {
 
     /// Findings matching `filter`, most severe first (then oldest first).
     pub fn findings(&self, filter: &FindingFilter) -> Result<Vec<Finding>, Error> {
-        let mut sql = format!("SELECT {COLS} FROM findings WHERE 1=1");
         let mut args: Vec<rusqlite::types::Value> = Vec::new();
-        let mut arg = |v: rusqlite::types::Value| {
-            args.push(v);
-            format!("?{}", args.len())
-        };
-        if !filter.severities.is_empty() {
-            let list: Vec<String> = filter
-                .severities
-                .iter()
-                .map(|s| arg(i64::from(s.rank()).into()))
-                .collect();
-            sql.push_str(&format!(" AND severity_rank IN ({})", list.join(",")));
-        }
-        if let Some(m) = filter.min_severity {
-            sql.push_str(&format!(
-                " AND severity_rank >= {}",
-                arg(i64::from(m.rank()).into())
-            ));
-        }
-        if !filter.statuses.is_empty() {
-            let list: Vec<String> = filter
-                .statuses
-                .iter()
-                .map(|s| arg(s.as_str().to_string().into()))
-                .collect();
-            sql.push_str(&format!(" AND status IN ({})", list.join(",")));
-        }
-        if let Some(c) = &filter.check_id {
-            sql.push_str(&format!(" AND check_id = {}", arg(c.clone().into())));
-        }
-        if let Some(src) = &filter.source {
-            sql.push_str(&format!(
-                " AND coalesce(source, '{SOURCE_PASSIVE}') = {}",
-                arg(src.clone().into())
-            ));
-        }
+        let where_sql = filter_sql(filter, &mut args);
         let limit = match filter.limit {
             0 => MAX_FINDINGS_LIMIT,
             n => n.min(MAX_FINDINGS_LIMIT),
         };
-        sql.push_str(" ORDER BY severity_rank DESC, id");
+        let sql = format!(
+            "SELECT {COLS} FROM findings WHERE 1=1{where_sql} ORDER BY severity_rank DESC, id"
+        );
         let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(args), finding_row)
@@ -595,6 +619,81 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    pub fn findings_diff(
+        &self,
+        was: (i64, i64),
+        now: (i64, i64),
+        filter: &FindingFilter,
+    ) -> Result<FindingDiff, Error> {
+        let q = |seen_was: bool,
+                 seen_now: bool,
+                 open_only: bool,
+                 reopened: bool|
+         -> Result<Vec<Finding>, Error> {
+            let mut args: Vec<rusqlite::types::Value> = Vec::new();
+            let where_sql = filter_sql(filter, &mut args);
+            args.push(was.0.into());
+            let a1 = args.len();
+            args.push(was.1.into());
+            let a2 = args.len();
+            args.push(now.0.into());
+            let a3 = args.len();
+            args.push(now.1.into());
+            let a4 = args.len();
+            let was_seen = format!(
+                "EXISTS (SELECT 1 FROM finding_occurrences ow WHERE ow.finding_id = findings.id \
+                 AND ow.seen_ms BETWEEN ?{a1} AND ?{a2})"
+            );
+            let now_seen = format!(
+                "EXISTS (SELECT 1 FROM finding_occurrences on_ WHERE on_.finding_id = findings.id \
+                 AND on_.seen_ms BETWEEN ?{a3} AND ?{a4})"
+            );
+            let mut cond = match (seen_was, seen_now) {
+                (true, true) => format!("{was_seen} AND {now_seen}"),
+                (true, false) => format!("{was_seen} AND NOT {now_seen}"),
+                (false, true) => format!("NOT {was_seen} AND {now_seen}"),
+                (false, false) => format!("NOT {was_seen} AND NOT {now_seen}"),
+            };
+            match (open_only, reopened) {
+                (true, false) => cond.push_str(" AND status != 'fixed'"),
+                // The store reopens a fixed finding itself (status_by
+                // "system", note "seen again in flow N"): only those are
+                // reopens, not the findings a person set back to open.
+                (false, true) => {
+                    cond.push_str(" AND status_by = 'system' AND status = 'open'");
+                    args.push(now.0.into());
+                    let b1 = args.len();
+                    args.push(now.1.into());
+                    let b2 = args.len();
+                    cond.push_str(&format!(" AND status_ms BETWEEN ?{b1} AND ?{b2}"));
+                }
+                (true, true) | (false, false) => {}
+            }
+            let sql = format!(
+                "SELECT {COLS} FROM findings WHERE {cond}{where_sql} ORDER BY severity_rank DESC, id"
+            );
+            let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(args), finding_row)
+                .map_err(db_err)?;
+            let mut out = Vec::new();
+            for r in rows {
+                let f = r.map_err(db_err)?;
+                if filter.host.as_ref().is_some_and(|h| !h.matches(&f.host)) {
+                    continue;
+                }
+                out.push(f);
+            }
+            Ok(out)
+        };
+        Ok(FindingDiff {
+            still: q(true, true, false, false)?,
+            new: q(false, true, true, false)?,
+            fixed: q(true, false, false, false)?,
+            reopened: q(false, true, false, true)?,
+        })
     }
 
     pub fn finding(&self, id: i64) -> Result<FindingDetail, Error> {
@@ -754,7 +853,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxytalon_model::Location;
+    use oxytalon_model::{CapturedMessage, HttpVersion, Location, NewFlow};
+    use std::time::Duration;
 
     fn issue(check: &str, dedup: Dedup, param: Option<&str>) -> Issue {
         Issue {
@@ -1124,5 +1224,109 @@ mod tests {
         );
         let c = s.finding_counts().unwrap();
         assert_eq!((c.total, c.open, c.by_severity[3]), (2, 2, 1));
+    }
+    #[test]
+    fn a_scan_diff_classifies_new_fixed_still_and_reopened() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let me = Origin::User("tester".into());
+        let seen = |s: &mut Store, id: i64| {
+            let f = s.flow_reader().unwrap().flow(id).unwrap();
+            s.record_active_issues(
+                &FindingFlow {
+                    id: f.id.0,
+                    scheme: f.scheme,
+                    host: &f.host.clone(),
+                    port: f.port,
+                    path: &f.path.clone(),
+                    started_ms: now_ms(),
+                },
+                &[issue("active/xss", Dedup::Path, None)],
+                &[None],
+                &me,
+            )
+            .unwrap();
+        };
+
+        // One finding per path: the dedup key is the path. Scans 1..3 send
+        // their own requests, so each observation is its own flow.
+        let targets = ["/a", "/b", "/c", "/b", "/a"];
+
+        // Flows to hang occurrences on, one per observation.
+        for target in targets {
+            s.insert_flow(&NewFlow {
+                origin: me.clone(),
+                scheme: Scheme::Https,
+                host: "lab.example.net".into(),
+                port: 443,
+                ip: None,
+                http_version: HttpVersion::Http11,
+                method: "GET".into(),
+                target: target.to_string(),
+                request: CapturedMessage {
+                    head: format!("GET {target} HTTP/1.1\r\nHost: lab\r\n\r\n").into_bytes(),
+                    body: Vec::new(),
+                    body_truncated: false,
+                },
+                response: None,
+                status: None,
+                started_ms: now_ms(),
+                ttfb_ms: None,
+                duration_ms: None,
+                tls: None,
+                error: None,
+                original_request: None,
+                original_response: None,
+                hooks: Vec::new(),
+            })
+            .unwrap();
+        }
+
+        // Scan 1 finds A (flow 1) and B (flow 2).
+        let t0 = now_ms() - 1;
+        seen(&mut s, 1);
+        seen(&mut s, 2);
+        let t1 = now_ms();
+
+        // Scan 2 finds C (flow 3) and sees B again (flow 4).
+        std::thread::sleep(Duration::from_millis(3));
+        let t2 = now_ms();
+        seen(&mut s, 3);
+        seen(&mut s, 4);
+        let t3 = now_ms();
+
+        let d = s
+            .findings_diff((t0, t1), (t2, t3), &FindingFilter::default())
+            .unwrap();
+        let ids = |v: &[Finding]| -> Vec<i64> { v.iter().map(|f| f.id).collect() };
+        assert_eq!(d.still.len(), 1, "{d:?}");
+        assert_eq!(d.new.len(), 1);
+        assert_eq!(d.fixed.len(), 1);
+
+        // A person marks the fixed finding fixed; scan 3 sees it again.
+        let a = ids(&d.fixed)[0];
+        s.set_finding_status(&me, a, FindingStatus::Fixed, Some("patched"))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(3));
+        let t4 = now_ms();
+        seen(&mut s, 5); // /a again (flow 5)
+        let t5 = now_ms();
+        let d = s
+            .findings_diff((t2, t3), (t4, t5), &FindingFilter::default())
+            .unwrap();
+        assert_eq!(ids(&d.reopened), vec![a], "{d:?}");
+
+        // The filter applies to both windows.
+        let d = s
+            .findings_diff(
+                (t0, t1),
+                (t2, t3),
+                &FindingFilter {
+                    check_id: Some("active/nope".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(d.still.is_empty() && d.new.is_empty() && d.fixed.is_empty());
     }
 }

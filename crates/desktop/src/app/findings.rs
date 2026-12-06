@@ -49,6 +49,10 @@ pub struct FindingsUi {
     detail: Option<pb::GetFindingReply>,
     note: String,
     passive: Option<pb::PassiveScanStatusReply>,
+    /// Scan-to-scan diff: the two job ids and the last result.
+    diff_was: String,
+    diff_now: String,
+    diff: Option<pb::FindingsDiffReply>,
     /// New events arrived since the last listing.
     stale: bool,
     last_load: Option<Instant>,
@@ -66,6 +70,9 @@ impl Default for FindingsUi {
             detail: None,
             note: String::new(),
             passive: None,
+            diff_was: String::new(),
+            diff_now: String::new(),
+            diff: None,
             stale: false,
             last_load: None,
             scroll_to_selected: false,
@@ -157,6 +164,9 @@ impl App {
                 if d.finding.as_ref().map(|f| f.id) == self.findings.selected {
                     self.findings.detail = Some(*d);
                 }
+            }
+            Reply::FindingsDiff(d) => {
+                self.findings.diff = Some(*d);
             }
             Reply::FindingUpdated(f) => {
                 self.log.info(format!(
@@ -289,6 +299,64 @@ impl App {
                 self.log.info("rescanning stored flows…");
                 self.backend.rescan_passive(true);
             }
+            ui.separator();
+            ui.collapsing("Diff two scans", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Was job");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.findings.diff_was)
+                            .id_salt("diff-was")
+                            .desired_width(60.0),
+                    );
+                    ui.label("Now job");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.findings.diff_now)
+                            .id_salt("diff-now")
+                            .desired_width(60.0),
+                    );
+                    let was = self.findings.diff_was.trim().parse::<i64>().ok();
+                    let now = self.findings.diff_now.trim().parse::<i64>().ok();
+                    if ui
+                        .add_enabled(was.is_some() && now.is_some(), egui::Button::new("Diff"))
+                        .on_hover_text(
+                            "Which findings the later scan saw again, which are new, which it did \
+                             not see again, and which marked fixed came back. Both scans are \
+                             finished job ids (Fuzzer job list).",
+                        )
+                        .clicked()
+                    {
+                        let (was, now) = (was.expect("checked"), now.expect("checked"));
+                        self.backend.findings_diff(was, now);
+                    }
+                });
+                if let Some(d) = self.findings.diff.clone() {
+                    let mut class = |ui: &mut egui::Ui, name: &str, list: &[pb::Finding]| {
+                        ui.label(format!("{name} ({}):", list.len()));
+                        for x in list {
+                            let row = format!(
+                                "  #{} {} [{}] {}",
+                                x.id, x.severity, x.check_id, x.url
+                            );
+                            if ui.selectable_label(false, row).clicked() {
+                                self.select_finding(x.id);
+                            }
+                        }
+                    };
+                    egui::ScrollArea::vertical()
+                        .id_salt("findings-diff")
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            class(ui, "Still present", &d.still_present);
+                            class(ui, "New", &d.new);
+                            class(
+                                ui,
+                                "Fixed (seen by the earlier scan, not the later one)",
+                                &d.fixed,
+                            );
+                            class(ui, "Reopened (marked fixed, seen again)", &d.reopened);
+                        });
+                }
+            });
             if let Some(p) = &self.findings.passive {
                 ui.label(
                     RichText::new(format!(

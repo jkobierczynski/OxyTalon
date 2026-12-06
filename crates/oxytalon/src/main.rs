@@ -369,6 +369,19 @@ enum FindingsCmd {
     },
     /// One finding: description, remediation, evidence and the flows that showed it.
     Show { id: i64 },
+    /// Scan-to-scan diff: which findings the later scan saw again, which
+    /// are new, which it did not see again, and which marked fixed came
+    /// back. Both scans are finished job ids.
+    Diff {
+        /// The earlier scan's job id.
+        #[arg(long)]
+        was: i64,
+        /// The later scan's job id.
+        #[arg(long)]
+        now: i64,
+        #[command(flatten)]
+        filter: FindingFilterArgs,
+    },
     /// Triage a finding (audited).
     SetStatus {
         id: i64,
@@ -2048,6 +2061,38 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
                 if let Some(counts) = &r.counts {
                     s.push_str(&format!("\n{}", human_counts(counts)));
                 }
+                s
+            });
+        }
+        FindingsCmd::Diff { was, now, filter } => {
+            let r = c
+                .findings_diff(pb::FindingsDiffRequest {
+                    was_job_id: was,
+                    now_job_id: now,
+                    filter: Some(filter.to_pb()),
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                let class = |name: &str, list: &[pb::Finding]| -> String {
+                    let mut s = format!("\n{name} ({}):\n", list.len());
+                    for f in list {
+                        s.push_str(&format!(
+                            "  #{} {} [{}] {}\n",
+                            f.id, f.severity, f.check_id, f.url
+                        ));
+                    }
+                    s
+                };
+                let mut s = format!("scan {} -> scan {}", r.was_job_id, r.now_job_id);
+                s.push_str(&class("Still present", &r.still_present));
+                s.push_str(&class("New", &r.new));
+                s.push_str(&class(
+                    "Fixed (seen by the earlier scan, not the later one)",
+                    &r.fixed,
+                ));
+                s.push_str(&class("Reopened (marked fixed, seen again)", &r.reopened));
                 s
             });
         }
