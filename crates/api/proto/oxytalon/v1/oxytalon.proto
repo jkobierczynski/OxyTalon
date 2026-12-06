@@ -157,6 +157,17 @@ service OxyTalon {
   // Crawl from seed URLs: fetch pages through the scope-checked connector,
   // follow links and forms, record each page as a flow. dry_run previews.
   rpc StartCrawl(StartCrawlRequest) returns (Job);
+  // Sequencer: send one request many times (kind "sequencer") and collect
+  // the token each response issues (a Set-Cookie value, a header, or a body
+  // regex), one job result per sample, payload = the token. When it ends
+  // the tokens are analysed; a weak result raises a finding (source
+  // "sequencer", CWE-330). For agents one approval; the budget counts every
+  // sample. dry_run previews.
+  rpc StartSequencerCapture(StartSequencerCaptureRequest) returns (Job);
+  // Analyse tokens for randomness (character- and bit-level tests, FIPS
+  // 140-2, compression, sequences, duplicates): those given, or a sequencer
+  // job's. Sends nothing.
+  rpc AnalyzeTokens(AnalyzeTokensRequest) returns (AnalyzeTokensReply);
   // Replay flows under test identities (session profiles) and flag replies that
   // match the baseline identity's: broken access control. Sends one request per
   // flow per profile (plus a baseline); findings are recorded. Audited as
@@ -641,6 +652,50 @@ message StartCrawlRequest {
   optional string session_profile = 12;
   // Check and describe the crawl (id 0, state "preview"); send nothing.
   bool dry_run = 13;
+}
+message StartSequencerCaptureRequest {
+  // The request that issues the token.
+  JobSource source = 1;
+  // Where the token is: "cookie" (a Set-Cookie value), "header" or "body".
+  string location = 2;
+  // The cookie or header name (not used for the body).
+  string name = 3;
+  // Narrow the value (its first group, else the whole match). Required for
+  // the body.
+  optional string regex = 4;
+  // Samples to collect (0: 200; 20 to 20,000).
+  uint32 samples = 5;
+  // Requests per second (0: 10).
+  double rate_per_s = 6;
+  // Requests in flight (0: 1; at most 8).
+  uint32 concurrency = 7;
+  // Keep the request's Cookie header (by default it is removed so each
+  // response issues a new session).
+  bool keep_cookies = 8;
+  // Keep every exchange as a flow, not only the first and a few misses.
+  bool record_all = 9;
+  // Stop after this long (0: no limit).
+  uint64 max_duration_ms = 10;
+  // Send under this session profile.
+  optional string session_profile = 11;
+  // Check and describe the capture (id 0, state "preview"); send nothing.
+  bool dry_run = 12;
+}
+message AnalyzeTokensRequest {
+  // The tokens, in the order they were issued (at least 20).
+  repeated string tokens = 1;
+  // Or a sequencer job: analyse its tokens (tokens is then ignored).
+  optional int64 job_id = 2;
+}
+message AnalyzeTokensReply {
+  // The whole analysis as JSON (oxytalon-sequencer's Analysis).
+  string analysis_json = 1;
+  uint64 samples = 2;
+  // Estimated randomness per token, in bits.
+  uint32 effective_bits = 3;
+  // "predictable", "very poor", "poor", "reasonable", "good", "excellent".
+  string rating = 4;
+  string summary = 5;
 }
 message FlowIds { repeated int64 ids = 1; }
 message SubtreeTarget {

@@ -409,7 +409,7 @@ fn base_tools() -> Vec<Tool> {
                     "statuses": { "type": "array", "items": { "type": "string", "enum": ["open", "confirmed", "false_positive", "fixed"] } },
                     "host": { "type": "string", "description": "example.com or *.example.com" },
                     "check_id": { "type": "string", "description": "A passive check id, or template:<template id>." },
-                    "source": { "type": "string", "enum": ["passive", "template", "active"], "description": "passive checks, template scans or active scans." },
+                    "source": { "type": "string", "enum": ["passive", "template", "active", "access", "sequencer"], "description": "passive checks, template scans, active scans, access-control comparisons or sequencer captures." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": render::MAX_FINDINGS, "description": "Rows (default 20, max 100)." },
                     "offset": { "type": "integer", "minimum": 0 }
                 }),
@@ -1942,6 +1942,7 @@ mod tests {
             "ws_messages",
             "imports_list",
             "import_get",
+            "sequencer_analyze",
         ] {
             let t = get(n);
             assert!(
@@ -1952,6 +1953,8 @@ mod tests {
         // Writes.
         let send = get("replay_send");
         assert!(!send.read_only && send.destructive && !send.idempotent && send.open_world);
+        let capture = get("sequencer_capture");
+        assert!(!capture.read_only && capture.destructive && capture.open_world);
         assert!(
             send.input_schema["properties"]
                 .get("session_profile")

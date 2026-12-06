@@ -25,6 +25,7 @@ mod crawl;
 mod fuzz;
 mod import;
 mod oast;
+mod sequencer;
 mod session;
 mod templates;
 mod ws;
@@ -234,6 +235,11 @@ enum Command {
     /// connector, recording each page as a flow; status, results, cancel.
     #[command(subcommand)]
     Crawl(crawl::CrawlCmd),
+    /// Sequencer: capture tokens (session cookies, reset and CSRF tokens) by
+    /// sending one request many times, and analyse their randomness;
+    /// `analyze FILE` works without a project.
+    #[command(subcommand)]
+    Sequencer(sequencer::SequencerCmd),
     /// Access-control comparison: replay flows under test identities and flag
     /// replies served the same protected resource (broken access control).
     #[command(subcommand)]
@@ -343,7 +349,7 @@ struct FindingFilterArgs {
     #[arg(long)]
     check: Option<String>,
     /// Only findings from this source: passive, template, active or access.
-    #[arg(long, value_parser = ["passive", "template", "active", "access"])]
+    #[arg(long, value_parser = ["passive", "template", "active", "access", "sequencer"])]
     source: Option<String>,
 }
 
@@ -1080,6 +1086,10 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
     let cli = match cli.command {
         Command::Decode(a) => return codec_cmd(a, oxytalon_codec::Dir::Decode, out),
         Command::Encode(a) => return codec_cmd(a, oxytalon_codec::Dir::Encode, out),
+        Command::Sequencer(cmd) if cmd.is_local() => {
+            sequencer::analyze_local(cmd, out)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         _ => cli,
     };
     if cli.remote.is_some() && cli.oneshot {
@@ -1114,6 +1124,9 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
     fuzz::wait_in_oneshot(&mut cli.command);
     if let Command::Templates(t) = &mut cli.command {
         templates::wait_in_oneshot(t);
+    }
+    if let Command::Sequencer(cmd) = &mut cli.command {
+        sequencer::wait_in_oneshot(cmd);
     }
     let oneshot = oxytalon_api::in_process(&cli.project, system_scope()).await?;
     let result = dispatch(cli, out, Some(oneshot.client.clone())).await;
@@ -1662,6 +1675,7 @@ waiting for the browser to exit..."
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
         Command::Crawl(cmd) => crawl::crawl(cmd, &mut client().await?, out).await?,
+        Command::Sequencer(cmd) => sequencer::sequencer(cmd, &mut client().await?, out).await?,
         Command::Access(cmd) => access::access(cmd, &mut client().await?, out).await?,
         Command::Import(cmd) => import::import(cmd, &mut client().await?, out).await?,
         Command::Ws(cmd) => ws::ws(cmd, &mut client().await?, out).await?,

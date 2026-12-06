@@ -362,6 +362,32 @@ By default a crawl stays on the seed hosts (`--cross-host` and `--host NAME` wid
 
 In the desktop app, the **Crawler** tab does the same: type seed URLs (or use **Crawl from here…** on a Site map node), set the limits, session profile and options, then **Preview** the plan or **Start crawl**. The crawl's pages appear as they are fetched, with their status, depth and how each was found (seed, link, form, sitemap); click one to open it in History. **Pause**, **Resume** and **Cancel** control a running crawl, **Active scan…** scans every page it fetched (you review the plan first), **Show in History** filters History to them, and **Crawl again…** puts a crawl's settings back in the form.
 
+### Sequencer (token randomness)
+
+The sequencer tests how random the tokens an application issues are: session identifiers, password-reset tokens, CSRF tokens, API keys, anything that must not be guessed. Like Burp Sequencer, it captures many samples and runs statistical tests over them:
+
+- **Character level:** per position, the distinct characters, their Shannon entropy and a chi-square test against an even spread over the token's alphabet (hex, base64, base64url, decimal, base36, base62 or what was observed).
+- **Bit level:** each token becomes bits (4 per hex character, 6 per base64 character; other alphabets are read as one number). Per bit: a monobit test, a transition test between consecutive samples (catches counters and clocks) and a correlation test with the next bit, at the 1% significance level. The bits that pass all three are the **effective entropy**, the headline figure, rated predictable, very poor (< 32 bits), poor (< 64, the OWASP minimum for session ids), reasonable, good or excellent (≥ 112).
+- **Whole sample:** duplicates, values that grow from one sample to the next (counters, with the step), Unix timestamps (also behind a prefix), fixed prefixes and suffixes, the FIPS 140-2 monobit, poker, runs and long-run tests (from 20,000 bits), and how well the bits compress.
+
+A capture is a job like the fuzzer: it sends one request (a flow, a replay session or a raw request) many times through the scope-checked connector and reads the token from a cookie the response sets, a response header, or the body through a regex. By default the request's `Cookie` header is removed so each response issues a new session. Each token is a job result, in the order sent; only the first exchange (and a few without a token, to see why) are kept as flows. When the capture ends the tokens are analysed, and a weak result raises a finding (source `sequencer`, CWE-330) on the endpoint.
+
+```sh
+oxytalon sequencer capture --from-flow 42 --cookie SESSIONID --dry-run     # plan; nothing sent
+oxytalon sequencer capture --from-flow 42 --cookie SESSIONID --samples 1000
+oxytalon sequencer capture --from-flow 57 --header Location --regex 'token=([^&]+)'
+oxytalon sequencer capture --from-flow 63 --body --regex '"csrf":"([^"]+)"' --session-profile lab
+oxytalon sequencer analyze --job 9 --detail          # full report: every position and bit
+oxytalon sequencer tokens 9 > tokens.txt
+oxytalon sequencer analyze tokens.txt                # any tokens, one per line; no project needed
+```
+
+Options: `--samples` (20 to 20,000; default 200 — more samples find subtler patterns), `--rate`, `--concurrency` (tokens keep the order sent), `--keep-cookies`, `--record-all`, `--max-duration`. Over the API: `StartSequencerCapture` and `AnalyzeTokens`; for agents, the MCP tools `sequencer_capture` (one approval; the budget counts every sample) and `sequencer_analyze` (read-only).
+
+In the desktop app, right-click a flow in History and choose **Send to Sequencer**: the **Sequencer** tab opens with that request, lists the cookies its response sets so you can pick the token (or choose a header, or the body with a regex), and **Preview** or **Start capture**. The capture's progress and tokens show as they arrive; when it ends the report appears: the rating and effective bits on a meter, the issues found, a chart per character position and per bit (hover for the figures), the FIPS 140-2 results, compression and ordering. **Analyse tokens** takes pasted tokens instead.
+
+Statistics find patterns, not secrets: a counter run through a keyed hash looks perfectly random. Read a good result as "no pattern found in these samples", and a bad one as a real weakness.
+
 ### Fuzzer and race mode
 
 A fuzz job takes a base request (a replay session, a flow, or a raw request with a target), finds its insertion points, and sends one request per combination of payloads. Points are marked in the bytes (`§value§`; `--marker` changes the markers, `--marker '{{,}}'` for a pair) or found automatically (`--auto`: query, form and JSON values and cookies; `--auto=query,header` to choose, headers included). The marked value is the point's default. HTTP/1.x requests are sent byte for byte with only the payload changed (`--update-content-length` is opt-in); HTTP/2 requests go through the replay HTTP/2 path.
@@ -744,6 +770,8 @@ In the desktop app, right-click the lab's first flow and choose **Add host to wo
 | `crates/codec` | The Decoder: URL, base64, hex, HTML, JS escapes, decompression, JWT and SHA-2, as a chain of steps with smart decode. No I/O. Used by the CLI and the desktop app. |
 | `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
 | `crates/active` | The active scanner, no I/O: insertion points (query, path, form, JSON, XML, multipart, cookies, headers, names) with injection and re-encoding, the `ActiveRule` trait over a `Probe`, the scan policy, comparison, timing and canary helpers, and the rules (ZAP ports by way of brainproxy). The engine sends. |
+| `crates/crawl` | The crawler's decisions, no I/O: URL canonicalisation, link, form, `robots.txt` and sitemap extraction, the frontier and its limits. The engine fetches. |
+| `crates/sequencer` | Token randomness analysis, no I/O: character- and bit-level tests, FIPS 140-2, compression, sequences and duplicates, and token extraction from responses. The engine captures. |
 | `crates/import` | API import, no I/O: OpenAPI 3 and Swagger 2 (JSON or YAML) and HAR files turned into HTTP/1.1 requests with example values from the schema. The engine records them as flows. |
 | `crates/checks` | The Nuclei-format template engine, no I/O: parsing (serde-saphyr) with skip reasons, the DSL, matchers, extractors and request building; requests go out through a `Transport` the engine provides. Adapted from brainproxy. |
 | `crates/oast` | Out-of-band callbacks: the `Oast` trait, the interactsh client (registration, polling, RSA-OAEP and AES-CFB decryption) and the self-hosted HTTP listener. Talks to OAST servers directly, not through the scope-checked connector (they are not targets). |

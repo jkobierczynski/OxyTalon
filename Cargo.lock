@@ -3235,6 +3235,7 @@ dependencies = [
  "oxytalon-model",
  "oxytalon-net",
  "oxytalon-proxy",
+ "oxytalon-sequencer",
  "oxytalon-winsec",
  "rustls",
  "serde",
@@ -3344,6 +3345,7 @@ dependencies = [
  "oxytalon-proxy",
  "oxytalon-replay",
  "oxytalon-scan",
+ "oxytalon-sequencer",
  "oxytalon-session",
  "oxytalon-store",
  "oxytalon-winsec",
@@ -3379,6 +3381,7 @@ dependencies = [
  "oxytalon-core",
  "oxytalon-http",
  "oxytalon-model",
+ "oxytalon-sequencer",
  "serde",
  "serde_json",
  "tempfile",
@@ -3535,6 +3538,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "oxytalon-sequencer"
+version = "0.2.0"
+dependencies = [
+ "flate2",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

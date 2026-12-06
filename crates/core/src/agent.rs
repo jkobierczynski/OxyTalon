@@ -232,6 +232,9 @@ pub enum Action {
     /// Start a crawl. Resolved like other jobs when held: the person
     /// approves the seeds, scope and limits.
     CrawlStart(Box<crate::crawl::CrawlSpec>),
+    /// Start a sequencer capture: send one request many times and analyse
+    /// the tokens it issues. Resolved like `FuzzStart` when held.
+    SequencerCapture(Box<crate::sequencer::CaptureSpec>),
     /// Start an active scan. The budget counts the estimated requests; the
     /// approval shows the targets, policy and estimate, and flags when the
     /// policy includes intrusive rules (the agent must opt in to those).
@@ -290,6 +293,7 @@ impl Action {
             | Action::RaceStart(_)
             | Action::ActiveScanStart(_)
             | Action::CrawlStart(_)
+            | Action::SequencerCapture(_)
             | Action::AccessScan(_)
             | Action::HorizontalScan(_)
             | Action::VerticalScan(_)
@@ -321,6 +325,7 @@ impl Action {
             Action::RaceStart(_) => "race.start",
             Action::ActiveScanStart(_) => "active.start",
             Action::CrawlStart(_) => "crawl.start",
+            Action::SequencerCapture(_) => "sequencer.start",
             Action::AccessScan(_) => "access.scan",
             Action::HorizontalScan(_) => "access.horizontal",
             Action::VerticalScan(_) => "access.vertical",
@@ -804,6 +809,14 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::SequencerCapture(spec) => {
+                let (target, request) = self.resolve_job_source(&spec.source)?;
+                spec.source = JobSource::Resolved { target, request };
+                let planned = u64::from(spec.samples);
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
             Action::AccessScan(spec) => {
                 // One baseline send plus one per test profile, for each flow.
                 let per_flow = spec.profiles.len() as u64 + 1;
@@ -920,6 +933,7 @@ impl Engine {
             Action::RaceStart(spec) => spec.session.as_ref(),
             Action::ActiveScanStart(spec) => spec.session.as_ref(),
             Action::CrawlStart(spec) => spec.session.as_ref(),
+            Action::SequencerCapture(spec) => spec.session.as_ref(),
             Action::WsReplay(spec) => spec.session.as_ref(),
             _ => None,
         };
@@ -1113,6 +1127,17 @@ impl Engine {
                 target = Some(spec.seeds.first().cloned().unwrap_or_default());
                 (
                     preview.message.unwrap_or_else(|| "crawl".into()),
+                    preview.config,
+                )
+            }
+            Action::SequencerCapture(spec) => {
+                let preview = self.preview_capture(actor, spec)?;
+                target = Some(preview.target.clone());
+                request = Some(preview.request.clone());
+                (
+                    preview
+                        .message
+                        .unwrap_or_else(|| "sequencer capture".into()),
                     preview.config,
                 )
             }
@@ -1721,6 +1746,9 @@ impl Engine {
             }
             Action::CrawlStart(spec) => self
                 .start_crawl(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::SequencerCapture(spec) => self
+                .start_capture(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::AccessScan(spec) => self
                 .access_scan(&a, *spec)
