@@ -6,7 +6,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use oxytalon_core::access::{AccessSpec, AccessVerdict};
+use oxytalon_core::access::{
+    AccessSpec, AccessVerdict, HorizontalSpec, IdSwap, VerticalSpec, discover_ids,
+};
 use oxytalon_core::session::{SessionChange, SessionRule, SessionRuleKind};
 use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
@@ -82,6 +84,76 @@ async fn origin() -> u16 {
     port
 }
 
+/// An origin for the horizontal and vertical checks:
+/// - `GET /api/orders/{id}`: served to any signed-in identity (broken; the id
+///   is never checked against the caller).
+/// - `GET /api/notes/{id}`: served only to `role=admin` (enforced).
+/// - `GET /admin`: only to `role=admin`, but `POST /admin` serves the same
+///   body to anyone (the method is not checked; broken).
+async fn idor_origin() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let line = head.lines().next().unwrap_or("").to_string();
+                let mut parts = line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                let r = role(&head);
+                let id = path.rsplit('/').next().unwrap_or("").to_string();
+                let (status, body) = if path.starts_with("/api/orders/") {
+                    if r.is_empty() {
+                        (403, "sign in".to_string())
+                    } else {
+                        // Broken: the object is served whatever the id, to
+                        // whoever asks, as long as they have a session.
+                        (
+                            200,
+                            format!("order {id}: item 7, total 42.00, buyer listed"),
+                        )
+                    }
+                } else if path.starts_with("/api/notes/") {
+                    if r == "admin" {
+                        (200, "note: internal passwords rotate nightly".to_string())
+                    } else {
+                        (403, "Forbidden".to_string())
+                    }
+                } else if path == "/admin" {
+                    if method == "POST" {
+                        // Broken: same resource over the unchecked verb.
+                        (
+                            200,
+                            "admin panel metrics: 42 sessions, 3 alerts".to_string(),
+                        )
+                    } else if r == "admin" {
+                        (
+                            200,
+                            "admin panel metrics: 42 sessions, 3 alerts".to_string(),
+                        )
+                    } else {
+                        (403, "Forbidden".to_string())
+                    }
+                } else {
+                    (404, "not found".to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    port
+}
+
 fn engine(dir: &Path, port: u16) -> Arc<Engine> {
     drop(Store::create(dir).unwrap());
     let e = Engine::open(
@@ -99,9 +171,14 @@ fn engine(dir: &Path, port: u16) -> Arc<Engine> {
     e
 }
 
-/// Record an admin `GET path` flow (the privileged identity's request).
+/// Record a `GET path` flow with the admin role cookie.
 fn record(e: &Engine, port: u16, path: &str) -> i64 {
-    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: role=admin\r\n\r\n");
+    record_as(e, port, "GET", path, "role=admin")
+}
+
+/// Record a flow with an explicit method and Cookie header.
+fn record_as(e: &Engine, port: u16, method: &str, path: &str, cookie: &str) -> i64 {
+    let req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookie}\r\n\r\n");
     e.record_flow(NewFlow {
         origin: Origin::Proxy,
         scheme: Scheme::Http,
@@ -109,7 +186,7 @@ fn record(e: &Engine, port: u16, path: &str) -> i64 {
         port,
         ip: None,
         http_version: HttpVersion::Http11,
-        method: "GET".into(),
+        method: method.into(),
         target: path.into(),
         request: CapturedMessage {
             head: req.into_bytes(),
@@ -308,4 +385,179 @@ fn strip_credentials_removes_only_credential_headers() {
     assert_eq!(text, ":method: GET\r\n:path: /\r\n\r\n");
     let plain = b"GET / HTTP/1.1\r\nHost: h\r\n\r\n";
     assert_eq!(strip_credentials(plain), plain.to_vec());
+}
+
+/// A "user" profile (role cookie rewritten to `user`), as the existing tests use.
+fn user_profile(e: &Engine) {
+    e.change_session(&me(), "user", SessionChange::Create)
+        .unwrap();
+    e.change_session(
+        &me(),
+        "user",
+        SessionChange::SetVariable {
+            name: "role".into(),
+            value: Some("user".into()),
+        },
+    )
+    .unwrap();
+    e.change_session(
+        &me(),
+        "user",
+        SessionChange::AddRule(
+            SessionRule::parse_spec(SessionRuleKind::Inject, "role=cookie:role").unwrap(),
+        ),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_horizontal_swap_replays_other_identities_object_ids() {
+    let port = idor_origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    user_profile(&e);
+
+    // Each identity's own request, mined for the other's ids.
+    let admins_order = record(&e, port, "/api/orders/101");
+    let users_order = record_as(&e, port, "GET", "/api/orders/202", "role=user");
+    let admins_note = record(&e, port, "/api/notes/404");
+    let users_note = record_as(&e, port, "GET", "/api/notes/505", "role=user");
+
+    // Sanity: the discovery sees the path id in both requests.
+    let ids = discover_ids(b"GET /api/orders/101 HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    assert_eq!(ids[0].value, "101");
+
+    let report = e
+        .horizontal_scan(
+            &me(),
+            HorizontalSpec {
+                flow_id: admins_order,
+                swaps: vec![IdSwap {
+                    profile: "user".into(),
+                    source_flows: vec![users_order],
+                }],
+                similarity: 0.5,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.findings, 1, "{:#?}", report.comparisons);
+    let c = &report.comparisons[0];
+    assert_eq!(c.slot, "path segment 3");
+    assert_eq!(c.was, "101");
+    assert_eq!(c.with, "202");
+    assert!(
+        matches!(c.verdict, AccessVerdict::SameResource { .. }),
+        "{:?}",
+        c.verdict
+    );
+
+    // The enforced route: swapping the same id there is stopped.
+    let safe = e
+        .horizontal_scan(
+            &me(),
+            HorizontalSpec {
+                flow_id: admins_note,
+                swaps: vec![IdSwap {
+                    profile: "user".into(),
+                    source_flows: vec![users_note],
+                }],
+                similarity: 0.0,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(safe.findings, 0, "{:#?}", safe.comparisons);
+    assert_eq!(safe.comparisons[0].verdict, AccessVerdict::Enforced);
+
+    // The finding is recorded with the identity that received the object.
+    let found = e
+        .findings(&FindingFilter {
+            source: Some(oxytalon_store::SOURCE_ACCESS.into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].check_id, "access/horizontal-idor");
+    assert_eq!(found[0].param.as_deref(), Some("user"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vertical_check_flags_an_unchecked_method_for_a_lower_identity() {
+    let port = idor_origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    user_profile(&e);
+
+    // The admin's GET; the origin serves POST to anyone (the bug).
+    let admin_get = record(&e, port, "/admin");
+
+    let report = e
+        .vertical_scan(
+            &me(),
+            VerticalSpec {
+                flow_id: admin_get,
+                profiles: vec!["user".into()],
+                methods: vec!["POST".into()],
+                similarity: 0.0,
+            },
+        )
+        .await
+        .unwrap();
+
+    // The route itself is enforced for the user; the verb swap is not.
+    assert_eq!(report.comparisons.len(), 2, "{:#?}", report.comparisons);
+    let route = report
+        .comparisons
+        .iter()
+        .find(|c| c.method == "route")
+        .unwrap();
+    assert_eq!(route.verdict, AccessVerdict::Enforced);
+    let swap = report
+        .comparisons
+        .iter()
+        .find(|c| c.method == "POST")
+        .unwrap();
+    assert!(
+        matches!(swap.verdict, AccessVerdict::SameResource { .. }),
+        "{:?}",
+        swap.verdict
+    );
+    assert_eq!(report.findings, 1);
+
+    let found = e
+        .findings(&FindingFilter {
+            source: Some(oxytalon_store::SOURCE_ACCESS.into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].check_id, "access/vertical-escalation");
+    assert_eq!(found[0].param.as_deref(), Some("user"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_horizontal_scan_without_ids_or_sources_is_an_error() {
+    let port = idor_origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    user_profile(&e);
+    let order = record(&e, port, "/api/orders/101");
+    let err = e
+        .horizontal_scan(
+            &me(),
+            HorizontalSpec {
+                flow_id: order,
+                swaps: vec![IdSwap {
+                    profile: "user".into(),
+                    source_flows: vec![],
+                }],
+                similarity: 0.0,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("no flows"), "{}", err.message);
 }

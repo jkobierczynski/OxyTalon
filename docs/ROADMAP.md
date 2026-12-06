@@ -49,8 +49,8 @@ No new dependencies: the frame codec is ours, and permessage-deflate uses `flate
 ### 2. Identity matrix (extends access-control comparison)
 - **MCP tool and desktop dialog** for `access run`. The feature currently ships with CLI and gRPC only.
 - **Matrix view:** flows × identities with verdicts, including a built-in "unauthenticated" identity. *The built-in identity is done: `access run --profile unauthenticated` (MCP, desktop and gRPC likewise — it is just a profile name) replays each request with no session and its `Cookie` and `Authorization` headers stripped; the matrix view itself is next.*
-- **Horizontal IDOR:** discover object ids in each identity's own traffic (path segments, query, JSON), then swap them across identities and compare.
-- **Vertical checks:** method and verb swaps, and admin routes replayed as a lower role. Evidence records which identity sent each request.
+- **Horizontal IDOR:** discover object ids in each identity's own traffic (path segments, query, JSON), then swap them across identities and compare. *Done: `oxytalon access horizontal FLOW --swap PROFILE=FLOW[,FLOW…]` and API `RunHorizontalScan` — the request's id slots are discovered (path segments, query parameters and JSON fields shaped like ids), each is swapped for the other identity's id from its own flows, replayed under that identity, and compared to the baseline (`access/horizontal-idor` findings).*
+- **Vertical checks:** method and verb swaps, and admin routes replayed as a lower role. Evidence records which identity sent each request. *Done: `oxytalon access vertical FLOW --profile P… [--methods M,…]` and API `RunVerticalScan` — the route is replayed as each lower identity as-is, then with each other verb (GET, POST, PUT, PATCH, DELETE by default); a served reply raises `access/vertical-escalation`.*
 - Later: JWT, OAuth and OIDC-aware sessions, refresh tokens, request signing (HMAC, SigV4).
 
 ### 3. API-first testing

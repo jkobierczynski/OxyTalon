@@ -240,6 +240,12 @@ pub enum Action {
     /// A Send-class action: its cost is one request per flow per identity
     /// (plus the baseline).
     AccessScan(Box<crate::access::AccessSpec>),
+    /// Start a horizontal IDOR check: replay one request as other identities
+    /// with their own object ids in its slots. Resolved like `AccessScan`.
+    HorizontalScan(Box<crate::access::HorizontalSpec>),
+    /// Start a vertical privilege check: replay one request as lower
+    /// identities, as-is and with other verbs.
+    VerticalScan(Box<crate::access::VerticalSpec>),
     /// Open a new WebSocket connection from a stored handshake and send
     /// messages on it. When planned, the handshake is resolved: the
     /// approved replay sends what the person saw.
@@ -285,6 +291,8 @@ impl Action {
             | Action::ActiveScanStart(_)
             | Action::CrawlStart(_)
             | Action::AccessScan(_)
+            | Action::HorizontalScan(_)
+            | Action::VerticalScan(_)
             | Action::WsReplay(_)
             | Action::TemplateScanStart(_)
             | Action::SessionMacroRun { .. } => ActionClass::Send,
@@ -314,6 +322,8 @@ impl Action {
             Action::ActiveScanStart(_) => "active.start",
             Action::CrawlStart(_) => "crawl.start",
             Action::AccessScan(_) => "access.scan",
+            Action::HorizontalScan(_) => "access.horizontal",
+            Action::VerticalScan(_) => "access.vertical",
             Action::WsReplay(_) => "ws.replay",
             Action::TemplateScanStart(_) => "template_scan.start",
             Action::JobControl {
@@ -358,6 +368,10 @@ pub enum Outcome {
     MacroRun(Box<MacroRun>),
     /// An access-control comparison report.
     Access(Box<crate::access::AccessReport>),
+    /// A horizontal IDOR report.
+    Horizontal(Box<crate::access::HorizontalReport>),
+    /// A vertical privilege report.
+    Vertical(Box<crate::access::VerticalReport>),
     WsReplayed(Box<crate::ws::WsReplayResult>),
 }
 
@@ -795,6 +809,24 @@ impl Engine {
                 let per_flow = spec.profiles.len() as u64 + 1;
                 (spec.flows.len() as u64).saturating_mul(per_flow)
             }
+            Action::HorizontalScan(spec) => {
+                // One baseline plus one replay per candidate id; ids are only
+                // known once the scan runs, so estimate per source flow.
+                1 + spec
+                    .swaps
+                    .iter()
+                    .map(|s| s.source_flows.len() as u64)
+                    .sum::<u64>()
+            }
+            Action::VerticalScan(spec) => {
+                // One baseline, the route as each identity, and the verb swaps.
+                let methods = if spec.methods.is_empty() {
+                    4
+                } else {
+                    spec.methods.len().saturating_sub(1) as u64
+                };
+                1 + spec.profiles.len() as u64 * (1 + methods.max(1))
+            }
             Action::WsReplay(spec) => {
                 let (_, handshake) = self.ws_replay_source(spec)?;
                 spec.handshake = Some(handshake);
@@ -1082,6 +1114,59 @@ impl Engine {
                 (
                     preview.message.unwrap_or_else(|| "crawl".into()),
                     preview.config,
+                )
+            }
+            Action::HorizontalScan(spec) => {
+                if let Ok((t, req, _, _)) =
+                    self.replay_source(crate::replay::ReplaySource::Flow(spec.flow_id))
+                {
+                    target = Some(format!(
+                        "{}://{}:{} {}",
+                        t.scheme.as_str(),
+                        t.host,
+                        t.port,
+                        t.http_version.as_str()
+                    ));
+                    request = Some(req);
+                }
+                (
+                    format!(
+                        "horizontal IDOR check: flow {} replayed as {} other identit(y/ies) with their own ids",
+                        spec.flow_id,
+                        spec.swaps.len()
+                    ),
+                    serde_json::json!({
+                        "flow": spec.flow_id,
+                        "swaps": spec.swaps,
+                        "similarity": spec.similarity,
+                    }),
+                )
+            }
+            Action::VerticalScan(spec) => {
+                if let Ok((t, req, _, _)) =
+                    self.replay_source(crate::replay::ReplaySource::Flow(spec.flow_id))
+                {
+                    target = Some(format!(
+                        "{}://{}:{} {}",
+                        t.scheme.as_str(),
+                        t.host,
+                        t.port,
+                        t.http_version.as_str()
+                    ));
+                    request = Some(req);
+                }
+                (
+                    format!(
+                        "vertical privilege check: flow {} replayed as {} lower identit(y/ies), as-is and with other methods",
+                        spec.flow_id,
+                        spec.profiles.len()
+                    ),
+                    serde_json::json!({
+                        "flow": spec.flow_id,
+                        "profiles": spec.profiles,
+                        "methods": spec.methods,
+                        "similarity": spec.similarity,
+                    }),
                 )
             }
             Action::WsReplay(spec) => {
@@ -1641,6 +1726,14 @@ impl Engine {
                 .access_scan(&a, *spec)
                 .await
                 .map(|r| Outcome::Access(Box::new(r))),
+            Action::HorizontalScan(spec) => self
+                .horizontal_scan(&a, *spec)
+                .await
+                .map(|r| Outcome::Horizontal(Box::new(r))),
+            Action::VerticalScan(spec) => self
+                .vertical_scan(&a, *spec)
+                .await
+                .map(|r| Outcome::Vertical(Box::new(r))),
             Action::WsReplay(spec) => self
                 .ws_replay(&a, *spec)
                 .await

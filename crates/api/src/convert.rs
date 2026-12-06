@@ -1755,6 +1755,98 @@ pub fn oast_interaction_to_pb(i: oxytalon_core::oast::Interaction) -> pb::OastIn
     }
 }
 
+pub fn horizontal_spec_from_pb(
+    r: pb::RunHorizontalScanRequest,
+) -> oxytalon_core::access::HorizontalSpec {
+    oxytalon_core::access::HorizontalSpec {
+        flow_id: r.flow,
+        swaps: r
+            .swaps
+            .into_iter()
+            .map(|s| oxytalon_core::access::IdSwap {
+                profile: s.profile,
+                source_flows: s.source_flows,
+            })
+            .collect(),
+        similarity: r.similarity,
+    }
+}
+
+pub fn horizontal_report_to_pb(
+    report: oxytalon_core::access::HorizontalReport,
+) -> pb::HorizontalScanReply {
+    let comparisons = report
+        .comparisons
+        .into_iter()
+        .map(|c| {
+            let (verdict, similarity) = verdict_pb(&c.verdict);
+            pb::HorizontalComparison {
+                flow_id: c.flow_id,
+                profile: c.profile,
+                slot: c.slot,
+                was: c.was,
+                with: c.with,
+                verdict: verdict.to_string(),
+                similarity,
+                baseline_status: u32::from(c.baseline_status),
+                test_status: c.test_status.map_or(0, u32::from),
+                test_flow_id: c.test_flow_id,
+            }
+        })
+        .collect();
+    pb::HorizontalScanReply {
+        comparisons,
+        findings: report.findings,
+    }
+}
+
+pub fn vertical_spec_from_pb(r: pb::RunVerticalScanRequest) -> oxytalon_core::access::VerticalSpec {
+    oxytalon_core::access::VerticalSpec {
+        flow_id: r.flow,
+        profiles: r.profiles,
+        methods: r.methods,
+        similarity: r.similarity,
+    }
+}
+
+pub fn vertical_report_to_pb(
+    report: oxytalon_core::access::VerticalReport,
+) -> pb::VerticalScanReply {
+    let comparisons = report
+        .comparisons
+        .into_iter()
+        .map(|c| {
+            let (verdict, similarity) = verdict_pb(&c.verdict);
+            pb::VerticalComparison {
+                flow_id: c.flow_id,
+                profile: c.profile,
+                method: c.method,
+                verdict: verdict.to_string(),
+                similarity,
+                baseline_status: u32::from(c.baseline_status),
+                test_status: c.test_status.map_or(0, u32::from),
+                test_flow_id: c.test_flow_id,
+            }
+        })
+        .collect();
+    pb::VerticalScanReply {
+        comparisons,
+        findings: report.findings,
+    }
+}
+
+/// A verdict as the wire string and its similarity, if it carries one.
+pub fn verdict_pb(v: &oxytalon_core::access::AccessVerdict) -> (&'static str, f64) {
+    use oxytalon_core::access::AccessVerdict;
+    match v {
+        AccessVerdict::SameResource { similarity } => ("same_resource", *similarity),
+        AccessVerdict::Enforced => ("enforced", 0.0),
+        AccessVerdict::Different { similarity } => ("different", *similarity),
+        AccessVerdict::BaselineNotProtected => ("baseline_not_protected", 0.0),
+        AccessVerdict::TestError => ("test_error", 0.0),
+    }
+}
+
 pub fn access_spec_from_pb(r: pb::RunAccessScanRequest) -> oxytalon_core::access::AccessSpec {
     oxytalon_core::access::AccessSpec {
         flows: r.flows,
