@@ -162,6 +162,8 @@ service OxyTalon {
   // flow per profile (plus a baseline); findings are recorded. Audited as
   // `access.scan`.
   rpc RunAccessScan(RunAccessScanRequest) returns (AccessScanReply);
+  rpc RunHorizontalScan(RunHorizontalScanRequest) returns (HorizontalScanReply);
+  rpc RunVerticalScan(RunVerticalScanRequest) returns (VerticalScanReply);
   // The active-scan rules and how the project's default policy runs each.
   rpc ListActiveRules(ListActiveRulesRequest) returns (ListActiveRulesReply);
   // The project's default active-scan policy.
@@ -683,6 +685,70 @@ message AccessComparison {
   uint32 test_status = 6;
   // The recorded replay flow, when one was recorded.
   optional int64 test_flow_id = 7;
+}
+message RunHorizontalScanRequest {
+  // The flow whose request is tested.
+  int64 flow = 1;
+  // One per test identity: whose ids to try, taken from that identity's own
+  // flows.
+  repeated IdSwap swaps = 2;
+  // Body similarity at or above which two 2xx replies are the same resource
+  // (0 uses the default, 0.90).
+  double similarity = 3;
+}
+message IdSwap {
+  // Session profile to replay under (`unauthenticated` is the built-in
+  // anonymous identity).
+  string profile = 1;
+  // Flows captured with that identity; their requests are mined for ids.
+  repeated int64 source_flows = 2;
+}
+message HorizontalScanReply {
+  repeated HorizontalComparison comparisons = 1;
+  // New IDOR findings raised.
+  uint64 findings = 2;
+}
+message HorizontalComparison {
+  int64 flow_id = 1;
+  string profile = 2;
+  // Where the id sits ("path segment 3", "query user_id", "body order.id").
+  string slot = 3;
+  // The request's own id.
+  string was = 4;
+  // The other identity's id put in its place.
+  string with = 5;
+  // Verdict, as in AccessComparison.
+  string verdict = 6;
+  double similarity = 7;
+  uint32 baseline_status = 8;
+  uint32 test_status = 9;
+  optional int64 test_flow_id = 10;
+}
+message RunVerticalScanRequest {
+  // The flow whose request is tested.
+  int64 flow = 1;
+  // Lower-privilege identities to replay as.
+  repeated string profiles = 2;
+  // Methods to swap to; the request's own method is skipped. Empty tries
+  // GET, POST, PUT, PATCH and DELETE.
+  repeated string methods = 3;
+  double similarity = 4;
+}
+message VerticalScanReply {
+  repeated VerticalComparison comparisons = 1;
+  // New vertical-escalation findings raised.
+  uint64 findings = 2;
+}
+message VerticalComparison {
+  int64 flow_id = 1;
+  string profile = 2;
+  // The method used ("route" for the unmodified replay).
+  string method = 3;
+  string verdict = 4;
+  double similarity = 5;
+  uint32 baseline_status = 6;
+  uint32 test_status = 7;
+  optional int64 test_flow_id = 8;
 }
 message ListActiveRulesRequest {}
 message ListActiveRulesReply { repeated ActiveRuleInfo rules = 1; }
