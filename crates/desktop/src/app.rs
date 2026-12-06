@@ -71,10 +71,57 @@ impl View {
     }
 }
 
+/// A view mode of a History detail pane. `Render` is response-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Request,
-    Response,
+enum DetailMode {
+    Pretty,
+    Raw,
+    Hex,
+    Render,
+}
+
+impl DetailMode {
+    /// The tabs a pane offers: the response also has Render.
+    fn for_side(response: bool) -> &'static [DetailMode] {
+        if response {
+            &[
+                DetailMode::Pretty,
+                DetailMode::Raw,
+                DetailMode::Hex,
+                DetailMode::Render,
+            ]
+        } else {
+            &[DetailMode::Pretty, DetailMode::Raw, DetailMode::Hex]
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            DetailMode::Pretty => "Pretty",
+            DetailMode::Raw => "Raw",
+            DetailMode::Hex => "Hex",
+            DetailMode::Render => "Render",
+        }
+    }
+}
+
+/// One side (request or response) of the History detail view.
+struct DetailPane {
+    mode: DetailMode,
+    original: bool,
+    view: ByteEditor,
+    key: Option<(bool, u64)>,
+}
+
+impl DetailPane {
+    fn new(salt: &'static str) -> Self {
+        Self {
+            mode: DetailMode::Pretty,
+            original: false,
+            view: ByteEditor::new(salt, true).with_decoder_button(),
+            key: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,14 +261,13 @@ pub struct App {
     resize_from: f32,
     selected_flow: Option<i64>,
     detail: Option<pb::Flow>,
-    detail_side: Side,
-    detail_original: bool,
-    /// Show bodies decoded (chunked framing and content codings undone).
-    detail_decoded: bool,
+    /// The History detail: request and response side by side, each with its
+    /// own view mode, original/sent toggle and key.
+    detail_req: DetailPane,
+    detail_resp: DetailPane,
     detail_offset: u64,
-    detail_view: ByteEditor,
     /// What the detail view currently shows, to reload it when this changes.
-    detail_key: Option<(i64, Side, bool, bool, u64)>,
+    detail_key: Option<(i64, u64)>,
     scroll_to_selected: bool,
     /// Widths of the top bar's tabs and status, from the last one-row frame.
     top_widths: (f32, f32),
@@ -311,11 +357,9 @@ impl App {
             resize_from: 0.0,
             selected_flow: None,
             detail: None,
-            detail_side: Side::Request,
-            detail_original: false,
-            detail_decoded: false,
+            detail_req: DetailPane::new("detail-req"),
+            detail_resp: DetailPane::new("detail-resp"),
             detail_offset: 0,
-            detail_view: ByteEditor::new("detail", true).with_decoder_button(),
             detail_key: None,
             scroll_to_selected: false,
             top_widths: (0.0, 0.0),
@@ -429,6 +473,8 @@ impl App {
         self.selected_flow = None;
         self.detail = None;
         self.detail_key = None;
+        self.detail_req = DetailPane::new("detail-req");
+        self.detail_resp = DetailPane::new("detail-resp");
         self.queue = InterceptQueue::default();
         self.held_selected = None;
         self.held_item = None;
@@ -591,7 +637,8 @@ impl App {
             Reply::Flow(FlowPurpose::Detail, f) => {
                 if Some(f.id) == self.selected_flow {
                     if f.original_request.is_none() && f.original_response.is_none() {
-                        self.detail_original = false;
+                        self.detail_req.original = false;
+                        self.detail_resp.original = false;
                     }
                     self.detail = Some(*f);
                     self.detail_key = None;
@@ -804,6 +851,8 @@ impl App {
             self.detail = None;
             self.detail_key = None;
             self.detail_offset = 0;
+            self.detail_req.key = None;
+            self.detail_resp.key = None;
             self.backend
                 .get_flow(id, 0, VIEW_BYTES, FlowPurpose::Detail);
         }
@@ -1894,105 +1943,42 @@ impl App {
             let port = u16::try_from(f.port).unwrap_or(0);
             self.scope_actions(ui, &f.host, port);
         }
-        let has_orig = f.original_request.is_some() || f.original_response.is_some();
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.detail_side, Side::Request, "Request");
-            ui.selectable_value(&mut self.detail_side, Side::Response, "Response");
-            if has_orig {
-                ui.separator();
-                ui.selectable_value(&mut self.detail_original, false, "Sent");
-                ui.selectable_value(&mut self.detail_original, true, "Original");
-                ui.label(RichText::new("a hook changed this flow").weak());
-            }
-            ui.separator();
-            ui.toggle_value(&mut self.detail_decoded, "Decoded")
-                .on_hover_text("Show the body with chunked framing and content codings (gzip, deflate, br, zstd) undone. The stored bytes are not changed.");
-        });
-        let msg = match (self.detail_side, self.detail_original) {
-            (Side::Request, false) => Some(f.request.clone().unwrap_or_default()),
-            (Side::Request, true) => f.original_request.clone().or(f.request.clone()),
-            (Side::Response, false) => f.response.clone(),
-            (Side::Response, true) => f.original_response.clone().or(f.response.clone()),
-        };
-        let unchanged_note = match (self.detail_side, self.detail_original) {
-            (Side::Request, true) if f.original_request.is_none() => {
-                Some("the request was not changed")
-            }
-            (Side::Response, true) if f.original_response.is_none() => {
-                Some("the response was not changed")
-            }
-            _ => None,
-        };
-        let Some(m) = msg else {
-            ui.label(RichText::new("No response.").weak());
-            return;
-        };
-        if let Some(n) = unchanged_note {
-            ui.label(RichText::new(n).weak());
-        }
-        let m = if self.detail_decoded {
-            if let Some(d) = &m.decoding {
-                ui.label(RichText::new(decoding_label(d)).color(if d.complete {
-                    ui.visuals().weak_text_color()
-                } else {
-                    AMBER
-                }));
-            }
-            decoded_message(m)
-        } else {
-            m
-        };
-        let mut nav = None;
-        for (name, p) in [("head", &m.head), ("body", &m.body)] {
-            if let Some(p) = p
-                && (p.truncated || p.offset > 0)
+
+        // Request | Response, side by side, each with its own view.
+        ui.columns(2, |columns| {
+            let mut nav = None;
             {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "⚠ {name} truncated by the API: showing bytes {}..{} of {}",
-                            p.offset,
-                            p.offset + p.data.len() as u64,
-                            p.total_len
-                        ))
-                        .color(AMBER)
-                        .strong(),
-                    );
-                    if p.offset > 0 && ui.button("◀ previous").clicked() {
-                        nav = Some(self.detail_offset.saturating_sub(VIEW_BYTES as u64));
-                    }
-                    if p.truncated && ui.button("next ▶").clicked() {
-                        nav = Some(self.detail_offset + VIEW_BYTES as u64);
-                    }
-                });
+                let Self {
+                    detail_req,
+                    detail_resp,
+                    detail_offset,
+                    backend,
+                    ..
+                } = self;
+                detail_pane(
+                    &mut columns[0],
+                    detail_req,
+                    "Request",
+                    &f,
+                    false,
+                    *detail_offset,
+                    &mut nav,
+                );
+                detail_pane(
+                    &mut columns[1],
+                    detail_resp,
+                    "Response",
+                    &f,
+                    true,
+                    *detail_offset,
+                    &mut nav,
+                );
+                if let Some(off) = nav {
+                    *detail_offset = off;
+                    backend.get_flow(f.id, off, VIEW_BYTES, FlowPurpose::Detail);
+                }
             }
-        }
-        if m.body_capture_truncated {
-            ui.label(
-                RichText::new(
-                    "⚠ the body was cut when it was captured: the stored body is incomplete",
-                )
-                .color(AMBER)
-                .strong(),
-            );
-        }
-        if let Some(off) = nav {
-            self.detail_offset = off;
-            self.backend
-                .get_flow(f.id, off, VIEW_BYTES, FlowPurpose::Detail);
-        }
-        let key = (
-            f.id,
-            self.detail_side,
-            self.detail_original,
-            self.detail_decoded,
-            self.detail_offset,
-        );
-        if self.detail_key != Some(key) {
-            self.detail_view.set(message_bytes(&m));
-            self.detail_key = Some(key);
-        }
-        self.detail_view.show(ui);
+        });
     }
 
     // ---- Intercept view -------------------------------------------------
@@ -2570,6 +2556,243 @@ fn rule_text(r: &pb::Rule) -> String {
 }
 
 /// Head then body, as shown in the exact-bytes view.
+/// One side (request or response) of the History detail: view tabs,
+/// sent/original, and the content as pretty text, raw bytes, hex dump or
+/// (responses) rendered HTML. Read-only; edits happen in Replay. `offset` is
+/// the shared capture window; the pane's navigation feeds back through
+/// `nav`.
+fn detail_pane(
+    ui: &mut egui::Ui,
+    pane: &mut DetailPane,
+    title: &str,
+    f: &pb::Flow,
+    response: bool,
+    offset: u64,
+    nav: &mut Option<u64>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(title);
+        ui.separator();
+        for m in DetailMode::for_side(response) {
+            ui.selectable_value(&mut pane.mode, *m, m.label());
+        }
+        ui.separator();
+        ui.selectable_value(&mut pane.original, false, "Sent");
+        ui.selectable_value(&mut pane.original, true, "Original");
+    });
+    let msg = match (response, pane.original) {
+        (false, false) => f.request.clone(),
+        (false, true) => f.original_request.clone().or_else(|| f.request.clone()),
+        (true, false) => f.response.clone(),
+        (true, true) => f.original_response.clone().or_else(|| f.response.clone()),
+    };
+    let Some(mut m) = msg else {
+        ui.label(
+            RichText::new(if response {
+                "No response."
+            } else {
+                "No request."
+            })
+            .weak(),
+        );
+        pane.key = None;
+        return;
+    };
+    if pane.original {
+        let unchanged = if response {
+            f.original_response.is_none()
+        } else {
+            f.original_request.is_none()
+        };
+        if unchanged {
+            ui.label(RichText::new("a hook did not change this side").weak());
+        }
+    }
+    let truncated = [m.head.as_ref(), m.body.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|p| p.truncated || p.offset > 0);
+    if m.body_capture_truncated {
+        ui.label(
+            RichText::new("⚠ the body was cut when it was captured: the stored body is incomplete")
+                .color(AMBER)
+                .strong(),
+        );
+    }
+    if pane.mode == DetailMode::Pretty
+        && let Some(d) = &m.decoding
+    {
+        ui.label(RichText::new(decoding_label(d)).color(if d.complete {
+            ui.visuals().weak_text_color()
+        } else {
+            AMBER
+        }));
+    }
+    let key = (pane.original, offset);
+    if pane.key != Some(key) {
+        pane.view.set(pane_bytes(&mut m, pane.mode));
+        pane.key = Some(key);
+    }
+    match pane.mode {
+        DetailMode::Render => {
+            if let Some(b) = &m.body {
+                render_html(ui, &b.data);
+            }
+        }
+        DetailMode::Hex => {
+            let text = hexdump(pane.view.bytes());
+            egui::ScrollArea::vertical()
+                .id_salt(format!("hex-{}", pane.view.salt()))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new(text).monospace());
+                });
+        }
+        _ => {
+            pane.view.show(ui);
+        }
+    }
+    if truncated && pane.mode != DetailMode::Render {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "⚠ showing bytes {offset}..{} (window {VIEW_BYTES})",
+                    offset + VIEW_BYTES as u64
+                ))
+                .color(AMBER),
+            );
+            if ui.button("◀ previous").clicked() {
+                *nav = Some(offset.saturating_sub(VIEW_BYTES as u64));
+            }
+            if ui.button("next ▶").clicked() {
+                *nav = Some(offset + VIEW_BYTES as u64);
+            }
+        });
+    }
+}
+
+/// The bytes a detail pane shows in its current mode. `Pretty` is the
+/// decoded message with a JSON body pretty-printed; `Raw` and `Hex` show the
+/// stored bytes.
+fn pane_bytes(m: &mut pb::FlowMessage, mode: DetailMode) -> Vec<u8> {
+    match mode {
+        DetailMode::Pretty => {
+            let decoded = decoded_message(std::mem::take(m));
+            *m = decoded;
+            let mut bytes = message_bytes(m);
+            if let Some(pretty) = pretty_json(&bytes) {
+                bytes = pretty.into_bytes();
+            }
+            bytes
+        }
+        _ => message_bytes(m),
+    }
+}
+
+/// A JSON body, pretty-printed; `None` when the bytes are not JSON.
+fn pretty_json(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed = text.trim();
+    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    serde_json::to_string_pretty(&v).ok()
+}
+
+/// Classic hex dump: offset, hex pairs, printable ASCII column.
+fn hexdump(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for (line, chunk) in bytes.chunks(16).enumerate() {
+        out.push_str(&format!("{:08x}  ", line * 16));
+        for b in chunk {
+            out.push_str(&format!("{b:02x} "));
+        }
+        for _ in chunk.len()..16 {
+            out.push_str("   ");
+        }
+        out.push(' ');
+        for b in chunk {
+            out.push(crate::bytes::byte_to_char(*b));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Readable text of an HTML body: script and style blocks dropped, tags
+/// turned into line breaks, entities decoded. A preview, not a browser.
+fn html_text(bytes: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(bytes);
+    // Drop script and style blocks first, case-insensitively.
+    let mut work = raw.into_owned();
+    for tag in ["script", "style"] {
+        while let Some(i) = work.to_ascii_lowercase().find(&format!("<{tag}")) {
+            let Some(close_rel) = work[i..].to_ascii_lowercase().find(&format!("</{tag}")) else {
+                break;
+            };
+            let after = i + close_rel;
+            let end = work[after..]
+                .find('>')
+                .map(|e| after + e + 1)
+                .unwrap_or(work.len());
+            work.replace_range(i..end, "");
+        }
+    }
+    // Strip the remaining tags; a tag end becomes a line break, which keeps
+    // paragraphs, headings and list items readable.
+    let mut text = String::new();
+    let mut tag = false;
+    for c in work.chars() {
+        match c {
+            '<' => tag = true,
+            '>' => {
+                tag = false;
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+            }
+            c if !tag => text.push(c),
+            _ => {}
+        }
+    }
+    // Collapse blank lines and decode a few entities.
+    let mut out = String::new();
+    let mut blank = false;
+    for line in text.lines() {
+        let line = line
+            .trim()
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'");
+        if line.is_empty() {
+            blank = !out.is_empty();
+            continue;
+        }
+        if blank && !out.is_empty() {
+            out.push('\n');
+        }
+        blank = false;
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Rendered HTML preview of a response body.
+fn render_html(ui: &mut egui::Ui, body: &[u8]) {
+    egui::ScrollArea::vertical()
+        .id_salt("render-view")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new(html_text(body)).monospace());
+        });
+}
+
 fn message_bytes(m: &pb::FlowMessage) -> Vec<u8> {
     let mut b = m.head.as_ref().map(|p| p.data.clone()).unwrap_or_default();
     if let Some(p) = &m.body {

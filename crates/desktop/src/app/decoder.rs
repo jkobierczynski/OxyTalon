@@ -249,7 +249,7 @@ impl App {
     pub(super) fn decoder_pickup(&mut self) {
         let picks = [
             (
-                self.detail_view.take_to_decoder(),
+                self.detail_req.view.take_to_decoder(),
                 self.selected_flow.map(Source::Flow),
             ),
             (

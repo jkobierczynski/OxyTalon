@@ -197,6 +197,11 @@ impl ByteEditor {
 
     /// The toolbar line, then the text and hex panes side by side, filling
     /// the available space. Returns true when the bytes changed.
+    /// The editor's id salt (the hex view and per-flow ids key off it).
+    pub fn salt(&self) -> &'static str {
+        self.salt
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
         let before = self.buf.len();
         let mut changed = false;
