@@ -337,6 +337,14 @@ pub enum Reply {
     Import(Box<pb::GetImportReply>),
     /// An import ran (or was previewed, with `dry_run`).
     Imported(Box<pb::ImportApiReply>),
+    /// A crawl's plan (dry run, state "preview") or the started crawl.
+    CrawlStarted(Box<pb::Job>),
+    /// Crawl jobs, newest first.
+    CrawlJobs(Vec<pb::Job>),
+    /// One crawl job (after a poll or a pause, resume or cancel).
+    CrawlJob(Box<pb::Job>),
+    /// The pages one crawl fetched (job id, results in order).
+    CrawlPages(i64, pb::ListJobResultsReply),
     /// A managed browser exited (process id, how it ended or why waiting failed).
     BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
@@ -1018,6 +1026,60 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::Job(Box::new(j)))
+        });
+    }
+
+    pub fn start_crawl(&self, req: pb::StartCrawlRequest) {
+        self.call("StartCrawl", move |mut c| async move {
+            let j = c.start_crawl(req).await?.into_inner();
+            Ok(Reply::CrawlStarted(Box::new(j)))
+        });
+    }
+
+    /// The crawl jobs among the recent jobs.
+    pub fn list_crawl_jobs(&self) {
+        self.call("ListCrawlJobs", |mut c| async move {
+            let r = c.list_jobs(pb::ListJobsRequest { limit: 200 }).await?;
+            let jobs = r
+                .into_inner()
+                .jobs
+                .into_iter()
+                .filter(|j| j.kind == "crawl")
+                .collect();
+            Ok(Reply::CrawlJobs(jobs))
+        });
+    }
+
+    pub fn get_crawl_job(&self, id: i64) {
+        self.call("GetCrawlJob", move |mut c| async move {
+            let j = c.get_job(pb::GetJobRequest { id }).await?.into_inner();
+            Ok(Reply::CrawlJob(Box::new(j)))
+        });
+    }
+
+    /// "pause", "resume" or "cancel" a crawl.
+    pub fn control_crawl(&self, id: i64, op: &'static str) {
+        self.call("ControlCrawl", move |mut c| async move {
+            let j = c
+                .control_job(pb::ControlJobRequest { id, op: op.into() })
+                .await?
+                .into_inner();
+            Ok(Reply::CrawlJob(Box::new(j)))
+        });
+    }
+
+    /// Up to `limit` pages of a crawl, in the order they were fetched.
+    pub fn crawl_pages(&self, job_id: i64, limit: u32) {
+        self.call("CrawlPages", move |mut c| async move {
+            let r = c
+                .list_job_results(pb::ListJobResultsRequest {
+                    job_id,
+                    limit,
+                    ..Default::default()
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::CrawlPages(job_id, r))
         });
     }
 

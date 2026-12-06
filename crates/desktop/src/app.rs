@@ -20,6 +20,7 @@ use crate::theme::Theme;
 
 mod active;
 mod agent;
+mod crawl;
 pub mod decoder;
 mod findings;
 pub mod fuzzer;
@@ -49,6 +50,7 @@ pub enum View {
     Sessions,
     WebSockets,
     Imports,
+    Crawler,
 }
 
 impl View {
@@ -66,6 +68,7 @@ impl View {
             "sessions" => View::Sessions,
             "websockets" | "ws" => View::WebSockets,
             "imports" | "import" => View::Imports,
+            "crawler" | "crawl" => View::Crawler,
             _ => return None,
         })
     }
@@ -342,6 +345,7 @@ pub struct App {
     decoder: decoder::DecoderUi,
     ws: websockets::WsUi,
     imports: imports::ImportsUi,
+    crawl: crawl::CrawlUi,
 }
 
 impl App {
@@ -428,6 +432,7 @@ impl App {
             decoder: decoder::DecoderUi::default(),
             ws: websockets::WsUi::default(),
             imports: imports::ImportsUi::default(),
+            crawl: crawl::CrawlUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -520,6 +525,7 @@ impl App {
         self.profiles = sessions::SessionsUi::default();
         self.ws = websockets::WsUi::default();
         self.imports_reset();
+        self.crawl_reset();
         self.replay_profile.clear();
     }
 
@@ -850,6 +856,10 @@ impl App {
             r @ (Reply::Imports(_) | Reply::Import(_) | Reply::Imported(_)) => {
                 self.imports_reply(r)
             }
+            r @ (Reply::CrawlStarted(_)
+            | Reply::CrawlJobs(_)
+            | Reply::CrawlJob(_)
+            | Reply::CrawlPages(..)) => self.crawl_reply(r),
         }
     }
 
@@ -867,6 +877,9 @@ impl App {
         self.agent_error(op);
         self.scope_error(op, &err);
         self.sessions_error(op);
+        if self.crawl_error(op, &err) {
+            return;
+        }
         if self.templates_error(op, &err) {
             return;
         }
@@ -1175,7 +1188,8 @@ impl App {
             | View::Decoder
             | View::Sessions
             | View::WebSockets
-            | View::Imports => {}
+            | View::Imports
+            | View::Crawler => {}
         }
     }
 
@@ -1254,6 +1268,8 @@ impl App {
             .on_hover_text("WebSocket connections and their messages");
         ui.selectable_value(&mut self.view, View::Imports, "Imports")
             .on_hover_text("Import OpenAPI, Swagger, HAR or Postman files as requests");
+        ui.selectable_value(&mut self.view, View::Crawler, "Crawler")
+            .on_hover_text("Crawl a site from seed URLs; each page becomes a flow");
         ui.separator();
         ui.menu_button("Theme", |ui| {
             // Grouped light to dark: the built-ins, the neutral greys, the
@@ -3159,6 +3175,7 @@ impl eframe::App for App {
         self.sessions_tick();
         self.ws_tick(&ctx);
         self.imports_tick(&ctx);
+        self.crawl_tick(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -3174,6 +3191,7 @@ impl eframe::App for App {
             View::Sessions => self.sessions_view(ui),
             View::WebSockets => self.websockets_view(ui),
             View::Imports => self.imports_view(ui),
+            View::Crawler => self.crawl_view(ui),
         });
         self.decoder_pickup();
         self.active_dialog(&ctx);
