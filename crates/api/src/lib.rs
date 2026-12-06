@@ -1187,6 +1187,27 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn start_crawl(
+        &self,
+        req: Request<pb::StartCrawlRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dry_run = r.dry_run;
+        let spec = convert::crawl_spec_from_pb(r);
+        if dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_crawl(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::CrawlStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn run_access_scan(
         &self,
         req: Request<pb::RunAccessScanRequest>,

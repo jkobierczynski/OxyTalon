@@ -21,6 +21,7 @@ use oxytalon_model::target;
 
 mod access;
 mod active;
+mod crawl;
 mod fuzz;
 mod import;
 mod oast;
@@ -229,6 +230,10 @@ enum Command {
     /// raw request; status, results, cancel, rules and policy.
     #[command(subcommand)]
     Active(active::ActiveCmd),
+    /// Crawl: walk a site from seed URLs through the scope-checked
+    /// connector, recording each page as a flow; status, results, cancel.
+    #[command(subcommand)]
+    Crawl(crawl::CrawlCmd),
     /// Access-control comparison: replay flows under test identities and flag
     /// replies served the same protected resource (broken access control).
     #[command(subcommand)]
@@ -1656,6 +1661,7 @@ waiting for the browser to exit..."
         Command::Fuzz(cmd) => fuzz::fuzz(cmd, &mut client().await?, out).await?,
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
+        Command::Crawl(cmd) => crawl::crawl(cmd, &mut client().await?, out).await?,
         Command::Access(cmd) => access::access(cmd, &mut client().await?, out).await?,
         Command::Import(cmd) => import::import(cmd, &mut client().await?, out).await?,
         Command::Ws(cmd) => ws::ws(cmd, &mut client().await?, out).await?,

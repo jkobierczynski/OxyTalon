@@ -1300,6 +1300,36 @@ fn session_sel(p: Option<String>) -> Option<oxytalon_core::session::SessionSel> 
         .map(oxytalon_core::session::SessionSel::named)
 }
 
+pub fn crawl_spec_from_pb(r: pb::StartCrawlRequest) -> oxytalon_core::crawl::CrawlSpec {
+    let d = oxytalon_core::crawl::CrawlSpec::default();
+    oxytalon_core::crawl::CrawlSpec {
+        seeds: r.seeds,
+        max_depth: if r.max_depth == 0 {
+            d.max_depth
+        } else {
+            r.max_depth
+        },
+        max_pages: if r.max_pages == 0 {
+            d.max_pages
+        } else {
+            r.max_pages as usize
+        },
+        per_host: r.per_host as usize,
+        same_host: r.same_host,
+        extra_hosts: r.extra_hosts,
+        include_forms: r.include_forms,
+        submit_forms: r.submit_forms,
+        follow_robots: r.follow_robots,
+        rate: if r.rate_per_s <= 0.0 {
+            d.rate
+        } else {
+            r.rate_per_s
+        },
+        max_duration_ms: r.max_duration_ms,
+        session: session_sel(r.session_profile),
+    }
+}
+
 /// A `session_profile` field as a selection (empty means none).
 pub fn session_sel_from_pb(p: Option<String>) -> Option<oxytalon_core::session::SessionSel> {
     session_sel(p)

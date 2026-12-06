@@ -154,6 +154,9 @@ service OxyTalon {
   // request, and a policy with intrusive rules must be opted in. `dry_run`
   // checks and describes the scan (id 0, state "preview") and sends nothing.
   rpc StartActiveScan(StartActiveScanRequest) returns (Job);
+  // Crawl from seed URLs: fetch pages through the scope-checked connector,
+  // follow links and forms, record each page as a flow. dry_run previews.
+  rpc StartCrawl(StartCrawlRequest) returns (Job);
   // Replay flows under test identities (session profiles) and flag replies that
   // match the baseline identity's: broken access control. Sends one request per
   // flow per profile (plus a baseline); findings are recorded. Audited as
@@ -608,6 +611,34 @@ message StartActiveScanRequest {
   optional string session_profile = 10;
   // Check and describe the scan (id 0, state "preview"); send nothing.
   bool dry_run = 11;
+}
+message StartCrawlRequest {
+  // Absolute http(s) seed URLs.
+  repeated string seeds = 1;
+  // Deepest link distance from a seed to follow (seeds are 0).
+  uint32 max_depth = 2;
+  // Stop after this many pages (0 uses the default).
+  uint64 max_pages = 3;
+  // Per-host page cap (0: none).
+  uint64 per_host = 4;
+  // Only follow links on the seed hosts (and extra_hosts).
+  bool same_host = 5;
+  // Extra hostnames to allow besides the seeds'.
+  repeated string extra_hosts = 6;
+  // Turn GET forms into requests.
+  bool include_forms = 7;
+  // Also submit POST forms (off by default; a POST can change state).
+  bool submit_forms = 8;
+  // Obey robots.txt and read its Sitemap: lines.
+  bool follow_robots = 9;
+  // Requests per second (0 uses the default).
+  double rate_per_s = 10;
+  // Stop after this long (0: no limit).
+  uint64 max_duration_ms = 11;
+  // Crawl under this session profile.
+  optional string session_profile = 12;
+  // Check and describe the crawl (id 0, state "preview"); send nothing.
+  bool dry_run = 13;
 }
 message FlowIds { repeated int64 ids = 1; }
 message SubtreeTarget {

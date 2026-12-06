@@ -3334,6 +3334,7 @@ dependencies = [
  "http",
  "oxytalon-active",
  "oxytalon-checks",
+ "oxytalon-crawl",
  "oxytalon-fuzz",
  "oxytalon-http",
  "oxytalon-import",
@@ -3355,6 +3356,14 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+]
+
+[[package]]
+name = "oxytalon-crawl"
+version = "0.2.0"
+dependencies = [
+ "oxytalon-model",
+ "serde",
 ]
 
 [[package]]
