@@ -1223,6 +1223,38 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn run_horizontal_scan(
+        &self,
+        req: Request<pb::RunHorizontalScanRequest>,
+    ) -> Result<Response<pb::HorizontalScanReply>, Status> {
+        let actor = self.actor(&req);
+        let spec = convert::horizontal_spec_from_pb(req.into_inner());
+        match self
+            .perform(&actor, Action::HorizontalScan(Box::new(spec)))
+            .await?
+        {
+            Outcome::Horizontal(report) => {
+                Ok(Response::new(convert::horizontal_report_to_pb(*report)))
+            }
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn run_vertical_scan(
+        &self,
+        req: Request<pb::RunVerticalScanRequest>,
+    ) -> Result<Response<pb::VerticalScanReply>, Status> {
+        let actor = self.actor(&req);
+        let spec = convert::vertical_spec_from_pb(req.into_inner());
+        match self
+            .perform(&actor, Action::VerticalScan(Box::new(spec)))
+            .await?
+        {
+            Outcome::Vertical(report) => Ok(Response::new(convert::vertical_report_to_pb(*report))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn import_api(
         &self,
         req: Request<pb::ImportApiRequest>,

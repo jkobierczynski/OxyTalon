@@ -11,6 +11,7 @@ use tonic::Status;
 use crate::Ctx;
 use crate::render::{self, DEFAULT_PART_BYTES, MAX_FIELD, MAX_PART_BYTES, clip};
 
+mod access;
 mod imports;
 mod jobs;
 mod sessions;
@@ -98,6 +99,7 @@ fn merge(a: Value, b: Value) -> Value {
 /// Every tool, in a fixed order.
 pub fn tools() -> Vec<Tool> {
     let mut all = base_tools();
+    all.extend(access::tools());
     all.extend(jobs::tools());
     all.extend(templates::tools());
     all.extend(sessions::tools());
@@ -842,17 +844,20 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "findings_diff" => findings_diff(ctx, &a).await,
         "finding_get" => finding_get(ctx, &a).await,
         "finding_set_status" => finding_set_status(ctx, &a).await,
-        other => match jobs::call(ctx, other, &a).await {
+        other => match access::call(ctx, other, &a).await {
             Some(r) => r,
-            None => match sessions::call(ctx, other, &a).await {
+            None => match jobs::call(ctx, other, &a).await {
                 Some(r) => r,
-                None => match templates::call(ctx, other, &a).await {
+                None => match sessions::call(ctx, other, &a).await {
                     Some(r) => r,
-                    None => match ws::call(ctx, other, &a).await {
+                    None => match templates::call(ctx, other, &a).await {
                         Some(r) => r,
-                        None => match imports::call(ctx, other, &a).await {
+                        None => match ws::call(ctx, other, &a).await {
                             Some(r) => r,
-                            None => Err(ToolError::invalid(format!("unknown tool {other}"))),
+                            None => match imports::call(ctx, other, &a).await {
+                                Some(r) => r,
+                                None => Err(ToolError::invalid(format!("unknown tool {other}"))),
+                            },
                         },
                     },
                 },

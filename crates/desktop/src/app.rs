@@ -9,7 +9,9 @@ use egui::{
 };
 use oxytalon_api::pb;
 
-use crate::client::{ApiError, Backend, ConnState, Endpoint, FlowPurpose, Msg, Reply};
+use crate::client::{
+    AccessReport, ApiError, Backend, ConnState, Endpoint, FlowPurpose, Msg, Reply,
+};
 use crate::config::{self, Config};
 use crate::diff::{self, DiffRow, Kind};
 use crate::editor::ByteEditor;
@@ -18,6 +20,7 @@ use crate::state::{
 };
 use crate::theme::Theme;
 
+mod access;
 mod active;
 mod agent;
 mod crawl;
@@ -342,6 +345,9 @@ pub struct App {
     scope: scope::ScopeUi,
     sitemap: sitemap::SiteMapUi,
     active: active::ActiveUi,
+    access: access::AccessUi,
+    /// The last access scan's matrix, shown in the Access dialog.
+    access_matrix: Option<AccessReport>,
     decoder: decoder::DecoderUi,
     ws: websockets::WsUi,
     imports: imports::ImportsUi,
@@ -429,6 +435,8 @@ impl App {
             scope: scope::ScopeUi::default(),
             sitemap: sitemap::SiteMapUi::default(),
             active: active::ActiveUi::default(),
+            access: access::AccessUi::default(),
+            access_matrix: None,
             decoder: decoder::DecoderUi::default(),
             ws: websockets::WsUi::default(),
             imports: imports::ImportsUi::default(),
@@ -830,6 +838,7 @@ impl App {
             | Reply::EngagementOpened(_)) => self.scope_reply(r),
             r @ (Reply::SiteMap(..) | Reply::TemplateScan(_)) => self.sitemap_reply(r),
             r @ (Reply::ActiveScan(_) | Reply::ActiveRules(..)) => self.active_reply(r),
+            Reply::AccessScan(_) => self.access_reply(r),
             r @ (Reply::Approvals(_)
             | Reply::Approval(_)
             | Reply::Decided(_)
@@ -881,6 +890,9 @@ impl App {
             return;
         }
         if self.templates_error(op, &err) {
+            return;
+        }
+        if self.access_error(op, &err) {
             return;
         }
         if self.active_error(op, &err) {
@@ -1831,6 +1843,17 @@ impl App {
                     .clicked()
                 {
                     self.open_active_flow(id);
+                }
+                if ui
+                    .button("Access check…")
+                    .on_hover_text(
+                        "Replay this request under other identities: broken access control, \
+                         horizontal IDOR and vertical privilege checks, with the verdicts \
+                         in a matrix",
+                    )
+                    .clicked()
+                {
+                    self.open_access_flow(id);
                 }
                 if ui.button("Diff A").clicked() {
                     self.diff_a = id.to_string();
@@ -3195,6 +3218,7 @@ impl eframe::App for App {
         });
         self.decoder_pickup();
         self.active_dialog(&ctx);
+        self.access_dialog(&ctx);
         self.engagement_dialog(&ctx);
         if self.show_log {
             self.log_window(&ctx);
