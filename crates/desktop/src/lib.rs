@@ -13,3 +13,4 @@ pub mod diff;
 pub mod editor;
 pub mod scope;
 pub mod state;
+pub mod theme;
