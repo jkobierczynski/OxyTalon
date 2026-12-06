@@ -253,6 +253,169 @@ pub struct ResultsRequest {
     pub offset: u64,
 }
 
+/// The result of one of the synchronous access scans, as the matrix rows the
+/// Access dialog shows.
+#[derive(Debug, Clone)]
+pub struct AccessReport {
+    pub findings: u64,
+    pub columns: Vec<String>,
+    pub rows: Vec<AccessRow>,
+}
+
+/// One row of the access matrix: what was replayed, and each identity's
+/// verdict.
+#[derive(Debug, Clone)]
+pub struct AccessRow {
+    pub label: String,
+    pub cells: Vec<Option<AccessCell>>,
+}
+
+/// One verdict cell.
+#[derive(Debug, Clone)]
+pub struct AccessCell {
+    pub verdict: String,
+    pub similarity: f64,
+    pub test_status: u32,
+}
+
+/// The verdict strings the proto carries.
+fn verdict_str(v: &str) -> &'static str {
+    match v {
+        "same_resource" => "same resource",
+        "enforced" => "enforced",
+        "different" => "different",
+        "baseline_not_protected" => "baseline not protected",
+        "test_error" => "error",
+        _ => "unknown",
+    }
+}
+
+/// Matrix for the identity-replay scan: flows x profiles.
+fn access_matrix_identity(r: &pb::AccessScanReply) -> AccessReport {
+    let mut columns: Vec<String> = Vec::new();
+    let mut rows: Vec<AccessRow> = Vec::new();
+    for c in &r.comparisons {
+        let idx = match columns.iter().position(|col| col == &c.profile) {
+            Some(idx) => idx,
+            None => {
+                columns.push(c.profile.clone());
+                columns.len() - 1
+            }
+        };
+        let label = format!("flow #{}", c.flow_id);
+        let row = match rows.iter_mut().find(|row| row.label == label) {
+            Some(row) => row,
+            None => {
+                rows.push(AccessRow {
+                    label,
+                    cells: Vec::new(),
+                });
+                rows.last_mut().unwrap()
+            }
+        };
+        while row.cells.len() <= idx {
+            row.cells.push(None);
+        }
+        row.cells[idx] = Some(AccessCell {
+            verdict: verdict_str(&c.verdict).to_string(),
+            similarity: c.similarity,
+            test_status: c.test_status,
+        });
+    }
+    AccessReport {
+        findings: r.findings,
+        columns,
+        rows,
+    }
+}
+
+/// Matrix for the horizontal scan: one row per swapped slot, one column per
+/// identity.
+fn access_matrix_horizontal(r: &pb::HorizontalScanReply) -> AccessReport {
+    let mut columns: Vec<String> = Vec::new();
+    let mut rows: Vec<AccessRow> = Vec::new();
+    for c in &r.comparisons {
+        let idx = match columns.iter().position(|col| col == &c.profile) {
+            Some(idx) => idx,
+            None => {
+                columns.push(c.profile.clone());
+                columns.len() - 1
+            }
+        };
+        let label = format!("flow #{} · {} ({} -> {})", c.flow_id, c.slot, c.was, c.with);
+        let row = match rows.iter_mut().find(|row| row.label == label) {
+            Some(row) => row,
+            None => {
+                rows.push(AccessRow {
+                    label,
+                    cells: Vec::new(),
+                });
+                rows.last_mut().unwrap()
+            }
+        };
+        while row.cells.len() <= idx {
+            row.cells.push(None);
+        }
+        row.cells[idx] = Some(AccessCell {
+            verdict: verdict_str(&c.verdict).to_string(),
+            similarity: c.similarity,
+            test_status: c.test_status,
+        });
+    }
+    AccessReport {
+        findings: r.findings,
+        columns,
+        rows,
+    }
+}
+
+/// Matrix for the vertical scan: one row per flow, one column per identity
+/// and method.
+fn access_matrix_vertical(r: &pb::VerticalScanReply) -> AccessReport {
+    let mut columns: Vec<String> = Vec::new();
+    let mut rows: Vec<AccessRow> = Vec::new();
+    for c in &r.comparisons {
+        let col = if c.method == "route" {
+            format!("{} · route", c.profile)
+        } else {
+            format!("{} · {}", c.profile, c.method)
+        };
+        let idx = match columns.iter().position(|x| x == &col) {
+            Some(idx) => idx,
+            None => {
+                columns.push(col);
+                columns.len() - 1
+            }
+        };
+        let label = format!("flow #{}", c.flow_id);
+        let row = match rows.iter_mut().find(|row| row.label == label) {
+            Some(row) => row,
+            None => {
+                rows.push(AccessRow {
+                    label,
+                    cells: Vec::new(),
+                });
+                rows.last_mut().unwrap()
+            }
+        };
+        while row.cells.len() <= idx {
+            row.cells.push(None);
+        }
+        row.cells[idx] = Some(AccessCell {
+            verdict: verdict_str(&c.verdict).to_string(),
+            similarity: c.similarity,
+            test_status: c.test_status,
+        });
+    }
+    AccessReport {
+        findings: r.findings,
+        columns,
+        rows,
+    }
+}
+
+/// A reply from the daemon.
+#[derive(Debug, Clone)]
 pub enum Reply {
     Status(pb::StatusReply),
     Proxy(pb::ProxyStatusReply),
@@ -305,6 +468,9 @@ pub enum Reply {
     ActiveScan(Box<pb::Job>),
     /// The active-scan rules and the default policy.
     ActiveRules(Vec<pb::ActiveRuleInfo>, Box<pb::ActivePolicy>),
+    /// A synchronous access scan finished (identity replay, horizontal IDOR
+    /// or vertical checks).
+    AccessScan(Box<AccessReport>),
     Jobs(Vec<pb::Job>),
     Job(Box<pb::Job>),
     JobResults(ResultsRequest, pb::ListJobResultsReply),
@@ -987,6 +1153,27 @@ impl Backend {
         self.call("StartActiveScan", move |mut c| async move {
             let j = c.start_active_scan(req).await?.into_inner();
             Ok(Reply::ActiveScan(Box::new(j)))
+        });
+    }
+
+    pub fn run_access_scan(&self, req: pb::RunAccessScanRequest) {
+        self.call("RunAccessScan", move |mut c| async move {
+            let r = c.run_access_scan(req).await?.into_inner();
+            Ok(Reply::AccessScan(Box::new(access_matrix_identity(&r))))
+        });
+    }
+
+    pub fn run_horizontal_scan(&self, req: pb::RunHorizontalScanRequest) {
+        self.call("RunHorizontalScan", move |mut c| async move {
+            let r = c.run_horizontal_scan(req).await?.into_inner();
+            Ok(Reply::AccessScan(Box::new(access_matrix_horizontal(&r))))
+        });
+    }
+
+    pub fn run_vertical_scan(&self, req: pb::RunVerticalScanRequest) {
+        self.call("RunVerticalScan", move |mut c| async move {
+            let r = c.run_vertical_scan(req).await?.into_inner();
+            Ok(Reply::AccessScan(Box::new(access_matrix_vertical(&r))))
         });
     }
 

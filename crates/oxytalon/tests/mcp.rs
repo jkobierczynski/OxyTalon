@@ -1270,7 +1270,13 @@ async fn an_agent_runs_an_active_scan_under_supervision() {
                 .iter()
                 .map(|t| t["name"].as_str().unwrap().to_string())
                 .collect();
-            for t in ["active_scan_start", "active_rules_list"] {
+            for t in [
+                "active_scan_start",
+                "active_rules_list",
+                "access_run",
+                "access_horizontal",
+                "access_vertical",
+            ] {
                 assert!(names.iter().any(|n| n == t), "{t} missing: {names:?}");
             }
             let rules = m.ok("active_rules_list", json!({}));
