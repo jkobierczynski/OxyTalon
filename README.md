@@ -344,6 +344,22 @@ oxytalon active scan --from-flow 41 --from-flow 42
 
 Postman collections and GraphQL introspection come next (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 
+### Crawler
+
+A crawl walks a site from one or more seed URLs, following links and GET forms, reading `robots.txt` and the `Sitemap:` URLs it names. It is a job like the fuzzer and active scanner: progress, pause and cancel, a request estimate on `--dry-run`, and every request goes through the scope-checked connector — a page outside the engagement is refused, counted and listed, never fetched. URLs are canonicalised and de-duplicated so each resource is visited once. Each page becomes a seed flow (stored, with its response); replay, the fuzzer, active scans and access scans start from them by flow id, exactly as with an import.
+
+```
+oxytalon crawl start https://acme.test/ --dry-run                  # plan: seeds, limits; nothing sent
+oxytalon crawl start https://acme.test/ --max-depth 4 --max-pages 300
+oxytalon crawl start https://acme.test/ --session-profile lab      # authenticated crawl
+oxytalon crawl start https://acme.test/ --submit-forms --ignore-robots --rate 5
+oxytalon crawl status 7 --wait
+oxytalon crawl results 7                                           # each page: status, depth, how it was found, URL
+oxytalon crawl cancel 7
+```
+
+By default a crawl stays on the seed hosts (`--cross-host` and `--host NAME` widen it, always inside scope), follows GET forms but not POST (`--submit-forms` opts in, since a POST can change state), obeys `robots.txt` (`--ignore-robots` turns it off), and stops at depth 3, 500 pages or `--max-duration` ms. Limits: `--max-depth`, `--max-pages`, `--per-host`, `--rate`. Over the API: `StartCrawl`.
+
 ### Fuzzer and race mode
 
 A fuzz job takes a base request (a replay session, a flow, or a raw request with a target), finds its insertion points, and sends one request per combination of payloads. Points are marked in the bytes (`§value§`; `--marker` changes the markers, `--marker '{{,}}'` for a pair) or found automatically (`--auto`: query, form and JSON values and cookies; `--auto=query,header` to choose, headers included). The marked value is the point's default. HTTP/1.x requests are sent byte for byte with only the payload changed (`--update-content-length` is opt-in); HTTP/2 requests go through the replay HTTP/2 path.

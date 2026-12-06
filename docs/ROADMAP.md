@@ -20,7 +20,7 @@ The outside review was based on documentation, and parts of it were out of date:
 The real gaps the review named are confirmed:
 
 - **WebSockets are relayed but not captured**: there is no history, inspection, editing or replay (`proxy/src/server.rs`: "relay without capture").
-- **No crawler.**
+- ~~**No crawler.**~~ *Done: C1 static crawler (`oxytalon crawl`), see phase 4.*
 - **No Postman or GraphQL import.** OpenAPI 3, Swagger 2 and HAR import is done.
 - **No DNS OAST listener** (there is a TODO in `oast/src/listener.rs`).
 - **No extension system.** WASM is designed (`docs/design.md`) but not built.
@@ -59,7 +59,7 @@ No new dependencies: the frame codec is ours, and permessage-deflate uses `flate
 - **Safety:** PUT, PATCH, DELETE and GraphQL mutations are opt-in. Plans are previewed with request estimates, as active scans are today.
 
 ### 4. Crawler
-- **C1 Static crawler:** links, forms, `robots.txt` and `sitemap.xml`, through a session profile. Depth, request, time and host limits. URL canonicalisation and dedup. Every request goes through the scope-checked connector. A reviewable crawl plan, then a "discovered / visited / excluded" report. The output is seed flows, as in phase 3.
+- **C1 Static crawler:** links, forms, `robots.txt` and `sitemap.xml`, through a session profile. Depth, request, time and host limits. URL canonicalisation and dedup. Every request goes through the scope-checked connector. A reviewable crawl plan, then a "discovered / visited / excluded" report. The output is seed flows, as in phase 3. *Done: `oxytalon crawl start SEEDS…` with `--dry-run` preview, `--max-depth`, `--max-pages`, `--per-host`, `--cross-host`, `--host`, `--no-forms`, `--submit-forms`, `--ignore-robots`, `--rate`, `--max-duration` and `--session-profile`; `crawl status`, `crawl results`, `crawl cancel`; API `StartCrawl`. A crawl is a Send-class job (progress, pause, cancel, request estimate on dry-run) in the new `oxytalon-crawl` crate (a pure no-I/O crate that decides what to fetch; the engine fetches through the scope-checked connector). Pages become seed flows.*
 - **C2 SPA crawler:** drive the managed Chromium over CDP (CDP is a WebSocket, so it reuses the phase 1 codec). Click-through, route capture and form filling.
 
 ### 5. Scanner depth and verification

@@ -229,6 +229,9 @@ pub enum Action {
     FuzzStart(Box<FuzzSpec>),
     /// Start a race. Resolved like `FuzzStart` when held.
     RaceStart(Box<RaceSpec>),
+    /// Start a crawl. Resolved like other jobs when held: the person
+    /// approves the seeds, scope and limits.
+    CrawlStart(Box<crate::crawl::CrawlSpec>),
     /// Start an active scan. The budget counts the estimated requests; the
     /// approval shows the targets, policy and estimate, and flags when the
     /// policy includes intrusive rules (the agent must opt in to those).
@@ -280,6 +283,7 @@ impl Action {
             | Action::FuzzStart(_)
             | Action::RaceStart(_)
             | Action::ActiveScanStart(_)
+            | Action::CrawlStart(_)
             | Action::AccessScan(_)
             | Action::WsReplay(_)
             | Action::TemplateScanStart(_)
@@ -308,6 +312,7 @@ impl Action {
             Action::FuzzStart(_) => "fuzz.start",
             Action::RaceStart(_) => "race.start",
             Action::ActiveScanStart(_) => "active.start",
+            Action::CrawlStart(_) => "crawl.start",
             Action::AccessScan(_) => "access.scan",
             Action::WsReplay(_) => "ws.replay",
             Action::TemplateScanStart(_) => "template_scan.start",
@@ -779,6 +784,12 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::CrawlStart(spec) => {
+                let planned = spec.max_pages.min(crate::crawl::MAX_PAGES) as u64;
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
             Action::AccessScan(spec) => {
                 // One baseline send plus one per test profile, for each flow.
                 let per_flow = spec.profiles.len() as u64 + 1;
@@ -876,6 +887,7 @@ impl Engine {
             Action::FuzzStart(spec) => spec.session.as_ref(),
             Action::RaceStart(spec) => spec.session.as_ref(),
             Action::ActiveScanStart(spec) => spec.session.as_ref(),
+            Action::CrawlStart(spec) => spec.session.as_ref(),
             Action::WsReplay(spec) => spec.session.as_ref(),
             _ => None,
         };
@@ -1063,6 +1075,14 @@ impl Engine {
                 let mut args = prep.plan();
                 args["record_all"] = serde_json::json!(spec.record_all);
                 (prep.summary(), args)
+            }
+            Action::CrawlStart(spec) => {
+                let preview = self.preview_crawl(actor, spec)?;
+                target = Some(spec.seeds.first().cloned().unwrap_or_default());
+                (
+                    preview.message.unwrap_or_else(|| "crawl".into()),
+                    preview.config,
+                )
             }
             Action::WsReplay(spec) => {
                 let (t, handshake) = self.ws_replay_source(spec)?;
@@ -1614,6 +1634,9 @@ impl Engine {
                     .map_err(|e| Error::internal(e.to_string()))?
                     .map(|j| Outcome::Job(Box::new(j)))
             }
+            Action::CrawlStart(spec) => self
+                .start_crawl(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
             Action::AccessScan(spec) => self
                 .access_scan(&a, *spec)
                 .await

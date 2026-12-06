@@ -1,0 +1,15 @@
+[package]
+name = "oxytalon-crawl"
+description = "OxyTalon static crawler: links, forms, robots.txt and sitemap.xml into requests (no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxytalon-model.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

@@ -18,6 +18,7 @@ use tokio::sync::{broadcast, watch};
 pub mod access;
 pub mod active;
 pub mod agent;
+pub mod crawl;
 mod hooks;
 pub mod import;
 pub mod jobs;
