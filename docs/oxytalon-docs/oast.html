@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collaborator (OAST) — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler</a>
+<a class="active" href="oast.html">16. Collaborator (OAST)</a>
+<a href="websockets.html">17. WebSockets</a>
+<a href="access.html">18. Access control</a>
+<a href="findings.html">19. Findings &amp; reports</a>
+<a href="findings.html#import">20. Imports &amp; GraphQL</a>
+<div class="grp">Automate</div>
+<a href="agents.html">21. MCP &amp; AI agents</a>
+<a href="agents.html#remote">22. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">23. CLI reference</a>
+<a href="reference.html#query">24. Query language</a>
+<a href="reference.html#limits">25. Limits &amp; gaps</a>
+</nav>
+<main>
+<h1>16. Collaborator (OAST)</h1>
+<p>Some vulnerabilities never show in the response. A blind SSRF, a blind XXE, out-of-band command or SQL injection, a stored XSS that fires in an admin panel days later: the only evidence is that the target, or someone's browser, <em>contacts a server you watch</em>. That is out-of-band application security testing (OAST). OxyTalon's Collaborator mints unique callback payloads, watches them, and records every DNS lookup, HTTP request and SMTP conversation they cause, tied to the request, scan or finding they belong to. It plays the part of Burp Collaborator.</p>
+
+<h2 id="provider">16.1 Choose a provider</h2>
+<p>OAST is <strong>off</strong> for every project until you choose a provider. Only people can configure it, and every change is audited.</p>
+<pre><span class="c"># ProjectDiscovery's public interactsh servers (oast.fun, oast.pro, oast.live, ...)</span>
+oxytalon oast configure --provider interactsh
+
+<span class="c"># your own interactsh server (repeat --server for fallbacks)</span>
+oxytalon oast configure --provider interactsh --server oast.example.com --token "$TOKEN"
+
+<span class="c"># a listener the daemon runs itself, for example on your VPS</span>
+oxytalon oast configure --provider self-hosted --public-url http://203.0.113.7:8099 \
+    --listen 0.0.0.0:8099 --allow-remote
+
+oxytalon oast configure --provider off
+oxytalon oast status          <span class="c"># provider, servers, listener, a sample callback URL</span>
+oxytalon oast test            <span class="c"># prints a URL; request it (curl) and watch the callback land</span></pre>
+<table>
+<tr><th></th><th>interactsh</th><th>self-hosted</th></tr>
+<tr><td>What runs where</td><td>The daemon is a client of an interactsh server (public or yours)</td><td>An HTTP listener inside the daemon</td></tr>
+<tr><td>Callbacks</td><td>DNS, HTTP, SMTP and more</td><td>HTTP only (no DNS listener yet)</td></tr>
+<tr><td>Payload forms</td><td>URL, DNS name, e-mail address</td><td>URL; DNS name too with <code>--wildcard</code></td></tr>
+<tr><td>Who sees callbacks</td><td>Encrypted to the daemon's key, but the server sees that a callback happened, from where and when</td><td>Only you</td></tr>
+<tr><td>Payload lifetime</td><td>Ends with the interactsh registration (daemon stop or reconfigure)</td><td>Taken back when a listener with the same public URL starts again</td></tr>
+<tr><td>Good for</td><td>Lab work, DNS-only payloads, quick starts</td><td>Client engagements</td></tr>
+</table>
+<ul>
+<li><strong>interactsh.</strong> The daemon registers an RSA-2048 key; the server encrypts every interaction to it (RSA-OAEP and AES-256-CFB), so only the daemon can read them. With a public server, <code>oast status</code> notes that callback data passes through a third party, and that a self-hosted listener is preferable for client engagements. It is a note, not a gate. A token (<code>--token</code> or <code>OXYTALON_OAST_TOKEN</code>) is stored in the project and never printed or audited. Servers are reached over HTTPS, verified against the system trust store (or <code>SSL_CERT_FILE</code>).</li>
+<li><strong>self-hosted.</strong> <code>--public-url</code> is the address payloads carry and must reach <code>--listen</code>. With an IP only, the callback id goes in the path (<code>http://203.0.113.7:8099/ID</code>). With a wildcard DNS record (<code>*.oast.example.com</code> pointing at the VPS) and <code>--wildcard</code>, it goes in the host name (<code>http://ID.oast.example.com</code>), which also catches payloads that only control a host. The listener binds loopback unless <code>--allow-remote</code>; it only receives, and answers every request with the same empty <code>200</code>.</li>
+<li><strong>Scope.</strong> Traffic to the OAST server does not go through the scope-checked connector: it is infrastructure you chose, not a target. Everything sent to targets still does.</li>
+</ul>
+
+<h2 id="payloads">16.2 Mint payloads by hand</h2>
+<p>A payload is a unique id under the provider's domain, in up to three forms: a URL, a bare DNS name, and (interactsh) an e-mail address. Minting sends nothing to any target. Tie each one to what it tests so its callbacks explain themselves later:</p>
+<pre>oxytalon oast new --label "blind XSS: Mutillidae blog" --flow 812
+oxytalon oast new --label "SSRF: avatar URL" --finding 33 --note "tried http and dns forms"
+oxytalon oast payloads                <span class="c"># newest first, with callback counts</span>
+oxytalon oast payloads --hit          <span class="c"># only those that got a callback</span>
+oxytalon oast payloads --source active --job 14   <span class="c"># minted by a scan</span>
+oxytalon oast show ID                 <span class="c"># one payload: forms, links and every callback in full</span></pre>
+<p><code>--flow</code>, <code>--job</code> and <code>--finding</code> must exist. Payloads and callbacks live in the project, so they survive a daemon restart.</p>
+<p>Where to put them: a profile or comment field (blind XSS, as an image or script URL), a webhook, avatar or import URL (SSRF), an e-mail field (mail-sending features), a DNS name in an XXE external entity, or a host name a blind command might resolve.</p>
+
+<h2 id="interactions">16.3 Watch the callbacks</h2>
+<p>A watcher in the daemon polls every watched payload every 2&nbsp;s, stores each callback (kind, caller address, time, the raw DNS question, HTTP request or SMTP conversation, capped) and publishes it as an event.</p>
+<pre>oxytalon oast interactions --follow               <span class="c"># live: kind, caller, delay, payload, job, rule</span>
+oxytalon oast interactions --payload ID --full    <span class="c"># one payload's callbacks, raw text in full</span>
+oxytalon oast interactions --job 14 --kind http
+oxytalon oast interactions --finding 33
+oxytalon events tail                               <span class="c"># oast_interaction events among the rest</span></pre>
+<div class="note warn">The raw text of a callback is whatever the caller sent. It is shown as plain text and never interpreted, and agents receive it marked as untrusted.</div>
+
+<h2 id="scans">16.4 With the active scanner</h2>
+<p>Out-of-band rules use the provider automatically. Today that is <code>active/ssrf</code> and the out-of-band part of <code>active/xxe</code>; Nuclei templates that need interactsh are still skipped.</p>
+<ol>
+<li>The rule mints one payload per probe and stores it with the job, the rule, the attack request and the insertion point that carried it.</li>
+<li>After the rule finishes, the scan sweeps for callbacks for about 6&nbsp;s.</li>
+<li>Anything still waiting is handed to the Collaborator. A callback that lands minutes or days later is recorded as <strong>late</strong>, with its delay, and raises the finding then, backed by the attack request.</li>
+</ol>
+<p>So keep the daemon running (and, for interactsh, the same registration) after a scan if blind issues are likely. When a registration ends, its payloads stop receiving: say so in a report rather than reading silence as "not vulnerable".</p>
+
+<h2 id="desktop">16.5 In the desktop app</h2>
+<p>The <strong>Collaborator</strong> view sets the provider, mints payloads (<strong>Copy URL</strong>, DNS name, e-mail), and lists payloads and callbacks live with their raw text; its tab shows a count of unseen callbacks. In History, right-click a flow and choose <strong>OAST payload for #N…</strong> to mint one tied to that request.</p>
+
+<h2 id="agents">16.6 For agents</h2>
+<p>MCP <code>oast_new_payload</code> mints a payload. It needs no approval because it sends nothing; the agent still has to place it in a request, and that send is gated as usual. <code>oast_payloads</code> and <code>oast_interactions</code> are read-only. API: <code>OastNewPayload</code>, <code>OastGetPayload</code>, <code>OastListPayloads</code>, <code>OastListInteractions</code>, and the <code>oast_interaction</code> event.</p>
+
+<h2 id="lab">16.7 Lab walkthrough</h2>
+<p>Metasploitable is on a host-only network, so it can only call back to something it can reach. Point the provider at your host's address on that network with a self-hosted listener:</p>
+<pre>oxytalon oast configure --provider self-hosted \
+    --public-url http://192.168.56.1:8099 --listen 192.168.56.1:8099 --allow-remote
+oxytalon oast test     <span class="c"># request the printed URL from the VM to confirm it reaches you</span></pre>
+<p>Use interactsh only if the VM has a route to the internet; never bridge Metasploitable to a real network. Then:</p>
+<ol>
+<li><strong>Blind command injection in DVWA.</strong> Mint a payload with <code>oast new --label "dvwa exec" --flow ID</code>. In Replay, append a shell command to DVWA's command-execution field that fetches the payload URL <code>oast new</code> printed, and send. <code>oast interactions --follow</code> shows the VM's request arrive, with the VM as caller.</li>
+<li><strong>Stored XSS that fires later.</strong> Post a Mutillidae blog entry whose body loads the payload URL as an image. Every browser that renders the page calls back; the caller address and User-Agent tell you who viewed it.</li>
+<li><strong>Active scan.</strong> Run an active scan with the provider set: the SSRF rule's probes appear under <code>oast payloads --source active</code>, and any callback is linked to its finding.</li>
+</ol>
+
+<div class="pager"><a href="scanning.html">← Scanners &amp; crawler</a><a href="websockets.html">Next: WebSockets →</a></div>
+</main>
+
+</div>
+</body>
+</html>

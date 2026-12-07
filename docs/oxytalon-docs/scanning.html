@@ -26,80 +26,172 @@
 <a href="scanning.html#passive">13. Passive checks</a>
 <a href="scanning.html#templates">14. Template scans</a>
 <a href="scanning.html#crawl">15. Crawler</a>
-<a href="websockets.html">16. WebSockets</a>
-<a href="access.html">17. Access control</a>
-<a href="findings.html">18. Findings &amp; reports</a>
-<a href="findings.html#import">19. Imports &amp; GraphQL</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="websockets.html">17. WebSockets</a>
+<a href="access.html">18. Access control</a>
+<a href="findings.html">19. Findings &amp; reports</a>
+<a href="findings.html#import">20. Imports &amp; GraphQL</a>
 <div class="grp">Automate</div>
-<a href="agents.html">20. MCP &amp; AI agents</a>
-<a href="agents.html#remote">21. Remote daemon</a>
+<a href="agents.html">21. MCP &amp; AI agents</a>
+<a href="agents.html#remote">22. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">22. CLI reference</a>
-<a href="reference.html#query">23. Query language</a>
-<a href="reference.html#limits">24. Limits &amp; gaps</a>
+<a href="reference.html">23. CLI reference</a>
+<a href="reference.html#query">24. Query language</a>
+<a href="reference.html#limits">25. Limits &amp; gaps</a>
 </nav>
 <main>
 
 <h1>12–15. Active scanner, passive checks, templates, crawler</h1>
+<p>Four ways to find vulnerabilities automatically. The <strong>passive checks</strong> look at every response you record and send nothing. The <strong>active scanner</strong> sends attack variants of requests you recorded. <strong>Template scans</strong> run Nuclei-format checks you choose. The <strong>crawler</strong> discovers pages for the others to work on. All four are jobs: they estimate their requests up front, run under limits, can be cancelled, and every request goes through the scope-checked connector.</p>
 
 <h2 id="active">12. Active scanner</h2>
 <h3>12.1 The rules</h3>
-<p>The active scanner ports OWASP ZAP's attack rules (Apache-2.0, by way of brainproxy; each file names its source) — <strong>61 rules</strong>, including: SQL injection with six time-based DBMS variants, NoSQL, LDAP, XPath, SSTI (+blind), expression language, HQL, XSLT, SSI, XXE, command injection (+timing), CRLF, path traversal, RFI, SSRF, open redirect, parameter pollution/tamper, format string, buffer overflow, padding oracle, remote file include, stored XSS, file upload, JWT (structure, none/weak algorithms, HS256 crack), <strong>GraphQL</strong> (introspection enabled, field suggestions, batching, GET/simple-POST acceptance), host-header injection, SOAP action spoofing, CORS, cookie flags. Rules needing an out-of-band channel use the built-in OAST: an <strong>interactsh client</strong> plus a self-hosted HTTP listener, with a late-callback sweep after the scan (SSRF and out-of-band XXE).</p>
+<p><strong>61 rules</strong> ship, most ported from OWASP ZAP's active scan rules. <code>oxytalon active rules</code> lists each with its id, ZAP plugin id, CWE, WASC, scope and whether the default policy runs it; <a href="../CHECKS.md#active-scan-rules"><code>docs/CHECKS.md</code></a> says what each one sends and when it reports.</p>
+<table>
+<tr><th>Family</th><th>Rules (ids without the <code>active/</code> prefix)</th></tr>
+<tr><td>SQL and NoSQL injection</td><td><code>sql-injection</code> (error and boolean based); time-based <code>sqli-mysql-timing</code>, <code>sqli-postgresql-timing</code>, <code>sqli-oracle-timing</code>, <code>sqli-mssql-timing</code>, <code>sqli-sqlite-timing</code>, <code>sqli-hypersonic-timing</code>; <code>nosql-mongodb</code>, <code>nosql-mongodb-timing</code></td></tr>
+<tr><td>Other injection</td><td><code>command-injection</code>, <code>command-injection-timing</code>, <code>code-injection</code>, <code>expression-language</code>, <code>ssti</code>, <code>ssti-blind</code>, <code>server-side-include</code>, <code>ldap-injection</code>, <code>xpath-injection</code>, <code>xslt-injection</code>, <code>hql-injection</code>, <code>soap-xml-injection</code>, <code>crlf-injection</code>, <code>format-string</code>, <code>buffer-overflow</code></td></tr>
+<tr><td>XSS</td><td><code>xss-reflected</code>, <code>stored-xss</code></td></tr>
+<tr><td>Files and requests</td><td><code>path-traversal</code>, <code>remote-file-include</code>, <code>xxe</code> (in-band and out-of-band), <code>ssrf</code> (out-of-band), <code>file-upload</code></td></tr>
+<tr><td>Request handling</td><td><code>external-redirect</code>, <code>parameter-tamper</code>, <code>parameter-pollution</code>, <code>host-header</code>, <code>get-for-post</code>, <code>user-agent</code>, <code>forbidden-bypass</code> (403 bypass), <code>insecure-http-methods</code>, <code>relative-path-confusion</code>, <code>padding-oracle</code>, <code>slacker-cookie</code>, <code>soap-action-spoofing</code></td></tr>
+<tr><td>Exposure</td><td><code>directory-browsing</code>, <code>backup-files</code>, <code>hidden-files</code>, <code>env-file</code>, <code>htaccess</code>, <code>source-code-disclosure-git</code>, <code>source-code-disclosure-svn</code>, <code>spring-actuator</code>, <code>cloud-metadata</code>, <code>elmah</code>, <code>trace-axd</code></td></tr>
+<tr><td>Configuration</td><td><code>cors</code>, <code>jwt</code>, <code>graphql</code></td></tr>
+<tr><td>Known CVEs</td><td><code>shellshock</code> (CVE-2014-6271), <code>spring4shell</code>, <code>source-code-disclosure-cve-2012-1823</code> and <code>rce-cve-2012-1823</code> (PHP-CGI)</td></tr>
+</table>
+<p>Each rule has a <em>scope</em>: <strong>param</strong> rules run once per insertion point, <strong>page</strong> rules once per request (CORS, XXE, GraphQL, host header…), <strong>host</strong> rules once per host (hidden files, ELMAH, Spring Actuator…).</p>
+<p><strong>Intrusive rules</strong> change state or load the target heavily, and are off unless you pass <code>--intrusive</code> or the policy opts in. 15 of the 61 are: the eight time-based SQL/NoSQL rules, <code>command-injection-timing</code>, <code>ssti-blind</code>, <code>buffer-overflow</code>, <code>insecure-http-methods</code>, <code>shellshock</code>, <code>file-upload</code>, <code>stored-xss</code> and <code>jwt</code>. The default payloads only read: command injection runs <code>cat /etc/passwd</code>, <code>type win.ini</code> or <code>get-help</code>, never anything that writes.</p>
+
 <h3>12.2 Run a scan</h3>
-<pre><span class="c"># preview first: nothing is sent</span>
-oxytalon active scan --flow 42 --dry-run
+<pre><span class="c"># the plan first: targets, rules, insertion points, request estimate; nothing is sent</span>
+oxytalon active scan --from-flow 42 --dry-run
 
-<span class="c"># the DVWA SQLi page, medium strength, polite rate:</span>
-oxytalon active scan --flow 42 --strength medium --rate 5 --max-requests 3000
+<span class="c"># scan recorded requests (repeat --from-flow) and wait for the end</span>
+oxytalon active scan --from-flow 42 --from-flow 43 --rate 5
 
-<span class="c"># the whole /mutillidae subtree, intrusive rules opted in:</span>
-oxytalon active scan --subtree 192.168.56.101 /mutillidae --intrusive --rate 5
+<span class="c"># every recorded route under a Site map subtree: host or host/path/prefix</span>
+oxytalon active scan --subtree 192.168.56.101/mutillidae --rate 5 --no-wait
 
-oxytalon active status 5
-oxytalon active results 5
-oxytalon active cancel 5
-oxytalon active rules            <span class="c"># every rule and whether the policy enables it</span>
-oxytalon active policy set --disable active/sql-injection-timing</pre>
-<p>Mechanics: each target gets a <strong>baseline</strong> request first; rules run as <em>units</em> (rule × insertion point, or rule × page for page-scoped rules like GraphQL/CORS/host-header) under concurrency, rate, request-budget, per-host-cap and time limits; redirects are never followed; only exchanges backing a finding are stored as flows (unless <code>record_all</code>). Evidence and payloads are redacted for secrets. Findings deduplicate by rule + host + path + insertion point. A default policy is settable (person-only, audited). Every scan start is audited and, for agents, approval-gated with an estimate first.</p>
-<h3>12.3 Lab walkthrough</h3>
+<span class="c"># one rule, more payloads, against hand-written bytes</span>
+oxytalon active scan --target http://192.168.56.101 --raw req.txt --rule active/sql-injection --strength high
+
+oxytalon active status 5 --wait
+oxytalon active results 5         <span class="c"># or without an id: every active scan's findings</span>
+oxytalon active cancel 5</pre>
+<table>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>--strength</code></td><td>medium</td><td>payloads per rule: <code>low</code>, <code>medium</code>, <code>high</code>, <code>insane</code></td></tr>
+<tr><td><code>--threshold</code></td><td>low</td><td>confidence a finding needs: <code>low</code>, <code>medium</code>, <code>high</code></td></tr>
+<tr><td><code>--rule</code> / <code>--disable-rule</code></td><td></td><td>run only these rule ids / skip these (repeatable)</td></tr>
+<tr><td><code>--intrusive</code></td><td>off</td><td>also run the intrusive rules</td></tr>
+<tr><td><code>--points</code></td><td>query, form, json, multipart, xml</td><td>also <code>path</code> (segments), <code>cookies</code>, <code>names</code> (parameter names)</td></tr>
+<tr><td><code>--header</code></td><td></td><td>header names to attack; <code>--header default</code> adds User-Agent, Referer, X-Forwarded-For</td></tr>
+<tr><td><code>--concurrency</code>, <code>--rate</code></td><td>4, 10/s</td><td>probes in flight, requests per second</td></tr>
+<tr><td><code>--max-requests</code>, <code>--per-host</code></td><td>5000, none</td><td>total and per-host request caps</td></tr>
+<tr><td><code>--timeout</code>, <code>--max-duration</code></td><td>15000 ms, none</td><td>per request, whole scan (ms)</td></tr>
+<tr><td><code>--session-profile</code></td><td></td><td>stay logged in (<a href="access.html">chapter 18</a>)</td></tr>
+<tr><td><code>--record-all</code></td><td>off</td><td>store every probe as a flow, not only those behind a finding</td></tr>
+</table>
+<p><strong>The default policy.</strong> <code>oxytalon active policy show</code> prints it; <code>oxytalon active policy set --strength low --disable-rule active/command-injection</code> changes it (strength, threshold, intrusive, rules). Only people can set it, and it is audited.</p>
+
+<h3>12.3 How a scan works</h3>
+<ul>
+<li>The scanner varies <strong>one insertion point at a time</strong> — query, form, JSON (nested, typed), multipart and XML values by default — and re-encodes each payload for where it sits, fixing <code>Content-Length</code>.</li>
+<li>Redirects are never followed. A probe that would leave scope is refused and counted, never sent.</li>
+<li><strong>Findings</strong> go into the findings store with source <code>active</code>, the rule, ZAP alert id, CWE and WASC, the insertion point (<code>query:id</code>), the payload and the flows that prove it. One finding per rule, host, path and insertion point: scanning again adds occurrences, not duplicates. Evidence and payloads are redacted for secrets.</li>
+<li><strong>Out-of-band rules</strong> (<code>ssrf</code>, out-of-band <code>xxe</code>) need an OAST provider (<a href="oast.html">chapter 16</a>). They mint a payload per probe, sweep for callbacks for about 6&nbsp;s after the rule finishes, then hand the rest to the Collaborator: a callback days later still raises the finding, marked <em>late</em>.</li>
+<li>For agents, <code>active_scan_start</code> needs one approval showing targets, policy, request estimate and any intrusive opt-in; their budget counts the estimate.</li>
+</ul>
+<p><strong>Desktop.</strong> <strong>Active scan…</strong> on a History flow (button and right-click) and on every Site map host and folder opens a dialog for rules, strength, threshold, insertion points and limits, with <strong>Preview</strong> and <strong>Start scan</strong>. The scan shows in the Fuzzer view's job list with progress and a cancel button; findings appear in Findings.</p>
+
+<h3>12.4 Lab walkthrough</h3>
 <ol>
-<li>DVWA at <em>low</em>: run an active scan over a captured <code>/dvwa/vulnerabilities/sqli/</code> flow (it carries your session cookie) — expect SQL injection findings; on reflected pages, XSS.</li>
-<li>Scan the <code>/mutillidae</code> subtree: SQLi on the account pages, command injection on the DNS-lookup page.</li>
-<li>Point a page-scoped scan at <code>/dvwa/</code>: the GraphQL rule probes for a GraphQL endpoint (correctly finds none), CORS and host-header rules run page-scoped.</li>
-<li>Open the findings (see <a href="findings.html">chapter 18</a>) — each finding's evidence links to the exact request that proved it.</li>
+<li>With DVWA at <em>low</em>, preview a scan of the captured SQL-injection request: <code>oxytalon active scan --from-flow ID --dry-run</code>. The flow carries your session cookie, so the probes are logged in. Then run it with <code>--rate 5</code>: expect <code>active/sql-injection</code> on <code>query:id</code>.</li>
+<li>Scan DVWA's command-execution POST (<code>/dvwa/vulnerabilities/exec/</code>): expect <code>active/command-injection</code> on <code>form:ip</code>. Add <code>--intrusive</code> to include the time-based variant.</li>
+<li>Scan the Mutillidae subtree, <code>--subtree 192.168.56.101/mutillidae</code>: SQL injection on the user-info and login pages, command injection on the DNS lookup page, reflected XSS in several places.</li>
+<li>Metasploitable's Apache runs PHP as CGI, so the two <code>cve-2012-1823</code> rules are worth a page-scoped scan of any <code>.php</code> page.</li>
+<li>Open the findings (<a href="findings.html">chapter 19</a>); each one links to the exact request that proved it.</li>
 </ol>
-<div class="note">Time-based SQL injection and the OOB rules are the slow and loud ones: tune with <code>--strength</code>, disable individual rules via the policy, keep <code>--rate</code> polite.</div>
+<div class="note">Metasploitable is slow and single-threaded in places. Keep <code>--rate</code> at 5 or less and <code>--concurrency</code> at 2–4, or the time-based rules see noise and report less.</div>
 
 <h2 id="passive">13. Passive checks</h2>
-<p>Every stored flow is screened passively — no extra requests: the ported ZAP passive rules (missing security headers, cookie flags, content-type sniffing, information disclosure, …) and the Retire.js database against script URLs. <code>oxytalon checks list</code> shows every check; <code>checks enable/disable</code> flips them; <code>scan passive</code> shows counters and <code>--rescan</code> re-runs everything over stored flows.</p>
+<p><strong>64 checks</strong> look at every stored flow and send nothing. 58 of them are ports of ZAP passive scan rules (almost all of the <code>pscanrules</code> add-on, most of <code>pscanrulesBeta</code>, and the Retire.js vulnerable-library check), with ZAP's data files embedded. They cover:</p>
+<ul>
+<li>security headers (HSTS, CSP, X-Content-Type-Options, clickjacking, Permissions-Policy, site isolation) and CORS;</li>
+<li>cookie flags and scope; session ids in URLs; sensitive data in URLs and Referer headers;</li>
+<li>version banners and known-vulnerable server versions (PHP, Apache, nginx advisories); vulnerable JavaScript libraries;</li>
+<li>error and debug pages, stack traces, source code, comments, PII, hashes, timestamps, ViewState and Java serialisation;</li>
+<li>charsets and content types, mixed content, insecure forms, missing CSRF tokens, reflected parameters, reverse tabnabbing.</li>
+</ul>
+<p>OxyTalon adds its own: <code>referrer-policy</code>, <code>stack-trace</code>, <code>debug-page</code>, <code>secret-in-response</code> (private keys and API key formats), <code>jwt-in-response</code> and <code>cacheable-credentials</code>. Findings keep ZAP's alert id, CWE, WASC and references.</p>
+<pre>oxytalon checks list                     <span class="c"># every check, its ZAP rule, enabled or not</span>
+oxytalon checks show csp                 <span class="c"># what one check looks at</span>
+oxytalon checks disable vulnerable-js-library   <span class="c"># per project; enable to turn back on</span>
+oxytalon scan passive                    <span class="c"># counters: scanned, skipped, dropped under load</span>
+oxytalon scan passive --rescan           <span class="c"># run enabled checks over stored flows (resumable; --restart from the first)</span>
+oxytalon findings list --source passive</pre>
 <figure>
 <img src="screenshots/findings.png" alt="Findings view with the passive results" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
-<figcaption>Passive results in the lab after only browsing: missing CSP, anti-clickjacking, CSRF tokens, PHP/Apache version exposure with CVE lists, evidence excerpt and remediation.</figcaption>
+<figcaption>Passive results in the lab after only browsing: missing headers, missing CSRF tokens, PHP and Apache version exposure, with evidence and remediation.</figcaption>
 </figure>
-<p><strong>Lab use:</strong> after the chapter-5 walkthrough alone, Findings already lists DVWA's missing <code>Content-Security-Policy</code> and <code>X-Frame-Options</code>, missing anti-CSRF tokens, and the PHP 5.2.4 / Apache 2.2.8 version disclosures with their CVE lists.</p>
+
+<p><strong>Lab use.</strong> After the browsing in <a href="proxy.html#lab-walk">§5.3</a> alone, Findings lists DVWA's missing <code>Content-Security-Policy</code> and anti-clickjacking headers, missing anti-CSRF tokens, cookies without <code>HttpOnly</code>, and the PHP 5.2.4 and Apache 2.2.8 version disclosures with their known advisories.</p>
 
 <h2 id="templates">14. Template scans (Nuclei format)</h2>
-<pre>oxytalon scan templates --dir ~/nuclei-templates/http/cves --targets-flow 42 --dry-run
-oxytalon scan templates --dir ~/nuclei-templates/http/cves \
-  --raw-url http://192.168.56.101/ --rate 5</pre>
-<p>Nuclei-format YAML templates are compiled to the internal DSL and run as jobs with the same budget, approval and scope path as everything else. Hash/cipher functions a template needs but the DSL does not have (MD5, SHA-1, …) make that template <em>skipped with a reason</em>, never approximated. <strong>Lab use:</strong> CVE templates for Metasploitable's ancient Apache/Tomcat/TWiki versions light up quickly — run the read-only (GET) templates first.</p>
+<p>OxyTalon runs Nuclei-format HTTP templates natively. It never runs the nuclei binary and never downloads anything: get templates yourself and point OxyTalon at them.</p>
+<pre>git clone https://github.com/projectdiscovery/nuclei-templates ~/nuclei-templates
+oxytalon templates check ~/nuclei-templates/http       <span class="c"># what loads, what is skipped and why, errors with file:line</span>
+oxytalon templates dirs --set ~/nuclei-templates/http  <span class="c"># the project's default directories (people only, audited)</span>
+oxytalon templates list --tags cve --severity high,critical
+
+<span class="c"># the plan: templates, skipped, request estimate</span>
+oxytalon templates run --url http://192.168.56.101/ --tags apache,php,tomcat --dry-run
+oxytalon templates run --url http://192.168.56.101/ --tags apache,php,tomcat --rate 5 --wait
+oxytalon templates run --url http://192.168.56.101:8180/ --id tomcat-default-login
+
+oxytalon templates status 7 | results 7 [--requests] | cancel 7
+oxytalon findings list --source template</pre>
+<ul>
+<li><strong>Where templates come from:</strong> <code>--templates PATH</code> (repeatable), the project's default directories, and <code>&lt;project&gt;/checks/</code> for project-local checks.</li>
+<li><strong>Filters:</strong> <code>--id</code>, <code>--tags</code>, <code>--exclude-tags</code>, <code>--severity</code>, <code>--author</code>.</li>
+<li><strong>Limits:</strong> 4 in flight, 4 per host, 10 requests/s, 10&nbsp;000 requests, 10&nbsp;s per request by default.</li>
+<li><strong>Opt-in tags:</strong> templates tagged <code>dos</code>, <code>intrusive</code>, <code>fuzz</code> or <code>bruteforce</code> are left out unless you name them in <code>--include-tags</code> or <code>--tags</code>.</li>
+<li><strong>What runs:</strong> HTTP requests (path and raw), payloads with batteringram, pitchfork and clusterbomb, word/regex/status/size/binary/DSL matchers, regex/kval/JSON/DSL extractors, multi-request templates, redirects, variables and most DSL helpers. Anything else is <em>skipped with a reason, never half-run</em>: other protocols, headless, code, JavaScript, <code>flow</code>, workflows, interactsh, unknown DSL functions (MD5 and SHA-1 among them) and templates that need <code>-var</code> inputs. With the full community library, about 8&nbsp;800 of 14&nbsp;655 files load.</li>
+<li><strong>Findings</strong> have source <code>template</code> and carry the template id, tags, CVE/CWE/CVSS and the matched flow.</li>
+</ul>
+<p><strong>Desktop.</strong> <strong>Run templates…</strong> on every Site map host and folder opens a dialog for directories, filters, opt-ins and limits, with <strong>Preview</strong> and <strong>Start scan</strong>. The scan shows in the Fuzzer view's job list.</p>
+<p><strong>Lab use.</strong> Metasploitable's software is old, so CVE and exposure templates for Apache, PHP, Tomcat, phpMyAdmin and TWiki match quickly. Preview first with <code>--dry-run</code>; templates are code you run against a target, so read the ones you opt in to.</p>
 
 <h2 id="crawl">15. Crawler</h2>
-<pre>oxytalon crawl start http://192.168.56.101/dvwa/ http://192.168.56.101/mutillidae/ \
-  --max-depth 4 --max-pages 200 --rate 5 --session-profile dvwa-admin --dry-run
-
-oxytalon crawl start http://192.168.56.101/ --max-depth 3 --max-pages 300 --rate 5
-oxytalon crawl status 2
-oxytalon crawl results 2        <span class="c"># discovered / visited / excluded</span>
+<p>A crawl walks a site from seed URLs, following links and GET forms, reading <code>robots.txt</code> and the <code>Sitemap:</code> URLs it names. Each page it fetches becomes a stored flow, so replay, the fuzzer, active scans and access checks can start from it by flow id.</p>
+<pre>oxytalon crawl start http://192.168.56.101/dvwa/ http://192.168.56.101/mutillidae/ --dry-run   <span class="c"># plan only</span>
+oxytalon crawl start http://192.168.56.101/dvwa/ --session-profile dvwa-admin --max-depth 4 --rate 5
+oxytalon crawl start http://192.168.56.101/ --max-pages 300 --ignore-robots
+oxytalon crawl status 2 --wait
+oxytalon crawl results 2        <span class="c"># each page: status, depth, how it was found, URL</span>
 oxytalon crawl cancel 2</pre>
-<p>The static crawler walks links and forms, honours <code>robots.txt</code> and <code>sitemap.xml</code> (overridable with <code>--ignore-robots</code>; form submission with <code>--submit-forms</code>), canonicalises and dedups URLs, keeps to <code>--host</code>/<code>--per-host</code>/<code>--cross-host</code> limits, and turns every visited page into a seed flow. It is a Send-class job: previewable plan, pause/resume/cancel, request estimate. The desktop <strong>Crawler</strong> tab has the form, live page list, and <strong>Active scan…</strong> / <strong>Show in History</strong> over the results; Site-map nodes offer <strong>Crawl from here…</strong>.</p>
+<table>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>--max-depth</code></td><td>3</td><td>link distance from a seed (seeds are 0)</td></tr>
+<tr><td><code>--max-pages</code></td><td>500</td><td>stop after this many pages</td></tr>
+<tr><td><code>--per-host</code></td><td>none</td><td>per-host page cap</td></tr>
+<tr><td><code>--rate</code></td><td>10/s</td><td>requests per second</td></tr>
+<tr><td><code>--max-duration</code></td><td>none</td><td>stop after this long (ms)</td></tr>
+<tr><td><code>--cross-host</code>, <code>--host NAME</code></td><td>seed hosts only</td><td>follow links to other hosts, always inside scope</td></tr>
+<tr><td><code>--no-forms</code></td><td>GET forms followed</td><td>do not turn GET forms into requests</td></tr>
+<tr><td><code>--submit-forms</code></td><td>off</td><td>also submit POST forms (a POST can change state)</td></tr>
+<tr><td><code>--ignore-robots</code></td><td>robots.txt obeyed</td><td>ignore it and its Sitemap: lines</td></tr>
+<tr><td><code>--session-profile</code></td><td></td><td>crawl logged in</td></tr>
+</table>
+<p>URLs are canonicalised and de-duplicated, so each resource is visited once. A page outside the engagement is refused, counted and listed, never fetched.</p>
+<p><strong>Desktop.</strong> The <strong>Crawler</strong> view takes seed URLs (or use <strong>Crawl from here…</strong> on a Site map node), limits, a session profile and options, with <strong>Preview</strong> and <strong>Start crawl</strong>. Pages appear as they are fetched, with status, depth and how each was found (seed, link, form, sitemap). <strong>Pause</strong>, <strong>Resume</strong> and <strong>Cancel</strong> control a running crawl; <strong>Active scan…</strong> scans every page it fetched; <strong>Show in History</strong> filters History to them; <strong>Crawl again…</strong> refills the form. There is no MCP tool for the crawler: agents work with the pages it recorded.</p>
 <figure>
-<img src="screenshots/crawler.png" alt="The Crawler tab" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
-<figcaption>The Crawler tab: seed form, limits, and the crawled pages.</figcaption>
+<img src="screenshots/crawler.png" alt="The Crawler view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The Crawler: seeds, limits and the pages fetched.</figcaption>
 </figure>
-<p><strong>Lab walkthrough:</strong> crawl with the DVWA session profile so the authenticated pages (<code>/dvwa/vulnerabilities/*</code>) are discovered — then feed the crawl's flows into an active scan or the access checks. <code>--no-forms</code> (the default) keeps the crawler from submitting the lab's own forms until you ask.</p>
 
-<div class="pager"><a href="replay.html">← Replay &amp; fuzzing</a><a href="websockets.html">Next: WebSockets →</a></div>
+<p><strong>Lab walkthrough.</strong> Crawl DVWA with a session profile (<a href="access.html">chapter 18</a>) so the logged-in pages under <code>/dvwa/vulnerabilities/</code> are found. Add a deny rule for <code>/dvwa/logout.php</code> to the engagement (see <a href="index.html#start">chapter 4</a>) or the crawl logs itself out. Then select the crawl's pages and start an active scan over them.</p>
+
+<div class="pager"><a href="replay.html">← Replay &amp; fuzzing</a><a href="oast.html">Next: Collaborator (OAST) →</a></div>
 </main>
 </div>
 </body>

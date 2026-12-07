@@ -26,23 +26,24 @@
 <a href="scanning.html#passive">13. Passive checks</a>
 <a href="scanning.html#templates">14. Template scans</a>
 <a href="scanning.html#crawl">15. Crawler</a>
-<a href="websockets.html">16. WebSockets</a>
-<a href="access.html">17. Access control</a>
-<a href="findings.html">18. Findings &amp; reports</a>
-<a href="findings.html#import">19. Imports &amp; GraphQL</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="websockets.html">17. WebSockets</a>
+<a href="access.html">18. Access control</a>
+<a href="findings.html">19. Findings &amp; reports</a>
+<a href="findings.html#import">20. Imports &amp; GraphQL</a>
 <div class="grp">Automate</div>
-<a href="agents.html">20. MCP &amp; AI agents</a>
-<a href="agents.html#remote">21. Remote daemon</a>
+<a href="agents.html">21. MCP &amp; AI agents</a>
+<a href="agents.html#remote">22. Remote daemon</a>
 <div class="grp">Reference</div>
-<a class="active" href="reference.html">22. CLI reference</a>
-<a href="reference.html#query">23. Query language</a>
-<a href="reference.html#limits">24. Limits &amp; gaps</a>
+<a class="active" href="reference.html">23. CLI reference</a>
+<a href="reference.html#query">24. Query language</a>
+<a href="reference.html#limits">25. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>22–24. Reference</h1>
+<h1>23–25. Reference</h1>
 
-<h2 id="cli">22. CLI reference</h2>
+<h2 id="cli">23. CLI reference</h2>
 <table>
 <tr><th>Command</th><th>Purpose</th></tr>
 <tr><td><code>init</code>, <code>status</code>, <code>stop</code>, <code>daemon</code></td><td>Project lifecycle; the daemon auto-starts on first use</td></tr>
@@ -74,7 +75,7 @@
 </table>
 <p>JSON envelope on non-terminal stdout; streams are JSON lines; <code>--oneshot</code> runs the same API in-process (CI and containers); <code>--project DIR</code> or <code>$OXYTALON_PROJECT</code> selects the project everywhere.</p>
 
-<h2 id="query">23. Flow query language</h2>
+<h2 id="query">24. Flow query language</h2>
 <p>One language everywhere (History filter, <code>flows query</code>, hook filters), parsed identically for SQL (the FTS-backed store) and in-memory evaluation:</p>
 <pre>host eq 192.168.56.101
 path contains /dvwa/ and method eq POST
@@ -85,7 +86,7 @@ origin eq agent:claude-code
 extension eq .php and time &gt; 2026-12-07T00:00:00Z</pre>
 <p>Fields cover method, host, port, path, extension, status, scheme, origin, time, headers, decoded body and more; search runs over the decoded body and the FTS trigram index.</p>
 
-<h2 id="limits">24. Limits &amp; gaps</h2>
+<h2 id="limits">25. Limits &amp; gaps</h2>
 <p>Said plainly (each is tracked in the roadmap):</p>
 <ul>
 <li>Active rules needing an out-of-band <em>DNS</em> channel wait for the DNS OAST listener (the HTTP listener and interactsh exist); rules needing a logged-in scan session (session fixation, username enumeration) and DoS-class rules are deliberately out.</li>
