@@ -999,7 +999,20 @@ fn parse_cli() -> Result<Cli, clap::Error> {
     Ok(cli)
 }
 
+/// Stack for the thread that parses the command line and runs the command.
+const MAIN_STACK: usize = 16 << 20;
+
 fn main() -> ExitCode {
+    // Windows gives the main thread 1 MiB of stack, too little for clap's
+    // derived parser over this many commands plus the command's future.
+    std::thread::Builder::new()
+        .name("oxytalon".into())
+        .stack_size(MAIN_STACK)
+        .spawn(cli_main)
+        .map_or(ExitCode::FAILURE, |t| t.join().unwrap_or(ExitCode::FAILURE))
+}
+
+fn cli_main() -> ExitCode {
     let cli = match parse_cli() {
         Ok(cli) => cli,
         Err(e) => {
