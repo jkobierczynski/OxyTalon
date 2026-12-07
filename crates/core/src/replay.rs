@@ -146,6 +146,7 @@ pub(crate) fn summary_of(f: &FlowRecord) -> FlowSummary {
         error: f.error.as_deref().map(&mut t),
         truncated: false,
         http_version: f.http_version.as_str().to_string(),
+        ..Default::default()
     };
     FlowSummary { truncated, ..s }
 }

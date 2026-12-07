@@ -39,6 +39,7 @@ pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};
 pub use oxytalon_http::DecodeInfo;
 pub use oxytalon_scan::report::Format as ReportFormat;
 pub use oxytalon_store::ReindexProgress;
+pub use oxytalon_store::{COMMENT_MAX, FlowMark, MARK_MAX, flow_highlight};
 pub use oxytalon_store::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, Occurrence,
 };
@@ -832,6 +833,12 @@ impl Engine {
     /// Decode the bodies of up to `max_flows` flows stored before decoded
     /// search existed, so `req.body~`/`resp.body~` and the full-text index
     /// see them decoded. Repeat until `remaining` is 0; safe to interrupt.
+    /// Set or clear the highlight and comment of flows. Returns how many
+    /// of `ids` exist.
+    pub fn mark_flows(&self, actor: &Origin, ids: &[i64], mark: &FlowMark) -> Result<usize, Error> {
+        self.store().mark_flows(actor, ids, mark)
+    }
+
     pub fn reindex_flows(
         &self,
         actor: &Origin,

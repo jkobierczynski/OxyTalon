@@ -71,7 +71,7 @@ mcp_servers:
 <p>The server speaks MCP 2026-07-28 (stateless) and the earlier revisions back to 2024-11-05 (the <code>initialize</code> handshake), as newline-delimited JSON-RPC 2.0. Requests run concurrently and <code>notifications/cancelled</code> stops one. Logs go to stderr. It works the same with a remote daemon: <code>oxytalon --remote ssh://… mcp</code>.</p>
 
 <h3 id="tools">25.2 Tool reference</h3>
-<p>67 tools. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§25.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
+<p>68 tools. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§25.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
 <table>
 <tr><th>Tool</th><th>Kind</th><th>What it does</th></tr>
 <tr><th colspan="3">Project &amp; scope</th></tr>
@@ -83,6 +83,7 @@ mcp_servers:
 <tr><td><code>flows_query</code></td><td>read</td><td>List captured flows (request/response pairs), newest first, as compact rows</td></tr>
 <tr><td><code>flow_get</code></td><td>read</td><td>One flow&#x27;s metadata and its raw request and response (heads and bodies, exactly as captured), each cut at max_bytes</td></tr>
 <tr><td><code>flow_diff</code></td><td>read</td><td>Line diff of the responses (or with request=true the requests) of two flows: heads and bodies, as hunks of lines prefixed &#x27; &#x27; (same), &#x27;-&#x27; (only in a), &#x27;+&#x27; (only in b)</td></tr>
+<tr><td><code>flows_mark</code></td><td>change</td><td>Highlight flows with a colour and/or put a comment on them, so a person sees them in the History list and flows_query finds them again</td></tr>
 <tr><td><code>sitemap</code></td><td>read</td><td>The captured traffic as a tree: hosts, then path segments, with per node the number of flows, the methods seen, counts per status class (2xx, 3xx, 4xx, 5xx, none) and flows refused by scope</td></tr>
 <tr><th colspan="3">Intercept &amp; rules</th></tr>
 <tr><td><code>intercept_list</code></td><td>read</td><td>The intercept settings (on/off, filter, responses, websockets) and the messages held now, oldest first</td></tr>

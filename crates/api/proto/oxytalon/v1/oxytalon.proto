@@ -43,6 +43,10 @@ service OxyTalon {
   // message also carries its body with chunked framing and content codings
   // undone, and what was undone.
   rpc GetFlow(GetFlowRequest) returns (GetFlowReply);
+  // Highlight flows with a colour and/or comment on them (the History
+  // list shows both; the query language filters on `highlight` and
+  // `comment`). Audited.
+  rpc MarkFlows(MarkFlowsRequest) returns (MarkFlowsReply);
   // WebSocket connections captured by the proxy (handshake flows answered
   // 101), newest first, with message counts.
   rpc ListWsConnections(ListWsConnectionsRequest) returns (ListWsConnectionsReply);
@@ -1623,6 +1627,43 @@ message FlowSummary {
   bool truncated = 15;
   // "HTTP/1.0", "HTTP/1.1" or "HTTP/2".
   string http_version = 16;
+  // The address connected to.
+  optional string ip = 17;
+  bool tls = 18;
+  // Request media type, without parameters.
+  optional string request_content_type = 19;
+  uint64 request_body_len = 20;
+  // Milliseconds to the first response byte.
+  optional int64 ttfb_ms = 21;
+  // What sent it (proxy, replay, fuzz, ...), its job, identity and test
+  // case.
+  optional string component = 22;
+  optional int64 job_id = 23;
+  optional string identity = 24;
+  optional string test = 25;
+  // The <title> of an HTML response.
+  optional string title = 26;
+  // Response Server and Location headers, and the names of the cookies
+  // Set-Cookie sets, comma separated.
+  optional string server = 27;
+  optional string location = 28;
+  optional string set_cookies = 29;
+  // Set with MarkFlows: a colour name or #rrggbb, and a comment.
+  optional string highlight = 30;
+  optional string comment = 31;
+}
+
+message MarkFlowsRequest {
+  repeated int64 ids = 1;
+  // Unset leaves it as it is; empty (or "none" for the highlight) clears
+  // it. A highlight is red, orange, yellow, green, cyan, blue, pink,
+  // magenta, gray or #rrggbb.
+  optional string highlight = 2;
+  optional string comment = 3;
+}
+message MarkFlowsReply {
+  // Flows found among the ids.
+  uint64 marked = 1;
 }
 
 message GetFlowRequest {

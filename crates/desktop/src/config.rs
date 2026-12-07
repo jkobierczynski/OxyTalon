@@ -30,6 +30,9 @@ pub struct Config {
     /// Text size as a whole-UI zoom percentage (0 or unset means 100%).
     #[serde(default)]
     pub font_scale_pct: u16,
+    /// History columns shown, by key; empty means the default set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_columns: Vec<String>,
 }
 
 /// A remote project the app opened.

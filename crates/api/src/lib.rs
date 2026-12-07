@@ -520,6 +520,20 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn mark_flows(
+        &self,
+        req: Request<pb::MarkFlowsRequest>,
+    ) -> Result<Response<pb::MarkFlowsReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let mark = oxytalon_core::FlowMark {
+            highlight: r.highlight,
+            comment: r.comment,
+        };
+        let n = blocking(&self.engine, move |e| e.mark_flows(&actor, &r.ids, &mark)).await?;
+        Ok(Response::new(pb::MarkFlowsReply { marked: n as u64 }))
+    }
+
     async fn reindex_flows(
         &self,
         req: Request<pb::ReindexFlowsRequest>,

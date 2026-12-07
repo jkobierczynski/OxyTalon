@@ -59,6 +59,8 @@ pub struct History {
     max_id: Option<i64>,
     /// Rows per page; 0 means [`PAGE`].
     pub page_size: u32,
+    /// Rows live updates added since [`take_live_added`](Self::take_live_added).
+    live_added: usize,
 }
 
 impl History {
@@ -157,6 +159,7 @@ impl History {
             }
             for f in reply.flows {
                 if self.ids.insert(f.id) {
+                    self.live_added += 1;
                     if self.oldest_first {
                         self.rows.push_back(f);
                     } else {
@@ -192,6 +195,31 @@ impl History {
             // Transport error: let the user retry by re-applying.
             self.started = true;
             self.next_after_id = None;
+        }
+    }
+
+    /// How many rows live updates added (at the front when newest first,
+    /// at the end when oldest first) since the last call.
+    pub fn take_live_added(&mut self) -> usize {
+        std::mem::take(&mut self.live_added)
+    }
+
+    /// Apply a highlight or comment change to loaded rows (`None`
+    /// unchanged, empty cleared).
+    pub fn on_marked(&mut self, ids: &[i64], highlight: Option<&str>, comment: Option<&str>) {
+        let highlight = highlight.map(|h| match h.trim().to_ascii_lowercase().as_str() {
+            "" | "none" => None,
+            "grey" => Some("gray".to_string()),
+            h => Some(h.to_string()),
+        });
+        let comment = comment.map(|c| Some(c.trim()).filter(|c| !c.is_empty()).map(str::to_string));
+        for r in self.rows.iter_mut().filter(|r| ids.contains(&r.id)) {
+            if let Some(h) = &highlight {
+                r.highlight = h.clone();
+            }
+            if let Some(c) = &comment {
+                r.comment = c.clone();
+            }
         }
     }
 

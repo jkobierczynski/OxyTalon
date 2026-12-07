@@ -29,6 +29,7 @@ mod crawl;
 pub mod decoder;
 mod findings;
 pub mod fuzzer;
+mod history;
 mod imports;
 mod logger;
 mod organizer;
@@ -308,33 +309,6 @@ enum ReplayTab {
     Diff,
 }
 
-#[derive(Clone, Copy)]
-enum Col {
-    Id,
-    Method,
-    Host,
-    Path,
-    Status,
-    Length,
-    Time,
-    Duration,
-    Origin,
-    Version,
-}
-
-const COLS: [(Col, &str, f32); 10] = [
-    (Col::Id, "ID", 64.0),
-    (Col::Method, "Method", 70.0),
-    (Col::Host, "Host", 190.0),
-    (Col::Path, "Path", 300.0),
-    (Col::Status, "Status", 60.0),
-    (Col::Length, "Length", 80.0),
-    (Col::Time, "Time (UTC)", 84.0),
-    (Col::Duration, "ms", 56.0),
-    (Col::Origin, "Origin", 110.0),
-    (Col::Version, "Version", 72.0),
-];
-
 /// Matches flows scope did not refuse.
 const IN_SCOPE_ONLY: &str = r#"NOT error~"out of scope""#;
 
@@ -345,33 +319,6 @@ fn history_query(filter: &str, hide: bool) -> String {
         (false, _) => filter.to_string(),
         (true, true) => IN_SCOPE_ONLY.to_string(),
         (true, false) => format!("({filter}) AND {IN_SCOPE_ONLY}"),
-    }
-}
-
-fn cell(f: &pb::FlowSummary, c: Col) -> String {
-    match c {
-        Col::Id => f.id.to_string(),
-        Col::Method => f.method.clone(),
-        Col::Host => {
-            let default =
-                (f.scheme == "https" && f.port == 443) || (f.scheme == "http" && f.port == 80);
-            if default || f.port == 0 {
-                f.host.clone()
-            } else {
-                format!("{}:{}", f.host, f.port)
-            }
-        }
-        Col::Path => path_and_query(&f.target).unwrap_or(&f.path).to_string(),
-        Col::Status => match (f.status, &f.error) {
-            (Some(s), _) => s.to_string(),
-            (None, Some(_)) => "ERR".into(),
-            (None, None) => "—".into(),
-        },
-        Col::Length => f.response_body_len.map(state::size).unwrap_or_default(),
-        Col::Time => state::clock(f.started_ms),
-        Col::Duration => f.duration_ms.map(|d| d.to_string()).unwrap_or_default(),
-        Col::Origin => f.origin.clone(),
-        Col::Version => f.http_version.clone(),
     }
 }
 
@@ -435,8 +382,7 @@ pub struct App {
     history: History,
     filter_input: String,
     focus_filter: bool,
-    widths: [f32; 10],
-    resize_from: f32,
+    hist: history::HistoryUi,
     selected_flow: Option<i64>,
     detail: Option<pb::Flow>,
     /// The History detail: request and response side by side, each with its
@@ -528,6 +474,7 @@ impl App {
         let backend = Backend::new(move || wake_ctx.request_repaint())?;
         let config_path = config::config_path();
         let config = config_path.as_deref().map(Config::load).unwrap_or_default();
+        let hist = history::HistoryUi::new(&config.history_columns);
         let theme = Theme::from_config(&config.theme);
         let mut app = App {
             backend,
@@ -556,8 +503,7 @@ impl App {
             history: History::default(),
             filter_input: String::new(),
             focus_filter: false,
-            widths: COLS.map(|c| c.2),
-            resize_from: 0.0,
+            hist,
             selected_flow: None,
             detail: None,
             detail_req: DetailPane::new("detail-req"),
@@ -1015,6 +961,13 @@ impl App {
                 self.replay_tab = ReplayTab::Diff;
             }
             Reply::Info(s) => self.log.info(s),
+            Reply::FlowsMarked(ids, h, c) => {
+                self.history_marked(&ids, h.as_deref(), c.as_deref());
+            }
+            Reply::Copy(text, what) => {
+                self.hist.copy = Some(text);
+                self.log.info(what);
+            }
             Reply::BrowserOpened(l) => {
                 self.log.info(format!(
                     "opened {} (pid {}) with proxy {}{}; profile {}",
@@ -2282,21 +2235,26 @@ impl App {
     }
 
     fn flow_table(&mut self, ui: &mut egui::Ui) {
-        let (header, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H + 4.0), Sense::hover());
+        use history::COLS;
+        let cols: Vec<usize> = (0..COLS.len()).filter(|i| self.hist.shown[*i]).collect();
+        let (header, head_resp) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H + 4.0), Sense::click());
+        head_resp.context_menu(|ui| self.history_columns_menu(ui));
         ui.painter()
             .rect_filled(header, 0.0, ui.visuals().faint_bg_color);
         let mut x = header.left();
-        for (i, (col, title, _)) in COLS.iter().enumerate() {
+        for &i in &cols {
+            let def = &COLS[i];
             let cellr = Rect::from_min_size(
                 egui::pos2(x, header.top()),
-                Vec2::new(self.widths[i], header.height()),
+                Vec2::new(self.hist.widths[i], header.height()),
             );
-            let sortable = matches!(col, Col::Id);
+            let sortable = def.col == history::Col::Id;
             let r = ui.interact(cellr, ui.scope_id().with(("head", i)), Sense::click());
             let title = if sortable {
                 format!(
-                    "{title} {}",
+                    "{} {}",
+                    def.title,
                     if self.history.oldest_first {
                         "▲"
                     } else {
@@ -2304,7 +2262,7 @@ impl App {
                     }
                 )
             } else {
-                title.to_string()
+                def.title.to_string()
             };
             ui.painter().with_clip_rect(cellr).text(
                 cellr.left_center() + Vec2::new(6.0, 0.0),
@@ -2313,24 +2271,28 @@ impl App {
                 FontId::proportional(13.0),
                 ui.visuals().strong_text_color(),
             );
-            if sortable {
-                if r.on_hover_text("Click: newest or oldest first (the API sorts by id only)")
-                    .clicked()
-                {
+            let r = if sortable {
+                let r = r.on_hover_text(
+                    "Click: newest or oldest first (the API sorts by id only). \
+                     Right-click: choose columns",
+                );
+                if r.clicked() {
                     let oldest = !self.history.oldest_first;
                     let q = self.history_query();
                     self.history.reset(&q, oldest);
                 }
+                r
             } else {
-                r.on_hover_text("The API sorts by id only");
-            }
+                r.on_hover_text(format!("{}. Right-click: choose columns", def.help))
+            };
+            r.context_menu(|ui| self.history_columns_menu(ui));
             let handle =
                 Rect::from_x_y_ranges(cellr.right() - 3.0..=cellr.right() + 3.0, cellr.y_range());
             let h = ui
                 .interact(handle, ui.scope_id().with(("resize", i)), Sense::drag())
                 .on_hover_cursor(egui::CursorIcon::ResizeColumn);
             if h.drag_started() {
-                self.resize_from = self.widths[i];
+                self.hist.resize_from = self.hist.widths[i];
             }
             if h.dragged()
                 && let (Some(origin), Some(pos)) = (
@@ -2338,17 +2300,18 @@ impl App {
                     h.interact_pointer_pos(),
                 )
             {
-                self.widths[i] = (self.resize_from + pos.x - origin.x).max(30.0);
+                self.hist.widths[i] = (self.hist.resize_from + pos.x - origin.x).max(30.0);
             }
             ui.painter().vline(
                 cellr.right(),
                 cellr.y_range(),
                 ui.visuals().widgets.noninteractive.bg_stroke,
             );
-            x += self.widths[i];
+            x += self.hist.widths[i];
         }
         let total = self.history.len();
         if total == 0 {
+            self.hist.unseen = 0;
             ui.add_space(12.0);
             ui.label(
                 RichText::new(if self.history.is_loading() {
@@ -2362,12 +2325,53 @@ impl App {
             );
             return;
         }
-        let widths = self.widths;
+        let widths = self.hist.widths.clone();
         let mut clicked = None;
         let mut area = egui::ScrollArea::vertical()
             .auto_shrink(false)
             .id_salt("flows");
         let row_total = ROW_H + ui.spacing().item_spacing.y;
+        let list_top = ui.cursor().top();
+        let (offset_key, max_key) = (
+            ui.scope_id().with("flows-offset"),
+            ui.scope_id().with("flows-max-offset"),
+        );
+        let (cur, max) = ui.ctx().data(|d| {
+            (
+                d.get_temp::<f32>(offset_key).unwrap_or(0.0),
+                d.get_temp::<f32>(max_key).unwrap_or(0.0),
+            )
+        });
+        // Follow new flows only at the list's live end (the top when newest
+        // first, the bottom when oldest first), like a terminal; elsewhere
+        // the rows in view stay put and a button counts what arrived.
+        let oldest = self.history.oldest_first;
+        let at_live_end = if oldest {
+            self.history.at_end() && cur >= max - row_total / 2.0
+        } else {
+            cur <= row_total / 2.0
+        };
+        let added = self.history.take_live_added();
+        if self.hist.to_live_end {
+            self.hist.to_live_end = false;
+            area = area.vertical_scroll_offset(if oldest {
+                total as f32 * row_total
+            } else {
+                0.0
+            });
+            self.hist.unseen = 0;
+        } else if at_live_end {
+            self.hist.unseen = 0;
+            if oldest && added > 0 {
+                area = area.vertical_scroll_offset(total as f32 * row_total);
+            }
+        } else if added > 0 {
+            self.hist.unseen += added;
+            if !oldest {
+                // Rows came in above the view: move with them.
+                area = area.vertical_scroll_offset(cur + added as f32 * row_total);
+            }
+        }
         if self.scroll_to_selected {
             self.scroll_to_selected = false;
             if let Some(pos) = self
@@ -2376,10 +2380,6 @@ impl App {
             {
                 let h = ui.available_height();
                 let top = pos as f32 * row_total;
-                let cur = ui
-                    .ctx()
-                    .data(|d| d.get_temp::<f32>(ui.scope_id().with("flows-offset")))
-                    .unwrap_or(0.0);
                 if top < cur || top + row_total > cur + h {
                     area = area.vertical_scroll_offset((top - h / 2.0).max(0.0));
                 }
@@ -2389,47 +2389,65 @@ impl App {
             self.history.want_more = range.end + 50 >= total;
             let text_color = ui.visuals().text_color();
             for i in range {
-                let Some(row) = self.history.row(i) else {
+                let Some(row) = self.history.row(i).cloned() else {
                     break;
                 };
                 let (rect, resp) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
                 let painter = ui.painter();
+                let mark = row.highlight.as_deref().and_then(history::mark_color);
                 if Some(row.id) == self.selected_flow {
                     painter.rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
+                } else if let Some(c) = mark {
+                    let a = if resp.hovered() { 0.45 } else { 0.30 };
+                    painter.rect_filled(rect, 0.0, c.gamma_multiply(a));
                 } else if resp.hovered() {
                     painter.rect_filled(rect, 0.0, ui.visuals().widgets.hovered.weak_bg_fill);
                 } else if i % 2 == 1 {
                     painter.rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
                 }
+                if let Some(c) = mark {
+                    let stripe = Rect::from_min_size(rect.min, Vec2::new(4.0, rect.height()));
+                    painter.rect_filled(stripe, 0.0, c);
+                }
                 if resp.clicked() {
                     clicked = Some(row.id);
                 }
-                let resp = match &row.error {
-                    Some(e) => resp.on_hover_text(format!("error: {e}")),
-                    None => resp,
+                let mut hover = Vec::new();
+                if let Some(e) = &row.error {
+                    hover.push(format!("error: {e}"));
+                }
+                if let Some(c) = &row.comment {
+                    hover.push(format!("comment: {c}"));
+                }
+                let resp = if hover.is_empty() {
+                    resp
+                } else {
+                    resp.on_hover_text(hover.join("\n"))
                 };
-                let menu = (row.id, row.host.clone(), row.port);
                 let mut x = rect.left();
-                for (c, (col, _, _)) in COLS.iter().enumerate() {
+                for &c in &cols {
+                    let col = COLS[c].col;
                     let cellr = Rect::from_min_size(
                         egui::pos2(x, rect.top()),
                         Vec2::new(widths[c] - 4.0, ROW_H),
                     );
                     let color = match col {
-                        Col::Status => status_color(row.status, row.error.is_some(), text_color),
+                        history::Col::Status => {
+                            status_color(row.status, row.error.is_some(), text_color)
+                        }
                         _ => text_color,
                     };
                     painter.with_clip_rect(cellr).text(
                         cellr.left_center() + Vec2::new(6.0, 0.0),
                         Align2::LEFT_CENTER,
-                        cell(row, *col),
+                        history::cell(&row, col),
                         FontId::monospace(12.5),
                         color,
                     );
                     x += widths[c];
                 }
-                let (id, host, port) = menu;
+                let id = row.id;
                 resp.context_menu(|ui| {
                     if ui.button(format!("Send #{id} to Replay")).clicked() {
                         self.backend.create_replay(id);
@@ -2487,16 +2505,36 @@ impl App {
                         ui.close();
                     }
                     ui.separator();
-                    self.scope_menu(ui, &host, u16::try_from(port).unwrap_or(0));
+                    self.history_row_menu(ui, &row);
+                    ui.separator();
+                    self.scope_menu(ui, &row.host, u16::try_from(row.port).unwrap_or(0));
                 });
             }
         });
+        let max_offset = (out.content_size.y - out.inner_rect.height()).max(0.0);
         ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                ui.scope_id().with("flows-offset"),
-                out.state.clamped_offset().y,
-            )
+            d.insert_temp(offset_key, out.state.clamped_offset().y);
+            d.insert_temp(max_key, max_offset);
         });
+        if self.hist.unseen > 0 {
+            let n = self.hist.unseen;
+            let text = if oldest {
+                format!("↓ {n} new")
+            } else {
+                format!("↑ {n} new")
+            };
+            let at = Rect::from_min_size(
+                egui::pos2(out.inner_rect.right() - 110.0, list_top + 6.0),
+                Vec2::new(96.0, 22.0),
+            );
+            if ui
+                .put(at, egui::Button::new(text))
+                .on_hover_text("New flows arrived while you were scrolled away; jump to them")
+                .clicked()
+            {
+                self.hist.to_live_end = true;
+            }
+        }
         if let Some(id) = clicked {
             self.select_flow(id);
         }
@@ -4193,6 +4231,7 @@ impl eframe::App for App {
         self.engagement_dialog(&ctx);
         self.replay_delete_dialog(&ctx);
         self.organizer_dialogs(&ctx);
+        self.history_dialogs(&ctx);
         if self.show_log {
             self.log_window(&ctx);
         }
