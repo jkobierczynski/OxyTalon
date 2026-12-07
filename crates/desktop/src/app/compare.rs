@@ -176,6 +176,17 @@ impl App {
 
     /// Add flow `id` to the Comparer (from History): to the flows compared,
     /// and as the request sent under identities.
+    /// Show the Comparer waiting for a report asked for elsewhere (the
+    /// Organizer's Compare marked).
+    pub(super) fn compare_pending(&mut self) {
+        let c = &mut self.cmp;
+        c.mode = Mode::Flows;
+        c.busy = true;
+        c.error = None;
+        c.report = None;
+        self.view = View::Comparer;
+    }
+
     pub(super) fn compare_from_flow(&mut self, id: i64) {
         let c = &mut self.cmp;
         if !c.flows.contains(&id) {

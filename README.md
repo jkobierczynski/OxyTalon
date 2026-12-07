@@ -651,7 +651,9 @@ oxytalon organizer export orders -o orders.md                     # or --format 
 
 Saving the same flow, finding or result again adds to its item instead of making another. Every item that shows a flow is linked to its endpoint (`scheme://host[:port]/path`). Exports hold each item's metadata, links, tags, notes and (unless `--no-exchanges`) its request and response, bodies decoded and cut at 16 KiB by default; Markdown fences and escapes target text. Exports contain raw evidence (cookies, tokens) as captured: the redacted client document is `oxytalon report`.
 
-Saving and annotating send nothing and are audited (`organizer.save`, `organizer.update`, `organizer.collection.*`; a note's text is not copied into the audit log). Agents use nine MCP tools; their deletes are held for approval under `ask`. The desktop Organizer view is next.
+Saving and annotating send nothing and are audited (`organizer.save`, `organizer.update`, `organizer.collection.*`; a note's text is not copied into the audit log). Agents use nine MCP tools; their deletes are held for approval under `ask`.
+
+The desktop app's **Organizer** view lists collections (create, rename, delete, add the marked items), tags, identities, vulnerabilities and endpoints with their counts on the left; the items they select in the middle, filtered by status, kind and text; and the selected item on the right, where you edit its title, status, highlight, tags, collections, links and notes, open its flow, trace it in the Logger or send it to Replay. Mark items with their checkbox and **Compare marked** opens the Comparer (the first marked is the baseline). **Export** writes what the filters select as Markdown or JSON. **Save to Organizer…** in History's right-click menu, a finding's detail, a Fuzzer result and a Logger trace files the flow, finding or result with a collection, tags, a highlight and a note. Deleting asks first. Screenshot: `docs/screenshots/desktop/organizer.png`.
 
 ### Logger (traffic observability)
 

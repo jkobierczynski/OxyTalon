@@ -157,7 +157,6 @@ content_type:application/json AND NOT path~/static/
 <li><strong>Scanner classes not shipped:</strong> request smuggling, OAuth and OIDC misconfigurations, cache poisoning and cache deception.</li>
 <li><strong>Decoder:</strong> no MD5 or SHA-1 (and template DSL functions that need them make a template skip).</li>
 <li><strong>Managed browser:</strong> Chromium-family only (no Firefox); a few start-up background requests reach the proxy and are refused by scope.</li>
-<li><strong>Organizer:</strong> no desktop view yet (CLI and MCP only).</li>
 <li><strong>Logger:</strong> <code>logger tail</code> and the desktop view poll (every 1 and 1.5 seconds) rather than stream.</li>
 <li><strong>Remote daemon:</strong> one ssh login per CLI command (use ssh's <code>ControlMaster</code>).</li>
 <li><strong>Agents:</strong> attribution on the local socket is self-declared, a record rather than a security boundary.</li>

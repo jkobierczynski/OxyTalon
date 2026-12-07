@@ -31,6 +31,7 @@ mod findings;
 pub mod fuzzer;
 mod imports;
 mod logger;
+mod organizer;
 mod scope;
 mod sequencer;
 mod sessions;
@@ -62,6 +63,7 @@ pub enum View {
     Comparer,
     Collaborator,
     Logger,
+    Organizer,
 }
 
 impl View {
@@ -84,6 +86,7 @@ impl View {
             "comparer" | "compare" => View::Comparer,
             "collaborator" | "oast" => View::Collaborator,
             "logger" | "log" => View::Logger,
+            "organizer" | "org" => View::Organizer,
             _ => return None,
         })
     }
@@ -516,6 +519,7 @@ pub struct App {
     cmp: compare::CompareUi,
     collab: collaborator::CollabUi,
     logger: logger::LoggerUi,
+    org: organizer::OrganizerUi,
 }
 
 impl App {
@@ -617,6 +621,7 @@ impl App {
             cmp: compare::CompareUi::default(),
             collab: collaborator::CollabUi::default(),
             logger: logger::LoggerUi::default(),
+            org: organizer::OrganizerUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -721,6 +726,7 @@ impl App {
         self.compare_reset();
         self.collab_reset();
         self.logger_reset();
+        self.organizer_reset();
         self.replay_profile.clear();
     }
 
@@ -775,6 +781,7 @@ impl App {
         self.findings_event(&kind);
         self.collab_event(&kind);
         self.logger_event();
+        self.organizer_event(&kind);
         self.sitemap_event(&kind);
         self.sessions_event(&kind);
         match kind {
@@ -1095,6 +1102,11 @@ impl App {
             | Reply::OastPayloads(_)
             | Reply::OastInteractions(..)) => self.collab_reply(r),
             r @ (Reply::LogPage(..) | Reply::LogTrace(..)) => self.logger_reply(r),
+            r @ (Reply::OrgList(..)
+            | Reply::OrgOverview(_)
+            | Reply::OrgItem(_)
+            | Reply::OrgChanged(_)
+            | Reply::OrgSaved(_)) => self.organizer_reply(r),
         }
     }
 
@@ -1119,6 +1131,9 @@ impl App {
             return;
         }
         if self.compare_error(op, &err) {
+            return;
+        }
+        if self.organizer_error(op, &err) {
             return;
         }
         if self.logger_error(op, &err) {
@@ -1548,7 +1563,8 @@ impl App {
             | View::Sequencer
             | View::Comparer
             | View::Collaborator
-            | View::Logger => {}
+            | View::Logger
+            | View::Organizer => {}
         }
     }
 
@@ -1644,6 +1660,10 @@ impl App {
             },
         )
         .on_hover_text("Out-of-band payloads and their DNS, HTTP and SMTP callbacks (OAST)");
+        ui.selectable_value(&mut self.view, View::Organizer, "Organizer")
+            .on_hover_text(
+                "Saved evidence: collections, tags, statuses, notes and links; compare and export",
+            );
         ui.selectable_value(&mut self.view, View::Logger, "Logger")
             .on_hover_text(
                 "One timeline of requests, findings, callbacks, jobs and actions, with who sent \
@@ -2456,6 +2476,14 @@ impl App {
                         .clicked()
                     {
                         self.logger_trace_flow(id);
+                        ui.close();
+                    }
+                    if ui
+                        .button(format!("Save #{id} to Organizer…"))
+                        .on_hover_text("File it as evidence: a collection, tags, a note")
+                        .clicked()
+                    {
+                        self.organizer_save_form(organizer::SaveTarget::Flow(id));
                         ui.close();
                     }
                     ui.separator();
@@ -4135,6 +4163,7 @@ impl eframe::App for App {
         self.sequencer_tick(&ctx);
         self.collab_tick(&ctx);
         self.logger_tick(&ctx);
+        self.organizer_tick(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -4155,6 +4184,7 @@ impl eframe::App for App {
             View::Comparer => self.compare_view(ui),
             View::Collaborator => self.collab_view(ui),
             View::Logger => self.logger_view(ui),
+            View::Organizer => self.organizer_view(ui),
         });
         self.decoder_pickup();
         self.active_dialog(&ctx);
@@ -4162,6 +4192,7 @@ impl eframe::App for App {
         self.rule_dialog(&ctx);
         self.engagement_dialog(&ctx);
         self.replay_delete_dialog(&ctx);
+        self.organizer_dialogs(&ctx);
         if self.show_log {
             self.log_window(&ctx);
         }

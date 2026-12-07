@@ -906,6 +906,11 @@ impl App {
             if ui.button("Send to Replay").clicked() {
                 act = Some(Box::new(move |a| a.backend.create_replay(flow)));
             }
+            if ui.button("Save to Organizer…").clicked() {
+                act = Some(Box::new(move |a| {
+                    a.organizer_save_form(super::organizer::SaveTarget::Flow(flow));
+                }));
+            }
         });
         ui.add_space(4.0);
         egui::Grid::new(("logger-steps", flow))
