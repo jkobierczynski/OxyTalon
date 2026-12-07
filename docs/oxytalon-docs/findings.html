@@ -26,23 +26,24 @@
 <a href="scanning.html#passive">13. Passive checks</a>
 <a href="scanning.html#templates">14. Template scans</a>
 <a href="scanning.html#crawl">15. Crawler</a>
-<a href="websockets.html">16. WebSockets</a>
-<a href="access.html">17. Access control</a>
-<a class="active" href="findings.html">18. Findings &amp; reports</a>
-<a href="findings.html#import">19. Imports &amp; GraphQL</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="websockets.html">17. WebSockets</a>
+<a href="access.html">18. Access control</a>
+<a class="active" href="findings.html">19. Findings &amp; reports</a>
+<a href="findings.html#import">20. Imports &amp; GraphQL</a>
 <div class="grp">Automate</div>
-<a href="agents.html">20. MCP &amp; AI agents</a>
-<a href="agents.html#remote">21. Remote daemon</a>
+<a href="agents.html">21. MCP &amp; AI agents</a>
+<a href="agents.html#remote">22. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">22. CLI reference</a>
-<a href="reference.html#query">23. Query language</a>
-<a href="reference.html#limits">24. Limits &amp; gaps</a>
+<a href="reference.html">23. CLI reference</a>
+<a href="reference.html#query">24. Query language</a>
+<a href="reference.html#limits">25. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>18–19. Findings, reports, imports</h1>
+<h1>19–20. Findings, reports, imports</h1>
 
-<h2 id="findings">18. Findings &amp; reports</h2>
+<h2 id="findings">19. Findings &amp; reports</h2>
 <pre>oxytalon findings list --source access
 oxytalon findings show 12
 oxytalon findings set-status 12 fixed --note "patched upstream"
@@ -61,9 +62,9 @@ oxytalon report --output report.json</pre>
 <img src="screenshots/findings-detail.png" alt="A finding's flows" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>A finding's evidence flows, one click from History.</figcaption>
 </figure>
-<p><strong>Lab use:</strong> after the chapters so far, the report holds passive header/CVE findings, the active scanner's SQLi/XSS on DVWA and Mutillidae, and the access-control findings from chapter 17 — export <code>report.html</code> and hand it to the lab's owner.</p>
+<p><strong>Lab use:</strong> after the chapters so far, the report holds passive header/CVE findings, the active scanner's SQLi/XSS on DVWA and Mutillidae, and the access-control findings from chapter 18 — export <code>report.html</code> and hand it to the lab's owner.</p>
 
-<h2 id="import">19. Imports (APIs &amp; GraphQL)</h2>
+<h2 id="import">20. Imports (APIs &amp; GraphQL)</h2>
 <p>Import turns API descriptions into <strong>seed flows</strong> — stored, unsent requests that feed Replay, active scans, access checks and template scans, with findings pointing back to the operation and parameter.</p>
 <pre><span class="c"># OpenAPI / Swagger (JSON or YAML):</span>
 oxytalon import swagger.json --base-url http://192.168.56.101
