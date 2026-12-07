@@ -201,6 +201,23 @@ pub(crate) enum FuzzCmd {
         #[arg(long)]
         matched: bool,
     },
+    /// Group a job's responses by kind (status and word similarity,
+    /// timestamps, ids and tokens ignored), compare each kind with the
+    /// baseline, and list the slow responses: the odd ones out are what to
+    /// look at. Reads stored flows; sends nothing.
+    Clusters {
+        id: i64,
+        /// Word similarity for the same kind (0 to 1); lower merges pages
+        /// that reflect long payloads.
+        #[arg(long, default_value_t = 0.9)]
+        similarity: f64,
+        /// Compare the kinds with this result (default: the baseline,
+        /// result 0, else the most common kind).
+        #[arg(long)]
+        reference: Option<u64>,
+        #[command(flatten)]
+        options: super::compare::OptionArgs,
+    },
     /// Pause a running job.
     Pause { id: i64 },
     /// Resume a paused job.
@@ -610,6 +627,12 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                 t
             });
         }
+        FuzzCmd::Clusters {
+            id,
+            similarity,
+            reference,
+            options,
+        } => super::compare::clusters(id, similarity, reference, options, c, out).await?,
         FuzzCmd::Status { id, wait: wait_for } => {
             let j = if wait_for {
                 wait(c, id).await?

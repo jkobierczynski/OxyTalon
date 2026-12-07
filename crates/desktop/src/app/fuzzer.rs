@@ -515,6 +515,15 @@ pub struct FuzzerUi {
     flow: Option<pb::Flow>,
     flow_request: ByteEditor,
     flow_response: ByteEditor,
+    /// The "Group by kind" panel is open.
+    show_clusters: bool,
+    cluster_similarity: f64,
+    /// The selected job's clusters (oxytalon-core's JobClusters), once read.
+    clusters: Option<(i64, serde_json::Value)>,
+    clustering: bool,
+    cluster_error: Option<String>,
+    /// A result opened from the panel that the table has not loaded.
+    cluster_pick: Option<pb::JobResult>,
 }
 
 impl Default for FuzzerUi {
@@ -542,6 +551,12 @@ impl Default for FuzzerUi {
             flow: None,
             flow_request: ByteEditor::new("fuzz-flow-request", true),
             flow_response: ByteEditor::new("fuzz-flow-response", true),
+            show_clusters: false,
+            cluster_similarity: 0.9,
+            clusters: None,
+            clustering: false,
+            cluster_error: None,
+            cluster_pick: None,
         }
     }
 }
@@ -767,6 +782,13 @@ impl App {
             f.job = f.jobs.iter().find(|j| j.id == id).cloned();
             f.selected_row = None;
             f.flow = None;
+            f.clusters = None;
+            f.cluster_error = None;
+            f.cluster_pick = None;
+            if f.show_clusters {
+                f.clustering = true;
+                self.backend.cluster_job(id, f.cluster_similarity);
+            }
             if let Some((at, req)) = f.results.reset(Some(id)) {
                 self.ask_results(at, req);
             }
@@ -846,11 +868,19 @@ impl App {
                     }
                 }
             }
+            Reply::FuzzClusters(job, v) => {
+                if f.selected_job == Some(job) {
+                    f.clustering = false;
+                    f.cluster_error = None;
+                    f.clusters = Some((job, *v));
+                }
+            }
             Reply::Flow(FlowPurpose::JobResult, fl) => {
                 let shown = f
                     .results
                     .rows
                     .iter()
+                    .chain(f.cluster_pick.as_ref())
                     .find(|r| Some(r.seq) == f.selected_row)
                     .and_then(|r| r.flow_id);
                 if shown == Some(fl.id) {
@@ -872,6 +902,11 @@ impl App {
                 self.fuzzer.preview = Some(Err(format!("[{}] {}", err.code, err.message)));
                 // Shown by the form; other failures go to the log too.
                 err.code == "invalid_argument"
+            }
+            "ClusterJobResults" => {
+                self.fuzzer.clustering = false;
+                self.fuzzer.cluster_error = Some(format!("[{}] {}", err.code, err.message));
+                true
             }
             "ListJobResults" => {
                 self.fuzzer.results.on_error(err);
@@ -1369,6 +1404,10 @@ impl App {
         ui.separator();
         self.results_filter(ui);
         let race = job.kind == "race";
+        if self.fuzzer.show_clusters {
+            self.kinds_panel(ui, id, &job);
+            ui.separator();
+        }
         let has_flow = self.fuzzer.selected_row.is_some();
         if has_flow {
             egui::Panel::bottom("fuzz-flow")
@@ -1481,6 +1520,26 @@ impl App {
             }
             apply |= ui.checkbox(&mut r.anomalies_only, "anomalies").changed();
             apply |= ui.checkbox(&mut r.matched_only, "grep matched").changed();
+            let f = &mut self.fuzzer;
+            if ui
+                .selectable_label(f.show_clusters, "Group by kind")
+                .on_hover_text(
+                    "Group the responses by kind (status and similar text, timestamps and \
+                     tokens ignored) and compare each kind with the baseline: the rare kinds \
+                     and slow responses are the ones to read",
+                )
+                .clicked()
+            {
+                f.show_clusters = !f.show_clusters;
+                if f.show_clusters
+                    && f.clusters.is_none()
+                    && let Some(id) = f.selected_job
+                {
+                    f.clustering = true;
+                    self.backend.cluster_job(id, f.cluster_similarity);
+                }
+            }
+            let r = &mut self.fuzzer.results;
             apply |= ui.button("Apply").clicked();
             let shown = r.rows.len();
             ui.label(
@@ -1499,6 +1558,227 @@ impl App {
         }
         if apply {
             self.requery();
+        }
+    }
+
+    /// The job's responses grouped by kind: one row per kind, how it differs
+    /// from the reference, examples to open, and the slow responses.
+    fn kinds_panel(&mut self, ui: &mut egui::Ui, id: i64, job: &pb::Job) {
+        let mut regroup = false;
+        let mut pick: Option<serde_json::Value> = None;
+        let f = &mut self.fuzzer;
+        ui.horizontal(|ui| {
+            ui.strong("Kinds of response");
+            ui.label("similarity");
+            ui.add(
+                egui::DragValue::new(&mut f.cluster_similarity)
+                    .range(0.3..=1.0)
+                    .speed(0.01)
+                    .fixed_decimals(2),
+            )
+            .on_hover_text(
+                "Word similarity for the same kind: lower merges pages that reflect long \
+                 payloads, 1 splits every different text",
+            );
+            regroup = ui
+                .add_enabled(!f.clustering, egui::Button::new("Regroup"))
+                .on_hover_text("Group again (also after the job sent more)")
+                .clicked();
+            if f.clustering {
+                ui.spinner();
+            }
+            if let Some((_, c)) = &f.clusters {
+                ui.label(
+                    RichText::new(format!(
+                        "{} response(s) in {} kind(s){}{}",
+                        c["analyzed"],
+                        c["clusters"].as_array().map_or(0, Vec::len),
+                        c["reference"]
+                            .as_u64()
+                            .map_or(String::new(), |r| format!(", compared with result {r}")),
+                        if is_live(&job.state) {
+                            " · the job is still running"
+                        } else {
+                            ""
+                        }
+                    ))
+                    .weak(),
+                );
+            }
+        });
+        if let Some(e) = &f.cluster_error {
+            ui.label(RichText::new(e).color(RED));
+        }
+        let Some((_, c)) = f.clusters.as_ref().filter(|(j, _)| *j == id) else {
+            if regroup {
+                f.clustering = true;
+                self.backend.cluster_job(id, f.cluster_similarity);
+            }
+            return;
+        };
+        let example_text = |e: &serde_json::Value| {
+            let p: Vec<String> = e["payloads"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .map(|p| {
+                    p.as_str()
+                        .map_or("·".into(), |s| s.chars().take(24).collect())
+                })
+                .collect();
+            format!("#{} {}", e["seq"], p.join(" | "))
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("fuzz-kinds-scroll")
+            .max_height(240.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                egui::Grid::new("fuzz-kinds-grid")
+                    .num_columns(8)
+                    .striped(true)
+                    .spacing([12.0, 3.0])
+                    .show(ui, |ui| {
+                        for h in [
+                            "", "Kind", "Status", "Results", "Length", "Verdict", "Differs",
+                            "Examples",
+                        ] {
+                            ui.label(RichText::new(h).strong());
+                        }
+                        ui.end_row();
+                        for k in c["clusters"]
+                            .as_array()
+                            .map(Vec::as_slice)
+                            .unwrap_or_default()
+                        {
+                            let v = &k["vs_reference"];
+                            let reference = k["reference"].as_bool() == Some(true);
+                            let verdict = if reference {
+                                "reference"
+                            } else {
+                                v["verdict"].as_str().unwrap_or("-")
+                            };
+                            let color = match verdict {
+                                "reference" => Color32::GRAY,
+                                "different" => AMBER,
+                                _ => BLUE,
+                            };
+                            ui.label(RichText::new("●").color(color));
+                            let kind = ui.label(format!("{}", k["id"]));
+                            if let Some(sum) = v["summary"].as_str() {
+                                kind.on_hover_text(sum);
+                            }
+                            ui.label(
+                                RichText::new(
+                                    k["status"].as_u64().map_or("-".into(), |s| s.to_string()),
+                                )
+                                .monospace(),
+                            );
+                            ui.label(format!(
+                                "{} ({:.0}%)",
+                                k["members"].as_array().map_or(0, Vec::len),
+                                k["share"].as_f64().unwrap_or(0.0) * 100.0
+                            ));
+                            let (lo, hi) = (k["length_min"].as_u64(), k["length_max"].as_u64());
+                            ui.label(
+                                RichText::new(if lo == hi {
+                                    format!("{}", lo.unwrap_or(0))
+                                } else {
+                                    format!("{}-{}", lo.unwrap_or(0), hi.unwrap_or(0))
+                                })
+                                .monospace(),
+                            );
+                            ui.label(verdict);
+                            ui.label(
+                                v["differs"]
+                                    .as_array()
+                                    .map(Vec::as_slice)
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .filter_map(|d| d.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            );
+                            ui.horizontal(|ui| {
+                                for e in k["examples"]
+                                    .as_array()
+                                    .map(Vec::as_slice)
+                                    .unwrap_or_default()
+                                {
+                                    if ui
+                                        .link(RichText::new(example_text(e)).monospace())
+                                        .on_hover_text("Show this result's request and response")
+                                        .clicked()
+                                    {
+                                        pick = Some(e.clone());
+                                    }
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+                let slow = c["slow"].as_array().map(Vec::as_slice).unwrap_or_default();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Slow").strong());
+                    match (c["median_ms"].as_i64(), slow.is_empty()) {
+                        (None, _) => {
+                            ui.label(RichText::new("too few timed responses").weak());
+                        }
+                        (Some(m), true) => {
+                            ui.label(RichText::new(format!("none (median {m} ms)")).weak());
+                        }
+                        (Some(m), false) => {
+                            ui.label(format!("median {m} ms;"));
+                            for e in slow {
+                                ui.label(RichText::new("●").color(AMBER));
+                                if ui
+                                    .link(
+                                        RichText::new(format!(
+                                            "{} ({} ms)",
+                                            example_text(e),
+                                            e["time_ms"]
+                                        ))
+                                        .monospace(),
+                                    )
+                                    .clicked()
+                                {
+                                    pick = Some(e.clone());
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+        if regroup {
+            f.clustering = true;
+            self.backend.cluster_job(id, f.cluster_similarity);
+        }
+        if let Some(e) = pick {
+            let row = pb::JobResult {
+                seq: e["seq"].as_u64().unwrap_or(0),
+                flow_id: e["flow_id"].as_i64(),
+                payloads: e["payloads"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|p| pb::OptionalText {
+                        value: p.as_str().map(str::to_string),
+                    })
+                    .collect(),
+                time_ms: e["time_ms"].as_i64(),
+                ..Default::default()
+            };
+            let f = &mut self.fuzzer;
+            f.selected_row = Some(row.seq);
+            f.flow = None;
+            f.flow_request.set(Vec::new());
+            f.flow_response.set(Vec::new());
+            if let Some(fid) = row.flow_id {
+                self.backend
+                    .get_flow(fid, 0, VIEW_BYTES, FlowPurpose::JobResult);
+            }
+            self.fuzzer.cluster_pick = Some(row);
         }
     }
 
@@ -1650,6 +1930,7 @@ impl App {
             .results
             .rows
             .iter()
+            .chain(self.fuzzer.cluster_pick.as_ref())
             .find(|r| r.seq == seq)
             .cloned();
         let Some(row) = row else { return };

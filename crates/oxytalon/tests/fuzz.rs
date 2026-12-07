@@ -240,6 +240,26 @@ async fn fuzz_and_race_from_the_cli() {
     // Both payloads change the echoed length; only 404 changes the status.
     assert_eq!(v["data"]["results"].as_array().unwrap().len(), 2, "{v}");
 
+    // Clusters: the 404 is a kind of its own, compared with the baseline.
+    let (code, v) = blocking({
+        let (pp, j) = (pp.clone(), job_s.clone());
+        move || oxy(&pp, &["fuzz", "clusters", &j, "--similarity", "0.5"])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let kinds = v["data"]["clusters"].as_array().unwrap();
+    assert_eq!(kinds.len(), 2, "{v}");
+    assert_eq!(kinds[0]["members"], serde_json::json!([0, 1]), "{v}");
+    assert_eq!(kinds[1]["status"], 404);
+    assert_eq!(kinds[1]["examples"][0]["payloads"][0], "404");
+    assert!(
+        kinds[1]["vs_reference"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("200 → 404"),
+        "{v}"
+    );
+
     // Status, list, and control of a finished job.
     let (code, v) = blocking({
         let (pp, j) = (pp.clone(), job_s.clone());

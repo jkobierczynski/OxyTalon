@@ -200,6 +200,10 @@ service OxyTalon {
   rpc ControlJob(ControlJobRequest) returns (Job);
   // A page of a job's results, sorted and filtered.
   rpc ListJobResults(ListJobResultsRequest) returns (ListJobResultsReply);
+  // Group a fuzz or race job's responses by kind (status and word
+  // similarity, dynamic values ignored), compare each kind with the
+  // baseline, and list the slow responses. Reads stored flows; sends nothing.
+  rpc ClusterJobResults(ClusterJobResultsRequest) returns (ClusterJobResultsReply);
   // Findings. Passive checks run on every stored flow that has a response
   // and is in scope (never on refused flows), off the proxy's path; issues
   // are de-duplicated per check, host, path (host-wide checks: per host)
@@ -703,6 +707,22 @@ message CompareOptions {
   repeated string ignore_headers = 4;
   // A timing difference is notable from this many milliseconds (0: 1000).
   uint64 timing_ms = 5;
+}
+message ClusterJobResultsRequest {
+  int64 job_id = 1;
+  // Word similarity for the same kind of response (0: 0.9).
+  double similarity = 2;
+  // The result to compare clusters with; unset: the baseline (result 0) if
+  // the job sent one, else the largest cluster.
+  optional uint64 reference = 3;
+  CompareOptions options = 4;
+}
+message ClusterJobResultsReply {
+  // oxytalon-core's JobClusters as JSON.
+  string clusters_json = 1;
+  uint32 analyzed = 2;
+  uint32 clusters = 3;
+  uint32 slow = 4;
 }
 message CompareFlowsRequest {
   // The baseline first, then the flows to compare with it (2 to 50).

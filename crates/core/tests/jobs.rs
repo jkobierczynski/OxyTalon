@@ -815,3 +815,56 @@ async fn http2_race_is_a_single_packet() {
         assert!(s < Duration::from_millis(20), "{s:?}");
     }
 }
+
+#[tokio::test]
+async fn a_fuzz_jobs_responses_cluster_by_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (port, _) = origin().await;
+    let engine = engine(dir.path(), port);
+    let mut s = spec(
+        raw(port, "GET /item/§x§ HTTP/1.1\r\nHost: t\r\n\r\n"),
+        Attack::Sniper,
+        vec![set(&["a", "b", "c", "d", "?s=500", "slow", "e", "f"])],
+    );
+    s.baseline = true;
+    let job = engine.start_fuzz(&me(), s).unwrap();
+    assert_eq!(wait_done(&engine, job.id).await.state, "done");
+
+    let spec = oxytalon_core::compare::ClusterSpec {
+        // The origin's pages are five words: a reflected payload is one.
+        similarity: 0.75,
+        ..Default::default()
+    };
+    let c = engine.cluster_job(job.id, spec).unwrap();
+    assert_eq!((c.analyzed, c.skipped, c.truncated), (9, 0, false));
+    assert_eq!(c.reference, Some(0), "the baseline");
+    assert_eq!(c.clusters.len(), 2, "{c:#?}");
+    let usual = &c.clusters[0];
+    assert_eq!(usual.cluster.members, [0, 1, 2, 3, 4, 6, 7, 8]);
+    assert!(usual.cluster.reference);
+    assert_eq!(usual.examples.len(), 5);
+    let odd = &c.clusters[1];
+    assert_eq!(odd.cluster.members, [5]);
+    assert_eq!(odd.cluster.status, Some(500));
+    assert_eq!(odd.examples[0].payloads, [Some("?s=500".to_string())]);
+    assert!(odd.examples[0].flow_id.is_some());
+    let v = odd.cluster.vs_reference.as_ref().unwrap();
+    assert!(v.summary.contains("200 → 500"), "{}", v.summary);
+    // The slow payload is the same kind of page, but stands out in time.
+    assert_eq!(c.slow.len(), 1, "{c:#?}");
+    assert_eq!(c.slow[0].payloads, [Some("slow".to_string())]);
+
+    // A strict similarity splits the reflected pages; races and fuzz jobs
+    // only.
+    let strict = engine
+        .cluster_job(
+            job.id,
+            oxytalon_core::compare::ClusterSpec {
+                similarity: 1.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(strict.clusters.len(), 9);
+    assert!(engine.cluster_job(9999, Default::default()).is_err());
+}

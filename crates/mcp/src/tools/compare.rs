@@ -47,6 +47,22 @@ pub(super) fn tools() -> Vec<Tool> {
                 &["flows"],
             ),
         ),
+        ro(
+            "job_clusters",
+            "Cluster a fuzz job's responses",
+            "Group a fuzz or race job's responses by kind: same status and word similarity at or above `similarity` (default 0.9), with timestamps, ids, CSRF tokens and other dynamic values ignored. Largest kind first; each other kind is compared with the reference (the baseline, result 0, if the job sent one, else the most common kind): verdict, what differs, summary. Also lists slow results (3x the median and timing_ms above it). The rare kinds and slow results are the ones to read (with flow_get on an example's flow_id). Lower similarity when reflected payloads are long. Sends nothing.",
+            obj(
+                merge(
+                    json!({
+                        "job_id": { "type": "integer", "description": "A fuzz or race job." },
+                        "similarity": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "Word similarity for the same kind (default 0.9)." },
+                        "reference": { "type": "integer", "minimum": 0, "description": "The result (seq) to compare kinds with." }
+                    }),
+                    option_props(),
+                ),
+                &["job_id"],
+            ),
+        ),
         Tool {
             name: "compare_identities",
             title: "Compare a response across identities",
@@ -78,6 +94,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
     Some(match name {
         "compare_flows" => compare_flows(ctx, a).await,
         "compare_identities" => compare_identities(ctx, a).await,
+        "job_clusters" => job_clusters(ctx, a).await,
         _ => return None,
     })
 }
@@ -143,6 +160,73 @@ async fn compare_identities(ctx: &Ctx, a: &Args<'_>) -> R {
             Ok(v)
         }
     }
+}
+
+async fn job_clusters(ctx: &Ctx, a: &Args<'_>) -> R {
+    let job_id = a
+        .int("job_id")?
+        .ok_or_else(|| ToolError::invalid("job_id is required"))?;
+    let r = ctx
+        .client()
+        .cluster_job_results(ctx.req(pb::ClusterJobResultsRequest {
+            job_id,
+            similarity: a.num("similarity")?.unwrap_or(0.0),
+            reference: a.uint("reference")?,
+            options: Some(options(a)?),
+        }))
+        .await?
+        .into_inner();
+    let c = super::json_or_text(&r.clusters_json);
+    let example = |e: &Value| {
+        json!({
+            "seq": e["seq"],
+            "flow_id": e["flow_id"],
+            "payloads": e["payloads"].as_array().map(|p| p.iter().map(s).collect::<Vec<_>>()),
+            "time_ms": e["time_ms"],
+        })
+    };
+    let kinds: Vec<Value> = c["clusters"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|k| {
+            let members = k["members"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let mut v = json!({
+                "kind": k["id"],
+                "status": k["status"],
+                "results": members.len(),
+                "share": (k["share"].as_f64().unwrap_or(0.0) * 1000.0).round() / 1000.0,
+                "length": [k["length_min"], k["length_max"]],
+                "reference": k["reference"],
+                "examples": k["examples"].as_array().map(|e| e.iter().map(example).collect::<Vec<_>>()),
+            });
+            let vs = &k["vs_reference"];
+            if !vs.is_null() {
+                v["verdict"] = vs["verdict"].clone();
+                v["differs"] = vs["differs"].clone();
+                v["summary"] = s(&vs["summary"]);
+            }
+            // Small kinds: every member, to read them all.
+            if members.len() <= MAX_PATHS {
+                v["members"] = json!(members);
+            }
+            v
+        })
+        .collect();
+    Ok(json!({
+        "job_id": c["job_id"],
+        "analyzed": c["analyzed"],
+        "skipped": c["skipped"],
+        "truncated": c["truncated"],
+        "similarity": c["similarity"],
+        "reference": c["reference"],
+        "kinds": kinds,
+        "unclustered": c["unclustered"].as_array().map_or(0, Vec::len),
+        "median_ms": c["median_ms"],
+        "slow": c["slow"].as_array().map(|e| e.iter().map(example).collect::<Vec<_>>()),
+        "note": NOTE,
+    }))
 }
 
 fn s(v: &Value) -> Value {

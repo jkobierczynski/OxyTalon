@@ -18,6 +18,7 @@
 //! access control (IDOR, BOLA, privilege escalation); comparing responses
 //! to valid and invalid input shows enumeration and blind injection.
 
+pub mod cluster;
 pub mod mask;
 pub mod structure;
 pub mod words;
@@ -26,6 +27,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use cluster::{Cluster, Clustering, Item as ClusterItem, VsReference};
 pub use mask::{DYNAMIC_HEADERS, Masker};
 pub use structure::{ChangeKind, Format, PathChange, StructDiff};
 pub use words::{Op, Segment, WordDiff};
