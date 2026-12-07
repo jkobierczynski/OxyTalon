@@ -45,7 +45,7 @@ const BLUE: Color32 = Color32::from_rgb(110, 160, 230);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     History,
-    Intercept,
+    Proxy,
     Replay,
     Project,
     Agent,
@@ -66,7 +66,7 @@ impl View {
     pub fn parse(s: &str) -> Option<View> {
         Some(match s {
             "history" => View::History,
-            "intercept" => View::Intercept,
+            "proxy" | "intercept" => View::Proxy,
             "replay" => View::Replay,
             "project" => View::Project,
             "agent" => View::Agent,
@@ -83,6 +83,93 @@ impl View {
             "collaborator" | "oast" => View::Collaborator,
             _ => return None,
         })
+    }
+}
+
+/// The Proxy view's inner panes, in Burp's layout: the intercept queue,
+/// then the two match-and-replace rule tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProxyPane {
+    Intercept,
+    HttpRules,
+    WsRules,
+}
+
+/// One rule being added or edited in the Proxy view's dialog. `ws` picks
+/// the WebSocket table (no part selector, to_server/to_client only).
+struct RuleDialog {
+    ws: bool,
+    editing: Option<i64>,
+    enabled: bool,
+    name: String,
+    /// 0 request / to_server, 1 response / to_client.
+    direction: usize,
+    /// HTTP only: 0 start_line, 1 header, 2 header_line, 3 head, 4 body.
+    part: usize,
+    header: String,
+    regex: bool,
+    pattern: String,
+    replacement: String,
+    filter: String,
+    update_cl: bool,
+}
+
+impl RuleDialog {
+    fn new(ws: bool) -> Self {
+        Self {
+            ws,
+            editing: None,
+            enabled: true,
+            name: String::new(),
+            direction: 0,
+            part: 0,
+            header: String::new(),
+            regex: false,
+            pattern: String::new(),
+            replacement: String::new(),
+            filter: String::new(),
+            update_cl: false,
+        }
+    }
+
+    fn from_http(id: i64, s: &pb::MatchReplaceRuleSpec) -> Self {
+        Self {
+            ws: false,
+            editing: Some(id),
+            enabled: s.enabled,
+            name: s.name.clone(),
+            direction: usize::from(s.direction == "response"),
+            part: match s.part.as_str() {
+                "header" => 1,
+                "header_line" => 2,
+                "head" => 3,
+                "body" => 4,
+                _ => 0,
+            },
+            header: s.header_name.clone().unwrap_or_default(),
+            regex: s.regex,
+            pattern: s.pattern.clone(),
+            replacement: s.replacement.clone(),
+            filter: s.filter.clone().unwrap_or_default(),
+            update_cl: s.update_content_length,
+        }
+    }
+
+    fn from_ws(id: i64, s: &pb::WsMatchReplaceRuleSpec) -> Self {
+        Self {
+            ws: true,
+            editing: Some(id),
+            enabled: s.enabled,
+            name: s.name.clone(),
+            direction: usize::from(s.direction == "to_client"),
+            part: 0,
+            header: String::new(),
+            regex: s.regex,
+            pattern: s.pattern.clone(),
+            replacement: s.replacement.clone(),
+            filter: s.filter.clone().unwrap_or_default(),
+            update_cl: false,
+        }
     }
 }
 
@@ -368,6 +455,14 @@ pub struct App {
     held_update_cl: bool,
     /// The held message is shown (and edited) with its body decoded.
     held_decoded: bool,
+    // Proxy view panes and match-and-replace rules.
+    proxy_pane: ProxyPane,
+    rules: Vec<pb::MatchReplaceRule>,
+    ws_rules: Vec<pb::WsMatchReplaceRule>,
+    rule_selected: Option<i64>,
+    ws_rule_selected: Option<i64>,
+    /// The Add/Edit rule dialog (HTTP or WebSocket), when open.
+    rule_dialog: Option<RuleDialog>,
     // Replay.
     sessions: Vec<pb::ReplaySession>,
     replay_selected: Option<i64>,
@@ -473,6 +568,12 @@ impl App {
             held_editor: ByteEditor::new("held", false).with_decoder_button(),
             held_update_cl: true,
             held_decoded: false,
+            proxy_pane: ProxyPane::Intercept,
+            rules: Vec::new(),
+            ws_rules: Vec::new(),
+            rule_selected: None,
+            ws_rule_selected: None,
+            rule_dialog: None,
             sessions: Vec::new(),
             replay_selected: None,
             replay: None,
@@ -589,6 +690,11 @@ impl App {
         self.replay_versions.clear();
         self.replay_version = 0;
         self.queue = InterceptQueue::default();
+        self.rules.clear();
+        self.ws_rules.clear();
+        self.rule_selected = None;
+        self.ws_rule_selected = None;
+        self.rule_dialog = None;
         self.held_selected = None;
         self.held_item = None;
         self.sessions.clear();
@@ -640,6 +746,8 @@ impl App {
         self.queue.clear();
         self.backend.get_intercept();
         self.backend.list_intercepted();
+        self.backend.list_rules();
+        self.backend.list_ws_rules();
         self.backend.list_replay();
         if let Some(id) = self.replay_selected {
             self.backend.get_replay(id);
@@ -726,7 +834,12 @@ impl App {
                 self.agent_reload();
                 self.fuzzer_reload();
             }
-            K::MatchReplaceChanged(_) => {}
+            K::MatchReplaceChanged(_) => {
+                self.backend.list_rules();
+            }
+            K::WsMatchReplaceChanged(_) => {
+                self.backend.list_ws_rules();
+            }
             // See `agent_event`.
             K::ApprovalRequested(_) | K::ApprovalDecided(_) | K::AgentPolicyChanged(_) => {}
             // See `findings_event`.
@@ -799,6 +912,19 @@ impl App {
             Reply::Released(it, action) => {
                 self.log
                     .info(format!("{action} held {} #{}", it.direction, it.id));
+            }
+            Reply::Rules(rules) => {
+                self.rules = rules;
+            }
+            Reply::WsRules(rules) => {
+                self.ws_rules = rules;
+            }
+            Reply::RuleDone(what) => {
+                self.log.info(format!("rule {what}"));
+                match self.proxy_pane {
+                    ProxyPane::WsRules => self.backend.list_ws_rules(),
+                    _ => self.backend.list_rules(),
+                }
             }
             Reply::ReplaySessions(s) => self.sessions = s,
             Reply::ReplayCreated(s) => {
@@ -1298,7 +1424,7 @@ impl App {
         let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
         for (k, v) in [
             (Key::Num1, View::History),
-            (Key::Num2, View::Intercept),
+            (Key::Num2, View::Proxy),
             (Key::Num3, View::Replay),
             (Key::Num4, View::Project),
             (Key::Num5, View::Agent),
@@ -1314,7 +1440,7 @@ impl App {
         }
         if pressed(cmd(Key::F)) {
             match self.view {
-                View::Intercept => self.focus_icpt_filter = true,
+                View::Proxy => self.focus_icpt_filter = true,
                 _ => {
                     self.view = View::History;
                     self.focus_filter = true;
@@ -1327,7 +1453,7 @@ impl App {
             self.set_intercept(on);
         }
         match self.view {
-            View::Intercept => {
+            View::Proxy => {
                 if pressed(KeyboardShortcut::new(
                     Modifiers::COMMAND | Modifiers::SHIFT,
                     Key::Enter,
@@ -1449,11 +1575,11 @@ impl App {
         for (v, label) in [
             (View::History, "History".to_string()),
             (
-                View::Intercept,
+                View::Proxy,
                 if held > 0 {
-                    format!("Intercept ({held})")
+                    format!("Proxy ({held})")
                 } else {
-                    "Intercept".into()
+                    "Proxy".into()
                 },
             ),
             (View::Replay, "Replay".into()),
@@ -2427,6 +2553,29 @@ impl App {
     // ---- Intercept view -------------------------------------------------
 
     fn intercept_view(&mut self, ui: &mut egui::Ui) {
+        // Burp's Proxy tab: the intercept queue, then the two rule tables.
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.proxy_pane, ProxyPane::Intercept, "Intercept");
+            ui.selectable_value(
+                &mut self.proxy_pane,
+                ProxyPane::HttpRules,
+                "HTTP match and replace",
+            );
+            ui.selectable_value(
+                &mut self.proxy_pane,
+                ProxyPane::WsRules,
+                "WebSocket match and replace",
+            );
+        });
+        ui.separator();
+        match self.proxy_pane {
+            ProxyPane::Intercept => self.intercept_pane(ui),
+            ProxyPane::HttpRules => self.rules_pane(ui),
+            ProxyPane::WsRules => self.ws_rules_pane(ui),
+        }
+    }
+
+    fn intercept_pane(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let on = self.queue.settings.enabled;
             if ui
@@ -2657,6 +2806,425 @@ impl App {
             }));
         }
         self.held_editor.show(ui);
+    }
+
+    // ---- Match and replace rule panes ------------------------------------
+
+    /// The shared rule table: one row per rule with an Enabled checkbox and
+    /// the columns of the pane, then Add/Edit/Remove/Up/Down.
+    fn rules_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        ws: bool,
+        columns: &[&str],
+        rows: Vec<Vec<String>>,
+    ) {
+        ui.label(
+            RichText::new(if ws {
+                "These rules replace parts of WebSocket messages passing through the proxy. \
+                 A replaced message goes out as one uncompressed frame; after that the \
+                 direction's compressed messages are sent decompressed. Rules do not apply \
+                 to a message a person is holding in Intercept."
+            } else {
+                "These rules automatically replace parts of HTTP requests and responses \
+                 passing through the proxy, in order. Type selects literal or regex \
+                 (Rust regex syntax; $1 in the replacement)."
+            })
+            .weak(),
+        );
+        ui.add_space(4.0);
+        // Header row, aligned with the grid (checkbox column first).
+        egui::Grid::new(if ws {
+            "ws-rules-head"
+        } else {
+            "http-rules-head"
+        })
+        .num_columns(columns.len() + 1)
+        .show(ui, |ui| {
+            ui.weak("");
+            for c in columns {
+                ui.label(RichText::new(*c).strong());
+            }
+            ui.end_row();
+        });
+        ui.separator();
+        let mut toggled: Option<i64> = None;
+        let mut picked: Option<i64> = None;
+        egui::ScrollArea::vertical()
+            .id_salt(if ws {
+                "ws-rules-table"
+            } else {
+                "http-rules-table"
+            })
+            .auto_shrink(false)
+            // Leave room for the button row below the table.
+            .max_height((ui.available_height() - 44.0).max(120.0))
+            .show(ui, |ui| {
+                egui::Grid::new(if ws {
+                    "ws-rules-grid"
+                } else {
+                    "http-rules-grid"
+                })
+                .striped(true)
+                .num_columns(columns.len() + 1)
+                .show(ui, |ui| {
+                    for (i, row) in rows.iter().enumerate() {
+                        let id = if ws {
+                            self.ws_rules.get(i).map(|r| r.id)
+                        } else {
+                            self.rules.get(i).map(|r| r.id)
+                        };
+                        if let Some(id) = id {
+                            let mut e = if ws {
+                                self.ws_rules[i].spec.as_ref().is_some_and(|s| s.enabled)
+                            } else {
+                                self.rules[i].spec.as_ref().is_some_and(|s| s.enabled)
+                            };
+                            if ui.checkbox(&mut e, "").changed() {
+                                toggled = Some(id);
+                            }
+                        } else {
+                            ui.label("");
+                        }
+                        for (ci, cell) in row.iter().enumerate() {
+                            let r = ui.add_sized(
+                                [240.0, 18.0],
+                                egui::Label::new(RichText::new(cell).monospace()).truncate(),
+                            );
+                            if ci == 0 && r.clicked() {
+                                picked = id;
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+                if rows.is_empty() {
+                    ui.label(RichText::new("No rules.").weak());
+                }
+            });
+        ui.separator();
+        let sel = if ws {
+            self.ws_rule_selected
+        } else {
+            self.rule_selected
+        };
+        ui.horizontal(|ui| {
+            let have = if ws {
+                !self.ws_rules.is_empty()
+            } else {
+                !self.rules.is_empty()
+            };
+            if ui.button("Add").clicked() {
+                self.rule_dialog = Some(RuleDialog::new(ws));
+            }
+            if ui
+                .add_enabled(sel.is_some(), egui::Button::new("Edit"))
+                .clicked()
+                && let Some(id) = sel
+            {
+                self.rule_dialog = if ws {
+                    self.ws_rules
+                        .iter()
+                        .find(|r| r.id == id)
+                        .and_then(|r| r.spec.as_ref().map(|s| RuleDialog::from_ws(id, s)))
+                } else {
+                    self.rules
+                        .iter()
+                        .find(|r| r.id == id)
+                        .and_then(|r| r.spec.as_ref().map(|s| RuleDialog::from_http(id, s)))
+                };
+            }
+            if ui
+                .add_enabled(
+                    sel.is_some(),
+                    egui::Button::new(RichText::new("Remove").color(RED)),
+                )
+                .clicked()
+                && let Some(id) = sel
+            {
+                if ws {
+                    self.backend.delete_ws_rule(id);
+                } else {
+                    self.backend.delete_rule(id);
+                }
+            }
+            if ui
+                .add_enabled(sel.is_some() && have, egui::Button::new("Up"))
+                .clicked()
+                && let Some(id) = sel
+            {
+                if ws {
+                    self.backend.move_ws_rule(id, true);
+                } else {
+                    self.backend.move_rule(id, true);
+                }
+            }
+            if ui
+                .add_enabled(sel.is_some() && have, egui::Button::new("Down"))
+                .clicked()
+                && let Some(id) = sel
+            {
+                if ws {
+                    self.backend.move_ws_rule(id, false);
+                } else {
+                    self.backend.move_rule(id, false);
+                }
+            }
+        });
+        if let Some(id) = sel {
+            let summary = if ws {
+                self.ws_rules
+                    .iter()
+                    .find(|r| r.id == id)
+                    .and_then(|r| r.spec.clone())
+                    .map(|s| s.direction)
+            } else {
+                self.rules
+                    .iter()
+                    .find(|r| r.id == id)
+                    .and_then(|r| r.spec.clone())
+                    .map(|s| {
+                        format!(
+                            "{} {} {} -> {:?}",
+                            s.direction, s.part, s.pattern, s.replacement
+                        )
+                    })
+            };
+            if let Some(item) = summary {
+                ui.separator();
+                ui.label(RichText::new(item).weak());
+            }
+        }
+        if let Some(id) = toggled {
+            if ws {
+                if let Some(rule) = self.ws_rules.iter().find(|r| r.id == id)
+                    && let Some(mut s) = rule.spec.clone()
+                {
+                    s.enabled = !s.enabled;
+                    self.backend.update_ws_rule(id, s);
+                }
+            } else if let Some(rule) = self.rules.iter().find(|r| r.id == id)
+                && let Some(mut s) = rule.spec.clone()
+            {
+                s.enabled = !s.enabled;
+                self.backend.update_rule(id, s);
+            }
+        }
+        if let Some(id) = picked {
+            if ws {
+                self.ws_rule_selected = Some(id);
+            } else {
+                self.rule_selected = Some(id);
+            }
+        }
+    }
+
+    fn rules_pane(&mut self, ui: &mut egui::Ui) {
+        let rows: Vec<Vec<String>> = self
+            .rules
+            .iter()
+            .map(|r| {
+                let s = r.spec.clone().unwrap_or_default();
+                let item = match (&s.part, &s.header_name) {
+                    (p, Some(h)) if p == "header" => format!("{} {}: {}", s.direction, p, h),
+                    (p, _) => format!("{}/{}", s.direction, p),
+                };
+                vec![
+                    item,
+                    s.name.clone(),
+                    s.pattern.clone(),
+                    s.replacement.clone(),
+                    if s.regex { "Regex" } else { "Literal" }.into(),
+                ]
+            })
+            .collect();
+        self.rules_header(
+            ui,
+            false,
+            &["Item", "Name", "Match", "Replace", "Type"],
+            rows,
+        );
+    }
+
+    fn ws_rules_pane(&mut self, ui: &mut egui::Ui) {
+        let rows: Vec<Vec<String>> = self
+            .ws_rules
+            .iter()
+            .map(|r| {
+                let s = r.spec.clone().unwrap_or_default();
+                vec![
+                    s.direction.clone(),
+                    s.name.clone(),
+                    s.pattern.clone(),
+                    s.replacement.clone(),
+                    if s.regex { "Regex" } else { "Literal" }.into(),
+                ]
+            })
+            .collect();
+        self.rules_header(
+            ui,
+            true,
+            &["Direction", "Name", "Match", "Replace", "Type"],
+            rows,
+        );
+    }
+
+    /// The Add/Edit rule dialog, drawn every frame while open.
+    fn rule_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.rule_dialog.take() else {
+            return;
+        };
+        let mut open = true;
+        let title = if d.editing.is_some() {
+            "Edit match-and-replace rule"
+        } else {
+            "Add a match-and-replace rule"
+        };
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.checkbox(&mut d.enabled, "Enabled");
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.name)
+                            .desired_width(240.0)
+                            .hint_text("comment for the table"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Direction");
+                    let choices: [&str; 2] = if d.ws {
+                        ["to server", "to client"]
+                    } else {
+                        ["request", "response"]
+                    };
+                    for (i, c) in choices.iter().enumerate() {
+                        ui.radio_value(&mut d.direction, i, *c);
+                    }
+                });
+                if !d.ws {
+                    ui.horizontal(|ui| {
+                        ui.label("Where");
+                        for (i, c) in ["start line", "header", "header line", "head", "body"]
+                            .iter()
+                            .enumerate()
+                        {
+                            ui.radio_value(&mut d.part, i, *c);
+                        }
+                    });
+                    if d.part == 1 {
+                        ui.horizontal(|ui| {
+                            ui.label("Header name");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut d.header)
+                                    .desired_width(160.0)
+                                    .hint_text("User-Agent"),
+                            );
+                        });
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Type");
+                    ui.radio_value(&mut d.regex, false, "Literal");
+                    ui.radio_value(&mut d.regex, true, "Regex");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Match");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.pattern)
+                            .desired_width(320.0)
+                            .font(FontId::monospace(13.0)),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Replace");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.replacement)
+                            .desired_width(320.0)
+                            .font(FontId::monospace(13.0)),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Filter");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.filter)
+                            .desired_width(320.0)
+                            .hint_text("flow query over the handshake; empty = all"),
+                    );
+                });
+                if !d.ws && d.part == 4 {
+                    ui.checkbox(&mut d.update_cl, "update Content-Length after a change");
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let ok = !d.name.trim().is_empty() && !d.pattern.is_empty();
+                    if ui
+                        .add_enabled(ok, egui::Button::new(RichText::new("Save").strong()))
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel || save {
+            open = false;
+        }
+        if save {
+            let filter = (!d.filter.trim().is_empty()).then(|| d.filter.trim().to_string());
+            if d.ws {
+                let spec = pb::WsMatchReplaceRuleSpec {
+                    enabled: d.enabled,
+                    name: d.name.trim().to_string(),
+                    direction: if d.direction == 1 {
+                        "to_client"
+                    } else {
+                        "to_server"
+                    }
+                    .into(),
+                    regex: d.regex,
+                    pattern: d.pattern.clone(),
+                    replacement: d.replacement.clone(),
+                    filter,
+                };
+                match d.editing {
+                    Some(id) => self.backend.update_ws_rule(id, spec),
+                    None => self.backend.add_ws_rule(spec),
+                }
+            } else {
+                let spec = pb::MatchReplaceRuleSpec {
+                    enabled: d.enabled,
+                    name: d.name.trim().to_string(),
+                    direction: if d.direction == 1 {
+                        "response"
+                    } else {
+                        "request"
+                    }
+                    .into(),
+                    part: ["start_line", "header", "header_line", "head", "body"][d.part].into(),
+                    header_name: (d.part == 1 && !d.header.trim().is_empty())
+                        .then(|| d.header.trim().to_string()),
+                    regex: d.regex,
+                    pattern: d.pattern.clone(),
+                    replacement: d.replacement.clone(),
+                    filter,
+                    update_content_length: d.update_cl,
+                };
+                match d.editing {
+                    Some(id) => self.backend.update_rule(id, spec),
+                    None => self.backend.add_rule(spec),
+                }
+            }
+        }
+        self.rule_dialog = open.then_some(d);
     }
 
     // ---- Replay view ----------------------------------------------------
@@ -3542,7 +4110,7 @@ impl eframe::App for App {
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
             View::History => self.history_view(ui),
-            View::Intercept => self.intercept_view(ui),
+            View::Proxy => self.intercept_view(ui),
             View::Replay => self.replay_view(ui),
             View::Project => self.project_view(ui),
             View::Agent => self.agent_view(ui),
@@ -3561,6 +4129,7 @@ impl eframe::App for App {
         self.decoder_pickup();
         self.active_dialog(&ctx);
         self.access_dialog(&ctx);
+        self.rule_dialog(&ctx);
         self.engagement_dialog(&ctx);
         self.replay_delete_dialog(&ctx);
         if self.show_log {

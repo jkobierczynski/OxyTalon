@@ -433,6 +433,12 @@ pub enum Reply {
     InterceptItem(pb::InterceptedItem),
     /// Forward or drop succeeded.
     Released(pb::InterceptedItem, &'static str),
+    /// HTTP match-and-replace rules, in order.
+    Rules(Vec<pb::MatchReplaceRule>),
+    /// WebSocket match-and-replace rules, in order.
+    WsRules(Vec<pb::WsMatchReplaceRule>),
+    /// A rule change succeeded; the pane refreshes its list.
+    RuleDone(&'static str),
     ReplaySessions(Vec<pb::ReplaySession>),
     ReplaySession(Box<pb::GetReplaySessionReply>),
     ReplayCreated(pb::ReplaySession),
@@ -892,6 +898,125 @@ impl Backend {
                 .flow
                 .ok_or_else(|| ApiError::local("GetFlow returned no flow"))?;
             Ok(Reply::Flow(purpose, Box::new(flow)))
+        });
+    }
+
+    /// The HTTP match-and-replace rules, in order.
+    pub fn list_rules(&self) {
+        self.call("ListMatchReplaceRules", |mut c| async move {
+            let r = c
+                .list_match_replace_rules(pb::ListMatchReplaceRulesRequest {})
+                .await?;
+            Ok(Reply::Rules(r.into_inner().rules))
+        });
+    }
+
+    /// The WebSocket match-and-replace rules, in order.
+    pub fn list_ws_rules(&self) {
+        self.call("ListWsMatchReplaceRules", |mut c| async move {
+            let r = c
+                .list_ws_match_replace_rules(pb::ListWsMatchReplaceRulesRequest {})
+                .await?;
+            Ok(Reply::WsRules(r.into_inner().rules))
+        });
+    }
+
+    pub fn add_rule(&self, spec: pb::MatchReplaceRuleSpec) {
+        self.call("AddMatchReplaceRule", move |mut c| async move {
+            c.add_match_replace_rule(spec).await?;
+            Ok(Reply::RuleDone("added"))
+        });
+    }
+
+    pub fn update_rule(&self, id: i64, spec: pb::MatchReplaceRuleSpec) {
+        self.call("UpdateMatchReplaceRule", move |mut c| async move {
+            c.update_match_replace_rule(pb::UpdateMatchReplaceRuleRequest {
+                id,
+                spec: Some(spec),
+            })
+            .await?;
+            Ok(Reply::RuleDone("saved"))
+        });
+    }
+
+    pub fn move_rule(&self, id: i64, up: bool) {
+        self.call("MoveMatchReplaceRule", move |mut c| async move {
+            // The list is newest-last; find the rule's position first.
+            let rules = c
+                .list_match_replace_rules(pb::ListMatchReplaceRulesRequest {})
+                .await?
+                .into_inner()
+                .rules;
+            let pos = rules
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.position)
+                .ok_or_else(|| ApiError::local(format!("no rule {id}")))?;
+            let to = if up {
+                pos.saturating_sub(1).max(1)
+            } else {
+                (pos + 1).min(rules.len() as u32)
+            };
+            c.move_match_replace_rule(pb::MoveMatchReplaceRuleRequest { id, position: to })
+                .await?;
+            Ok(Reply::RuleDone("moved"))
+        });
+    }
+
+    pub fn delete_rule(&self, id: i64) {
+        self.call("DeleteMatchReplaceRule", move |mut c| async move {
+            c.delete_match_replace_rule(pb::DeleteMatchReplaceRuleRequest { id })
+                .await?;
+            Ok(Reply::RuleDone("deleted"))
+        });
+    }
+
+    pub fn add_ws_rule(&self, spec: pb::WsMatchReplaceRuleSpec) {
+        self.call("AddWsMatchReplaceRule", move |mut c| async move {
+            c.add_ws_match_replace_rule(spec).await?;
+            Ok(Reply::RuleDone("added"))
+        });
+    }
+
+    pub fn update_ws_rule(&self, id: i64, spec: pb::WsMatchReplaceRuleSpec) {
+        self.call("UpdateWsMatchReplaceRule", move |mut c| async move {
+            c.update_ws_match_replace_rule(pb::UpdateWsMatchReplaceRuleRequest {
+                id,
+                spec: Some(spec),
+            })
+            .await?;
+            Ok(Reply::RuleDone("saved"))
+        });
+    }
+
+    pub fn move_ws_rule(&self, id: i64, up: bool) {
+        self.call("MoveWsMatchReplaceRule", move |mut c| async move {
+            let rules = c
+                .list_ws_match_replace_rules(pb::ListWsMatchReplaceRulesRequest {})
+                .await?
+                .into_inner()
+                .rules;
+            let pos = rules
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.position)
+                .ok_or_else(|| ApiError::local(format!("no rule {id}")))?;
+            let to = if up {
+                pos.saturating_sub(1).max(1)
+            } else {
+                (pos + 1).min(rules.len() as u32)
+            };
+            c.move_ws_match_replace_rule(pb::MoveWsMatchReplaceRuleRequest { id, position: to })
+                .await?;
+            Ok(Reply::RuleDone("moved"))
+        });
+    }
+
+    pub fn delete_ws_rule(&self, id: i64) {
+        self.call("DeleteWsMatchReplaceRule", move |mut c| async move {
+            c.delete_ws_match_replace_rule(pb::DeleteWsMatchReplaceRuleRequest { id })
+                .await?;
+            Ok(Reply::RuleDone("deleted"))
         });
     }
 

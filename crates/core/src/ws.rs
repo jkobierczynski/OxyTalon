@@ -49,9 +49,12 @@ impl WsSink for WsQueue {
     }
 
     fn holds(&self, direction: WsDirection) -> bool {
-        self.engine
-            .upgrade()
-            .is_some_and(|e| e.intercept().holds_ws(direction, &self.flow))
+        self.engine.upgrade().is_some_and(|e| {
+            e.intercept().holds_ws(direction, &self.flow)
+                // WebSocket match-and-replace rules decide messages the same
+                // way intercept does, so the relay must ask about them too.
+                || !e.compiled_ws_rules().is_empty()
+        })
     }
 
     fn hold(&self, message: &NewWsMessage) -> BoxFuture<'static, WsVerdict> {

@@ -275,7 +275,7 @@ impl App {
                 Source::Held(id) => (
                     &mut self.held_editor,
                     self.held_selected == Some(id),
-                    View::Intercept,
+                    View::Proxy,
                 ),
                 Source::Replay(id) => (
                     &mut self.replay_editor,

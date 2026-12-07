@@ -19,7 +19,7 @@ use oxytalon_core::{
 use oxytalon_core::{
     EngagementInfo, Event, EventKind, FlowDetail, FlowPage, FlowSummary, HeldItem,
     InterceptSettings, MatchKind, MatchReplaceRule, MessageDetail, Part, RuleDirection, RulePart,
-    RuleSpec,
+    RuleSpec, WsMatchReplaceRule, WsRuleDirection, WsRuleSpec,
 };
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{
@@ -148,6 +148,9 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             websockets,
         }),
         EventKind::MatchReplaceChanged => Kind::MatchReplaceChanged(pb::MatchReplaceChanged {}),
+        EventKind::WsMatchReplaceChanged => {
+            Kind::WsMatchReplaceChanged(pb::WsMatchReplaceChanged {})
+        }
         EventKind::ApprovalRequested {
             id,
             action,
@@ -493,6 +496,56 @@ pub fn rule_to_pb(r: MatchReplaceRule) -> pb::MatchReplaceRule {
 pub fn rules_to_pb(rules: Vec<MatchReplaceRule>) -> pb::MatchReplaceRules {
     pb::MatchReplaceRules {
         rules: rules.into_iter().map(rule_to_pb).collect(),
+    }
+}
+
+pub fn ws_rule_spec_to_pb(s: WsRuleSpec) -> pb::WsMatchReplaceRuleSpec {
+    pb::WsMatchReplaceRuleSpec {
+        enabled: s.enabled,
+        name: s.name,
+        direction: s.direction.as_str().into(),
+        regex: s.match_kind == MatchKind::Regex,
+        pattern: s.pattern,
+        replacement: s.replacement,
+        filter: s.filter,
+    }
+}
+
+pub fn ws_rule_spec_from_pb(s: pb::WsMatchReplaceRuleSpec) -> Result<WsRuleSpec, Error> {
+    Ok(WsRuleSpec {
+        enabled: s.enabled,
+        name: s.name,
+        direction: match s.direction.as_str() {
+            "to_server" | "client" | "out" | ">" => WsRuleDirection::ToServer,
+            "to_client" | "server" | "in" | "<" => WsRuleDirection::ToClient,
+            other => {
+                return Err(Error::invalid(format!(
+                    "direction must be to_server or to_client, not {other:?}"
+                )));
+            }
+        },
+        match_kind: if s.regex {
+            MatchKind::Regex
+        } else {
+            MatchKind::Literal
+        },
+        pattern: s.pattern,
+        replacement: s.replacement,
+        filter: s.filter,
+    })
+}
+
+pub fn ws_rule_to_pb(r: WsMatchReplaceRule) -> pb::WsMatchReplaceRule {
+    pb::WsMatchReplaceRule {
+        id: r.id,
+        position: r.position,
+        spec: Some(ws_rule_spec_to_pb(r.spec)),
+    }
+}
+
+pub fn ws_rules_to_pb(rules: Vec<WsMatchReplaceRule>) -> pb::WsMatchReplaceRules {
+    pb::WsMatchReplaceRules {
+        rules: rules.into_iter().map(ws_rule_to_pb).collect(),
     }
 }
 

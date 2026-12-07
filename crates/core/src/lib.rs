@@ -44,6 +44,7 @@ pub use oxytalon_store::{
 };
 pub use oxytalon_store::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
 pub use oxytalon_store::{SiteMapPage, SiteNode, StatusCounts};
+pub use oxytalon_store::{WsMatchReplaceRule, WsRuleDirection, WsRuleSpec};
 pub use proxy::BrowserLaunch;
 pub use scan::{CheckView, PassiveStatus, Report, RescanProgress};
 
@@ -114,6 +115,9 @@ pub enum EventKind {
     },
     /// Match-and-replace rules were added, changed, moved or deleted.
     MatchReplaceChanged,
+    /// WebSocket match-and-replace rules were added, changed, moved or
+    /// deleted.
+    WsMatchReplaceChanged,
     /// An agent action waits for a person (see [`agent`]).
     ApprovalRequested {
         id: u64,
@@ -371,6 +375,8 @@ pub struct Engine {
     oast_generation: AtomicU64,
     /// Enabled match-and-replace rules, compiled, in order.
     rules: Mutex<hooks::SharedRules>,
+    /// Enabled WebSocket match-and-replace rules, compiled, in order.
+    ws_rules: Mutex<hooks::SharedWsRules>,
     intercept: Mutex<hooks::Intercept>,
     /// Agent policy, approval queue and budgets.
     agents: Mutex<agent::AgentState>,
@@ -498,6 +504,7 @@ impl Engine {
         store.interrupt_jobs()?;
         let reader = store.flow_reader()?;
         let rules = hooks::compile_all(&store.match_replace_rules()?);
+        let ws_rules = hooks::compile_ws_all(&store.ws_match_replace_rules()?);
         let agent_policy = agent::load_policy(&store)?;
         let disabled_checks = scan::load_disabled(&store)?;
         let (system_scope, watch_path) = match system {
@@ -527,6 +534,7 @@ impl Engine {
             oast_start: tokio::sync::Mutex::new(()),
             oast_generation: AtomicU64::new(0),
             rules: Mutex::new(Arc::new(rules)),
+            ws_rules: Mutex::new(Arc::new(ws_rules)),
             intercept: Mutex::new(hooks::Intercept::default()),
             agents: Mutex::new(agent::AgentState::new(agent_policy)),
             jobs: Mutex::new(jobs::LiveJobs::new()),

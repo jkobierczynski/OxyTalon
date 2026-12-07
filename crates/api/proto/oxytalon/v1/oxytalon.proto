@@ -86,6 +86,14 @@ service OxyTalon {
   rpc MoveMatchReplaceRule(MoveMatchReplaceRuleRequest) returns (MatchReplaceRules);
   rpc DeleteMatchReplaceRule(DeleteMatchReplaceRuleRequest) returns (DeleteMatchReplaceRuleReply);
 
+  // WebSocket match-and-replace rules, applied in order to every relayed
+  // WebSocket data message.
+  rpc ListWsMatchReplaceRules(ListWsMatchReplaceRulesRequest) returns (WsMatchReplaceRules);
+  rpc AddWsMatchReplaceRule(WsMatchReplaceRuleSpec) returns (WsMatchReplaceRule);
+  rpc UpdateWsMatchReplaceRule(UpdateWsMatchReplaceRuleRequest) returns (WsMatchReplaceRule);
+  rpc MoveWsMatchReplaceRule(MoveWsMatchReplaceRuleRequest) returns (WsMatchReplaceRules);
+  rpc DeleteWsMatchReplaceRule(DeleteWsMatchReplaceRuleRequest) returns (DeleteWsMatchReplaceRuleReply);
+
   // Replay: named sessions holding a target, a raw request and its send
   // history. `session` fields take a session name or its numeric id.
   rpc CreateReplaySession(CreateReplaySessionRequest) returns (ReplaySessionReply);
@@ -1480,6 +1488,7 @@ message Event {
     InterceptReleased intercept_released = 31;
     InterceptChanged intercept_changed = 32;
     MatchReplaceChanged match_replace_changed = 33;
+    WsMatchReplaceChanged ws_match_replace_changed = 34;
     ApprovalRequested approval_requested = 40;
     ApprovalDecided approval_decided = 41;
     AgentPolicyChanged agent_policy_changed = 42;
@@ -1525,6 +1534,7 @@ message InterceptHeld {
 message InterceptReleased { uint64 id = 1; string action = 2; }
 message InterceptChanged { bool enabled = 1; optional string filter = 2; bool responses = 3; bool websockets = 4; }
 message MatchReplaceChanged {}
+message WsMatchReplaceChanged {}
 message EngagementOpened { int64 id = 1; string name = 2; }
 message WorkingScopeChanged {}
 // "absent", "present" or "unreadable".
@@ -1881,6 +1891,33 @@ message UpdateMatchReplaceRuleRequest { int64 id = 1; MatchReplaceRuleSpec spec 
 message MoveMatchReplaceRuleRequest { int64 id = 1; uint32 position = 2; }
 message DeleteMatchReplaceRuleRequest { int64 id = 1; }
 message DeleteMatchReplaceRuleReply {}
+
+message ListWsMatchReplaceRulesRequest {}
+message WsMatchReplaceRules { repeated WsMatchReplaceRule rules = 1; }
+message WsMatchReplaceRuleSpec {
+  bool enabled = 1;
+  string name = 2;
+  // "to_server" (messages the client sends) or "to_client".
+  string direction = 3;
+  // Pattern is a regex (`regex` crate syntax, `$1` in the replacement)
+  // instead of a literal.
+  bool regex = 4;
+  string pattern = 5;
+  string replacement = 6;
+  // A flow query over the connection's handshake; the rule applies only on
+  // connections matching it.
+  optional string filter = 7;
+}
+message WsMatchReplaceRule {
+  int64 id = 1;
+  // 1-based; rules apply in this order.
+  uint32 position = 2;
+  WsMatchReplaceRuleSpec spec = 3;
+}
+message UpdateWsMatchReplaceRuleRequest { int64 id = 1; WsMatchReplaceRuleSpec spec = 2; }
+message MoveWsMatchReplaceRuleRequest { int64 id = 1; uint32 position = 2; }
+message DeleteWsMatchReplaceRuleRequest { int64 id = 1; }
+message DeleteWsMatchReplaceRuleReply {}
 
 message ReplayTarget {
   // "http" or "https".

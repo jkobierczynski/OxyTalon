@@ -696,6 +696,72 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn list_ws_match_replace_rules(
+        &self,
+        _req: Request<pb::ListWsMatchReplaceRulesRequest>,
+    ) -> Result<Response<pb::WsMatchReplaceRules>, Status> {
+        let rules = blocking(&self.engine, |e| e.ws_match_replace_rules()).await?;
+        Ok(Response::new(convert::ws_rules_to_pb(rules)))
+    }
+
+    async fn add_ws_match_replace_rule(
+        &self,
+        req: Request<pb::WsMatchReplaceRuleSpec>,
+    ) -> Result<Response<pb::WsMatchReplaceRule>, Status> {
+        let actor = self.actor(&req);
+        let spec = convert::ws_rule_spec_from_pb(req.into_inner()).map_err(to_status)?;
+        match self.perform(&actor, Action::WsRuleAdd(spec)).await? {
+            Outcome::WsRule(rule) => Ok(Response::new(convert::ws_rule_to_pb(rule))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn update_ws_match_replace_rule(
+        &self,
+        req: Request<pb::UpdateWsMatchReplaceRuleRequest>,
+    ) -> Result<Response<pb::WsMatchReplaceRule>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let spec = convert::ws_rule_spec_from_pb(r.spec.unwrap_or_default()).map_err(to_status)?;
+        match self
+            .perform(&actor, Action::WsRuleUpdate { id: r.id, spec })
+            .await?
+        {
+            Outcome::WsRule(rule) => Ok(Response::new(convert::ws_rule_to_pb(rule))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn move_ws_match_replace_rule(
+        &self,
+        req: Request<pb::MoveWsMatchReplaceRuleRequest>,
+    ) -> Result<Response<pb::WsMatchReplaceRules>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let action = Action::WsRuleMove {
+            id: r.id,
+            position: r.position,
+        };
+        match self.perform(&actor, action).await? {
+            Outcome::WsRules { rules } => Ok(Response::new(convert::ws_rules_to_pb(rules))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn delete_ws_match_replace_rule(
+        &self,
+        req: Request<pb::DeleteWsMatchReplaceRuleRequest>,
+    ) -> Result<Response<pb::DeleteWsMatchReplaceRuleReply>, Status> {
+        let actor = self.actor(&req);
+        let id = req.into_inner().id;
+        match self.perform(&actor, Action::WsRuleDelete { id }).await? {
+            Outcome::WsRuleDeleted { .. } => {
+                Ok(Response::new(pb::DeleteWsMatchReplaceRuleReply {}))
+            }
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn create_replay_session(
         &self,
         req: Request<pb::CreateReplaySessionRequest>,

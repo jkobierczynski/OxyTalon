@@ -33,6 +33,16 @@ ALTER TABLE ws_messages ADD COLUMN hook TEXT;
 ALTER TABLE ws_messages ADD COLUMN original BLOB;
 "#;
 
+/// WebSocket match-and-replace rules (migration 18), in order like the HTTP
+/// ones. The spec is JSON so new fields stay append-only.
+pub(crate) const MIGRATION_RULES: &str = r#"
+CREATE TABLE ws_match_replace_rules (
+    id          INTEGER PRIMARY KEY,
+    position    INTEGER NOT NULL,
+    rule_json   TEXT NOT NULL
+);
+"#;
+
 /// Most messages one read returns.
 pub const MAX_WS_LIMIT: usize = 5000;
 /// Messages a read returns when no limit is given.

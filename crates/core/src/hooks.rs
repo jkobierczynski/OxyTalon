@@ -13,7 +13,9 @@ use oxytalon_proxy::pipeline::{HeadLines, set_content_length, split_raw};
 use oxytalon_proxy::{
     BoxFuture, Direction, Interest, Message, Outcome, Stage, Verdict, WsAction, WsVerdict,
 };
-use oxytalon_store::{MatchKind, MatchReplaceRule, Query, RuleDirection, RulePart};
+use oxytalon_store::{
+    MatchKind, MatchReplaceRule, Query, RuleDirection, RulePart, WsMatchReplaceRule,
+};
 use regex::bytes::{NoExpand, Regex, RegexBuilder};
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -582,7 +584,20 @@ pub(crate) fn hold_ws(
         })
     };
     let Some((item, rx)) = held else {
-        return forward();
+        // Not held: match-and-replace rules still apply, synchronously.
+        let rules = engine.compiled_ws_rules();
+        if rules.is_empty() {
+            return forward();
+        }
+        let (payload, names) = apply_ws_rules(&rules, flow, m.direction, &m.payload);
+        if names.is_empty() {
+            return forward();
+        }
+        let note = format!("match_replace: {}", names.join(", "));
+        return Box::pin(std::future::ready(WsVerdict {
+            action: WsAction::Replace(payload),
+            note: Some(note),
+        }));
     };
     engine.publish(
         &Origin::Proxy,
@@ -852,6 +867,105 @@ pub(crate) fn hold_filter(settings: &InterceptSettings) -> Result<Option<Query>,
 
 pub(crate) type SharedRules = Arc<Vec<CompiledRule>>;
 
+/// A compiled WebSocket match-and-replace rule.
+#[derive(Debug)]
+pub(crate) struct CompiledWsRule {
+    name: String,
+    direction: WsDirection,
+    regex: Regex,
+    literal: bool,
+    replacement: Vec<u8>,
+    filter: Option<Query>,
+}
+
+pub(crate) fn compile_ws_rule(r: &WsMatchReplaceRule) -> Result<CompiledWsRule, Error> {
+    let s = &r.spec;
+    let pattern = match s.match_kind {
+        MatchKind::Literal => regex::escape(&s.pattern),
+        MatchKind::Regex => s.pattern.clone(),
+    };
+    let regex = RegexBuilder::new(&pattern)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .build()
+        .map_err(|e| Error::invalid(format!("rule {:?}: invalid pattern: {e}", s.name)))?;
+    let filter = s.filter.as_deref().map(Query::parse).transpose()?;
+    Ok(CompiledWsRule {
+        name: s.name.clone(),
+        direction: match s.direction {
+            oxytalon_store::WsRuleDirection::ToServer => WsDirection::ToServer,
+            oxytalon_store::WsRuleDirection::ToClient => WsDirection::ToClient,
+        },
+        regex,
+        literal: s.match_kind == MatchKind::Literal,
+        replacement: s.replacement.clone().into_bytes(),
+        filter,
+    })
+}
+
+impl CompiledWsRule {
+    /// Rewrite a message payload; `None` when it does not match or the
+    /// replacement is the same bytes.
+    fn apply(&self, payload: &[u8]) -> Option<Vec<u8>> {
+        if !self.regex.is_match(payload) {
+            return None;
+        }
+        let out = if self.literal {
+            self.regex
+                .replace_all(payload, NoExpand(&self.replacement))
+                .into_owned()
+        } else {
+            self.regex
+                .replace_all(payload, self.replacement.as_slice())
+                .into_owned()
+        };
+        (out != payload).then_some(out)
+    }
+}
+
+/// Apply the engine's WebSocket rules to a message: returns the new payload
+/// and the rule names that changed it.
+fn apply_ws_rules(
+    rules: &[CompiledWsRule],
+    flow: &NewFlow,
+    direction: WsDirection,
+    payload: &[u8],
+) -> (Vec<u8>, Vec<String>) {
+    let mut out = payload.to_vec();
+    let mut names = Vec::new();
+    for r in rules {
+        if r.direction != direction {
+            continue;
+        }
+        if r.filter
+            .as_ref()
+            .is_some_and(|q| !q.matches_flow(None, flow))
+        {
+            continue;
+        }
+        if let Some(new) = r.apply(&out) {
+            out = new;
+            names.push(r.name.clone());
+        }
+    }
+    (out, names)
+}
+
+pub(crate) fn compile_ws_all(rules: &[WsMatchReplaceRule]) -> Vec<CompiledWsRule> {
+    rules
+        .iter()
+        .filter(|r| r.spec.enabled)
+        .filter_map(|r| match compile_ws_rule(r) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                tracing::warn!(id = r.id, error = %e.message, "WebSocket rule skipped");
+                None
+            }
+        })
+        .collect()
+}
+
+pub(crate) type SharedWsRules = Arc<Vec<CompiledWsRule>>;
+
 // ---------------------------------------------------------------------------
 // The engine's API for both stages
 
@@ -931,6 +1045,75 @@ impl Engine {
     fn rules_changed(&self, actor: &Origin) -> Result<(), Error> {
         self.reload_rules()?;
         self.publish(actor, EventKind::MatchReplaceChanged);
+        Ok(())
+    }
+
+    pub(crate) fn compiled_ws_rules(&self) -> SharedWsRules {
+        self.ws_rules
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn reload_ws_rules(&self) -> Result<(), Error> {
+        let rules = compile_ws_all(&self.store().ws_match_replace_rules()?);
+        *self.ws_rules.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(rules);
+        Ok(())
+    }
+
+    /// WebSocket match-and-replace rules in the order they apply.
+    pub fn ws_match_replace_rules(&self) -> Result<Vec<WsMatchReplaceRule>, Error> {
+        self.store().ws_match_replace_rules()
+    }
+
+    /// Add a WebSocket rule at the end of the list.
+    pub fn add_ws_match_replace_rule(
+        &self,
+        actor: &Origin,
+        spec: oxytalon_store::WsRuleSpec,
+    ) -> Result<WsMatchReplaceRule, Error> {
+        check_ws_rule(&spec)?;
+        let rule = self.store().add_ws_match_replace_rule(actor, spec)?;
+        self.ws_rules_changed(actor)?;
+        Ok(rule)
+    }
+
+    /// Replace a WebSocket rule's settings (including enabled); its position
+    /// stays.
+    pub fn update_ws_match_replace_rule(
+        &self,
+        actor: &Origin,
+        id: i64,
+        spec: oxytalon_store::WsRuleSpec,
+    ) -> Result<WsMatchReplaceRule, Error> {
+        check_ws_rule(&spec)?;
+        let rule = self.store().update_ws_match_replace_rule(actor, id, spec)?;
+        self.ws_rules_changed(actor)?;
+        Ok(rule)
+    }
+
+    /// Move a WebSocket rule to a 1-based position. Returns the rules in
+    /// their new order.
+    pub fn move_ws_match_replace_rule(
+        &self,
+        actor: &Origin,
+        id: i64,
+        position: u32,
+    ) -> Result<Vec<WsMatchReplaceRule>, Error> {
+        self.store()
+            .move_ws_match_replace_rule(actor, id, position)?;
+        self.ws_rules_changed(actor)?;
+        self.ws_match_replace_rules()
+    }
+
+    pub fn delete_ws_match_replace_rule(&self, actor: &Origin, id: i64) -> Result<(), Error> {
+        self.store().delete_ws_match_replace_rule(actor, id)?;
+        self.ws_rules_changed(actor)
+    }
+
+    fn ws_rules_changed(&self, actor: &Origin) -> Result<(), Error> {
+        self.reload_ws_rules()?;
+        self.publish(actor, EventKind::WsMatchReplaceChanged);
         Ok(())
     }
 
@@ -1158,6 +1341,16 @@ impl Engine {
 /// Checks the store cannot do: the pattern compiles.
 fn check_rule(spec: &oxytalon_store::RuleSpec) -> Result<(), Error> {
     compile_rule(&MatchReplaceRule {
+        id: 0,
+        position: 0,
+        spec: spec.clone(),
+    })
+    .map(|_| ())
+}
+
+/// Checks the store cannot do: the pattern compiles.
+fn check_ws_rule(spec: &oxytalon_store::WsRuleSpec) -> Result<(), Error> {
+    compile_ws_rule(&WsMatchReplaceRule {
         id: 0,
         position: 0,
         spec: spec.clone(),

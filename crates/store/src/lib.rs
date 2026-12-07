@@ -63,7 +63,10 @@ pub use replay::{
     ReplaySend, ReplaySession, ReplayUpdate, SESSION_NAME_MAX, SessionRef, SessionTarget,
     validate_session_name,
 };
-pub use rules::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
+pub use rules::{
+    MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec, WsMatchReplaceRule,
+    WsRuleDirection, WsRuleSpec,
+};
 pub use sessions::{SessionFlowLink, StoredProfile};
 pub use sitemap::{SiteMapPage, SiteMapQuery, SiteNode, StatusCounts};
 
@@ -124,6 +127,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     oast::MIGRATION,
     ws::MIGRATION,
     ws::MIGRATION_HOOK,
+    ws::MIGRATION_RULES,
     imports::MIGRATION,
     oast::COLLABORATOR_MIGRATION,
     organizer::MIGRATION,
