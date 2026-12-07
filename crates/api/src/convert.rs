@@ -1367,6 +1367,74 @@ pub fn capture_spec_from_pb(
     })
 }
 
+pub fn compare_options_from_pb(
+    o: Option<pb::CompareOptions>,
+) -> oxytalon_core::compare::CompareOptions {
+    let o = o.unwrap_or_default();
+    oxytalon_core::compare::CompareOptions {
+        defaults: !o.strict,
+        ignore_patterns: o.ignore_patterns,
+        ignore_keys: o.ignore_keys,
+        ignore_headers: o.ignore_headers,
+        timing_ms: if o.timing_ms == 0 {
+            oxytalon_core::compare::CompareOptions::default().timing_ms
+        } else {
+            o.timing_ms
+        },
+    }
+}
+
+pub fn identity_spec_from_pb(
+    r: pb::CompareIdentitiesRequest,
+) -> Result<oxytalon_core::compare::IdentitySpec, Error> {
+    Ok(oxytalon_core::compare::IdentitySpec {
+        source: job_source_from_pb(r.source)?,
+        identities: r
+            .identities
+            .into_iter()
+            .map(|i| i.trim().to_string())
+            .filter(|i| !i.is_empty())
+            .collect(),
+        baseline: r.baseline_profile.filter(|p| !p.trim().is_empty()),
+        repeat: r.repeat.max(1),
+        options: compare_options_from_pb(r.options),
+    })
+}
+
+pub fn compare_report_to_pb(r: &oxytalon_core::compare::CompareReport) -> pb::CompareReply {
+    pb::CompareReply {
+        report_json: serde_json::to_string(r).unwrap_or_default(),
+        target: r.target.clone(),
+        rows: r
+            .rows
+            .iter()
+            .map(|x| pb::CompareRow {
+                label: x.label.clone(),
+                flow_ids: x.flow_ids.clone(),
+                status: x.status.map(u32::from),
+                verdict: x
+                    .comparison
+                    .as_ref()
+                    .map_or("baseline", |c| c.verdict.as_str())
+                    .to_string(),
+                differs: x
+                    .comparison
+                    .as_ref()
+                    .map(|c| c.differs.iter().map(|d| d.as_str().to_string()).collect())
+                    .unwrap_or_default(),
+                similarity: x.comparison.as_ref().map_or(1.0, |c| c.similarity),
+                summary: x
+                    .comparison
+                    .as_ref()
+                    .map(|c| c.summary.clone())
+                    .unwrap_or_default(),
+                median_ms: x.median_ms,
+                error: x.error.clone(),
+            })
+            .collect(),
+    }
+}
+
 pub fn analysis_to_pb(a: &oxytalon_core::sequencer::Analysis) -> pb::AnalyzeTokensReply {
     pb::AnalyzeTokensReply {
         analysis_json: serde_json::to_string(a).unwrap_or_default(),

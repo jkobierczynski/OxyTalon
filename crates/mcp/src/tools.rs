@@ -12,6 +12,7 @@ use crate::Ctx;
 use crate::render::{self, DEFAULT_PART_BYTES, MAX_FIELD, MAX_PART_BYTES, clip};
 
 mod access;
+mod compare;
 mod imports;
 mod jobs;
 mod sessions;
@@ -105,6 +106,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(sessions::tools());
     all.extend(ws::tools());
     all.extend(imports::tools());
+    all.extend(compare::tools());
     all
 }
 
@@ -856,7 +858,12 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
                             Some(r) => r,
                             None => match imports::call(ctx, other, &a).await {
                                 Some(r) => r,
-                                None => Err(ToolError::invalid(format!("unknown tool {other}"))),
+                                None => match compare::call(ctx, other, &a).await {
+                                    Some(r) => r,
+                                    None => {
+                                        Err(ToolError::invalid(format!("unknown tool {other}")))
+                                    }
+                                },
                             },
                         },
                     },
@@ -1943,6 +1950,7 @@ mod tests {
             "imports_list",
             "import_get",
             "sequencer_analyze",
+            "compare_flows",
         ] {
             let t = get(n);
             assert!(
@@ -1955,6 +1963,8 @@ mod tests {
         assert!(!send.read_only && send.destructive && !send.idempotent && send.open_world);
         let capture = get("sequencer_capture");
         assert!(!capture.read_only && capture.destructive && capture.open_world);
+        let compare = get("compare_identities");
+        assert!(!compare.read_only && compare.destructive && compare.open_world);
         assert!(
             send.input_schema["properties"]
                 .get("session_profile")

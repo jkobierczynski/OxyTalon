@@ -23,6 +23,7 @@ use crate::theme::Theme;
 mod access;
 mod active;
 mod agent;
+mod compare;
 mod crawl;
 pub mod decoder;
 mod findings;
@@ -56,6 +57,7 @@ pub enum View {
     Imports,
     Crawler,
     Sequencer,
+    Comparer,
 }
 
 impl View {
@@ -75,6 +77,7 @@ impl View {
             "imports" | "import" => View::Imports,
             "crawler" | "crawl" => View::Crawler,
             "sequencer" | "seq" => View::Sequencer,
+            "comparer" | "compare" => View::Comparer,
             _ => return None,
         })
     }
@@ -356,6 +359,7 @@ pub struct App {
     imports: imports::ImportsUi,
     crawl: crawl::CrawlUi,
     seq: sequencer::SequencerUi,
+    cmp: compare::CompareUi,
 }
 
 impl App {
@@ -446,6 +450,7 @@ impl App {
             imports: imports::ImportsUi::default(),
             crawl: crawl::CrawlUi::default(),
             seq: sequencer::SequencerUi::default(),
+            cmp: compare::CompareUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -540,6 +545,7 @@ impl App {
         self.imports_reset();
         self.crawl_reset();
         self.sequencer_reset();
+        self.compare_reset();
         self.replay_profile.clear();
     }
 
@@ -881,6 +887,7 @@ impl App {
             | Reply::SeqTokens(..)
             | Reply::SeqAnalysis(..)
             | Reply::SeqFlow(..)) => self.sequencer_reply(r),
+            r @ (Reply::Compared(_) | Reply::CompareFlowLabel(..)) => self.compare_reply(r),
         }
     }
 
@@ -902,6 +909,9 @@ impl App {
             return;
         }
         if self.sequencer_error(op, &err) {
+            return;
+        }
+        if self.compare_error(op, &err) {
             return;
         }
         if self.templates_error(op, &err) {
@@ -1217,7 +1227,8 @@ impl App {
             | View::WebSockets
             | View::Imports
             | View::Crawler
-            | View::Sequencer => {}
+            | View::Sequencer
+            | View::Comparer => {}
         }
     }
 
@@ -1300,6 +1311,8 @@ impl App {
             .on_hover_text("Crawl a site from seed URLs; each page becomes a flow");
         ui.selectable_value(&mut self.view, View::Sequencer, "Sequencer")
             .on_hover_text("Token randomness: session ids, reset and CSRF tokens");
+        ui.selectable_value(&mut self.view, View::Comparer, "Comparer")
+            .on_hover_text("Compare responses across flows and identities: IDOR, enumeration");
         ui.separator();
         ui.menu_button("Theme", |ui| {
             // Grouped light to dark: the built-ins, the neutral greys, the
@@ -2076,6 +2089,16 @@ impl App {
                         .clicked()
                     {
                         self.sequencer_from_flow(id);
+                        ui.close();
+                    }
+                    if ui
+                        .button(format!("Send #{id} to Comparer"))
+                        .on_hover_text(
+                            "Compare its response with others, or send it as other identities",
+                        )
+                        .clicked()
+                    {
+                        self.compare_from_flow(id);
                         ui.close();
                     }
                     ui.separator();
@@ -3243,6 +3266,7 @@ impl eframe::App for App {
             View::Imports => self.imports_view(ui),
             View::Crawler => self.crawl_view(ui),
             View::Sequencer => self.sequencer_view(ui),
+            View::Comparer => self.compare_view(ui),
         });
         self.decoder_pickup();
         self.active_dialog(&ctx);

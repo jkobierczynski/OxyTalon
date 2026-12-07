@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 oxytalon-checks.workspace = true
+oxytalon-compare.workspace = true
 oxytalon-fuzz.workspace = true
 oxytalon-http.workspace = true
 oxytalon-crawl.workspace = true

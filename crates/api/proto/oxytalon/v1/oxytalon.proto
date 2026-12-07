@@ -168,6 +168,16 @@ service OxyTalon {
   // 140-2, compression, sequences, duplicates): those given, or a sequencer
   // job's. Sends nothing.
   rpc AnalyzeTokens(AnalyzeTokensRequest) returns (AnalyzeTokensReply);
+  // Comparer: compare stored flows' responses, each against the first, at
+  // byte, word and structure (JSON, XML, HTML) level, dynamic values
+  // (timestamps, request ids, CSRF tokens) ignored. Sends nothing.
+  rpc CompareFlows(CompareFlowsRequest) returns (CompareReply);
+  // Comparer across identities: send one request as captured (or under a
+  // baseline profile) and under each identity (session profiles,
+  // "unauthenticated"), `repeat` times each, record the exchanges and
+  // compare each identity's response with the baseline. For agents one
+  // approval; the budget counts every send. Audited `compare.identities`.
+  rpc CompareIdentities(CompareIdentitiesRequest) returns (CompareReply);
   // Replay flows under test identities (session profiles) and flag replies that
   // match the baseline identity's: broken access control. Sends one request per
   // flow per profile (plus a baseline); findings are recorded. Audited as
@@ -680,6 +690,55 @@ message StartSequencerCaptureRequest {
   optional string session_profile = 11;
   // Check and describe the capture (id 0, state "preview"); send nothing.
   bool dry_run = 12;
+}
+message CompareOptions {
+  // Ignore nothing by default (no built-in dynamic values or headers).
+  bool strict = 1;
+  // Extra regexes whose matches are ignored (the first group if any).
+  repeated string ignore_patterns = 2;
+  // Extra keys (JSON keys, element, attribute or field names, or JSON
+  // paths like $.meta.version) whose values are ignored.
+  repeated string ignore_keys = 3;
+  // Extra headers to ignore.
+  repeated string ignore_headers = 4;
+  // A timing difference is notable from this many milliseconds (0: 1000).
+  uint64 timing_ms = 5;
+}
+message CompareFlowsRequest {
+  // The baseline first, then the flows to compare with it (2 to 50).
+  repeated int64 flows = 1;
+  CompareOptions options = 2;
+}
+message CompareIdentitiesRequest {
+  // The request to send.
+  JobSource source = 1;
+  // Session profile names; "unauthenticated" is the built-in anonymous one.
+  repeated string identities = 2;
+  // The baseline's profile; unset sends the request as captured.
+  optional string baseline_profile = 3;
+  // Sends per identity (0: 1; at most 10). Timing uses the median.
+  uint32 repeat = 4;
+  CompareOptions options = 5;
+}
+message CompareRow {
+  // "flow #12", or the identity.
+  string label = 1;
+  repeated int64 flow_ids = 2;
+  optional uint32 status = 3;
+  // "baseline", "identical", "equivalent" or "different".
+  string verdict = 4;
+  // What differs: "status", "headers", "body", "structure", "timing".
+  repeated string differs = 5;
+  double similarity = 6;
+  string summary = 7;
+  optional int64 median_ms = 8;
+  optional string error = 9;
+}
+message CompareReply {
+  // The whole report as JSON (oxytalon-core's CompareReport).
+  string report_json = 1;
+  string target = 2;
+  repeated CompareRow rows = 3;
 }
 message AnalyzeTokensRequest {
   // The tokens, in the order they were issued (at least 20).

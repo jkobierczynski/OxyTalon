@@ -524,6 +524,10 @@ pub enum Reply {
     /// A flow to capture from: its id, target, and the cookies its
     /// response sets (to pick the token from).
     SeqFlow(i64, String, Vec<String>),
+    /// A comparison report (Comparer).
+    Compared(Box<oxytalon_compare::Report>),
+    /// A flow's `GET https://host:443/path → 200`, for the Comparer's list.
+    CompareFlowLabel(i64, String),
     /// A managed browser exited (process id, how it ended or why waiting failed).
     BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
@@ -1387,6 +1391,49 @@ impl Backend {
         });
     }
 
+    pub fn compare_flows(&self, req: pb::CompareFlowsRequest) {
+        self.call("CompareFlows", move |mut c| async move {
+            let r = c.compare_flows(req).await?.into_inner();
+            Ok(Reply::Compared(Box::new(compare_report(&r)?)))
+        });
+    }
+
+    pub fn compare_identities(&self, req: pb::CompareIdentitiesRequest) {
+        self.call("CompareIdentities", move |mut c| async move {
+            let r = c.compare_identities(req).await?.into_inner();
+            Ok(Reply::Compared(Box::new(compare_report(&r)?)))
+        });
+    }
+
+    /// A flow's request line and status, for the Comparer.
+    pub fn compare_flow_label(&self, id: i64) {
+        self.call("CompareFlowLabel", move |mut c| async move {
+            let f = c
+                .get_flow(pb::GetFlowRequest {
+                    id,
+                    max_bytes: 0,
+                    offset: 0,
+                    decoded: false,
+                })
+                .await?
+                .into_inner()
+                .flow
+                .ok_or_else(|| ApiError::local("GetFlow returned no flow"))?;
+            Ok(Reply::CompareFlowLabel(
+                id,
+                format!(
+                    "{} {}://{}:{}{} → {}",
+                    f.method,
+                    f.scheme,
+                    f.host,
+                    f.port,
+                    f.path,
+                    f.status.map_or("no response".into(), |s| s.to_string())
+                ),
+            ))
+        });
+    }
+
     pub fn list_job_results(&self, at: ResultsRequest, req: pb::ListJobResultsRequest) {
         self.call("ListJobResults", move |mut c| async move {
             let r = c.list_job_results(req).await?.into_inner();
@@ -2149,4 +2196,8 @@ mod ws_base_tests {
         let messages = vec![msg("to_client", "text", "hello")];
         assert!(fuzz_ws_base_of_flow(49, &flow(), &messages).is_err());
     }
+}
+
+fn compare_report(r: &pb::CompareReply) -> Result<oxytalon_compare::Report, ApiError> {
+    serde_json::from_str(&r.report_json).map_err(|e| ApiError::local(format!("report: {e}")))
 }
