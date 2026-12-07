@@ -44,17 +44,87 @@
 <main>
 
 <h1>19. WebSockets</h1>
-<p>WebSockets are a first-class workflow, not a blind relay: frames on the upgraded tunnel are parsed and stored — fragmentation reassembly, permessage-deflate, ping/pong and close — linked to the handshake flow with direction, opcode, text/binary and timestamps.</p>
-<figure>
-<img src="screenshots/websockets.png" alt="The WebSockets view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
-<figcaption>The WebSockets view.</figcaption>
-</figure>
+<p>WebSockets are a first-class workflow in OxyTalon, not a blind tunnel. The proxy records the handshake as a flow and every message on the connection, and you can hold and edit messages, replay a connection with new messages, and fuzz one message with the normal payload machinery.</p>
+<p><span class="tag">not in Metasploitable</span> Metasploitable&nbsp;2 has no WebSocket endpoint. To follow this chapter, run any WebSocket echo or chat lab on your own machine, add it to the engagement by <code>cidr</code> (for example <code>127.0.0.1/32</code> with its port), and open it in the managed browser.</p>
+
+<h2 id="capture">19.1 Capture</h2>
+<p>When a request through the proxy is upgraded (<code>101 Switching Protocols</code> with <code>Upgrade: websocket</code>), the proxy records the handshake as a flow and then <strong>captures every message</strong> while relaying the bytes unchanged, both ways at once.</p>
 <ul>
-<li><strong>View:</strong> the WebSockets tab lists connections and messages (<code>oxytalon ws list/show</code>); passive checks flag a missing Origin check, plaintext <code>ws://</code>, and tokens in URLs.</li>
-<li><strong>Intercept:</strong> hold, edit, drop and forward messages in each direction through the same intercept queue and agent approvals.</li>
-<li><strong>Replay &amp; fuzz:</strong> <code>ws send</code> recreates the handshake (optionally through a session profile) on a new connection and sends your edited message; <code>fuzz start --ws</code> fuzzes the marked client message with the full payload machinery — each payload on a new connection after the client's earlier messages, each result counting the server's replies (<code>--ws-settle</code>, default 1 s). The desktop Fuzzer has a WebSocket mode with the flow selector and a marked last client message. MCP: <code>ws_send</code> and the read tools.</li>
+<li>Frames are decoded as they pass: fragments are joined, client masking is undone, and <code>permessage-deflate</code> messages are decompressed (with or without context takeover).</li>
+<li>Each message is stored under its handshake flow with sequence number, direction, kind (text, binary, close, ping, pong), length and time.</li>
+<li>Payloads are kept up to 1&nbsp;MiB each; the full length is always recorded.</li>
+<li>Capture never holds up the connection. A frame the decoder does not understand stops capture for that connection, not the connection itself.</li>
+<li>WebSockets over HTTP/2 (RFC 8441) are not captured yet. Browsers open them over HTTP/1.1 through the proxy.</li>
 </ul>
-<p><span class="tag">not in Metasploitable</span> Metasploitable&nbsp;2 ships no WebSocket endpoint. To exercise this, run any WS echo/chat lab locally (in scope as <code>127.0.0.1</code>) and repeat the capture → intercept → replay → fuzz loop. The screenshot above shows the view with a local lab connection.</p>
+<pre>oxytalon ws list                                        <span class="c"># connections: handshake flow id, URL, messages each way</span>
+oxytalon ws show 42                                     <span class="c"># flow 42's messages, in order</span>
+oxytalon ws show 42 --direction to_server --grep '"action"'
+oxytalon ws show 42 --opcode binary --full              <span class="c"># whole payloads, not one clipped line</span>
+oxytalon ws show 42 --after 120 --limit 50              <span class="c"># page through a long connection</span>
+oxytalon ws show 42 --follow                            <span class="c"># tail a live connection</span>
+oxytalon flows show 42                                  <span class="c"># the handshake itself</span></pre>
+<p><strong>Desktop.</strong> The <strong>WebSockets</strong> view lists connections and, for the selected one, every message with its direction, kind and a one-line preview. Filter by direction or text; the list follows a live connection. The payload pane shows <strong>Text</strong>, pretty-printed <strong>JSON</strong> or <strong>Hex</strong>, and a link opens the handshake in History. Agents read the same through the MCP tools <code>ws_connections</code> and <code>ws_messages</code>.</p>
+<figure>
+<img src="screenshots/websockets.png" alt="The WebSockets view with a live chat's messages" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The WebSockets view: a live chat's messages, decompressed, with a JSON payload.</figcaption>
+</figure>
+
+<h2 id="intercept">19.2 Intercept messages</h2>
+<p>With <code>oxytalon intercept on --websockets</code> (or <strong>Hold WebSockets</strong> in the desktop Intercept view), text and binary messages to the server wait in the intercept queue next to HTTP messages. Add <code>--responses</code> to hold messages to the client too. The intercept filter matches the connection's handshake flow, so <code>intercept on --websockets 'path:/chat'</code> holds only that socket's messages.</p>
+<pre>oxytalon intercept list                          <span class="c"># DIR "ws -&gt;" or "ws &lt;-", METHOD the opcode</span>
+oxytalon intercept show 9 --raw &gt; msg.json       <span class="c"># the payload, decompressed</span>
+oxytalon intercept forward 9 --raw msg.json      <span class="c"># same opcode, sent as one uncompressed frame</span>
+oxytalon intercept forward 9                     <span class="c"># unchanged</span>
+oxytalon intercept drop 9                        <span class="c"># never sent</span></pre>
+<ul>
+<li>Control frames (ping, pong, close) are never held.</li>
+<li>A held message stalls its own direction, pings included, until you decide it; the other direction keeps flowing.</li>
+<li>Messages over 16&nbsp;MiB pass without being held, and so does everything on a connection that negotiated an extension other than <code>permessage-deflate</code>.</li>
+<li>With <code>permessage-deflate</code> and context takeover, an edited or dropped compressed message would desynchronise the receiver's compression state. From then on the relay sends that direction's messages decompressed, which the extension allows.</li>
+<li>Each decision is stored on the message (<code>ws show</code> prints it, with the original payload of an edited message; the desktop has an <strong>Original</strong> toggle) and audited as <code>intercept.forward</code>, <code>intercept.forward_edited</code> or <code>intercept.drop</code>.</li>
+</ul>
+
+<h2 id="send">19.3 Replay a connection</h2>
+<p><code>ws send</code> opens a <em>new</em> connection with a captured handshake and sends messages on it, in order. After each message it waits until the server has been quiet for the settle time, answers pings, closes with code 1000 at the end, and prints every message both ways. The new connection is recorded like a captured one, with you as its origin, and audited as <code>ws.replay</code>. The handshake goes through the scope-checked connector.</p>
+<pre>oxytalon ws send 42 '{"action":"subscribe","room":"admin"}'      <span class="c"># one text message</span>
+oxytalon ws send 42 '{"auth":"..."}' '{"action":"history"}' --settle-ms 500
+oxytalon ws send 42 --file payload.bin --binary                   <span class="c"># binary, from a file (- for stdin)</span>
+oxytalon ws send 42 --session-profile alice 'whoami'              <span class="c"># handshake under a session profile</span></pre>
+<table>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>MESSAGES…</code></td><td></td><td>text messages, sent in order</td></tr>
+<tr><td><code>--file FILE</code></td><td></td><td>send a file's content as a message, after the MESSAGES (repeatable)</td></tr>
+<tr><td><code>--binary</code></td><td>text</td><td>send the messages as binary</td></tr>
+<tr><td><code>--handshake FILE</code></td><td>the captured one</td><td>a different raw HTTP/1.1 handshake to the same target</td></tr>
+<tr><td><code>--settle-ms</code></td><td>1000</td><td>quiet time to wait after each message</td></tr>
+<tr><td><code>--timeout-s</code></td><td>30</td><td>give up on the whole connection</td></tr>
+<tr><td><code>--full</code></td><td>off</td><td>print whole payloads</td></tr>
+</table>
+<p><strong>Cross-site WebSocket hijacking.</strong> A server that accepts a handshake from any <code>Origin</code> lets a hostile page talk to it with the victim's cookies. Test it by replaying the handshake with a foreign Origin:</p>
+<pre>oxytalon flows show 42 --raw request &gt; hs.txt     <span class="c"># edit its Origin: header to https://evil.example</span>
+oxytalon ws send 42 --handshake hs.txt 'hello'</pre>
+<p>A handshake the target refuses, such as a 403 to a foreign Origin, is recorded and reported, not treated as an error. If the connection opens and answers, the Origin is not checked.</p>
+<p><strong>Desktop.</strong> <strong>Send…</strong> above a connection's messages, or <strong>Resend…</strong> on a message the client sent, opens a composer. It can first resend the client's earlier messages (a login or subscribe) so the server is in the same state. The new connection opens in the view, marked with who opened it. Agents use MCP <code>ws_send</code>; under the ask policy a person approves it after seeing the handshake and messages.</p>
+<figure>
+<img src="screenshots/websockets-resend.png" alt="Resending a captured chat message with the room changed" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Resending a captured message with the room changed: the new connection returns another room's history.</figcaption>
+</figure>
+
+<h2 id="fuzz">19.4 Fuzz a message</h2>
+<p><code>fuzz start --ws</code> fuzzes one WebSocket message with the usual payload sets and attack types (<a href="replay.html#fuzz">chapter 10</a>). The template is the connection's last client message, or <code>--ws-message FILE</code>, with insertion points marked as for HTTP. Every payload goes out on a <em>new</em> connection, after the client's earlier messages so the server is in the same state. The server's replies within <code>--ws-settle</code> seconds of quiet (default 1, at most 30) are the result, with grep and length as for HTTP.</p>
+<pre>echo '{"action":"history","room":"§general§"}' &gt; msg.json
+oxytalon fuzz start --ws --from-flow 42 --ws-message msg.json --payloads list:admin,staff,ops --dry-run
+oxytalon fuzz start --ws --from-flow 42 --ws-message msg.json --payloads file:rooms.txt --ws-settle 2
+oxytalon fuzz clusters 7                         <span class="c"># group the replies by kind</span></pre>
+<p>In the desktop Fuzzer, tick <strong>Fuzz a WebSocket message</strong>: the source flow is the captured handshake, and the template is its last client message.</p>
+
+<h2 id="lab">19.5 Lab walkthrough</h2>
+<ol>
+<li>Start a local chat or echo lab and open it in the managed browser. Send a few messages; <code>ws list</code> shows the connection.</li>
+<li>Find a message that names a resource (a room, a user id, a channel) and <strong>Resend…</strong> it with another value. Another user's data in the reply is an authorisation flaw.</li>
+<li>Replay the handshake with a foreign <code>Origin</code> (§19.3). An accepted handshake is cross-site WebSocket hijacking.</li>
+<li>Fuzz the resource field with a list of likely names, then run <code>fuzz clusters</code> on the job: the replies that differ from "not found" are the rooms that exist.</li>
+</ol>
 
 <div class="pager"><a href="comparer.html">← Comparer</a><a href="access.html">Next: Access control →</a></div>
 </main>
