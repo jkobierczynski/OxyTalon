@@ -546,6 +546,10 @@ pub enum Reply {
     OastPayloads(Vec<serde_json::Value>),
     /// Callbacks, oldest first: after the id asked for, or the newest.
     OastInteractions(Option<i64>, Vec<serde_json::Value>),
+    /// A Logger timeline page (request number, TimelinePage as JSON).
+    LogPage(u64, Box<serde_json::Value>),
+    /// A Logger trace (request number, FlowTrace or FindingTrace as JSON).
+    LogTrace(u64, Box<serde_json::Value>),
     /// A managed browser exited (process id, how it ended or why waiting failed).
     BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
@@ -1600,6 +1604,38 @@ impl Backend {
             let v: Vec<serde_json::Value> = serde_json::from_str(&r.interactions_json)
                 .map_err(|e| ApiError::local(format!("interactions: {e}")))?;
             Ok(Reply::OastInteractions(after_id, v))
+        });
+    }
+
+    /// A page of the Logger timeline for `filter` (a TimelineFilter as
+    /// JSON); `seq` comes back with the reply so stale pages can be dropped.
+    pub fn logger_timeline(&self, seq: u64, filter: serde_json::Value) {
+        self.call("LoggerTimeline", move |mut c| async move {
+            let r = c
+                .logger_timeline(pb::LoggerTimelineRequest {
+                    filter_json: filter.to_string(),
+                })
+                .await?
+                .into_inner();
+            let v = serde_json::from_str(&r.json)
+                .map_err(|e| ApiError::local(format!("timeline: {e}")))?;
+            Ok(Reply::LogPage(seq, Box::new(v)))
+        });
+    }
+
+    /// The trace of a flow or (with `finding`) a finding.
+    pub fn logger_trace(&self, seq: u64, flow_id: i64, finding_id: i64) {
+        self.call("LoggerTrace", move |mut c| async move {
+            let r = c
+                .logger_trace(pb::LoggerTraceRequest {
+                    flow_id,
+                    finding_id,
+                })
+                .await?
+                .into_inner();
+            let v = serde_json::from_str(&r.json)
+                .map_err(|e| ApiError::local(format!("trace: {e}")))?;
+            Ok(Reply::LogTrace(seq, Box::new(v)))
         });
     }
 

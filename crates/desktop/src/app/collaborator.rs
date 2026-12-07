@@ -99,7 +99,7 @@ fn s(v: &Value) -> &str {
 }
 
 /// `hh:mm:ss` (UTC) of a time in ms, with the date when not today.
-fn clock(ms: i64) -> String {
+pub(super) fn clock(ms: i64) -> String {
     if ms <= 0 {
         return "-".into();
     }
@@ -180,7 +180,7 @@ fn printable(raw: &str) -> String {
 }
 
 /// A label cut to `width` points, so a grid column keeps its size.
-fn fixed(ui: &mut egui::Ui, width: f32, text: RichText) -> egui::Response {
+pub(super) fn fixed(ui: &mut egui::Ui, width: f32, text: RichText) -> egui::Response {
     ui.scope(|ui| {
         ui.set_min_width(width);
         ui.set_max_width(width);

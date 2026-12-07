@@ -182,6 +182,12 @@ impl App {
         }
     }
 
+    /// Select finding `id` (from another view).
+    pub(super) fn findings_select(&mut self, id: i64) {
+        self.select_finding(id);
+        self.findings.scroll_to_selected = true;
+    }
+
     fn select_finding(&mut self, id: i64) {
         if self.findings.selected != Some(id) {
             self.findings.selected = Some(id);
@@ -548,6 +554,13 @@ impl App {
                     && ui.link(format!("Open flow #{flow} in History")).clicked()
                 {
                     self.open_flow(flow);
+                }
+                if ui
+                    .link("Trace in Logger")
+                    .on_hover_text("The request that raised it, its response, analysis and flows")
+                    .clicked()
+                {
+                    self.logger_trace_finding(f.id);
                 }
             });
             egui::Frame::group(ui.style()).show(ui, |ui| {

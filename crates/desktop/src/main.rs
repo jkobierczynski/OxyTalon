@@ -1,4 +1,4 @@
-//! `oxytalon-desktop [--project DIR | --remote URL [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder|sessions|websockets|imports|crawler|sequencer|comparer|collaborator]`
+//! `oxytalon-desktop [--project DIR | --remote URL [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder|sessions|websockets|imports|crawler|sequencer|comparer|collaborator|logger]`
 //!
 //! Opens DIR, or the remote project `ssh://[user@]host[:port]/path` (or
 //! `$OXYTALON_REMOTE`, `$OXYTALON_PROJECT`, or the most recent project),
@@ -35,7 +35,7 @@ fn main() -> eframe::Result {
             }
             "--help" | "-h" => {
                 println!(
-                    "oxytalon-desktop [--version] [--project DIR | --remote ssh://[user@]host[:port]/path [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder|sessions|websockets|imports|crawler|sequencer|comparer|collaborator]"
+                    "oxytalon-desktop [--version] [--project DIR | --remote ssh://[user@]host[:port]/path [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder|sessions|websockets|imports|crawler|sequencer|comparer|collaborator|logger]"
                 );
                 return Ok(());
             }

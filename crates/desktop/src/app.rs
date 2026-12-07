@@ -30,6 +30,7 @@ pub mod decoder;
 mod findings;
 pub mod fuzzer;
 mod imports;
+mod logger;
 mod scope;
 mod sequencer;
 mod sessions;
@@ -60,6 +61,7 @@ pub enum View {
     Sequencer,
     Comparer,
     Collaborator,
+    Logger,
 }
 
 impl View {
@@ -81,6 +83,7 @@ impl View {
             "sequencer" | "seq" => View::Sequencer,
             "comparer" | "compare" => View::Comparer,
             "collaborator" | "oast" => View::Collaborator,
+            "logger" | "log" => View::Logger,
             _ => return None,
         })
     }
@@ -512,6 +515,7 @@ pub struct App {
     seq: sequencer::SequencerUi,
     cmp: compare::CompareUi,
     collab: collaborator::CollabUi,
+    logger: logger::LoggerUi,
 }
 
 impl App {
@@ -612,6 +616,7 @@ impl App {
             seq: sequencer::SequencerUi::default(),
             cmp: compare::CompareUi::default(),
             collab: collaborator::CollabUi::default(),
+            logger: logger::LoggerUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -715,6 +720,7 @@ impl App {
         self.sequencer_reset();
         self.compare_reset();
         self.collab_reset();
+        self.logger_reset();
         self.replay_profile.clear();
     }
 
@@ -768,6 +774,7 @@ impl App {
         self.agent_event(&e.actor, &kind);
         self.findings_event(&kind);
         self.collab_event(&kind);
+        self.logger_event();
         self.sitemap_event(&kind);
         self.sessions_event(&kind);
         match kind {
@@ -1087,6 +1094,7 @@ impl App {
             | Reply::OastMinted(_)
             | Reply::OastPayloads(_)
             | Reply::OastInteractions(..)) => self.collab_reply(r),
+            r @ (Reply::LogPage(..) | Reply::LogTrace(..)) => self.logger_reply(r),
         }
     }
 
@@ -1111,6 +1119,9 @@ impl App {
             return;
         }
         if self.compare_error(op, &err) {
+            return;
+        }
+        if self.logger_error(op, &err) {
             return;
         }
         if self.collab_error(op, &err) {
@@ -1536,7 +1547,8 @@ impl App {
             | View::Crawler
             | View::Sequencer
             | View::Comparer
-            | View::Collaborator => {}
+            | View::Collaborator
+            | View::Logger => {}
         }
     }
 
@@ -1632,6 +1644,11 @@ impl App {
             },
         )
         .on_hover_text("Out-of-band payloads and their DNS, HTTP and SMTP callbacks (OAST)");
+        ui.selectable_value(&mut self.view, View::Logger, "Logger")
+            .on_hover_text(
+                "One timeline of requests, findings, callbacks, jobs and actions, with who sent \
+             each request; trace a request to its findings",
+            );
         ui.separator();
         ui.menu_button("Theme", |ui| {
             // Grouped light to dark: the built-ins, the neutral greys, the
@@ -2428,6 +2445,17 @@ impl App {
                         .clicked()
                     {
                         self.collab_from_flow(id);
+                        ui.close();
+                    }
+                    if ui
+                        .button(format!("Trace #{id} in Logger"))
+                        .on_hover_text(
+                            "Who sent it, what the pipeline changed, the response, the analysis \
+                             and the findings",
+                        )
+                        .clicked()
+                    {
+                        self.logger_trace_flow(id);
                         ui.close();
                     }
                     ui.separator();
@@ -4106,6 +4134,7 @@ impl eframe::App for App {
         self.crawl_tick(&ctx);
         self.sequencer_tick(&ctx);
         self.collab_tick(&ctx);
+        self.logger_tick(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -4125,6 +4154,7 @@ impl eframe::App for App {
             View::Sequencer => self.sequencer_view(ui),
             View::Comparer => self.compare_view(ui),
             View::Collaborator => self.collab_view(ui),
+            View::Logger => self.logger_view(ui),
         });
         self.decoder_pickup();
         self.active_dialog(&ctx);
