@@ -46,58 +46,113 @@
 <h1>25–27. Reference</h1>
 
 <h2 id="cli">25. CLI reference</h2>
+<p>Every command and subcommand of <code>oxytalon</code>, generated from the binary's own help. Run <code>oxytalon COMMAND --help</code> or <code>oxytalon COMMAND SUBCOMMAND --help</code> for the options; each chapter of these docs covers its commands in detail.</p>
 <table>
-<tr><th>Command</th><th>Purpose</th></tr>
-<tr><td><code>init</code>, <code>status</code>, <code>stop</code>, <code>daemon</code></td><td>Project lifecycle; the daemon auto-starts on first use</td></tr>
-<tr><td><code>engagement new --name N --scope-file F</code></td><td>Locked outer scope (<code>--allow/--deny</code> host patterns also work)</td></tr>
-<tr><td><code>scope show / check T --port P / set-working --scope-file F / clear-working</code></td><td>Working scope and scope decisions</td></tr>
-<tr><td><code>audit [--verify]</code></td><td>Hash-chained audit log</td></tr>
-<tr><td><code>events stream/list</code></td><td>Live event bus</td></tr>
-<tr><td><code>proxy start/stop/status</code></td><td>HTTP/CONNECT/SOCKS5 proxy, HTTP/2 to clients</td></tr>
-<tr><td><code>ca export</code></td><td>Per-project CA and leaf pin</td></tr>
-<tr><td><code>flows query/show/tail/reindex</code></td><td>History; decoded-body reindex</td></tr>
-<tr><td><code>intercept on/off/list/show/forward/drop</code></td><td>Intercept queue</td></tr>
-<tr><td><code>rules add/list/move/remove</code></td><td>Match-and-replace</td></tr>
-<tr><td><code>replay new/list/show/edit/rm/send</code></td><td>Replay sessions, byte-exact sends</td></tr>
-<tr><td><code>diff A B [--requests|--raw]</code></td><td>Flow comparison</td></tr>
-<tr><td><code>browser [--wait] [--browser-arg…]</code></td><td>Managed Chromium-family browser</td></tr>
-<tr><td><code>fuzz start/list/status/results/pause/resume/cancel</code></td><td>Intruder jobs (<code>--payloads list:a,b,c|range:1:100|file:F</code>, <code>--auto query,form,json,cookie,header</code>, <code>--ws</code>)</td></tr>
-<tr><td><code>race --from-flow F --count N | --variants …</code></td><td>Last-byte / single-packet races</td></tr>
-<tr><td><code>active scan/status/results/cancel/rules/policy</code></td><td>Active scanner and its policy</td></tr>
-<tr><td><code>crawl start/status/results/cancel</code></td><td>Static crawler</td></tr>
-<tr><td><code>ws list/show</code> + WS send tooling</td><td>WebSocket history and send</td></tr>
-<tr><td><code>access run/horizontal/vertical</code></td><td>Identity matrix scans</td></tr>
-<tr><td><code>findings list/show/set-status/diff</code></td><td>Findings store and triage</td></tr>
-<tr><td><code>checks list/show/enable/disable</code>, <code>scan passive [--rescan]</code></td><td>Passive checks</td></tr>
-<tr><td><code>scan templates …</code></td><td>Nuclei-format template scans</td></tr>
-<tr><td><code>session new/list/show/rm/rule/macro/jar/var/track/flows</code></td><td>Session profiles (identities)</td></tr>
-<tr><td><code>import FILE [--base-url U] [--env F] [--include-unsafe]</code></td><td>HAR/OpenAPI/Swagger/Postman/GraphQL</td></tr>
-<tr><td><code>report --output F</code></td><td>Markdown / HTML / JSON / SARIF 2.1.0</td></tr>
-<tr><td><code>mcp --agent NAME</code>, <code>approvals list/approve/reject</code>, <code>agent policy</code></td><td>Agent surface</td></tr>
+<tr><th>Command</th><th>What it is</th><th>Subcommands</th></tr>
+<tr><td><code>init</code></td><td>Create a project directory (with --remote: on the remote host, over ssh)</td><td></td></tr>
+<tr><td><code>daemon</code></td><td>Run the daemon in the foreground</td><td></td></tr>
+<tr><td><code>status</code></td><td>Show daemon, project and scope state</td><td></td></tr>
+<tr><td><code>stop</code></td><td>Stop the project&#x27;s daemon</td><td></td></tr>
+<tr><td><code>engagement</code></td><td>Engagements: each one locks an outer scope that cannot be widened</td><td><code>new</code></td></tr>
+<tr><td><code>scope</code></td><td>Inspect and narrow scope</td><td><code>show</code> · <code>check</code> · <code>set-working</code> · <code>clear-working</code></td></tr>
+<tr><td><code>audit</code></td><td>Read and verify the audit log</td><td></td></tr>
+<tr><td><code>events</code></td><td>Live events</td><td><code>tail</code></td></tr>
+<tr><td><code>proxy</code></td><td>The intercepting proxy (HTTP proxy, CONNECT and SOCKS5 on one port)</td><td><code>start</code> · <code>stop</code> · <code>status</code> · <code>forward</code></td></tr>
+<tr><td><code>ca</code></td><td>The project certificate authority used for TLS interception</td><td><code>export</code></td></tr>
+<tr><td><code>flows</code></td><td>Captured flows: query, show and tail</td><td><code>query</code> · <code>show</code> · <code>reindex</code> · <code>tail</code></td></tr>
+<tr><td><code>intercept</code></td><td>The intercept queue: hold proxied messages until forwarded or dropped</td><td><code>on</code> · <code>off</code> · <code>status</code> · <code>list</code> · <code>show</code> · <code>forward</code> · <code>drop</code></td></tr>
+<tr><td><code>rules</code></td><td>Match-and-replace rules, applied in order to every proxied message</td><td><code>list</code> · <code>add</code> · <code>edit</code> · <code>enable</code> · <code>disable</code> · <code>move</code> · <code>rm</code></td></tr>
+<tr><td><code>replay</code></td><td>Replay sessions: resend a request exactly as written, edit it, send again</td><td><code>new</code> · <code>list</code> · <code>show</code> · <code>edit</code> · <code>rm</code> · <code>send</code></td></tr>
+<tr><td><code>browser</code></td><td>Open a managed browser: a Chromium-family browser with a throwaway profile, using this project&#x27;s proxy (started on a free loopback port if it is not running) and…</td><td></td></tr>
+<tr><td><code>diff</code></td><td>Compare the responses (or requests) of two flows, line by line</td><td></td></tr>
+<tr><td><code>mcp</code></td><td>Run a Model Context Protocol server on stdin/stdout for an AI agent (Claude Code, Hermes, ...)</td><td></td></tr>
+<tr><td><code>approvals</code></td><td>The approval queue: agent actions waiting for a person</td><td><code>list</code> · <code>show</code> · <code>approve</code> · <code>reject</code></td></tr>
+<tr><td><code>agent</code></td><td>Agent policy, budget and kill switch</td><td><code>policy</code> · <code>stop</code> · <code>resume</code></td></tr>
+<tr><td><code>findings</code></td><td>Findings raised by the passive checks and template scans: list, show, triage</td><td><code>list</code> · <code>show</code> · <code>diff</code> · <code>set-status</code></td></tr>
+<tr><td><code>checks</code></td><td>Passive checks: list, show, enable, disable</td><td><code>list</code> · <code>show</code> · <code>enable</code> · <code>disable</code></td></tr>
+<tr><td><code>scan</code></td><td>Scanning</td><td><code>passive</code></td></tr>
+<tr><td><code>report</code></td><td>Write a report over the findings: Markdown, a self-contained HTML file, JSON or SARIF 2.1.0</td><td></td></tr>
+<tr><td><code>fuzz</code></td><td>Fuzz jobs: insertion points, payloads, attack types</td><td><code>start</code> · <code>status</code> · <code>results</code> · <code>clusters</code> · <code>pause</code> · <code>resume</code> · <code>cancel</code> · <code>list</code></td></tr>
+<tr><td><code>race</code></td><td>Race: send N copies (or variants) of a request so they arrive together (HTTP/1.x last-byte sync, HTTP/2 single packet) and print the timing</td><td></td></tr>
+<tr><td><code>active</code></td><td>Active scans: run the attack rules over flows, a site-map subtree or a raw request</td><td><code>scan</code> · <code>status</code> · <code>results</code> · <code>cancel</code> · <code>rules</code> · <code>policy</code></td></tr>
+<tr><td><code>crawl</code></td><td>Crawl: walk a site from seed URLs through the scope-checked connector, recording each page as a flow</td><td><code>start</code> · <code>status</code> · <code>results</code> · <code>cancel</code></td></tr>
+<tr><td><code>sequencer</code></td><td>Sequencer: capture tokens (session cookies, reset and CSRF tokens) by sending one request many times, and analyse their randomness</td><td><code>capture</code> · <code>analyze</code> · <code>status</code> · <code>tokens</code> · <code>cancel</code></td></tr>
+<tr><td><code>compare</code></td><td>Comparer: compare responses at byte, word and structure (JSON, XML, HTML) level, dynamic values ignored: stored flows, one request sent under several identities, or…</td><td><code>flows</code> · <code>identities</code> · <code>files</code></td></tr>
+<tr><td><code>access</code></td><td>Access-control comparison: replay flows under test identities and flag replies served the same protected resource (broken access control)</td><td><code>run</code> · <code>horizontal</code> · <code>vertical</code></td></tr>
+<tr><td><code>import</code></td><td>API import: record an OpenAPI 3, Swagger 2 or HAR file as flows (unsent requests tagged with their operation) to replay and scan</td><td><code>add</code> · <code>list</code> · <code>show</code></td></tr>
+<tr><td><code>ws</code></td><td>WebSocket connections the proxy captured and their messages: list, show (filter by direction, kind or text</td><td><code>list</code> · <code>show</code> · <code>send</code></td></tr>
+<tr><td><code>templates</code></td><td>Nuclei-format HTTP templates: check a directory, list, run a scan (a template_scan job), status, results, cancel</td><td><code>check</code> · <code>list</code> · <code>run</code> · <code>status</code> · <code>results</code> · <code>cancel</code> · <code>dirs</code></td></tr>
+<tr><td><code>oast</code></td><td>Out-of-band callbacks (OAST) for blind checks: configure the provider (off by default</td><td><code>configure</code> · <code>status</code> · <code>test</code> · <code>new</code> · <code>payloads</code> · <code>show</code> · <code>interactions</code></td></tr>
+<tr><td><code>sitemap</code></td><td>The site map: hosts, then path segments, built from recorded flows, with counts, methods, status classes and scope refusals per node</td><td></td></tr>
+<tr><td><code>decode</code></td><td>Decode bytes through a chain of steps, on this machine, without a daemon: oxytalon decode base64 gzip --in body.bin, oxytalon decode --smart -t &#x27;JTNDYiUzRQ==&#x27;</td><td></td></tr>
+<tr><td><code>encode</code></td><td>Encode or hash bytes through a chain of steps, on this machine, without a daemon: oxytalon encode url -t &#x27;a b&amp;c&#x27;</td><td></td></tr>
+<tr><td><code>session</code></td><td>Session profiles: a cookie jar, variables (CSRF tokens), extraction and injection rules and macros (log in, fetch a fresh token), used with --session-profile by…</td><td><code>new</code> · <code>list</code> · <code>show</code> · <code>rm</code> · <code>rule</code> · <code>macro</code> · <code>jar</code> · <code>var</code> · <code>track</code> · <code>flows</code></td></tr>
 </table>
-<p>JSON envelope on non-terminal stdout; streams are JSON lines; <code>--oneshot</code> runs the same API in-process (CI and containers); <code>--project DIR</code> or <code>$OXYTALON_PROJECT</code> selects the project everywhere.</p>
+
+<h3>Global options</h3>
+<table>
+<tr><th>Option</th><th>Meaning</th></tr>
+<tr><td><code>-p</code>, <code>--project DIR</code></td><td>the project directory (env <code>OXYTALON_PROJECT</code>; default the current directory)</td></tr>
+<tr><td><code>--remote ssh://[user@]host[:port]/path</code></td><td>a project on another machine, over ssh (env <code>OXYTALON_REMOTE</code>); with <code>--remote-bin</code>, <code>--ssh</code>, <code>--ssh-mode</code> (<a href="agents.html#remote">chapter 24</a>)</td></tr>
+<tr><td><code>--json</code></td><td>print the JSON envelope even on a terminal</td></tr>
+<tr><td><code>--no-start</code></td><td>do not start a daemon if none is running</td></tr>
+<tr><td><code>--oneshot</code></td><td>run the engine inside this process for one command, then exit (CI and containers); fails if a daemon holds the project</td></tr>
+</table>
+<p><strong>Output.</strong> On a terminal commands print text. When stdout is not a terminal, or with <code>--json</code>, they print one envelope: <code>{"ok":true,"data":…}</code> or <code>{"ok":false,"error":{"code":"…","message":"…"}}</code>. Streams (<code>events tail</code>, <code>flows tail</code>, <code>ws show --follow</code>, <code>oast interactions --follow</code>) print one JSON object per line.</p>
+<table>
+<tr><th>Exit code</th><th>Meaning</th></tr>
+<tr><td>0</td><td>success</td></tr>
+<tr><td>1</td><td>error</td></tr>
+<tr><td>2</td><td>invalid arguments</td></tr>
+<tr><td>3</td><td>not found</td></tr>
+<tr><td>4</td><td>out of scope</td></tr>
+<tr><td>5</td><td>held for approval</td></tr>
+</table>
+<p><strong>Without a project or daemon:</strong> <code>decode</code>, <code>encode</code>, <code>sequencer analyze FILE</code> and <code>compare files</code> work on any machine. The desktop app is <code>oxytalon-desktop [--project DIR | --remote URL] [--view NAME]</code>.</p>
 
 <h2 id="query">26. Flow query language</h2>
-<p>One language everywhere (History filter, <code>flows query</code>, hook filters), parsed identically for SQL (the FTS-backed store) and in-memory evaluation:</p>
-<pre>host eq 192.168.56.101
-path contains /dvwa/ and method eq POST
-status in 400..499 or status in 500..599
-body contains "warning: mysql"
-header x-powered-by contains PHP
-origin eq agent:claude-code
-extension eq .php and time &gt; 2026-12-07T00:00:00Z</pre>
-<p>Fields cover method, host, port, path, extension, status, scheme, origin, time, headers, decoded body and more; search runs over the decoded body and the FTS trigram index.</p>
+<p>One filter language for the History filter, <code>flows query</code> and <code>flows tail</code>, intercept and rule filters, <code>sitemap --filter</code> and agents' <code>flows_query</code>.</p>
+<table>
+<tr><th>Field</th><th>Meaning</th><th>Operators</th></tr>
+<tr><td><code>id</code>, <code>port</code>, <code>status</code></td><td>integers</td><td><code>:</code> <code>=</code> <code>!=</code> <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code></td></tr>
+<tr><td><code>host</code>, <code>scheme</code>, <code>content_type</code></td><td>text, case-insensitive; <code>content_type</code> is the response media type</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
+<tr><td><code>method</code>, <code>path</code>, <code>target</code>, <code>origin</code>, <code>ip</code>, <code>error</code></td><td>text; <code>path</code> is the target before <code>?</code>; <code>origin</code> is <code>user:NAME</code>, <code>agent:NAME</code> or <code>system</code></td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
+<tr><td><code>req.head</code>, <code>resp.head</code>, <code>req.body</code>, <code>resp.body</code></td><td>bytes; bodies searched decoded</td><td><code>~</code> <code>!~</code></td></tr>
+</table>
+<ul>
+<li><code>:</code> is equality where <code>*</code> matches anything (<code>host:*.example.test</code>); <code>=</code> is exact equality.</li>
+<li><code>~</code> is "contains", case-insensitive (<code>path~admin</code>); <code>!~</code> and <code>!=</code> are the negations.</li>
+<li>A missing value (no status, no response, no error) fails every comparison, so <code>status!=200</code> includes flows with no response.</li>
+<li>Combine with <code>AND</code>, <code>OR</code>, <code>NOT</code> and parentheses. Keywords are upper case; <code>AND</code> binds tighter than <code>OR</code>; terms side by side are ANDed.</li>
+<li>Quote values with spaces or special characters: <code>resp.body~"stack trace"</code>, <code>target~"a \"quoted\" word"</code>.</li>
+<li>A bare word or quoted string is a full-text search over host, target, error, heads and text bodies (up to 1&nbsp;MiB decoded). Use <code>req.body~</code> or <code>resp.body~</code> for any body, binary included.</li>
+<li>Bodies are searched <strong>decoded</strong> (chunked framing, then gzip, deflate, br, zstd undone), through an SQLite FTS5 trigram index that narrows and then checks the stored bytes, so results are exact. Flows recorded by an older version need <code>oxytalon flows reindex</code>.</li>
+<li>A syntax error names its position: <code>invalid query at position 16: unknown field "hots"</code>.</li>
+</ul>
+<pre>host:192.168.56.101 AND path~/dvwa/ AND method:POST
+status&gt;=400 AND status&lt;500
+status&gt;=500 OR resp.body~"Warning: mysql_"
+resp.head~"X-Powered-By: PHP"
+origin~"agent:"
+content_type:application/json AND NOT path~/static/
+(host:*.example.test OR ip:10.0.0.5) AND "password"</pre>
 
 <h2 id="limits">27. Limits &amp; gaps</h2>
-<p>Said plainly (each is tracked in the roadmap):</p>
+<p>What OxyTalon does not do yet, said plainly. <a href="../ROADMAP.md"><code>docs/ROADMAP.md</code></a> has the order of work.</p>
 <ul>
-<li>Active rules needing an out-of-band <em>DNS</em> channel wait for the DNS OAST listener (the HTTP listener and interactsh exist); rules needing a logged-in scan session (session fixation, username enumeration) and DoS-class rules are deliberately out.</li>
-<li>HTTP/2 replay is not byte-exact (h2 normalises header order/case); h2 trailers are forwarded but not captured; no h2c, no CONNECT over HTTP/2.</li>
-<li>Request smuggling, OAuth/OIDC checks, cache poisoning, verification tiers, the SPA (CDP) crawler and the CI baseline mode are on the roadmap, not shipped.</li>
-<li>The extension system is designed (WASM/component model) but not built.</li>
-<li>No team/multi-user engagements, no PDF reports, no Burp-extension compatibility (by design).</li>
+<li><strong>OAST over DNS:</strong> the self-hosted listener receives HTTP only; DNS callbacks need interactsh. Nuclei templates that use interactsh are skipped.</li>
+<li><strong>HTTP/2 replay</strong> is not byte-exact: an HTTP/2 request is held as rendered header lines and sent with an HTTP/2 client, which lower-cases header names.</li>
+<li><strong>WebSockets over HTTP/2</strong> (RFC 8441) are not captured.</li>
+<li><strong>Crawler:</strong> static only (links, forms, robots.txt, sitemaps); no JavaScript-driven crawl yet, and no MCP tool.</li>
+<li><strong>Scanner classes not shipped:</strong> request smuggling, OAuth and OIDC misconfigurations, cache poisoning and cache deception.</li>
+<li><strong>Decoder:</strong> no MD5 or SHA-1 (and template DSL functions that need them make a template skip).</li>
+<li><strong>Managed browser:</strong> Chromium-family only (no Firefox); a few start-up background requests reach the proxy and are refused by scope.</li>
+<li><strong>Remote daemon:</strong> one ssh login per CLI command (use ssh's <code>ControlMaster</code>).</li>
+<li><strong>Agents:</strong> attribution on the local socket is self-declared, a record rather than a security boundary.</li>
+<li><strong>Not built:</strong> the WASM extension system (designed only) and a CI baseline mode that fails only on new findings.</li>
+<li><strong>Deferred:</strong> HTTP/3 and QUIC, team or multi-user engagements, PDF or Word reports, CVSS 4.0. Burp extension compatibility will not be done.</li>
 </ul>
-<p class="note">Generated from the repository state of December 2026. All screenshots were taken from the current build against a staged lab at <code>127.0.0.1:8099</code> standing in for Metasploitable&nbsp;2 (<code>192.168.56.101</code> in the examples). Where a feature is marked <span class="tag">not in Metasploitable</span>, the workflow needs a different lab target.</p>
+<p class="note">Commands and options in these docs were checked against the <code>oxytalon</code> binary from the repository in December 2026. The worked examples use Metasploitable&nbsp;2 at <code>192.168.56.101</code>; some screenshots were taken against a local lab origin standing in for it.</p>
 
 <div class="pager"><a href="agents.html">← Agents</a><a href="index.html">← Start</a></div>
 </main>
