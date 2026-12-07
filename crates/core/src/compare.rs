@@ -93,10 +93,7 @@ fn median(v: &[i64]) -> Option<i64> {
     }
 }
 
-fn compare_rows(
-    comparer: &oxytalon_compare::Comparer,
-    loaded: &[Sent],
-) -> Vec<CompareRow> {
+fn compare_rows(comparer: &oxytalon_compare::Comparer, loaded: &[Sent]) -> Vec<CompareRow> {
     fn view(l: &Loaded, med: Option<i64>) -> oxytalon_compare::Response<'_> {
         oxytalon_compare::Response {
             status: l.status,
