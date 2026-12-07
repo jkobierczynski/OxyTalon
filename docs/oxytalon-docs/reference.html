@@ -33,19 +33,20 @@
 <a href="access.html">20. Access control</a>
 <a href="findings.html">21. Findings &amp; reports</a>
 <a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<a href="organizer.html">23. Organizer</a>
 <div class="grp">Automate</div>
-<a href="agents.html">23. MCP &amp; AI agents</a>
-<a href="agents.html#remote">24. Remote daemon</a>
+<a href="agents.html">24. MCP &amp; AI agents</a>
+<a href="agents.html#remote">25. Remote daemon</a>
 <div class="grp">Reference</div>
-<a class="active" href="reference.html">25. CLI reference</a>
-<a href="reference.html#query">26. Query language</a>
-<a href="reference.html#limits">27. Limits &amp; gaps</a>
+<a class="active" href="reference.html">26. CLI reference</a>
+<a href="reference.html#query">27. Query language</a>
+<a href="reference.html#limits">28. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>25–27. Reference</h1>
+<h1>26–28. Reference</h1>
 
-<h2 id="cli">25. CLI reference</h2>
+<h2 id="cli">26. CLI reference</h2>
 <p>Every command and subcommand of <code>oxytalon</code>, generated from the binary's own help. Run <code>oxytalon COMMAND --help</code> or <code>oxytalon COMMAND SUBCOMMAND --help</code> for the options; each chapter of these docs covers its commands in detail.</p>
 <table>
 <tr><th>Command</th><th>What it is</th><th>Subcommands</th></tr>
@@ -83,6 +84,7 @@
 <tr><td><code>ws</code></td><td>WebSocket connections the proxy captured and their messages: list, show (filter by direction, kind or text</td><td><code>list</code> · <code>show</code> · <code>send</code></td></tr>
 <tr><td><code>templates</code></td><td>Nuclei-format HTTP templates: check a directory, list, run a scan (a template_scan job), status, results, cancel</td><td><code>check</code> · <code>list</code> · <code>run</code> · <code>status</code> · <code>results</code> · <code>cancel</code> · <code>dirs</code></td></tr>
 <tr><td><code>oast</code></td><td>Out-of-band callbacks (OAST) for blind checks: configure the provider (off by default</td><td><code>configure</code> · <code>status</code> · <code>test</code> · <code>new</code> · <code>payloads</code> · <code>show</code> · <code>interactions</code></td></tr>
+<tr><td><code>organizer</code></td><td>The Organizer: save flows, findings and job results as items; collections, tags, statuses, highlights and notes; links; compare and export (<a href="organizer.html">chapter 23</a>)</td><td><code>save</code> · <code>list</code> · <code>show</code> · <code>edit</code> · <code>tag</code> · <code>note</code> · <code>link</code> · <code>rm</code> · <code>overview</code> · <code>collection</code> · <code>compare</code> · <code>export</code></td></tr>
 <tr><td><code>sitemap</code></td><td>The site map: hosts, then path segments, built from recorded flows, with counts, methods, status classes and scope refusals per node</td><td></td></tr>
 <tr><td><code>decode</code></td><td>Decode bytes through a chain of steps, on this machine, without a daemon: oxytalon decode base64 gzip --in body.bin, oxytalon decode --smart -t &#x27;JTNDYiUzRQ==&#x27;</td><td></td></tr>
 <tr><td><code>encode</code></td><td>Encode or hash bytes through a chain of steps, on this machine, without a daemon: oxytalon encode url -t &#x27;a b&amp;c&#x27;</td><td></td></tr>
@@ -93,7 +95,7 @@
 <table>
 <tr><th>Option</th><th>Meaning</th></tr>
 <tr><td><code>-p</code>, <code>--project DIR</code></td><td>the project directory (env <code>OXYTALON_PROJECT</code>; default the current directory)</td></tr>
-<tr><td><code>--remote ssh://[user@]host[:port]/path</code></td><td>a project on another machine, over ssh (env <code>OXYTALON_REMOTE</code>); with <code>--remote-bin</code>, <code>--ssh</code>, <code>--ssh-mode</code> (<a href="agents.html#remote">chapter 24</a>)</td></tr>
+<tr><td><code>--remote ssh://[user@]host[:port]/path</code></td><td>a project on another machine, over ssh (env <code>OXYTALON_REMOTE</code>); with <code>--remote-bin</code>, <code>--ssh</code>, <code>--ssh-mode</code> (<a href="agents.html#remote">chapter 25</a>)</td></tr>
 <tr><td><code>--json</code></td><td>print the JSON envelope even on a terminal</td></tr>
 <tr><td><code>--no-start</code></td><td>do not start a daemon if none is running</td></tr>
 <tr><td><code>--oneshot</code></td><td>run the engine inside this process for one command, then exit (CI and containers); fails if a daemon holds the project</td></tr>
@@ -110,7 +112,7 @@
 </table>
 <p><strong>Without a project or daemon:</strong> <code>decode</code>, <code>encode</code>, <code>sequencer analyze FILE</code> and <code>compare files</code> work on any machine. The desktop app is <code>oxytalon-desktop [--project DIR | --remote URL] [--view NAME]</code>.</p>
 
-<h2 id="query">26. Flow query language</h2>
+<h2 id="query">27. Flow query language</h2>
 <p>One filter language for the History filter, <code>flows query</code> and <code>flows tail</code>, intercept and rule filters, <code>sitemap --filter</code> and agents' <code>flows_query</code>.</p>
 <table>
 <tr><th>Field</th><th>Meaning</th><th>Operators</th></tr>
@@ -137,7 +139,7 @@ origin~"agent:"
 content_type:application/json AND NOT path~/static/
 (host:*.example.test OR ip:10.0.0.5) AND "password"</pre>
 
-<h2 id="limits">27. Limits &amp; gaps</h2>
+<h2 id="limits">28. Limits &amp; gaps</h2>
 <p>What OxyTalon does not do yet, said plainly. <a href="../ROADMAP.md"><code>docs/ROADMAP.md</code></a> has the order of work.</p>
 <ul>
 <li><strong>OAST over DNS:</strong> the self-hosted listener receives HTTP only; DNS callbacks need interactsh. Nuclei templates that use interactsh are skipped.</li>
@@ -147,6 +149,7 @@ content_type:application/json AND NOT path~/static/
 <li><strong>Scanner classes not shipped:</strong> request smuggling, OAuth and OIDC misconfigurations, cache poisoning and cache deception.</li>
 <li><strong>Decoder:</strong> no MD5 or SHA-1 (and template DSL functions that need them make a template skip).</li>
 <li><strong>Managed browser:</strong> Chromium-family only (no Firefox); a few start-up background requests reach the proxy and are refused by scope.</li>
+<li><strong>Organizer:</strong> no desktop view yet (CLI and MCP only).</li>
 <li><strong>Remote daemon:</strong> one ssh login per CLI command (use ssh's <code>ControlMaster</code>).</li>
 <li><strong>Agents:</strong> attribution on the local socket is self-declared, a record rather than a security boundary.</li>
 <li><strong>Not built:</strong> the WASM extension system (designed only) and a CI baseline mode that fails only on new findings.</li>

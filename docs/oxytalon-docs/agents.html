@@ -33,22 +33,23 @@
 <a href="access.html">20. Access control</a>
 <a href="findings.html">21. Findings &amp; reports</a>
 <a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<a href="organizer.html">23. Organizer</a>
 <div class="grp">Automate</div>
-<a class="active" href="agents.html">23. MCP &amp; AI agents</a>
-<a href="agents.html#remote">24. Remote daemon</a>
+<a class="active" href="agents.html">24. MCP &amp; AI agents</a>
+<a href="agents.html#remote">25. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">25. CLI reference</a>
-<a href="reference.html#query">26. Query language</a>
-<a href="reference.html#limits">27. Limits &amp; gaps</a>
+<a href="reference.html">26. CLI reference</a>
+<a href="reference.html#query">27. Query language</a>
+<a href="reference.html#limits">28. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>23–24. MCP agents &amp; the remote daemon</h1>
+<h1>24–25. MCP agents &amp; the remote daemon</h1>
 
-<h2 id="mcp">23. MCP &amp; AI agents</h2>
+<h2 id="mcp">24. MCP &amp; AI agents</h2>
 <p><code>oxytalon mcp</code> is a <a href="https://modelcontextprotocol.io">Model Context Protocol</a> server on stdin/stdout. Like the CLI and the desktop app it is only a client of the daemon's API, so an AI agent gets the same capabilities and the same limits as a person: scope is enforced on every send, and everything it sends is recorded and audited under its name. It starts the daemon if none runs (<code>--no-start</code> refuses), and cannot run with <code>--oneshot</code>.</p>
 
-<h3>23.1 Connect a client</h3>
+<h3>24.1 Connect a client</h3>
 <pre><span class="c"># Claude Code</span>
 claude mcp add oxytalon -- oxytalon --project ~/labs/msf mcp
 claude mcp add oxytalon -- oxytalon --project ~/labs/msf mcp --agent-name recon-1</pre>
@@ -68,8 +69,8 @@ mcp_servers:
 </table>
 <p>The server speaks MCP 2026-07-28 (stateless) and the earlier revisions back to 2024-11-05 (the <code>initialize</code> handshake), as newline-delimited JSON-RPC 2.0. Requests run concurrently and <code>notifications/cancelled</code> stops one. Logs go to stderr. It works the same with a remote daemon: <code>oxytalon --remote ssh://… mcp</code>.</p>
 
-<h3 id="tools">23.2 Tool reference</h3>
-<p>56 tools. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§23.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>api_import</code> and <code>oast_new_payload</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
+<h3 id="tools">24.2 Tool reference</h3>
+<p>65 tools. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§24.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
 <table>
 <tr><th>Tool</th><th>Kind</th><th>What it does</th></tr>
 <tr><th colspan="3">Project &amp; scope</th></tr>
@@ -141,11 +142,21 @@ mcp_servers:
 <tr><td><code>oast_new_payload</code></td><td>change</td><td>Collaborator: mint a unique out-of-band payload: a callback URL, a bare DNS name (when the host carries the id) and, with interactsh, an e-mail address</td></tr>
 <tr><td><code>oast_payloads</code></td><td>read</td><td>Collaborator payloads, newest first: minted by hand (source manual) and by active scans (source active, with the rule, request and insertion point that carried each), with callback counts, the…</td></tr>
 <tr><td><code>oast_interactions</code></td><td>read</td><td>Recorded out-of-band callbacks (DNS lookups, HTTP requests, SMTP conversations, ...) with their payload&#x27;s label, job, rule, insertion point and finding, the caller&#x27;s address, the delay since the…</td></tr>
+<tr><th colspan="3">Organizer</th></tr>
+<tr><td><code>organizer_save</code></td><td>change</td><td>Save a flow, a finding or a job result (job_id and job_seq) as an item, with a title, status, highlight, tags, collections, a note and links; the endpoint (and a finding and its check) are linked automatically. Not held</td></tr>
+<tr><td><code>organizer_update</code></td><td>change</td><td>Change an item's title, status or highlight; add or remove tags, links and collections; append a note. Not held</td></tr>
+<tr><td><code>organizer_collection</code></td><td>change</td><td>Create, rename or describe a collection; put items in it or take them out. Not held</td></tr>
+<tr><td><code>organizer_delete</code></td><td>change</td><td>Delete an item (what it saved stays) or a collection (its items stay). Held under <code>ask</code></td></tr>
+<tr><td><code>organizer_list</code></td><td>read</td><td>Items, last changed first, filtered by collection, tag, status, kind, linked endpoint, identity, finding or vulnerability, or text</td></tr>
+<tr><td><code>organizer_get</code></td><td>read</td><td>One item with its full note log</td></tr>
+<tr><td><code>organizer_overview</code></td><td>read</td><td>Collections, tags and linked values, each with its item count</td></tr>
+<tr><td><code>organizer_compare</code></td><td>read</td><td>The Comparer on saved items: each item's response against the first item's</td></tr>
+<tr><td><code>organizer_export</code></td><td>read</td><td>A collection (or filtered items) as Markdown or JSON, cut at 16&nbsp;KiB for the agent</td></tr>
 </table>
 
 <p>Raw text that came from a target (response bodies, WebSocket messages, OAST callbacks) is returned marked as untrusted, so the client can treat it as data and not as instructions. There is no crawler tool: agents work with the pages a crawl recorded.</p>
 
-<h3 id="policy">23.3 Supervision: policy, approvals, budget, kill switch</h3>
+<h3 id="policy">24.3 Supervision: policy, approvals, budget, kill switch</h3>
 <p>Every agent call is attributed: flows it sends have origin <code>agent:NAME</code> (<code>oxytalon flows query 'origin~"agent:"'</code>) and its calls appear under that name in the audit log. Calls that send traffic or change state pass the project's <strong>agent policy</strong>:</p>
 <table>
 <tr><th>Mode</th><th>What happens</th></tr>
@@ -153,7 +164,7 @@ mcp_servers:
 <tr><td><code>auto</code></td><td>allowed without asking, within scope and budget</td></tr>
 </table>
 <ul>
-<li><strong>What is gated:</strong> replay sends and deletes; intercept forward, drop and on/off; match-and-replace changes; finding status changes; enabling or disabling a passive check; starting or resuming any job (fuzz, race, crawl, Sequencer, active scan, template scan); access checks; comparing identities; WebSocket sends; session profile changes and macro runs.</li>
+<li><strong>What is gated:</strong> replay sends and deletes; intercept forward, drop and on/off; match-and-replace changes; finding status changes; enabling or disabling a passive check; starting or resuming any job (fuzz, race, crawl, Sequencer, active scan, template scan); access checks; comparing identities; WebSocket sends; session profile changes and macro runs; deleting Organizer items and collections.</li>
 <li><strong>Budget:</strong> at most N requests per agent name per rolling hour (default 100; 0 is no limit). Job starts count their estimate. An exhausted budget refuses further sends in both modes. Counts reset when the daemon restarts.</li>
 <li><strong>Kill switch:</strong> refuses every agent call, reads included, and rejects everything pending. It is stored in the project, so a restarted daemon keeps agents stopped.</li>
 <li><strong>Never allowed to agents:</strong> opening engagements, changing scope, starting or stopping the proxy, stopping the daemon, changing the policy, deciding approvals. An approval never widens scope: an approved out-of-scope send is still refused by the connector.</li>
@@ -179,7 +190,7 @@ oxytalon agent resume</pre>
 </figure>
 <div class="note"><strong>Attribution is for the record, not a security boundary.</strong> On the local socket the caller declares itself. Anything that can open the socket already has the owner's rights. The policy, approvals and kill switch keep an honest agent, and any instructions injected into it through target content, under supervision. They do not contain a hostile local process.</div>
 
-<h3 id="agent-lab">23.4 Lab walkthrough</h3>
+<h3 id="agent-lab">24.4 Lab walkthrough</h3>
 <ol>
 <li>Connect Claude Code (or any client) to the lab project as above, with the policy left at <code>ask</code>.</li>
 <li>Ask it to look at what you captured and find injectable parameters in DVWA. It reads with <code>flows_query</code>, <code>sitemap</code> and <code>flow_get</code>; none of that needs approval.</li>
@@ -187,7 +198,7 @@ oxytalon agent resume</pre>
 <li>Check what happened: <code>oxytalon flows query 'origin~"agent:"'</code> for its traffic, <code>oxytalon audit --limit 30</code> for its calls and your decisions, <code>oxytalon findings list</code> for its results.</li>
 </ol>
 
-<h2 id="remote">24. Remote daemon</h2>
+<h2 id="remote">25. Remote daemon</h2>
 <p>The daemon can run on a VPS or any Linux server you can ssh into, and be driven from a Windows, Linux or macOS laptop. Traffic to targets then leaves from the server. Nothing new listens on the server: the client runs your ssh client and speaks the API over it, to the daemon's Unix socket.</p>
 <pre>oxytalon --remote ssh://me@vps.example.com/home/me/msf init    <span class="c"># creates the project on the server</span>
 export OXYTALON_REMOTE=ssh://me@vps.example.com/home/me/msf    <span class="c"># or pass --remote every time</span>
@@ -207,7 +218,7 @@ oxytalon-desktop --remote ssh://me@vps.example.com/home/me/msf</pre>
 </ul>
 <p><strong>For the Metasploitable lab</strong> the target is on a host-only network, so the daemon must run on the machine that hosts the VM, or on a server with a route to it. A remote daemon is most useful for OAST: a self-hosted Collaborator listener on a public server (<a href="oast.html#provider">chapter 16</a>).</p>
 
-<div class="pager"><a href="findings.html">← Findings &amp; imports</a><a href="reference.html">Next: Reference →</a></div>
+<div class="pager"><a href="organizer.html">← Organizer</a><a href="reference.html">Next: Reference →</a></div>
 </main>
 </div>
 </body>

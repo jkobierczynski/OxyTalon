@@ -61,6 +61,7 @@ pub(crate) struct FilterArgs {
     /// Items in this collection.
     #[arg(long, value_name = "NAME")]
     collection: Option<String>,
+    /// Items with this tag.
     #[arg(long)]
     tag: Option<String>,
     /// new, in_progress, done, postponed or ignored.
