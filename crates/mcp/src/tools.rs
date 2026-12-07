@@ -337,6 +337,65 @@ fn base_tools() -> Vec<Tool> {
             "Match-and-replace rules in the order they apply to every proxied message.",
             obj(json!({}), &[]),
         ),
+        ro(
+            "ws_rules_list",
+            "List WebSocket match-and-replace rules",
+            "WebSocket match-and-replace rules in the order they apply to every relayed WebSocket message.",
+            obj(json!({}), &[]),
+        ),
+        Tool {
+            name: "ws_rule_add",
+            title: "Add a WebSocket match-and-replace rule",
+            description: "Add a WebSocket match-and-replace rule at the end of the list. It rewrites the payload of every relayed WebSocket data message of its direction (optionally only on connections whose handshake matches filter). Literal unless regex (Rust regex syntax, $1 in the replacement). May need a person's approval (see wait_s).",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "name": { "type": "string" },
+                        "direction": { "type": "string", "enum": ["to_server", "to_client"] },
+                        "match": { "type": "string", "description": "The pattern." },
+                        "replace": { "type": "string", "description": "The replacement (may be empty)." },
+                        "regex": { "type": "boolean" },
+                        "filter": { "type": "string", "description": "A flow query over the handshake; the rule applies only on matching connections." },
+                        "enabled": { "type": "boolean", "description": "Default true." }
+                    }),
+                    wait.clone(),
+                ),
+                &["name", "direction", "match", "replace"],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+        },
+        Tool {
+            name: "ws_rule_set_enabled",
+            title: "Enable or disable a WebSocket rule",
+            description: "Enable or disable a WebSocket match-and-replace rule. May need a person's approval (see wait_s).",
+            input_schema: obj(
+                merge(
+                    json!({ "id": { "type": "integer" }, "enabled": { "type": "boolean" } }),
+                    wait.clone(),
+                ),
+                &["id", "enabled"],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+        },
+        Tool {
+            name: "ws_rule_remove",
+            title: "Remove a WebSocket rule",
+            description: "Delete a WebSocket match-and-replace rule. May need a person's approval (see wait_s).",
+            input_schema: obj(
+                merge(json!({ "id": { "type": "integer" } }), wait.clone()),
+                &["id"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: true,
+            open_world: false,
+        },
         Tool {
             name: "rule_add",
             title: "Add a match-and-replace rule",
@@ -784,6 +843,21 @@ fn rule_json(r: &pb::MatchReplaceRule) -> Value {
     })
 }
 
+fn ws_rule_json(r: &pb::WsMatchReplaceRule) -> Value {
+    let s = r.spec.clone().unwrap_or_default();
+    json!({
+        "id": r.id,
+        "position": r.position,
+        "enabled": s.enabled,
+        "name": s.name,
+        "direction": s.direction,
+        "regex": s.regex,
+        "match": clip(&s.pattern, MAX_FIELD),
+        "replace": clip(&s.replacement, MAX_FIELD),
+        "filter": s.filter,
+    })
+}
+
 fn approval_json(a: &pb::Approval) -> Value {
     let mut v = json!({
         "approval_id": a.id,
@@ -842,6 +916,10 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "rule_add" => rule_add(ctx, &a).await,
         "rule_set_enabled" => rule_set_enabled(ctx, &a).await,
         "rule_remove" => rule_remove(ctx, &a).await,
+        "ws_rules_list" => ws_rules_list(ctx).await,
+        "ws_rule_add" => ws_rule_add(ctx, &a).await,
+        "ws_rule_set_enabled" => ws_rule_set_enabled(ctx, &a).await,
+        "ws_rule_remove" => ws_rule_remove(ctx, &a).await,
         "audit_tail" => audit_tail(ctx, &a).await,
         "approval_status" => approval_status(ctx, &a).await,
         "findings_list" => findings_list(ctx, &a).await,
@@ -1648,6 +1726,77 @@ async fn rule_remove(ctx: &Ctx, a: &Args<'_>) -> R {
     let r = ctx
         .client()
         .delete_match_replace_rule(ctx.req(pb::DeleteMatchReplaceRuleRequest { id }))
+        .await;
+    match r {
+        Ok(_) => Ok(json!({ "removed": id })),
+        Err(s) => pending_or(ctx, a, s, DEFAULT_PART_BYTES).await,
+    }
+}
+
+async fn all_ws_rules(ctx: &Ctx) -> Result<Vec<pb::WsMatchReplaceRule>, ToolError> {
+    Ok(ctx
+        .client()
+        .list_ws_match_replace_rules(ctx.req(pb::ListWsMatchReplaceRulesRequest {}))
+        .await?
+        .into_inner()
+        .rules)
+}
+
+async fn ws_rules_list(ctx: &Ctx) -> R {
+    let rules = all_ws_rules(ctx).await?;
+    Ok(json!({ "rules": rules.iter().map(ws_rule_json).collect::<Vec<_>>() }))
+}
+
+async fn ws_rule_add(ctx: &Ctx, a: &Args<'_>) -> R {
+    let spec = pb::WsMatchReplaceRuleSpec {
+        enabled: a.bool("enabled")?.unwrap_or(true),
+        name: a.req_str("name")?,
+        direction: a.req_str("direction")?,
+        regex: a.flag("regex")?,
+        pattern: a.req_str("match")?,
+        replacement: a.req_str("replace")?,
+        filter: a.str("filter")?,
+    };
+    match ctx.client().add_ws_match_replace_rule(ctx.req(spec)).await {
+        Ok(r) => Ok(json!({ "rule": ws_rule_json(&r.into_inner()) })),
+        Err(s) => pending_or(ctx, a, s, DEFAULT_PART_BYTES).await,
+    }
+}
+
+async fn ws_rule_set_enabled(ctx: &Ctx, a: &Args<'_>) -> R {
+    let id = a.req_int("id")?;
+    let enabled = a
+        .bool("enabled")?
+        .ok_or_else(|| ToolError::invalid("enabled is required"))?;
+    let rule = all_ws_rules(ctx)
+        .await?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| ToolError {
+            code: "not_found".into(),
+            message: format!("no WebSocket match-and-replace rule {id}"),
+            data: None,
+        })?;
+    let mut spec = rule.spec.unwrap_or_default();
+    spec.enabled = enabled;
+    let r = ctx
+        .client()
+        .update_ws_match_replace_rule(ctx.req(pb::UpdateWsMatchReplaceRuleRequest {
+            id,
+            spec: Some(spec),
+        }))
+        .await;
+    match r {
+        Ok(r) => Ok(json!({ "rule": ws_rule_json(&r.into_inner()) })),
+        Err(s) => pending_or(ctx, a, s, DEFAULT_PART_BYTES).await,
+    }
+}
+
+async fn ws_rule_remove(ctx: &Ctx, a: &Args<'_>) -> R {
+    let id = a.req_int("id")?;
+    let r = ctx
+        .client()
+        .delete_ws_match_replace_rule(ctx.req(pb::DeleteWsMatchReplaceRuleRequest { id }))
         .await;
     match r {
         Ok(_) => Ok(json!({ "removed": id })),

@@ -117,6 +117,79 @@ fn not_found(id: i64) -> Error {
     )
 }
 
+/// Which way a WebSocket rule's messages travel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WsRuleDirection {
+    /// Messages the client sends.
+    ToServer,
+    /// Messages the server sends.
+    ToClient,
+}
+
+impl WsRuleDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WsRuleDirection::ToServer => "to_server",
+            WsRuleDirection::ToClient => "to_client",
+        }
+    }
+}
+
+/// A WebSocket match-and-replace rule as written by a client: it matches in
+/// the message payload (text as bytes, binary as bytes) and rewrites it
+/// before it is forwarded. There is no part selector: a WebSocket message
+/// is its payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WsRuleSpec {
+    pub enabled: bool,
+    pub name: String,
+    pub direction: WsRuleDirection,
+    pub match_kind: MatchKind,
+    pub pattern: String,
+    pub replacement: String,
+    /// A flow query over the connection's handshake; the rule applies only
+    /// on connections matching it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+}
+
+/// A stored WebSocket rule. `position` is 1-based; rules apply in that order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WsMatchReplaceRule {
+    pub id: i64,
+    pub position: u32,
+    pub spec: WsRuleSpec,
+}
+
+impl WsRuleSpec {
+    /// Checks that need no regex engine.
+    pub fn validate(&mut self) -> Result<(), Error> {
+        self.name = self.name.trim().to_string();
+        if self.name.is_empty() {
+            return Err(Error::invalid("a rule needs a name"));
+        }
+        if self.pattern.is_empty() {
+            return Err(Error::invalid("a rule needs a pattern to match"));
+        }
+        if let Some(f) = &self.filter {
+            if f.trim().is_empty() {
+                self.filter = None;
+            } else {
+                Query::parse(f)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn ws_not_found(id: i64) -> Error {
+    Error::new(
+        ErrorCode::NotFound,
+        format!("no WebSocket match-and-replace rule {id}"),
+    )
+}
+
 impl Store {
     /// All rules in the order they apply.
     pub fn match_replace_rules(&self) -> Result<Vec<MatchReplaceRule>, Error> {
@@ -283,6 +356,182 @@ impl Store {
         )?;
         tx.commit().map_err(db_err)
     }
+
+    /// All WebSocket rules in the order they apply.
+    pub fn ws_match_replace_rules(&self) -> Result<Vec<WsMatchReplaceRule>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, position, rule_json FROM ws_match_replace_rules ORDER BY position, id",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, position, json) = row.map_err(db_err)?;
+            let spec = serde_json::from_str(&json).map_err(|e| {
+                Error::internal(format!("stored WebSocket rule {id} is corrupt: {e}"))
+            })?;
+            out.push(WsMatchReplaceRule {
+                id,
+                position: position as u32,
+                spec,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Append a WebSocket rule at the end.
+    pub fn add_ws_match_replace_rule(
+        &mut self,
+        actor: &Origin,
+        mut spec: WsRuleSpec,
+    ) -> Result<WsMatchReplaceRule, Error> {
+        spec.validate()?;
+        let json = serde_json::to_string(&spec).map_err(|e| Error::internal(e.to_string()))?;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let position: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(position), 0) + 1 FROM ws_match_replace_rules",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO ws_match_replace_rules (position, rule_json) VALUES (?1, ?2)",
+            params![position, json],
+        )
+        .map_err(db_err)?;
+        let rule = WsMatchReplaceRule {
+            id: tx.last_insert_rowid(),
+            position: position as u32,
+            spec,
+        };
+        append_audit_tx(
+            &tx,
+            actor,
+            "ws_match_replace.add",
+            &serde_json::json!({ "rule": rule }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        Ok(rule)
+    }
+
+    /// Replace a WebSocket rule's settings; its position stays.
+    pub fn update_ws_match_replace_rule(
+        &mut self,
+        actor: &Origin,
+        id: i64,
+        mut spec: WsRuleSpec,
+    ) -> Result<WsMatchReplaceRule, Error> {
+        spec.validate()?;
+        let json = serde_json::to_string(&spec).map_err(|e| Error::internal(e.to_string()))?;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let position: i64 = tx
+            .query_row(
+                "SELECT position FROM ws_match_replace_rules WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| ws_not_found(id))?;
+        tx.execute(
+            "UPDATE ws_match_replace_rules SET rule_json = ?1 WHERE id = ?2",
+            params![json, id],
+        )
+        .map_err(db_err)?;
+        let rule = WsMatchReplaceRule {
+            id,
+            position: position as u32,
+            spec,
+        };
+        append_audit_tx(
+            &tx,
+            actor,
+            "ws_match_replace.update",
+            &serde_json::json!({ "rule": rule }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        Ok(rule)
+    }
+
+    /// Move a WebSocket rule to `position` (1-based; past the end means last).
+    pub fn move_ws_match_replace_rule(
+        &mut self,
+        actor: &Origin,
+        id: i64,
+        position: u32,
+    ) -> Result<(), Error> {
+        if position == 0 {
+            return Err(Error::invalid("positions start at 1"));
+        }
+        let mut ids: Vec<i64> = self
+            .ws_match_replace_rules()?
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        let at = ids
+            .iter()
+            .position(|i| *i == id)
+            .ok_or_else(|| ws_not_found(id))?;
+        ids.remove(at);
+        let to = (position as usize - 1).min(ids.len());
+        ids.insert(to, id);
+        let tx = self.conn.transaction().map_err(db_err)?;
+        for (i, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE ws_match_replace_rules SET position = ?1 WHERE id = ?2",
+                params![i as i64 + 1, id],
+            )
+            .map_err(db_err)?;
+        }
+        append_audit_tx(
+            &tx,
+            actor,
+            "ws_match_replace.move",
+            &serde_json::json!({ "id": id, "position": to + 1 }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)
+    }
+
+    pub fn delete_ws_match_replace_rule(&mut self, actor: &Origin, id: i64) -> Result<(), Error> {
+        let rules = self.ws_match_replace_rules()?;
+        let rule = rules
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| ws_not_found(id))?;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute("DELETE FROM ws_match_replace_rules WHERE id = ?1", [id])
+            .map_err(db_err)?;
+        let ids: Vec<i64> = rules.iter().map(|r| r.id).filter(|i| *i != id).collect();
+        for (i, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE ws_match_replace_rules SET position = ?1 WHERE id = ?2",
+                params![i as i64 + 1, id],
+            )
+            .map_err(db_err)?;
+        }
+        append_audit_tx(
+            &tx,
+            actor,
+            "ws_match_replace.delete",
+            &serde_json::json!({ "rule": rule }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)
+    }
 }
 
 fn renumber(tx: &rusqlite::Transaction<'_>, ids: &[i64]) -> Result<(), Error> {
@@ -369,5 +618,63 @@ mod tests {
             "header name on a body rule"
         );
         assert_eq!(s.match_replace_rules().unwrap().len(), 2);
+    }
+
+    fn ws_spec(name: &str) -> WsRuleSpec {
+        WsRuleSpec {
+            enabled: true,
+            name: name.into(),
+            direction: WsRuleDirection::ToServer,
+            match_kind: MatchKind::Regex,
+            pattern: r#""role"\s*:\s*"user""#.into(),
+            replacement: r#""role":"admin""#.into(),
+            filter: Some("host:*.acme.test".into()),
+        }
+    }
+
+    #[test]
+    fn ws_rules_crud_order_and_audit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let me = Origin::User("t".into());
+        let a = s.add_ws_match_replace_rule(&me, ws_spec("a")).unwrap();
+        let b = s.add_ws_match_replace_rule(&me, ws_spec("b")).unwrap();
+        assert_eq!((a.position, b.position), (1, 2));
+        s.move_ws_match_replace_rule(&me, a.id, 2).unwrap();
+        let rules = s.ws_match_replace_rules().unwrap();
+        assert_eq!(
+            rules
+                .iter()
+                .map(|r| r.spec.name.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "a"]
+        );
+        let mut off = ws_spec("b");
+        off.enabled = false;
+        s.update_ws_match_replace_rule(&me, rules[0].id, off)
+            .unwrap();
+        assert!(!s.ws_match_replace_rules().unwrap()[0].spec.enabled);
+        s.delete_ws_match_replace_rule(&me, a.id).unwrap();
+        assert_eq!(s.ws_match_replace_rules().unwrap().len(), 1);
+        assert_eq!(
+            s.delete_ws_match_replace_rule(&me, a.id).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        let actions: Vec<String> = s
+            .audit_entries(20)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.action)
+            .filter(|a| a.starts_with("ws_match_replace"))
+            .collect();
+        assert_eq!(actions.len(), 5); // two adds, one move, one update, one delete
+        // Invalid rules are refused before anything is stored.
+        let mut bad = ws_spec("x");
+        bad.pattern = String::new();
+        assert!(s.add_ws_match_replace_rule(&me, bad).is_err());
+        let mut bad = ws_spec("x");
+        bad.filter = Some("status>>1".into());
+        assert!(s.add_ws_match_replace_rule(&me, bad).is_err());
+        assert_eq!(s.ws_match_replace_rules().unwrap().len(), 1);
     }
 }

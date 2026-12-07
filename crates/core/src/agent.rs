@@ -20,7 +20,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use oxytalon_model::{Error, ErrorCode, Origin};
-use oxytalon_store::{MatchReplaceRule, ReplaySession, RuleSpec, SessionRef, now_ms};
+use oxytalon_store::{
+    MatchReplaceRule, ReplaySession, RuleSpec, SessionRef, WsMatchReplaceRule, now_ms,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -224,6 +226,18 @@ pub enum Action {
     RuleDelete {
         id: i64,
     },
+    WsRuleAdd(oxytalon_store::WsRuleSpec),
+    WsRuleUpdate {
+        id: i64,
+        spec: oxytalon_store::WsRuleSpec,
+    },
+    WsRuleMove {
+        id: i64,
+        position: u32,
+    },
+    WsRuleDelete {
+        id: i64,
+    },
     /// Start a fuzz job. When held for approval, its source is resolved to
     /// the target and bytes the person sees.
     FuzzStart(Box<FuzzSpec>),
@@ -326,6 +340,10 @@ impl Action {
             Action::RuleUpdate { .. } => "match_replace.update",
             Action::RuleMove { .. } => "match_replace.move",
             Action::RuleDelete { .. } => "match_replace.delete",
+            Action::WsRuleAdd(_) => "ws_match_replace.add",
+            Action::WsRuleUpdate { .. } => "ws_match_replace.update",
+            Action::WsRuleMove { .. } => "ws_match_replace.move",
+            Action::WsRuleDelete { .. } => "ws_match_replace.delete",
             Action::FuzzStart(_) => "fuzz.start",
             Action::RaceStart(_) => "race.start",
             Action::ActiveScanStart(_) => "active.start",
@@ -369,6 +387,13 @@ pub enum Outcome {
         rules: Vec<MatchReplaceRule>,
     },
     RuleDeleted {
+        id: i64,
+    },
+    WsRule(WsMatchReplaceRule),
+    WsRules {
+        rules: Vec<WsMatchReplaceRule>,
+    },
+    WsRuleDeleted {
         id: i64,
     },
     /// A job was started, paused, resumed or cancelled.
@@ -1074,6 +1099,36 @@ impl Engine {
                 format!("delete match-and-replace rule {id}"),
                 serde_json::json!({ "id": id }),
             ),
+            Action::WsRuleAdd(spec) => (
+                format!(
+                    "add WebSocket match-and-replace rule {:?} ({}: {:?} -> {:?})",
+                    spec.name,
+                    spec.direction.as_str(),
+                    spec.pattern,
+                    spec.replacement
+                ),
+                serde_json::json!({ "spec": spec }),
+            ),
+            Action::WsRuleUpdate { id, spec } => (
+                format!(
+                    "{} WebSocket match-and-replace rule {id} {:?}",
+                    if spec.enabled {
+                        "update (enabled)"
+                    } else {
+                        "update (disabled)"
+                    },
+                    spec.name
+                ),
+                serde_json::json!({ "id": id, "spec": spec }),
+            ),
+            Action::WsRuleMove { id, position } => (
+                format!("move WebSocket match-and-replace rule {id} to position {position}"),
+                serde_json::json!({ "id": id, "position": position }),
+            ),
+            Action::WsRuleDelete { id } => (
+                format!("delete WebSocket match-and-replace rule {id}"),
+                serde_json::json!({ "id": id }),
+            ),
             Action::FuzzStart(spec) => {
                 let prep = self.prepare_fuzz(spec)?;
                 target = Some(format!(
@@ -1763,6 +1818,33 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.delete_match_replace_rule(&a, id)
                         .map(|()| Outcome::RuleDeleted { id })
+                }))
+                .await
+            }
+            Action::WsRuleAdd(spec) => {
+                blocking(Box::new(move |e| {
+                    e.add_ws_match_replace_rule(&a, spec).map(Outcome::WsRule)
+                }))
+                .await
+            }
+            Action::WsRuleUpdate { id, spec } => {
+                blocking(Box::new(move |e| {
+                    e.update_ws_match_replace_rule(&a, id, spec)
+                        .map(Outcome::WsRule)
+                }))
+                .await
+            }
+            Action::WsRuleMove { id, position } => {
+                blocking(Box::new(move |e| {
+                    e.move_ws_match_replace_rule(&a, id, position)
+                        .map(|rules| Outcome::WsRules { rules })
+                }))
+                .await
+            }
+            Action::WsRuleDelete { id } => {
+                blocking(Box::new(move |e| {
+                    e.delete_ws_match_replace_rule(&a, id)
+                        .map(|()| Outcome::WsRuleDeleted { id })
                 }))
                 .await
             }

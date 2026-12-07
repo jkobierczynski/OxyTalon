@@ -885,3 +885,131 @@ async fn a_websocket_fuzz_sends_each_payload_on_a_new_connection() {
     assert!(e.prepare_fuzz(&spec).is_err());
     drop(heard);
 }
+
+/// A WebSocket match-and-replace rule rewrites to-server messages on the
+/// way through: the origin sees the replacement, the record keeps the
+/// original bytes and a hook note, and other directions pass untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ws_match_and_replace_rules_rewrite_relayed_messages() {
+    use oxytalon_store::{MatchKind, WsRuleDirection, WsRuleSpec};
+
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (e, proxy) = engine(dir.path(), port).await;
+
+    let spec = |enabled: bool| WsRuleSpec {
+        enabled,
+        name: "swap greeting".into(),
+        direction: WsRuleDirection::ToServer,
+        match_kind: MatchKind::Literal,
+        pattern: "hello".into(),
+        replacement: "hola".into(),
+        filter: None,
+    };
+    let rule = e.add_ws_match_replace_rule(&me(), spec(true)).unwrap();
+    assert_eq!(rule.position, 1);
+    // A rule whose pattern does not compile is refused before it is stored.
+    let mut bad = spec(true);
+    bad.match_kind = MatchKind::Regex;
+    bad.pattern = "(unclosed".into();
+    assert!(e.add_ws_match_replace_rule(&me(), bad).is_err());
+    assert_eq!(e.ws_match_replace_rules().unwrap().len(), 1);
+
+    let mut c = TcpStream::connect(proxy).await.unwrap();
+    c.write_all(
+        format!(
+            "GET http://127.0.0.1:{port}/chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Upgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let (head, rest) = read_head(&mut c).await;
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+
+    c.write_all(&frame(true, 1, false, b"hello", Some([7; 4])))
+        .await
+        .unwrap();
+    c.write_all(&frame(true, 1, false, b"hello again", Some([7; 4])))
+        .await
+        .unwrap();
+    c.write_all(&frame(true, 8, false, b"\x03\xe8bye", Some([7; 4])))
+        .await
+        .unwrap();
+
+    let mut dec = Decoder::new(
+        WsDirection::ToClient,
+        WsCompression::Deflate { reset: false },
+        1 << 20,
+    );
+    let mut got = dec.feed(&rest, 0);
+    let mut chunk = [0u8; 4096];
+    while !got.iter().any(|m| m.opcode == WsOpcode::Close) {
+        let n = tokio::time::timeout(Duration::from_secs(5), c.read(&mut chunk))
+            .await
+            .expect("relay stalled")
+            .unwrap();
+        assert!(n > 0, "closed early");
+        got.extend(dec.feed(&chunk[..n], 0));
+    }
+    drop(c);
+    let echoes: Vec<String> = got
+        .iter()
+        .filter(|m| m.opcode == WsOpcode::Text)
+        .map(|m| String::from_utf8_lossy(&m.payload).into_owned())
+        .collect();
+    assert_eq!(
+        echoes,
+        ["echo: hola", "echo: hola again"],
+        "the origin saw the replacement"
+    );
+
+    // The stored to-server message is the replacement, with the original
+    // bytes kept and the rule named in the hook note. To-client messages
+    // are untouched.
+    let start = Instant::now();
+    let stored = loop {
+        if let Some(conn) = e.ws_connections(0, 0).unwrap().into_iter().next()
+            && conn.messages >= 5
+        {
+            break e.ws_messages(conn.flow_id, &WsQuery::default()).unwrap();
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "not stored");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let up: Vec<&WsMessage> = stored
+        .iter()
+        .filter(|m| m.direction == WsDirection::ToServer && m.opcode == WsOpcode::Text)
+        .collect();
+    assert_eq!(text(up[0]), "hola");
+    assert_eq!(up[0].original.as_deref(), Some(b"hello".as_slice()));
+    assert_eq!(text(up[1]), "hola again");
+    assert_eq!(up[1].original.as_deref(), Some(b"hello again".as_slice()));
+    let hook = up[0].hook.as_deref().unwrap_or_default();
+    assert!(
+        hook.contains("match_replace") && hook.contains("swap greeting"),
+        "{hook}"
+    );
+    let down: Vec<&WsMessage> = stored
+        .iter()
+        .filter(|m| m.direction == WsDirection::ToClient && m.opcode == WsOpcode::Text)
+        .collect();
+    assert_eq!(
+        text(down[0]),
+        "echo: hola",
+        "to-client messages are untouched"
+    );
+    assert!(down[0].hook.is_none() && down[0].original.is_none());
+
+    // Disabling the rule stops the rewriting.
+    e.update_ws_match_replace_rule(&me(), rule.id, spec(false))
+        .unwrap();
+    assert!(!e.ws_match_replace_rules().unwrap()[0].spec.enabled);
+    let moved = e.move_ws_match_replace_rule(&me(), rule.id, 1).unwrap();
+    assert_eq!(moved.len(), 1);
+    e.delete_ws_match_replace_rule(&me(), rule.id).unwrap();
+    assert!(e.ws_match_replace_rules().unwrap().is_empty());
+}

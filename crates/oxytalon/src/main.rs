@@ -135,6 +135,10 @@ enum Command {
     /// Match-and-replace rules, applied in order to every proxied message.
     #[command(subcommand)]
     Rules(RulesCmd),
+    /// WebSocket match-and-replace rules, applied in order to every relayed
+    /// WebSocket message.
+    #[command(subcommand)]
+    Wsrules(WsRulesCmd),
     /// Replay sessions: resend a request exactly as written, edit it, send again.
     #[command(subcommand)]
     Replay(ReplayCmd),
@@ -1694,6 +1698,7 @@ waiting for the browser to exit..."
             filter,
         } => report(&format, &file, &filter, &mut client().await?, out).await?,
         Command::Rules(cmd) => rules(cmd, &mut client().await?, out).await?,
+        Command::Wsrules(cmd) => wsrules(cmd, &mut client().await?, out).await?,
         Command::Replay(cmd) => replay(cmd, &mut client().await?, out).await?,
         Command::Fuzz(cmd) => fuzz::fuzz(cmd, &mut client().await?, out).await?,
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
@@ -2467,6 +2472,211 @@ async fn report(
         )
     });
     Ok(())
+}
+
+#[derive(Subcommand)]
+enum WsRulesCmd {
+    /// List rules in the order they apply.
+    List,
+    /// Add a rule at the end.
+    Add {
+        #[command(flatten)]
+        rule: WsRuleArgs,
+    },
+    /// Change a rule; options not given keep their value.
+    Edit {
+        id: i64,
+        #[command(flatten)]
+        rule: WsRuleArgs,
+    },
+    /// Enable a rule.
+    Enable { id: i64 },
+    /// Disable a rule.
+    Disable { id: i64 },
+    /// Move a rule to a position (1 is first).
+    Move { id: i64, position: u32 },
+    /// Delete a rule.
+    Rm { id: i64 },
+}
+
+#[derive(clap::Args)]
+struct WsRuleArgs {
+    #[arg(long)]
+    name: Option<String>,
+    /// Which messages the rule changes [default for add: to_server].
+    #[arg(long, value_enum)]
+    direction: Option<WsDirectionArg>,
+    /// The text to find.
+    #[arg(long = "match", value_name = "PATTERN")]
+    pattern: Option<String>,
+    /// The replacement (empty when omitted on add). With --regex, `$1` and
+    /// `${name}` refer to capture groups.
+    #[arg(long = "replace", value_name = "TEXT")]
+    replacement: Option<String>,
+    /// PATTERN is a regular expression (`regex` crate syntax).
+    #[arg(long, conflicts_with = "literal")]
+    regex: bool,
+    /// PATTERN is literal text (the default).
+    #[arg(long)]
+    literal: bool,
+    /// Apply only on connections whose handshake matches this query. An
+    /// empty string removes the filter.
+    #[arg(long)]
+    filter: Option<String>,
+    /// Add the rule disabled.
+    #[arg(long)]
+    disabled: bool,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy)]
+enum WsDirectionArg {
+    ToServer,
+    ToClient,
+}
+
+impl WsRuleArgs {
+    fn apply(self, spec: &mut pb::WsMatchReplaceRuleSpec) {
+        if let Some(n) = self.name {
+            spec.name = n;
+        }
+        if let Some(d) = self.direction {
+            spec.direction = match d {
+                WsDirectionArg::ToServer => "to_server",
+                WsDirectionArg::ToClient => "to_client",
+            }
+            .into();
+        }
+        if let Some(p) = self.pattern {
+            spec.pattern = p;
+        }
+        if let Some(r) = self.replacement {
+            spec.replacement = r;
+        }
+        if self.regex {
+            spec.regex = true;
+        }
+        if self.literal {
+            spec.regex = false;
+        }
+        if let Some(f) = self.filter {
+            spec.filter = (!f.trim().is_empty()).then_some(f);
+        }
+    }
+}
+
+async fn wsrules(cmd: WsRulesCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let find = async |c: &mut Client, id: i64| -> Result<pb::WsMatchReplaceRuleSpec, Error> {
+        c.list_ws_match_replace_rules(pb::ListWsMatchReplaceRulesRequest {})
+            .await
+            .map_err(st)?
+            .into_inner()
+            .rules
+            .into_iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.spec)
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::NotFound,
+                    format!("no WebSocket match-and-replace rule {id}"),
+                )
+            })
+    };
+    let update = async |c: &mut Client, id: i64, spec| -> Result<pb::WsMatchReplaceRule, Error> {
+        Ok(
+            c.update_ws_match_replace_rule(pb::UpdateWsMatchReplaceRuleRequest {
+                id,
+                spec: Some(spec),
+            })
+            .await
+            .map_err(st)?
+            .into_inner(),
+        )
+    };
+    match cmd {
+        WsRulesCmd::List => {
+            let r = c
+                .list_ws_match_replace_rules(pb::ListWsMatchReplaceRulesRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_ws_rules(&r.rules));
+        }
+        WsRulesCmd::Add { rule } => {
+            if rule.name.is_none() || rule.pattern.is_none() {
+                return Err(Error::invalid("a new rule needs --name and --match"));
+            }
+            let mut spec = pb::WsMatchReplaceRuleSpec {
+                enabled: !rule.disabled,
+                direction: "to_server".into(),
+                ..Default::default()
+            };
+            rule.apply(&mut spec);
+            let r = c
+                .add_ws_match_replace_rule(spec)
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_ws_rules(std::slice::from_ref(&r)));
+        }
+        WsRulesCmd::Edit { id, rule } => {
+            let mut spec = find(c, id).await?;
+            if rule.disabled {
+                spec.enabled = false;
+            }
+            rule.apply(&mut spec);
+            let r = update(c, id, spec).await?;
+            out.ok(&r, || human_ws_rules(std::slice::from_ref(&r)));
+        }
+        WsRulesCmd::Enable { id } | WsRulesCmd::Disable { id } => {
+            let mut spec = find(c, id).await?;
+            spec.enabled = matches!(cmd, WsRulesCmd::Enable { .. });
+            let r = update(c, id, spec).await?;
+            out.ok(&r, || human_ws_rules(std::slice::from_ref(&r)));
+        }
+        WsRulesCmd::Move { id, position } => {
+            let r = c
+                .move_ws_match_replace_rule(pb::MoveWsMatchReplaceRuleRequest { id, position })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_ws_rules(&r.rules));
+        }
+        WsRulesCmd::Rm { id } => {
+            c.delete_ws_match_replace_rule(pb::DeleteWsMatchReplaceRuleRequest { id })
+                .await
+                .map_err(st)?;
+            out.ok(&serde_json::json!({ "deleted": id }), || {
+                format!("rule {id} deleted")
+            });
+        }
+    }
+    Ok(())
+}
+
+fn human_ws_rules(rules: &[pb::WsMatchReplaceRule]) -> String {
+    if rules.is_empty() {
+        return "no rules".into();
+    }
+    let mut lines = Vec::new();
+    for r in rules {
+        let s = r.spec.clone().unwrap_or_default();
+        let mut line = format!(
+            "{:>3}. #{:<4} {:<3} {:<9} {} {:?} -> {:?}",
+            r.position,
+            r.id,
+            if s.enabled { "on" } else { "off" },
+            s.direction,
+            if s.regex { "regex" } else { "literal" },
+            s.pattern,
+            s.replacement
+        );
+        if let Some(f) = &s.filter {
+            line += &format!("  where `{f}`");
+        }
+        line += &format!("  \"{}\"", s.name);
+        lines.push(line);
+    }
+    lines.join("\n")
 }
 
 async fn rules(cmd: RulesCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
