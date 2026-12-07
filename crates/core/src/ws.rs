@@ -283,11 +283,16 @@ impl Engine {
             "error": error,
         });
         let session_flows: Vec<i64> = links.iter().map(|l| l.flow_id).collect();
+        let profile = session.as_ref().map(|u| u.name.clone());
         let engine = self.clone();
         let actor2 = actor.clone();
         let messages = std::mem::take(&mut sent.messages);
         let (flow_id, stored) = tokio::task::spawn_blocking(move || {
             let id = engine.record_flow(sent.flow)?.0;
+            engine.store().tag_flow(
+                id,
+                &oxytalon_store::FlowSource::new("websocket").identity(profile.as_deref()),
+            )?;
             if !links.is_empty() {
                 engine.link_session(&links, Some(id))?;
             }

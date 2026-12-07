@@ -402,6 +402,9 @@ impl Store {
                 ],
             )
             .map_err(db_err)?;
+        if let Some(flow) = r.flow_id {
+            crate::logger::tag_job_flow(&self.conn, flow, r.job_id, r.seq, &r.payloads)?;
+        }
         Ok(())
     }
 

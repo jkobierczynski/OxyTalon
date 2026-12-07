@@ -244,6 +244,37 @@ impl Store {
                 ],
             )
             .map_err(db_err)?;
+            let step = l.step.map(|s| format!(" step {s}")).unwrap_or_default();
+            let source = match l.role.as_str() {
+                "macro" => crate::FlowSource {
+                    component: "macro".into(),
+                    job_id: None,
+                    identity: Some(l.profile.clone()),
+                    test: l.macro_name.as_ref().map(|m| format!("{m}{step}")),
+                },
+                // A retried first attempt: the main request's source comes
+                // when it is tagged; the identity is known now.
+                _ => crate::FlowSource {
+                    identity: Some(l.profile.clone()),
+                    ..Default::default()
+                },
+            };
+            if source.component.is_empty() {
+                tx.execute(
+                    "UPDATE flows SET identity = COALESCE(identity, ?2) WHERE id = ?1",
+                    params![l.flow_id, l.profile],
+                )
+                .map_err(db_err)?;
+            } else {
+                crate::logger::tag_flow(&tx, l.flow_id, &source)?;
+            }
+            if let Some(main) = l.main_flow_id {
+                tx.execute(
+                    "UPDATE flows SET identity = COALESCE(identity, ?2) WHERE id = ?1",
+                    params![main, l.profile],
+                )
+                .map_err(db_err)?;
+            }
         }
         tx.commit().map_err(db_err)
     }

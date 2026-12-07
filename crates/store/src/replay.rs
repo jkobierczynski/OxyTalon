@@ -457,6 +457,18 @@ impl Store {
                 args[k] = v.clone();
             }
         }
+        crate::logger::tag_flow(
+            &tx,
+            flow_id,
+            &crate::FlowSource {
+                component: "replay".into(),
+                job_id: None,
+                identity: extra
+                    .and_then(|e| e["profile"].as_str())
+                    .map(str::to_string),
+                test: Some(session.name.clone()),
+            },
+        )?;
         append_audit_tx(&tx, actor, "replay.send", &args, result)?;
         tx.commit().map_err(db_err)
     }

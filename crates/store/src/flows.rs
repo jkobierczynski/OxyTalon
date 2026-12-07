@@ -428,6 +428,10 @@ impl Store {
         )
         .map_err(db_err)?;
         let id = tx.last_insert_rowid();
+        if f.origin == oxytalon_model::Origin::Proxy {
+            tx.execute("UPDATE flows SET component = 'proxy' WHERE id = ?1", [id])
+                .map_err(db_err)?;
+        }
         tx.execute(
             "INSERT INTO flows_fts (rowid, host, target, req_head, resp_head, req_body, resp_body)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

@@ -34,13 +34,14 @@
 <a href="findings.html">21. Findings &amp; reports</a>
 <a href="findings.html#import">22. Imports &amp; GraphQL</a>
 <a href="organizer.html">23. Organizer</a>
+<a href="logger.html">24. Logger</a>
 <div class="grp">Automate</div>
-<a href="agents.html">24. MCP &amp; AI agents</a>
-<a href="agents.html#remote">25. Remote daemon</a>
+<a href="agents.html">25. MCP &amp; AI agents</a>
+<a href="agents.html#remote">26. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">26. CLI reference</a>
-<a href="reference.html#query">27. Query language</a>
-<a href="reference.html#limits">28. Limits &amp; gaps</a>
+<a href="reference.html">27. CLI reference</a>
+<a href="reference.html#query">28. Query language</a>
+<a href="reference.html#limits">29. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -77,7 +78,7 @@ curl --socks5-hostname 127.0.0.1:8080 http://192.168.56.101/mutillidae/
 oxytalon ca export --out ca.pem            <span class="c"># for HTTPS targets</span>
 curl -x http://127.0.0.1:8080 --cacert ca.pem https://www.example.test/
 oxytalon proxy stop</pre>
-<p>A client that trusts the exported CA accepts every certificate the proxy mints for it, so trust it only in a client or profile you use for testing. The proxy listens on loopback; for a daemon on another machine use <code>oxytalon --remote ... proxy forward</code> (<a href="agents.html#remote">chapter 25</a>).</p>
+<p>A client that trusts the exported CA accepts every certificate the proxy mints for it, so trust it only in a client or profile you use for testing. The proxy listens on loopback; for a daemon on another machine use <code>oxytalon --remote ... proxy forward</code> (<a href="agents.html#remote">chapter 26</a>).</p>
 
 <h3 id="lab-walk">5.3 Lab walkthrough: fill the History</h3>
 <ol>
@@ -125,7 +126,7 @@ oxytalon diff 41 42                                 <span class="c"># responses 
 <p><code>flows show</code> never returns unbounded output, except with <code>--raw</code>, which writes the whole message as captured and nothing else. <code>oxytalon flows reindex</code> decodes the bodies of flows recorded by an older version so they can be searched decoded; it is resumable.</p>
 
 <h3 id="query">6.4 The query language</h3>
-<p>The same filter works in the desktop, the CLI, intercept and rule filters, and for agents. Full grammar in <a href="reference.html#query">chapter 27</a>.</p>
+<p>The same filter works in the desktop, the CLI, intercept and rule filters, and for agents. Full grammar in <a href="reference.html#query">chapter 28</a>.</p>
 <table>
 <tr><th>Field</th><th>Type</th><th>Operators</th></tr>
 <tr><td><code>id</code>, <code>port</code>, <code>status</code></td><td>integer</td><td><code>:</code> <code>=</code> <code>!=</code> <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code></td></tr>

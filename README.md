@@ -16,7 +16,7 @@ The full design is in [docs/design.md](docs/design.md).
 > **Status:** the proxy, the manual tools, the AI surface and most of the automation are in place:
 > - **Proxy:** HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, every exchange stored in a searchable flow history; [WebSockets](#websockets) captured, intercepted, replayed and fuzzed.
 > - **Manual tools:** match-and-replace, the intercept queue, [replay](#replay) with versions, decoded bodies, the [decoder](#decoder), the [site map](#site-map), the desktop app and the [managed browser](#managed-browser).
-> - **Automation:** [passive checks, findings and reports](#passive-checks-findings-and-reports) (with scan-to-scan diffs), the [fuzzer and race mode](#fuzzer-and-race-mode) (with response clustering), [active scanning](#active-scanning) (61 rules), [Nuclei-format templates](#templates-nuclei-format), the [crawler](#crawler), [API import](#api-import-openapi-swagger-har-postman-graphql), [session handling](#session-handling-csrf-tokens-cookie-jar-macros), [access-control checks](#access-control-comparison), the [Sequencer](#sequencer-token-randomness), the [Comparer](#comparer-response-differential-analysis), the [Collaborator](#collaborator) for out-of-band testing and the [Organizer](#organizer-structured-investigation) for evidence.
+> - **Automation:** [passive checks, findings and reports](#passive-checks-findings-and-reports) (with scan-to-scan diffs), the [fuzzer and race mode](#fuzzer-and-race-mode) (with response clustering), [active scanning](#active-scanning) (61 rules), [Nuclei-format templates](#templates-nuclei-format), the [crawler](#crawler), [API import](#api-import-openapi-swagger-har-postman-graphql), [session handling](#session-handling-csrf-tokens-cookie-jar-macros), [access-control checks](#access-control-comparison), the [Sequencer](#sequencer-token-randomness), the [Comparer](#comparer-response-differential-analysis), the [Collaborator](#collaborator) for out-of-band testing, the [Organizer](#organizer-structured-investigation) for evidence and the [Logger](#logger-traffic-observability) for one timeline of everything the daemon did.
 > - **AI surface:** an [MCP server](#ai-agents-mcp) for external agents, with attribution, an approval queue, budgets and a kill switch.
 >
 > What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -158,6 +158,9 @@ The same filter language is used by the CLI, the API (`QueryFlows`, `Subscribe`)
 | `id`, `port`, `status` | integers | `:` `=` `!=` `>` `>=` `<` `<=` |
 | `host`, `scheme`, `content_type` | text, compared case-insensitively; `content_type` is the response media type (`application/json`) | `:` `=` `!=` `~` `!~` |
 | `method`, `path`, `target`, `origin`, `ip`, `error` | text; `path` is the target before `?`; `origin` is `user:NAME`, `agent:NAME` or `system` | `:` `=` `!=` `~` `!~` |
+| `component` | text, case-insensitive: what sent the flow (`proxy`, `replay`, `fuzz`, `race`, `active`, `template`, `crawl`, `sequencer`, `access`, `compare`, `websocket`, `macro`, `import`) | `:` `=` `!=` `~` `!~` |
+| `job` | integer: the job that sent it | `:` `=` `!=` `>` `>=` `<` `<=` |
+| `identity`, `test` | text: the session profile or user it was sent as; its test case (`#7 1'`, a replay session, `login step 1`). See the [Logger](#logger-traffic-observability) | `:` `=` `!=` `~` `!~` |
 | `req.head`, `resp.head`, `req.body`, `resp.body` | bytes; bodies decoded (below) | `~` `!~` |
 
 - `:` is equality where `*` matches anything (`host:*.acme.test`); `=` is exact equality.
@@ -169,6 +172,7 @@ The same filter language is used by the CLI, the API (`QueryFlows`, `Subscribe`)
 - Body and head searches use an SQLite FTS5 trigram index to narrow and then check the stored bytes, so results are exact.
 - Bodies are searched **decoded**: chunked framing, then the `Content-Encoding` chain (`gzip`, `x-gzip`, `deflate`, `br`, `zstd`, `identity`), are undone, so `resp.body~password` finds the word in a gzip or brotli response. A coding that cannot be undone (unknown, or corrupt data) leaves the body searched as captured. Decoding is bounded: 10 MiB of output per step, at most 4 codings undone per message (a longer chain is left in place and noted), 40 MiB of decoding work per message. The raw bytes stay what is stored, shown and sent.
 - Flows recorded before this existed are searched as captured until `oxytalon flows reindex` decodes them (in batches; safe to interrupt and run again).
+- `component`, `job`, `identity` and `test` are set when a flow is stored. Intercept and rule filters see a request before that, so there only `component:proxy` (for proxied traffic) is known.
 - A syntax error names its position: `invalid query at position 16: unknown field "hots"`.
 
 ### Hook pipeline
@@ -536,7 +540,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 65, grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 67, grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
@@ -553,6 +557,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | API import | `api_import` (change; sends nothing), `imports_list`, `import_get` |
 | OAST | `oast_new_payload` (change; sends nothing), `oast_payloads`, `oast_interactions` |
 | Organizer | `organizer_save`, `organizer_update`, `organizer_collection` (changes; send nothing, not held), `organizer_delete` (change), `organizer_list`, `organizer_get`, `organizer_overview`, `organizer_compare`, `organizer_export` |
+| Logger | `logger_timeline` (requests with component, job, identity and test; findings, callbacks, jobs and audited actions; filtered and paged), `logger_trace` (a flow from request to finding, or a finding back to its flows) |
 | Approvals | `approval_status` |
 
 Each tool carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`; exactly the *send* tools are open-world. Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
@@ -647,6 +652,23 @@ oxytalon organizer export orders -o orders.md                     # or --format 
 Saving the same flow, finding or result again adds to its item instead of making another. Every item that shows a flow is linked to its endpoint (`scheme://host[:port]/path`). Exports hold each item's metadata, links, tags, notes and (unless `--no-exchanges`) its request and response, bodies decoded and cut at 16 KiB by default; Markdown fences and escapes target text. Exports contain raw evidence (cookies, tokens) as captured: the redacted client document is `oxytalon report`.
 
 Saving and annotating send nothing and are audited (`organizer.save`, `organizer.update`, `organizer.collection.*`; a note's text is not copied into the audit log). Agents use nine MCP tools; their deletes are held for approval under `ask`. The desktop Organizer view is next.
+
+### Logger (traffic observability)
+
+Everything that talks to a target goes through the daemon, so the daemon can say who sent what. Every flow records the **component** that sent it (`proxy`, `replay`, `fuzz`, `race`, `active`, `template`, `crawl`, `sequencer`, `access`, `compare`, `websocket`, `macro`, `import`), its **job**, the **identity** (session profile or user) it was sent as and its **test** case (`#7 1'` for a job result, the replay session, `login step 1`, the imported operation). Flows from older versions are filled in when the project is opened, from the job results, replay sends, macros and imports that link them. The four are query-language fields: `component:fuzz AND job=12 AND status>=500`.
+
+The Logger reads one **timeline** from what the project already holds (no second event store): requests, findings, OAST callbacks, jobs and audited actions (every change by a person, an agent through MCP or the system), newest first.
+
+```
+oxytalon logger timeline [--kind request|finding|callback|job|action]... [--origin proxy|system|user|agent|agent:NAME]
+                         [--component C] [--identity NAME] [--test TEXT] [--job ID] [--endpoint TEXT]
+                         [--result 5xx|refused|error|high|running|late|...] [--since 2h] [--until WHEN] [--limit N] [--cursor C]
+oxytalon logger tail [filters] [--last 20] [--interval-ms 1000]   # follow: past entries, then new ones; --json for one entry per line
+oxytalon logger trace 812                                          # a flow from request to finding
+oxytalon logger trace --finding 31                                 # a finding, its flows, the trace of the flow that raised it
+```
+
+Every filter given must match; a filter a kind does not have leaves that kind out (`--identity` shows requests and jobs). A **trace** lists time-ordered steps: *request* (component, origin, job and result number, replay session, import, identity, test), *session* (macro flows sent first), *pipeline* (each hook that changed it), *response*, *analysis* (a job result's anomalies, OAST payloads it carried and their callbacks), *finding* (each finding it raised or showed again), *evidence* (Organizer items) and *action* (audited actions naming it). Agents use `logger_timeline` and `logger_trace` (read-only, never held). It sends nothing. The desktop Logger view is next.
 
 ### Templates (Nuclei format)
 

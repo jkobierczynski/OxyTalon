@@ -34,13 +34,14 @@
 <a href="findings.html">21. Findings &amp; reports</a>
 <a href="findings.html#import">22. Imports &amp; GraphQL</a>
 <a class="active" href="organizer.html">23. Organizer</a>
+<a href="logger.html">24. Logger</a>
 <div class="grp">Automate</div>
-<a href="agents.html">24. MCP &amp; AI agents</a>
-<a href="agents.html#remote">25. Remote daemon</a>
+<a href="agents.html">25. MCP &amp; AI agents</a>
+<a href="agents.html#remote">26. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">26. CLI reference</a>
-<a href="reference.html#query">27. Query language</a>
-<a href="reference.html#limits">28. Limits &amp; gaps</a>
+<a href="reference.html">27. CLI reference</a>
+<a href="reference.html#query">28. Query language</a>
+<a href="reference.html#limits">29. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -151,7 +152,7 @@ oxytalon organizer export "dvwa sqli" --max-body 65536 -o full.md</pre>
 <div class="note"><strong>Exports hold raw evidence.</strong> Requests carry cookies and tokens as captured, and responses can carry personal data. Treat an export like the project itself; use <code>--no-exchanges</code> for a summary you can share more widely. The findings report (<code>oxytalon report</code>, <a href="findings.html">chapter 21</a>) is the redacted, client-facing document.</div>
 
 <h2 id="org-agents">23.7 Agents and the audit log</h2>
-<p>Agents use the Organizer through nine MCP tools (<a href="agents.html#tools">§24.2</a>): <code>organizer_save</code>, <code>organizer_update</code>, <code>organizer_collection</code>, <code>organizer_delete</code>, <code>organizer_list</code>, <code>organizer_get</code>, <code>organizer_overview</code>, <code>organizer_compare</code> and <code>organizer_export</code>. Saving, annotating and filling collections send nothing and are not held for approval, so an agent can file its own evidence as it works and you can read its notes later. <strong>Deleting</strong> an item or a collection is held under the <code>ask</code> policy like any other change, and the kill switch stops every Organizer call along with the rest.</p>
+<p>Agents use the Organizer through nine MCP tools (<a href="agents.html#tools">§25.2</a>): <code>organizer_save</code>, <code>organizer_update</code>, <code>organizer_collection</code>, <code>organizer_delete</code>, <code>organizer_list</code>, <code>organizer_get</code>, <code>organizer_overview</code>, <code>organizer_compare</code> and <code>organizer_export</code>. Saving, annotating and filling collections send nothing and are not held for approval, so an agent can file its own evidence as it works and you can read its notes later. <strong>Deleting</strong> an item or a collection is held under the <code>ask</code> policy like any other change, and the kill switch stops every Organizer call along with the rest.</p>
 <p>Audit actions: <code>organizer.save</code>, <code>organizer.update</code>, <code>organizer.delete</code>, <code>organizer.collection.create</code>, <code>organizer.collection.update</code> and <code>organizer.collection.delete</code>, each under who did it (<code>user:NAME</code> or <code>agent:NAME</code>). The text of a note is not copied into the audit log, only its length. Clients that watch events (<code>oxytalon events tail</code>) get an <code>organizer_changed</code> event with the item id or collection name.</p>
 
 <h2 id="org-lab">23.8 Lab walkthrough</h2>
@@ -165,10 +166,10 @@ oxytalon organizer export "dvwa sqli" --max-body 65536 -o full.md</pre>
 <li><strong>Review.</strong> <code>oxytalon organizer list --collection "dvwa sqli"</code>; set what you wrote up to <code>done</code> with <code>organizer edit ITEM --status done</code>.</li>
 <li><strong>Export</strong> for your notes or the report appendix: <code>oxytalon organizer export "dvwa sqli" -o dvwa-sqli.md</code>.</li>
 </ol>
-<p>With an agent connected (<a href="agents.html">chapter 24</a>), ask it to file what it finds in the same collection with <code>organizer_save</code> and to note why. Its items and notes carry <code>agent:NAME</code>, so <code>oxytalon organizer show ITEM</code> tells you whose reasoning you are reading.</p>
+<p>With an agent connected (<a href="agents.html">chapter 25</a>), ask it to file what it finds in the same collection with <code>organizer_save</code> and to note why. Its items and notes carry <code>agent:NAME</code>, so <code>oxytalon organizer show ITEM</code> tells you whose reasoning you are reading.</p>
 <p class="note"><strong>Desktop.</strong> The Organizer has no desktop view yet: use the CLI or an agent. A view with the item list, filters and "Save to Organizer" actions in History, Findings and the Fuzzer is planned next.</p>
 
-<div class="pager"><a href="findings.html">← Findings &amp; imports</a><a href="agents.html">Next: MCP &amp; agents →</a></div>
+<div class="pager"><a href="findings.html">← Findings &amp; imports</a><a href="logger.html">Next: Logger →</a></div>
 </main>
 </div>
 </body>
