@@ -453,8 +453,9 @@ impl Engine {
                             break;
                         }
                         let flow = s.flow;
-                        if let Ok(id) = self.store().insert_flow(&flow) {
-                            ids.push(id.0);
+                        let src = oxytalon_store::FlowSource::new("compare").identity(Some(&name));
+                        if let Ok(id) = self.store_flow_as(&flow, src) {
+                            ids.push(id);
                         }
                         if let Some(ms) = flow.duration_ms {
                             times.push(ms);

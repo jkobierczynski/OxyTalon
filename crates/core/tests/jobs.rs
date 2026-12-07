@@ -873,3 +873,77 @@ async fn a_fuzz_jobs_responses_cluster_by_kind() {
     assert_eq!(strict.clusters.len(), 9);
     assert!(engine.cluster_job(9999, Default::default()).is_err());
 }
+
+/// The Logger: a fuzz job's requests carry the component, job and test
+/// case that sent them, on the timeline, in the query language and in a
+/// trace.
+#[tokio::test]
+async fn the_logger_shows_which_component_sent_each_request() {
+    use oxytalon_core::logger::TimelineFilter;
+
+    let (port, _seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let template = "GET /?a=§x§&s=500 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let job = engine
+        .start_fuzz(
+            &me(),
+            spec(
+                raw(port, template),
+                Attack::Sniper,
+                vec![set(&["one", "two"])],
+            ),
+        )
+        .unwrap();
+    wait_done(&engine, job.id).await;
+
+    let page = engine
+        .timeline(&TimelineFilter {
+            kinds: vec!["request".into()],
+            component: Some("fuzz".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page.entries.len(), 2, "{page:#?}");
+    let tests: BTreeSet<String> = page
+        .entries
+        .iter()
+        .map(|e| e.test.clone().unwrap())
+        .collect();
+    assert_eq!(tests, ["#0 one", "#1 two"].map(String::from).into());
+    for e in &page.entries {
+        assert_eq!(e.job_id, Some(job.id));
+        assert_eq!(e.actor.as_deref(), Some("user:tester"));
+        assert_eq!(e.result, "5xx");
+    }
+    // The job is on the timeline too, filtered by its id.
+    let by_job = engine
+        .timeline(&TimelineFilter {
+            job_id: Some(job.id),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        by_job
+            .entries
+            .iter()
+            .any(|e| e.kind == "job" && e.id == job.id)
+    );
+    // The query language has the same fields.
+    let q = engine
+        .query_flows(
+            &format!("component:fuzz AND job={} AND test~two", job.id),
+            0,
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(q.flows.len(), 1);
+    // A trace names the job and its payload.
+    let t = engine.trace_flow(q.flows[0].id).unwrap();
+    let j = t.job.unwrap();
+    assert_eq!((j.id, j.kind.as_str()), (job.id, "fuzz"));
+    assert_eq!(j.payloads, [Some("two".to_string())]);
+    assert_eq!(t.steps[0].stage, "request");
+    assert!(t.steps.iter().any(|s| s.stage == "response"));
+}

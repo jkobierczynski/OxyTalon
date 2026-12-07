@@ -15,6 +15,7 @@ mod access;
 mod compare;
 mod imports;
 mod jobs;
+mod logger;
 mod oast;
 mod organizer;
 mod sessions;
@@ -111,6 +112,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(compare::tools());
     all.extend(oast::tools());
     all.extend(organizer::tools());
+    all.extend(logger::tools());
     all
 }
 
@@ -868,9 +870,12 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
                                         Some(r) => r,
                                         None => match organizer::call(ctx, other, &a).await {
                                             Some(r) => r,
-                                            None => Err(ToolError::invalid(format!(
-                                                "unknown tool {other}"
-                                            ))),
+                                            None => match logger::call(ctx, other, &a).await {
+                                                Some(r) => r,
+                                                None => Err(ToolError::invalid(format!(
+                                                    "unknown tool {other}"
+                                                ))),
+                                            },
                                         },
                                     },
                                 },
@@ -1969,6 +1974,8 @@ mod tests {
             "organizer_overview",
             "organizer_compare",
             "organizer_export",
+            "logger_timeline",
+            "logger_trace",
         ] {
             let t = get(n);
             assert!(

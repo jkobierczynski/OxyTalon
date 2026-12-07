@@ -24,6 +24,7 @@ pub mod crawl;
 mod hooks;
 pub mod import;
 pub mod jobs;
+pub mod logger;
 pub mod oast;
 pub mod organizer;
 pub mod proxy;

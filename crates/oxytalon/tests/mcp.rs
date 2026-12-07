@@ -1703,6 +1703,39 @@ async fn a_person_and_an_agent_organize_evidence() {
         ok(&["organizer", "collection", "rm", "orders"]);
         let v = ok(&["organizer", "list"]);
         assert_eq!(v["data"].as_array().unwrap().len(), 1, "{v}");
+
+        // The Logger: the agent's audited Organizer work and both proxied
+        // requests on one timeline, and a trace to the Organizer item.
+        let v = m.ok("logger_timeline", json!({ "origin": format!("agent:{AGENT}") }));
+        assert!(v["entries"].as_array().unwrap().iter().all(|e| e["kind"] == "action"), "{v}");
+        assert!(v.to_string().contains("organizer.save"), "{v}");
+        let v = m.ok("logger_timeline", json!({ "kinds": ["request"], "component": "proxy" }));
+        assert_eq!(v["count"], 2, "{v}");
+        assert!(v["entries"][0].get("identity").is_none(), "nulls are left out: {v}");
+        let v = m.ok("logger_trace", json!({ "flow_id": bob }));
+        assert_eq!(v["request"]["component"], "proxy", "{v}");
+        assert_eq!(v["organizer"][0]["id"], item_b, "{v}");
+        m.err("logger_trace", json!({ "flow_id": bob, "finding_id": 1 }));
+        m.err("logger_timeline", json!({ "kinds": ["nope"] }));
+        let v = ok(&["logger", "timeline", "--kind", "action", "--component", "organizer", "--limit", "2"]);
+        assert_eq!(v["data"]["entries"].as_array().unwrap().len(), 2, "{v}");
+        assert!(v["data"]["next"].is_string(), "{v}");
+        let next = v["data"]["next"].as_str().unwrap().to_string();
+        let v2 = ok(&["logger", "timeline", "--kind", "action", "--component", "organizer", "--cursor", &next]);
+        assert!(!v2["data"]["entries"].as_array().unwrap().is_empty(), "{v2}");
+        assert_ne!(v2["data"]["entries"][0]["cursor"], v["data"]["entries"][0]["cursor"]);
+        let v = ok(&["logger", "trace", &alice.to_string()]);
+        assert_eq!(v["data"]["request"]["id"], alice, "{v}");
+        let v = ok(&["flows", "query", "component:proxy"]);
+        assert_eq!(v["data"]["flows"].as_array().unwrap().len(), 2, "{v}");
+        let findings = m.ok("logger_timeline", json!({ "kinds": ["finding"] }));
+        if let Some(f) = findings["entries"][0]["id"].as_i64() {
+            let v = ok(&["logger", "trace", "--finding", &f.to_string()]);
+            assert_eq!(v["data"]["finding"]["id"], f, "{v}");
+            assert!(!v["data"]["flows"].as_array().unwrap().is_empty(), "{v}");
+            assert!(v["data"]["trace"]["request"]["id"].is_i64(), "{v}");
+        }
+        eprintln!("findings on the timeline: {}", findings["count"]);
     })
     .await;
     engine.shutting_down(&Origin::System);

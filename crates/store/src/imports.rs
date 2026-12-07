@@ -149,6 +149,11 @@ impl Store {
             for (seq, (FlowId(flow_id), (_, op))) in ids.iter().zip(flows).enumerate() {
                 stmt.execute(params![id, seq as i64, flow_id, op])
                     .map_err(db_err)?;
+                crate::logger::tag_flow(
+                    &tx,
+                    *flow_id,
+                    &crate::FlowSource::new("import").test(Some(op)),
+                )?;
             }
         }
         append_audit_tx(

@@ -25,6 +25,7 @@ mod compare;
 mod crawl;
 mod fuzz;
 mod import;
+mod logger;
 mod oast;
 mod organizer;
 mod sequencer;
@@ -279,6 +280,12 @@ enum Command {
     /// and export collections (JSON or Markdown). Sends nothing.
     #[command(subcommand)]
     Organizer(organizer::OrganizerCmd),
+    /// The Logger: one timeline over requests (with the component, job,
+    /// identity and test that sent each), findings, OAST callbacks, jobs
+    /// and audited actions, filtered; a live tail; and the trace of a flow
+    /// or finding from request to response, analysis and finding.
+    #[command(subcommand)]
+    Logger(logger::LoggerCmd),
     /// The site map: hosts, then path segments, built from recorded flows,
     /// with counts, methods, status classes and scope refusals per node.
     /// Without --host it starts at the hosts.
@@ -1143,6 +1150,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             | Command::Events(_)
             | Command::Proxy(ProxyCmd::Start { .. })
             | Command::Flows(FlowsCmd::Tail { .. })
+            | Command::Logger(logger::LoggerCmd::Tail { .. })
             | Command::Intercept(_)
             | Command::Mcp { .. }
             | Command::Approvals(_)
@@ -1151,7 +1159,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             | Command::Proxy(ProxyCmd::Forward { .. })
     ) {
         return Err(Error::invalid(
-            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail, intercept, mcp, approvals, browser, bridge or proxy forward",
+            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail, logger tail, intercept, mcp, approvals, browser, bridge or proxy forward",
         ));
     }
     // The engine ends with this process: a job must finish before it does.
@@ -1718,6 +1726,7 @@ waiting for the browser to exit..."
         Command::Templates(cmd) => templates::templates(cmd, &mut client().await?, out).await?,
         Command::Oast(cmd) => oast::oast(cmd, &mut client().await?, out).await?,
         Command::Organizer(cmd) => organizer::organizer(cmd, &mut client().await?, out).await?,
+        Command::Logger(cmd) => logger::logger(cmd, &mut client().await?, out).await?,
         Command::Session(cmd) => session::session(cmd, &mut client().await?, out).await?,
         Command::Diff { a, b, request, raw } => {
             let r = client()

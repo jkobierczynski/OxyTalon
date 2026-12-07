@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Logger — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<a href="organizer.html">23. Organizer</a>
+<a class="active" href="logger.html">24. Logger</a>
+<div class="grp">Automate</div>
+<a href="agents.html">25. MCP &amp; AI agents</a>
+<a href="agents.html#remote">26. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">27. CLI reference</a>
+<a href="reference.html#query">28. Query language</a>
+<a href="reference.html#limits">29. Limits &amp; gaps</a>
+</nav>
+<main>
+
+
+<h1>24. Logger</h1>
+<p>OxyTalon is one daemon. The proxy, Replay, the Fuzzer, the scanners, the crawler, session macros, imports and every agent talk to targets through it, and it records what they did. The <strong>Logger</strong> reads that back as one <em>timeline</em>: every request with the component that sent it, findings, out-of-band callbacks, jobs and audited actions (agents' MCP calls included), newest first and filtered by origin, component, identity, test, endpoint and result. A <em>trace</em> follows one request from the moment it was sent, through the hook pipeline and the response, to the analysis and the findings it raised.</p>
+<p>The Logger sends nothing and stores no second copy: it reads the tables that already hold each kind of record, so it covers everything since the project was created, survives restarts and costs nothing while nobody looks.</p>
+
+<h2 id="sources">24.1 Who sent each request</h2>
+<p>Every flow records four things besides its origin (<code>proxy</code>, <code>user:NAME</code>, <code>agent:NAME</code>, <code>system</code>):</p>
+<table>
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td>component</td><td>What sent it: <code>proxy</code>, <code>replay</code>, <code>fuzz</code>, <code>race</code>, <code>active</code> (the active scanner), <code>template</code>, <code>crawl</code>, <code>sequencer</code>, <code>access</code> (access checks), <code>compare</code> (identity comparison), <code>websocket</code> (WebSocket replays), <code>macro</code> (a session profile's login macro) or <code>import</code></td></tr>
+<tr><td>job</td><td>The job id for fuzz, race, scan, crawl and Sequencer requests</td></tr>
+<tr><td>identity</td><td>The session profile or user it was sent as: a fuzz job's <code>--session</code>, a replay sent with a profile, a macro's profile, the identity an access check or comparison ran as</td></tr>
+<tr><td>test</td><td>The test case: <code>#SEQ PAYLOAD</code> for a job result (<code>#7 1' OR '1'='1</code>), the replay session's name, <code>MACRO step N</code>, the imported operation, the access check's case</td></tr>
+</table>
+<p>They are set when the flow is stored. Flows recorded by an older version are filled in when the project is opened, from what links them (job results, replay sends, session macros, imports; proxied flows from their origin); flows that nothing links keep them empty. The same four are fields of the query language (<a href="reference.html#query">chapter 28</a>), so History, <code>flows query</code>, intercept and rule filters can use them:</p>
+<pre>oxytalon flows query 'component:fuzz AND job=12 AND status&gt;=500'
+oxytalon flows query 'identity:bob AND path~/api/orders'
+oxytalon flows query 'NOT component:proxy AND origin~"agent:"'   <span class="c"># what agents sent themselves</span></pre>
+
+<h2 id="timeline">24.2 The timeline</h2>
+<p><code>oxytalon logger timeline</code> prints a page of entries, newest first. Each has a time, a kind and the id in that kind, a result, who produced it and a one-line summary.</p>
+<table>
+<tr><th>Kind</th><th>Comes from</th><th>Result</th></tr>
+<tr><td><code>request</code></td><td>a flow: method, URL, status, with component, job, identity and test</td><td><code>2xx</code>..<code>5xx</code>, <code>error</code> (no response) or <code>refused</code> (blocked by scope)</td></tr>
+<tr><td><code>finding</code></td><td>a finding when it was first raised; component is its source (<code>passive</code>, <code>active</code>, <code>template</code>, an import)</td><td>its severity</td></tr>
+<tr><td><code>callback</code></td><td>an OAST interaction (DNS, HTTP, SMTP) with its payload and the job, flow or finding it belongs to; component <code>oast</code></td><td><code>on time</code> or <code>late</code></td></tr>
+<tr><td><code>job</code></td><td>a fuzz, race, scan, crawl or Sequencer job when it was created; component is its kind</td><td>its state</td></tr>
+<tr><td><code>action</code></td><td>an audit-log entry: every change by a person, an agent (through MCP) or the system; component is its area (<code>replay</code>, <code>organizer</code>, <code>approval</code>, ...)</td><td><code>ok</code>, or for an agent action held for approval <code>pending</code>, <code>approved</code>, <code>rejected</code></td></tr>
+</table>
+<pre>oxytalon logger timeline                                   <span class="c"># the last 50 of everything</span>
+oxytalon logger timeline --kind request --component fuzz --result 5xx
+oxytalon logger timeline --origin agent --since 1h         <span class="c"># what agents did in the last hour</span>
+oxytalon logger timeline --identity bob --endpoint /api/orders
+oxytalon logger timeline --test sqli --kind finding
+oxytalon logger timeline --job 12                          <span class="c"># a job, its requests, its findings</span>
+oxytalon logger timeline --limit 200 --cursor 1796679584275:request:812   <span class="c"># the page before</span></pre>
+<ul>
+<li><strong>Filters.</strong> <code>--kind</code> (repeatable), <code>--origin</code> (<code>proxy</code>, <code>system</code>, <code>user</code>, <code>agent</code>, or <code>user:NAME</code>, <code>agent:NAME</code>), <code>--component</code>, <code>--identity</code>, <code>--test</code> (text in a test label or a finding's check id), <code>--job</code>, <code>--endpoint</code> (text in a host, path or URL), <code>--result</code>, <code>--since</code> and <code>--until</code> (an age such as <code>30s</code>, <code>15m</code>, <code>2h</code>, <code>1d</code>, or epoch milliseconds). Every filter given must match.</li>
+<li><strong>A filter a kind does not have leaves that kind out.</strong> <code>--identity</code> shows requests and jobs only; <code>--endpoint</code> shows requests, findings and jobs; <code>--origin agent</code> shows the agent's requests and actions.</li>
+<li><strong>Paging.</strong> A full page ends with <code>more: --cursor C</code>; pass it for the page before. Up to 1000 entries per page.</li>
+<li>With <code>--json</code> (or when piped) the page is <code>{"entries": [...], "next": ..., "latest": ...}</code>.</li>
+</ul>
+<pre>2026-12-07 21:40:20Z  request  #812    5xx        fuzz (user:local)          GET http://192.168.56.101/dvwa/vulnerabilities/sqli/ → 500 as admin [#7 1']
+2026-12-07 21:40:19Z  job      #12     done       fuzz (user:local)          fuzz job 12 done: 24/24 sent, 0 refused, 0 errors
+2026-12-07 21:40:12Z  action   #96     ok         organizer (agent:claude)   organizer.save item=3</pre>
+
+<h2 id="tail">24.3 Following it live</h2>
+<p><code>oxytalon logger tail</code> prints the last entries (<code>--last 20</code> by default), oldest first, then each new entry as it is stored, until Ctrl-C. It takes the same filters as <code>timeline</code> and polls the daemon every second (<code>--interval-ms</code>, 200 to 60000). With <code>--json</code> it prints one entry per line, for <code>jq</code> or a log shipper.</p>
+<pre>oxytalon logger tail --origin agent                <span class="c"># watch an agent work</span>
+oxytalon logger tail --kind finding --kind callback
+oxytalon --json logger tail --component active | jq -r .summary</pre>
+<p><code>oxytalon events tail</code> is the other live view: it streams the daemon's events as they happen, but only while you watch and without the component, identity and test of each request.</p>
+
+<h2 id="trace">24.4 Tracing a request to its finding</h2>
+<p><code>oxytalon logger trace FLOW</code> follows one flow: who sent it, what the hook pipeline (match-and-replace, intercept edits) changed, the response, the analysis and the findings, then what was done with it.</p>
+<pre>$ oxytalon logger trace 812
+flow #812  GET http://192.168.56.101/dvwa/vulnerabilities/sqli/ → 500
+sent by fuzz, for user:local, job 12, as admin, test #7 1'
+  2026-12-07 21:40:20Z  request   GET http://192.168.56.101/dvwa/vulnerabilities/sqli/ (sent by fuzz as user:local, fuzz job 12 result #7, identity admin, test #7 1')
+  2026-12-07 21:40:20Z  pipeline  match_replace modified the request: rule 2
+  2026-12-07 21:40:20Z  analysis  job result anomalies: status, length
+  2026-12-07 21:40:20Z  response  500 after 14 ms, 1832 bytes
+  2026-12-07 21:40:21Z  finding   raised finding 31 [high] SQL error message by passive check sqli-error (open)
+  2026-12-07 21:41:02Z  evidence  Organizer item 3: dvwa sqli: error page
+  2026-12-07 21:41:02Z  action    organizer.save item=3 by agent:claude (ok)</pre>
+<table>
+<tr><th>Stage</th><th>Shows</th></tr>
+<tr><td>request</td><td>the method and URL, the component, origin, job and result number, replay session, import, identity and test</td></tr>
+<tr><td>session</td><td>macro flows a session profile sent first to log in or refresh a token</td></tr>
+<tr><td>pipeline</td><td>each hook that changed the request or response, and by whom</td></tr>
+<tr><td>response</td><td>the status, time and size, or the error (refused by scope, timeout, ...)</td></tr>
+<tr><td>analysis</td><td>a job result's anomalies, OAST payloads the request carried and how many callbacks came back, or <em>no finding on this flow</em></td></tr>
+<tr><td>finding</td><td>each finding this flow <em>raised</em> (its first evidence) or showed again, with severity, check, source and status</td></tr>
+<tr><td>evidence</td><td>Organizer items for the flow or its findings (<a href="organizer.html">chapter 23</a>)</td></tr>
+<tr><td>action</td><td>audited actions that name the flow: the replay send, an approval, a save</td></tr>
+</table>
+<p><code>oxytalon logger trace --finding ID</code> starts from a finding: it prints the finding, every flow that showed it, and the trace of the flow that raised it. <code>--json</code> gives the whole record, with the hook events, macro links, job result, OAST payloads and Organizer items as separate fields.</p>
+
+<h2 id="logger-agents">24.5 Agents</h2>
+<p>Agents read the Logger with two read-only MCP tools (<a href="agents.html#tools">§25.2</a>): <code>logger_timeline</code> (the filters above, a cursor to page back, and <code>newer</code> with the <code>latest</code> cursor to see only what happened since the last call) and <code>logger_trace</code> (a <code>flow_id</code> or a <code>finding_id</code>). They are never held for approval. An agent can check what its own job sent, see which identity a request ran as, or follow a finding back to the request that raised it before it writes it up.</p>
+<p>Because every agent call is audited, <code>oxytalon logger timeline --origin agent:NAME</code> is also the record of what an agent did: the tools it called, the requests it sent and the approvals it waited for.</p>
+
+<h2 id="logger-lab">24.6 Lab walkthrough</h2>
+<p>DVWA's SQL-injection page on Metasploitable&nbsp;2 (<code>192.168.56.101</code>, security <em>low</em>), with an agent connected.</p>
+<ol>
+<li><strong>Watch.</strong> In a second terminal: <code>oxytalon logger tail</code>. Browse to the page: each proxied request appears as <code>proxy</code>.</li>
+<li><strong>Fuzz as a user.</strong> Start a fuzz job on <code>id</code> with a session profile (<a href="replay.html#fuzz">chapter 10</a>, <code>--session admin</code>). Its requests appear as <code>fuzz</code>, with the job id, <code>as admin</code> and each payload as the test.</li>
+<li><strong>Narrow.</strong> <code>oxytalon logger timeline --job JOB --result 5xx</code> lists the payloads that broke the query; <code>oxytalon flows query 'job=JOB AND resp.body~"mysql_"'</code> does the same in the query language.</li>
+<li><strong>Trace.</strong> <code>oxytalon logger trace FLOW</code> on one of them shows the payload, the response and the finding the passive checks raised. <code>oxytalon logger trace --finding ID</code> goes the other way.</li>
+<li><strong>Review the agent.</strong> Ask the agent to confirm the injection. Afterwards, <code>oxytalon logger timeline --origin agent</code> shows every request it sent and every tool call that changed something, in order, with what was approved.</li>
+</ol>
+<p class="note"><strong>Desktop.</strong> The Logger has no desktop view yet: use the CLI or an agent. A view with the timeline, filters and the trace is planned next.</p>
+
+<div class="pager"><a href="organizer.html">← Organizer</a><a href="agents.html">Next: MCP &amp; agents →</a></div>
+</main>
+</div>
+</body>
+</html>

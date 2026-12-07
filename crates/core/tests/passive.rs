@@ -343,3 +343,53 @@ async fn checks_see_the_response_the_target_sent() {
     assert!(e.passive_idle(Duration::from_secs(10)).await);
     assert!(!ids(&e, &FindingFilter::default()).contains(&"hsts".to_string()));
 }
+
+/// The Logger traces a passive finding back to the proxied flow that
+/// raised it, and the flow forward to the finding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_logger_traces_a_finding_to_its_flow() {
+    use oxytalon_core::logger::TimelineFilter;
+
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let flow = e
+        .record_flow(bad_page("www.acme.test", "/login"))
+        .unwrap()
+        .0;
+    let again = e
+        .record_flow(bad_page("www.acme.test", "/login"))
+        .unwrap()
+        .0;
+    assert!(e.passive_idle(Duration::from_secs(10)).await);
+
+    let page = e
+        .timeline(&TimelineFilter {
+            kinds: vec!["finding".into()],
+            test: Some("stack-trace".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page.entries.len(), 1, "{page:#?}");
+    let f = &page.entries[0];
+    assert_eq!(f.component.as_deref(), Some("passive"));
+    assert_eq!(f.flow_id, Some(flow));
+
+    let t = e.trace_finding(f.id).unwrap();
+    assert_eq!(t.finding.id, f.id);
+    let shown: Vec<i64> = t.flows.iter().map(|r| r.id).collect();
+    assert!(shown.contains(&flow) && shown.contains(&again), "{shown:?}");
+    let trace = t.trace.unwrap();
+    assert_eq!(trace.request.id, flow);
+    assert_eq!(trace.request.component.as_deref(), Some("proxy"));
+    assert!(
+        trace.findings.iter().any(|x| x.id == f.id && x.first),
+        "{:#?}",
+        trace.findings
+    );
+    let stages: Vec<&str> = trace.steps.iter().map(|s| s.stage.as_str()).collect();
+    assert!(stages.contains(&"finding"), "{stages:?}");
+    // The second flow showed it without raising it.
+    let t2 = e.trace_flow(again).unwrap();
+    assert!(t2.findings.iter().any(|x| x.id == f.id && !x.first));
+    assert!(e.trace_finding(999_999).is_err());
+}

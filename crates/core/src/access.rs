@@ -333,7 +333,12 @@ impl crate::Engine {
             let baseline_status = base_resp.status;
             // Record the baseline exchange so a finding's evidence can point at
             // the resource that was shared.
-            let _ = self.store().insert_flow(&baseline_flow);
+            let _ = self.store_flow_as(
+                &baseline_flow,
+                oxytalon_store::FlowSource::new("access")
+                    .identity(spec.baseline_profile.as_deref())
+                    .test(Some("baseline")),
+            );
 
             let path = {
                 let full =
@@ -370,7 +375,12 @@ impl crate::Engine {
                             }),
                             threshold,
                         );
-                        let fid = self.store().insert_flow(&flow).ok().map(|f| f.0);
+                        let fid = self
+                            .store_flow_as(
+                                &flow,
+                                oxytalon_store::FlowSource::new("access").identity(Some(profile)),
+                            )
+                            .ok();
                         (verdict, Some(status), fid)
                     }
                     _ => (
@@ -458,6 +468,7 @@ impl crate::Engine {
         base: &RespView<'_>,
         sent: Option<oxytalon_replay::Sent>,
         threshold: f64,
+        identity: &str,
     ) -> (AccessVerdict, Option<u16>, Option<i64>) {
         let limits = self.decode_limits();
         match sent {
@@ -476,7 +487,12 @@ impl crate::Engine {
                     }),
                     threshold,
                 );
-                let fid = self.store().insert_flow(&flow).ok().map(|f| f.0);
+                let fid = self
+                    .store_flow_as(
+                        &flow,
+                        oxytalon_store::FlowSource::new("access").identity(Some(identity)),
+                    )
+                    .ok();
                 (verdict, Some(status), fid)
             }
             None => (
@@ -535,7 +551,10 @@ impl crate::Engine {
             status: base_resp.status,
             body: &base_resp.body,
         };
-        let _ = self.store().insert_flow(&baseline_flow);
+        let _ = self.store_flow_as(
+            &baseline_flow,
+            oxytalon_store::FlowSource::new("access").test(Some("baseline")),
+        );
 
         let path = {
             let full =
@@ -573,7 +592,8 @@ impl crate::Engine {
                     let flow = self
                         .send_under(actor, &send_target, &modified, &swap.profile, &opts)
                         .await?;
-                    let (verdict, test_status, test_flow_id) = self.grade(&base, flow, threshold);
+                    let (verdict, test_status, test_flow_id) =
+                        self.grade(&base, flow, threshold, &swap.profile);
                     if let AccessVerdict::SameResource { similarity } = verdict
                         && let Some(fid) = test_flow_id
                     {
@@ -653,7 +673,10 @@ impl crate::Engine {
             status: base_resp.status,
             body: &base_resp.body,
         };
-        let _ = self.store().insert_flow(&baseline_flow);
+        let _ = self.store_flow_as(
+            &baseline_flow,
+            oxytalon_store::FlowSource::new("access").test(Some("baseline")),
+        );
 
         let path = {
             let full =
@@ -679,7 +702,8 @@ impl crate::Engine {
                 let flow = self
                     .send_under(actor, &send_target, &modified, profile, &opts)
                     .await?;
-                let (verdict, test_status, test_flow_id) = self.grade(&base, flow, threshold);
+                let (verdict, test_status, test_flow_id) =
+                    self.grade(&base, flow, threshold, profile);
                 if let AccessVerdict::SameResource { similarity } = verdict
                     && let Some(fid) = test_flow_id
                 {

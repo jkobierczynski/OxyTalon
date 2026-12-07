@@ -194,6 +194,26 @@ const FIELDS: &[Field] = &[
         column: "error",
         kind: Kind::Text(false),
     },
+    Field {
+        name: "component",
+        column: "COALESCE(component, CASE WHEN origin = 'proxy' THEN 'proxy' END)",
+        kind: Kind::Text(true),
+    },
+    Field {
+        name: "job",
+        column: "job_id",
+        kind: Kind::Int,
+    },
+    Field {
+        name: "identity",
+        column: "identity",
+        kind: Kind::Text(false),
+    },
+    Field {
+        name: "test",
+        column: "test",
+        kind: Kind::Text(false),
+    },
 ];
 
 impl Field {
@@ -984,6 +1004,8 @@ impl<'a> View<'a> {
             "ip" => self.ip.as_deref(),
             "content_type" => self.content_type.as_deref(),
             "error" => self.f.error.as_deref(),
+            // A flow not stored yet: only the proxy's is known.
+            "component" => (self.f.origin == oxytalon_model::Origin::Proxy).then_some("proxy"),
             _ => None,
         }
     }

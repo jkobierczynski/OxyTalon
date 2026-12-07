@@ -1749,6 +1749,34 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn logger_timeline(
+        &self,
+        req: Request<pb::LoggerTimelineRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let f: oxytalon_core::logger::TimelineFilter =
+            from_json(&req.into_inner().filter_json, "filter")?;
+        let page = blocking(&self.engine, move |e| e.timeline(&f)).await?;
+        Ok(json_reply(&page))
+    }
+
+    async fn logger_trace(
+        &self,
+        req: Request<pb::LoggerTraceRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = req.into_inner();
+        match (r.flow_id, r.finding_id) {
+            (id, 0) if id > 0 => Ok(json_reply(
+                &blocking(&self.engine, move |e| e.trace_flow(id)).await?,
+            )),
+            (0, id) if id > 0 => Ok(json_reply(
+                &blocking(&self.engine, move |e| e.trace_finding(id)).await?,
+            )),
+            _ => Err(Status::invalid_argument(
+                "give exactly one of flow_id and finding_id",
+            )),
+        }
+    }
+
     async fn list_job_results(
         &self,
         req: Request<pb::ListJobResultsRequest>,
