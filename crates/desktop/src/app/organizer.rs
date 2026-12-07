@@ -32,7 +32,7 @@ const ROW_H: f32 = 22.0;
 /// The daemon's statuses and highlight colours (`ORGANIZER_STATUSES`,
 /// `ORGANIZER_HIGHLIGHTS`, `ORGANIZER_LINK_KINDS`).
 const STATUSES: [&str; 5] = ["new", "in_progress", "done", "postponed", "ignored"];
-const HIGHLIGHTS: [&str; 9] = [
+pub(super) const HIGHLIGHTS: [&str; 9] = [
     "red", "orange", "yellow", "green", "cyan", "blue", "pink", "magenta", "gray",
 ];
 const LINK_KINDS: [&str; 4] = ["endpoint", "identity", "finding", "vulnerability"];
@@ -213,7 +213,7 @@ fn status_color(status: &str, text: Color32) -> Color32 {
 }
 
 /// A small coloured square (a highlight), clickable.
-fn swatch(ui: &mut egui::Ui, color: Option<Color32>, selected: bool) -> egui::Response {
+pub(super) fn swatch(ui: &mut egui::Ui, color: Option<Color32>, selected: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
     let p = ui.painter();
     match color {

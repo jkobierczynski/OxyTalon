@@ -214,6 +214,21 @@ const FIELDS: &[Field] = &[
         column: "test",
         kind: Kind::Text(false),
     },
+    Field {
+        name: "highlight",
+        column: "highlight",
+        kind: Kind::Text(true),
+    },
+    Field {
+        name: "comment",
+        column: "comment",
+        kind: Kind::Text(false),
+    },
+    Field {
+        name: "title",
+        column: "title",
+        kind: Kind::Text(false),
+    },
 ];
 
 impl Field {

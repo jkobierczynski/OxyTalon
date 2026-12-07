@@ -174,6 +174,40 @@ async fn flows_end_to_end() {
         assert_eq!(v["data"]["flows"][0]["id"], 2);
         assert_eq!(v["data"]["flows"].as_array().unwrap().len(), 1);
 
+        // Highlights and comments: set, found by the query language, cleared.
+        let (code, v) = oxy(
+            p,
+            &[
+                "flows",
+                "mark",
+                "2",
+                "3",
+                "99",
+                "--highlight",
+                "Orange",
+                "--comment",
+                "look at this",
+            ],
+        );
+        assert_eq!((code, v["data"]["marked"].as_u64()), (0, Some(2)), "{v}");
+        let (_, v) = oxy(p, &["flows", "query", "highlight:orange", "--oldest-first"]);
+        assert_eq!(v["data"]["flows"][0]["highlight"], "orange");
+        assert_eq!(v["data"]["flows"][1]["comment"], "look at this");
+        let (_, v) = oxy(p, &["flows", "mark", "3", "--comment", ""]);
+        assert_eq!(v["data"]["marked"], 1, "{v}");
+        let (_, v) = oxy(p, &["flows", "query", "comment~look"]);
+        assert_eq!(v["data"]["flows"].as_array().unwrap().len(), 1, "{v}");
+        let (code, v) = oxy(p, &["flows", "mark", "2", "--highlight", "mauve"]);
+        assert_eq!(
+            (code, v["error"]["code"].as_str()),
+            (2, Some("invalid_argument"))
+        );
+        let out = oxy_raw(p, &["flows", "mark", "2"]);
+        assert!(
+            !out.status.success(),
+            "a mark needs --highlight or --comment"
+        );
+
         // The site map: hosts, then paths, parents before children.
         let (code, v) = oxy(p, &["sitemap"]);
         assert_eq!(code, 0, "{v}");

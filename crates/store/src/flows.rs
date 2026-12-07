@@ -112,7 +112,7 @@ CREATE INDEX flows_not_decoded ON flows (id) WHERE decoded = 0;
 
 /// One row of a flow listing. Text fields are cut to [`SUMMARY_TEXT_MAX`]
 /// bytes; `truncated` says whether any was.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FlowSummary {
     pub id: i64,
     pub origin: String,
@@ -132,6 +132,30 @@ pub struct FlowSummary {
     pub truncated: bool,
     /// "HTTP/1.0", "HTTP/1.1" or "HTTP/2".
     pub http_version: String,
+    /// The address connected to.
+    pub ip: Option<String>,
+    pub tls: bool,
+    /// Request media type.
+    pub request_content_type: Option<String>,
+    pub request_body_len: u64,
+    /// Milliseconds to the first response byte.
+    pub ttfb_ms: Option<i64>,
+    /// What sent it (see [`crate::FLOW_COMPONENTS`]), its job, identity
+    /// and test case.
+    pub component: Option<String>,
+    pub job_id: Option<i64>,
+    pub identity: Option<String>,
+    pub test: Option<String>,
+    /// The `<title>` of an HTML response (flows stored since it was kept).
+    pub title: Option<String>,
+    /// Response `Server` and `Location`, and the names of the cookies
+    /// `Set-Cookie` sets.
+    pub server: Option<String>,
+    pub location: Option<String>,
+    pub set_cookies: Option<String>,
+    /// Set by the user: a colour name or `#rrggbb`, and a comment.
+    pub highlight: Option<String>,
+    pub comment: Option<String>,
 }
 
 /// A message as stored: the head, and a reference to the body blob.
@@ -372,10 +396,10 @@ impl Store {
                 orig_req_head, orig_req_body_len, orig_req_body_hash, orig_req_body_truncated,
                 orig_resp_head, orig_resp_body_len, orig_resp_body_hash, orig_resp_body_truncated,
                 hooks_json, req_decoded_len, req_decoded_hash, req_decoding, resp_decoded_len,
-                resp_decoded_hash, resp_decoding, decoded)
+                resp_decoded_hash, resp_decoding, decoded, title)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
-                ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47, 1)",
+                ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47, 1, ?48)",
             params![
                 f.origin.to_string(),
                 f.scheme.as_str(),
@@ -424,6 +448,10 @@ impl Store {
                 resp.as_ref().and_then(|r| r.decoded.len),
                 resp.as_ref().and_then(|r| r.decoded.hash.as_deref()),
                 resp.as_ref().and_then(|r| r.decoded.info.as_deref()),
+                resp.as_ref().and_then(|r| crate::marks::html_title(
+                    r.content_type.as_deref(),
+                    r.text.as_deref()?
+                )),
             ],
         )
         .map_err(db_err)?;
@@ -606,8 +634,11 @@ pub struct FlowReader {
 }
 
 const SUMMARY_COLS: &str = "id, origin, scheme, host, port, method, path, target, status, \
-    started_ms, duration_ms, resp_content_type, has_response, resp_body_len, error, http_version";
-const N_SUMMARY: usize = 16;
+    started_ms, duration_ms, resp_content_type, has_response, resp_body_len, error, http_version, \
+    ip, tls, req_content_type, req_body_len, ttfb_ms, \
+    COALESCE(component, CASE WHEN origin = 'proxy' THEN 'proxy' END), job_id, identity, test, \
+    title, highlight, comment, resp_head";
+const N_SUMMARY: usize = 29;
 /// The body hashes are those of the body search sees: the decoded body when
 /// decoding changed it (NULL when that is empty), else the raw body.
 const CONFIRM_COLS: &str = "req_head, resp_head, \
@@ -647,8 +678,37 @@ fn summary(r: &Row<'_>) -> rusqlite::Result<FlowSummary> {
         error: r.get::<_, Option<String>>(14)?.map(&mut t),
         truncated: false,
         http_version: r.get(15)?,
+        ip: r.get(16)?,
+        tls: r.get(17)?,
+        request_content_type: r.get::<_, Option<String>>(18)?.map(&mut t),
+        request_body_len: len(r, 19)?,
+        ttfb_ms: r.get(20)?,
+        component: r.get(21)?,
+        job_id: r.get(22)?,
+        identity: r.get::<_, Option<String>>(23)?.map(&mut t),
+        test: r.get::<_, Option<String>>(24)?.map(&mut t),
+        title: r.get(25)?,
+        highlight: r.get(26)?,
+        comment: r.get::<_, Option<String>>(27)?.map(&mut t),
+        ..Default::default()
     };
-    Ok(FlowSummary { truncated, ..s })
+    let (server, location, set_cookies) = r
+        .get::<_, Option<Vec<u8>>>(28)?
+        .map(|h| crate::marks::listed_headers(&h))
+        .unwrap_or_default();
+    let mut t = |s: String| cut(s, &mut truncated);
+    let (server, location, set_cookies) = (
+        server.map(&mut t),
+        location.map(&mut t),
+        set_cookies.map(&mut t),
+    );
+    Ok(FlowSummary {
+        truncated,
+        server,
+        location,
+        set_cookies,
+        ..s
+    })
 }
 
 fn len(r: &Row<'_>, i: usize) -> rusqlite::Result<u64> {

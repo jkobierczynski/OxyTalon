@@ -806,6 +806,22 @@ enum FlowsCmd {
         #[arg(long)]
         decoded: bool,
     },
+    /// Highlight flows with a colour and/or put a comment on them. The
+    /// desktop History list shows both; `highlight:red` and
+    /// `comment~"csrf"` find them again. Audited.
+    #[command(group = clap::ArgGroup::new("mark").required(true).multiple(true))]
+    Mark {
+        /// Flow ids.
+        #[arg(required = true)]
+        ids: Vec<i64>,
+        /// red, orange, yellow, green, cyan, blue, pink, magenta, gray or
+        /// #rrggbb; `none` clears it.
+        #[arg(long, group = "mark")]
+        highlight: Option<String>,
+        /// The comment; an empty string clears it.
+        #[arg(long, group = "mark")]
+        comment: Option<String>,
+    },
     /// Decode the bodies of flows recorded before decoded search existed,
     /// so `resp.body~` and full-text search see them decoded. Resumable:
     /// run it again after an interruption.
@@ -1635,6 +1651,26 @@ waiting for the browser to exit..."
                 .flow
                 .unwrap_or_default();
             out.ok(&f, || human_flow(&f));
+        }
+        Command::Flows(FlowsCmd::Mark {
+            ids,
+            highlight,
+            comment,
+        }) => {
+            let mut c = client().await?;
+            let r = c
+                .mark_flows(pb::MarkFlowsRequest {
+                    ids: ids.clone(),
+                    highlight,
+                    comment,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || match ids.len() as u64 - r.marked {
+                0 => format!("marked {} flow(s)", r.marked),
+                n => format!("marked {} flow(s); {n} not found", r.marked),
+            });
         }
         Command::Flows(FlowsCmd::Reindex { batch }) => {
             let mut c = client().await?;
@@ -3660,6 +3696,13 @@ fn human_flows(r: &pb::QueryFlowsReply) -> String {
                 .unwrap_or_else(|| "-".into()),
             f.content_type.as_deref().unwrap_or("")
         ));
+        let line = lines.last_mut().expect("just pushed");
+        if let Some(h) = &f.highlight {
+            line.push_str(&format!("  [{h}]"));
+        }
+        if let Some(t) = &f.comment {
+            line.push_str(&format!("  // {}", clip(t, 60)));
+        }
     }
     if let Some(next) = r.next_after_id {
         lines.push(format!("more: --after {next}"));

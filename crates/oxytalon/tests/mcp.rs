@@ -447,6 +447,13 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(q["flows"][0]["url"], format!("http://127.0.0.1:{port}/login?x=1"));
         let e = m.err("flows_query", json!({ "query": "hots:x" }));
         assert_eq!(e["code"], "invalid_argument");
+        // Marks: a highlight and comment a person sees in History.
+        let id = q["flows"][0]["id"].clone();
+        let mk = m.ok("flows_mark", json!({ "ids": [id, 9999], "highlight": "green", "comment": "agent: login form" }));
+        assert_eq!((mk["marked"].as_u64(), mk["not_found"].as_u64()), (Some(1), Some(1)), "{mk}");
+        let q2 = m.ok("flows_query", json!({ "query": "highlight:green" }));
+        assert_eq!((q2["count"].as_u64(), q2["flows"][0]["comment"].as_str()), (Some(1), Some("agent: login form")), "{q2}");
+        assert_eq!(m.err("flows_mark", json!({ "ids": [id] }))["code"], "invalid_argument");
         // The site map: read-only, hosts then paths, each with its query.
         assert_eq!(ann("sitemap")["readOnlyHint"], true);
         let sm = m.ok("sitemap", json!({}));

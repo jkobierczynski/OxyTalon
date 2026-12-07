@@ -61,7 +61,7 @@
 <tr><td><code>events</code></td><td>Live events</td><td><code>tail</code></td></tr>
 <tr><td><code>proxy</code></td><td>The intercepting proxy (HTTP proxy, CONNECT and SOCKS5 on one port)</td><td><code>start</code> · <code>stop</code> · <code>status</code> · <code>forward</code></td></tr>
 <tr><td><code>ca</code></td><td>The project certificate authority used for TLS interception</td><td><code>export</code></td></tr>
-<tr><td><code>flows</code></td><td>Captured flows: query, show and tail</td><td><code>query</code> · <code>show</code> · <code>reindex</code> · <code>tail</code></td></tr>
+<tr><td><code>flows</code></td><td>Captured flows: query, show, tail, and highlight or comment them</td><td><code>query</code> · <code>show</code> · <code>mark</code> · <code>reindex</code> · <code>tail</code></td></tr>
 <tr><td><code>intercept</code></td><td>The intercept queue: hold proxied messages until forwarded or dropped</td><td><code>on</code> · <code>off</code> · <code>status</code> · <code>list</code> · <code>show</code> · <code>forward</code> · <code>drop</code></td></tr>
 <tr><td><code>rules</code></td><td>Match-and-replace rules, applied in order to every proxied message</td><td><code>list</code> · <code>add</code> · <code>edit</code> · <code>enable</code> · <code>disable</code> · <code>move</code> · <code>rm</code></td></tr>
 <tr><td><code>replay</code></td><td>Replay sessions: resend a request exactly as written, edit it, send again</td><td><code>new</code> · <code>list</code> · <code>show</code> · <code>edit</code> · <code>rm</code> · <code>send</code></td></tr>
@@ -124,6 +124,8 @@
 <tr><td><code>component</code></td><td>text, case-insensitive: what sent the flow (<code>proxy</code>, <code>replay</code>, <code>fuzz</code>, <code>race</code>, <code>active</code>, <code>template</code>, <code>crawl</code>, <code>sequencer</code>, <code>access</code>, <code>compare</code>, <code>websocket</code>, <code>macro</code>, <code>import</code>; <a href="logger.html#sources">§24.1</a>)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
 <tr><td><code>job</code></td><td>integer: the job that sent it</td><td><code>:</code> <code>=</code> <code>!=</code> <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code></td></tr>
 <tr><td><code>identity</code>, <code>test</code></td><td>text: the session profile or user it was sent as; the test case (<code>#7 1'</code>, a replay session, <code>login step 1</code>)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
+<tr><td><code>highlight</code></td><td>text, case-insensitive: the colour set with <code>flows mark</code> or in History (<code>red</code> … <code>gray</code>, or <code>#rrggbb</code>)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
+<tr><td><code>comment</code>, <code>title</code></td><td>text: the flow's comment; the <code>&lt;title&gt;</code> of an HTML response (flows recorded from this version on)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
 <tr><td><code>req.head</code>, <code>resp.head</code>, <code>req.body</code>, <code>resp.body</code></td><td>bytes; bodies searched decoded</td><td><code>~</code> <code>!~</code></td></tr>
 </table>
 <ul>

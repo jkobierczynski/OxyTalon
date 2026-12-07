@@ -137,7 +137,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "flows_query",
             "Search captured traffic",
-            "List captured flows (request/response pairs), newest first, as compact rows. Query language: field:value terms joined with AND, OR, NOT, parentheses. Fields: id, port, status (= != > >= < <=), host, scheme, content_type, method, path, target, origin, ip, error (: is equality with * wildcards, ~ is contains, !~ not contains), req.head, resp.head, req.body, resp.body (~ and !~; bodies are searched decoded: chunked, gzip, deflate, br, zstd undone). A bare word is full-text search. Examples: `host:api.acme.test AND status>=500`, `method:POST path~login`, `resp.body~\"stack trace\"`, `origin:agent:*`. Page with after_id = the previous next_after_id.",
+            "List captured flows (request/response pairs), newest first, as compact rows. Query language: field:value terms joined with AND, OR, NOT, parentheses. Fields: id, port, job, status (= != > >= < <=), host, scheme, content_type, method, path, target, origin, ip, error, component, identity, test, title, highlight, comment (: is equality with * wildcards, ~ is contains, !~ not contains), req.head, resp.head, req.body, resp.body (~ and !~; bodies are searched decoded: chunked, gzip, deflate, br, zstd undone). A bare word is full-text search. Examples: `host:api.acme.test AND status>=500`, `method:POST path~login`, `resp.body~\"stack trace\"`, `origin:agent:*`. Page with after_id = the previous next_after_id.",
             obj(
                 json!({
                     "query": { "type": "string", "description": "Flow query; empty matches all." },
@@ -522,6 +522,23 @@ fn base_tools() -> Vec<Tool> {
             idempotent: true,
             open_world: false,
         },
+        Tool {
+            name: "flows_mark",
+            title: "Highlight or comment flows",
+            description: "Highlight flows with a colour and/or put a comment on them, so a person sees them in the History list and flows_query finds them again (highlight:red, comment~\"csrf\"). Give highlight, comment or both; none (highlight) or an empty string clears. Sends nothing; audited.",
+            input_schema: obj(
+                json!({
+                    "ids": { "type": "array", "items": { "type": "integer" }, "minItems": 1, "maxItems": 1000 },
+                    "highlight": { "type": "string", "description": "red, orange, yellow, green, cyan, blue, pink, magenta, gray, #rrggbb, or none." },
+                    "comment": { "type": "string", "maxLength": 4096 }
+                }),
+                &["ids"],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+        },
         ro(
             "approval_status",
             "Check an approval",
@@ -744,6 +761,18 @@ fn flow_row(f: &pb::FlowSummary) -> Value {
     if f.http_version != "HTTP/1.1" {
         v["http"] = json!(f.http_version);
     }
+    if let Some(c) = f.component.as_deref().filter(|c| *c != "proxy") {
+        v["component"] = json!(c);
+    }
+    if let Some(t) = &f.title {
+        v["title"] = json!(clip(t, 120));
+    }
+    if let Some(h) = &f.highlight {
+        v["highlight"] = json!(h);
+    }
+    if let Some(c) = &f.comment {
+        v["comment"] = json!(clip(c, MAX_FIELD));
+    }
     v
 }
 
@@ -930,6 +959,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "findings_diff" => findings_diff(ctx, &a).await,
         "finding_get" => finding_get(ctx, &a).await,
         "finding_set_status" => finding_set_status(ctx, &a).await,
+        "flows_mark" => flows_mark(ctx, &a).await,
         other => match access::call(ctx, other, &a).await {
             Some(r) => r,
             None => match jobs::call(ctx, other, &a).await {
@@ -1552,6 +1582,7 @@ async fn decided_result(ctx: &Ctx, ap: &pb::Approval, max_bytes: u32) -> R {
             error: f.error.clone(),
             truncated: false,
             http_version: f.http_version.clone(),
+            ..Default::default()
         };
         send_json(&row, f.response.as_ref())
     } else {
@@ -2013,6 +2044,33 @@ async fn finding_set_status(ctx: &Ctx, a: &Args<'_>) -> R {
     }
 }
 
+async fn flows_mark(ctx: &Ctx, a: &Args<'_>) -> R {
+    let ids: Vec<i64> = match a.0.get("ids") {
+        Some(Value::Array(v)) if !v.is_empty() && v.len() <= 1000 => v
+            .iter()
+            .map(|x| {
+                x.as_i64()
+                    .ok_or_else(|| ToolError::invalid("ids must hold integers"))
+            })
+            .collect::<Result<_, _>>()?,
+        _ => return Err(ToolError::invalid("ids is 1 to 1000 flow ids")),
+    };
+    let (highlight, comment) = (a.str("highlight")?, a.str("comment")?);
+    if highlight.is_none() && comment.is_none() {
+        return Err(ToolError::invalid("give highlight, comment or both"));
+    }
+    let r = ctx
+        .client()
+        .mark_flows(ctx.req(pb::MarkFlowsRequest {
+            ids: ids.clone(),
+            highlight,
+            comment,
+        }))
+        .await?
+        .into_inner();
+    Ok(json!({ "marked": r.marked, "not_found": ids.len() as u64 - r.marked }))
+}
+
 async fn approval_status(ctx: &Ctx, a: &Args<'_>) -> R {
     match a.uint("id")? {
         Some(id) => {
@@ -2154,6 +2212,8 @@ mod tests {
         assert!(!add.read_only && !add.destructive && !add.idempotent);
         assert!(get("rule_set_enabled").idempotent);
         assert!(get("rule_remove").destructive);
+        let mark = get("flows_mark");
+        assert!(!mark.read_only && !mark.destructive && mark.idempotent && !mark.open_world);
         let triage = get("finding_set_status");
         assert!(
             !triage.read_only && !triage.destructive && triage.idempotent && !triage.open_world

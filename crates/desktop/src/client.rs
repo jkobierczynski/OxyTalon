@@ -234,6 +234,105 @@ pub enum FlowPurpose {
     JobResult,
 }
 
+/// What to do with a whole flow (`Backend::flow_export`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FlowExport {
+    /// A bash curl command that sends the request again.
+    Curl,
+    /// The raw request or response, as text, to the clipboard.
+    CopyRequest,
+    CopyResponse,
+    /// Write the raw bytes (request, response, or both one after the
+    /// other) to a file on this machine.
+    Save {
+        path: PathBuf,
+        request: bool,
+        response: bool,
+    },
+}
+
+/// A flow with its heads and bodies whole, as captured.
+#[derive(Debug, Clone, Default)]
+pub struct WholeFlow {
+    pub flow: pb::Flow,
+    pub request: (Vec<u8>, Vec<u8>),
+    /// The request body with chunked framing undone, when that is all
+    /// decoding undid (curl sends the body itself).
+    pub request_dechunked: Option<Vec<u8>>,
+    pub response: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+/// Most bytes [`whole_flow`] reads.
+const WHOLE_FLOW_MAX: u64 = 64 << 20;
+
+/// Read a flow whole, in 512 KiB slices.
+async fn whole_flow(c: &mut Client, id: i64, decoded: bool) -> Result<WholeFlow, ApiError> {
+    const CHUNK: u64 = 512 << 10;
+    let mut w = WholeFlow::default();
+    let mut dechunked = Vec::new();
+    let mut resp: Option<(Vec<u8>, Vec<u8>)> = None;
+    let mut offset = 0u64;
+    loop {
+        let f = c
+            .get_flow(pb::GetFlowRequest {
+                id,
+                max_bytes: CHUNK as u32,
+                offset,
+                decoded,
+            })
+            .await?
+            .into_inner()
+            .flow
+            .ok_or_else(|| ApiError::local("GetFlow returned no flow"))?;
+        let mut more = false;
+        let mut take = |p: Option<&pb::Part>, buf: &mut Vec<u8>| {
+            if let Some(p) = p {
+                buf.extend_from_slice(&p.data);
+                more |= p.total_len > offset + CHUNK;
+            }
+        };
+        take(
+            f.request.as_ref().and_then(|m| m.head.as_ref()),
+            &mut w.request.0,
+        );
+        take(
+            f.request.as_ref().and_then(|m| m.body.as_ref()),
+            &mut w.request.1,
+        );
+        take(
+            f.request.as_ref().and_then(|m| m.decoded_body.as_ref()),
+            &mut dechunked,
+        );
+        if let Some(m) = &f.response {
+            let r = resp.get_or_insert_with(Default::default);
+            take(m.head.as_ref(), &mut r.0);
+            take(m.body.as_ref(), &mut r.1);
+        }
+        if offset == 0 {
+            w.flow = f;
+        }
+        offset += CHUNK;
+        if !more {
+            break;
+        }
+        if offset >= WHOLE_FLOW_MAX {
+            return Err(ApiError::local(format!(
+                "flow {id} is larger than {} MiB",
+                WHOLE_FLOW_MAX >> 20
+            )));
+        }
+    }
+    let only_chunked = w
+        .flow
+        .request
+        .as_ref()
+        .and_then(|m| m.decoding.as_ref())
+        .is_some_and(|d| d.undone == ["chunked"]);
+    w.request_dechunked = only_chunked.then_some(dechunked);
+    w.response = resp;
+    Ok(w)
+}
+
 /// A base request for the Fuzzer, loaded from a replay session or a flow.
 #[derive(Debug, Clone, Default)]
 pub struct FuzzBase {
@@ -561,6 +660,11 @@ pub enum Reply {
     OrgChanged(String),
     /// An item was saved from another view (OrganizerSaved).
     OrgSaved(Box<serde_json::Value>),
+    /// Flows were highlighted or commented (ids, highlight, comment as
+    /// asked: `None` unchanged, empty cleared).
+    FlowsMarked(Vec<i64>, Option<String>, Option<String>),
+    /// Text for the clipboard, and what to say about it.
+    Copy(String, String),
     /// A managed browser exited (process id, how it ended or why waiting failed).
     BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
@@ -1244,6 +1348,70 @@ impl Backend {
                 http_version: t.http_version,
                 request: s.request,
             })))
+        });
+    }
+
+    /// Highlight and/or comment flows (`None` leaves it, empty clears).
+    pub fn mark_flows(&self, ids: Vec<i64>, highlight: Option<String>, comment: Option<String>) {
+        self.call("MarkFlows", move |mut c| async move {
+            c.mark_flows(pb::MarkFlowsRequest {
+                ids: ids.clone(),
+                highlight: highlight.clone(),
+                comment: comment.clone(),
+            })
+            .await?;
+            Ok(Reply::FlowsMarked(ids, highlight, comment))
+        });
+    }
+
+    /// Read a flow whole and copy it as curl or raw text, or save its raw
+    /// bytes to a file.
+    pub fn flow_export(&self, id: i64, what: FlowExport) {
+        self.call("GetFlow", move |mut c| async move {
+            let w = whole_flow(&mut c, id, what == FlowExport::Curl).await?;
+            let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+            let joined = |(h, b): &(Vec<u8>, Vec<u8>)| [h.as_slice(), b].concat();
+            let response = || {
+                w.response
+                    .as_ref()
+                    .ok_or_else(|| ApiError::local(format!("flow {id} has no response")))
+            };
+            Ok(match what {
+                FlowExport::Curl => Reply::Copy(
+                    crate::export::curl_command(&w),
+                    format!("copied #{id} as a curl command"),
+                ),
+                FlowExport::CopyRequest => Reply::Copy(
+                    text(&joined(&w.request)),
+                    format!("copied the request of #{id}"),
+                ),
+                FlowExport::CopyResponse => Reply::Copy(
+                    text(&joined(response()?)),
+                    format!("copied the response of #{id}"),
+                ),
+                FlowExport::Save {
+                    path,
+                    request,
+                    response: with_response,
+                } => {
+                    let mut bytes = Vec::new();
+                    if request {
+                        bytes = joined(&w.request);
+                    }
+                    if with_response {
+                        if request {
+                            bytes.extend_from_slice(b"\r\n");
+                        }
+                        bytes.extend_from_slice(&joined(response()?));
+                    }
+                    let (p, n) = (path.clone(), bytes.len());
+                    tokio::task::spawn_blocking(move || std::fs::write(&p, bytes))
+                        .await
+                        .map_err(|e| ApiError::local(e.to_string()))?
+                        .map_err(|e| ApiError::local(format!("{}: {e}", path.display())))?;
+                    Reply::Info(format!("saved #{id} ({n} bytes) to {}", path.display()))
+                }
+            })
         });
     }
 

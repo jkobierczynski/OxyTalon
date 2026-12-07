@@ -317,6 +317,21 @@ pub fn flow_summary_to_pb(f: FlowSummary) -> pb::FlowSummary {
         error: f.error,
         truncated: f.truncated,
         http_version: f.http_version,
+        ip: f.ip,
+        tls: f.tls,
+        request_content_type: f.request_content_type,
+        request_body_len: f.request_body_len,
+        ttfb_ms: f.ttfb_ms,
+        component: f.component,
+        job_id: f.job_id,
+        identity: f.identity,
+        test: f.test,
+        title: f.title,
+        server: f.server,
+        location: f.location,
+        set_cookies: f.set_cookies,
+        highlight: f.highlight,
+        comment: f.comment,
     }
 }
 

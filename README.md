@@ -143,7 +143,12 @@ oxytalon flows query --limit 20 --after 1234     # page on: newest first, ids be
 oxytalon flows show 1234                          # metadata, heads and bodies, each cut at 64 KiB
 oxytalon flows show 1234 --raw response | file -    # exactly the captured bytes
 oxytalon flows tail 'status>=500'                 # matching new flows, one JSON object per line
+oxytalon flows mark 41 42 --highlight red --comment "IDOR?"   # --highlight none / --comment "" clears
 ```
+
+**Highlights and comments.** `flows mark` (MCP `flows_mark`, API `MarkFlows`, History's right-click menu) colours flows (red, orange, yellow, green, cyan, blue, pink, magenta, gray or `#rrggbb`) and puts a comment on them. Both are stored in the project, audited as `flows.mark`, shown in History and found with `highlight:red` or `comment~csrf`.
+
+**In the desktop History.** Right-click the header to choose columns: besides the defaults (id, method, host, path, status, length, title, comment, time, ms, origin, version) there are MIME type, extension, query parameter count, TTFB, what sent it, identity, test case, job, request type and length, the response's `Server` and `Location`, the cookies it sets, IP and TLS. Page titles are kept for flows recorded from this version on. New flows show as they arrive only while the list is at its live end (top when newest first, bottom when oldest first); scrolled elsewhere, the view stays put and **↑ N new** jumps to them. A row's right-click menu adds **Copy URL**, **Copy as curl command (bash)**, **Copy raw** (request or response), **Save raw to file…** (request, response or both, as captured), **Highlight** (nine colours or any colour) and **Add comment…**. Screenshot: `docs/screenshots/desktop/history-marks.png`.
 
 Requests that scope refused are recorded too, with the reason, so nothing is lost. In the desktop History, **Hide out of scope** leaves them out. That covers things like a browser's background traffic before an engagement is open. The setting is remembered, and it is the same as adding `NOT error~"out of scope"` to the filter.
 
@@ -161,6 +166,8 @@ The same filter language is used by the CLI, the API (`QueryFlows`, `Subscribe`)
 | `component` | text, case-insensitive: what sent the flow (`proxy`, `replay`, `fuzz`, `race`, `active`, `template`, `crawl`, `sequencer`, `access`, `compare`, `websocket`, `macro`, `import`) | `:` `=` `!=` `~` `!~` |
 | `job` | integer: the job that sent it | `:` `=` `!=` `>` `>=` `<` `<=` |
 | `identity`, `test` | text: the session profile or user it was sent as; its test case (`#7 1'`, a replay session, `login step 1`). See the [Logger](#logger-traffic-observability) | `:` `=` `!=` `~` `!~` |
+| `highlight` | text, case-insensitive: the colour set with `flows mark` (`red` … `gray`, `#rrggbb`) | `:` `=` `!=` `~` `!~` |
+| `comment`, `title` | text: the flow's comment; the `<title>` of an HTML response | `:` `=` `!=` `~` `!~` |
 | `req.head`, `resp.head`, `req.body`, `resp.body` | bytes; bodies decoded (below) | `~` `!~` |
 
 - `:` is equality where `*` matches anything (`host:*.acme.test`); `=` is exact equality.
@@ -540,12 +547,12 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 67, grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 68, grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
 | Start here | `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check` |
-| Traffic | `flows_query`, `flow_get`, `flow_diff`, `sitemap`, `audit_tail` |
+| Traffic | `flows_query`, `flow_get`, `flow_diff`, `sitemap`, `audit_tail`, `flows_mark` (change: highlight and comment flows) |
 | Replay | `replay_list`, `replay_get`, `replay_create` (change), `replay_edit` (change), `replay_send` (send) |
 | Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_drop` (change), `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
 | Jobs | `fuzz_start`, `race_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel` (change); `active_rules_list`, `templates_list` |

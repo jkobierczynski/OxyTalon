@@ -19,6 +19,7 @@ mod flows;
 mod imports;
 pub mod jobs;
 mod logger;
+mod marks;
 mod oast;
 mod organizer;
 pub mod query;
@@ -48,6 +49,7 @@ pub use logger::{
     TimelinePage, TraceFinding, TraceJob, TraceOast, TraceRef, TraceStep, job_component,
     request_result,
 };
+pub use marks::{COMMENT_MAX, FlowMark, MARK_MAX, flow_highlight};
 pub use oast::{
     MAX_OAST_LIST, NewOastInteraction, NewOastPayload, OAST_SOURCE_ACTIVE, OAST_SOURCE_MANUAL,
     OastInteraction, OastInteractionFilter, OastPayload, OastPayloadFilter, StoredOast,
@@ -132,6 +134,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     oast::COLLABORATOR_MIGRATION,
     organizer::MIGRATION,
     logger::MIGRATION,
+    marks::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
