@@ -1351,3 +1351,111 @@ async fn an_agent_runs_an_active_scan_under_supervision() {
     .await;
     engine.shutting_down(&Origin::System);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_compares_identities_under_supervision() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let port = origin(received.clone()).await;
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+    let url = format!("http://127.0.0.1:{port}");
+
+    let (m, call) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || {
+            let mut m = Mcp::start(&p, &d.join("mcp.log"));
+            m.call(
+                "initialize",
+                json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+            );
+            m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            let bad = m.err("compare_flows", json!({ "flows": [1] }));
+            assert!(bad.to_string().contains("two flows"), "{bad}");
+            let id = m.request(
+                "tools/call",
+                json!({ "name": "compare_identities", "arguments": {
+                    "url": url,
+                    "request": "GET /orders/17 HTTP/1.1\nHost: 127.0.0.1\nCookie: user=alice\n\n",
+                    "identities": ["unauthenticated"],
+                    "repeat": 2,
+                    "wait_s": 30
+                } }),
+            );
+            (m, id)
+        }
+    })
+    .await;
+    let pending = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || wait_pending(&p, &d)
+    })
+    .await;
+    assert_eq!(pending["action"], "compare.identities");
+    assert_eq!(pending["cost"], 4, "{pending}");
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "nothing before approval"
+    );
+    let aid = pending["id"].as_u64().unwrap();
+    let (code, v) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["approvals", "approve", &aid.to_string()])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+
+    blocking({
+        let received = received.clone();
+        move || {
+            let mut m = m;
+            let r = m.response(call);
+            let v: Value =
+                serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let report = &v["result"];
+            let rows = report["rows"].as_array().unwrap_or_else(|| panic!("{v}"));
+            assert_eq!(rows[0]["verdict"], "baseline", "{v}");
+            assert_eq!(rows[1]["label"], "unauthenticated");
+            // The origin echoes the request line only: the same for both.
+            assert_eq!(rows[1]["verdict"], "identical", "{v}");
+            assert_eq!(received.lock().unwrap().len(), 4);
+            let sent = received.lock().unwrap()[2].clone();
+            assert!(
+                !String::from_utf8_lossy(&sent).contains("Cookie"),
+                "unauthenticated sends no cookie"
+            );
+            // The recorded flows compare again, read-only.
+            let (a, b) = (
+                rows[0]["flow_ids"][0].clone(),
+                rows[1]["flow_ids"][1].clone(),
+            );
+            let again = m.ok("compare_flows", json!({ "flows": [a, b], "detail": true }));
+            assert_eq!(again["mode"], "flows", "{again}");
+            assert_eq!(again["rows"][1]["verdict"], "identical", "{again}");
+            assert!(again["note"].as_str().unwrap().contains("untrusted"));
+            m
+        }
+    })
+    .await;
+    engine.shutting_down(&Origin::System);
+}

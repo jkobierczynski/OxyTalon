@@ -1241,6 +1241,31 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::analysis_to_pb(&a)))
     }
 
+    async fn compare_flows(
+        &self,
+        req: Request<pb::CompareFlowsRequest>,
+    ) -> Result<Response<pb::CompareReply>, Status> {
+        let r = req.into_inner();
+        let opts = convert::compare_options_from_pb(r.options);
+        let report = blocking(&self.engine, move |e| e.compare_flows(&r.flows, opts)).await?;
+        Ok(Response::new(convert::compare_report_to_pb(&report)))
+    }
+
+    async fn compare_identities(
+        &self,
+        req: Request<pb::CompareIdentitiesRequest>,
+    ) -> Result<Response<pb::CompareReply>, Status> {
+        let actor = self.actor(&req);
+        let spec = convert::identity_spec_from_pb(req.into_inner()).map_err(to_status)?;
+        match self
+            .perform(&actor, Action::CompareIdentities(Box::new(spec)))
+            .await?
+        {
+            Outcome::Compare(report) => Ok(Response::new(convert::compare_report_to_pb(&report))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn run_access_scan(
         &self,
         req: Request<pb::RunAccessScanRequest>,

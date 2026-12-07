@@ -243,6 +243,10 @@ pub enum Action {
     /// A Send-class action: its cost is one request per flow per identity
     /// (plus the baseline).
     AccessScan(Box<crate::access::AccessSpec>),
+    /// Replay one request under several identities and compare the
+    /// responses (Comparer). Resolved like `FuzzStart` when held; its cost
+    /// is every send.
+    CompareIdentities(Box<crate::compare::IdentitySpec>),
     /// Start a horizontal IDOR check: replay one request as other identities
     /// with their own object ids in its slots. Resolved like `AccessScan`.
     HorizontalScan(Box<crate::access::HorizontalSpec>),
@@ -295,6 +299,7 @@ impl Action {
             | Action::CrawlStart(_)
             | Action::SequencerCapture(_)
             | Action::AccessScan(_)
+            | Action::CompareIdentities(_)
             | Action::HorizontalScan(_)
             | Action::VerticalScan(_)
             | Action::WsReplay(_)
@@ -327,6 +332,7 @@ impl Action {
             Action::CrawlStart(_) => "crawl.start",
             Action::SequencerCapture(_) => "sequencer.start",
             Action::AccessScan(_) => "access.scan",
+            Action::CompareIdentities(_) => "compare.identities",
             Action::HorizontalScan(_) => "access.horizontal",
             Action::VerticalScan(_) => "access.vertical",
             Action::WsReplay(_) => "ws.replay",
@@ -373,6 +379,8 @@ pub enum Outcome {
     MacroRun(Box<MacroRun>),
     /// An access-control comparison report.
     Access(Box<crate::access::AccessReport>),
+    /// A Comparer report.
+    Compare(Box<crate::compare::CompareReport>),
     /// A horizontal IDOR report.
     Horizontal(Box<crate::access::HorizontalReport>),
     /// A vertical privilege report.
@@ -817,6 +825,12 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::CompareIdentities(spec) => {
+                let (target, request) = self.resolve_job_source(&spec.source)?;
+                spec.source = JobSource::Resolved { target, request };
+                spec.validate()?;
+                spec.requests()
+            }
             Action::AccessScan(spec) => {
                 // One baseline send plus one per test profile, for each flow.
                 let per_flow = spec.profiles.len() as u64 + 1;
@@ -1220,6 +1234,35 @@ impl Engine {
                         })).collect::<Vec<_>>(),
                         "settle_ms": spec.settle.as_millis() as u64,
                         "timeout_ms": spec.timeout.as_millis() as u64,
+                    }),
+                )
+            }
+            Action::CompareIdentities(spec) => {
+                if let Ok((t, req)) = self.resolve_job_source(&spec.source) {
+                    target = Some(format!(
+                        "{}://{}:{} {}",
+                        t.scheme.as_str(),
+                        t.host,
+                        t.port,
+                        t.http_version.as_str()
+                    ));
+                    request = Some(req);
+                }
+                (
+                    format!(
+                        "compare responses: send this request as {} and as {} ({} time(s) each, {} request(s))",
+                        spec.baseline
+                            .as_deref()
+                            .unwrap_or(crate::compare::AS_CAPTURED),
+                        spec.identities.join(", "),
+                        spec.repeat,
+                        spec.requests()
+                    ),
+                    serde_json::json!({
+                        "identities": spec.identities,
+                        "baseline": spec.baseline,
+                        "repeat": spec.repeat,
+                        "options": spec.options,
                     }),
                 )
             }
@@ -1750,6 +1793,10 @@ impl Engine {
             Action::SequencerCapture(spec) => self
                 .start_capture(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
+            Action::CompareIdentities(spec) => self
+                .compare_identities(&a, *spec)
+                .await
+                .map(|r| Outcome::Compare(Box::new(r))),
             Action::AccessScan(spec) => self
                 .access_scan(&a, *spec)
                 .await

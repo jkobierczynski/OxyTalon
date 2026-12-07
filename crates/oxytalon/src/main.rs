@@ -21,6 +21,7 @@ use oxytalon_model::target;
 
 mod access;
 mod active;
+mod compare;
 mod crawl;
 mod fuzz;
 mod import;
@@ -240,6 +241,12 @@ enum Command {
     /// `analyze FILE` works without a project.
     #[command(subcommand)]
     Sequencer(sequencer::SequencerCmd),
+    /// Comparer: compare responses at byte, word and structure (JSON, XML,
+    /// HTML) level, dynamic values ignored: stored flows, one request sent
+    /// under several identities, or two files (`files` works without a
+    /// project).
+    #[command(subcommand)]
+    Compare(compare::CompareCmd),
     /// Access-control comparison: replay flows under test identities and flag
     /// replies served the same protected resource (broken access control).
     #[command(subcommand)]
@@ -1090,6 +1097,10 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             sequencer::analyze_local(cmd, out)?;
             return Ok(ExitCode::SUCCESS);
         }
+        Command::Compare(cmd) if cmd.is_local() => {
+            compare::compare_local(cmd, out)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         _ => cli,
     };
     if cli.remote.is_some() && cli.oneshot {
@@ -1676,6 +1687,7 @@ waiting for the browser to exit..."
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
         Command::Crawl(cmd) => crawl::crawl(cmd, &mut client().await?, out).await?,
         Command::Sequencer(cmd) => sequencer::sequencer(cmd, &mut client().await?, out).await?,
+        Command::Compare(cmd) => compare::compare(cmd, &mut client().await?, out).await?,
         Command::Access(cmd) => access::access(cmd, &mut client().await?, out).await?,
         Command::Import(cmd) => import::import(cmd, &mut client().await?, out).await?,
         Command::Ws(cmd) => ws::ws(cmd, &mut client().await?, out).await?,

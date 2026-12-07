@@ -388,6 +388,31 @@ In the desktop app, right-click a flow in History and choose **Send to Sequencer
 
 Statistics find patterns, not secrets: a counter run through a keyed hash looks perfectly random. Read a good result as "no pattern found in these samples", and a bad one as a real weakness.
 
+### Comparer (response differential analysis)
+
+The Comparer tells you how two or more responses differ, and whether the difference means anything. It is the tool behind IDOR, BOLA and privilege-escalation checks (does bob get alice's data?), username enumeration (does a valid user get a different reply?) and blind injection (does the true condition answer differently from the false one?).
+
+Each response is compared with the first (the baseline) on every level:
+
+- **Status, headers and timing:** status codes, added, removed and changed headers, and the time each took (with `--repeat`, the median; a difference of at least 1 second and 1.5 times is notable).
+- **Bytes:** identical or not, common prefix and suffix, the first differing byte and what surrounds it.
+- **Words:** a minimal word diff (Myers) and the share of words both bodies have.
+- **Structure:** JSON bodies flattened to paths (`$.order.owner`, `$.items[2].id`), XML and HTML bodies to element paths (`/html[1]/body[1]/div[2]/@class`); paths added or removed, values changed, types changed.
+
+Dynamic values are ignored, so two responses that differ only in them compare as **equivalent** rather than different: timestamps and dates, UUIDs, JWTs, Unix times, long hex ids and opaque tokens, CSRF tokens and nonces (in forms, meta tags, JSON and parameters), values under keys such as `requestId`, `timestamp`, `nonce` or `csrf_token`, and headers such as `Date`, `ETag`, `X-Request-Id` and `CF-Ray`. Add your own with `--ignore REGEX`, `--ignore-key KEY` (a name or a JSON path) and `--ignore-header NAME`, or switch the built-ins off with `--strict`. Each comparison ends in a verdict, **identical** (byte for byte), **equivalent** (only ignored values differ) or **different**, with the aspects that differ (status, headers, body, structure, timing) and a one-line summary.
+
+```sh
+oxytalon compare flows 41 42 43                       # 42 and 43 against 41; sends nothing
+oxytalon compare flows 41 42 --detail                 # every header, path, word and byte difference
+oxytalon compare identities --from-flow 41 --identity bob --identity guest --unauthenticated
+oxytalon compare identities --from-flow 57 --baseline-profile admin --identity user --repeat 5
+oxytalon compare files a.http b.http --ignore-key '$.meta.version'   # two raw responses; no project needed
+```
+
+`compare identities` sends the request as captured (or under `--baseline-profile`) and as each identity (session profiles; `--unauthenticated` strips the session, `Cookie` and `Authorization`), `--repeat` times each, records every exchange, and compares each identity's response with the baseline's. An identity whose reply is equivalent to the owner's has the owner's data; a different status or structure means the check was enforced. Over the API: `CompareFlows` and `CompareIdentities`; for agents, the MCP tools `compare_flows` (read-only) and `compare_identities` (one approval; the budget counts every send).
+
+In the desktop app, right-click flows in History and choose **Send to Comparer**: the **Comparer** tab collects them (the first is the baseline; ⬆ makes another one the baseline) or, under **Identities**, sends the request as the session profiles you tick and as unauthenticated. The report lists each response with its verdict, status, length, time and what differs; pick one to see the overview, the word diff (inline or side by side), the structure paths, the headers and the bytes.
+
 ### Fuzzer and race mode
 
 A fuzz job takes a base request (a replay session, a flow, or a raw request with a target), finds its insertion points, and sends one request per combination of payloads. Points are marked in the bytes (`§value§`; `--marker` changes the markers, `--marker '{{,}}'` for a pair) or found automatically (`--auto`: query, form and JSON values and cookies; `--auto=query,header` to choose, headers included). The marked value is the point's default. HTTP/1.x requests are sent byte for byte with only the payload changed (`--update-content-length` is opt-in); HTTP/2 requests go through the replay HTTP/2 path.
@@ -772,6 +797,7 @@ In the desktop app, right-click the lab's first flow and choose **Add host to wo
 | `crates/active` | The active scanner, no I/O: insertion points (query, path, form, JSON, XML, multipart, cookies, headers, names) with injection and re-encoding, the `ActiveRule` trait over a `Probe`, the scan policy, comparison, timing and canary helpers, and the rules (ZAP ports by way of brainproxy). The engine sends. |
 | `crates/crawl` | The crawler's decisions, no I/O: URL canonicalisation, link, form, `robots.txt` and sitemap extraction, the frontier and its limits. The engine fetches. |
 | `crates/sequencer` | Token randomness analysis, no I/O: character- and bit-level tests, FIPS 140-2, compression, sequences and duplicates, and token extraction from responses. The engine captures. |
+| `crates/compare` | The Comparer, no I/O: byte, word (Myers) and structure (JSON, XML, HTML paths) comparison of responses, dynamic values (timestamps, ids, tokens, CSRF tokens, dynamic headers) masked, verdicts and summaries. The engine loads and sends. |
 | `crates/import` | API import, no I/O: OpenAPI 3 and Swagger 2 (JSON or YAML) and HAR files turned into HTTP/1.1 requests with example values from the schema. The engine records them as flows. |
 | `crates/checks` | The Nuclei-format template engine, no I/O: parsing (serde-saphyr) with skip reasons, the DSL, matchers, extractors and request building; requests go out through a `Transport` the engine provides. Adapted from brainproxy. |
 | `crates/oast` | Out-of-band callbacks: the `Oast` trait, the interactsh client (registration, polling, RSA-OAEP and AES-CFB decryption) and the self-hosted HTTP listener. Talks to OAST servers directly, not through the scope-checked connector (they are not targets). |

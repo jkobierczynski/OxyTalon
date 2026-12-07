@@ -17,6 +17,7 @@ eframe.workspace = true
 egui.workspace = true
 oxytalon-api.workspace = true
 oxytalon-codec.workspace = true
+oxytalon-compare.workspace = true
 oxytalon-browser.workspace = true
 oxytalon-model.workspace = true
 oxytalon-sequencer.workspace = true
