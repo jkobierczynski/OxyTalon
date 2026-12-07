@@ -281,7 +281,9 @@ impl Engine {
             0 => DEFAULT_EXPORT_BODY,
             n => n.min(MAX_EXPORT_BODY),
         };
-        let items = self.organizer_items(&filter)?;
+        let mut items = self.organizer_items(&filter)?;
+        // A document reads in the order evidence was saved.
+        items.sort_by_key(|i| i.id);
         let mut out = Vec::with_capacity(items.len());
         for item in items {
             let note_log = self.organizer_item(item.id)?.notes;
@@ -405,7 +407,7 @@ fn markdown(d: &OrganizerExport) -> String {
     for (n, e) in d.items.iter().enumerate() {
         let i = &e.item;
         let _ = writeln!(s, "## {}. {}\n", n + 1, inline(&i.title));
-        let mut what = format!("{} {}", i.kind, i.id);
+        let mut what = format!("item {} · {}", i.id, i.kind);
         if let Some(f) = i.flow_id {
             let _ = write!(what, " · flow {f}");
         }

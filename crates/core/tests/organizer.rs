@@ -222,7 +222,9 @@ async fn organize_compare_export_and_delete() {
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["collection"]["name"], "orders idor");
     assert_eq!(v["items"].as_array().unwrap().len(), 2);
-    assert_eq!(v["items"][0]["note_log"].as_array().unwrap().len(), 2);
+    // In the order the evidence was saved.
+    assert_eq!(v["items"][0]["id"], a.item.id);
+    assert_eq!(v["items"][1]["note_log"].as_array().unwrap().len(), 2);
     assert!(
         v["items"][0]["response"]
             .as_str()

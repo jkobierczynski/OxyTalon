@@ -511,9 +511,10 @@ pub(crate) async fn organizer(
         OrganizerCmd::Note { id, text } => {
             let v = update(c, id, json!({ "note": text })).await?;
             out.ok(&v, || {
+                let n = v["notes"].as_u64().unwrap_or(0);
                 format!(
-                    "note added to item {id} ({} notes)",
-                    v["notes"].as_u64().unwrap_or(0)
+                    "note added to item {id} ({n} note{})",
+                    if n == 1 { "" } else { "s" }
                 )
             });
         }
