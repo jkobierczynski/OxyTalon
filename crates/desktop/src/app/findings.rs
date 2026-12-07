@@ -562,6 +562,13 @@ impl App {
                 {
                     self.logger_trace_finding(f.id);
                 }
+                if ui
+                    .link("Save to Organizer…")
+                    .on_hover_text("File this finding as evidence: a collection, tags, a note")
+                    .clicked()
+                {
+                    self.organizer_save_form(super::organizer::SaveTarget::Finding(f.id));
+                }
             });
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());

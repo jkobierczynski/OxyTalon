@@ -550,6 +550,17 @@ pub enum Reply {
     LogPage(u64, Box<serde_json::Value>),
     /// A Logger trace (request number, FlowTrace or FindingTrace as JSON).
     LogTrace(u64, Box<serde_json::Value>),
+    /// Organizer items (request number, OrganizerItem list as JSON).
+    OrgList(u64, Vec<serde_json::Value>),
+    /// Organizer collections, tags and linked values (OrganizerOverview).
+    OrgOverview(Box<serde_json::Value>),
+    /// One Organizer item with its note log (OrganizerItemDetail).
+    OrgItem(Box<serde_json::Value>),
+    /// An item was saved (OrganizerSaved) or changed (OrganizerItem), or a
+    /// collection or item changed or was deleted: what to say about it.
+    OrgChanged(String),
+    /// An item was saved from another view (OrganizerSaved).
+    OrgSaved(Box<serde_json::Value>),
     /// A managed browser exited (process id, how it ended or why waiting failed).
     BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
@@ -1607,6 +1618,135 @@ impl Backend {
         });
     }
 
+    /// Organizer items an OrganizerFilter (JSON) selects.
+    pub fn organizer_list(&self, seq: u64, filter: serde_json::Value) {
+        self.call("OrganizerList", move |mut c| async move {
+            let r = c
+                .organizer_list(pb::OrganizerListRequest {
+                    filter_json: filter.to_string(),
+                })
+                .await?
+                .into_inner();
+            let v: Vec<serde_json::Value> = serde_json::from_str(&r.json)
+                .map_err(|e| ApiError::local(format!("items: {e}")))?;
+            Ok(Reply::OrgList(seq, v))
+        });
+    }
+
+    pub fn organizer_overview(&self) {
+        self.call("OrganizerOverview", |mut c| async move {
+            let r = c
+                .organizer_overview(pb::OrganizerOverviewRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::OrgOverview(Box::new(org_json(&r.json, "overview")?)))
+        });
+    }
+
+    pub fn organizer_get(&self, id: i64) {
+        self.call("OrganizerGet", move |mut c| async move {
+            let r = c
+                .organizer_get(pb::OrganizerGetRequest { id })
+                .await?
+                .into_inner();
+            Ok(Reply::OrgItem(Box::new(org_json(&r.json, "item")?)))
+        });
+    }
+
+    /// Save a flow, finding or job result (NewOrganizerItem as JSON).
+    pub fn organizer_save(&self, item: serde_json::Value) {
+        self.call("OrganizerSave", move |mut c| async move {
+            let r = c
+                .organizer_save(pb::OrganizerSaveRequest {
+                    item_json: item.to_string(),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::OrgSaved(Box::new(org_json(&r.json, "saved")?)))
+        });
+    }
+
+    /// Change item `id` (OrganizerChange as JSON).
+    pub fn organizer_update(&self, id: i64, change: serde_json::Value) {
+        self.call("OrganizerUpdate", move |mut c| async move {
+            c.organizer_update(pb::OrganizerUpdateRequest {
+                id,
+                change_json: change.to_string(),
+            })
+            .await?;
+            Ok(Reply::OrgChanged(format!("Organizer item {id} changed")))
+        });
+    }
+
+    /// Change a collection (CollectionChange as JSON).
+    pub fn organizer_collection(&self, change: serde_json::Value) {
+        self.call("OrganizerCollection", move |mut c| async move {
+            let r = c
+                .organizer_collection(pb::OrganizerCollectionRequest {
+                    change_json: change.to_string(),
+                })
+                .await?
+                .into_inner();
+            let v = org_json(&r.json, "collection")?;
+            Ok(Reply::OrgChanged(format!(
+                "Organizer collection {} changed",
+                v["name"].as_str().unwrap_or("")
+            )))
+        });
+    }
+
+    /// Delete an item, or (with `collection`) a collection.
+    pub fn organizer_delete(&self, id: Option<i64>, collection: Option<String>) {
+        self.call("OrganizerDelete", move |mut c| async move {
+            let what = match (&id, &collection) {
+                (Some(id), _) => format!("Organizer item {id} deleted"),
+                (_, Some(n)) => format!("Organizer collection {n} deleted (its items stay)"),
+                _ => String::new(),
+            };
+            c.organizer_delete(pb::OrganizerDeleteRequest { id, collection })
+                .await?;
+            Ok(Reply::OrgChanged(what))
+        });
+    }
+
+    /// Compare the flows of items with the Comparer (the first is the baseline).
+    pub fn organizer_compare(&self, items: Vec<i64>) {
+        self.call("OrganizerCompare", move |mut c| async move {
+            let r = c
+                .organizer_compare(pb::OrganizerCompareRequest {
+                    items,
+                    options: None,
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::Compared(Box::new(compare_report(&r)?)))
+        });
+    }
+
+    /// Export what an ExportSpec (JSON) selects to `path`, a file on the
+    /// app's machine.
+    pub fn organizer_export(&self, spec: serde_json::Value, path: PathBuf) {
+        self.call("OrganizerExport", move |mut c| async move {
+            let r = c
+                .organizer_export(pb::OrganizerExportRequest {
+                    spec_json: spec.to_string(),
+                })
+                .await?
+                .into_inner();
+            let p = path.clone();
+            let content = r.content;
+            tokio::task::spawn_blocking(move || std::fs::write(&p, content))
+                .await
+                .map_err(|e| ApiError::local(e.to_string()))?
+                .map_err(|e| ApiError::local(format!("{}: {e}", path.display())))?;
+            Ok(Reply::Info(format!(
+                "exported {} Organizer item(s) to {}",
+                r.items,
+                path.display()
+            )))
+        });
+    }
+
     /// A page of the Logger timeline for `filter` (a TimelineFilter as
     /// JSON); `seq` comes back with the reply so stale pages can be dropped.
     pub fn logger_timeline(&self, seq: u64, filter: serde_json::Value) {
@@ -2444,6 +2584,10 @@ mod ws_base_tests {
         let messages = vec![msg("to_client", "text", "hello")];
         assert!(fuzz_ws_base_of_flow(49, &flow(), &messages).is_err());
     }
+}
+
+fn org_json(json: &str, what: &str) -> Result<serde_json::Value, ApiError> {
+    serde_json::from_str(json).map_err(|e| ApiError::local(format!("{what}: {e}")))
 }
 
 fn compare_report(r: &pb::CompareReply) -> Result<oxytalon_compare::Report, ApiError> {

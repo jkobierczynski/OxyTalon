@@ -1935,6 +1935,7 @@ impl App {
             .cloned();
         let Some(row) = row else { return };
         let mut open = None;
+        let mut save = None;
         ui.horizontal(|ui| {
             ui.strong(format!("Result {seq}"));
             ui.label(RichText::new(payload_text(&row)).monospace());
@@ -1958,6 +1959,14 @@ impl App {
                     );
                 }
             }
+            if let Some(job) = self.fuzzer.selected_job
+                && ui
+                    .small_button("Save to Organizer…")
+                    .on_hover_text("File this result as evidence: a collection, tags, a note")
+                    .clicked()
+            {
+                save = Some(super::organizer::SaveTarget::Result { job, seq });
+            }
             if ui.small_button("Close").clicked() {
                 self.fuzzer.selected_row = None;
             }
@@ -1974,6 +1983,9 @@ impl App {
                     f.flow_response.show(&mut cols[1]);
                 });
             }
+        }
+        if let Some(t) = save {
+            self.organizer_save_form(t);
         }
         if let Some(id) = open {
             self.view = View::History;

@@ -166,8 +166,16 @@ oxytalon organizer export "dvwa sqli" --max-body 65536 -o full.md</pre>
 <li><strong>Review.</strong> <code>oxytalon organizer list --collection "dvwa sqli"</code>; set what you wrote up to <code>done</code> with <code>organizer edit ITEM --status done</code>.</li>
 <li><strong>Export</strong> for your notes or the report appendix: <code>oxytalon organizer export "dvwa sqli" -o dvwa-sqli.md</code>.</li>
 </ol>
-<p>With an agent connected (<a href="agents.html">chapter 25</a>), ask it to file what it finds in the same collection with <code>organizer_save</code> and to note why. Its items and notes carry <code>agent:NAME</code>, so <code>oxytalon organizer show ITEM</code> tells you whose reasoning you are reading.</p>
-<p class="note"><strong>Desktop.</strong> The Organizer has no desktop view yet: use the CLI or an agent. A view with the item list, filters and "Save to Organizer" actions in History, Findings and the Fuzzer is planned next.</p>
+<p>With an agent connected (<a href="agents.html">chapter 25</a>), ask it to file what it finds in the same collection with <code>organizer_save</code> and to note why. Its items and notes carry <code>agent:NAME</code>, so <code>oxytalon organizer show ITEM</code> (or the item in the desktop Organizer) tells you whose reasoning you are reading.</p>
+<h2 id="org-desktop">23.9 In the desktop app</h2>
+<p>The <strong>Organizer</strong> tab has three parts.</p>
+<ul>
+<li><strong>Left:</strong> the collections, each with its item count. Create one with the field at the top; right-click one to add the marked items, rename it or delete it (its items stay). Below them, tags, identities, vulnerabilities and endpoints with their counts: click one to filter by it, again to clear.</li>
+<li><strong>Middle:</strong> the items the filters select, last changed first, with their highlight, kind, status, note count and tags. Filter by status, kind and text in the bar above; each active filter shows as a button that removes it. Tick items' checkboxes to mark them: <strong>Compare marked</strong> opens the Comparer on their responses (the first one marked is the baseline). <strong>Export</strong> writes what the filters select (a collection, or everything) to the file named, as Markdown or JSON, with or without the requests and responses.</li>
+<li><strong>Right:</strong> the selected item. Edit its title, click a status or a highlight colour, remove a tag, collection or link with its <strong>✕</strong>, add tags (Enter), add it to a collection, link an endpoint, identity, finding or vulnerability, and add notes. <strong>Open flow</strong>, <strong>Trace in Logger</strong> and <strong>Send to Replay</strong> act on what it saved; <strong>Delete item…</strong> asks first and leaves the flow, finding or result in the project.</li>
+</ul>
+<p><strong>Save to Organizer…</strong> files evidence from where you find it: History's right-click menu, a finding's detail (next to its evidence), a selected Fuzzer result and a Logger trace. A small form takes a collection (pick one with <strong>▾</strong> or type a new name), tags, a highlight and a note. Saving the same flow, finding or result again adds to its item.</p>
+<img src="screenshots/organizer.png" alt="The Organizer view: collections and tags on the left, the items of a collection, and the selected item with its tags, links and notes" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 
 <div class="pager"><a href="findings.html">← Findings &amp; imports</a><a href="logger.html">Next: Logger →</a></div>
 </main>
