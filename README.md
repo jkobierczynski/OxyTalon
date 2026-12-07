@@ -328,7 +328,7 @@ oxytalon diff 1234 1240 --request
 - HTTP/2 sessions (from HTTP/2 flows, or `--http-version 2`) hold the request in the capture format, `:method: POST` lines with pseudo-headers first, then a blank line and the body, and are sent with an HTTP/2 client. Header names are lower-cased and repeated names grouped, so HTTP/2 sends are not byte-exact.
 - `diff` compares heads and bodies line by line (Myers), with 3 lines of context per hunk. Bodies are decoded first (chunked framing and content codings undone, each body on its own, listed in the output); `--raw` compares the captured bytes. Binary bodies get a byte-level summary. `--json` gives hunks of `keep`, `add` and `remove` lines for other tools.
 
-In the desktop app's **Replay** view a session can hold several **versions** of its request, shown as tabs: try a variant without losing the original, and switch back. Each version has its own edit history (undo and redo). Versions live as long as the window does; every send is recorded as a flow whatever version it came from.
+In the desktop app's **Replay** view a session can hold several **versions** of its request, shown as tabs: try a variant without losing the original, and switch back. Each version has its own edit history (undo and redo). Versions live as long as the window does; every send is recorded as a flow whatever version it came from. Delete a version with **✕**, a right-click or a middle-click on its tab (the last one stays; numbers are not reused). In the session list, Ctrl+click and Shift+click mark several sessions; **Delete**, the Del key or a right-click deletes them after a confirmation (the flows they sent stay in History).
 
 ### API import (OpenAPI, Swagger, HAR, Postman, GraphQL)
 

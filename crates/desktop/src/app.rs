@@ -107,6 +107,55 @@ impl ReplayVersion {
     }
 }
 
+/// The label for a new version: one past the highest number in use, so a
+/// label is never reused after a delete.
+fn next_version_label(versions: &[ReplayVersion]) -> String {
+    let top = versions
+        .iter()
+        .filter_map(|v| v.label.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    (top + 1).to_string()
+}
+
+/// Remove version `k` (never the last one left). Returns the index of the
+/// active version afterwards, or `None` when nothing was removed.
+fn remove_version(versions: &mut Vec<ReplayVersion>, active: usize, k: usize) -> Option<usize> {
+    if versions.len() < 2 || k >= versions.len() {
+        return None;
+    }
+    versions.remove(k);
+    Some(if k < active || (k == active && active == versions.len()) {
+        active - 1
+    } else {
+        active
+    })
+}
+
+/// The sessions a click on `id` marks: a plain click marks only it,
+/// Ctrl (Cmd) toggles it, Shift adds the range from `anchor` in list order.
+fn mark_sessions(
+    marked: &mut std::collections::BTreeSet<i64>,
+    order: &[i64],
+    anchor: Option<i64>,
+    id: i64,
+    toggle: bool,
+    range: bool,
+) {
+    let pos = |x: i64| order.iter().position(|&o| o == x);
+    if range && let (Some(a), Some(b)) = (anchor.and_then(pos), pos(id)) {
+        let (lo, hi) = (a.min(b), a.max(b));
+        marked.extend(&order[lo..=hi]);
+    } else if toggle {
+        if !marked.remove(&id) {
+            marked.insert(id);
+        }
+    } else {
+        marked.clear();
+        marked.insert(id);
+    }
+}
+
 /// A view mode of a History detail pane. `Render` is response-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DetailMode {
@@ -328,6 +377,10 @@ pub struct App {
     /// client-side only.
     replay_versions: Vec<ReplayVersion>,
     replay_version: usize,
+    /// Sessions marked in the list (Ctrl/Shift+click) for deleting.
+    replay_marked: std::collections::BTreeSet<i64>,
+    /// Sessions waiting for the delete confirmation.
+    replay_confirm_delete: Option<Vec<i64>>,
     replay_update_cl: bool,
     replay_timeout_s: u32,
     replay_sending: bool,
@@ -426,6 +479,8 @@ impl App {
             replay_editor: ByteEditor::new("replay", false).with_decoder_button(),
             replay_versions: Vec::new(),
             replay_version: 0,
+            replay_marked: Default::default(),
+            replay_confirm_delete: None,
             replay_update_cl: true,
             replay_timeout_s: 30,
             replay_sending: false,
@@ -537,6 +592,8 @@ impl App {
         self.held_selected = None;
         self.held_item = None;
         self.sessions.clear();
+        self.replay_marked.clear();
+        self.replay_confirm_delete = None;
         self.replay_selected = None;
         self.replay = None;
         self.response_shown = None;
@@ -779,6 +836,7 @@ impl App {
                 self.log.info(format!("saved replay session {}", s.name));
             }
             Reply::ReplayDeleted(id) => {
+                self.replay_marked.remove(&id);
                 if self.replay_selected == Some(id) {
                     self.replay_selected = None;
                     self.replay = None;
@@ -1064,10 +1122,108 @@ impl App {
     /// Clone the current request into a new version tab and switch to it.
     fn replay_new_version(&mut self) {
         let bytes = self.replay_editor.bytes().to_vec();
-        let label = (self.replay_versions.len() + 1).to_string();
+        let label = next_version_label(&self.replay_versions);
         self.replay_versions.push(ReplayVersion::new(label, bytes));
         self.replay_switch_version(self.replay_versions.len() - 1);
     }
+    /// Delete version `k` of the request (in this window only). Deleting the
+    /// version being edited drops its unsaved edits and shows a neighbour.
+    fn replay_delete_version(&mut self, k: usize) {
+        let label = match self.replay_versions.get(k) {
+            Some(v) => v.label.clone(),
+            None => return,
+        };
+        let was_active = k == self.replay_version;
+        let Some(next) = remove_version(&mut self.replay_versions, self.replay_version, k) else {
+            return;
+        };
+        self.replay_version = next;
+        if was_active {
+            let restore = self.replay_versions[next].bytes.clone();
+            self.replay_editor.set(restore);
+        }
+        self.log.info(format!("deleted request version {label}"));
+    }
+
+    /// Ask to delete the marked sessions, or the selected one.
+    fn replay_ask_delete(&mut self) {
+        let mut ids: Vec<i64> = self.replay_marked.iter().copied().collect();
+        if ids.is_empty() {
+            ids.extend(self.replay_selected);
+        }
+        if !ids.is_empty() {
+            self.replay_confirm_delete = Some(ids);
+        }
+    }
+
+    /// The confirmation for deleting replay sessions, when asked.
+    fn replay_delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(ids) = self.replay_confirm_delete.clone() else {
+            return;
+        };
+        let names: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                self.sessions
+                    .iter()
+                    .find(|s| s.id == *id)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| format!("#{id}"))
+            })
+            .collect();
+        let mut decided = None;
+        let r = egui::Modal::new(egui::Id::unique("replay-delete")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.heading(if ids.len() == 1 {
+                "Delete replay session?".to_string()
+            } else {
+                format!("Delete {} replay sessions?", ids.len())
+            });
+            let mut shown = names.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+            if names.len() > 8 {
+                shown.push_str(&format!(" and {} more", names.len() - 8));
+            }
+            ui.label(RichText::new(shown).monospace());
+            ui.label(
+                RichText::new(if ids.len() == 1 {
+                    "The session, its saved request and its versions are deleted. \
+                     The flows it sent stay in History. This cannot be undone."
+                } else {
+                    "The sessions, their saved requests and their versions are deleted. \
+                     The flows they sent stay in History. This cannot be undone."
+                })
+                .weak(),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button(RichText::new("Delete").color(RED))
+                    .on_hover_text("Enter")
+                    .clicked()
+                    || ui.input(|i| i.key_pressed(Key::Enter))
+                {
+                    decided = Some(true);
+                }
+                if ui.button("Cancel").on_hover_text("Esc").clicked() {
+                    decided = Some(false);
+                }
+            });
+        });
+        if r.should_close() {
+            decided.get_or_insert(false);
+        }
+        match decided {
+            Some(true) => {
+                for id in ids {
+                    self.backend.delete_replay(id);
+                }
+                self.replay_confirm_delete = None;
+            }
+            Some(false) => self.replay_confirm_delete = None,
+            None => {}
+        }
+    }
+
     fn send_replay(&mut self) {
         let Some(id) = self.replay_selected else {
             return;
@@ -1197,6 +1353,13 @@ impl App {
             View::Replay => {
                 if pressed(cmd(Key::Enter)) {
                     self.send_replay();
+                }
+                // Delete, when no text field (the request editor) has focus.
+                if self.replay_confirm_delete.is_none()
+                    && ctx.memory(|m| m.focused().is_none())
+                    && ctx.input(|i| i.key_pressed(Key::Delete))
+                {
+                    self.replay_ask_delete();
                 }
                 if pressed(cmd(Key::S))
                     && let Some(id) = self.replay_selected
@@ -2521,8 +2684,33 @@ impl App {
                     {
                         self.backend.create_replay(id);
                     }
+                    let n = if self.replay_marked.is_empty() {
+                        usize::from(self.replay_selected.is_some())
+                    } else {
+                        self.replay_marked.len()
+                    };
+                    if ui
+                        .add_enabled(
+                            n > 0,
+                            egui::Button::new(if n > 1 {
+                                format!("Delete ({n})")
+                            } else {
+                                "Delete".into()
+                            }),
+                        )
+                        .on_hover_text(
+                            "Delete the marked sessions (Del). Ctrl+click marks more, \
+                             Shift+click a range; right-click a session for its menu.",
+                        )
+                        .clicked()
+                    {
+                        self.replay_ask_delete();
+                    }
                 });
                 let mut pick = None;
+                let mut ask_delete = None;
+                let (toggle, range) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+                let order: Vec<i64> = self.sessions.iter().map(|s| s.id).collect();
                 egui::ScrollArea::vertical()
                     .id_salt("sessions")
                     .max_height(ui.available_height() * 0.45)
@@ -2537,19 +2725,44 @@ impl App {
                                 "{}  {}://{}:{} · {} sends",
                                 s.name, t.scheme, t.host, t.port, s.send_count
                             );
-                            if ui
-                                .selectable_label(
-                                    Some(s.id) == self.replay_selected,
-                                    RichText::new(label).monospace(),
-                                )
-                                .clicked()
-                            {
+                            let marked = self.replay_marked.contains(&s.id)
+                                || (self.replay_marked.is_empty()
+                                    && Some(s.id) == self.replay_selected);
+                            let row = ui.selectable_label(marked, RichText::new(label).monospace());
+                            if row.clicked() {
                                 pick = Some(s.id);
                             }
+                            row.context_menu(|ui| {
+                                let many = marked && self.replay_marked.len() > 1;
+                                let text = if many {
+                                    format!("Delete {} marked sessions…", self.replay_marked.len())
+                                } else {
+                                    format!("Delete {}…", s.name)
+                                };
+                                if ui.button(RichText::new(text).color(RED)).clicked() {
+                                    ask_delete = Some(if many {
+                                        self.replay_marked.iter().copied().collect()
+                                    } else {
+                                        vec![s.id]
+                                    });
+                                    ui.close();
+                                }
+                            });
                         }
                     });
                 if let Some(id) = pick {
-                    self.select_session(id);
+                    let anchor = self.replay_selected;
+                    if self.replay_marked.is_empty() {
+                        self.replay_marked.extend(anchor);
+                    }
+                    mark_sessions(&mut self.replay_marked, &order, anchor, id, toggle, range);
+                    // Ctrl-clicking the open session off keeps it open.
+                    if !(toggle && !self.replay_marked.contains(&id)) {
+                        self.select_session(id);
+                    }
+                }
+                if let Some(ids) = ask_delete {
+                    self.replay_confirm_delete = Some(ids);
                 }
                 ui.separator();
                 ui.strong("Sends");
@@ -2702,8 +2915,12 @@ impl App {
                     },
                 );
             }
-            if ui.button("Delete session").clicked() {
-                self.backend.delete_replay(s.id);
+            if ui
+                .button("Delete session")
+                .on_hover_text("Delete this session (asks first; its sends stay in History)")
+                .clicked()
+            {
+                self.replay_confirm_delete = Some(vec![s.id]);
             }
         });
         let h = ui.available_height();
@@ -2740,6 +2957,8 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             let modified = self.replay_editor.is_modified();
             let mut switch = None;
+            let mut delete = None;
+            let can_delete = self.replay_versions.len() > 1;
             for (k, v) in self.replay_versions.iter().enumerate() {
                 let dirty = modified && k == self.replay_version;
                 let label = if dirty {
@@ -2752,13 +2971,32 @@ impl App {
                 } else {
                     "Switch to this version of the request"
                 };
-                if ui
+                let tab = ui
                     .selectable_label(k == self.replay_version, label)
-                    .on_hover_text(hovered)
-                    .clicked()
-                {
+                    .on_hover_text(format!(
+                        "{hovered}. Right-click or middle-click to delete it."
+                    ));
+                if tab.clicked() {
                     switch = Some(k);
                 }
+                if can_delete && tab.middle_clicked() {
+                    delete = Some(k);
+                }
+                tab.context_menu(|ui| {
+                    if ui
+                        .add_enabled(
+                            can_delete,
+                            egui::Button::new(
+                                RichText::new(format!("Delete version {}", v.label)).color(RED),
+                            ),
+                        )
+                        .on_disabled_hover_text("The only version cannot be deleted")
+                        .clicked()
+                    {
+                        delete = Some(k);
+                        ui.close();
+                    }
+                });
             }
             if ui
                 .button("+")
@@ -2770,7 +3008,17 @@ impl App {
             {
                 self.replay_new_version();
             }
-            if let Some(k) = switch {
+            if ui
+                .add_enabled(can_delete, egui::Button::new("✕"))
+                .on_hover_text("Delete this version (the others stay)")
+                .on_disabled_hover_text("The only version cannot be deleted")
+                .clicked()
+            {
+                delete = Some(self.replay_version);
+            }
+            if let Some(k) = delete {
+                self.replay_delete_version(k);
+            } else if let Some(k) = switch {
                 self.replay_switch_version(k);
             }
             ui.separator();
@@ -3314,6 +3562,7 @@ impl eframe::App for App {
         self.active_dialog(&ctx);
         self.access_dialog(&ctx);
         self.engagement_dialog(&ctx);
+        self.replay_delete_dialog(&ctx);
         if self.show_log {
             self.log_window(&ctx);
         }
@@ -3350,6 +3599,42 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn replay_versions_delete_and_relabel() {
+        let v = |l: &str| ReplayVersion::new(l.into(), l.as_bytes().to_vec());
+        let mut vs = vec![v("1"), v("2"), v("3")];
+        // Deleting before the active one shifts it; the active stays shown.
+        assert_eq!(remove_version(&mut vs, 2, 0), Some(1));
+        assert_eq!(vs[1].label, "3");
+        // Deleting the active last one moves to its left neighbour.
+        assert_eq!(remove_version(&mut vs, 1, 1), Some(0));
+        assert_eq!(vs.len(), 1);
+        // The only version stays.
+        assert_eq!(remove_version(&mut vs, 0, 0), None);
+        // Deleting the active one in the middle shows the next.
+        let mut vs = vec![v("1"), v("2"), v("3")];
+        assert_eq!(remove_version(&mut vs, 1, 1), Some(1));
+        assert_eq!(vs[1].label, "3");
+        // Labels are never reused.
+        assert_eq!(next_version_label(&vs), "4");
+    }
+
+    #[test]
+    fn sessions_are_marked_by_click_ctrl_and_shift() {
+        let order = [10, 11, 12, 13];
+        let mut m = std::collections::BTreeSet::new();
+        mark_sessions(&mut m, &order, None, 11, false, false);
+        assert_eq!(m.iter().copied().collect::<Vec<_>>(), [11]);
+        mark_sessions(&mut m, &order, Some(11), 13, true, false);
+        assert_eq!(m.iter().copied().collect::<Vec<_>>(), [11, 13]);
+        mark_sessions(&mut m, &order, Some(11), 13, true, false);
+        assert_eq!(m.iter().copied().collect::<Vec<_>>(), [11]);
+        mark_sessions(&mut m, &order, Some(10), 12, false, true);
+        assert_eq!(m.iter().copied().collect::<Vec<_>>(), [10, 11, 12]);
+        mark_sessions(&mut m, &order, Some(10), 13, false, false);
+        assert_eq!(m.iter().copied().collect::<Vec<_>>(), [13]);
+    }
 
     #[test]
     fn path_column_keeps_the_query() {
