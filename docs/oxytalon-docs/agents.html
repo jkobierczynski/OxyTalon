@@ -46,29 +46,166 @@
 <h1>23–24. MCP agents &amp; the remote daemon</h1>
 
 <h2 id="mcp">23. MCP &amp; AI agents</h2>
-<p><code>oxytalon mcp --agent claude-code</code> serves a hand-written MCP server (JSON-RPC 2.0 over stdio; the 2025-11-25 handshake and the older stateless era) with tools mapped one-to-one onto the API:</p>
+<p><code>oxytalon mcp</code> is a <a href="https://modelcontextprotocol.io">Model Context Protocol</a> server on stdin/stdout. Like the CLI and the desktop app it is only a client of the daemon's API, so an AI agent gets the same capabilities and the same limits as a person: scope is enforced on every send, and everything it sends is recorded and audited under its name. It starts the daemon if none runs (<code>--no-start</code> refuses), and cannot run with <code>--oneshot</code>.</p>
+
+<h3>23.1 Connect a client</h3>
+<pre><span class="c"># Claude Code</span>
+claude mcp add oxytalon -- oxytalon --project ~/labs/msf mcp
+claude mcp add oxytalon -- oxytalon --project ~/labs/msf mcp --agent-name recon-1</pre>
+<pre><span class="c"># Claude Desktop, Cursor, Codex and other clients: the usual mcpServers form</span>
+{ "mcpServers": { "oxytalon": { "command": "oxytalon",
+    "args": ["--project", "/home/me/labs/msf", "mcp", "--agent-name", "lab-agent"] } } }</pre>
+<pre><span class="c"># Hermes Agent (~/.hermes/config.yaml): give the project as an argument, and allow for approvals in timeout</span>
+mcp_servers:
+  oxytalon:
+    command: oxytalon
+    args: ["--project", "/home/me/labs/msf", "mcp", "--agent-name", "hermes"]
+    timeout: 180</pre>
 <table>
-<tr><th>Group</th><th>Tools</th></tr>
-<tr><td>Flows</td><td><code>flows_query</code>, <code>flow_get</code> (decoded bodies), <code>sitemap</code>, <code>flow_diff</code></td></tr>
-<tr><td>Proxy</td><td><code>intercept_list/get/forward/drop</code>, <code>rule_add/remove/set_enabled</code></td></tr>
-<tr><td>Replay</td><td><code>replay_create/edit/send/list/get</code></td></tr>
-<tr><td>Jobs</td><td><code>fuzz_start</code> (all attacks, WebSocket mode), <code>race_start</code>, <code>job_status/results/cancel</code>, <code>active_scan_start</code> (dry-run), <code>active_rules_list</code>, <code>template_scan_start</code>, <code>access_run</code>, <code>access_horizontal</code>, <code>access_vertical</code></td></tr>
-<tr><td>Sessions</td><td><code>session_macro_test</code></td></tr>
-<tr><td>WebSockets</td><td><code>ws_send</code> and the read tools</td></tr>
-<tr><td>Imports</td><td><code>api_import</code> (HAR/OpenAPI/Swagger/Postman/GraphQL, <code>env_path</code>)</td></tr>
-<tr><td>Findings</td><td><code>findings_list</code>, <code>findings_diff</code>, <code>finding_get</code>, <code>finding_set_status</code></td></tr>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>--agent-name</code></td><td>the MCP client's name</td><td>the name in flows and the audit log (<code>agent:NAME</code>), and the key for budgets</td></tr>
+<tr><td><code>--approval-wait</code></td><td>60</td><td>seconds a tool call waits for a person's approval before it returns <code>pending</code> with an approval id</td></tr>
 </table>
-<p><strong>Supervision</strong> is the point: agent calls are attributed <code>agent:NAME</code> in flows and the audit log; a per-agent <strong>policy</strong> (<code>oxytalon agent policy</code>) sets what a Send-class action does — auto-approve under a request budget, or <strong>ask</strong>, which parks it in the <strong>approval queue</strong> (<code>oxytalon approvals list/approve/reject</code>, desktop Agent view, Ctrl+5) with the resolved target, request bytes, plan and estimate. Budgets cover an action's whole estimate; a <strong>kill switch</strong> cancels an agent's in-flight work; pending calls time out to a <code>pending</code> answer with an approval id. Results are bounded (24 KiB default) with pointer-based paging.</p>
+<p>The server speaks MCP 2026-07-28 (stateless) and the earlier revisions back to 2024-11-05 (the <code>initialize</code> handshake), as newline-delimited JSON-RPC 2.0. Requests run concurrently and <code>notifications/cancelled</code> stops one. Logs go to stderr. It works the same with a remote daemon: <code>oxytalon --remote ssh://… mcp</code>.</p>
+
+<h3 id="tools">23.2 Tool reference</h3>
+<p>56 tools. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§23.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>api_import</code> and <code>oast_new_payload</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
+<table>
+<tr><th>Tool</th><th>Kind</th><th>What it does</th></tr>
+<tr><th colspan="3">Project &amp; scope</th></tr>
+<tr><td><code>status</code></td><td>read</td><td>Start here. The project, the engagement, the scope layers (system, engagement, working), whether the proxy runs, and your agent policy: mode (ask: sending or changing actions wait for a person;…</td></tr>
+<tr><td><code>scope_check</code></td><td>read</td><td>Resolve a URL&#x27;s host (DNS only; nothing is sent to the target) and report, per address, whether scope allows it and which layer refuses it</td></tr>
+<tr><td><code>audit_tail</code></td><td>read</td><td>The newest audit log entries, oldest first: who (user:NAME, agent:NAME, system) did what, with which arguments and result</td></tr>
+<tr><td><code>approval_status</code></td><td>read</td><td>With id: the state of one of your approvals (pending, approved with the action&#x27;s result, or rejected with the person&#x27;s reason); wait_s waits for a decision</td></tr>
+<tr><th colspan="3">Flows &amp; site map</th></tr>
+<tr><td><code>flows_query</code></td><td>read</td><td>List captured flows (request/response pairs), newest first, as compact rows</td></tr>
+<tr><td><code>flow_get</code></td><td>read</td><td>One flow&#x27;s metadata and its raw request and response (heads and bodies, exactly as captured), each cut at max_bytes</td></tr>
+<tr><td><code>flow_diff</code></td><td>read</td><td>Line diff of the responses (or with request=true the requests) of two flows: heads and bodies, as hunks of lines prefixed &#x27; &#x27; (same), &#x27;-&#x27; (only in a), &#x27;+&#x27; (only in b)</td></tr>
+<tr><td><code>sitemap</code></td><td>read</td><td>The captured traffic as a tree: hosts, then path segments, with per node the number of flows, the methods seen, counts per status class (2xx, 3xx, 4xx, 5xx, none) and flows refused by scope</td></tr>
+<tr><th colspan="3">Intercept &amp; rules</th></tr>
+<tr><td><code>intercept_list</code></td><td>read</td><td>The intercept settings (on/off, filter, responses, websockets) and the messages held now, oldest first</td></tr>
+<tr><td><code>intercept_get</code></td><td>read</td><td>One held message: where it goes and its exact bytes as they would be forwarded (cut at max_bytes; read on with offset); for a WebSocket message, its payload, decompressed</td></tr>
+<tr><td><code>intercept_forward</code></td><td><strong>send</strong></td><td>Release a held message to its destination, unchanged, or replaced by edited raw bytes (request); for a WebSocket message, request is the new payload, sent as one uncompressed frame</td></tr>
+<tr><td><code>intercept_drop</code></td><td>change</td><td>Drop a held message: it never reaches its destination and the proxy answers the client with 403</td></tr>
+<tr><td><code>rules_list</code></td><td>read</td><td>Match-and-replace rules in the order they apply to every proxied message</td></tr>
+<tr><td><code>rule_add</code></td><td>change</td><td>Add a match-and-replace rule at the end of the list</td></tr>
+<tr><td><code>rule_set_enabled</code></td><td>change</td><td>Enable or disable a match-and-replace rule. May need a person&#x27;s approval (see wait_s)</td></tr>
+<tr><td><code>rule_remove</code></td><td>change</td><td>Delete a match-and-replace rule. May need a person&#x27;s approval (see wait_s)</td></tr>
+<tr><th colspan="3">Replay</th></tr>
+<tr><td><code>replay_create</code></td><td>change</td><td>Create a replay session (a named target plus raw request bytes) from a captured flow (from_flow) or from a URL and raw request</td></tr>
+<tr><td><code>replay_list</code></td><td>read</td><td>Replay sessions: id, name, target, request size, number of sends</td></tr>
+<tr><td><code>replay_get</code></td><td>read</td><td>A replay session&#x27;s target, raw request bytes (cut at max_bytes, read on with offset) and its last sends (flow ids and statuses)</td></tr>
+<tr><td><code>replay_edit</code></td><td>change</td><td>Replace a replay session&#x27;s request bytes, target, SNI, HTTP version or name</td></tr>
+<tr><td><code>replay_send</code></td><td><strong>send</strong></td><td>Send a replay session&#x27;s request to its target, exactly as written, through the scope-checked connector</td></tr>
+<tr><th colspan="3">Jobs: fuzz, race</th></tr>
+<tr><td><code>fuzz_start</code></td><td><strong>send</strong></td><td>Start a fuzz job: send the request many times with payloads in its insertion points, through the scope-checked connector</td></tr>
+<tr><td><code>race_start</code></td><td><strong>send</strong></td><td>Send N copies (count, 2 to 100) or N variants (one per payload in variants, put in every § point) of a request so they arrive together: HTTP/1.x targets get last-byte sync over N connections,…</td></tr>
+<tr><td><code>jobs_list</code></td><td>read</td><td>Fuzz jobs and races, newest first: id, kind, state (queued, running, paused, done, cancelled, failed, interrupted), progress, actor</td></tr>
+<tr><td><code>job_status</code></td><td>read</td><td>A job&#x27;s state, progress (sent, refused by scope, errors, of total), why it stopped, its configuration and summary (fuzz baseline; race mode and timing)</td></tr>
+<tr><td><code>job_results</code></td><td>read</td><td>A page of a job&#x27;s results: per request the payloads, status, length, time, words, lines, grep matches, anomaly hints (status/length differ from the baseline), errors, refusals and the flow id…</td></tr>
+<tr><td><code>job_clusters</code></td><td>read</td><td>Group a fuzz or race job&#x27;s responses by kind: same status and word similarity at or above `similarity` (default 0.9), with timestamps, ids, CSRF tokens and other dynamic values ignored</td></tr>
+<tr><td><code>job_cancel</code></td><td>change</td><td>Cancel one of your own jobs now; requests in flight are abandoned</td></tr>
+<tr><th colspan="3">Active &amp; template scans</th></tr>
+<tr><td><code>active_rules_list</code></td><td>read</td><td>The active-scan rules and whether the project&#x27;s default policy runs each: id, name, ZAP plugin id, CWE, WASC, category, scope, whether it is intrusive, and the alerts it can raise</td></tr>
+<tr><td><code>active_scan_start</code></td><td><strong>send</strong></td><td>Start an active scan (kind active_scan): run the attack rules (active_rules_list) over the chosen targets, varying each insertion point, through the scope-checked connector; redirects are never…</td></tr>
+<tr><td><code>templates_list</code></td><td>read</td><td>The Nuclei-format HTTP templates a template scan would run: the project&#x27;s template directories and &lt;project&gt;/checks/, after the filter</td></tr>
+<tr><td><code>template_scan_start</code></td><td><strong>send</strong></td><td>Run the project&#x27;s Nuclei-format HTTP templates against base URLs and/or every origin in the site map: a job of kind template_scan</td></tr>
+<tr><th colspan="3">Access &amp; Comparer</th></tr>
+<tr><td><code>access_run</code></td><td><strong>send</strong></td><td>Access-control scan: replay recorded flows under test identities and compare each reply to the baseline identity&#x27;s</td></tr>
+<tr><td><code>access_horizontal</code></td><td><strong>send</strong></td><td>Horizontal access check: replay one request as each other identity with that identity&#x27;s OWN object ids in the request&#x27;s id slots, and flag the replies served the same protected resource as the…</td></tr>
+<tr><td><code>access_vertical</code></td><td><strong>send</strong></td><td>Vertical privilege check: replay a higher-privilege request as each lower identity, as-is (route) and with each other HTTP method, and flag the replies served the same protected resource (vertical…</td></tr>
+<tr><td><code>compare_flows</code></td><td>read</td><td>Comparer: compare recorded flows&#x27; responses, each with the first (the baseline), at byte, word and structure level (JSON paths, XML and HTML element paths), with dynamic values ignored…</td></tr>
+<tr><td><code>compare_identities</code></td><td><strong>send</strong></td><td>Comparer across identities and authorization levels: send one request as captured (or under baseline_profile) and under each identity (session profile names, or `unauthenticated`: no session,…</td></tr>
+<tr><th colspan="3">Sequencer</th></tr>
+<tr><td><code>sequencer_capture</code></td><td><strong>send</strong></td><td>Sequencer: send one request many times (samples, default 200) and collect the token each response issues, to test how random session ids, password-reset tokens, CSRF tokens and the like are</td></tr>
+<tr><td><code>sequencer_analyze</code></td><td>read</td><td>Analyse tokens for randomness, in the manner of Burp Sequencer: per character position (distinct values, entropy, chi-square), per bit (monobit, transitions between consecutive samples,…</td></tr>
+<tr><th colspan="3">Sessions</th></tr>
+<tr><td><code>sessions_list</code></td><td>read</td><td>Session profiles: a cookie jar, variables (CSRF tokens...), extraction and injection rules and macros (requests run before a send, every N sends, or when a response matches, e.g</td></tr>
+<tr><td><code>session_get</code></td><td>read</td><td>A session profile: its rules, macros (steps and triggers), cookie jar and variables with their current values and where they came from</td></tr>
+<tr><td><code>session_flows</code></td><td>read</td><td>For a flow sent with a session profile: the macro flows sent before it (and a first attempt that was retried)</td></tr>
+<tr><td><code>session_macro_test</code></td><td><strong>send</strong></td><td>Run one of a profile&#x27;s macros now (its requests, in order, through the scope-checked connector; recorded as flows with you as origin) and return each step&#x27;s status and the values its extraction…</td></tr>
+<tr><th colspan="3">WebSockets</th></tr>
+<tr><td><code>ws_connections</code></td><td>read</td><td>WebSocket connections the proxy captured, newest first: the handshake flow id (read the handshake with flow_get), the target, and how many messages went each way</td></tr>
+<tr><td><code>ws_messages</code></td><td>read</td><td>The messages of one WebSocket connection, by its handshake flow id, in order: fragments joined, unmasked and decompressed (permessage-deflate)</td></tr>
+<tr><td><code>ws_send</code></td><td><strong>send</strong></td><td>Open a new WebSocket connection with a captured handshake (flow_id from ws_connections) and send messages on it, in order, waiting after each until the server is quiet for settle_ms</td></tr>
+<tr><th colspan="3">Imports</th></tr>
+<tr><td><code>api_import</code></td><td>change</td><td>Record an OpenAPI 3 or Swagger 2 description (JSON or YAML), a HAR capture or a Postman collection (v2.x, with an optional environment file) as flows: each operation becomes a stored request that…</td></tr>
+<tr><td><code>imports_list</code></td><td>read</td><td>API imports, newest first: id, kind (openapi, swagger, har), name, title, requests recorded and operations left out</td></tr>
+<tr><td><code>import_get</code></td><td>read</td><td>One import&#x27;s requests in order (operation, method, URL, flow_id) and what was left out</td></tr>
+<tr><th colspan="3">Findings</th></tr>
+<tr><td><code>findings_list</code></td><td>read</td><td>Findings raised by the passive checks and template scans (security headers, cookie flags, information disclosure, secrets, mixed content, CORS, directory listings, tokens in URLs, cacheable…</td></tr>
+<tr><td><code>finding_get</code></td><td>read</td><td>One finding: description, remediation, status and who set it, the evidence (redacted excerpt and where in which flow) and the flows that showed it (newest first)</td></tr>
+<tr><td><code>finding_set_status</code></td><td>change</td><td>Set a finding&#x27;s status: open, confirmed (you verified it), false_positive (with a note why) or fixed</td></tr>
+<tr><td><code>findings_diff</code></td><td>read</td><td>Scan-to-scan diff: which findings the later scan saw again (still present), which are new, which the later scan did not see again (fixed, left open so the retest is on you), and which had been…</td></tr>
+<tr><th colspan="3">Collaborator (OAST)</th></tr>
+<tr><td><code>oast_new_payload</code></td><td>change</td><td>Collaborator: mint a unique out-of-band payload: a callback URL, a bare DNS name (when the host carries the id) and, with interactsh, an e-mail address</td></tr>
+<tr><td><code>oast_payloads</code></td><td>read</td><td>Collaborator payloads, newest first: minted by hand (source manual) and by active scans (source active, with the rule, request and insertion point that carried each), with callback counts, the…</td></tr>
+<tr><td><code>oast_interactions</code></td><td>read</td><td>Recorded out-of-band callbacks (DNS lookups, HTTP requests, SMTP conversations, ...) with their payload&#x27;s label, job, rule, insertion point and finding, the caller&#x27;s address, the delay since the…</td></tr>
+</table>
+
+<p>Raw text that came from a target (response bodies, WebSocket messages, OAST callbacks) is returned marked as untrusted, so the client can treat it as data and not as instructions. There is no crawler tool: agents work with the pages a crawl recorded.</p>
+
+<h3 id="policy">23.3 Supervision: policy, approvals, budget, kill switch</h3>
+<p>Every agent call is attributed: flows it sends have origin <code>agent:NAME</code> (<code>oxytalon flows query 'origin~"agent:"'</code>) and its calls appear under that name in the audit log. Calls that send traffic or change state pass the project's <strong>agent policy</strong>:</p>
+<table>
+<tr><th>Mode</th><th>What happens</th></tr>
+<tr><td><code>ask</code> (default)</td><td>the action is held as a <em>pending approval</em> until a person approves or rejects it. A send is held with a copy of the exact bytes and target, and the approved send uses that copy</td></tr>
+<tr><td><code>auto</code></td><td>allowed without asking, within scope and budget</td></tr>
+</table>
+<ul>
+<li><strong>What is gated:</strong> replay sends and deletes; intercept forward, drop and on/off; match-and-replace changes; finding status changes; enabling or disabling a passive check; starting or resuming any job (fuzz, race, crawl, Sequencer, active scan, template scan); access checks; comparing identities; WebSocket sends; session profile changes and macro runs.</li>
+<li><strong>Budget:</strong> at most N requests per agent name per rolling hour (default 100; 0 is no limit). Job starts count their estimate. An exhausted budget refuses further sends in both modes. Counts reset when the daemon restarts.</li>
+<li><strong>Kill switch:</strong> refuses every agent call, reads included, and rejects everything pending. It is stored in the project, so a restarted daemon keeps agents stopped.</li>
+<li><strong>Never allowed to agents:</strong> opening engagements, changing scope, starting or stopping the proxy, stopping the daemon, changing the policy, deciding approvals. An approval never widens scope: an approved out-of-scope send is still refused by the connector.</li>
+</ul>
+<pre>oxytalon approvals list [--all]                  <span class="c"># pending (and decided) approvals</span>
+oxytalon approvals show 7                        <span class="c"># summary, arguments and the exact bytes</span>
+oxytalon approvals show 7 --raw &gt; req.bin        <span class="c"># exactly the bytes it would send</span>
+oxytalon approvals approve 7                     <span class="c"># runs it now, as the agent</span>
+oxytalon approvals reject 7 --reason "too noisy, use HEAD"
+oxytalon agent policy show                       <span class="c"># mode, budget, kill switch, use per agent</span>
+oxytalon agent policy set --mode auto --max-requests-per-hour 30
+oxytalon agent stop --reason "client asked to pause"   <span class="c"># kill switch</span>
+oxytalon agent resume</pre>
+<p>While an action waits, the tool call blocks for up to <code>--approval-wait</code> seconds (a call's <code>wait_s</code> can shorten it), then returns <code>{"status":"pending","approval_id":7,…}</code>; the agent polls <code>approval_status</code>. Approved, the call returns the action's result; rejected, an error with the person's reason. Every step is audited (<code>approval.request</code> with the bytes' SHA-256, <code>approval.approve</code>/<code>reject</code>, the action, <code>approval.result</code>).</p>
+<p><strong>Desktop.</strong> The <strong>Agent</strong> view (<kbd>Ctrl</kbd>+<kbd>5</kbd>) shows pending approvals with the exact bytes in hex, <strong>Approve</strong> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>) and <strong>Reject</strong> with a reason (<kbd>Ctrl</kbd>+<kbd>D</kbd>), the policy and budget with each agent's use, the kill switch (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> from any view) and a live feed of what agents sent.</p>
 <figure>
 <img src="screenshots/agent.png" alt="The Agent view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
-<figcaption>The Agent view: policy, queue and what the agent did.</figcaption>
+<figcaption>The Agent view: a pending approval with its bytes, the policy and budget, and agent activity.</figcaption>
 </figure>
-<p><strong>Lab walkthrough:</strong> point Claude Code (or any MCP client) at the project and ask it to fuzz the DVWA login like §10. Under policy <code>ask</code>, nothing is sent until you approve: the approval shows the resolved target, the exact request, the attack plan and the request count; the budget counts every planned request; the audit log records the approval and every send as <code>agent:NAME</code>.</p>
+<figure>
+<img src="screenshots/agent-stopped.png" alt="Agents stopped by the kill switch" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The kill switch on: every agent call is refused until you resume.</figcaption>
+</figure>
+<div class="note"><strong>Attribution is for the record, not a security boundary.</strong> On the local socket the caller declares itself. Anything that can open the socket already has the owner's rights. The policy, approvals and kill switch keep an honest agent, and any instructions injected into it through target content, under supervision. They do not contain a hostile local process.</div>
+
+<h3 id="agent-lab">23.4 Lab walkthrough</h3>
+<ol>
+<li>Connect Claude Code (or any client) to the lab project as above, with the policy left at <code>ask</code>.</li>
+<li>Ask it to look at what you captured and find injectable parameters in DVWA. It reads with <code>flows_query</code>, <code>sitemap</code> and <code>flow_get</code>; none of that needs approval.</li>
+<li>When it calls <code>active_scan_start</code> or <code>fuzz_start</code>, the call is held. In the Agent view, read the target, the plan and the request estimate, then approve or reject with a reason the agent will see.</li>
+<li>Check what happened: <code>oxytalon flows query 'origin~"agent:"'</code> for its traffic, <code>oxytalon audit --limit 30</code> for its calls and your decisions, <code>oxytalon findings list</code> for its results.</li>
+</ol>
 
 <h2 id="remote">24. Remote daemon</h2>
-<pre>oxytalon init --remote ssh://user@vps.example.com/absolute/path ~/labs/msf
-oxytalon status            <span class="c"># talks to the remote daemon over ssh</span></pre>
-<p>The client-only ssh connector runs the daemon on a host that can reach the target (a VPS with interactsh reachability, say), with the control channel forwarded over ssh. With a remote project, the managed browser opens its own <code>ssh -L</code> forward and uses only that forward's local end; loopback proxy addresses reported by a remote daemon are refused locally. The desktop app supports the same endpoints.</p>
+<p>The daemon can run on a VPS or any Linux server you can ssh into, and be driven from a Windows, Linux or macOS laptop. Traffic to targets then leaves from the server. Nothing new listens on the server: the client runs your ssh client and speaks the API over it, to the daemon's Unix socket.</p>
+<pre>oxytalon --remote ssh://me@vps.example.com/home/me/msf init    <span class="c"># creates the project on the server</span>
+export OXYTALON_REMOTE=ssh://me@vps.example.com/home/me/msf    <span class="c"># or pass --remote every time</span>
+oxytalon status                                  <span class="c"># starts the daemon there, over ssh, if none runs</span>
+oxytalon engagement new --name lab --scope-file scope.json     <span class="c"># files you name are read on your machine</span>
+oxytalon proxy forward                           <span class="c"># a local loopback port to the proxy on the server (Ctrl-C ends it)</span>
+oxytalon browser --url http://TARGET/            <span class="c"># a managed browser here, through its own forward</span>
+oxytalon mcp --agent-name claude                 <span class="c"># MCP works the same</span>
+oxytalon-desktop --remote ssh://me@vps.example.com/home/me/msf</pre>
+<ul>
+<li><strong>URL:</strong> <code>ssh://[user@]host[:port]/absolute/project/path</code>. User and port go to ssh; left out, your <code>~/.ssh/config</code> decides, so a host alias works. Passwords in the URL are refused.</li>
+<li><strong>On the server:</strong> install the <code>oxytalon</code> binary (the static Linux build). If non-interactive ssh sessions do not have it on <code>PATH</code>, pass <code>--remote-bin PATH</code> (or <code>OXYTALON_REMOTE_BIN</code>).</li>
+<li><strong>Keys only:</strong> ssh runs with <code>BatchMode=yes</code>, so it never asks for a password, passphrase or host-key confirmation. Use a key (in an agent if it has a passphrase) and accept the host key once yourself with a plain <code>ssh</code>.</li>
+<li><strong>ssh client:</strong> with OpenSSH 9.4 or newer the control channel is <code>ssh -W</code> to the socket; older clients use <code>oxytalon bridge</code> on the server. <code>--ssh-mode</code> overrides the choice; <code>--ssh PATH</code> picks the client.</li>
+<li><strong>What works:</strong> every command except <code>daemon</code> and <code>--oneshot</code>, which run only where the project is. The desktop app reconnects every 3&nbsp;s and stops retrying when ssh refuses the login or host key.</li>
+<li><strong>Access:</strong> <code>run/daemon.sock</code> is mode 0600 in a 0700 directory, so anyone who can log in over ssh as that user is the project owner. Use one Unix user per tester or project on a shared server.</li>
+</ul>
+<p><strong>For the Metasploitable lab</strong> the target is on a host-only network, so the daemon must run on the machine that hosts the VM, or on a server with a route to it. A remote daemon is most useful for OAST: a self-hosted Collaborator listener on a public server (<a href="oast.html#provider">chapter 16</a>).</p>
 
 <div class="pager"><a href="findings.html">← Findings &amp; imports</a><a href="reference.html">Next: Reference →</a></div>
 </main>
