@@ -44,31 +44,97 @@
 <p class="tag">worked examples against Metasploitable&nbsp;2</p>
 
 <h2 id="intro">1. What OxyTalon is</h2>
-<p>OxyTalon is a <strong>policy-governed web security testing platform</strong> in the Burp&nbsp;Suite tradition: an intercepting proxy, a flow history, request replay and fuzzing, an active scanner with 61 ported ZAP-attack rules, passive checks, Nuclei-format template scans, a crawler, WebSocket tooling, and an access-control <em>identity matrix</em> — plus something Burp does not have: a first-class <strong>AI-agent surface</strong>. Every capability exists once behind a gRPC API and is exposed identically to three clients: a desktop GUI, a CLI, and an MCP server for AI agents (Claude Code, Hermes, …). Agents work under the same scope, budgets, approval queue and audit trail as people.</p>
-<p>Everything in this documentation is demonstrated against <strong>Metasploitable&nbsp;2</strong>, the intentionally vulnerable Linux VM, assumed at <code>192.168.56.101</code> on a host-only network (adjust the address to your lab). Its web stack gives us DVWA, Mutillidae, TWiki, phpMyAdmin and a WebDAV share on Apache, plus Tomcat on port 8180 — enough to exercise every OxyTalon feature end to end. The two things Metasploitable lacks (WebSocket services and a GraphQL endpoint) are marked where they come up, with the workflow shown against a local lab origin instead.</p>
-<div class="note warn"><strong>Authorisation.</strong> OxyTalon is a testing tool: it finds and demonstrates web vulnerabilities. It sends real requests — including attack payloads — to the targets in scope. Only ever point it at systems you are authorised to test, and keep the scope as narrow as the work allows. The scope engine in §2 is designed to make staying inside that authorisation the path of least resistance.</div>
+<p>OxyTalon is a <strong>policy-governed web security testing platform</strong> in the tradition of Burp&nbsp;Suite, Caido and OWASP&nbsp;ZAP, written in Rust. It gives you an intercepting proxy, a searchable flow history, request replay and fuzzing, an active scanner with 61 rules ported from ZAP's attack rules, 64 passive checks, Nuclei-format template scans, a crawler, WebSocket tooling, access-control checks, a token Sequencer, a response Comparer and an out-of-band Collaborator. It also has something Burp does not: a first-class <strong>AI-agent surface</strong>.</p>
+<p>Every capability exists once, behind one gRPC API, and is exposed the same way to three clients: the desktop app, the command line and an MCP server for AI agents (Claude Code, Claude Desktop, Cursor, Codex, Hermes, ...). Nothing a person can do is unavailable to a script or an agent, and nothing an agent does bypasses the limits a person sees: agents work under the same scope, the same budgets, an approval queue and the same audit trail.</p>
+
+<h3 id="tools">1.1 The tools at a glance</h3>
+<table>
+<tr><th>Tool</th><th>What it does</th><th>Burp equivalent</th><th>Chapter</th></tr>
+<tr><td>Proxy and History</td><td>HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port; HTTP/1.1 and HTTP/2; every exchange stored and searchable</td><td>Proxy, HTTP history</td><td><a href="proxy.html">5–6</a></td></tr>
+<tr><td>Site map</td><td>Hosts and path segments built from recorded flows, with counts, methods, status classes and scope refusals</td><td>Target → Site map</td><td><a href="proxy.html#history">6</a></td></tr>
+<tr><td>Intercept, Match &amp; replace</td><td>Hold requests, responses and WebSocket messages; edit, forward or drop; rewrite rules applied to every proxied message</td><td>Intercept, Match and replace</td><td><a href="proxy.html#intercept">7</a></td></tr>
+<tr><td>Decoder</td><td>Chains of URL, base64, hex, HTML, JS, gzip/deflate/brotli/zstd, JWT, hashes; smart decode</td><td>Decoder</td><td><a href="proxy.html#decoder">8</a></td></tr>
+<tr><td>Replay and Diff</td><td>Resend a request byte for byte, edit it, keep versions; diff two exchanges</td><td>Repeater, Comparer (lines)</td><td><a href="replay.html">9</a></td></tr>
+<tr><td>Fuzzer</td><td>Sniper, battering ram, pitchfork, cluster bomb; payload sets and processors; grep; response clustering</td><td>Intruder</td><td><a href="replay.html#fuzz">10</a></td></tr>
+<tr><td>Race mode</td><td>N copies released together: HTTP/1.x last-byte sync, HTTP/2 single packet</td><td>Repeater group send</td><td><a href="replay.html#race">11</a></td></tr>
+<tr><td>Active scanner</td><td>61 attack rules (SQLi, XSS, command injection, SSTI, XXE, SSRF, ...) with policies and intrusive opt-in</td><td>Scanner (active)</td><td><a href="scanning.html">12</a></td></tr>
+<tr><td>Passive checks, findings, reports</td><td>64 checks on every stored flow; de-duplicated findings; HTML, Markdown, JSON, SARIF reports; scan-to-scan diff</td><td>Scanner (passive), Issues</td><td><a href="scanning.html#passive">13</a>, <a href="findings.html">18</a></td></tr>
+<tr><td>Templates</td><td>Nuclei-format HTTP templates from directories you choose</td><td>BApps / extensions</td><td><a href="scanning.html#templates">14</a></td></tr>
+<tr><td>Crawler</td><td>Static crawl from seeds: links, forms, robots.txt, sitemap.xml</td><td>Crawler</td><td><a href="scanning.html#crawl">15</a></td></tr>
+<tr><td>WebSockets</td><td>Capture, intercept, replay on a new connection, fuzz one message</td><td>WebSockets history, Repeater</td><td><a href="websockets.html">16</a></td></tr>
+<tr><td>Access control</td><td>Replay as other identities; horizontal IDOR; vertical privilege checks</td><td>Autorize-style extensions</td><td><a href="access.html">17</a></td></tr>
+<tr><td>Sessions</td><td>Cookie jar, CSRF token extraction and injection, login macros</td><td>Session handling rules, macros</td><td><a href="access.html">17.1</a></td></tr>
+<tr><td>API import</td><td>OpenAPI 3, Swagger 2, HAR, Postman, GraphQL introspection as stored requests</td><td>OpenAPI parser extension</td><td><a href="findings.html#import">19</a></td></tr>
+<tr><td>Sequencer</td><td>Capture tokens and rate their randomness (character and bit tests, FIPS 140-2)</td><td>Sequencer</td><td>README</td></tr>
+<tr><td>Comparer</td><td>Word and structure comparison with dynamic values ignored, across flows and identities</td><td>Comparer</td><td>README</td></tr>
+<tr><td>Collaborator (OAST)</td><td>Out-of-band payloads and their DNS, HTTP and SMTP callbacks; interactsh or self-hosted</td><td>Collaborator</td><td>README</td></tr>
+<tr><td>MCP server</td><td>56 tools for AI agents, under scope, policy, approvals, budget and kill switch</td><td>—</td><td><a href="agents.html">20</a></td></tr>
+</table>
+<p>Everything in this documentation is demonstrated against <strong>Metasploitable&nbsp;2</strong>, the intentionally vulnerable Linux VM, assumed at <code>192.168.56.101</code> on a host-only network (adjust the address to your lab). Its web stack gives us DVWA, Mutillidae, TWiki, phpMyAdmin and a WebDAV share on Apache, plus Tomcat on port 8180: enough to exercise almost every feature end to end. The two things Metasploitable lacks (WebSocket services and a GraphQL endpoint) are marked where they come up, with the workflow shown against a local lab origin instead.</p>
+<div class="note warn"><strong>Authorisation.</strong> OxyTalon is a testing tool: it finds and demonstrates web vulnerabilities. It sends real requests, including attack payloads, to the targets in scope. Only point it at systems you are authorised to test, and keep the scope as narrow as the work allows. The scope engine in §2.3 is designed to make staying inside that authorisation the path of least resistance.</div>
 
 <h2 id="arch">2. Architecture &amp; safety model</h2>
 <h3>2.1 One daemon, one API, three clients</h3>
-<p>A single <strong>daemon</strong> owns all state: the SQLite project database, the flow store, the scope engine, the proxy, the scanners and the job scheduler. The desktop app, the CLI and MCP agents are thin clients over one gRPC API. A capability is added once and every client gets it; there are no GUI-only or CLI-only features.</p>
+<p>A single <strong>daemon</strong> per project owns all state: the SQLite database, the blob store for bodies, the scope engine, the proxy, the scanners and the job scheduler. The desktop app, the CLI and the MCP server are thin clients of one gRPC API. A capability is added once and every client gets it: there are no GUI-only or CLI-only features.</p>
+<pre>
+ desktop app ─┐
+ oxytalon CLI ─┼── gRPC over the project's socket ──▶ daemon ──▶ scope-checked connector ──▶ targets
+ MCP (agents) ─┘     (Unix socket / named pipe)        │
+                                                     ├─ proxy listener (browser traffic in)
+                                                     ├─ SQLite + blobs (flows, findings, audit)
+                                                     └─ jobs: fuzz, race, scans, crawl, Sequencer
+</pre>
 <ul>
-<li><strong>Control channel</strong>: a Unix socket (<code>run/daemon.sock</code>, mode 0600) — on Windows an owner-only named pipe whose server the client verifies. The control plane never uses HTTP on localhost and never goes through a system proxy.</li>
-<li><strong>One outbound path</strong>: every connection to a target — proxy upstreams, scanner probes, crawler fetches, replay sends — goes through one scope-checked connector. Scope is checked on the <em>resolved IP</em>, never on a URL string, at connect time and again per request.</li>
-<li><strong>Append-only records</strong>: engagements and the audit log are protected by SQLite triggers. Every state-changing call writes an audit entry; every state-changing agent action can require a human approval.</li>
+<li><strong>Control channel.</strong> On Linux and macOS a Unix socket, <code>run/daemon.sock</code>, mode 0600 inside a 0700 directory. On Windows an owner-only named pipe, <code>\\.\pipe\oxytalon-&lt;hash&gt;</code>; every client checks that the pipe is owned by you before talking to it, so another local user cannot squat the name. The control plane never uses HTTP on localhost and never goes through a system proxy.</li>
+<li><strong>One outbound path.</strong> Every connection to a target (proxy upstreams, replay sends, fuzz and scan probes, crawler fetches, WebSocket replays) goes through one scope-checked connector. Scope is checked on the <em>resolved IP address</em>, never on a URL string, at connect time and again for every request on a kept-alive connection.</li>
+<li><strong>Append-only records.</strong> Engagements and the audit log are protected by SQLite triggers. Every state-changing call writes an audit entry, and every state-changing agent action can require a person's approval.</li>
+<li><strong>Remote use.</strong> The daemon can run on a VPS while the CLI, the desktop app and MCP run on your laptop, over ssh (<a href="agents.html#remote">chapter 21</a>).</li>
 </ul>
-<h3>2.2 Scope — three layers</h3>
+
+<h3 id="projectdir">2.2 The project directory</h3>
+<p>One directory is one project: one daemon, one engagement at a time, one database.</p>
+<table>
+<tr><th>Path</th><th>What it holds</th></tr>
+<tr><td><code>project.db</code> (+ <code>-wal</code>, <code>-shm</code>)</td><td>SQLite in WAL mode: engagements, scope, flows' metadata, the full-text index, findings, jobs and results, session profiles, replay sessions, imports, OAST payloads and callbacks, settings, the audit log.</td></tr>
+<tr><td><code>blobs/</code></td><td>Request and response bodies, stored by content hash (de-duplicated).</td></tr>
+<tr><td><code>ca/</code></td><td>The per-project certificate authority used for TLS interception; the key is mode 0600 (owner-only DACL on Windows). Created when the proxy first needs it.</td></tr>
+<tr><td><code>run/daemon.sock</code></td><td>The control socket (Unix).</td></tr>
+<tr><td><code>run/daemon.log</code></td><td>The daemon's log. Read it when something fails to start.</td></tr>
+<tr><td><code>run/engine.lock</code></td><td>Ensures only one engine (a daemon or a <code>--oneshot</code> command) owns the project at a time.</td></tr>
+</table>
+<p>Back up a project by stopping the daemon and copying the directory. Treat it as sensitive: it holds every captured request and response, including credentials and session cookies.</p>
+
+<h3 id="scope">2.3 Scope — three layers</h3>
+<p>A target must pass <em>every</em> layer that is present:</p>
 <ol>
-<li><strong>Engagement scope</strong> — set when an engagement is opened, and <em>locked</em>: it cannot be widened afterwards. This is the outer wall.</li>
-<li><strong>Working scope</strong> — the narrower set you are testing right now; changeable during the engagement, never beyond the engagement.</li>
-<li><strong>System scope file</strong> — an operator-controlled file re-read every 2&nbsp;s: the kill switch for "stop everything now".</li>
+<li><strong>System scope file</strong> — <code>/etc/oxytalon/scope.json</code> (Windows: <code>C:\ProgramData\OxyTalon\scope.json</code>), owned by an administrator. No flag, environment variable or API call can move or override it. The daemon re-reads it every 2&nbsp;s, so it doubles as an organisation-wide "stop now" switch. Present but unreadable means all traffic is refused.</li>
+<li><strong>Engagement scope</strong> — set when an engagement is opened, then <em>locked</em> by SQLite triggers: it cannot be widened afterwards. Widening means opening a new engagement, which is audited. This is the outer wall: what you are authorised to test.</li>
+<li><strong>Working scope</strong> — the narrower part you are testing today. Freely editable, but it can only narrow the engagement.</li>
 </ol>
-<p>Out-of-scope traffic is <em>refused, counted and never sent</em> — proxied requests get an error page, scanner and fuzz requests are counted as refusals in the job summary.</p>
-<h3>2.3 Audit</h3>
-<p><code>oxytalon audit</code> shows the hash-chained audit log (verify with <code>--verify</code>): daemon starts, scope changes, replay sends, intercept decisions, scan starts, agent approvals. Captured flows are deliberately <em>not</em> in the audit log — that is what History is for.</p>
+<p>Rules inside a layer:</p>
+<ul>
+<li>An <code>allow</code> or <code>deny</code> rule can name a <code>host</code> pattern (<code>example.com</code>, <code>*.example.com</code>), a <code>cidr</code>, <code>ports</code> (single ports or ranges like <code>8000-8100</code>; empty means any port) and a <code>path</code> prefix (for deny rules such as <code>/logout</code>).</li>
+<li><strong>Deny beats allow</strong>, and anything not allowed is refused.</li>
+<li><strong>Loopback, private, link-local (cloud metadata), CGNAT and similar ranges are refused unless an allow rule names them by <code>cidr</code>.</strong> A host name that resolves, or rebinds, to <code>127.0.0.1</code> or <code>169.254.169.254</code> is refused even when its name is allowed. For a lab on <code>192.168.56.0/24</code> or on loopback you therefore need a <code>cidr</code> rule, not a host rule. IPv4-mapped, NAT64 and 6to4 forms are judged by the IPv4 address inside.</li>
+</ul>
+<p>What happens to out-of-scope traffic: it is <em>refused, counted and never sent</em>. A proxied request gets an error page and is recorded with its request line only (its other headers and body are never stored, since accidental traffic often carries another program's credentials). Scanner, fuzz and crawl requests are counted as refusals in the job summary.</p>
+<pre><span class="c"># what would happen to a target, per resolved address, without connecting</span>
+oxytalon scope check http://192.168.56.101/dvwa/
+oxytalon scope check 192.168.56.101 --port 8180
+oxytalon scope show          <span class="c"># all three layers</span></pre>
+
+<h3 id="audit">2.4 Audit</h3>
+<p><code>oxytalon audit</code> shows the audit log, newest last; <code>oxytalon audit --verify</code> recomputes its hash chain, so an edit to the database is detected. It records state changes (engagements, scope changes, replay sends, intercept decisions, rule changes, job starts, finding triage, OAST configuration, agent approvals and refusals), each with its actor, such as <code>user:NAME</code> or <code>agent:NAME</code>. Captured flows are deliberately <em>not</em> in the audit log: that is what History is for.</p>
+<pre>oxytalon audit --limit 20
+oxytalon audit --verify
+oxytalon events tail          <span class="c"># live events, one JSON object per line (flows, findings, jobs, approvals, OAST callbacks)</span></pre>
+
+<h3 id="agents-safety">2.5 Agents under supervision</h3>
+<p>Every call can name its caller an agent; the MCP server always does. Flows an agent sends have origin <code>agent:NAME</code>, and its calls are audited under that name. Under the default policy <strong>ask</strong>, anything an agent does that sends traffic or changes state waits for a person's approval, with the exact bytes shown. A budget caps an agent's sends per hour, and a kill switch stops all agents at once. Agents can never open engagements, change scope, start the proxy, change the policy or approve their own actions. Details in <a href="agents.html">chapter 20</a>.</p>
 
 <h2 id="lab">3. The Metasploitable lab</h2>
 <h3>3.1 Bring the target up</h3>
-<p>Boot Metasploitable&nbsp;2 in VirtualBox/VMware on a host-only network. Find its address (console login <code>msfadmin:msfadmin</code>, or check the virtual network's DHCP leases):</p>
+<p>Boot Metasploitable&nbsp;2 in VirtualBox or VMware on a host-only network. Never bridge it to a real network: it is vulnerable by design. Find its address (console login <code>msfadmin:msfadmin</code>, then <code>ifconfig</code>, or check the virtual network's DHCP leases):</p>
 <pre>ping -c1 192.168.56.101
 curl -sI http://192.168.56.101/ | head -3
 curl -s http://192.168.56.101/dvwa/login.php | grep -o '&lt;title&gt;.*'</pre>
@@ -82,42 +148,106 @@ curl -s http://192.168.56.101/dvwa/login.php | grep -o '&lt;title&gt;.*'</pre>
 <tr><td>WebDAV</td><td><code>/dav/</code></td><td>—</td><td>methods, PUT probes</td></tr>
 <tr><td>Tomcat</td><td><code>:8180</code></td><td><code>tomcat:tomcat</code></td><td>second host/port, vertical checks</td></tr>
 </table>
-<div class="note">Metasploitable&nbsp;2 has no WebSocket service and no GraphQL endpoint. Those two chapters (WebSockets, GraphQL import) say so explicitly and show the workflow against a local lab origin. Everything else runs against Metasploitable.</div>
+<div class="note">Metasploitable&nbsp;2 has no WebSocket service and no GraphQL endpoint. Those two chapters (WebSockets, GraphQL import) say so and show the workflow against a local lab origin. Everything else runs against Metasploitable.</div>
 <h3>3.2 Lab quirks</h3>
 <ul>
-<li>DVWA redirects first visits to <code>login.php</code> and may re-run its setup; log in once and set <strong>DVWA Security → low</strong>.</li>
+<li>DVWA redirects first visits to <code>login.php</code> and may re-run its setup; log in once and set <strong>DVWA Security → low</strong>. The security level is a cookie (<code>security=low</code>), which is handy later for identities.</li>
 <li>Mutillidae may show a database banner; click "setup/reset the DB" once.</li>
-<li>Everything is plain HTTP — good for learning the proxy. TLS interception is exercised in <a href="proxy.html">chapter 5</a> against any HTTPS site.</li>
+<li>Everything is plain HTTP, which is good for learning the proxy. TLS interception is exercised in <a href="proxy.html">chapter 5</a> against any HTTPS site in scope.</li>
+<li>Metasploitable is slow and single-threaded in places. Keep fuzz and scan concurrency low (2–4) and set a rate, or timing-based checks will see noise.</li>
 </ul>
 
-<h2 id="start">4. Project, daemon, proxy, CA</h2>
-<h3>4.1 Create the project</h3>
+<h2 id="start">4. Install, project, daemon, proxy, CA</h2>
+<h3>4.1 Install</h3>
+<p>Download the archive for your platform from the GitHub <strong>Releases</strong> page with <code>SHA256SUMS</code>, verify it, and unpack it:</p>
+<table>
+<tr><th>Platform</th><th>Archive</th><th>Contents</th></tr>
+<tr><td>Linux x86_64 / arm64</td><td><code>oxytalon-VERSION-linux-x86_64.tar.gz</code> / <code>-aarch64</code></td><td><code>oxytalon</code> (static, musl: also for a VPS), <code>oxytalon-desktop</code> (glibc 2.35+)</td></tr>
+<tr><td>macOS Apple silicon / Intel</td><td><code>oxytalon-VERSION-macos-aarch64.tar.gz</code> / <code>-x86_64</code></td><td><code>oxytalon</code>, <code>OxyTalon.app</code> (macOS 11+)</td></tr>
+<tr><td>Windows x86_64</td><td><code>oxytalon-VERSION-windows-x86_64.zip</code></td><td><code>oxytalon.exe</code>, <code>oxytalon-desktop.exe</code></td></tr>
+</table>
+<pre>sha256sum -c SHA256SUMS --ignore-missing        <span class="c"># Linux (macOS: shasum -a 256 -c ...)</span>
+gh attestation verify oxytalon-VERSION-linux-x86_64.tar.gz --repo jkobierczynski/OxyTalon   <span class="c"># optional: build provenance</span>
+tar -xzf oxytalon-VERSION-linux-x86_64.tar.gz &amp;&amp; cd oxytalon-VERSION-linux-x86_64
+./oxytalon --version</pre>
+<p>Keep <code>oxytalon</code> and the desktop app together: the app starts the daemon with the <code>oxytalon</code> next to it (else the one on <code>PATH</code>). The binaries are not code-signed: on macOS remove the quarantine flag (<code>xattr -dr com.apple.quarantine oxytalon OxyTalon.app</code>), on Windows choose <strong>More info → Run anyway</strong> in SmartScreen.</p>
+<p><strong>From source:</strong> Rust 1.97 (pinned in <code>rust-toolchain.toml</code>), no system <code>protoc</code> or OpenSSL needed: <code>cargo build --release</code>, then use <code>target/release/oxytalon</code> and <code>target/release/oxytalon-desktop</code>.</p>
+
+<h3>4.2 Create the project</h3>
 <pre><span class="c"># one directory = one project = one daemon = one engagement at a time</span>
-oxytalon init ~/labs/msf
-cd ~/labs/msf
-oxytalon status        <span class="c"># the daemon auto-starts on the first command</span></pre>
-<p>The daemon keeps running after the CLI exits (the CLI is just a client). Stop it with <code>oxytalon stop</code>; the log is <code>run/daemon.log</code>.</p>
-<h3>4.2 Open the engagement (the outer wall)</h3>
-<pre><span class="c"># scope.json: {"allow":[{"cidr":"192.168.56.0/24","ports":["80","8180"]},</span>
-<span class="c">#                      {"cidr":"127.0.0.1/32","ports":["80","443"]}]}</span>
+oxytalon --project ~/labs/msf init
+export OXYTALON_PROJECT=~/labs/msf     <span class="c"># or pass --project (-p) to every command, or cd into it</span>
+oxytalon status                        <span class="c"># the daemon starts on the first command that needs it</span></pre>
+<p>The daemon keeps running after the CLI exits: the CLI is just a client. Useful commands for its life cycle:</p>
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>oxytalon status</code></td><td>Daemon, project, engagement and scope state; starts the daemon if needed.</td></tr>
+<tr><td><code>oxytalon stop</code></td><td>Stops the daemon.</td></tr>
+<tr><td><code>oxytalon daemon</code></td><td>Runs the daemon in the foreground (logs to the terminal; Ctrl-C stops it).</td></tr>
+<tr><td><code>--no-start</code></td><td>Fail instead of starting a daemon.</td></tr>
+<tr><td><code>--oneshot</code></td><td>Run the engine inside the CLI process for one command, then exit: for CI and containers. Fails if a daemon holds the project.</td></tr>
+</table>
+<p><strong>Output and exit codes.</strong> On a terminal commands print text; when stdout is not a terminal (a pipe, a script) or with <code>--json</code> they print one JSON envelope: <code>{"ok":true,"data":...}</code> or <code>{"ok":false,"error":{"code":"...","message":"..."}}</code>. Exit codes: <code>0</code> success, <code>1</code> error, <code>2</code> invalid arguments, <code>3</code> not found, <code>4</code> out of scope, <code>5</code> held for approval.</p>
+
+<h3>4.3 Open the engagement (the outer wall)</h3>
+<pre><span class="c"># scope.json — the lab network by cidr (private ranges must be named by cidr), plus loopback for a local lab origin</span>
+{"allow":[{"cidr":"192.168.56.0/24","ports":["80","8180"]},
+          {"cidr":"127.0.0.1/32","ports":["8000-8100"]}],
+ "deny": [{"cidr":"192.168.56.101/32","path":"/dvwa/logout.php"}]}
+
 oxytalon engagement new --name msf-lab --scope-file scope.json</pre>
 <ul>
-<li><code>--scope-file</code> takes <code>{"allow":[{"cidr":"…","ports":[…]}],"deny":[…]}</code>; deny wins. <code>--allow</code>/<code>--deny</code> take host patterns (<code>example.com</code>, <code>*.example.com</code>) for name-based scope.</li>
-<li>Loopback is included so the local browser and any local lab origin work; Metasploitable itself is the <code>192.168.56.0/24</code> line.</li>
+<li><code>--scope-file</code> takes the JSON above (or <code>-</code> for stdin); <code>--allow</code> and <code>--deny</code> take host patterns (<code>example.com</code>, <code>*.example.com</code>) for name-based scope on public targets.</li>
+<li>The deny rule keeps scans and fuzzers from logging you out: a classic cause of "the scan found nothing".</li>
 <li>The engagement <em>locks</em>: this scope can never be widened afterwards. Opening another engagement is audited.</li>
 </ul>
-<h3>4.3 Narrow the working scope (good practice)</h3>
-<pre>oxytalon scope set-working --scope-file working.json
-oxytalon scope check 192.168.56.101 --port 80
-oxytalon scope show</pre>
-<p>During the test, widen the <em>working</em> scope to Tomcat's port — but never beyond the engagement.</p>
-<h3>4.4 Start the proxy and the CA</h3>
-<pre>oxytalon proxy start            <span class="c"># 127.0.0.1:8080 by default</span>
-oxytalon ca export --output ~/labs/msf-ca.pem</pre>
-<p>The proxy is one listener for plain-HTTP forward proxy, <code>CONNECT</code> (TLS interception) and SOCKS5, and speaks HTTP/2 to clients. The per-project CA lives in <code>ca/</code>. For HTTPS targets, either import <code>msf-ca.pem</code> into a lab-only browser profile — or better, never install it anywhere and use the managed browser (<a href="proxy.html">chapter 5</a>), which pins the CA's leaf key for its throwaway profile only.</p>
-<h3>4.5 The desktop app</h3>
-<pre>cargo run -p oxytalon-desktop -- --project ~/labs/msf</pre>
-<p>The app finds or starts the daemon, reconnects automatically if it dies, and offers the views this documentation walks through: History, Intercept, Replay, Project, Agent (Ctrl+5), Findings (Ctrl+6), Fuzzer (Ctrl+7), Site map (Ctrl+8), Decoder (Ctrl+9), Sessions (Ctrl+0), WebSockets, Imports, Crawler. A <strong>Theme</strong> menu in the top bar offers System / Light / Dark, a family of grey and tinted themes, Solarized light and dark, and High contrast; the choice persists in the config.</p>
+<h3>4.4 Narrow the working scope (good practice)</h3>
+<pre><span class="c"># today: only DVWA's host and port</span>
+echo '{"allow":[{"cidr":"192.168.56.101/32","ports":["80"]}]}' | oxytalon scope set-working --scope-file -
+oxytalon scope check 192.168.56.101 --port 8180     <span class="c"># refused by the working layer</span>
+oxytalon scope clear-working                         <span class="c"># back to the whole engagement</span></pre>
+<p>Widen the working scope to Tomcat's port when you get there, but never beyond the engagement: the daemon refuses that.</p>
+
+<h3>4.5 Start the proxy and the CA</h3>
+<pre>oxytalon proxy start                      <span class="c"># 127.0.0.1:8080 by default; --listen ADDR to change</span>
+oxytalon proxy status
+oxytalon ca export --out ~/labs/msf-ca.pem  <span class="c"># only if you must trust it in a browser yourself</span></pre>
+<p>The proxy is one listener for the plain-HTTP forward proxy, <code>CONNECT</code> (with TLS interception) and SOCKS5, and speaks HTTP/1.1 and HTTP/2 to clients. The per-project CA lives in <code>ca/</code>. For HTTPS targets, either import the exported PEM into a lab-only browser profile, or better, install it nowhere and use the <strong>managed browser</strong> (<a href="proxy.html">chapter 5</a>): a throwaway profile that trusts this project's CA and nothing else changes on your machine.</p>
+
+<h3 id="desktop">4.6 The desktop app</h3>
+<pre>oxytalon-desktop --project ~/labs/msf                    <span class="c"># or start it without arguments and pick the project</span>
+oxytalon-desktop --project ~/labs/msf --view findings    <span class="c"># open on a given view</span>
+oxytalon-desktop --remote ssh://me@vps/home/me/labs/msf  <span class="c"># a daemon on another machine</span></pre>
+<p>The app finds or starts the daemon for the project. Its views:</p>
+<table>
+<tr><th>View</th><th>Key</th><th>What it is for</th></tr>
+<tr><td>History</td><td><kbd>Ctrl</kbd>+<kbd>1</kbd></td><td>Every flow, filterable; detail with request and response side by side (pretty, raw, hex, rendered). From a flow's detail: Replay, Fuzz, Active scan… and Access check…; right-click a row to send it to Replay, Sequencer or Comparer, start an active scan, or make an OAST payload for it.</td></tr>
+<tr><td>Intercept</td><td><kbd>Ctrl</kbd>+<kbd>2</kbd></td><td>The intercept queue: edit, forward or drop held messages.</td></tr>
+<tr><td>Replay</td><td><kbd>Ctrl</kbd>+<kbd>3</kbd></td><td>Replay sessions with request versions (tabs) and their sends.</td></tr>
+<tr><td>Project</td><td><kbd>Ctrl</kbd>+<kbd>4</kbd></td><td>Engagement, scope layers (edit the working scope), proxy, CA, managed browser.</td></tr>
+<tr><td>Agent</td><td><kbd>Ctrl</kbd>+<kbd>5</kbd></td><td>Pending approvals with the exact bytes, policy and budget, kill switch, agents' live activity.</td></tr>
+<tr><td>Findings</td><td><kbd>Ctrl</kbd>+<kbd>6</kbd></td><td>Findings by severity and status; triage; open the evidence flow.</td></tr>
+<tr><td>Fuzzer</td><td><kbd>Ctrl</kbd>+<kbd>7</kbd></td><td>Fuzz and race jobs, live results, <strong>Group by kind</strong> clustering.</td></tr>
+<tr><td>Site map</td><td><kbd>Ctrl</kbd>+<kbd>8</kbd></td><td>Hosts and paths; crawl or scan from a node.</td></tr>
+<tr><td>Decoder</td><td><kbd>Ctrl</kbd>+<kbd>9</kbd></td><td>Decode, encode and hash, step by step.</td></tr>
+<tr><td>Sessions</td><td><kbd>Ctrl</kbd>+<kbd>0</kbd></td><td>Session profiles: cookie jar, variables, extraction and injection rules, macros.</td></tr>
+<tr><td>WebSockets</td><td></td><td>Captured connections and messages; resend and compose.</td></tr>
+<tr><td>Imports</td><td></td><td>Import API descriptions and captures; preview first.</td></tr>
+<tr><td>Crawler</td><td></td><td>Plan, run and review crawls.</td></tr>
+<tr><td>Sequencer</td><td></td><td>Capture tokens and see their randomness report.</td></tr>
+<tr><td>Comparer</td><td></td><td>Compare responses across flows or identities.</td></tr>
+<tr><td>Collaborator</td><td></td><td>OAST provider, payloads and their callbacks, live.</td></tr>
+</table>
+<p>The top bar's <strong>Theme</strong> menu offers System, Light and Dark, six greys (Soft grey to Black), eight tinted neutrals (Sand, Sage, Mist, Taupe, Slate, Moss, Espresso, Heather), Solarized light and dark, and High contrast. <strong>Text size</strong> scales the whole interface: 80, 90, 100, 110, 125 or 150&nbsp;%. Both are kept in the config file. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> from any view stops all agents.</p>
+
+<h3 id="next">4.7 A first session in five minutes</h3>
+<ol>
+<li><code>oxytalon --project ~/labs/msf init</code> and open the engagement (§4.3).</li>
+<li><code>oxytalon browser</code>: a managed browser through the proxy. Log in to DVWA and click through a few pages.</li>
+<li><code>oxytalon flows query 'host:192.168.56.101'</code>, or the desktop's History: every exchange is there.</li>
+<li><code>oxytalon findings list</code>: the passive checks have already looked at each response.</li>
+<li>Right-click DVWA's SQL injection request in History → <strong>Active scan…</strong>, review the plan, start it, and watch findings arrive.</li>
+</ol>
 
 <div class="pager"><a href="proxy.html">Next: Browser &amp; proxy workflow →</a></div>
 </main>
