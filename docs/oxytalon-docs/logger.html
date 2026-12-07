@@ -130,13 +130,17 @@ sent by fuzz, for user:local, job 12, as admin, test #7 1'
 <h2 id="logger-lab">24.6 Lab walkthrough</h2>
 <p>DVWA's SQL-injection page on Metasploitable&nbsp;2 (<code>192.168.56.101</code>, security <em>low</em>), with an agent connected.</p>
 <ol>
-<li><strong>Watch.</strong> In a second terminal: <code>oxytalon logger tail</code>. Browse to the page: each proxied request appears as <code>proxy</code>.</li>
+<li><strong>Watch.</strong> Open the <strong>Logger</strong> tab with <strong>Follow</strong> on, or in a second terminal: <code>oxytalon logger tail</code>. Browse to the page: each proxied request appears as <code>proxy</code>.</li>
 <li><strong>Fuzz as a user.</strong> Start a fuzz job on <code>id</code> with a session profile (<a href="replay.html#fuzz">chapter 10</a>, <code>--session admin</code>). Its requests appear as <code>fuzz</code>, with the job id, <code>as admin</code> and each payload as the test.</li>
 <li><strong>Narrow.</strong> <code>oxytalon logger timeline --job JOB --result 5xx</code> lists the payloads that broke the query; <code>oxytalon flows query 'job=JOB AND resp.body~"mysql_"'</code> does the same in the query language.</li>
 <li><strong>Trace.</strong> <code>oxytalon logger trace FLOW</code> on one of them shows the payload, the response and the finding the passive checks raised. <code>oxytalon logger trace --finding ID</code> goes the other way.</li>
 <li><strong>Review the agent.</strong> Ask the agent to confirm the injection. Afterwards, <code>oxytalon logger timeline --origin agent</code> shows every request it sent and every tool call that changed something, in order, with what was approved.</li>
 </ol>
-<p class="note"><strong>Desktop.</strong> The Logger has no desktop view yet: use the CLI or an agent. A view with the timeline, filters and the trace is planned next.</p>
+<h2 id="logger-desktop">24.7 In the desktop app</h2>
+<p>The <strong>Logger</strong> tab shows the same timeline, newest first, with each request's component, identity and test in columns. The bar above it has a toggle per kind, a time range (<em>last 15 min</em> to <em>last 7 days</em>) and fields for origin, component (<strong>▾</strong> lists the components that send requests), identity, test, job, endpoint and result; they apply as you type. With <strong>Follow</strong> on, new entries are added at the top as they are stored. Scrolling to the end loads older ones.</p>
+<p>Select an entry to trace it on the right: who sent the request (click <em>job N</em> or <em>as NAME</em> to filter by it), every step, the payloads of a job result and the findings on the flow. <strong>Open in History</strong> and <strong>Send to Replay</strong> act on the flow; each finding has <strong>Open</strong> (in Findings) and <strong>Trace</strong>, which shows the finding with every flow that showed it and the trace of the one that raised it. Jobs and actions not tied to a flow show their fields.</p>
+<p>From elsewhere: <strong>Trace #N in Logger</strong> in History's right-click menu, and <strong>Trace in Logger</strong> next to a finding's evidence.</p>
+<img src="screenshots/logger.png" alt="The Logger view: the timeline with a fuzz request selected and its trace beside it" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 
 <div class="pager"><a href="organizer.html">← Organizer</a><a href="agents.html">Next: MCP &amp; agents →</a></div>
 </main>
