@@ -2670,14 +2670,19 @@ impl App {
             .weak(),
         );
         ui.add_space(4.0);
-        // Header row.
-        ui.horizontal(|ui| {
+        // Header row, aligned with the grid (checkbox column first).
+        egui::Grid::new(if ws {
+            "ws-rules-head"
+        } else {
+            "http-rules-head"
+        })
+        .num_columns(columns.len() + 1)
+        .show(ui, |ui| {
+            ui.weak("");
             for c in columns {
-                ui.add_sized(
-                    [ui.available_width() / columns.len() as f32 - 4.0, 18.0],
-                    egui::Label::new(RichText::new(*c).strong()),
-                );
+                ui.label(RichText::new(*c).strong());
             }
+            ui.end_row();
         });
         ui.separator();
         let mut toggled: Option<i64> = None;
@@ -2689,6 +2694,8 @@ impl App {
                 "http-rules-table"
             })
             .auto_shrink(false)
+            // Leave room for the button row below the table.
+            .max_height((ui.available_height() - 44.0).max(120.0))
             .show(ui, |ui| {
                 egui::Grid::new(if ws {
                     "ws-rules-grid"
@@ -2718,10 +2725,7 @@ impl App {
                         }
                         for (ci, cell) in row.iter().enumerate() {
                             let r = ui.add_sized(
-                                [
-                                    ui.available_width() / (columns.len() + 1) as f32 - 4.0,
-                                    18.0,
-                                ],
+                                [240.0, 18.0],
                                 egui::Label::new(RichText::new(cell).monospace()).truncate(),
                             );
                             if ci == 0 && r.clicked() {
