@@ -25,6 +25,7 @@ mod hooks;
 pub mod import;
 pub mod jobs;
 pub mod oast;
+pub mod organizer;
 pub mod proxy;
 pub mod replay;
 pub mod scan;
@@ -189,6 +190,12 @@ pub enum EventKind {
         job_id: Option<i64>,
         /// After the scan that sent it stopped polling.
         late: bool,
+    },
+    /// An Organizer item was saved, changed or deleted (`item`), or a
+    /// collection was created, changed or deleted (`collection`).
+    OrganizerChanged {
+        item: Option<i64>,
+        collection: Option<String>,
     },
 }
 

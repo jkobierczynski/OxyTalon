@@ -16,7 +16,7 @@ The full design is in [docs/design.md](docs/design.md).
 > **Status:** the proxy, the manual tools, the AI surface and most of the automation are in place:
 > - **Proxy:** HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, every exchange stored in a searchable flow history; [WebSockets](#websockets) captured, intercepted, replayed and fuzzed.
 > - **Manual tools:** match-and-replace, the intercept queue, [replay](#replay) with versions, decoded bodies, the [decoder](#decoder), the [site map](#site-map), the desktop app and the [managed browser](#managed-browser).
-> - **Automation:** [passive checks, findings and reports](#passive-checks-findings-and-reports) (with scan-to-scan diffs), the [fuzzer and race mode](#fuzzer-and-race-mode) (with response clustering), [active scanning](#active-scanning) (61 rules), [Nuclei-format templates](#templates-nuclei-format), the [crawler](#crawler), [API import](#api-import-openapi-swagger-har-postman-graphql), [session handling](#session-handling-csrf-tokens-cookie-jar-macros), [access-control checks](#access-control-comparison), the [Sequencer](#sequencer-token-randomness), the [Comparer](#comparer-response-differential-analysis) and the [Collaborator](#collaborator) for out-of-band testing.
+> - **Automation:** [passive checks, findings and reports](#passive-checks-findings-and-reports) (with scan-to-scan diffs), the [fuzzer and race mode](#fuzzer-and-race-mode) (with response clustering), [active scanning](#active-scanning) (61 rules), [Nuclei-format templates](#templates-nuclei-format), the [crawler](#crawler), [API import](#api-import-openapi-swagger-har-postman-graphql), [session handling](#session-handling-csrf-tokens-cookie-jar-macros), [access-control checks](#access-control-comparison), the [Sequencer](#sequencer-token-randomness), the [Comparer](#comparer-response-differential-analysis), the [Collaborator](#collaborator) for out-of-band testing and the [Organizer](#organizer-structured-investigation) for evidence.
 > - **AI surface:** an [MCP server](#ai-agents-mcp) for external agents, with attribution, an approval queue, budgets and a kill switch.
 >
 > What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -536,7 +536,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 56, grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 65, grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
@@ -552,6 +552,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | WebSockets | `ws_connections`, `ws_messages`, `ws_send` (send) |
 | API import | `api_import` (change; sends nothing), `imports_list`, `import_get` |
 | OAST | `oast_new_payload` (change; sends nothing), `oast_payloads`, `oast_interactions` |
+| Organizer | `organizer_save`, `organizer_update`, `organizer_collection` (changes; send nothing, not held), `organizer_delete` (change), `organizer_list`, `organizer_get`, `organizer_overview`, `organizer_compare`, `organizer_export` |
 | Approvals | `approval_status` |
 
 Each tool carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`; exactly the *send* tools are open-world. Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
@@ -626,6 +627,26 @@ The desktop app's **Findings** view (Ctrl+6) lists findings with severity checkb
 A **scan-to-scan diff** compares the findings two finished scans (active, template or access jobs) saw: *new* in the later one, *still present*, *not seen again* (fixed or not reached) and *reopened* (marked fixed but seen again). Use it to retest after a fix or to see what changed between releases.
 
 Agents read findings with `findings_list`, `findings_diff` and `finding_get`; `finding_set_status` is a change, held for approval under `ask`.
+
+### Organizer (structured investigation)
+
+A test produces a lot of interesting but disconnected evidence. The Organizer turns it into a structured investigation: save a flow (a request and its response), a finding or a job result (one fuzz or scan test case) as an **item**; sort items into **collections**; give each **tags**, a **status** (`new`, `in_progress`, `done`, `postponed`, `ignored`), a **highlight** colour and a log of **notes**; and **link** it to the endpoint, identities, findings and vulnerabilities (a class, check id, CWE or CVE) it is evidence for. Items point at what they saved and never copy it; deleting an item or a collection leaves the flows, findings and other items alone.
+
+```
+oxytalon organizer save --flow 1432 --collection orders --tag idor --identity bob --vuln CWE-639 --note "bob reads alice's order"
+oxytalon organizer save --finding 17 --collection orders          # the finding and its check are linked as well
+oxytalon organizer save --job 12 --seq 37 --highlight red         # one fuzz result
+oxytalon organizer list [--collection C] [--tag T] [--status S] [--kind flow|finding|result] [--endpoint TEXT] [--identity NAME] [--finding ID] [--vuln NAME] [--text TEXT]
+oxytalon organizer show 4 | edit 4 --status done | tag 4 confirmed | note 4 "retest Monday" | link 4 --identity admin | rm 4
+oxytalon organizer collection new|list|edit|add|remove|rm ...
+oxytalon organizer overview                                       # collections, tags and linked values with counts
+oxytalon organizer compare 4 5 [--detail]                         # the Comparer on items: the first is the baseline
+oxytalon organizer export orders -o orders.md                     # or --format json; --no-exchanges; --max-body N
+```
+
+Saving the same flow, finding or result again adds to its item instead of making another. Every item that shows a flow is linked to its endpoint (`scheme://host[:port]/path`). Exports hold each item's metadata, links, tags, notes and (unless `--no-exchanges`) its request and response, bodies decoded and cut at 16 KiB by default; Markdown fences and escapes target text. Exports contain raw evidence (cookies, tokens) as captured: the redacted client document is `oxytalon report`.
+
+Saving and annotating send nothing and are audited (`organizer.save`, `organizer.update`, `organizer.collection.*`; a note's text is not copied into the audit log). Agents use nine MCP tools; their deletes are held for approval under `ask`. The desktop Organizer view is next.
 
 ### Templates (Nuclei format)
 

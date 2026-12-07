@@ -19,6 +19,7 @@ mod flows;
 mod imports;
 pub mod jobs;
 mod oast;
+mod organizer;
 pub mod query;
 mod replay;
 pub mod rules;
@@ -44,6 +45,12 @@ pub use jobs::{
 pub use oast::{
     MAX_OAST_LIST, NewOastInteraction, NewOastPayload, OAST_SOURCE_ACTIVE, OAST_SOURCE_MANUAL,
     OastInteraction, OastInteractionFilter, OastPayload, OastPayloadFilter, StoredOast,
+};
+pub use organizer::{
+    MAX_ORGANIZER_LIST, NewOrganizerItem, ORGANIZER_HIGHLIGHTS, ORGANIZER_LINK_KINDS,
+    ORGANIZER_STATUSES, OrganizerChange, OrganizerCollection, OrganizerFilter, OrganizerItem,
+    OrganizerItemDetail, OrganizerLink, OrganizerNote, OrganizerSaved, endpoint_url,
+    organizer_highlight, organizer_link, organizer_status, organizer_tag,
 };
 pub use query::{Query, QueryError};
 pub use replay::{
@@ -113,6 +120,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     ws::MIGRATION_HOOK,
     imports::MIGRATION,
     oast::COLLABORATOR_MIGRATION,
+    organizer::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

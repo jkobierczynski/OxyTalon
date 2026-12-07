@@ -244,6 +244,9 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             job_id,
             late,
         }),
+        EventKind::OrganizerChanged { item, collection } => {
+            Kind::OrganizerChanged(pb::OrganizerChanged { item, collection })
+        }
     };
     pb::Event {
         seq: e.seq,

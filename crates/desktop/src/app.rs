@@ -607,7 +607,7 @@ impl App {
         self.sessions_event(&kind);
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
-            K::SessionChanged(_) => {}
+            K::SessionChanged(_) | K::OrganizerChanged(_) => {}
             K::InterceptHeld(h) => {
                 self.queue.on_held(&h);
                 if self.held_selected.is_none() {

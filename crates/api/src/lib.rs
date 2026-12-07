@@ -96,6 +96,18 @@ fn pending_status(a: &oxytalon_core::agent::Approval) -> Status {
     status
 }
 
+/// A request's JSON field; empty is `{}`.
+fn from_json<T: serde::de::DeserializeOwned>(json: &str, what: &str) -> Result<T, Status> {
+    let json = if json.trim().is_empty() { "{}" } else { json };
+    serde_json::from_str(json).map_err(|e| Status::invalid_argument(format!("invalid {what}: {e}")))
+}
+
+fn json_reply<T: serde::Serialize>(v: &T) -> Response<pb::OrganizerJsonReply> {
+    Response::new(pb::OrganizerJsonReply {
+        json: serde_json::to_string(v).unwrap_or_default(),
+    })
+}
+
 fn unexpected(o: Outcome) -> Status {
     Status::internal(format!("unexpected outcome {o:?}"))
 }
@@ -1623,6 +1635,118 @@ impl OxyTalon for Service {
             Outcome::Finding(f) => Ok(Response::new(convert::finding_to_pb(*f))),
             o => Err(unexpected(o)),
         }
+    }
+
+    async fn organizer_save(
+        &self,
+        req: Request<pb::OrganizerSaveRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let n: oxytalon_core::organizer::NewOrganizerItem =
+            from_json(&req.into_inner().item_json, "item")?;
+        let saved = blocking(&self.engine, move |e| e.organizer_save(&actor, &n)).await?;
+        Ok(json_reply(&saved))
+    }
+
+    async fn organizer_update(
+        &self,
+        req: Request<pb::OrganizerUpdateRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let c: oxytalon_core::organizer::OrganizerChange = from_json(&r.change_json, "change")?;
+        let item = blocking(&self.engine, move |e| e.organizer_update(&actor, r.id, &c)).await?;
+        Ok(json_reply(&item))
+    }
+
+    async fn organizer_delete(
+        &self,
+        req: Request<pb::OrganizerDeleteRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let action = match req.into_inner() {
+            pb::OrganizerDeleteRequest {
+                id: Some(id),
+                collection: None,
+            } => Action::OrganizerDelete { id },
+            pb::OrganizerDeleteRequest {
+                id: None,
+                collection: Some(name),
+            } => Action::OrganizerDeleteCollection { name },
+            _ => {
+                return Err(Status::invalid_argument(
+                    "give an item id or a collection name",
+                ));
+            }
+        };
+        match self.perform(&actor, action).await? {
+            o @ Outcome::OrganizerDeleted { .. } => Ok(json_reply(&o)),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn organizer_get(
+        &self,
+        req: Request<pb::OrganizerGetRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let id = req.into_inner().id;
+        let d = blocking(&self.engine, move |e| e.organizer_item(id)).await?;
+        Ok(json_reply(&d))
+    }
+
+    async fn organizer_list(
+        &self,
+        req: Request<pb::OrganizerListRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let f: oxytalon_core::organizer::OrganizerFilter =
+            from_json(&req.into_inner().filter_json, "filter")?;
+        let items = blocking(&self.engine, move |e| e.organizer_items(&f)).await?;
+        Ok(json_reply(&items))
+    }
+
+    async fn organizer_overview(
+        &self,
+        _req: Request<pb::OrganizerOverviewRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let o = blocking(&self.engine, move |e| e.organizer_overview()).await?;
+        Ok(json_reply(&o))
+    }
+
+    async fn organizer_collection(
+        &self,
+        req: Request<pb::OrganizerCollectionRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let c: oxytalon_core::organizer::CollectionChange =
+            from_json(&req.into_inner().change_json, "change")?;
+        let col = blocking(&self.engine, move |e| {
+            e.organizer_collection_change(&actor, &c)
+        })
+        .await?;
+        Ok(json_reply(&col))
+    }
+
+    async fn organizer_compare(
+        &self,
+        req: Request<pb::OrganizerCompareRequest>,
+    ) -> Result<Response<pb::CompareReply>, Status> {
+        let r = req.into_inner();
+        let opts = convert::compare_options_from_pb(r.options);
+        let report = blocking(&self.engine, move |e| e.organizer_compare(&r.items, opts)).await?;
+        Ok(Response::new(convert::compare_report_to_pb(&report)))
+    }
+
+    async fn organizer_export(
+        &self,
+        req: Request<pb::OrganizerExportRequest>,
+    ) -> Result<Response<pb::OrganizerExportReply>, Status> {
+        let spec: oxytalon_core::organizer::ExportSpec =
+            from_json(&req.into_inner().spec_json, "export")?;
+        let (content, items) = blocking(&self.engine, move |e| e.organizer_export(&spec)).await?;
+        Ok(Response::new(pb::OrganizerExportReply {
+            content,
+            items: items as u64,
+        }))
     }
 
     async fn list_job_results(

@@ -312,6 +312,36 @@ service OxyTalon {
   rpc ImportApi(ImportApiRequest) returns (ImportApiReply);
   rpc ListImports(ListImportsRequest) returns (ListImportsReply);
   rpc GetImport(GetImportRequest) returns (GetImportReply);
+
+  // Organizer: evidence saved into an investigation. Items (a saved flow,
+  // finding or job result) with a title, status, highlight, tags, a note
+  // log and links to endpoints, identities, findings and vulnerabilities,
+  // sorted into collections. Sends nothing. Saving and changes are audited
+  // (`organizer.save`, `organizer.update`, `organizer.collection.*`);
+  // deletes are agent actions held for approval under `ask`.
+  //
+  // Save a flow, finding or result (oxytalon-store's NewOrganizerItem as
+  // JSON). Saving one already saved adds to its item.
+  rpc OrganizerSave(OrganizerSaveRequest) returns (OrganizerJsonReply);
+  // Change an item (OrganizerChange as JSON); returns the item.
+  rpc OrganizerUpdate(OrganizerUpdateRequest) returns (OrganizerJsonReply);
+  // Delete an item or a collection. What an item saved stays, and so do a
+  // collection's items.
+  rpc OrganizerDelete(OrganizerDeleteRequest) returns (OrganizerJsonReply);
+  // An item with its note log (OrganizerItemDetail).
+  rpc OrganizerGet(OrganizerGetRequest) returns (OrganizerJsonReply);
+  // Items an OrganizerFilter (JSON) selects, last changed first.
+  rpc OrganizerList(OrganizerListRequest) returns (OrganizerJsonReply);
+  // Collections, tags and linked values with their item counts.
+  rpc OrganizerOverview(OrganizerOverviewRequest) returns (OrganizerJsonReply);
+  // Create, change, fill or empty a collection (oxytalon-core's
+  // CollectionChange as JSON); returns the collection.
+  rpc OrganizerCollection(OrganizerCollectionRequest) returns (OrganizerJsonReply);
+  // Compare the flows of items with the Comparer; the first is the
+  // baseline. Sends nothing.
+  rpc OrganizerCompare(OrganizerCompareRequest) returns (CompareReply);
+  // Export the items an ExportSpec (JSON) selects, as JSON or Markdown.
+  rpc OrganizerExport(OrganizerExportRequest) returns (OrganizerExportReply);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->
@@ -1449,7 +1479,14 @@ message Event {
     JobUpdated job_updated = 53;
     SessionChanged session_changed = 54;
     OastInteractionEvent oast_interaction = 55;
+    OrganizerChanged organizer_changed = 56;
   }
+}
+// An Organizer item (item) or collection (collection) was saved, changed
+// or deleted.
+message OrganizerChanged {
+  optional int64 item = 1;
+  optional string collection = 2;
 }
 // An OAST payload received a callback.
 message OastInteractionEvent {
@@ -2361,4 +2398,30 @@ message GetImportReply {
   ImportSummary import = 1;
   repeated ImportOperation operations = 2;
   repeated ImportSkipped skipped = 3;
+}
+
+message OrganizerJsonReply { string json = 1; }
+message OrganizerSaveRequest { string item_json = 1; }
+message OrganizerUpdateRequest {
+  int64 id = 1;
+  string change_json = 2;
+}
+// One of the two.
+message OrganizerDeleteRequest {
+  optional int64 id = 1;
+  optional string collection = 2;
+}
+message OrganizerGetRequest { int64 id = 1; }
+message OrganizerListRequest { string filter_json = 1; }
+message OrganizerOverviewRequest {}
+message OrganizerCollectionRequest { string change_json = 1; }
+message OrganizerCompareRequest {
+  // The baseline first (2 to 50 items, each with a flow).
+  repeated int64 items = 1;
+  CompareOptions options = 2;
+}
+message OrganizerExportRequest { string spec_json = 1; }
+message OrganizerExportReply {
+  string content = 1;
+  uint64 items = 2;
 }

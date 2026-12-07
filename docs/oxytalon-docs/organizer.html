@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Organizer — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<a class="active" href="organizer.html">23. Organizer</a>
+<div class="grp">Automate</div>
+<a href="agents.html">24. MCP &amp; AI agents</a>
+<a href="agents.html#remote">25. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">26. CLI reference</a>
+<a href="reference.html#query">27. Query language</a>
+<a href="reference.html#limits">28. Limits &amp; gaps</a>
+</nav>
+<main>
+
+
+<h1>23. Organizer</h1>
+<p>A test produces a lot of evidence that is interesting but scattered: a response in History that leaks a stack trace, a fuzz result with an odd length, a finding the passive checks raised, two replays that show one user reading another user's data. The <strong>Organizer</strong> turns that into a structured investigation. You save each piece as an <em>item</em>, sort items into <em>collections</em>, tag them, give them a status and a highlight colour, keep a log of notes, and link each item to the endpoint, the identity, the finding and the vulnerability it is evidence for. Then you compare items with the Comparer and export a collection for the report.</p>
+<p>The Organizer sends nothing to any target. Saving and annotating change only the project, and every change is written to the audit log.</p>
+
+<h2 id="items">23.1 What an item holds</h2>
+<p>An item points at one thing that is already in the project. It never copies it: the flow, finding or job result stays where it is, and deleting the item leaves it there.</p>
+<table>
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td>kind</td><td><code>flow</code> (a request and its response), <code>finding</code> (with its first evidence flow), or <code>result</code> (one test case of a fuzz, race or scan job: the job id and the result's sequence number, with the exchange it recorded)</td></tr>
+<tr><td>title</td><td>yours, or built when you save: <code>GET https://host/path → 200</code> for a flow, <code>[high] SQL injection at http://host/path</code> for a finding, <code>fuzz job 12 #37 [payload] POST http://host/path → 500</code> for a result</td></tr>
+<tr><td>status</td><td><code>new</code> (the default), <code>in_progress</code>, <code>done</code>, <code>postponed</code> or <code>ignored</code>. <code>in-progress</code> is accepted too</td></tr>
+<tr><td>highlight</td><td>a colour for quick sorting: red, orange, yellow, green, cyan, blue, pink, magenta or gray; <code>none</code> clears it</td></tr>
+<tr><td>tags</td><td>short labels, stored lower case (<code>idor</code>, <code>needs-retest</code>), no spaces or commas, up to 64 characters</td></tr>
+<tr><td>collections</td><td>an item can be in any number of collections. A collection has a unique name and an optional description</td></tr>
+<tr><td>links</td><td>what the item is evidence for: <code>endpoint</code>, <code>identity</code>, <code>finding</code> and <code>vulnerability</code> (§23.4)</td></tr>
+<tr><td>notes</td><td>a log, oldest first. Each note keeps its author (<code>user:NAME</code> or <code>agent:NAME</code>) and time; notes are never edited, only added</td></tr>
+<tr><td>who and when</td><td>who saved it and when, and when it last changed. Lists show the most recently changed items first</td></tr>
+</table>
+
+<h2 id="save">23.2 Saving evidence</h2>
+<p>Save with exactly one of <code>--flow</code>, <code>--finding</code> or <code>--job</code> with <code>--seq</code>. Everything else is optional and can be added later.</p>
+<pre>oxytalon organizer save --flow 1432                      <span class="c"># a request and its response</span>
+oxytalon organizer save --finding 17 --collection dvwa   <span class="c"># a finding, into a collection</span>
+oxytalon organizer save --job 12 --seq 37 \
+    --title "length outlier on id" --tag sqli --status in_progress --highlight orange \
+    --note "only this payload changes the length"         <span class="c"># one fuzz result</span></pre>
+<ul>
+<li><strong>Links are added for you.</strong> Every item that shows a flow is linked to its endpoint (<code>scheme://host[:port]/path</code>, default ports left out, the query string left out). A saved finding is also linked to itself and to its check id as the vulnerability.</li>
+<li><strong>Saving twice adds, it does not duplicate.</strong> Saving a flow, finding or result that is already saved returns the same item (<code>created: false</code>) and adds the new tags, collections, links and note to it. A <code>--title</code> given again renames it; a status or highlight given again replaces the old one.</li>
+<li><strong>Collections are created when needed.</strong> <code>--collection NAME</code> on a save, or <code>collection add</code>, creates the collection if it does not exist.</li>
+</ul>
+<p>Find the ids to save with the tools that show them: <code>oxytalon flows query</code> for flows, <code>oxytalon findings list</code> for findings, and <code>oxytalon fuzz results JOB</code> for a fuzz or race job's results (the <code>seq</code> column is what <code>--seq</code> takes; <code>--sort length</code> puts outliers together).</p>
+
+<h2 id="annotate">23.3 Collections, tags, statuses and notes</h2>
+<pre>oxytalon organizer list                                  <span class="c"># every item, last changed first</span>
+oxytalon organizer show 4                                <span class="c"># one item with links and its note log</span>
+oxytalon organizer edit 4 --status done --highlight none --title "IDOR on /api/orders"
+oxytalon organizer tag 4 confirmed client-reported       <span class="c"># add tags</span>
+oxytalon organizer tag 4 needs-retest --remove           <span class="c"># remove one</span>
+oxytalon organizer note 4 "fixed in build 2026.12.3, retest Monday"
+oxytalon organizer rm 4                                  <span class="c"># the item only; its flow stays</span>
+
+oxytalon organizer collection new "dvwa sqli" --description "SQL injection in DVWA, for the report"
+oxytalon organizer collection add "dvwa sqli" 4 5 9      <span class="c"># put items in</span>
+oxytalon organizer collection remove "dvwa sqli" 9       <span class="c"># take one out</span>
+oxytalon organizer collection edit "dvwa sqli" --rename dvwa-sqli
+oxytalon organizer collection list
+oxytalon organizer collection rm dvwa-sqli               <span class="c"># the collection only; its items stay</span></pre>
+<p><strong>Statuses</strong> track the work, not the vulnerability: a finding's own status (open, confirmed, false positive, fixed; <a href="findings.html">chapter 21</a>) says what is true about the target, an item's status says where you are with it. A useful convention: <code>new</code> for anything worth a second look, <code>in_progress</code> while you dig, <code>done</code> when it is written up, <code>postponed</code> for later, and <code>ignored</code> for noise you want to keep out of lists without deleting it.</p>
+
+<h3 id="filter">Filtering</h3>
+<p><code>organizer list</code> and <code>organizer export</code> take the same filters. Every filter given must match.</p>
+<table>
+<tr><th>Option</th><th>Matches items</th></tr>
+<tr><td><code>--collection NAME</code></td><td>in that collection</td></tr>
+<tr><td><code>--tag TAG</code></td><td>with that tag</td></tr>
+<tr><td><code>--status STATUS</code></td><td>with that status</td></tr>
+<tr><td><code>--kind flow|finding|result</code></td><td>of that kind</td></tr>
+<tr><td><code>--endpoint TEXT</code></td><td>linked to an endpoint containing the text (a host, <code>/login</code>)</td></tr>
+<tr><td><code>--identity NAME</code></td><td>linked to that identity</td></tr>
+<tr><td><code>--finding ID</code></td><td>linked to that finding</td></tr>
+<tr><td><code>--vuln NAME</code></td><td>linked to that vulnerability, ignoring case</td></tr>
+<tr><td><code>--text TEXT</code></td><td>whose title, notes, tags or links contain the text</td></tr>
+<tr><td><code>--limit N</code>, <code>--offset N</code></td><td>paging (at most 5000 at a time)</td></tr>
+</table>
+
+<h2 id="links">23.4 Linking evidence</h2>
+<p>Links say what an item is evidence <em>for</em>. They are what makes a pile of saved requests into an investigation you can query: every item about one endpoint, every item that shows what <code>bob</code> can do, every item behind one finding or one CWE.</p>
+<table>
+<tr><th>Kind</th><th>Value</th><th>Added automatically</th></tr>
+<tr><td><code>endpoint</code></td><td>a URL, <code>https://shop.example.test/api/orders</code></td><td>for every item that shows a flow</td></tr>
+<tr><td><code>identity</code></td><td>a session profile, a user or a role: <code>alice</code>, <code>admin</code>, <code>unauthenticated</code></td><td>no</td></tr>
+<tr><td><code>finding</code></td><td>a finding id</td><td>for a saved finding</td></tr>
+<tr><td><code>vulnerability</code></td><td>a class, check id, CWE or CVE: <code>IDOR</code>, <code>sqli-error</code>, <code>CWE-639</code>, <code>CVE-2011-2523</code></td><td>for a saved finding (its check id)</td></tr>
+</table>
+<pre>oxytalon organizer link 5 --identity bob --vuln CWE-639 --link-finding 17
+oxytalon organizer link 5 --endpoint http://192.168.56.101/dvwa/vulnerabilities/sqli/
+oxytalon organizer link 5 --identity bob --remove
+oxytalon organizer save --flow 1450 --identity admin --vuln "vertical privilege escalation"
+oxytalon organizer list --identity bob                   <span class="c"># everything bob's session showed</span>
+oxytalon organizer overview                              <span class="c"># collections, tags and every linked value, with counts</span></pre>
+<p><code>organizer overview</code> is the investigation's index: each collection with its item count, then every tag, endpoint, identity, finding and vulnerability with how many items carry it. An endpoint with many items and no finding linked is often where to look next.</p>
+
+<h2 id="compare">23.5 Comparing test cases</h2>
+<p><code>organizer compare</code> runs the Comparer (<a href="comparer.html">chapter 18</a>) on saved items: the first item is the baseline and each other item's response is compared with it, at byte, word and structure level, with timestamps, request ids and CSRF tokens ignored. Every item must show a flow (an item for a finding uses its first evidence flow). It takes the Comparer's options.</p>
+<pre>oxytalon organizer compare 4 5                           <span class="c"># owner's response vs another user's</span>
+oxytalon organizer compare 7 8 9 --detail                <span class="c"># with the word diff and changed paths</span>
+oxytalon organizer compare 7 8 --ignore-key csrf_token --timing-ms 500</pre>
+<p>This is the quickest way to put a verdict on evidence you collected over hours: an <em>equivalent</em> response for the other user is the access-control finding; a <em>different</em> body between a true and a false condition is the blind injection.</p>
+
+<h2 id="export">23.6 Exporting a collection</h2>
+<p><code>organizer export</code> writes the items a collection (or the filters) selects, with their metadata, links, tags, note log and, unless left out, the request and response of each, as Markdown (the default) or JSON.</p>
+<pre>oxytalon organizer export "dvwa sqli" -o dvwa-sqli.md
+oxytalon organizer export "dvwa sqli" --format json -o dvwa-sqli.json
+oxytalon organizer export --tag confirmed --status done -o confirmed.md   <span class="c"># filters instead of a collection</span>
+oxytalon organizer export "dvwa sqli" --no-exchanges     <span class="c"># metadata, links and notes only, to stdout</span>
+oxytalon organizer export "dvwa sqli" --max-body 65536 -o full.md</pre>
+<ul>
+<li><strong>Markdown</strong> has a heading per item with its kind and ids, status, highlight, severity, tags, collections, links, who saved it and when, then the notes, the request and the response. Exchanges are in code fences longer than any run of backticks in them, and target text in headings and lists is escaped, so a response cannot break the document's structure.</li>
+<li><strong>JSON</strong> has <code>exported_ms</code>, the <code>collection</code>, the <code>filter</code> and <code>items</code>: each item's fields with <code>note_log</code>, <code>request</code> and <code>response</code>.</li>
+<li><strong>Bodies</strong> are decoded (chunked framing and gzip, deflate, br, zstd undone) and cut at 16&nbsp;KiB each by default; <code>--max-body</code> sets up to 512&nbsp;KiB. A cut body ends with a marker giving its full length. An export over 48&nbsp;MiB is refused: export fewer items, smaller bodies or <code>--no-exchanges</code>.</li>
+<li><strong>Output.</strong> Without <code>-o</code> (or with <code>-o -</code>) the export itself goes to stdout, with no JSON envelope, so it can be piped. With <code>-o FILE</code> the command prints a short summary.</li>
+</ul>
+<div class="note"><strong>Exports hold raw evidence.</strong> Requests carry cookies and tokens as captured, and responses can carry personal data. Treat an export like the project itself; use <code>--no-exchanges</code> for a summary you can share more widely. The findings report (<code>oxytalon report</code>, <a href="findings.html">chapter 21</a>) is the redacted, client-facing document.</div>
+
+<h2 id="org-agents">23.7 Agents and the audit log</h2>
+<p>Agents use the Organizer through nine MCP tools (<a href="agents.html#tools">§24.2</a>): <code>organizer_save</code>, <code>organizer_update</code>, <code>organizer_collection</code>, <code>organizer_delete</code>, <code>organizer_list</code>, <code>organizer_get</code>, <code>organizer_overview</code>, <code>organizer_compare</code> and <code>organizer_export</code>. Saving, annotating and filling collections send nothing and are not held for approval, so an agent can file its own evidence as it works and you can read its notes later. <strong>Deleting</strong> an item or a collection is held under the <code>ask</code> policy like any other change, and the kill switch stops every Organizer call along with the rest.</p>
+<p>Audit actions: <code>organizer.save</code>, <code>organizer.update</code>, <code>organizer.delete</code>, <code>organizer.collection.create</code>, <code>organizer.collection.update</code> and <code>organizer.collection.delete</code>, each under who did it (<code>user:NAME</code> or <code>agent:NAME</code>). The text of a note is not copied into the audit log, only its length. Clients that watch events (<code>oxytalon events tail</code>) get an <code>organizer_changed</code> event with the item id or collection name.</p>
+
+<h2 id="org-lab">23.8 Lab walkthrough</h2>
+<p>An afternoon on DVWA's SQL-injection page (Metasploitable&nbsp;2 at <code>192.168.56.101</code>, security level <em>low</em>), filed as you go.</p>
+<ol>
+<li><strong>Start a collection.</strong> <code>oxytalon organizer collection new "dvwa sqli" --description "SQL injection, DVWA vulnerabilities/sqli"</code>.</li>
+<li><strong>File the baseline.</strong> Browse to the page and submit a normal user id. Find the request with <code>oxytalon flows query 'path~/dvwa/vulnerabilities/sqli/ AND status:200' --limit 5</code> and save it: <code>oxytalon organizer save --flow ID --collection "dvwa sqli" --title "baseline: id=1" --tag baseline</code>.</li>
+<li><strong>File the fuzz outlier.</strong> Fuzz the <code>id</code> parameter (<a href="replay.html#fuzz">chapter 10</a>), sort the results by length, and save the result that stands out: <code>oxytalon organizer save --job JOB --seq N --collection "dvwa sqli" --tag sqli --highlight red --note "error page with a MySQL message"</code>.</li>
+<li><strong>File the finding.</strong> If the active scanner or a passive check raised one, save it: <code>oxytalon organizer save --finding ID --collection "dvwa sqli"</code>. Its check id is linked as the vulnerability; add the class too: <code>oxytalon organizer link ITEM --vuln CWE-89</code>.</li>
+<li><strong>Put a verdict on it.</strong> Replay the request twice with an always-true and an always-false condition, save both flows, and compare: <code>oxytalon organizer compare TRUE_ITEM FALSE_ITEM --detail</code>. A <em>different</em> verdict confirms that the condition reached the database. Note it: <code>oxytalon organizer note TRUE_ITEM "boolean-based: true and false differ in the result table"</code>.</li>
+<li><strong>Review.</strong> <code>oxytalon organizer list --collection "dvwa sqli"</code>; set what you wrote up to <code>done</code> with <code>organizer edit ITEM --status done</code>.</li>
+<li><strong>Export</strong> for your notes or the report appendix: <code>oxytalon organizer export "dvwa sqli" -o dvwa-sqli.md</code>.</li>
+</ol>
+<p>With an agent connected (<a href="agents.html">chapter 24</a>), ask it to file what it finds in the same collection with <code>organizer_save</code> and to note why. Its items and notes carry <code>agent:NAME</code>, so <code>oxytalon organizer show ITEM</code> tells you whose reasoning you are reading.</p>
+<p class="note"><strong>Desktop.</strong> The Organizer has no desktop view yet: use the CLI or an agent. A view with the item list, filters and "Save to Organizer" actions in History, Findings and the Fuzzer is planned next.</p>
+
+<div class="pager"><a href="findings.html">← Findings &amp; imports</a><a href="agents.html">Next: MCP &amp; agents →</a></div>
+</main>
+</div>
+</body>
+</html>
