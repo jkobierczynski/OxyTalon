@@ -27,17 +27,19 @@
 <a href="scanning.html#templates">14. Template scans</a>
 <a href="scanning.html#crawl">15. Crawler</a>
 <a href="oast.html">16. Collaborator (OAST)</a>
-<a href="websockets.html">17. WebSockets</a>
-<a href="access.html">18. Access control</a>
-<a href="findings.html">19. Findings &amp; reports</a>
-<a href="findings.html#import">20. Imports &amp; GraphQL</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
 <div class="grp">Automate</div>
-<a href="agents.html">21. MCP &amp; AI agents</a>
-<a href="agents.html#remote">22. Remote daemon</a>
+<a href="agents.html">23. MCP &amp; AI agents</a>
+<a href="agents.html#remote">24. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">23. CLI reference</a>
-<a href="reference.html#query">24. Query language</a>
-<a href="reference.html#limits">25. Limits &amp; gaps</a>
+<a href="reference.html">25. CLI reference</a>
+<a href="reference.html#query">26. Query language</a>
+<a href="reference.html#limits">27. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -86,7 +88,7 @@ oxytalon diff 101 107 --raw           <span class="c"># captured bytes, no decod
 <figcaption>A session's sends, with the Response | Diff tabs under the editor.</figcaption>
 </figure>
 
-<p><strong>Lab use.</strong> Send <code>/dvwa/vulnerabilities/sqli/?id=1</code> and <code>?id=1'</code> and diff the replies: the MySQL syntax error appears as added lines, the rest unchanged. For a wider, automated differential across many identities, see the Comparer (<code>oxytalon compare</code>), which ignores dynamic values, and the access checks (<a href="access.html">chapter&nbsp;18</a>).</p>
+<p><strong>Lab use.</strong> Send <code>/dvwa/vulnerabilities/sqli/?id=1</code> and <code>?id=1'</code> and diff the replies: the MySQL syntax error appears as added lines, the rest unchanged. For a wider, automated differential across many identities, see the Comparer (<a href="comparer.html">chapter&nbsp;18</a>), which ignores dynamic values, and the access checks (<a href="access.html">chapter&nbsp;20</a>).</p>
 
 <h2 id="fuzz">10. Fuzzer (Intruder)</h2>
 <h3>10.1 Insertion points</h3>

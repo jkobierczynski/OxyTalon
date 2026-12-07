@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comparer — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a class="active" href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<div class="grp">Automate</div>
+<a href="agents.html">23. MCP &amp; AI agents</a>
+<a href="agents.html#remote">24. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">25. CLI reference</a>
+<a href="reference.html#query">26. Query language</a>
+<a href="reference.html#limits">27. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>18. Comparer</h1>
+<p>The Comparer tells you how two or more responses differ, and whether the difference means anything. It goes further than the line diff (<code>oxytalon diff</code>, <a href="replay.html#replay">chapter 9</a>): it compares status, headers, timing, bytes, words and structure, and ignores the values that change on every request, so two pages that differ only in a timestamp or a CSRF token come out as <em>equivalent</em>. That makes it the tool behind:</p>
+<ul>
+<li><strong>Access control</strong> (IDOR, BOLA, privilege escalation): does bob get alice's data?</li>
+<li><strong>Username enumeration</strong>: does a valid user get a different reply from an invalid one?</li>
+<li><strong>Blind injection</strong>: does the true condition answer differently from the false one?</li>
+</ul>
+
+<h2 id="levels">18.1 What is compared</h2>
+<p>Each response is compared with the first, the <strong>baseline</strong>, on every level:</p>
+<table>
+<tr><th>Level</th><th>What it reports</th></tr>
+<tr><td>Status, headers, timing</td><td>status codes; headers added, removed and changed; the time each took (with <code>--repeat</code>, the median). A timing difference is notable from 1000&nbsp;ms and 1.5 times (<code>--timing-ms</code>).</td></tr>
+<tr><td>Bytes</td><td>identical or not; common prefix and suffix; the first differing byte and what surrounds it</td></tr>
+<tr><td>Words</td><td>a minimal word diff (Myers) and the share of words both bodies have</td></tr>
+<tr><td>Structure</td><td>JSON flattened to paths (<code>$.order.owner</code>, <code>$.items[2].id</code>), XML and HTML to element paths (<code>/html[1]/body[1]/div[2]/@class</code>): paths added or removed, values changed, types changed</td></tr>
+</table>
+<p>Each comparison ends in a verdict:</p>
+<table>
+<tr><th>Verdict</th><th>Meaning</th></tr>
+<tr><td><strong>identical</strong></td><td>byte for byte</td></tr>
+<tr><td><strong>equivalent</strong></td><td>only ignored (dynamic) values differ</td></tr>
+<tr><td><strong>different</strong></td><td>a real difference, with the aspects that differ (status, headers, body, structure, timing) and a one-line summary</td></tr>
+</table>
+
+<h2 id="ignore">18.2 Dynamic values</h2>
+<p>By default the Comparer ignores timestamps and dates, UUIDs, JWTs, Unix times, long hex ids and opaque tokens, CSRF tokens and nonces (in forms, meta tags, JSON and parameters), values under keys such as <code>requestId</code>, <code>timestamp</code>, <code>nonce</code> or <code>csrf_token</code>, and headers such as <code>Date</code>, <code>ETag</code>, <code>X-Request-Id</code> and <code>CF-Ray</code>. Adjust it with:</p>
+<ul>
+<li><code>--ignore REGEX</code>: also ignore what a regex matches (its first group, if it has one);</li>
+<li><code>--ignore-key KEY</code>: a JSON key, element, attribute or form field name, or a JSON path like <code>$.meta.version</code>;</li>
+<li><code>--ignore-header NAME</code>;</li>
+<li><code>--strict</code>: ignore nothing built in.</li>
+</ul>
+<p>All three repeat, and the same options work for <code>fuzz clusters</code> (<a href="replay.html#clusters">§10.4</a>).</p>
+
+<h2 id="flows">18.3 Compare stored flows</h2>
+<pre>oxytalon compare flows 41 42 43                <span class="c"># 42 and 43 against 41; sends nothing</span>
+oxytalon compare flows 41 42 --detail          <span class="c"># every header, path, word and byte difference</span>
+oxytalon compare flows 41 42 --ignore-key sessionid --strict</pre>
+
+<h2 id="identities">18.4 Compare identities</h2>
+<p><code>compare identities</code> sends one request as captured (or under <code>--baseline-profile</code>) and again as each identity, then compares each identity's response with the baseline. Identities are session profiles (<a href="access.html">chapter 20</a>); <code>--unauthenticated</code> adds a send with no session and no <code>Cookie</code> or <code>Authorization</code> header.</p>
+<pre>oxytalon compare identities --from-flow 41 --identity bob --identity guest --unauthenticated
+oxytalon compare identities --from-flow 57 --baseline-profile admin --identity user --repeat 5</pre>
+<p>Read the result like this: an identity whose reply is <em>equivalent</em> to the owner's got the owner's data; a different status or structure means the check was enforced. <code>--repeat</code> sends several times per identity and compares the median time. Every exchange is recorded as a flow.</p>
+<p>For agents: MCP <code>compare_flows</code> is read-only; <code>compare_identities</code> needs one approval and its budget counts every send. For scans over many requests and identities, with findings, use the access checks (<a href="access.html">chapter 20</a>).</p>
+
+<h2 id="files">18.5 Compare files</h2>
+<pre>oxytalon compare files a.http b.http --ignore-key '$.meta.version'</pre>
+<p>Compares two raw HTTP responses (status line, headers, body) from files, with no project or daemon. Bodies are compared as they are in the files, not de-chunked or decompressed. Get the files with <code>oxytalon flows show ID --raw response</code>, or from another tool.</p>
+
+<h2 id="desktop">18.6 In the desktop app</h2>
+<p>Right-click flows in History and choose <strong>Send to Comparer</strong>. The <strong>Comparer</strong> view collects them; the first is the baseline, and ⬆ makes another one the baseline. Under <strong>Identities</strong> it sends the request as the session profiles you tick, and unauthenticated. The report lists each response with its verdict, status, length, time and what differs; pick one to see the overview, the word diff (inline or <strong>Side by side</strong>), the structure paths, the headers and the bytes.</p>
+
+<h2 id="lab">18.7 Lab walkthrough</h2>
+<ol>
+<li><strong>Username enumeration.</strong> Log in to Mutillidae once with a real user and a wrong password, and once with a made-up user. <code>compare flows A B</code>: if the verdict is <em>different</em> and the word diff shows two different messages, the login form tells an attacker which accounts exist.</li>
+<li><strong>Blind SQL injection.</strong> In Replay, send DVWA's SQL-injection request twice, once with a condition that is always true and once with one that is always false appended to <code>id</code>. <code>compare flows</code> on the two: a <em>different</em> body means the condition reached the database.</li>
+<li><strong>Access control.</strong> With session profiles for two Mutillidae users (<a href="access.html">chapter 20</a>), take the request that shows user A's account details and run <code>compare identities --from-flow ID --identity userB --unauthenticated</code>. An <em>equivalent</em> reply for user B or for no session is a finding to report.</li>
+</ol>
+
+<div class="pager"><a href="sequencer.html">← Sequencer</a><a href="websockets.html">Next: WebSockets →</a></div>
+</main>
+
+</div>
+</body>
+</html>

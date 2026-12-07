@@ -27,66 +27,135 @@
 <a href="scanning.html#templates">14. Template scans</a>
 <a href="scanning.html#crawl">15. Crawler</a>
 <a href="oast.html">16. Collaborator (OAST)</a>
-<a href="websockets.html">17. WebSockets</a>
-<a class="active" href="access.html">18. Access control</a>
-<a href="findings.html">19. Findings &amp; reports</a>
-<a href="findings.html#import">20. Imports &amp; GraphQL</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a class="active" href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
 <div class="grp">Automate</div>
-<a href="agents.html">21. MCP &amp; AI agents</a>
-<a href="agents.html#remote">22. Remote daemon</a>
+<a href="agents.html">23. MCP &amp; AI agents</a>
+<a href="agents.html#remote">24. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">23. CLI reference</a>
-<a href="reference.html#query">24. Query language</a>
-<a href="reference.html#limits">25. Limits &amp; gaps</a>
+<a href="reference.html">25. CLI reference</a>
+<a href="reference.html#query">26. Query language</a>
+<a href="reference.html#limits">27. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>18. Access control &amp; the identity matrix</h1>
-<p>OxyTalon's clearest differentiator: the <strong>identity matrix</strong>. Identities are <em>session profiles</em> — named cookie/header/variable rewriting rules — plus a built-in <code>unauthenticated</code> identity that strips <code>Cookie</code> and <code>Authorization</code>. Every request a scan sends goes through the scope-checked connector with the profile applied.</p>
+<h1>20. Access control, identities &amp; sessions</h1>
+<p>Broken access control is about <em>who</em> is served a resource, not what a request contains. You find it by replaying the same request as a different identity and seeing whether the resource still comes back. In OxyTalon an identity is a <strong>session profile</strong> (§20.1), plus the built-in <code>unauthenticated</code> identity: no profile, with the <code>Cookie</code> and <code>Authorization</code> headers removed. Session profiles are also how replay, the fuzzer, races, scans and crawls stay logged in.</p>
 
-<h2>18.1 Session profiles</h2>
-<pre><span class="c"># a DVWA admin profile (cookie captured from the browser session):</span>
-oxytalon session new dvwa-admin
-oxytalon session var set dvwa-admin PHPSESSID &lt;captured value&gt;
-oxytalon session rule add dvwa-admin --inject 'PHPSESSID=cookie:PHPSESSID'
+<h2 id="sessions">20.1 Session profiles</h2>
+<p>A session profile holds a <strong>cookie jar</strong>, <strong>variables</strong>, <strong>extraction and injection rules</strong> and <strong>macros</strong>. Pass it to a send with <code>--session-profile NAME</code> (alias <code>--profile</code>): <code>replay send</code>, <code>fuzz start</code>, <code>race</code>, <code>active scan</code>, <code>crawl start</code>, <code>sequencer capture</code>, <code>compare identities</code> and <code>ws send</code> all take it.</p>
+<pre>oxytalon session new dvwa-admin
+oxytalon session jar seed dvwa-admin --from-flow 42      <span class="c"># the cookies flow 42 sent and received</span>
+oxytalon session track dvwa-admin 192.168.56.101         <span class="c"># or: keep the jar in step with the browser</span>
+oxytalon session show dvwa-admin                         <span class="c"># rules, macros, variables, cookies</span>
 oxytalon session list
+oxytalon session rm dvwa-admin                           <span class="c"># the flows it sent stay</span></pre>
 
-<span class="c"># Mutillidae identities for the matrix:</span>
-oxytalon session new mutillidae-samurai
-oxytalon session var set mutillidae-samurai username samurai
-oxytalon session track mutillidae-samurai 192.168.56.101   <span class="c"># keep the jar fresh</span></pre>
-<p>Profiles also carry <strong>extraction and injection rules</strong> (regex, form, meta, JSON, header, cookie) and <strong>macros</strong>: requests run before the main one — a login, say — with a "Test macro" button in the desktop <strong>Sessions</strong> view (Ctrl+0) to see what the profile fetched.</p>
+<h3>How a request is prepared</h3>
+<ol>
+<li><code>{{name}}</code> placeholders in the request are replaced by the variable (<code>{{name|url}}</code> percent-encodes it; unknown names stay as written). They never clash with the fuzzer's <code>§</code> markers.</li>
+<li>The jar's cookies for the request's host and path are <strong>merged</strong> into <code>Cookie</code>: a cookie the request already has gets the jar's value, the rest are appended.</li>
+<li>Injection rules put variables into the request.</li>
+<li>After the response, <code>Set-Cookie</code> updates the jar (RFC 6265 rules) and extraction rules set variables.</li>
+</ol>
+
+<h3>Rules</h3>
+<pre>oxytalon session rule add lab --extract csrf=form:csrf            <span class="c"># an &lt;input name="csrf"&gt; value</span>
+oxytalon session rule add lab --extract token=json:data.token
+oxytalon session rule add lab --extract nonce=regex:'nonce="([^"]+)"'
+oxytalon session rule add lab --inject csrf=body:csrf             <span class="c"># into the form or JSON body</span>
+oxytalon session rule add lab --inject csrf=header:X-CSRF-Token
+oxytalon session rule rm lab 3
+oxytalon session var set lab csrf VALUE                           <span class="c"># by hand</span></pre>
+<table>
+<tr><th></th><th>Locations</th></tr>
+<tr><td><code>--extract VAR=LOCATION:NAME</code></td><td><code>regex</code> (group 1 if it has one; <code>--group N</code>), <code>form</code>, <code>meta</code>, <code>json</code> (<code>data.items[0].token</code>, <code>$.a</code>), <code>header</code>, <code>cookie</code></td></tr>
+<tr><td><code>--inject VAR=LOCATION:NAME</code></td><td><code>query</code>, <code>body</code> (form, JSON at any depth, multipart), <code>param</code> (query and body), <code>header</code> (added when missing), <code>cookie</code>; <code>--raw</code> skips percent-encoding</td></tr>
+</table>
+
+<h3>Macros</h3>
+<p>A macro is one or more requests, copied from flows or replay sessions when you add it, that run around the main request: to fetch a fresh CSRF token, or to log in again when the session expires.</p>
+<pre>oxytalon session macro add lab fetch-csrf --step replay:account-page --extract csrf=form:csrf
+oxytalon session macro add lab relogin --step flow:12 --step flow:13 --trigger on-status:401,403
+oxytalon session macro run lab fetch-csrf      <span class="c"># run it now and show what it extracted</span>
+oxytalon session flows 812                     <span class="c"># the macro flows sent for request 812</span></pre>
+<table>
+<tr><th><code>--trigger</code></th><th>When the macro runs</th></tr>
+<tr><td><code>before</code> (default)</td><td>before every request</td></tr>
+<tr><td><code>every:N</code></td><td>before requests 1, N+1, 2N+1…</td></tr>
+<tr><td><code>on-status:403[,401]</code></td><td>after a response with that status: run the macro, then send the request once more</td></tr>
+<tr><td><code>on-match:REGEX</code></td><td>the same, after a response that matches</td></tr>
+<tr><td><code>manual</code></td><td>only with <code>macro run</code></td></tr>
+</table>
+<ul>
+<li>Macro steps go through the scope-checked connector and are recorded as flows linked to the main request.</li>
+<li>With concurrency, each request uses the values its own macros extracted, so 20 parallel fuzz requests each carry their own token; the jar is shared. A race runs its <code>before</code> macros once and every copy gets the same values.</li>
+<li>Profile changes are audited (variable values are not); jar updates from traffic are not.</li>
+<li>For agents, a send with a profile is one approval that shows the main request and every macro request, and the budget counts the macro requests too.</li>
+</ul>
+<p><strong>Desktop.</strong> The <strong>Sessions</strong> view (<kbd>Ctrl</kbd>+<kbd>0</kbd>) lists profiles with their rules, macros (steps added from the History selection or the open replay session), variables with where they came from, and the cookie jar. <strong>Test macro</strong> runs a macro and shows each step's status and the values extracted. Replay and the Fuzzer have a session picker.</p>
 <figure>
 <img src="screenshots/sessions.png" alt="The Sessions view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
-<figcaption>The Sessions view with the lab's profile.</figcaption>
+<figcaption>The Sessions view: a profile's rules, macros, variables and cookie jar.</figcaption>
+</figure>
+<figure>
+<img src="screenshots/sessions-test-macro.png" alt="Test macro results" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption><strong>Test macro</strong>: each step's status and the values it extracted.</figcaption>
 </figure>
 
-<h2>18.2 Identity replay (broken access control)</h2>
-<pre>oxytalon access run --flow 42 --profile mutillidae-samurai --profile unauthenticated
-oxytalon access run --flow 42,43,44 --profile dvwa-user --baseline-profile dvwa-admin</pre>
-<p>Each flow is replayed under each test identity and the reply compared with the baseline identity's: same status and ≥90% body similarity (tunable) on a protected resource ⇒ a <code>access/broken-access-control</code> finding (CWE-285) naming the identity.</p>
+<h2 id="run">20.2 Identity replay (broken access control)</h2>
+<p>Browse the app as a privileged user so its requests are recorded. Then, for each chosen flow, <code>access run</code> replays the request to get a <strong>baseline</strong> (as captured, or under <code>--baseline-profile</code>), then once per test identity, and compares each reply to the baseline.</p>
+<pre>oxytalon access run --flow 42 --flow 43 --profile dvwa-gordon --profile unauthenticated
+oxytalon access run --flow 42 --profile unauthenticated --baseline-profile dvwa-admin
+oxytalon access run --flow 42 --profile dvwa-gordon --similarity 0.95     <span class="c"># stricter "same resource"</span></pre>
+<table>
+<tr><th>Verdict</th><th>When</th><th>Finding</th></tr>
+<tr><td><span class="bad">same resource</span></td><td>same status class, and a 2xx body at least <code>--similarity</code> (default 0.90) similar to the baseline's</td><td><strong>Broken access control</strong> (<code>access/broken-access-control</code>, High, CWE-285)</td></tr>
+<tr><td><span class="good">enforced</span></td><td>a deny or a login redirect (401, 403, 3xx)</td><td>none</td></tr>
+<tr><td>different</td><td>same status, different content (each identity's own data)</td><td>none</td></tr>
+</table>
+<p>Findings are recorded under the <code>access</code> source (<code>oxytalon findings list --source access</code>) with the numbers for a person to confirm. The scan is one audited action (<code>access.scan</code>); its replays go through the scope-checked connector.</p>
 
-<h2>18.3 Horizontal IDOR</h2>
-<pre>oxytalon access horizontal 101 --swap mutillidae-samurai=97,98 --swap unauthenticated=99</pre>
-<p>OxyTalon discovers the id slots in the request — path segments, query parameters and JSON fields with id-shaped values (digits or UUIDs; names like <code>id</code>/<code>*_id</code>/<code>uuid</code>/<code>guid</code>/<code>key</code>) — takes each other identity's <em>own</em> ids from that identity's captured flows, swaps them in (target rewrite, or JSON body rewrite with <code>Content-Length</code> fixed), replays under that identity and compares. A served same-resource reply is an <code>access/horizontal-idor</code> finding (CWE-639) with both ids in the evidence.</p>
-<p><strong>Lab walkthrough (Mutillidae):</strong> capture admin viewing account data on the user-info pages, capture samurai's equivalent flows, then run the horizontal swap above — the served "other user's record" is flagged.</p>
+<h2 id="horizontal">20.3 Horizontal IDOR</h2>
+<p>Can bob read alice's order by putting alice's order id in his own request? <code>access horizontal</code> finds the request's <strong>object-id slots</strong>: path segments, query parameters and JSON fields with id-shaped values (digits or UUIDs, or names like <code>id</code>, <code>*_id</code>, <code>uuid</code>, <code>guid</code>, <code>key</code>). Each <code>--swap PROFILE=FLOW[,FLOW…]</code> names another identity and flows it recorded. The ids in those flows' requests go into the matching slots, one at a time, and the request is replayed under that identity. A reply equivalent to the original user's baseline is flagged as <code>access/horizontal-idor</code> (CWE-639), with both ids in the evidence.</p>
+<pre><span class="c"># alice's order (flow 42), tried as bob with his ids from flow 51, and as carol from flows 60 and 61</span>
+oxytalon access horizontal --flow 42 --swap bob=51 --swap carol=60,61
+oxytalon access horizontal --flow 42 --swap unauthenticated=51 --similarity 0.95</pre>
+<p>A request with no id-shaped slot is refused with a message.</p>
 
-<h2>18.4 Vertical checks</h2>
-<pre>oxytalon access vertical 77 --profile dvwa-user --profile unauthenticated
-oxytalon access vertical 88 --profile dvwa-user --methods GET,POST,PUT</pre>
-<p>A higher-privilege request is replayed as each lower identity twice: the route as-is, and with every other HTTP method (GET, POST, PUT, PATCH, DELETE by default). A served same-resource reply is an <code>access/vertical-escalation</code> finding. <strong>Lab use:</strong> DVWA admin pages replayed with a plain-user cookie, and Tomcat's <code>/manager/html</code> on port 8180 as an unauthenticated identity.</p>
+<h2 id="vertical">20.4 Vertical privilege checks</h2>
+<p>Does an admin function only hide its link from ordinary users? <code>access vertical</code> replays a higher-privilege request as each lower identity, as captured and with each other HTTP method (default GET, POST, PUT, PATCH, DELETE; the request's own method is skipped). An equivalent reply is flagged as <code>access/vertical-escalation</code>.</p>
+<pre>oxytalon access vertical --flow 77 --profile dvwa-gordon --profile unauthenticated
+oxytalon access vertical --flow 77 --profile dvwa-gordon --methods GET,DELETE</pre>
 
-<h2>18.5 The dialog and the matrix view</h2>
-<p>Every flow in History carries an <strong>Access check…</strong> dialog with three modes — Identity replay / Horizontal IDOR / Vertical checks. Identity lists are comma-separated (the built-in <code>unauthenticated</code> included); the horizontal mode takes one swap per line (<code>profile=flow[,flow…]</code>); the vertical mode a method list. <strong>Run</strong> sends synchronously and fills the <strong>matrix</strong> below: rows are what was replayed, columns the identities, each cell <code>verdict · status · similarity</code> — <span class="bad">same resource = broken</span> in red, <span class="good">enforced</span> in green, amber for different content.</p>
+<h2 id="matrix">20.5 The dialog and the matrix</h2>
+<p>In History, select a flow and press <strong>Access check…</strong>. The dialog has the three modes: <strong>Identity replay</strong>, <strong>Horizontal IDOR</strong> and <strong>Vertical checks</strong>. Identities are comma-separated (the built-in <code>unauthenticated</code> included); the horizontal mode takes one swap per line (<code>profile=flow[,flow…]</code>); the vertical mode a method list. <strong>Run</strong> fills the <strong>matrix</strong>: rows are what was replayed, columns the identities, and each cell is <code>verdict · status · similarity</code>, <span class="bad">same resource</span> in red, <span class="good">enforced</span> in green, amber for different content.</p>
 <figure>
 <img src="screenshots/access-dialog.png" alt="The Access check dialog" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>The Access check dialog (Identity replay mode) on a lab flow.</figcaption>
 </figure>
 <figure>
 <img src="screenshots/access-matrix.png" alt="The verdict matrix after a run" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
-<figcaption>The matrix after a run: <code>flow #11</code> replayed as <code>unauthenticated</code> came back <span class="bad">same resource · 200 · 100%</span> — broken access control, one new finding recorded.</figcaption>
+<figcaption>The matrix after a run: <code>flow #11</code> replayed as <code>unauthenticated</code> came back <span class="bad">same resource · 200 · 100%</span>, broken access control, one new finding recorded.</figcaption>
 </figure>
-<p>All three scans are also MCP tools (<code>access_run</code>, <code>access_horizontal</code>, <code>access_vertical</code>), so an agent can run the same matrix under the same approvals.</p>
+<p>Agents run the same checks with MCP <code>access_run</code>, <code>access_horizontal</code> and <code>access_vertical</code>, held for approval under the ask policy and counted against their budget. For a one-off comparison of one request across identities without findings, use <code>compare identities</code> (<a href="comparer.html#identities">chapter 18</a>).</p>
+
+<h2 id="lab">20.6 Lab walkthrough</h2>
+<p>DVWA has five built-in users: <code>admin/password</code>, <code>gordonb/abc123</code>, <code>1337/charley</code>, <code>pablo/letmein</code> and <code>smithy/password</code>.</p>
+<ol>
+<li><strong>Two identities.</strong> Log in to DVWA as <code>admin</code> in one managed browser and as <code>gordonb</code> in a second one (each has its own throwaway profile). Make a profile for each and seed it from a flow that browser sent after logging in:
+<pre>oxytalon session new dvwa-admin  &amp;&amp; oxytalon session jar seed dvwa-admin  --from-flow A
+oxytalon session new dvwa-gordon &amp;&amp; oxytalon session jar seed dvwa-gordon --from-flow G</pre></li>
+<li><strong>Stay logged in.</strong> Add the admin's login POST as a macro that runs when DVWA sends you back to its login page: <code>oxytalon session macro add dvwa-admin relogin --step flow:LOGIN --trigger 'on-match:Location: login\.php'</code> (the regex is checked against the response head and body). Check it with <code>session macro run dvwa-admin relogin</code>.</li>
+<li><strong>Is login enforced?</strong> <code>access run --flow ID --profile unauthenticated</code> on DVWA's SQL-injection page. DVWA redirects anonymous users to its login page, so expect <span class="good">enforced</span>.</li>
+<li><strong>Are roles enforced?</strong> Run the same with <code>--profile dvwa-gordon</code>. DVWA gives every user the same pages, so expect <span class="bad">same resource</span> on most of them. Whether that is a finding depends on the application's intended roles, which is why each finding asks a person to confirm.</li>
+<li><strong>Tomcat Manager.</strong> Log in to <code>http://192.168.56.101:8180/manager/html</code> as <code>tomcat:tomcat</code>, then <code>access vertical --flow ID --profile unauthenticated</code>. Expect 401 for every method: enforced.</li>
+<li><strong>Horizontal IDOR.</strong> Metasploitable's apps mostly key records by user name rather than by id, so the horizontal check finds few id-shaped slots there and refuses those requests. Try it on any page whose URL carries a numeric id, or on a local lab with per-user objects.</li>
+</ol>
 
 <div class="pager"><a href="websockets.html">← WebSockets</a><a href="findings.html">Next: Findings &amp; imports →</a></div>
 </main>

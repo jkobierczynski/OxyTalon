@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sequencer — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a class="active" href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<div class="grp">Automate</div>
+<a href="agents.html">23. MCP &amp; AI agents</a>
+<a href="agents.html#remote">24. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">25. CLI reference</a>
+<a href="reference.html#query">26. Query language</a>
+<a href="reference.html#limits">27. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>17. Sequencer</h1>
+<p>The Sequencer tests how random the tokens an application issues are: session identifiers, password-reset tokens, CSRF tokens, API keys, anything that must not be guessed. Like Burp Sequencer, it captures many samples of a token and runs statistical tests over them. A token with a pattern (a counter, a clock, a small alphabet, a fixed part) can be predicted, and a predictable session id is a hijacked session.</p>
+
+<h2 id="capture">17.1 Capture tokens</h2>
+<p>A capture sends one request many times through the scope-checked connector and reads the token from each response. The request can come from a flow (<code>--from-flow</code>), a replay session (<code>--session</code>) or raw bytes (<code>--target</code> with <code>--raw</code>). Tell it where the token is:</p>
+<table>
+<tr><th>Option</th><th>Token read from</th></tr>
+<tr><td><code>--cookie NAME</code></td><td>the value of the <code>Set-Cookie</code> the response sends for NAME</td></tr>
+<tr><td><code>--header NAME</code></td><td>a response header (for example <code>Location</code>)</td></tr>
+<tr><td><code>--body --regex RE</code></td><td>the response body, through a regex</td></tr>
+<tr><td><code>--regex RE</code></td><td>with any of the above: keep the first capture group (else the whole match)</td></tr>
+</table>
+<pre>oxytalon sequencer capture --from-flow 42 --cookie PHPSESSID --dry-run      <span class="c"># the plan; nothing sent</span>
+oxytalon sequencer capture --from-flow 42 --cookie PHPSESSID --samples 1000
+oxytalon sequencer capture --from-flow 57 --header Location --regex 'token=([^&amp;]+)'
+oxytalon sequencer capture --from-flow 63 --body --regex '"csrf":"([^"]+)"' --session-profile lab
+oxytalon sequencer status 9
+oxytalon sequencer cancel 9</pre>
+<table>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>--samples</code></td><td>200</td><td>tokens to collect, 20 to 20&nbsp;000; more samples find subtler patterns (the FIPS tests need 20&nbsp;000 bits)</td></tr>
+<tr><td><code>--rate</code></td><td>10/s</td><td>requests per second</td></tr>
+<tr><td><code>--concurrency</code></td><td>1</td><td>requests in flight, 1 to 8; tokens keep the order they were sent in</td></tr>
+<tr><td><code>--keep-cookies</code></td><td>off</td><td>keep the request's <code>Cookie</code> header. By default it is removed, so each response issues a new session</td></tr>
+<tr><td><code>--record-all</code></td><td>off</td><td>keep every exchange as a flow. By default only the first one (and a few without a token, to show why) are kept</td></tr>
+<tr><td><code>--max-duration</code></td><td>none</td><td>stop after this long (ms)</td></tr>
+<tr><td><code>--session-profile</code></td><td></td><td>send logged in (<a href="access.html">chapter 20</a>)</td></tr>
+</table>
+<p>A capture is a job: follow it with <code>sequencer status</code> (or in the Sequencer view) and stop it with <code>sequencer cancel</code>. When it ends the tokens are analysed, and a weak result raises a finding (source <code>sequencer</code>, CWE-330) on the endpoint.</p>
+
+<h2 id="analysis">17.2 What the analysis tests</h2>
+<ul>
+<li><strong>Character level.</strong> For each position: the distinct characters, their Shannon entropy, and a chi-square test against an even spread over the token's alphabet (hex, base64, base64url, decimal, base36, base62, or what was observed).</li>
+<li><strong>Bit level.</strong> Each token becomes bits (4 per hex character, 6 per base64 character; other alphabets are read as one number). Each bit gets a monobit test, a transition test between consecutive samples (which catches counters and clocks) and a correlation test with the next bit, at the 1&nbsp;% significance level.</li>
+<li><strong>Whole sample.</strong> Duplicates; values that grow from one sample to the next (counters, with their step); Unix timestamps, also behind a prefix; fixed prefixes and suffixes; the FIPS 140-2 monobit, poker, runs and long-run tests; and how well the bits compress.</li>
+</ul>
+<p>The headline figure is the <strong>effective entropy</strong>: the number of bits that pass all three bit-level tests. It is rated:</p>
+<table>
+<tr><th>Effective bits</th><th>Rating</th></tr>
+<tr><td>a clear pattern (counter, clock, duplicates)</td><td>predictable</td></tr>
+<tr><td>&lt; 32</td><td>very poor</td></tr>
+<tr><td>&lt; 64</td><td>poor (64 is the OWASP minimum for session ids)</td></tr>
+<tr><td>64 and up</td><td>reasonable, then good</td></tr>
+<tr><td>≥ 112</td><td>excellent</td></tr>
+</table>
+<div class="note">Statistics find patterns, not secrets: a counter run through a keyed hash looks perfectly random. Read a good result as "no pattern found in these samples", and a bad one as a real weakness.</div>
+
+<h2 id="analyze">17.3 Analyse tokens from anywhere</h2>
+<pre>oxytalon sequencer analyze --job 9               <span class="c"># a capture's tokens</span>
+oxytalon sequencer analyze --job 9 --detail      <span class="c"># every character position and bit</span>
+oxytalon sequencer tokens 9 &gt; tokens.txt         <span class="c"># the tokens, one per line, in order</span>
+oxytalon sequencer analyze tokens.txt            <span class="c"># any tokens, one per line: no project or daemon needed</span>
+some-tool | oxytalon sequencer analyze -         <span class="c"># or from stdin</span></pre>
+<p>Analysing a file sends nothing, so it works on tokens you collected elsewhere: from a log, another tool, or a mobile app.</p>
+
+<h2 id="desktop">17.4 In the desktop app</h2>
+<p>Right-click a flow in History and choose <strong>Send to Sequencer</strong>. The <strong>Sequencer</strong> view opens with that request and lists the cookies its response sets, so you can pick the token (or choose a header, or the body with a regex). <strong>Preview</strong> shows the plan; <strong>Start capture</strong> runs it. Progress and tokens show as they arrive. When the capture ends the report appears: the rating and effective bits on a meter, the issues found, a chart per character position and per bit (hover for the figures), the FIPS 140-2 results, compression and ordering. <strong>Analyse tokens</strong> takes pasted tokens instead.</p>
+<p>For agents: MCP <code>sequencer_capture</code> needs one approval and its budget counts every sample; <code>sequencer_analyze</code> is read-only.</p>
+
+<h2 id="lab">17.5 Lab walkthrough</h2>
+<ol>
+<li>Find a request whose response sets a session cookie: any first visit to <code>/dvwa/login.php</code> sets <code>PHPSESSID</code>. Capture 500 of them: <code>oxytalon sequencer capture --from-flow ID --cookie PHPSESSID --samples 500 --rate 5</code>. The Cookie header is stripped, so each response starts a fresh session.</li>
+<li>Read the report. PHP's session ids come from a hash, so expect no pattern and a good rating: the baseline for "fine".</li>
+<li>Do the same for Tomcat on port 8180 (<code>--cookie JSESSIONID</code>) and compare the effective bits.</li>
+<li>Look for tokens an application makes itself. Any cookie or hidden field that looks like an id is a candidate: capture it, and look for counters, timestamps and fixed parts in the whole-sample section.</li>
+</ol>
+
+<div class="pager"><a href="oast.html">← Collaborator (OAST)</a><a href="comparer.html">Next: Comparer →</a></div>
+</main>
+
+</div>
+</body>
+</html>

@@ -27,17 +27,19 @@
 <a href="scanning.html#templates">14. Template scans</a>
 <a href="scanning.html#crawl">15. Crawler</a>
 <a href="oast.html">16. Collaborator (OAST)</a>
-<a href="websockets.html">17. WebSockets</a>
-<a href="access.html">18. Access control</a>
-<a href="findings.html">19. Findings &amp; reports</a>
-<a href="findings.html#import">20. Imports &amp; GraphQL</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
 <div class="grp">Automate</div>
-<a href="agents.html">21. MCP &amp; AI agents</a>
-<a href="agents.html#remote">22. Remote daemon</a>
+<a href="agents.html">23. MCP &amp; AI agents</a>
+<a href="agents.html#remote">24. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">23. CLI reference</a>
-<a href="reference.html#query">24. Query language</a>
-<a href="reference.html#limits">25. Limits &amp; gaps</a>
+<a href="reference.html">25. CLI reference</a>
+<a href="reference.html#query">26. Query language</a>
+<a href="reference.html#limits">27. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -88,7 +90,7 @@ oxytalon active cancel 5</pre>
 <tr><td><code>--concurrency</code>, <code>--rate</code></td><td>4, 10/s</td><td>probes in flight, requests per second</td></tr>
 <tr><td><code>--max-requests</code>, <code>--per-host</code></td><td>5000, none</td><td>total and per-host request caps</td></tr>
 <tr><td><code>--timeout</code>, <code>--max-duration</code></td><td>15000 ms, none</td><td>per request, whole scan (ms)</td></tr>
-<tr><td><code>--session-profile</code></td><td></td><td>stay logged in (<a href="access.html">chapter 18</a>)</td></tr>
+<tr><td><code>--session-profile</code></td><td></td><td>stay logged in (<a href="access.html">chapter 20</a>)</td></tr>
 <tr><td><code>--record-all</code></td><td>off</td><td>store every probe as a flow, not only those behind a finding</td></tr>
 </table>
 <p><strong>The default policy.</strong> <code>oxytalon active policy show</code> prints it; <code>oxytalon active policy set --strength low --disable-rule active/command-injection</code> changes it (strength, threshold, intrusive, rules). Only people can set it, and it is audited.</p>
@@ -109,7 +111,7 @@ oxytalon active cancel 5</pre>
 <li>Scan DVWA's command-execution POST (<code>/dvwa/vulnerabilities/exec/</code>): expect <code>active/command-injection</code> on <code>form:ip</code>. Add <code>--intrusive</code> to include the time-based variant.</li>
 <li>Scan the Mutillidae subtree, <code>--subtree 192.168.56.101/mutillidae</code>: SQL injection on the user-info and login pages, command injection on the DNS lookup page, reflected XSS in several places.</li>
 <li>Metasploitable's Apache runs PHP as CGI, so the two <code>cve-2012-1823</code> rules are worth a page-scoped scan of any <code>.php</code> page.</li>
-<li>Open the findings (<a href="findings.html">chapter 19</a>); each one links to the exact request that proved it.</li>
+<li>Open the findings (<a href="findings.html">chapter 21</a>); each one links to the exact request that proved it.</li>
 </ol>
 <div class="note">Metasploitable is slow and single-threaded in places. Keep <code>--rate</code> at 5 or less and <code>--concurrency</code> at 2–4, or the time-based rules see noise and report less.</div>
 
@@ -189,7 +191,7 @@ oxytalon crawl cancel 2</pre>
 <figcaption>The Crawler: seeds, limits and the pages fetched.</figcaption>
 </figure>
 
-<p><strong>Lab walkthrough.</strong> Crawl DVWA with a session profile (<a href="access.html">chapter 18</a>) so the logged-in pages under <code>/dvwa/vulnerabilities/</code> are found. Add a deny rule for <code>/dvwa/logout.php</code> to the engagement (see <a href="index.html#start">chapter 4</a>) or the crawl logs itself out. Then select the crawl's pages and start an active scan over them.</p>
+<p><strong>Lab walkthrough.</strong> Crawl DVWA with a session profile (<a href="access.html">chapter 20</a>) so the logged-in pages under <code>/dvwa/vulnerabilities/</code> are found. Add a deny rule for <code>/dvwa/logout.php</code> to the engagement (see <a href="index.html#start">chapter 4</a>) or the crawl logs itself out. Then select the crawl's pages and start an active scan over them.</p>
 
 <div class="pager"><a href="replay.html">← Replay &amp; fuzzing</a><a href="oast.html">Next: Collaborator (OAST) →</a></div>
 </main>

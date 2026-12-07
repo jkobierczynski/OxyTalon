@@ -27,17 +27,19 @@
 <a href="scanning.html#templates">14. Template scans</a>
 <a href="scanning.html#crawl">15. Crawler</a>
 <a href="oast.html">16. Collaborator (OAST)</a>
-<a href="websockets.html">17. WebSockets</a>
-<a href="access.html">18. Access control</a>
-<a href="findings.html">19. Findings &amp; reports</a>
-<a href="findings.html#import">20. Imports &amp; GraphQL</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
 <div class="grp">Automate</div>
-<a href="agents.html">21. MCP &amp; AI agents</a>
-<a href="agents.html#remote">22. Remote daemon</a>
+<a href="agents.html">23. MCP &amp; AI agents</a>
+<a href="agents.html#remote">24. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">23. CLI reference</a>
-<a href="reference.html#query">24. Query language</a>
-<a href="reference.html#limits">25. Limits &amp; gaps</a>
+<a href="reference.html">25. CLI reference</a>
+<a href="reference.html#query">26. Query language</a>
+<a href="reference.html#limits">27. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -62,14 +64,14 @@
 <tr><td>Passive checks, findings, reports</td><td>64 checks on every stored flow; de-duplicated findings; HTML, Markdown, JSON, SARIF reports; scan-to-scan diff</td><td>Scanner (passive), Issues</td><td><a href="scanning.html#passive">13</a>, <a href="findings.html">18</a></td></tr>
 <tr><td>Templates</td><td>Nuclei-format HTTP templates from directories you choose</td><td>BApps / extensions</td><td><a href="scanning.html#templates">14</a></td></tr>
 <tr><td>Crawler</td><td>Static crawl from seeds: links, forms, robots.txt, sitemap.xml</td><td>Crawler</td><td><a href="scanning.html#crawl">15</a></td></tr>
-<tr><td>WebSockets</td><td>Capture, intercept, replay on a new connection, fuzz one message</td><td>WebSockets history, Repeater</td><td><a href="websockets.html">17</a></td></tr>
-<tr><td>Access control</td><td>Replay as other identities; horizontal IDOR; vertical privilege checks</td><td>Autorize-style extensions</td><td><a href="access.html">18</a></td></tr>
-<tr><td>Sessions</td><td>Cookie jar, CSRF token extraction and injection, login macros</td><td>Session handling rules, macros</td><td><a href="access.html">18.1</a></td></tr>
-<tr><td>API import</td><td>OpenAPI 3, Swagger 2, HAR, Postman, GraphQL introspection as stored requests</td><td>OpenAPI parser extension</td><td><a href="findings.html#import">20</a></td></tr>
-<tr><td>Sequencer</td><td>Capture tokens and rate their randomness (character and bit tests, FIPS 140-2)</td><td>Sequencer</td><td>README</td></tr>
-<tr><td>Comparer</td><td>Word and structure comparison with dynamic values ignored, across flows and identities</td><td>Comparer</td><td>README</td></tr>
+<tr><td>WebSockets</td><td>Capture, intercept, replay on a new connection, fuzz one message</td><td>WebSockets history, Repeater</td><td><a href="websockets.html">19</a></td></tr>
+<tr><td>Access control</td><td>Replay as other identities; horizontal IDOR; vertical privilege checks</td><td>Autorize-style extensions</td><td><a href="access.html">20</a></td></tr>
+<tr><td>Sessions</td><td>Cookie jar, CSRF token extraction and injection, login macros</td><td>Session handling rules, macros</td><td><a href="access.html#sessions">20.1</a></td></tr>
+<tr><td>API import</td><td>OpenAPI 3, Swagger 2, HAR, Postman, GraphQL introspection as stored requests</td><td>OpenAPI parser extension</td><td><a href="findings.html#import">22</a></td></tr>
+<tr><td>Sequencer</td><td>Capture tokens and rate their randomness (character and bit tests, FIPS 140-2)</td><td>Sequencer</td><td><a href="sequencer.html">17</a></td></tr>
+<tr><td>Comparer</td><td>Word and structure comparison with dynamic values ignored, across flows and identities</td><td>Comparer</td><td><a href="comparer.html">18</a></td></tr>
 <tr><td>Collaborator (OAST)</td><td>Out-of-band payloads and their DNS, HTTP and SMTP callbacks; interactsh or self-hosted</td><td>Collaborator</td><td><a href="oast.html">16</a></td></tr>
-<tr><td>MCP server</td><td>56 tools for AI agents, under scope, policy, approvals, budget and kill switch</td><td>—</td><td><a href="agents.html">21</a></td></tr>
+<tr><td>MCP server</td><td>56 tools for AI agents, under scope, policy, approvals, budget and kill switch</td><td>—</td><td><a href="agents.html">23</a></td></tr>
 </table>
 <p>Everything in this documentation is demonstrated against <strong>Metasploitable&nbsp;2</strong>, the intentionally vulnerable Linux VM, assumed at <code>192.168.56.101</code> on a host-only network (adjust the address to your lab). Its web stack gives us DVWA, Mutillidae, TWiki, phpMyAdmin and a WebDAV share on Apache, plus Tomcat on port 8180: enough to exercise almost every feature end to end. The two things Metasploitable lacks (WebSocket services and a GraphQL endpoint) are marked where they come up, with the workflow shown against a local lab origin instead.</p>
 <div class="note warn"><strong>Authorisation.</strong> OxyTalon is a testing tool: it finds and demonstrates web vulnerabilities. It sends real requests, including attack payloads, to the targets in scope. Only point it at systems you are authorised to test, and keep the scope as narrow as the work allows. The scope engine in §2.3 is designed to make staying inside that authorisation the path of least resistance.</div>
@@ -89,7 +91,7 @@
 <li><strong>Control channel.</strong> On Linux and macOS a Unix socket, <code>run/daemon.sock</code>, mode 0600 inside a 0700 directory. On Windows an owner-only named pipe, <code>\\.\pipe\oxytalon-&lt;hash&gt;</code>; every client checks that the pipe is owned by you before talking to it, so another local user cannot squat the name. The control plane never uses HTTP on localhost and never goes through a system proxy.</li>
 <li><strong>One outbound path.</strong> Every connection to a target (proxy upstreams, replay sends, fuzz and scan probes, crawler fetches, WebSocket replays) goes through one scope-checked connector. Scope is checked on the <em>resolved IP address</em>, never on a URL string, at connect time and again for every request on a kept-alive connection.</li>
 <li><strong>Append-only records.</strong> Engagements and the audit log are protected by SQLite triggers. Every state-changing call writes an audit entry, and every state-changing agent action can require a person's approval.</li>
-<li><strong>Remote use.</strong> The daemon can run on a VPS while the CLI, the desktop app and MCP run on your laptop, over ssh (<a href="agents.html#remote">chapter 22</a>).</li>
+<li><strong>Remote use.</strong> The daemon can run on a VPS while the CLI, the desktop app and MCP run on your laptop, over ssh (<a href="agents.html#remote">chapter 24</a>).</li>
 </ul>
 
 <h3 id="projectdir">2.2 The project directory</h3>
@@ -131,7 +133,7 @@ oxytalon audit --verify
 oxytalon events tail          <span class="c"># live events, one JSON object per line (flows, findings, jobs, approvals, OAST callbacks)</span></pre>
 
 <h3 id="agents-safety">2.5 Agents under supervision</h3>
-<p>Every call can name its caller an agent; the MCP server always does. Flows an agent sends have origin <code>agent:NAME</code>, and its calls are audited under that name. Under the default policy <strong>ask</strong>, anything an agent does that sends traffic or changes state waits for a person's approval, with the exact bytes shown. A budget caps an agent's sends per hour, and a kill switch stops all agents at once. Agents can never open engagements, change scope, start the proxy, change the policy or approve their own actions. Details in <a href="agents.html">chapter 21</a>.</p>
+<p>Every call can name its caller an agent; the MCP server always does. Flows an agent sends have origin <code>agent:NAME</code>, and its calls are audited under that name. Under the default policy <strong>ask</strong>, anything an agent does that sends traffic or changes state waits for a person's approval, with the exact bytes shown. A budget caps an agent's sends per hour, and a kill switch stops all agents at once. Agents can never open engagements, change scope, start the proxy, change the policy or approve their own actions. Details in <a href="agents.html">chapter 23</a>.</p>
 
 <h2 id="lab">3. The Metasploitable lab</h2>
 <h3>3.1 Bring the target up</h3>
