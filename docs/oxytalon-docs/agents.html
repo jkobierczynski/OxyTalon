@@ -27,23 +27,25 @@
 <a href="scanning.html#templates">14. Template scans</a>
 <a href="scanning.html#crawl">15. Crawler</a>
 <a href="oast.html">16. Collaborator (OAST)</a>
-<a href="websockets.html">17. WebSockets</a>
-<a href="access.html">18. Access control</a>
-<a href="findings.html">19. Findings &amp; reports</a>
-<a href="findings.html#import">20. Imports &amp; GraphQL</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
 <div class="grp">Automate</div>
-<a class="active" href="agents.html">21. MCP &amp; AI agents</a>
-<a href="agents.html#remote">22. Remote daemon</a>
+<a class="active" href="agents.html">23. MCP &amp; AI agents</a>
+<a href="agents.html#remote">24. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">23. CLI reference</a>
-<a href="reference.html#query">24. Query language</a>
-<a href="reference.html#limits">25. Limits &amp; gaps</a>
+<a href="reference.html">25. CLI reference</a>
+<a href="reference.html#query">26. Query language</a>
+<a href="reference.html#limits">27. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>21–22. MCP agents &amp; the remote daemon</h1>
+<h1>23–24. MCP agents &amp; the remote daemon</h1>
 
-<h2 id="mcp">21. MCP &amp; AI agents</h2>
+<h2 id="mcp">23. MCP &amp; AI agents</h2>
 <p><code>oxytalon mcp --agent claude-code</code> serves a hand-written MCP server (JSON-RPC 2.0 over stdio; the 2025-11-25 handshake and the older stateless era) with tools mapped one-to-one onto the API:</p>
 <table>
 <tr><th>Group</th><th>Tools</th></tr>
@@ -63,7 +65,7 @@
 </figure>
 <p><strong>Lab walkthrough:</strong> point Claude Code (or any MCP client) at the project and ask it to fuzz the DVWA login like §10. Under policy <code>ask</code>, nothing is sent until you approve: the approval shows the resolved target, the exact request, the attack plan and the request count; the budget counts every planned request; the audit log records the approval and every send as <code>agent:NAME</code>.</p>
 
-<h2 id="remote">22. Remote daemon</h2>
+<h2 id="remote">24. Remote daemon</h2>
 <pre>oxytalon init --remote ssh://user@vps.example.com/absolute/path ~/labs/msf
 oxytalon status            <span class="c"># talks to the remote daemon over ssh</span></pre>
 <p>The client-only ssh connector runs the daemon on a host that can reach the target (a VPS with interactsh reachability, say), with the control channel forwarded over ssh. With a remote project, the managed browser opens its own <code>ssh -L</code> forward and uses only that forward's local end; loopback proxy addresses reported by a remote daemon are refused locally. The desktop app supports the same endpoints.</p>

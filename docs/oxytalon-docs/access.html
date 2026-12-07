@@ -27,24 +27,26 @@
 <a href="scanning.html#templates">14. Template scans</a>
 <a href="scanning.html#crawl">15. Crawler</a>
 <a href="oast.html">16. Collaborator (OAST)</a>
-<a href="websockets.html">17. WebSockets</a>
-<a class="active" href="access.html">18. Access control</a>
-<a href="findings.html">19. Findings &amp; reports</a>
-<a href="findings.html#import">20. Imports &amp; GraphQL</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a class="active" href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
 <div class="grp">Automate</div>
-<a href="agents.html">21. MCP &amp; AI agents</a>
-<a href="agents.html#remote">22. Remote daemon</a>
+<a href="agents.html">23. MCP &amp; AI agents</a>
+<a href="agents.html#remote">24. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">23. CLI reference</a>
-<a href="reference.html#query">24. Query language</a>
-<a href="reference.html#limits">25. Limits &amp; gaps</a>
+<a href="reference.html">25. CLI reference</a>
+<a href="reference.html#query">26. Query language</a>
+<a href="reference.html#limits">27. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>18. Access control &amp; the identity matrix</h1>
+<h1>20. Access control &amp; the identity matrix</h1>
 <p>OxyTalon's clearest differentiator: the <strong>identity matrix</strong>. Identities are <em>session profiles</em> — named cookie/header/variable rewriting rules — plus a built-in <code>unauthenticated</code> identity that strips <code>Cookie</code> and <code>Authorization</code>. Every request a scan sends goes through the scope-checked connector with the profile applied.</p>
 
-<h2>18.1 Session profiles</h2>
+<h2>20.1 Session profiles</h2>
 <pre><span class="c"># a DVWA admin profile (cookie captured from the browser session):</span>
 oxytalon session new dvwa-admin
 oxytalon session var set dvwa-admin PHPSESSID &lt;captured value&gt;
@@ -61,22 +63,22 @@ oxytalon session track mutillidae-samurai 192.168.56.101   <span class="c"># kee
 <figcaption>The Sessions view with the lab's profile.</figcaption>
 </figure>
 
-<h2>18.2 Identity replay (broken access control)</h2>
+<h2>20.2 Identity replay (broken access control)</h2>
 <pre>oxytalon access run --flow 42 --profile mutillidae-samurai --profile unauthenticated
 oxytalon access run --flow 42,43,44 --profile dvwa-user --baseline-profile dvwa-admin</pre>
 <p>Each flow is replayed under each test identity and the reply compared with the baseline identity's: same status and ≥90% body similarity (tunable) on a protected resource ⇒ a <code>access/broken-access-control</code> finding (CWE-285) naming the identity.</p>
 
-<h2>18.3 Horizontal IDOR</h2>
+<h2>20.3 Horizontal IDOR</h2>
 <pre>oxytalon access horizontal 101 --swap mutillidae-samurai=97,98 --swap unauthenticated=99</pre>
 <p>OxyTalon discovers the id slots in the request — path segments, query parameters and JSON fields with id-shaped values (digits or UUIDs; names like <code>id</code>/<code>*_id</code>/<code>uuid</code>/<code>guid</code>/<code>key</code>) — takes each other identity's <em>own</em> ids from that identity's captured flows, swaps them in (target rewrite, or JSON body rewrite with <code>Content-Length</code> fixed), replays under that identity and compares. A served same-resource reply is an <code>access/horizontal-idor</code> finding (CWE-639) with both ids in the evidence.</p>
 <p><strong>Lab walkthrough (Mutillidae):</strong> capture admin viewing account data on the user-info pages, capture samurai's equivalent flows, then run the horizontal swap above — the served "other user's record" is flagged.</p>
 
-<h2>18.4 Vertical checks</h2>
+<h2>20.4 Vertical checks</h2>
 <pre>oxytalon access vertical 77 --profile dvwa-user --profile unauthenticated
 oxytalon access vertical 88 --profile dvwa-user --methods GET,POST,PUT</pre>
 <p>A higher-privilege request is replayed as each lower identity twice: the route as-is, and with every other HTTP method (GET, POST, PUT, PATCH, DELETE by default). A served same-resource reply is an <code>access/vertical-escalation</code> finding. <strong>Lab use:</strong> DVWA admin pages replayed with a plain-user cookie, and Tomcat's <code>/manager/html</code> on port 8180 as an unauthenticated identity.</p>
 
-<h2>18.5 The dialog and the matrix view</h2>
+<h2>20.5 The dialog and the matrix view</h2>
 <p>Every flow in History carries an <strong>Access check…</strong> dialog with three modes — Identity replay / Horizontal IDOR / Vertical checks. Identity lists are comma-separated (the built-in <code>unauthenticated</code> included); the horizontal mode takes one swap per line (<code>profile=flow[,flow…]</code>); the vertical mode a method list. <strong>Run</strong> sends synchronously and fills the <strong>matrix</strong> below: rows are what was replayed, columns the identities, each cell <code>verdict · status · similarity</code> — <span class="bad">same resource = broken</span> in red, <span class="good">enforced</span> in green, amber for different content.</p>
 <figure>
 <img src="screenshots/access-dialog.png" alt="The Access check dialog" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">

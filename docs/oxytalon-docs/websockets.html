@@ -27,21 +27,23 @@
 <a href="scanning.html#templates">14. Template scans</a>
 <a href="scanning.html#crawl">15. Crawler</a>
 <a href="oast.html">16. Collaborator (OAST)</a>
-<a class="active" href="websockets.html">17. WebSockets</a>
-<a href="access.html">18. Access control</a>
-<a href="findings.html">19. Findings &amp; reports</a>
-<a href="findings.html#import">20. Imports &amp; GraphQL</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a class="active" href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
 <div class="grp">Automate</div>
-<a href="agents.html">21. MCP &amp; AI agents</a>
-<a href="agents.html#remote">22. Remote daemon</a>
+<a href="agents.html">23. MCP &amp; AI agents</a>
+<a href="agents.html#remote">24. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">23. CLI reference</a>
-<a href="reference.html#query">24. Query language</a>
-<a href="reference.html#limits">25. Limits &amp; gaps</a>
+<a href="reference.html">25. CLI reference</a>
+<a href="reference.html#query">26. Query language</a>
+<a href="reference.html#limits">27. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>17. WebSockets</h1>
+<h1>19. WebSockets</h1>
 <p>WebSockets are a first-class workflow, not a blind relay: frames on the upgraded tunnel are parsed and stored — fragmentation reassembly, permessage-deflate, ping/pong and close — linked to the handshake flow with direction, opcode, text/binary and timestamps.</p>
 <figure>
 <img src="screenshots/websockets.png" alt="The WebSockets view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
@@ -54,7 +56,7 @@
 </ul>
 <p><span class="tag">not in Metasploitable</span> Metasploitable&nbsp;2 ships no WebSocket endpoint. To exercise this, run any WS echo/chat lab locally (in scope as <code>127.0.0.1</code>) and repeat the capture → intercept → replay → fuzz loop. The screenshot above shows the view with a local lab connection.</p>
 
-<div class="pager"><a href="oast.html">← Collaborator (OAST)</a><a href="access.html">Next: Access control →</a></div>
+<div class="pager"><a href="comparer.html">← Comparer</a><a href="access.html">Next: Access control →</a></div>
 </main>
 </div>
 </body>
