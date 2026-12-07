@@ -866,7 +866,8 @@ impl App {
             | Reply::Jobs(_)
             | Reply::Job(_)
             | Reply::JobResults(..)
-            | Reply::Flow(FlowPurpose::JobResult, _)) => self.fuzzer_reply(r),
+            | Reply::Flow(FlowPurpose::JobResult, _)
+            | Reply::FuzzClusters(..)) => self.fuzzer_reply(r),
             r @ (Reply::Sessions(_)
             | Reply::SessionSaved(_)
             | Reply::SessionDeleted(_)

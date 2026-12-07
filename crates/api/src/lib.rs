@@ -1241,6 +1241,25 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::analysis_to_pb(&a)))
     }
 
+    async fn cluster_job_results(
+        &self,
+        req: Request<pb::ClusterJobResultsRequest>,
+    ) -> Result<Response<pb::ClusterJobResultsReply>, Status> {
+        let r = req.into_inner();
+        let spec = oxytalon_core::compare::ClusterSpec {
+            similarity: r.similarity,
+            reference: r.reference,
+            options: convert::compare_options_from_pb(r.options),
+        };
+        let c = blocking(&self.engine, move |e| e.cluster_job(r.job_id, spec)).await?;
+        Ok(Response::new(pb::ClusterJobResultsReply {
+            clusters_json: serde_json::to_string(&c).unwrap_or_default(),
+            analyzed: c.analyzed as u32,
+            clusters: c.clusters.len() as u32,
+            slow: c.slow.len() as u32,
+        }))
+    }
+
     async fn compare_flows(
         &self,
         req: Request<pb::CompareFlowsRequest>,

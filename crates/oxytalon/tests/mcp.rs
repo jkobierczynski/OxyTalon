@@ -898,6 +898,17 @@ async fn an_agent_fuzzes_and_races_under_supervision() {
             assert_eq!(r["results"].as_array().unwrap().len(), 2);
             assert_eq!(r["next_offset"], 2);
             assert_eq!(r["results"][0]["payloads"][0], "x%20y");
+            // Clustering reads the results without approval.
+            let c = m.ok("job_clusters", json!({ "job_id": job, "similarity": 0.5 }));
+            assert_eq!(
+                (c["analyzed"].as_u64(), c["reference"].as_u64()),
+                (Some(4), Some(0)),
+                "{c}"
+            );
+            assert_eq!(c["kinds"].as_array().unwrap().len(), 1, "{c}");
+            assert_eq!(c["kinds"][0]["results"], 4);
+            assert_eq!(c["kinds"][0]["members"], json!([0, 1, 2, 3]));
+            assert!(c["note"].as_str().unwrap().contains("untrusted"));
             let all = m.ok("jobs_list", json!({}));
             assert_eq!(all["jobs"][0]["id"], job);
             // Cancelling a finished job is a conflict, not an approval.

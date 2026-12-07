@@ -1951,6 +1951,7 @@ mod tests {
             "import_get",
             "sequencer_analyze",
             "compare_flows",
+            "job_clusters",
         ] {
             let t = get(n);
             assert!(

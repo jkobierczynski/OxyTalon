@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use oxytalon_model::{Error, Origin};
 use oxytalon_replay::SendOptions;
+use serde::Serialize;
 
 pub use oxytalon_compare::{
     Comparison, Options as CompareOptions, Report as CompareReport, Row as CompareRow, Verdict,
@@ -28,6 +29,13 @@ pub const MAX_FLOWS: usize = 50;
 pub const MAX_IDENTITIES: usize = 10;
 /// Most sends per identity.
 pub const MAX_REPEAT: u32 = 10;
+/// Most results a job's clustering reads (the first ones, by index).
+pub const MAX_CLUSTERED: usize = 2000;
+/// Bytes of each response body that clustering looks at.
+pub const CLUSTER_BODY_BYTES: usize = 32 * 1024;
+/// Example results listed per cluster.
+pub const CLUSTER_EXAMPLES: usize = 5;
+
 /// The baseline label when the request is sent as captured.
 pub const AS_CAPTURED: &str = "as captured";
 
@@ -69,6 +77,58 @@ impl IdentitySpec {
     pub fn requests(&self) -> u64 {
         (self.identities.len() as u64 + 1) * u64::from(self.repeat)
     }
+}
+
+/// Cluster a job's results, as asked for.
+#[derive(Debug, Clone, Default)]
+pub struct ClusterSpec {
+    /// Word similarity for the same kind of response (0: the default, 0.9).
+    pub similarity: f64,
+    /// The result to compare clusters with; `None`: the baseline (result
+    /// 0) if the job sent one, else the largest cluster.
+    pub reference: Option<u64>,
+    pub options: CompareOptions,
+}
+
+/// A result shown as an example of its cluster.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ClusterExample {
+    pub seq: u64,
+    pub flow_id: Option<i64>,
+    /// The payload in each insertion point (`null`: the default).
+    pub payloads: Vec<Option<String>>,
+    pub time_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JobCluster {
+    #[serde(flatten)]
+    pub cluster: oxytalon_compare::Cluster,
+    /// The first few members.
+    pub examples: Vec<ClusterExample>,
+}
+
+/// A job's responses grouped by kind, and its slow responses.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JobClusters {
+    pub job_id: i64,
+    pub kind: String,
+    /// Results with a response, clustered.
+    pub analyzed: usize,
+    /// Results without one (refused, failed).
+    pub skipped: usize,
+    /// More than [`MAX_CLUSTERED`] results: only the first were read.
+    pub truncated: bool,
+    pub similarity: f64,
+    /// The result clusters are compared with.
+    pub reference: Option<u64>,
+    /// Largest first: the usual response, then the rarer kinds.
+    pub clusters: Vec<JobCluster>,
+    /// Results that fit no cluster once there were too many kinds.
+    pub unclustered: Vec<u64>,
+    pub median_ms: Option<i64>,
+    /// Far slower than the median (3× and the timing threshold above it).
+    pub slow: Vec<ClusterExample>,
 }
 
 /// A response's parts for comparing.
@@ -177,6 +237,119 @@ impl Engine {
             },
         };
         Ok((target, loaded))
+    }
+
+    /// Group a fuzz or race job's responses by kind and find its slow
+    /// responses. Reads stored flows; sends nothing.
+    pub fn cluster_job(&self, job_id: i64, spec: ClusterSpec) -> Result<JobClusters, Error> {
+        let job = self.get_job(job_id)?;
+        if !matches!(job.kind.as_str(), "fuzz" | "race") {
+            return Err(Error::invalid(format!(
+                "job {job_id} is a {} job; clustering reads fuzz and race results",
+                job.kind
+            )));
+        }
+        if !job.config["websocket"].is_null() {
+            return Err(Error::invalid(
+                "a WebSocket fuzz job's flows are handshakes; its replies cannot be clustered",
+            ));
+        }
+        let comparer =
+            oxytalon_compare::Comparer::new(spec.options.clone()).map_err(Error::invalid)?;
+        let mut results = Vec::new();
+        let mut truncated = false;
+        loop {
+            // The reader is a lock: hold it per page only (loading the
+            // responses below takes it again).
+            let page = self.reader().job_results(
+                job_id,
+                &crate::jobs::JobResultQuery {
+                    offset: results.len() as u64,
+                    limit: crate::jobs::MAX_RESULT_LIMIT,
+                    ..Default::default()
+                },
+            )?;
+            let n = page.results.len();
+            results.extend(page.results);
+            if results.len() > MAX_CLUSTERED {
+                results.truncate(MAX_CLUSTERED);
+                truncated = true;
+                break;
+            }
+            if n < crate::jobs::MAX_RESULT_LIMIT {
+                break;
+            }
+        }
+        results.sort_by_key(|r| r.seq);
+
+        let mut loaded = Vec::new();
+        let mut skipped = 0;
+        for r in &results {
+            let Some(id) = r.flow_id.filter(|_| r.status.is_some()) else {
+                skipped += 1;
+                continue;
+            };
+            let (_, mut l) = self.load_response(id)?;
+            l.body.truncate(CLUSTER_BODY_BYTES);
+            loaded.push((r.seq, l));
+        }
+        let items: Vec<oxytalon_compare::ClusterItem<'_>> = loaded
+            .iter()
+            .map(|(seq, l)| oxytalon_compare::ClusterItem {
+                key: *seq,
+                response: oxytalon_compare::Response {
+                    status: l.status,
+                    head: &l.head,
+                    body: &l.body,
+                    time_ms: l.time_ms,
+                },
+            })
+            .collect();
+        let baseline = job.config["baseline"].as_bool() == Some(true);
+        let reference = spec.reference.or(baseline.then_some(0));
+        let c = oxytalon_compare::cluster::cluster(&comparer, &items, reference, spec.similarity);
+
+        let by_seq: std::collections::HashMap<u64, &oxytalon_store::JobResult> =
+            results.iter().map(|r| (r.seq, r)).collect();
+        let example = |seq: u64| {
+            let r = by_seq.get(&seq);
+            ClusterExample {
+                seq,
+                flow_id: r.and_then(|r| r.flow_id),
+                payloads: r.map(|r| r.payloads.clone()).unwrap_or_default(),
+                time_ms: r.and_then(|r| r.time_ms),
+            }
+        };
+        let times: Vec<(u64, i64)> = loaded
+            .iter()
+            .filter_map(|(seq, l)| l.time_ms.map(|t| (*seq, t)))
+            .collect();
+        let (median_ms, slow) = oxytalon_compare::cluster::slow(&times, spec.options.timing_ms);
+        Ok(JobClusters {
+            job_id,
+            kind: job.kind,
+            analyzed: loaded.len(),
+            skipped,
+            truncated,
+            similarity: c.similarity,
+            reference: c.reference,
+            clusters: c
+                .clusters
+                .into_iter()
+                .map(|cluster| JobCluster {
+                    examples: cluster
+                        .members
+                        .iter()
+                        .take(CLUSTER_EXAMPLES)
+                        .map(|&s| example(s))
+                        .collect(),
+                    cluster,
+                })
+                .collect(),
+            unclustered: c.unclustered,
+            median_ms,
+            slow: slow.into_iter().map(example).collect(),
+        })
     }
 
     /// Compare stored flows' responses: each against the first. Sends nothing.

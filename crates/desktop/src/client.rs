@@ -524,6 +524,8 @@ pub enum Reply {
     /// A flow to capture from: its id, target, and the cookies its
     /// response sets (to pick the token from).
     SeqFlow(i64, String, Vec<String>),
+    /// A fuzz or race job's responses grouped by kind (job id, JobClusters).
+    FuzzClusters(i64, Box<serde_json::Value>),
     /// A comparison report (Comparer).
     Compared(Box<oxytalon_compare::Report>),
     /// A flow's `GET https://host:443/path → 200`, for the Comparer's list.
@@ -1388,6 +1390,24 @@ impl Backend {
                 target,
                 oxytalon_sequencer::cookie_names(&head),
             ))
+        });
+    }
+
+    /// Group a job's responses by kind.
+    pub fn cluster_job(&self, job_id: i64, similarity: f64) {
+        self.call("ClusterJobResults", move |mut c| async move {
+            let r = c
+                .cluster_job_results(pb::ClusterJobResultsRequest {
+                    job_id,
+                    similarity,
+                    reference: None,
+                    options: None,
+                })
+                .await?
+                .into_inner();
+            let v: serde_json::Value = serde_json::from_str(&r.clusters_json)
+                .map_err(|e| ApiError::local(format!("clusters: {e}")))?;
+            Ok(Reply::FuzzClusters(job_id, Box::new(v)))
         });
     }
 

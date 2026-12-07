@@ -40,11 +40,11 @@ pub(crate) struct OptionArgs {
     /// Also print each difference: headers, structure paths, the word diff
     /// and the first differing bytes.
     #[arg(long)]
-    detail: bool,
+    pub(crate) detail: bool,
 }
 
 impl OptionArgs {
-    fn to_pb(&self) -> pb::CompareOptions {
+    pub(crate) fn to_pb(&self) -> pb::CompareOptions {
         pb::CompareOptions {
             strict: self.strict,
             ignore_patterns: self.ignore_patterns.clone(),
@@ -348,6 +348,158 @@ fn word_diff_text(w: &oxytalon_compare::WordDiff, max: usize) -> String {
         s += " …";
     }
     s
+}
+
+/// One example result: `#5 ?s=500` (payloads joined with `, `).
+fn example(e: &serde_json::Value) -> String {
+    let payloads: Vec<String> = e["payloads"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|p| p.as_str().map_or("(default)".into(), |s| clip(s, 30)))
+        .collect();
+    format!("#{} {}", e["seq"], payloads.join(", "))
+}
+
+/// A job's clusters: a table of kinds, how each differs from the
+/// reference, and the slow results.
+pub(crate) fn human_clusters(c: &serde_json::Value, detail: bool) -> String {
+    let clusters = c["clusters"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut out = vec![format!(
+        "clusters  {} job {}: {} response(s) in {} kind(s) (similarity {}){}{}",
+        c["kind"].as_str().unwrap_or("?"),
+        c["job_id"],
+        c["analyzed"],
+        clusters.len(),
+        c["similarity"],
+        c["reference"]
+            .as_u64()
+            .map_or(String::new(), |r| format!(", compared with result #{r}")),
+        if c["truncated"].as_bool() == Some(true) {
+            " (only the first results)"
+        } else {
+            ""
+        }
+    )];
+    if c["skipped"].as_u64().unwrap_or(0) > 0 {
+        out.push(format!(
+            "          {} result(s) without a response skipped",
+            c["skipped"]
+        ));
+    }
+    out.push(String::new());
+    out.push(format!(
+        "{:>4} {:>6} {:>7} {:>6} {:>13}  {:<10} {:<24} EXAMPLES",
+        "KIND", "STATUS", "RESULTS", "SHARE", "LENGTH", "VERDICT", "DIFFERS"
+    ));
+    for k in clusters {
+        let v = &k["vs_reference"];
+        let verdict = if k["reference"].as_bool() == Some(true) {
+            "reference".to_string()
+        } else {
+            v["verdict"].as_str().unwrap_or("-").to_string()
+        };
+        let differs: Vec<&str> = v["differs"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|d| d.as_str())
+            .collect();
+        let (lo, hi) = (
+            k["length_min"].as_u64().unwrap_or(0),
+            k["length_max"].as_u64().unwrap_or(0),
+        );
+        let n = k["members"].as_array().map_or(0, Vec::len);
+        let examples: Vec<String> = k["examples"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .take(3)
+            .map(example)
+            .collect();
+        out.push(format!(
+            "{:>4} {:>6} {:>7} {:>5.0}% {:>13}  {:<10} {:<24} {}{}",
+            k["id"].to_string(),
+            k["status"].as_u64().map_or("-".into(), |s| s.to_string()),
+            n,
+            k["share"].as_f64().unwrap_or(0.0) * 100.0,
+            if lo == hi {
+                lo.to_string()
+            } else {
+                format!("{lo}-{hi}")
+            },
+            verdict,
+            clip(&differs.join(", "), 24),
+            examples.join("; "),
+            if n > examples.len() { " …" } else { "" }
+        ));
+    }
+    for k in clusters {
+        if let Some(sum) = k["vs_reference"]["summary"].as_str() {
+            out.push(format!("\nkind {}: {sum}", k["id"]));
+        }
+        if detail {
+            let members: Vec<String> = k["members"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .map(|m| format!("#{m}"))
+                .collect();
+            out.push(format!("  kind {} results: {}", k["id"], members.join(" ")));
+        }
+    }
+    if let Some(u) = c["unclustered"].as_array().filter(|u| !u.is_empty()) {
+        out.push(format!(
+            "\n{} result(s) fit no kind (too many kinds)",
+            u.len()
+        ));
+    }
+    let slow = c["slow"].as_array().map(Vec::as_slice).unwrap_or_default();
+    out.push(String::new());
+    out.push(match (c["median_ms"].as_i64(), slow.is_empty()) {
+        (None, _) => "slow     too few timed responses".into(),
+        (Some(m), true) => format!("slow     none (median {m} ms)"),
+        (Some(m), false) => format!(
+            "slow     {} (median {m} ms): {}",
+            slow.len(),
+            slow.iter()
+                .map(|e| format!("{} ({} ms)", example(e), e["time_ms"]))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+    });
+    out.join("\n")
+}
+
+pub(crate) async fn clusters(
+    id: i64,
+    similarity: f64,
+    reference: Option<u64>,
+    options: OptionArgs,
+    c: &mut Client,
+    out: &Output,
+) -> Result<(), Error> {
+    let r = c
+        .cluster_job_results(pb::ClusterJobResultsRequest {
+            job_id: id,
+            similarity,
+            reference,
+            options: Some(options.to_pb()),
+        })
+        .await
+        .map_err(st)?
+        .into_inner();
+    let v: serde_json::Value = serde_json::from_str(&r.clusters_json)
+        .map_err(|e| Error::internal(format!("clusters: {e}")))?;
+    out.ok(&v, || human_clusters(&v, options.detail));
+    Ok(())
 }
 
 fn report_from(r: pb::CompareReply) -> Result<CompareReport, Error> {

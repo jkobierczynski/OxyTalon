@@ -225,3 +225,71 @@ fn round_trips_as_json() {
     let back: Comparison = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
     assert_eq!(back, c);
 }
+
+#[test]
+fn fuzz_responses_cluster_and_the_odd_one_stands_out() {
+    const HTML: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n";
+    // A search page that reflects the term; one payload breaks the query,
+    // one is refused, and every page carries a fresh CSRF token.
+    let page = |term: &str, n: u32| {
+        format!(
+            r#"<html><body><form><input name="csrf_token" value="tok{n:04}x9"></form><h1>Results</h1><p>No results for {term}.</p><p>Try another search.</p></body></html>"#
+        )
+    };
+    let mut bodies: Vec<(u16, String)> = ["shoes", "hats", "socks", "a'b", "bags", "x"]
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (200, page(t, i as u32)))
+        .collect();
+    bodies[3] = (
+        500,
+        "<html><body><h1>Error</h1><p>SQL syntax near 'b'</p></body></html>".into(),
+    );
+    bodies.push((403, "<html><body>Blocked</body></html>".into()));
+    let items: Vec<ClusterItem<'_>> = bodies
+        .iter()
+        .enumerate()
+        .map(|(i, (s, b))| ClusterItem {
+            key: i as u64,
+            response: Response {
+                status: Some(*s),
+                head: HTML.as_bytes(),
+                body: b.as_bytes(),
+                time_ms: None,
+            },
+        })
+        .collect();
+    let c = cluster::cluster(&cmp(), &items, Some(0), 0.0);
+    assert_eq!(c.similarity, cluster::DEFAULT_SIMILARITY);
+    assert_eq!(c.clusters.len(), 3, "{c:#?}");
+    let normal = &c.clusters[0];
+    assert_eq!(normal.members, [0, 1, 2, 4, 5]);
+    assert!(normal.reference && normal.vs_reference.is_none());
+    assert!((normal.share - 5.0 / 7.0).abs() < 1e-9);
+    let error = c.clusters.iter().find(|x| x.status == Some(500)).unwrap();
+    assert_eq!(error.members, [3]);
+    let v = error.vs_reference.as_ref().unwrap();
+    assert_eq!(v.verdict, Verdict::Different);
+    assert!(v.differs.contains(&Aspect::Status), "{v:?}");
+    assert!(v.summary.contains("200 → 500"), "{}", v.summary);
+    assert_eq!(c.reference, Some(0));
+    assert!(c.unclustered.is_empty());
+
+    // Without a reference the largest cluster's representative is used;
+    // a strict similarity splits the reflected pages apart.
+    let strict = cluster::cluster(&cmp(), &items, None, 1.0);
+    assert_eq!(strict.reference, Some(0));
+    assert_eq!(strict.clusters.len(), 7, "{strict:#?}");
+}
+
+#[test]
+fn slow_outliers() {
+    let times: Vec<(u64, i64)> = vec![(0, 40), (1, 55), (2, 38), (3, 5100), (4, 47), (5, 120)];
+    let (median, slow) = cluster::slow(&times, 1000);
+    assert_eq!(median, Some(55));
+    assert_eq!(slow, [3]);
+    assert_eq!(cluster::slow(&times[..2], 1000), (None, vec![]));
+    // Everything slow alike: nothing stands out.
+    let flat: Vec<(u64, i64)> = (0..10).map(|i| (i, 3000)).collect();
+    assert!(cluster::slow(&flat, 1000).1.is_empty());
+}
