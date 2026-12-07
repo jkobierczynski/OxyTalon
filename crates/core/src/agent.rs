@@ -270,6 +270,14 @@ pub enum Action {
         status: oxytalon_model::FindingStatus,
         note: Option<String>,
     },
+    /// Delete an Organizer item (what it saved stays).
+    OrganizerDelete {
+        id: i64,
+    },
+    /// Delete an Organizer collection (its items stay).
+    OrganizerDeleteCollection {
+        name: String,
+    },
     /// Enable or disable a passive check.
     CheckSet {
         id: String,
@@ -347,6 +355,8 @@ impl Action {
                 op: JobOp::Cancel, ..
             } => "job.cancel",
             Action::FindingSetStatus { .. } => "finding.set_status",
+            Action::OrganizerDelete { .. } => "organizer.delete",
+            Action::OrganizerDeleteCollection { .. } => "organizer.collection.delete",
             Action::CheckSet { enabled: true, .. } => "scan.check.enable",
             Action::CheckSet { .. } => "scan.check.disable",
             Action::SessionChange { change, .. } => change.kind(),
@@ -386,6 +396,10 @@ pub enum Outcome {
     /// A vertical privilege report.
     Vertical(Box<crate::access::VerticalReport>),
     WsReplayed(Box<crate::ws::WsReplayResult>),
+    OrganizerDeleted {
+        item: Option<i64>,
+        collection: Option<String>,
+    },
 }
 
 /// What [`Engine::perform`] did.
@@ -1323,6 +1337,23 @@ impl Engine {
                 format!("{} job {id}", op.as_str()),
                 serde_json::json!({ "job_id": id, "op": op }),
             ),
+            Action::OrganizerDelete { id } => {
+                let i = self.organizer_item(*id)?.item;
+                (
+                    format!("delete organizer item {id} ({})", i.title),
+                    serde_json::json!({ "id": id, "title": i.title, "kind": i.kind }),
+                )
+            }
+            Action::OrganizerDeleteCollection { name } => {
+                let c = self.organizer_collection(name)?;
+                (
+                    format!(
+                        "delete organizer collection {} ({} items stay)",
+                        c.name, c.items
+                    ),
+                    serde_json::json!({ "name": c.name, "items": c.items }),
+                )
+            }
             Action::FindingSetStatus { id, status, note } => {
                 let f = self.finding(*id)?.finding;
                 (
@@ -1827,6 +1858,26 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.set_finding_status(&a, id, status, note.as_deref())
                         .map(|f| Outcome::Finding(Box::new(f)))
+                }))
+                .await
+            }
+            Action::OrganizerDelete { id } => {
+                blocking(Box::new(move |e| {
+                    e.organizer_delete(&a, id)
+                        .map(|()| Outcome::OrganizerDeleted {
+                            item: Some(id),
+                            collection: None,
+                        })
+                }))
+                .await
+            }
+            Action::OrganizerDeleteCollection { name } => {
+                blocking(Box::new(move |e| {
+                    e.organizer_delete_collection(&a, &name)
+                        .map(|()| Outcome::OrganizerDeleted {
+                            item: None,
+                            collection: Some(name),
+                        })
                 }))
                 .await
             }

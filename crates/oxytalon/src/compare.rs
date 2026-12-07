@@ -502,7 +502,7 @@ pub(crate) async fn clusters(
     Ok(())
 }
 
-fn report_from(r: pb::CompareReply) -> Result<CompareReport, Error> {
+pub(crate) fn report_from(r: pb::CompareReply) -> Result<CompareReport, Error> {
     serde_json::from_str(&r.report_json).map_err(|e| Error::internal(format!("report: {e}")))
 }
 

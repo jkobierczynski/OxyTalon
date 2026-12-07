@@ -26,6 +26,7 @@ mod crawl;
 mod fuzz;
 mod import;
 mod oast;
+mod organizer;
 mod sequencer;
 mod session;
 mod templates;
@@ -272,6 +273,12 @@ enum Command {
     /// status with a sample callback URL, and a live test.
     #[command(subcommand)]
     Oast(oast::OastCmd),
+    /// The Organizer: save flows, findings and job results as items;
+    /// collections, tags, statuses, highlights and notes; links to
+    /// endpoints, identities, findings and vulnerabilities; compare items
+    /// and export collections (JSON or Markdown). Sends nothing.
+    #[command(subcommand)]
+    Organizer(organizer::OrganizerCmd),
     /// The site map: hosts, then path segments, built from recorded flows,
     /// with counts, methods, status classes and scope refusals per node.
     /// Without --host it starts at the hosts.
@@ -1045,7 +1052,11 @@ fn cli_main() -> ExitCode {
             | Command::Mcp { .. }
             // stdout carries the daemon's bytes only.
             | Command::Bridge
-    ) || matches!(&cli.command, Command::Report { out, .. } if out.as_os_str() == "-");
+    ) || matches!(&cli.command, Command::Report { out, .. } if out.as_os_str() == "-")
+        || matches!(
+            &cli.command,
+            Command::Organizer(organizer::OrganizerCmd::Export { out, .. }) if out.as_os_str() == "-"
+        );
     let out = Output {
         json: (cli.json || !std::io::stdout().is_terminal()) && !raw,
     };
@@ -1706,6 +1717,7 @@ waiting for the browser to exit..."
         Command::Ws(cmd) => ws::ws(cmd, &mut client().await?, out).await?,
         Command::Templates(cmd) => templates::templates(cmd, &mut client().await?, out).await?,
         Command::Oast(cmd) => oast::oast(cmd, &mut client().await?, out).await?,
+        Command::Organizer(cmd) => organizer::organizer(cmd, &mut client().await?, out).await?,
         Command::Session(cmd) => session::session(cmd, &mut client().await?, out).await?,
         Command::Diff { a, b, request, raw } => {
             let r = client()

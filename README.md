@@ -536,7 +536,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 56, grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 65, grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
@@ -552,6 +552,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | WebSockets | `ws_connections`, `ws_messages`, `ws_send` (send) |
 | API import | `api_import` (change; sends nothing), `imports_list`, `import_get` |
 | OAST | `oast_new_payload` (change; sends nothing), `oast_payloads`, `oast_interactions` |
+| Organizer | `organizer_save`, `organizer_update`, `organizer_collection` (changes; send nothing, not held), `organizer_delete` (change), `organizer_list`, `organizer_get`, `organizer_overview`, `organizer_compare`, `organizer_export` |
 | Approvals | `approval_status` |
 
 Each tool carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`; exactly the *send* tools are open-world. Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.

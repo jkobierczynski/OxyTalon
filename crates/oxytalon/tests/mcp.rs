@@ -1544,3 +1544,166 @@ async fn an_agent_mints_an_oast_payload_and_reads_its_callback() {
     .await;
     engine.shutting_down(&Origin::System);
 }
+
+/// A captured exchange, recorded directly (nothing is sent).
+fn captured(path: &str, user: &str, body: &str) -> NewFlow {
+    NewFlow {
+        origin: Origin::Proxy,
+        scheme: Scheme::Https,
+        host: "shop.test".into(),
+        port: 443,
+        ip: None,
+        http_version: HttpVersion::Http11,
+        method: "GET".into(),
+        target: path.into(),
+        request: CapturedMessage {
+            head: format!("GET {path} HTTP/1.1\r\nHost: shop.test\r\nCookie: user={user}\r\n\r\n")
+                .into_bytes(),
+            body: Vec::new(),
+            body_truncated: false,
+        },
+        response: Some(CapturedMessage {
+            head: b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_vec(),
+            body: body.as_bytes().to_vec(),
+            body_truncated: false,
+        }),
+        status: Some(200),
+        started_ms: 1,
+        ttfb_ms: Some(5),
+        duration_ms: Some(5),
+        tls: None,
+        error: None,
+        original_request: None,
+        original_response: None,
+        hooks: Vec::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_and_an_agent_organize_evidence() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let alice = engine
+        .record_flow(captured(
+            "/api/orders/17",
+            "alice",
+            r#"{"order":{"id":17,"owner":"alice"},"requestId":"0a1b2c3d-1111-2222-3333-444455556666"}"#,
+        ))
+        .unwrap()
+        .0;
+    let bob = engine
+        .record_flow(captured(
+            "/api/orders/17",
+            "bob",
+            r#"{"order":{"id":17,"owner":"alice"},"requestId":"9f8e7d6c-1111-2222-3333-777788889999"}"#,
+        ))
+        .unwrap()
+        .0;
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+    blocking(move || {
+        let ok = |args: &[&str]| {
+            let (code, v) = oxy(&p, &d, args);
+            assert_eq!(code, 0, "{args:?}: {v}");
+            v
+        };
+        // A person saves the owner's response into a collection.
+        let a = alice.to_string();
+        let v = ok(&[
+            "organizer", "save", "--flow", &a, "--collection", "orders", "--tag", "idor",
+            "--identity", "alice", "--note", "the owner's view",
+        ]);
+        assert_eq!(v["data"]["created"], true, "{v}");
+        let item_a = v["data"]["item"]["id"].as_i64().unwrap();
+        assert_eq!(
+            v["data"]["item"]["links"][0]["value"],
+            "https://shop.test/api/orders/17",
+            "{v}"
+        );
+        let (code, v) = oxy(&p, &d, &["organizer", "save", "--job", "1"]);
+        assert_eq!(code, 2, "--job needs --seq: {v}");
+
+        // An agent saves the other user's response and links it.
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let v = m.ok(
+            "organizer_save",
+            json!({
+                "flow_id": bob,
+                "collections": ["orders"],
+                "links": [{ "kind": "identity", "value": "bob" }, { "kind": "vulnerability", "value": "CWE-639" }],
+                "status": "in_progress",
+                "highlight": "red"
+            }),
+        );
+        let item_b = v["item"]["id"].as_i64().unwrap();
+        assert_eq!(v["item"]["created_by"], format!("agent:{AGENT}"), "{v}");
+        let v = m.ok(
+            "organizer_update",
+            json!({ "id": item_b, "add_tags": ["idor"], "note": "bob reads alice's order" }),
+        );
+        assert_eq!(v["item"]["notes"], 1, "{v}");
+        let list = m.ok("organizer_list", json!({ "collection": "orders", "tag": "idor" }));
+        assert_eq!(list["count"], 2, "{list}");
+        let o = m.ok("organizer_overview", json!({}));
+        assert_eq!(o["collections"][0]["items"], 2, "{o}");
+        let cmp = m.ok("organizer_compare", json!({ "items": [item_a, item_b] }));
+        assert!(cmp.to_string().contains("equivalent"), "{cmp}");
+        let ex = m.ok("organizer_export", json!({ "collection": "orders", "no_exchanges": true }));
+        assert_eq!(ex["items"], 2, "{ex}");
+        assert!(ex["content"].as_str().unwrap().contains("bob reads alice"), "{ex}");
+
+        // The person sees it all from the CLI.
+        let v = ok(&["organizer", "list", "--identity", "bob"]);
+        assert_eq!(v["data"][0]["id"], item_b, "{v}");
+        let v = ok(&["organizer", "show", &item_b.to_string()]);
+        assert_eq!(v["data"]["notes"][0]["author"], format!("agent:{AGENT}"), "{v}");
+        let v = ok(&["organizer", "edit", &item_b.to_string(), "--status", "done"]);
+        assert_eq!(v["data"]["status"], "done", "{v}");
+        let v = ok(&["organizer", "link", &item_b.to_string(), "--vuln", "IDOR"]);
+        assert!(v.to_string().contains("\"IDOR\""), "{v}");
+        let v = ok(&["organizer", "compare", &item_a.to_string(), &item_b.to_string()]);
+        assert_eq!(v["data"]["rows"][1]["comparison"]["verdict"], "equivalent", "{v}");
+        let md = oxy_raw(&p, &d, &["organizer", "export", "orders"]);
+        let md = String::from_utf8(md).unwrap();
+        assert!(md.starts_with("# orders\n"), "{md}");
+        assert!(md.contains("Cookie: user=bob"), "{md}");
+        let file = d.join("orders.json");
+        let v = ok(&[
+            "organizer", "export", "orders", "--format", "json", "-o", file.to_str().unwrap(),
+        ]);
+        assert_eq!(v["data"]["items"], 2, "{v}");
+        let j: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(j["items"].as_array().unwrap().len(), 2);
+
+        // The agent's delete waits for the person.
+        let v = m.ok("organizer_delete", json!({ "id": item_a, "wait_s": 0 }));
+        assert_eq!(v["status"], "pending", "{v}");
+        let aid = v["approval_id"].as_i64().unwrap();
+        assert!(m.ok("organizer_get", json!({ "id": item_a }))["item"]["id"] == item_a);
+        ok(&["approvals", "approve", &aid.to_string()]);
+        m.err("organizer_get", json!({ "id": item_a }));
+        // The person deletes a collection directly; its items stay.
+        ok(&["organizer", "collection", "rm", "orders"]);
+        let v = ok(&["organizer", "list"]);
+        assert_eq!(v["data"].as_array().unwrap().len(), 1, "{v}");
+    })
+    .await;
+    engine.shutting_down(&Origin::System);
+}

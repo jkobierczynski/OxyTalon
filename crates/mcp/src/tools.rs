@@ -16,6 +16,7 @@ mod compare;
 mod imports;
 mod jobs;
 mod oast;
+mod organizer;
 mod sessions;
 mod templates;
 mod ws;
@@ -109,6 +110,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(imports::tools());
     all.extend(compare::tools());
     all.extend(oast::tools());
+    all.extend(organizer::tools());
     all
 }
 
@@ -864,9 +866,12 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
                                     Some(r) => r,
                                     None => match oast::call(ctx, other, &a).await {
                                         Some(r) => r,
-                                        None => {
-                                            Err(ToolError::invalid(format!("unknown tool {other}")))
-                                        }
+                                        None => match organizer::call(ctx, other, &a).await {
+                                            Some(r) => r,
+                                            None => Err(ToolError::invalid(format!(
+                                                "unknown tool {other}"
+                                            ))),
+                                        },
                                     },
                                 },
                             },
@@ -1959,6 +1964,11 @@ mod tests {
             "job_clusters",
             "oast_payloads",
             "oast_interactions",
+            "organizer_list",
+            "organizer_get",
+            "organizer_overview",
+            "organizer_compare",
+            "organizer_export",
         ] {
             let t = get(n);
             assert!(
@@ -2002,6 +2012,13 @@ mod tests {
         // Importing records requests but sends nothing.
         let import = get("api_import");
         assert!(!import.read_only && !import.destructive && !import.open_world);
+        // Organizer writes send nothing; only deleting destroys.
+        for n in ["organizer_save", "organizer_update", "organizer_collection"] {
+            let t = get(n);
+            assert!(!t.read_only && !t.destructive && !t.open_world, "{n}");
+        }
+        let del = get("organizer_delete");
+        assert!(!del.read_only && del.destructive && !del.open_world);
         // Tools that can be held for approval say how long they wait.
         for n in [
             "replay_send",
@@ -2013,6 +2030,7 @@ mod tests {
             "rule_remove",
             "finding_set_status",
             "session_macro_test",
+            "organizer_delete",
         ] {
             assert!(
                 get(n).input_schema["properties"].get("wait_s").is_some(),
