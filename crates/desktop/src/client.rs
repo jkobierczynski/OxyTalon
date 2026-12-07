@@ -530,6 +530,16 @@ pub enum Reply {
     Compared(Box<oxytalon_compare::Report>),
     /// A flow's `GET https://host:443/path → 200`, for the Comparer's list.
     CompareFlowLabel(i64, String),
+    /// OAST settings and session state (Collaborator).
+    OastStatus(Box<pb::OastStatusReply>),
+    /// OAST was configured.
+    OastConfigured(pb::OastSettings),
+    /// A payload was minted (OastPayloadView as JSON).
+    OastMinted(Box<serde_json::Value>),
+    /// Payloads, newest first.
+    OastPayloads(Vec<serde_json::Value>),
+    /// Callbacks, oldest first: after the id asked for, or the newest.
+    OastInteractions(Option<i64>, Vec<serde_json::Value>),
     /// A managed browser exited (process id, how it ended or why waiting failed).
     BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
 }
@@ -1408,6 +1418,63 @@ impl Backend {
             let v: serde_json::Value = serde_json::from_str(&r.clusters_json)
                 .map_err(|e| ApiError::local(format!("clusters: {e}")))?;
             Ok(Reply::FuzzClusters(job_id, Box::new(v)))
+        });
+    }
+
+    pub fn oast_status(&self) {
+        self.call("OastStatus", |mut c| async move {
+            let r = c
+                .oast_status(pb::OastStatusRequest { sample: false })
+                .await?
+                .into_inner();
+            Ok(Reply::OastStatus(Box::new(r)))
+        });
+    }
+
+    pub fn configure_oast(&self, req: pb::ConfigureOastRequest) {
+        self.call("ConfigureOast", move |mut c| async move {
+            let r = c.configure_oast(req).await?.into_inner();
+            Ok(Reply::OastConfigured(r))
+        });
+    }
+
+    pub fn oast_new_payload(&self, req: pb::OastNewPayloadRequest) {
+        self.call("OastNewPayload", move |mut c| async move {
+            let r = c.oast_new_payload(req).await?.into_inner();
+            let v: serde_json::Value = serde_json::from_str(&r.payload_json)
+                .map_err(|e| ApiError::local(format!("payload: {e}")))?;
+            Ok(Reply::OastMinted(Box::new(v)))
+        });
+    }
+
+    pub fn oast_payloads(&self, limit: u32) {
+        self.call("OastListPayloads", move |mut c| async move {
+            let r = c
+                .oast_list_payloads(pb::OastListPayloadsRequest {
+                    limit,
+                    ..Default::default()
+                })
+                .await?
+                .into_inner();
+            let v: Vec<serde_json::Value> = serde_json::from_str(&r.payloads_json)
+                .map_err(|e| ApiError::local(format!("payloads: {e}")))?;
+            Ok(Reply::OastPayloads(v))
+        });
+    }
+
+    pub fn oast_interactions(&self, after_id: Option<i64>, limit: u32) {
+        self.call("OastListInteractions", move |mut c| async move {
+            let r = c
+                .oast_list_interactions(pb::OastListInteractionsRequest {
+                    after_id,
+                    limit,
+                    ..Default::default()
+                })
+                .await?
+                .into_inner();
+            let v: Vec<serde_json::Value> = serde_json::from_str(&r.interactions_json)
+                .map_err(|e| ApiError::local(format!("interactions: {e}")))?;
+            Ok(Reply::OastInteractions(after_id, v))
         });
     }
 

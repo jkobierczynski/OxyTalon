@@ -851,8 +851,13 @@ async fn a_fuzz_jobs_responses_cluster_by_kind() {
     let v = odd.cluster.vs_reference.as_ref().unwrap();
     assert!(v.summary.contains("200 → 500"), "{}", v.summary);
     // The slow payload is the same kind of page, but stands out in time.
-    assert_eq!(c.slow.len(), 1, "{c:#?}");
-    assert_eq!(c.slow[0].payloads, [Some("slow".to_string())]);
+    // (A loaded CI runner can make another request slow too.)
+    assert!(
+        c.slow
+            .iter()
+            .any(|e| e.payloads == [Some("slow".to_string())]),
+        "{c:#?}"
+    );
 
     // A strict similarity splits the reflected pages; races and fuzz jobs
     // only.

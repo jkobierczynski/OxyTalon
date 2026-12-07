@@ -322,6 +322,31 @@ impl Oast for InteractshClient {
         })
     }
 
+    fn poll_many<'a>(
+        &'a self,
+        probes: &'a [Probe],
+    ) -> BoxFuture<'a, Result<Vec<(String, Interaction)>>> {
+        Box::pin(async move {
+            self.check_open()?;
+            let mut pending = self.pending.lock().await;
+            self.fetch(&mut pending).await?;
+            Ok(probes
+                .iter()
+                .flat_map(|p| {
+                    pending
+                        .take(&p.id)
+                        .into_iter()
+                        .map(|i| (p.id.clone(), i))
+                        .collect::<Vec<_>>()
+                })
+                .collect())
+        })
+    }
+
+    fn protocols(&self) -> &'static [&'static str] {
+        &["dns", "http", "https", "smtp", "ldap", "ftp"]
+    }
+
     fn provider(&self) -> &str {
         &self.provider
     }

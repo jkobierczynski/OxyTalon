@@ -41,7 +41,10 @@ pub use jobs::{
     JOB_STATES, JobProgress, JobRecord, JobResult, ResultPage, ResultQuery, ResultSort,
     job_state_live,
 };
-pub use oast::StoredOast;
+pub use oast::{
+    MAX_OAST_LIST, NewOastInteraction, NewOastPayload, OAST_SOURCE_ACTIVE, OAST_SOURCE_MANUAL,
+    OastInteraction, OastInteractionFilter, OastPayload, OastPayloadFilter, StoredOast,
+};
 pub use query::{Query, QueryError};
 pub use replay::{
     ReplaySend, ReplaySession, ReplayUpdate, SESSION_NAME_MAX, SessionRef, SessionTarget,
@@ -109,6 +112,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     ws::MIGRATION,
     ws::MIGRATION_HOOK,
     imports::MIGRATION,
+    oast::COLLABORATOR_MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

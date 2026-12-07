@@ -15,7 +15,7 @@ use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{Origin, Scope};
 use oxytalon_net::Resolver;
-use oxytalon_store::{FindingFilter, JobRecord, Store};
+use oxytalon_store::{FindingFilter, JobRecord, OastInteractionFilter, OastPayloadFilter, Store};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -45,6 +45,12 @@ fn url_param(request_line: &str) -> Option<String> {
 /// A vulnerable origin: `GET /fetch?url=X` makes a server-side GET to `X` (the
 /// SSRF) and answers 200; anything else is a plain 200. Returns its port.
 async fn vulnerable_origin() -> u16 {
+    origin(None).await
+}
+
+/// Like [`vulnerable_origin`], but the server-side GET happens `delay` after
+/// the reply (a queue worker, a webhook retry): a late callback.
+async fn origin(delay: Option<Duration>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -60,7 +66,15 @@ async fn vulnerable_origin() -> u16 {
                 if line.starts_with("GET /fetch")
                     && let Some(url) = url_param(&line)
                 {
-                    server_side_fetch(&url).await;
+                    match delay {
+                        None => server_side_fetch(&url).await,
+                        Some(d) => {
+                            tokio::spawn(async move {
+                                tokio::time::sleep(d).await;
+                                server_side_fetch(&url).await;
+                            });
+                        }
+                    }
                 }
                 let _ = sock
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
@@ -208,6 +222,134 @@ async fn ssrf_is_confirmed_by_an_out_of_band_callback() {
         "evidence names the callback URL: {}",
         found[0].evidence.excerpt
     );
+
+    // The Collaborator has every payload the scan minted, with its attempt,
+    // and the callback, linked to the finding it confirmed.
+    let payloads = engine
+        .oast_payloads(&OastPayloadFilter {
+            job_id: Some(done.id),
+            limit: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!payloads.is_empty());
+    assert!(payloads.iter().all(|p| p.payload.source == "active"
+        && p.payload.rule_id.as_deref() == Some("active/ssrf")
+        && p.payload.target.as_deref().is_some_and(|t| {
+            t.starts_with(&format!("GET http://127.0.0.1:{origin_port}/fetch?"))
+        })));
+    let hit: Vec<_> = payloads
+        .iter()
+        .filter(|p| p.payload.interactions > 0)
+        .collect();
+    assert_eq!(hit.len(), 1, "{payloads:?}");
+    assert_eq!(hit[0].payload.param.as_deref(), Some("query:url"));
+    assert_eq!(hit[0].payload.finding_id, Some(found[0].id));
+    let got = engine
+        .oast_interactions(&OastInteractionFilter {
+            job_id: Some(done.id),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(!got[0].late && got[0].kind == "http");
+    // Payloads that got no callback are handed to the watcher.
+    assert!(
+        payloads
+            .iter()
+            .filter(|p| p.payload.interactions == 0)
+            .all(|p| p.payload.watched)
+    );
+}
+
+async fn self_hosted(engine: &Arc<Engine>) -> u16 {
+    let oast_port = free_port();
+    let cfg = OastConfig {
+        provider: OastProvider::SelfHosted,
+        public_url: Some(format!("http://127.0.0.1:{oast_port}")),
+        listen: Some(format!("127.0.0.1:{oast_port}")),
+        ..OastConfig::default()
+    };
+    engine.configure_oast(&me(), cfg, None).unwrap();
+    assert!(engine.oast_status(true).await.unwrap().running);
+    oast_port
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delayed_callback_is_caught_by_the_end_of_scan_sweep() {
+    let origin_port = origin(Some(Duration::from_secs(3))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), origin_port);
+    self_hosted(&engine).await;
+    let done = wait(&engine, ssrf_spec(origin_port)).await;
+    assert_eq!(done.state, "done", "{done:?}");
+    let found = ssrf_findings(&engine);
+    assert_eq!(found.len(), 1, "the sweep confirmed it: {found:?}");
+    let payload = engine
+        .oast_payloads(&OastPayloadFilter {
+            job_id: Some(done.id),
+            hit: true,
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(payload.len(), 1);
+    assert_eq!(payload[0].payload.finding_id, Some(found[0].id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_callback_after_the_scan_still_raises_its_finding() {
+    // Later than the end-of-scan sweep (about 6 s).
+    let origin_port = origin(Some(Duration::from_secs(9))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), origin_port);
+    self_hosted(&engine).await;
+    let mut events = engine.subscribe();
+    let done = wait(&engine, ssrf_spec(origin_port)).await;
+    assert_eq!(done.state, "done", "{done:?}");
+    assert!(ssrf_findings(&engine).is_empty(), "nothing yet");
+
+    let start = Instant::now();
+    let found = loop {
+        let f = ssrf_findings(&engine);
+        if !f.is_empty() {
+            break f;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "no late finding");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(found.len(), 1);
+    assert!(
+        found[0]
+            .evidence
+            .excerpt
+            .contains("late out-of-band callback (http)"),
+        "{}",
+        found[0].evidence.excerpt
+    );
+    let got = engine
+        .oast_interactions(&OastInteractionFilter {
+            job_id: Some(done.id),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(got[0].late && got[0].delay_ms >= 8000, "{:?}", got[0]);
+    assert_eq!(got[0].finding_id, Some(found[0].id));
+    assert_eq!(got[0].rule_id.as_deref(), Some("active/ssrf"));
+    // The finding is backed by the attack flow that carried the payload.
+    let detail = engine.finding(found[0].id).unwrap();
+    assert!(!detail.occurrences.is_empty());
+    let mut saw = false;
+    while let Ok(e) = events.try_recv() {
+        if let oxytalon_core::EventKind::OastInteraction { late, job_id, .. } = e.kind {
+            assert!(late && job_id == Some(done.id));
+            saw = true;
+        }
+    }
+    assert!(saw, "the callback was published");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -194,6 +194,58 @@ fn oast_cli_end_to_end() {
     assert_eq!(got[0]["kind"], "http");
     assert!(got[0]["raw"].as_str().unwrap().starts_with("GET /"));
 
+    // Collaborator: a payload tied to nothing that exists is refused; a
+    // labelled one is watched, and its callback is listed with the label.
+    let (code, v, _) = oxy(&p, &["oast", "new", "--job", "9999"]);
+    assert_ne!(code, 0, "{v}");
+    assert_eq!(v["error"]["code"], "not_found");
+    let (code, v, _) = oxy(&p, &["oast", "new", "--label", "blind xss: support form"]);
+    assert_eq!(code, 0, "{v}");
+    let id = v["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(v["data"]["live"], true);
+    assert_eq!(v["data"]["source"], "manual");
+    let url = v["data"]["url"].as_str().unwrap().to_string();
+    let path = url.trim_start_matches("http://oast.example.test");
+    let mut s = std::net::TcpStream::connect(&bound).unwrap();
+    write!(
+        s,
+        "POST {path}/x HTTP/1.1\r\nHost: oast.example.test\r\nContent-Length: 4\r\n\r\nc=ok"
+    )
+    .unwrap();
+    let mut reply = String::new();
+    s.read_to_string(&mut reply).unwrap();
+    let mut got = serde_json::Value::Null;
+    for _ in 0..100 {
+        let (code, v, _) = oxy(&p, &["oast", "interactions", "--payload", &id]);
+        assert_eq!(code, 0, "{v}");
+        if v["data"].as_array().is_some_and(|a| !a.is_empty()) {
+            got = v;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let i = &got["data"][0];
+    assert_eq!(i["kind"], "http", "{got}");
+    assert_eq!(i["label"], "blind xss: support form");
+    assert!(i["raw"].as_str().unwrap().ends_with("c=ok"));
+    let (code, v, _) = oxy(&p, &["oast", "payloads", "--hit"]);
+    assert_eq!(code, 0, "{v}");
+    let ids: Vec<&str> = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    // This one and `oast test`'s probe (stored and watched too).
+    assert_eq!(ids.len(), 2, "{v}");
+    assert_eq!(ids[0], id);
+    let (code, v, _) = oxy(&p, &["oast", "show", &id]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["payload"]["interactions"], 1);
+    assert_eq!(v["data"]["interactions"].as_array().unwrap().len(), 1);
+    let (_, v, _) = oxy(&p, &["audit", "--limit", "50"]);
+    assert!(v.to_string().contains("oast.payload"));
+
     // Off again: the listener stops.
     let (code, v, _) = oxy(&p, &["oast", "configure", "--provider", "off"]);
     assert_eq!(code, 0, "{v}");

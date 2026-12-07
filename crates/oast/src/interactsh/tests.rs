@@ -194,6 +194,32 @@ async fn register_poll_decrypt_route_and_deregister() {
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].raw, "GET /old HTTP/1.1");
 
+    // Many probes: one fetch.
+    {
+        let mut f = fake.lock().unwrap();
+        f.mode = None;
+        f.queued.push(interaction("dns", &b.id, "b1"));
+        f.queued.push(interaction("http", &a.id, "a1"));
+        f.queued.push(interaction("smtp", &b.id, "b2"));
+    }
+    let polls = fake.lock().unwrap().polls;
+    let got = c.poll_many(&[a.clone(), b.clone()]).await.unwrap();
+    assert_eq!(fake.lock().unwrap().polls, polls + 1);
+    let got: Vec<(&str, &str)> = got
+        .iter()
+        .map(|(id, i)| (id.as_str(), i.raw.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (a.id.as_str(), "a1"),
+            (b.id.as_str(), "b1"),
+            (b.id.as_str(), "b2")
+        ]
+    );
+    assert!(c.protocols().contains(&"dns") && c.protocols().contains(&"smtp"));
+    assert!(!c.adopt(&a));
+
     c.close().await;
     assert!(fake.lock().unwrap().deregistered);
     let polls = fake.lock().unwrap().polls;

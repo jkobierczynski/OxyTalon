@@ -23,6 +23,7 @@ use crate::theme::Theme;
 mod access;
 mod active;
 mod agent;
+mod collaborator;
 mod compare;
 mod crawl;
 pub mod decoder;
@@ -58,6 +59,7 @@ pub enum View {
     Crawler,
     Sequencer,
     Comparer,
+    Collaborator,
 }
 
 impl View {
@@ -78,6 +80,7 @@ impl View {
             "crawler" | "crawl" => View::Crawler,
             "sequencer" | "seq" => View::Sequencer,
             "comparer" | "compare" => View::Comparer,
+            "collaborator" | "oast" => View::Collaborator,
             _ => return None,
         })
     }
@@ -360,6 +363,7 @@ pub struct App {
     crawl: crawl::CrawlUi,
     seq: sequencer::SequencerUi,
     cmp: compare::CompareUi,
+    collab: collaborator::CollabUi,
 }
 
 impl App {
@@ -451,6 +455,7 @@ impl App {
             crawl: crawl::CrawlUi::default(),
             seq: sequencer::SequencerUi::default(),
             cmp: compare::CompareUi::default(),
+            collab: collaborator::CollabUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -546,6 +551,7 @@ impl App {
         self.crawl_reset();
         self.sequencer_reset();
         self.compare_reset();
+        self.collab_reset();
         self.replay_profile.clear();
     }
 
@@ -596,6 +602,7 @@ impl App {
         let Some(kind) = e.kind else { return };
         self.agent_event(&e.actor, &kind);
         self.findings_event(&kind);
+        self.collab_event(&kind);
         self.sitemap_event(&kind);
         self.sessions_event(&kind);
         match kind {
@@ -668,6 +675,8 @@ impl App {
             // See `findings_event`.
             K::FindingRaised(_) | K::FindingChanged(_) | K::CheckChanged(_) => {}
             K::JobUpdated(u) => self.fuzzer_event(&u),
+            // See `collab_event`.
+            K::OastInteraction(_) => {}
         }
     }
 
@@ -889,6 +898,11 @@ impl App {
             | Reply::SeqAnalysis(..)
             | Reply::SeqFlow(..)) => self.sequencer_reply(r),
             r @ (Reply::Compared(_) | Reply::CompareFlowLabel(..)) => self.compare_reply(r),
+            r @ (Reply::OastStatus(_)
+            | Reply::OastConfigured(_)
+            | Reply::OastMinted(_)
+            | Reply::OastPayloads(_)
+            | Reply::OastInteractions(..)) => self.collab_reply(r),
         }
     }
 
@@ -913,6 +927,9 @@ impl App {
             return;
         }
         if self.compare_error(op, &err) {
+            return;
+        }
+        if self.collab_error(op, &err) {
             return;
         }
         if self.templates_error(op, &err) {
@@ -1229,7 +1246,8 @@ impl App {
             | View::Imports
             | View::Crawler
             | View::Sequencer
-            | View::Comparer => {}
+            | View::Comparer
+            | View::Collaborator => {}
         }
     }
 
@@ -1314,6 +1332,17 @@ impl App {
             .on_hover_text("Token randomness: session ids, reset and CSRF tokens");
         ui.selectable_value(&mut self.view, View::Comparer, "Comparer")
             .on_hover_text("Compare responses across flows and identities: IDOR, enumeration");
+        let unseen = self.collab.unseen;
+        ui.selectable_value(
+            &mut self.view,
+            View::Collaborator,
+            if unseen > 0 {
+                format!("Collaborator ({unseen})")
+            } else {
+                "Collaborator".into()
+            },
+        )
+        .on_hover_text("Out-of-band payloads and their DNS, HTTP and SMTP callbacks (OAST)");
         ui.separator();
         ui.menu_button("Theme", |ui| {
             // Grouped light to dark: the built-ins, the neutral greys, the
@@ -2100,6 +2129,16 @@ impl App {
                         .clicked()
                     {
                         self.compare_from_flow(id);
+                        ui.close();
+                    }
+                    if ui
+                        .button(format!("OAST payload for #{id}…"))
+                        .on_hover_text(
+                            "Mint a Collaborator payload tied to this request, to put in it",
+                        )
+                        .clicked()
+                    {
+                        self.collab_from_flow(id);
                         ui.close();
                     }
                     ui.separator();
@@ -3250,6 +3289,7 @@ impl eframe::App for App {
         self.imports_tick(&ctx);
         self.crawl_tick(&ctx);
         self.sequencer_tick(&ctx);
+        self.collab_tick(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -3268,6 +3308,7 @@ impl eframe::App for App {
             View::Crawler => self.crawl_view(ui),
             View::Sequencer => self.sequencer_view(ui),
             View::Comparer => self.compare_view(ui),
+            View::Collaborator => self.collab_view(ui),
         });
         self.decoder_pickup();
         self.active_dialog(&ctx);

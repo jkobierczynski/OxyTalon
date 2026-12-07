@@ -131,6 +131,28 @@ pub trait Oast: Send + Sync {
     /// The interactions seen for `probe` since the last poll of it. Each
     /// interaction is returned once.
     fn poll<'a>(&'a self, probe: &'a Probe) -> BoxFuture<'a, Result<Vec<Interaction>>>;
+    /// Poll several probes: one server round trip where the backend can.
+    /// Each interaction comes back once, with its probe's id.
+    fn poll_many<'a>(
+        &'a self,
+        probes: &'a [Probe],
+    ) -> BoxFuture<'a, Result<Vec<(String, Interaction)>>> {
+        Box::pin(async move {
+            let mut out = Vec::new();
+            for p in probes {
+                out.extend(self.poll(p).await?.into_iter().map(|i| (p.id.clone(), i)));
+            }
+            Ok(out)
+        })
+    }
+    /// The callbacks this backend receives (`dns`, `http`, `smtp`, ...).
+    fn protocols(&self) -> &'static [&'static str];
+    /// Take back a probe an earlier session of this backend minted, so its
+    /// callbacks are recorded again. Only a backend whose ids outlive it
+    /// can (a self-hosted listener with the same public URL); false else.
+    fn adopt(&self, _probe: &Probe) -> bool {
+        false
+    }
     /// Human-readable provider, e.g. `interactsh (oast.fun)` or
     /// `self-hosted (http://oast.example.com)`.
     fn provider(&self) -> &str;

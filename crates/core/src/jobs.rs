@@ -1819,7 +1819,13 @@ async fn run_active(
     // out-of-band rules then skip their checks.
     let oast = if prep.rules.iter().any(|r| r.needs_oast()) {
         match engine.oast().await {
-            Ok(backend) => backend.map(|b| Arc::new(RuleOast::new(b))),
+            Ok(backend) => backend.map(|b| {
+                Arc::new(RuleOast::new(b).with_sink(crate::active::ScanSink {
+                    engine: Arc::downgrade(&engine),
+                    job_id: id,
+                    actor: live.actor.clone(),
+                }))
+            }),
             Err(e) => {
                 tracing::warn!(error = %e.message, "active scan: OAST unavailable, skipping out-of-band checks");
                 None
@@ -1953,10 +1959,18 @@ async fn run_active(
                 host: tgt.target.host.clone(),
                 buffer: Mutex::new(Vec::new()),
             };
+            let unit_oast = shared.oast.as_deref().map(|o| crate::active::UnitOast {
+                oast: o,
+                attempt: crate::active::Attempt {
+                    rule_id: rule_id.to_string(),
+                    target: attempt_target(tgt),
+                    param: point.as_ref().map(|p| p.label()),
+                },
+                registered: Mutex::new(Vec::new()),
+            });
             let (findings, watches) = {
-                let oast = shared
-                    .oast
-                    .as_deref()
+                let oast = unit_oast
+                    .as_ref()
                     .map(|r| r as &dyn oxytalon_active::oast::Oast);
                 let cx = oxytalon_active::Cx::new(
                     &probe,
@@ -1970,36 +1984,64 @@ async fn run_active(
                 rule.scan(&cx).await;
                 (cx.take_findings(), cx.take_oob_watches())
             };
-            if !watches.is_empty() {
-                let mut g = oob.lock().unwrap_or_else(|p| p.into_inner());
-                for (probe, finding) in watches {
-                    g.push(OobWatch {
-                        probe,
-                        finding,
-                        target: tgt.clone(),
-                        rule_id,
-                    });
-                }
-            }
+            let registered = unit_oast
+                .map(|u| u.registered.into_inner().unwrap_or_else(|p| p.into_inner()))
+                .unwrap_or_default();
+            // Which of this unit's OAST payloads each finding carries.
+            let carried: Vec<Vec<String>> = findings
+                .iter()
+                .map(|f| {
+                    registered
+                        .iter()
+                        .filter(|id| {
+                            f.payload.contains(id.as_str()) || f.evidence.contains(id.as_str())
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .collect();
+            let (probes, mut watch_findings): (Vec<_>, Vec<_>) = watches.into_iter().unzip();
             let buffer =
                 std::mem::take(&mut *probe.buffer.lock().unwrap_or_else(|p| p.into_inner()));
-            if !findings.is_empty() || record_all {
-                let tgt = tgt.clone();
-                let n = tokio::task::spawn_blocking(move || {
-                    engine.record_active_unit(
+            if !findings.is_empty() || !watch_findings.is_empty() || record_all {
+                let tgt2 = tgt.clone();
+                let recorded = tokio::task::spawn_blocking(move || {
+                    let r = engine.record_active_unit(
                         id,
                         &actor,
-                        &tgt,
+                        &tgt2,
                         buffer,
                         rule_id,
                         findings,
+                        &mut watch_findings,
                         record_all,
                         &result_seq,
-                    )
+                    );
+                    if let Ok(r) = &r {
+                        for (ids, fid) in carried.iter().zip(&r.finding_ids) {
+                            for pid in ids {
+                                if let Some(fid) = fid {
+                                    let _ = engine.store().set_oast_finding(pid, *fid);
+                                }
+                            }
+                        }
+                    }
+                    (r, watch_findings)
                 })
                 .await;
-                if let Ok(Ok(n)) = n {
-                    new_findings.fetch_add(n, Ordering::SeqCst);
+                if let Ok((r, watch_findings)) = recorded {
+                    if let Ok(r) = r {
+                        new_findings.fetch_add(r.new, Ordering::SeqCst);
+                    }
+                    let mut g = oob.lock().unwrap_or_else(|p| p.into_inner());
+                    for (probe, finding) in probes.into_iter().zip(watch_findings) {
+                        g.push(OobWatch {
+                            probe,
+                            finding,
+                            target: tgt.clone(),
+                            rule_id,
+                        });
+                    }
                 }
             }
             done.fetch_add(1, Ordering::SeqCst);
@@ -2017,48 +2059,90 @@ async fn run_active(
             _ = cancelled(ctl.clone()), if !was_cancelled => was_cancelled = true,
         }
     }
-    // Sweep for out-of-band callbacks that land after a rule finished sending.
-    if !was_cancelled && let Some(oast) = &oast {
-        let pending = std::mem::take(&mut *oob.lock().unwrap_or_else(|p| p.into_inner()));
-        sweep_oob(
-            &engine,
-            id,
-            &live.actor,
-            oast.as_ref(),
-            pending,
-            &result_seq,
-            &new_findings,
-            &mut ctl,
-        )
-        .await;
+    // Sweep for out-of-band callbacks that land after a rule finished
+    // sending; then hand what is still waiting to the Collaborator, which
+    // raises the finding if a callback comes later.
+    if let Some(oast) = &oast {
+        let mut pending = std::mem::take(&mut *oob.lock().unwrap_or_else(|p| p.into_inner()));
+        if !was_cancelled {
+            pending = sweep_oob(
+                &engine,
+                &live.actor,
+                id,
+                oast.as_ref(),
+                pending,
+                &new_findings,
+                &mut ctl,
+            )
+            .await;
+        }
+        let items = pending
+            .into_iter()
+            .map(|w| {
+                let probe = oxytalon_oast::Probe {
+                    id: w.probe.id.clone(),
+                    url: w.probe.url.clone(),
+                    host: w.probe.host.clone(),
+                };
+                (probe, oob_pending(id, &live.actor, &w, &[]))
+            })
+            .collect();
+        let (engine, backend) = (engine.clone(), oast.backend().clone());
+        let _ = tokio::task::spawn_blocking(move || engine.oast_hand_over(&backend, items)).await;
     }
     update_active_progress(&t, &shared, &done, &new_findings);
     t.finish(&live, was_cancelled, None);
 }
 
+/// The finding a watched probe raises when it gets a callback.
+fn oob_pending(
+    job_id: i64,
+    actor: &Origin,
+    w: &OobWatch,
+    hits: &[oxytalon_active::oast::OastHit],
+) -> crate::collaborator::PendingFinding {
+    let finding = if hits.is_empty() {
+        w.finding.clone()
+    } else {
+        oob_finding(w.finding.clone(), hits)
+    };
+    let r = crate::active::to_result(&finding, w.rule_id);
+    let (scheme, host, port, path) = crate::active::finding_place(&w.target);
+    crate::collaborator::PendingFinding {
+        job_id,
+        actor: actor.clone(),
+        issue: r.issue,
+        payload: r.payload,
+        flow_ids: finding.evidence_flow_ids.clone(),
+        scheme,
+        host,
+        port,
+        path,
+    }
+}
+
 /// Poll each outstanding probe a few times and record a finding for every one
 /// that got a callback. A callback can arrive after the rule that sent the
 /// payload has finished, so this runs once the scan's units are done.
-#[allow(clippy::too_many_arguments)]
+/// Returns the probes still without a callback.
 async fn sweep_oob(
     engine: &Arc<Engine>,
-    id: i64,
     actor: &Origin,
+    id: i64,
     oast: &RuleOast,
     mut pending: Vec<OobWatch>,
-    result_seq: &Arc<std::sync::atomic::AtomicU64>,
     new_findings: &Arc<std::sync::atomic::AtomicU64>,
     ctl: &mut watch::Receiver<Control>,
-) {
+) -> Vec<OobWatch> {
     use oxytalon_active::oast::Oast as _;
-    if pending.is_empty() {
-        return;
-    }
     for round in 0..OOB_SWEEP_ROUNDS {
+        if pending.is_empty() {
+            break;
+        }
         if round > 0 {
             tokio::select! {
                 _ = tokio::time::sleep(OOB_SWEEP_INTERVAL) => {}
-                _ = cancelled(ctl.clone()) => return,
+                _ = cancelled(ctl.clone()) => return pending,
             }
         }
         let mut still = Vec::new();
@@ -2068,34 +2152,43 @@ async fn sweep_oob(
                 still.push(w);
                 continue;
             }
-            let finding = oob_finding(w.finding, &hits);
-            let engine = engine.clone();
-            let actor = actor.clone();
-            let target = w.target;
-            let rule_id = w.rule_id;
-            let result_seq = result_seq.clone();
+            let p = oob_pending(id, actor, &w, &hits);
+            let (engine, probe_id) = (engine.clone(), w.probe.id.clone());
             let recorded = tokio::task::spawn_blocking(move || {
-                engine.record_active_unit(
-                    id,
-                    &actor,
-                    &target,
-                    Vec::new(),
-                    rule_id,
-                    vec![finding],
-                    false,
-                    &result_seq,
-                )
+                let r = engine.record_pending_finding(&p)?;
+                if let (_, Some(fid)) = r {
+                    engine.store().set_oast_finding(&probe_id, fid)?;
+                }
+                Ok::<_, oxytalon_model::Error>(r)
             })
             .await;
-            if let Ok(Ok(n)) = recorded {
+            if let Ok(Ok((n, _))) = recorded {
                 new_findings.fetch_add(n, Ordering::SeqCst);
             }
         }
         pending = still;
-        if pending.is_empty() {
-            return;
-        }
     }
+    pending
+}
+
+/// How an attempt's request is shown: `GET https://host:port/path?q`.
+fn attempt_target(t: &crate::active::ActiveTarget) -> String {
+    let method = t
+        .request
+        .split(|&b| b == b' ')
+        .next()
+        .map(String::from_utf8_lossy)
+        .unwrap_or_default();
+    let scheme = t.target.scheme.as_str();
+    let port = match (scheme, t.target.port) {
+        ("http", 80) | ("https", 443) => String::new(),
+        (_, p) => format!(":{p}"),
+    };
+    format!(
+        "{method} {scheme}://{}{port}{}",
+        t.target.host,
+        crate::active::request_target(&t.request)
+    )
 }
 
 fn stop_message(shared: &ActiveShared) -> Option<String> {

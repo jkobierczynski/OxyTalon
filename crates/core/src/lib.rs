@@ -18,6 +18,7 @@ use tokio::sync::{broadcast, watch};
 pub mod access;
 pub mod active;
 pub mod agent;
+pub mod collaborator;
 pub mod compare;
 pub mod crawl;
 mod hooks;
@@ -177,6 +178,17 @@ pub enum EventKind {
     CheckChanged {
         id: String,
         enabled: bool,
+    },
+    /// An OAST payload received a callback (see [`collaborator`]).
+    OastInteraction {
+        id: i64,
+        payload_id: String,
+        kind: String,
+        remote_addr: String,
+        label: Option<String>,
+        job_id: Option<i64>,
+        /// After the scan that sent it stopped polling.
+        late: bool,
     },
 }
 
