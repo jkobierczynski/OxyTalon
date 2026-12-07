@@ -7,10 +7,12 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oxytalon_core::oast::{InteractionKind, OastConfig, OastProvider, PUBLIC_SERVER_NOTE};
+use oxytalon_core::collaborator::OastPayloadSpec;
+use oxytalon_core::oast::{OastConfig, OastProvider, PUBLIC_SERVER_NOTE};
 use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{ErrorCode, Origin};
+use oxytalon_store::{OastInteractionFilter, OastPayloadFilter};
 
 fn engine(dir: &std::path::Path) -> Arc<Engine> {
     let p = oxytalon_core::create_project(&dir.join("p")).unwrap();
@@ -58,7 +60,7 @@ async fn off_by_default_then_self_hosted_end_to_end() {
     assert_eq!(s.settings.config.provider, OastProvider::Off);
     assert!(!s.running && s.sample.is_none() && s.error.is_none());
     assert_eq!(
-        engine.oast_register().await.unwrap_err().code,
+        engine.oast_register(&me).await.unwrap_err().code,
         ErrorCode::NotFound
     );
 
@@ -94,7 +96,7 @@ async fn off_by_default_then_self_hosted_end_to_end() {
     let sample = status.sample.unwrap();
     assert!(sample.url.starts_with("http://oast.example.test:8099/"));
 
-    let probe = engine.oast_register().await.unwrap();
+    let probe = engine.oast_register(&me).await.unwrap();
     assert_ne!(probe.id, sample.id);
     assert!(engine.oast_poll(&probe.id).await.unwrap().is_empty());
     let (b, path) = (bound.clone(), format!("/{}/ssrf?x=1", probe.id));
@@ -104,7 +106,7 @@ async fn off_by_default_then_self_hosted_end_to_end() {
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
     let got = engine.oast_poll(&probe.id).await.unwrap();
     assert_eq!(got.len(), 1);
-    assert_eq!(got[0].kind, InteractionKind::Http);
+    assert_eq!(got[0].kind, "http");
     assert!(got[0].raw.contains("x-probe: 1"), "{}", got[0].raw);
     // The sample was registered by status, not through oast_register.
     assert_eq!(
@@ -112,13 +114,11 @@ async fn off_by_default_then_self_hosted_end_to_end() {
         ErrorCode::NotFound
     );
 
-    // Reconfiguring stops the listener and forgets the probes.
+    // Reconfiguring stops the listener; the payload stays (not live).
     engine.configure_oast(&me, self_hosted(), None).unwrap();
     assert!(!engine.oast_status(false).await.unwrap().running);
-    assert_eq!(
-        engine.oast_poll(&probe.id).await.unwrap_err().code,
-        ErrorCode::NotFound
-    );
+    assert!(engine.oast_poll(&probe.id).await.unwrap().is_empty());
+    assert!(!engine.oast_payload(&probe.id).unwrap().live);
     let mut closed = false;
     for _ in 0..50 {
         if TcpStream::connect(&bound).is_err() {
@@ -193,4 +193,144 @@ async fn interactsh_settings_note_and_secret_handling() {
     assert_eq!(entries[0].args["token_set"], true);
     assert_eq!(entries[0].args["provider"], "interactsh");
     assert!(audit.iter().all(|e| !e.args.to_string().contains("s3cret")));
+}
+
+/// Wait until `f` is true (the watcher polls every 2 s).
+async fn eventually(what: &str, mut f: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collaborator_payloads_are_watched_associated_and_adopted_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path());
+    let me = Origin::User("t".into());
+    let spec = |label: &str| OastPayloadSpec {
+        label: Some(label.into()),
+        ..Default::default()
+    };
+    // Off: refused.
+    assert_eq!(
+        engine
+            .oast_new_payload(&me, spec("x"))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    // Wildcard mode on a fixed public URL, so a new listener adopts the ids.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let cfg = OastConfig {
+        provider: OastProvider::SelfHosted,
+        public_url: Some("http://oast.example.test:8099".into()),
+        listen: Some(format!("127.0.0.1:{port}")),
+        wildcard: true,
+        ..OastConfig::default()
+    };
+    engine.configure_oast(&me, cfg.clone(), None).unwrap();
+    // Associations must exist.
+    let bad = OastPayloadSpec {
+        job_id: Some(999),
+        ..Default::default()
+    };
+    assert_eq!(
+        engine.oast_new_payload(&me, bad).await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert!(engine.oast_new_payload(&me, spec("a\u{7}")).await.is_err());
+
+    let mut events = engine.subscribe();
+    let p = engine
+        .oast_new_payload(&me, spec("blind xss, profile page"))
+        .await
+        .unwrap();
+    assert!(p.live && p.payload.watched && p.payload.source == "manual");
+    assert_eq!(
+        p.dns.as_deref(),
+        Some(&*format!("{}.oast.example.test", p.payload.id))
+    );
+    assert_eq!(p.email, None, "the listener receives HTTP only");
+    assert_eq!(p.protocols, ["http"]);
+
+    let addr = format!("127.0.0.1:{port}");
+    let send = |host: String| {
+        let addr = addr.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            write!(s, "GET /c?d=1 HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+        })
+    };
+    send(p.payload.host.clone()).await.unwrap();
+    let id = p.payload.id.clone();
+    let filter = OastInteractionFilter {
+        payload_id: Some(id.clone()),
+        limit: 10,
+        ..Default::default()
+    };
+    eventually("the watcher", || {
+        engine.oast_interactions(&filter).unwrap().len() == 1
+    })
+    .await;
+    let got = engine.oast_interactions(&filter).unwrap();
+    assert_eq!(got[0].kind, "http");
+    assert_eq!(got[0].label.as_deref(), Some("blind xss, profile page"));
+    assert!(!got[0].late);
+    assert!(got[0].raw.starts_with("GET /c?d=1"));
+    let mut published = false;
+    while let Ok(e) = events.try_recv() {
+        if let oxytalon_core::EventKind::OastInteraction { payload_id, .. } = e.kind {
+            published |= payload_id == id;
+        }
+    }
+    assert!(published);
+    let listed = engine
+        .oast_payloads(&OastPayloadFilter {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].payload.interactions, 1);
+    // The API poll hands each callback out once.
+    assert_eq!(engine.oast_poll(&id).await.unwrap().len(), 1);
+    assert!(engine.oast_poll(&id).await.unwrap().is_empty());
+
+    // A restarted listener (same public URL) watches the payload again.
+    engine.close_oast().await;
+    engine.configure_oast(&me, cfg, None).unwrap();
+    assert!(
+        engine
+            .oast_status(false)
+            .await
+            .unwrap()
+            .settings
+            .config
+            .wildcard
+    );
+    engine.oast().await.unwrap().unwrap();
+    assert!(engine.oast_payload(&id).unwrap().live, "adopted");
+    send(p.payload.host.clone()).await.unwrap();
+    eventually("the adopted payload", || {
+        engine.oast_interactions(&filter).unwrap().len() == 2
+    })
+    .await;
+    let audited = engine
+        .audit(100)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == "oast.payload")
+        .count();
+    assert_eq!(audited, 1);
 }

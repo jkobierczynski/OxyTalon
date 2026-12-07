@@ -1143,10 +1143,83 @@ impl OxyTalon for Service {
 
     async fn oast_register(
         &self,
-        _req: Request<pb::OastRegisterRequest>,
+        req: Request<pb::OastRegisterRequest>,
     ) -> Result<Response<pb::OastProbe>, Status> {
-        let p = self.engine.oast_register().await.map_err(to_status)?;
+        let actor = self.actor(&req);
+        let p = self.engine.oast_register(&actor).await.map_err(to_status)?;
         Ok(Response::new(convert::oast_probe_to_pb(p)))
+    }
+
+    async fn oast_new_payload(
+        &self,
+        req: Request<pb::OastNewPayloadRequest>,
+    ) -> Result<Response<pb::OastPayloadReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let spec = oxytalon_core::collaborator::OastPayloadSpec {
+            label: r.label,
+            note: r.note,
+            flow_id: r.flow_id,
+            job_id: r.job_id,
+            finding_id: r.finding_id,
+        };
+        let p = self
+            .engine
+            .oast_new_payload(&actor, spec)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(pb::OastPayloadReply {
+            payload_json: serde_json::to_string(&p).unwrap_or_default(),
+        }))
+    }
+
+    async fn oast_get_payload(
+        &self,
+        req: Request<pb::OastGetPayloadRequest>,
+    ) -> Result<Response<pb::OastPayloadReply>, Status> {
+        let id = req.into_inner().id;
+        let p = blocking(&self.engine, move |e| e.oast_payload(&id)).await?;
+        Ok(Response::new(pb::OastPayloadReply {
+            payload_json: serde_json::to_string(&p).unwrap_or_default(),
+        }))
+    }
+
+    async fn oast_list_payloads(
+        &self,
+        req: Request<pb::OastListPayloadsRequest>,
+    ) -> Result<Response<pb::OastListPayloadsReply>, Status> {
+        let r = req.into_inner();
+        let f = oxytalon_core::collaborator::OastPayloadFilter {
+            job_id: r.job_id,
+            flow_id: r.flow_id,
+            finding_id: r.finding_id,
+            source: r.source,
+            hit: r.hit,
+            limit: if r.limit == 0 { 100 } else { r.limit as usize },
+        };
+        let list = blocking(&self.engine, move |e| e.oast_payloads(&f)).await?;
+        Ok(Response::new(pb::OastListPayloadsReply {
+            payloads_json: serde_json::to_string(&list).unwrap_or_default(),
+        }))
+    }
+
+    async fn oast_list_interactions(
+        &self,
+        req: Request<pb::OastListInteractionsRequest>,
+    ) -> Result<Response<pb::OastListInteractionsReply>, Status> {
+        let r = req.into_inner();
+        let f = oxytalon_core::collaborator::OastInteractionFilter {
+            payload_id: r.payload_id,
+            job_id: r.job_id,
+            finding_id: r.finding_id,
+            kind: r.kind,
+            after_id: r.after_id,
+            limit: if r.limit == 0 { 100 } else { r.limit as usize },
+        };
+        let list = blocking(&self.engine, move |e| e.oast_interactions(&f)).await?;
+        Ok(Response::new(pb::OastListInteractionsReply {
+            interactions_json: serde_json::to_string(&list).unwrap_or_default(),
+        }))
     }
 
     async fn oast_poll(

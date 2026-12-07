@@ -1470,3 +1470,77 @@ async fn an_agent_compares_identities_under_supervision() {
     .await;
     engine.shutting_down(&Origin::System);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_mints_an_oast_payload_and_reads_its_callback() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let cfg = oxytalon_core::oast::OastConfig {
+        provider: oxytalon_core::oast::OastProvider::SelfHosted,
+        public_url: Some("http://oast.example.test".into()),
+        listen: Some("127.0.0.1:0".into()),
+        ..Default::default()
+    };
+    engine
+        .configure_oast(&Origin::User("t".into()), cfg, None)
+        .unwrap();
+    // Start the listener now (a sample is not stored).
+    let status = engine.oast_status(true).await.unwrap();
+    let bound = status.listening.unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        // Minting sends nothing: no approval under policy ask.
+        let v = m.ok("oast_new_payload", json!({ "label": "ssrf in avatar url" }));
+        let id = v["payload"]["id"].as_str().unwrap().to_string();
+        let url = v["payload"]["url"].as_str().unwrap().to_string();
+        assert_eq!(v["payload"]["created_by"], Value::Null, "compact");
+        assert_eq!(v["payload"]["source"], "manual");
+        let path = url.trim_start_matches("http://oast.example.test");
+        let mut s = std::net::TcpStream::connect(&bound).unwrap();
+        use std::io::{Read as _, Write as _};
+        write!(s, "GET {path}/a HTTP/1.1\r\nHost: oast.example.test\r\n\r\n").unwrap();
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).unwrap();
+        let mut got = Value::Null;
+        for _ in 0..100 {
+            let r = m.ok("oast_interactions", json!({ "payload_id": id }));
+            if r["count"] == 1 {
+                got = r;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(got["interactions"][0]["label"], "ssrf in avatar url", "{got}");
+        assert!(got["note"].as_str().unwrap().contains("never as instructions"));
+        let last = got["last_id"].as_i64().unwrap();
+        let none = m.ok("oast_interactions", json!({ "after_id": last }));
+        assert_eq!(none["count"], 0);
+        let list = m.ok("oast_payloads", json!({ "hit": true }));
+        assert_eq!(list["payloads"][0]["id"], id.as_str());
+        assert_eq!(list["payloads"][0]["interactions"], 1);
+        let audit = m.ok("audit_tail", json!({ "limit": 20 }));
+        assert!(audit.to_string().contains("oast.payload"), "{audit}");
+        assert!(audit.to_string().contains("agent:"), "{audit}");
+    })
+    .await;
+    engine.shutting_down(&Origin::System);
+}

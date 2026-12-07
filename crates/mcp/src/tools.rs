@@ -15,6 +15,7 @@ mod access;
 mod compare;
 mod imports;
 mod jobs;
+mod oast;
 mod sessions;
 mod templates;
 mod ws;
@@ -107,6 +108,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(ws::tools());
     all.extend(imports::tools());
     all.extend(compare::tools());
+    all.extend(oast::tools());
     all
 }
 
@@ -860,9 +862,12 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
                                 Some(r) => r,
                                 None => match compare::call(ctx, other, &a).await {
                                     Some(r) => r,
-                                    None => {
-                                        Err(ToolError::invalid(format!("unknown tool {other}")))
-                                    }
+                                    None => match oast::call(ctx, other, &a).await {
+                                        Some(r) => r,
+                                        None => {
+                                            Err(ToolError::invalid(format!("unknown tool {other}")))
+                                        }
+                                    },
                                 },
                             },
                         },
@@ -1952,6 +1957,8 @@ mod tests {
             "sequencer_analyze",
             "compare_flows",
             "job_clusters",
+            "oast_payloads",
+            "oast_interactions",
         ] {
             let t = get(n);
             assert!(
@@ -1987,6 +1994,8 @@ mod tests {
         );
         let create = get("replay_create");
         assert!(!create.read_only && !create.destructive && !create.open_world);
+        let mint = get("oast_new_payload");
+        assert!(!mint.read_only && !mint.destructive && !mint.idempotent && !mint.open_world);
         assert!(get("replay_edit").destructive);
         let ws = get("ws_send");
         assert!(!ws.read_only && ws.destructive && ws.open_world);

@@ -227,6 +227,23 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         EventKind::CheckChanged { id, enabled } => {
             Kind::CheckChanged(pb::CheckChanged { id, enabled })
         }
+        EventKind::OastInteraction {
+            id,
+            payload_id,
+            kind,
+            remote_addr,
+            label,
+            job_id,
+            late,
+        } => Kind::OastInteraction(pb::OastInteractionEvent {
+            id,
+            payload_id,
+            kind,
+            remote_addr,
+            label,
+            job_id,
+            late,
+        }),
     };
     pb::Event {
         seq: e.seq,
@@ -1857,15 +1874,13 @@ pub fn oast_status_to_pb(s: oxytalon_core::oast::OastStatus) -> pb::OastStatusRe
     }
 }
 
-pub fn oast_interaction_to_pb(i: oxytalon_core::oast::Interaction) -> pb::OastInteraction {
+pub fn oast_interaction_to_pb(
+    i: oxytalon_core::collaborator::OastInteraction,
+) -> pb::OastInteraction {
     pb::OastInteraction {
-        kind: i.kind.as_str().to_string(),
+        kind: i.kind,
         remote_addr: i.remote_addr,
-        at_ms: i
-            .at
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0),
+        at_ms: i.at_ms,
         raw: i.raw,
     }
 }

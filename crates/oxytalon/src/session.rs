@@ -119,7 +119,7 @@ pub(crate) enum VarCmd {
     },
 }
 
-fn when(ms: i64) -> String {
+pub(crate) fn when(ms: i64) -> String {
     if ms <= 0 {
         return "-".into();
     }

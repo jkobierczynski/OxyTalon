@@ -21,7 +21,7 @@ use oxytalon_active::{self as av, ActiveRule, PointOptions, Policy};
 use oxytalon_fuzz::RateLimiter;
 use oxytalon_model::{Dedup, Error, Evidence, Issue, NewFlow, Origin, Taxonomy};
 use oxytalon_replay::{SendOptions, Target};
-use oxytalon_store::{FindingFlow, JobResult, SessionTarget};
+use oxytalon_store::{JobResult, SessionTarget};
 
 use crate::Engine;
 use crate::replay::{ReplaySource, target_of};
@@ -262,15 +262,80 @@ pub(crate) struct ActiveShared {
 }
 
 /// Adapts the daemon's OAST backend to the active crate's I/O-free
-/// [`av::oast::Oast`] shape. Stateless: an [`av::oast::OastProbe`] carries the
-/// id, url and host, so it reconstructs the backend probe to poll.
+/// [`av::oast::Oast`] shape. An [`av::oast::OastProbe`] carries the id, url
+/// and host, so it reconstructs the backend probe to poll. With a sink (a
+/// scan's job), every probe is stored as a Collaborator payload and every
+/// callback polled is recorded against it.
 pub(crate) struct RuleOast {
     backend: std::sync::Arc<dyn oxytalon_oast::Oast>,
+    sink: Option<ScanSink>,
+}
+
+/// Where a scan's probes and callbacks are recorded.
+pub(crate) struct ScanSink {
+    pub engine: std::sync::Weak<Engine>,
+    pub job_id: i64,
+    pub actor: Origin,
+}
+
+/// What carried a probe: the rule, the request and the insertion point.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Attempt {
+    pub rule_id: String,
+    pub target: String,
+    pub param: Option<String>,
 }
 
 impl RuleOast {
     pub fn new(backend: std::sync::Arc<dyn oxytalon_oast::Oast>) -> Self {
-        Self { backend }
+        Self {
+            backend,
+            sink: None,
+        }
+    }
+
+    pub fn with_sink(mut self, sink: ScanSink) -> Self {
+        self.sink = Some(sink);
+        self
+    }
+
+    pub fn backend(&self) -> &std::sync::Arc<dyn oxytalon_oast::Oast> {
+        &self.backend
+    }
+
+    async fn register_as(&self, attempt: Option<&Attempt>) -> Result<av::oast::OastProbe, String> {
+        let p = self.backend.register().await.map_err(|e| e.message)?;
+        if let Some(sink) = &self.sink
+            && let Some(engine) = sink.engine.upgrade()
+        {
+            let new = oxytalon_store::NewOastPayload {
+                id: p.id.clone(),
+                source: oxytalon_store::OAST_SOURCE_ACTIVE.into(),
+                url: p.url.clone(),
+                host: p.host.clone(),
+                provider: self.backend.provider().to_string(),
+                job_id: Some(sink.job_id),
+                rule_id: attempt.map(|a| a.rule_id.clone()),
+                target: attempt.map(|a| crate::cut(a.target.clone())),
+                param: attempt.and_then(|a| a.param.clone()),
+                watched: false,
+                ..Default::default()
+            };
+            let actor = sink.actor.clone();
+            let stored = tokio::task::spawn_blocking(move || {
+                engine.store().insert_oast_payload(&actor, &new)
+            })
+            .await;
+            if let Ok(Err(e)) = stored {
+                tracing::warn!(error = %e.message, "active scan: cannot record an OAST payload");
+            }
+        }
+        Ok(av::oast::OastProbe {
+            host_carries_id: p.host_carries_id(),
+            id: p.id,
+            url: p.url,
+            host: p.host,
+        })
     }
 }
 
@@ -284,15 +349,7 @@ fn backend_probe(p: &av::oast::OastProbe) -> oxytalon_oast::Probe {
 
 impl av::oast::Oast for RuleOast {
     fn register(&self) -> av::probe::BoxFuture<'_, Result<av::oast::OastProbe, String>> {
-        Box::pin(async move {
-            let p = self.backend.register().await.map_err(|e| e.message)?;
-            Ok(av::oast::OastProbe {
-                host_carries_id: p.host_carries_id(),
-                id: p.id,
-                url: p.url,
-                host: p.host,
-            })
-        })
+        Box::pin(self.register_as(None))
     }
 
     fn poll<'a>(
@@ -302,19 +359,62 @@ impl av::oast::Oast for RuleOast {
         Box::pin(async move {
             let backend = backend_probe(probe);
             let hits = self.backend.poll(&backend).await.map_err(|e| e.message)?;
-            Ok(hits
-                .into_iter()
+            let out = hits
+                .iter()
                 .map(|i| av::oast::OastHit {
-                    kind: match i.kind {
+                    kind: match &i.kind {
                         oxytalon_oast::InteractionKind::Http => av::oast::OastHitKind::Http,
                         oxytalon_oast::InteractionKind::Dns => av::oast::OastHitKind::Dns,
                         oxytalon_oast::InteractionKind::Smtp => av::oast::OastHitKind::Smtp,
-                        oxytalon_oast::InteractionKind::Other(s) => av::oast::OastHitKind::Other(s),
+                        oxytalon_oast::InteractionKind::Other(s) => {
+                            av::oast::OastHitKind::Other(s.clone())
+                        }
                     },
-                    remote_addr: Some(i.remote_addr).filter(|s| !s.is_empty()),
+                    remote_addr: Some(i.remote_addr.clone()).filter(|s| !s.is_empty()),
                 })
-                .collect())
+                .collect();
+            if !hits.is_empty()
+                && let Some(engine) = self.sink.as_ref().and_then(|s| s.engine.upgrade())
+            {
+                let tagged = hits.into_iter().map(|i| (probe.id.clone(), i)).collect();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(e) = engine.record_oast_hits(tagged, false) {
+                        tracing::warn!(error = %e.message, "active scan: cannot record OAST callbacks");
+                    }
+                })
+                .await;
+            }
+            Ok(out)
         })
+    }
+}
+
+/// One unit's view of the scan's [`RuleOast`]: probes it registers are
+/// recorded with the unit's rule, request and insertion point.
+pub(crate) struct UnitOast<'a> {
+    pub oast: &'a RuleOast,
+    pub attempt: Attempt,
+    /// The ids registered, to link the findings they back.
+    pub registered: Mutex<Vec<String>>,
+}
+
+impl av::oast::Oast for UnitOast<'_> {
+    fn register(&self) -> av::probe::BoxFuture<'_, Result<av::oast::OastProbe, String>> {
+        Box::pin(async move {
+            let p = self.oast.register_as(Some(&self.attempt)).await?;
+            self.registered
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(p.id.clone());
+            Ok(p)
+        })
+    }
+
+    fn poll<'a>(
+        &'a self,
+        probe: &'a av::oast::OastProbe,
+    ) -> av::probe::BoxFuture<'a, Result<Vec<av::oast::OastHit>, String>> {
+        self.oast.poll(probe)
     }
 }
 
@@ -616,9 +716,10 @@ impl Engine {
         })
     }
 
-    /// Persist the probe flows that back a unit's findings (or all, with
-    /// `record_all`), tag them to the job, and record the findings. Returns the
-    /// number of new findings raised. Runs on a blocking thread (store access).
+    /// Persist the probe flows that back a unit's findings and out-of-band
+    /// watches (or all, with `record_all`), tag them to the job, and record
+    /// the findings. Each watch's `evidence_flow_ids` become real flow ids.
+    /// Runs on a blocking thread (store access).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_active_unit(
         &self,
@@ -628,14 +729,18 @@ impl Engine {
         buffer: Vec<NewFlow>,
         rule_id: &str,
         findings: Vec<av::Finding>,
+        watches: &mut [av::Finding],
         record_all: bool,
         result_seq: &AtomicU64,
-    ) -> Result<u64, Error> {
+    ) -> Result<ActiveRecorded, Error> {
         let results: Vec<ActiveResult> = findings.iter().map(|f| to_result(f, rule_id)).collect();
         // Which buffered flows to persist: those backing a finding, or all.
         let mut wanted: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
         for r in &results {
             wanted.extend(r.evidence.iter().copied());
+        }
+        for w in watches.iter() {
+            wanted.extend(w.evidence_flow_ids.iter().map(|&i| i as usize));
         }
         if record_all {
             wanted.extend(0..buffer.len());
@@ -649,7 +754,13 @@ impl Engine {
                 let payload = results
                     .iter()
                     .find(|r| r.evidence.contains(&idx))
-                    .and_then(|r| r.payload.clone());
+                    .and_then(|r| r.payload.clone())
+                    .or_else(|| {
+                        watches
+                            .iter()
+                            .find(|w| w.evidence_flow_ids.contains(&(idx as i64)))
+                            .map(|w| oxytalon_scan::redact::redact_secrets(&w.payload).into_owned())
+                    });
                 self.store().insert_job_result(&JobResult {
                     job_id,
                     seq,
@@ -669,10 +780,15 @@ impl Engine {
                 ids.insert(idx, id);
             }
         }
-        let mut new_findings = 0u64;
-        let host = target.target.host.clone();
-        let path = oxytalon_store::path_of(&request_target(&target.request)).to_string();
-        let path = path.split(';').next().unwrap_or("/").to_string();
+        for w in watches.iter_mut() {
+            w.evidence_flow_ids = w
+                .evidence_flow_ids
+                .iter()
+                .filter_map(|i| ids.get(&(*i as usize)).copied())
+                .collect();
+        }
+        let mut out = ActiveRecorded::default();
+        let (scheme, host, port, path) = finding_place(target);
         for (f, r) in findings.iter().zip(&results) {
             let flow_ids: Vec<i64> = f
                 .evidence_flow_ids
@@ -684,41 +800,46 @@ impl Engine {
             } else {
                 flow_ids
             };
-            for fid in flow_ids {
-                let recorded = self.store().record_active_issues(
-                    &FindingFlow {
-                        id: fid,
-                        scheme: target.target.scheme,
-                        host: &host,
-                        port: target.target.port,
-                        path: &path,
-                        started_ms: oxytalon_store::now_ms(),
-                    },
-                    std::slice::from_ref(&r.issue),
-                    std::slice::from_ref(&r.payload),
-                    actor,
-                )?;
-                for rec in &recorded {
-                    if rec.new || rec.reopened {
-                        new_findings += u64::from(rec.new);
-                        self.publish(
-                            actor,
-                            crate::EventKind::FindingRaised {
-                                id: rec.finding_id,
-                                check_id: r.issue.check_id.clone(),
-                                title: crate::cut(r.issue.title.clone()),
-                                severity: r.issue.severity.as_str().to_string(),
-                                host: crate::cut(host.clone()),
-                                flow_id: fid,
-                                reopened: rec.reopened,
-                            },
-                        );
-                    }
-                }
-            }
+            let pending = crate::collaborator::PendingFinding {
+                job_id,
+                actor: actor.clone(),
+                issue: r.issue.clone(),
+                payload: r.payload.clone(),
+                flow_ids,
+                scheme,
+                host: host.clone(),
+                port,
+                path: path.clone(),
+            };
+            let (new, first) = self.record_pending_finding(&pending)?;
+            out.new += new;
+            out.finding_ids.push(first);
         }
-        Ok(new_findings)
+        Ok(out)
     }
+}
+
+/// What [`Engine::record_active_unit`] recorded.
+#[derive(Debug, Default)]
+pub(crate) struct ActiveRecorded {
+    /// New findings raised.
+    pub new: u64,
+    /// Each finding's id, in order (`None` when it had no flow to attach to).
+    pub finding_ids: Vec<Option<i64>>,
+}
+
+/// Where an active finding is recorded: scheme, host, port and path.
+pub(crate) fn finding_place(
+    target: &ActiveTarget,
+) -> (oxytalon_model::Scheme, String, u16, String) {
+    let path = oxytalon_store::path_of(&request_target(&target.request)).to_string();
+    let path = path.split(';').next().unwrap_or("/").to_string();
+    (
+        target.target.scheme,
+        target.target.host.clone(),
+        target.target.port,
+        path,
+    )
 }
 
 /// The request target (path and query) of a raw request's start line.
@@ -955,6 +1076,9 @@ mod oast_adapter_tests {
     }
 
     impl BackendOast for FakeBackend {
+        fn protocols(&self) -> &'static [&'static str] {
+            &["dns", "http"]
+        }
         fn register(&self) -> BoxFuture<'_, oxytalon_oast::Result<Probe>> {
             Box::pin(async {
                 Ok(Probe {

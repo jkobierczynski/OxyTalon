@@ -289,10 +289,20 @@ service OxyTalon {
   // Settings and session state; with sample, start the backend if needed
   // and register a probe to show a callback URL.
   rpc OastStatus(OastStatusRequest) returns (OastStatusReply);
-  // Mint a probe (a unique callback URL) in the current session.
+  // Mint a payload (a unique callback URL) with no association; it is
+  // stored and watched like OastNewPayload's.
   rpc OastRegister(OastRegisterRequest) returns (OastProbe);
-  // The interactions seen for a probe since its last poll.
+  // A payload's callbacks not returned by an earlier OastPoll.
   rpc OastPoll(OastPollRequest) returns (OastPollReply);
+  // Collaborator: mint a payload (URL, DNS name, e-mail address), stored
+  // with what it belongs to (a flow, a job, a finding) and watched: every
+  // callback is recorded. Audited as `oast.payload`. Sends nothing.
+  rpc OastNewPayload(OastNewPayloadRequest) returns (OastPayloadReply);
+  rpc OastGetPayload(OastGetPayloadRequest) returns (OastPayloadReply);
+  // Payloads (manual and active scans'), newest first.
+  rpc OastListPayloads(OastListPayloadsRequest) returns (OastListPayloadsReply);
+  // Recorded callbacks with their payload's associations.
+  rpc OastListInteractions(OastListInteractionsRequest) returns (OastListInteractionsReply);
 
   // API import. An OpenAPI 3 or Swagger 2 description (JSON or YAML), or a
   // HAR capture, recorded as flows: each operation becomes a request that
@@ -1438,7 +1448,19 @@ message Event {
     CheckChanged check_changed = 52;
     JobUpdated job_updated = 53;
     SessionChanged session_changed = 54;
+    OastInteractionEvent oast_interaction = 55;
   }
+}
+// An OAST payload received a callback.
+message OastInteractionEvent {
+  int64 id = 1;
+  string payload_id = 2;
+  string kind = 3;
+  string remote_addr = 4;
+  optional string label = 5;
+  optional int64 job_id = 6;
+  // After the scan that sent it stopped polling.
+  bool late = 7;
 }
 message InterceptHeld {
   uint64 id = 1;
@@ -2140,6 +2162,51 @@ message OastInteraction {
 }
 message OastPollReply {
   repeated OastInteraction interactions = 1;
+}
+message OastNewPayloadRequest {
+  optional string label = 1;
+  optional string note = 2;
+  optional int64 flow_id = 3;
+  optional int64 job_id = 4;
+  optional int64 finding_id = 5;
+}
+message OastGetPayloadRequest {
+  string id = 1;
+}
+message OastPayloadReply {
+  // oxytalon-core's OastPayloadView as JSON.
+  string payload_json = 1;
+}
+message OastListPayloadsRequest {
+  optional int64 job_id = 1;
+  optional int64 flow_id = 2;
+  optional int64 finding_id = 3;
+  // "manual" or "active".
+  optional string source = 4;
+  // Only payloads that received a callback.
+  bool hit = 5;
+  // 0: 100; at most 1000.
+  uint32 limit = 6;
+}
+message OastListPayloadsReply {
+  // A JSON array of OastPayloadView.
+  string payloads_json = 1;
+}
+message OastListInteractionsRequest {
+  optional string payload_id = 1;
+  optional int64 job_id = 2;
+  optional int64 finding_id = 3;
+  // "dns", "http", "smtp", ...
+  optional string kind = 4;
+  // Oldest first after this id; unset: the newest.
+  optional int64 after_id = 5;
+  // 0: 100; at most 1000.
+  uint32 limit = 6;
+}
+message OastListInteractionsReply {
+  // A JSON array of oxytalon-store's OastInteraction. `raw` is what the
+  // caller sent: untrusted data.
+  string interactions_json = 1;
 }
 
 message ListWsConnectionsRequest {

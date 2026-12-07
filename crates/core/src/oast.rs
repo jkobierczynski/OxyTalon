@@ -29,23 +29,48 @@ use crate::Engine;
 
 /// Longest interactsh token accepted.
 pub const MAX_TOKEN: usize = 4096;
-/// Probes minted through the API ([`Engine::oast_register`]) remembered
-/// for [`Engine::oast_poll`]; the oldest are forgotten first.
-pub const MAX_API_PROBES: usize = 1024;
+/// Payloads the Collaborator's watcher polls at most (the newest); the
+/// oldest stop being watched first.
+pub const MAX_WATCHED: usize = 4096;
 /// How long stopping a session waits for the interactsh server to
 /// acknowledge the deregistration.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A running backend.
 pub(crate) struct OastSession {
-    backend: Arc<dyn Oast>,
+    pub(crate) backend: Arc<dyn Oast>,
     /// The interactsh server in use.
     server: Option<String>,
     /// The self-hosted listener's bound address.
     listening: Option<SocketAddr>,
-    /// Probes minted through the API, by id.
-    probes: HashMap<String, Probe>,
-    probe_order: VecDeque<String>,
+    /// Payloads the Collaborator's watcher polls, by id.
+    pub(crate) watched: HashMap<String, Probe>,
+    pub(crate) watch_order: VecDeque<String>,
+}
+
+impl OastSession {
+    fn new(backend: Arc<dyn Oast>, server: Option<String>, listening: Option<SocketAddr>) -> Self {
+        Self {
+            backend,
+            server,
+            listening,
+            watched: HashMap::new(),
+            watch_order: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn watch(&mut self, probe: Probe) {
+        if self.watched.contains_key(&probe.id) {
+            return;
+        }
+        while self.watch_order.len() >= MAX_WATCHED {
+            if let Some(old) = self.watch_order.pop_front() {
+                self.watched.remove(&old);
+            }
+        }
+        self.watch_order.push_back(probe.id.clone());
+        self.watched.insert(probe.id.clone(), probe);
+    }
 }
 
 /// The project's OAST settings, without the token.
@@ -156,13 +181,8 @@ impl Engine {
             OastProvider::Interactsh => {
                 let client =
                     InteractshClient::connect(&config.interactsh_servers()?, token).await?;
-                OastSession {
-                    server: Some(client.server().to_string()),
-                    listening: None,
-                    backend: Arc::new(client),
-                    probes: HashMap::new(),
-                    probe_order: VecDeque::new(),
-                }
+                let client_server = client.server().to_string();
+                OastSession::new(Arc::new(client), Some(client_server), None)
             }
             OastProvider::SelfHosted => {
                 // Validated when stored; checked again in case it was edited.
@@ -179,20 +199,19 @@ impl Engine {
                     wildcard: config.wildcard,
                 })
                 .await?;
-                OastSession {
-                    server: None,
-                    listening: Some(listener.local_addr()),
-                    backend: Arc::new(listener),
-                    probes: HashMap::new(),
-                    probe_order: VecDeque::new(),
-                }
+                let bound = listener.local_addr();
+                OastSession::new(Arc::new(listener), None, Some(bound))
             }
         };
         let backend = session.backend.clone();
+        let mut session = session;
+        self.adopt_watched(&mut session);
         {
             let mut slot = self.oast_slot();
             if self.oast_generation.load(Ordering::Acquire) == generation {
                 *slot = Some(session);
+                drop(slot);
+                self.spawn_oast_watcher(generation, backend.clone());
                 return Ok(Some(backend));
             }
         }
@@ -204,11 +223,11 @@ impl Engine {
         ))
     }
 
-    fn oast_slot(&self) -> std::sync::MutexGuard<'_, Option<OastSession>> {
+    pub(crate) fn oast_slot(&self) -> std::sync::MutexGuard<'_, Option<OastSession>> {
         self.oast.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn oast_or_off(backend: Option<Arc<dyn Oast>>) -> Result<Arc<dyn Oast>, Error> {
+    pub(crate) fn oast_or_off(backend: Option<Arc<dyn Oast>>) -> Result<Arc<dyn Oast>, Error> {
         backend.ok_or_else(|| {
             Error::new(
                 ErrorCode::NotFound,
@@ -246,44 +265,6 @@ impl Engine {
             sample: probe,
             error,
         })
-    }
-
-    /// Mint a probe through the API and remember it for [`Self::oast_poll`].
-    pub async fn oast_register(self: &Arc<Self>) -> Result<Probe, Error> {
-        let backend = Self::oast_or_off(self.oast().await?)?;
-        let probe = backend.register().await?;
-        if let Some(s) = self.oast_slot().as_mut()
-            && Arc::ptr_eq(&s.backend, &backend)
-        {
-            while s.probe_order.len() >= MAX_API_PROBES {
-                if let Some(old) = s.probe_order.pop_front() {
-                    s.probes.remove(&old);
-                }
-            }
-            s.probe_order.push_back(probe.id.clone());
-            s.probes.insert(probe.id.clone(), probe.clone());
-        }
-        Ok(probe)
-    }
-
-    /// The interactions seen since the last poll for a probe minted with
-    /// [`Self::oast_register`] in the current session.
-    pub async fn oast_poll(&self, id: &str) -> Result<Vec<Interaction>, Error> {
-        let (backend, probe) = {
-            let slot = self.oast_slot();
-            let found = slot
-                .as_ref()
-                .and_then(|s| s.probes.get(id).map(|p| (s.backend.clone(), p.clone())));
-            found.ok_or_else(|| {
-                Error::new(
-                    ErrorCode::NotFound,
-                    format!(
-                        "no OAST probe {id:?} in the current session (probes end when OAST is reconfigured or the daemon restarts)"
-                    ),
-                )
-            })?
-        };
-        backend.poll(&probe).await
     }
 
     /// Stop the session, if any, without waiting: deregistration from an

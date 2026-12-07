@@ -7,6 +7,7 @@ use clap::Subcommand;
 use oxytalon_api::{Client, pb};
 use oxytalon_model::Error;
 
+use super::session::when;
 use super::{Output, clip, st};
 
 #[derive(Subcommand)]
@@ -63,6 +64,265 @@ pub(crate) enum OastCmd {
         #[arg(long, default_value_t = 2)]
         interval: u64,
     },
+    /// Collaborator: mint a payload (a callback URL, DNS name and, with
+    /// interactsh, an e-mail address) to put in a test by hand. Every
+    /// callback it causes is recorded (see `oast interactions`). Sends
+    /// nothing to any target.
+    New {
+        /// What it is for ("blind XSS in the support form").
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+        /// The flow (request) it goes into.
+        #[arg(long, value_name = "ID")]
+        flow: Option<i64>,
+        /// The job (fuzz, scan) it belongs to.
+        #[arg(long, value_name = "ID")]
+        job: Option<i64>,
+        /// The finding it tests.
+        #[arg(long, value_name = "ID")]
+        finding: Option<i64>,
+    },
+    /// Collaborator payloads, newest first: minted by hand and by active
+    /// scans, with their callback counts.
+    Payloads {
+        #[arg(long, value_name = "ID")]
+        job: Option<i64>,
+        #[arg(long, value_name = "ID")]
+        flow: Option<i64>,
+        #[arg(long, value_name = "ID")]
+        finding: Option<i64>,
+        #[arg(long, value_parser = ["manual", "active"])]
+        source: Option<String>,
+        /// Only payloads that received a callback.
+        #[arg(long)]
+        hit: bool,
+        /// At most this many (default 100, at most 1000).
+        #[arg(long, default_value_t = 0)]
+        limit: u32,
+    },
+    /// One payload: its forms, what it belongs to and every callback in full.
+    Show { id: String },
+    /// Recorded callbacks (DNS lookups, HTTP requests, SMTP conversations)
+    /// with the payload, job, rule and request each belongs to. The raw
+    /// text is what the caller sent: untrusted.
+    Interactions {
+        /// One payload's.
+        #[arg(long, value_name = "ID")]
+        payload: Option<String>,
+        #[arg(long, value_name = "ID")]
+        job: Option<i64>,
+        #[arg(long, value_name = "ID")]
+        finding: Option<i64>,
+        /// dns, http, smtp, ...
+        #[arg(long)]
+        kind: Option<String>,
+        /// Only those after this interaction id.
+        #[arg(long, value_name = "ID")]
+        after: Option<i64>,
+        /// At most this many (default 100, at most 1000).
+        #[arg(long, default_value_t = 0)]
+        limit: u32,
+        /// Print the raw text in full instead of one clipped line.
+        #[arg(long)]
+        full: bool,
+        /// Keep printing new callbacks as they arrive (Ctrl-C to stop).
+        #[arg(long)]
+        follow: bool,
+    },
+}
+
+fn parse_json(s: &str) -> Result<serde_json::Value, Error> {
+    serde_json::from_str(s).map_err(|e| Error::internal(format!("bad reply from the daemon: {e}")))
+}
+
+fn opt(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => "-".into(),
+        serde_json::Value::String(s) => s.clone(),
+        v => v.to_string(),
+    }
+}
+
+/// A payload's forms and associations.
+fn human_payload(p: &serde_json::Value) -> Vec<String> {
+    let mut lines = vec![format!(
+        "payload {}{}",
+        opt(&p["id"]),
+        match p["label"].as_str() {
+            Some(l) => format!("  ({l})"),
+            None => String::new(),
+        }
+    )];
+    lines.push(format!("  url:    {}", opt(&p["url"])));
+    if let Some(d) = p["dns"].as_str() {
+        lines.push(format!("  dns:    {d}"));
+    }
+    if let Some(e) = p["email"].as_str() {
+        lines.push(format!("  email:  {e}"));
+    }
+    let protocols: Vec<&str> = p["protocols"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    lines.push(format!(
+        "  via:    {} ({}, {})",
+        opt(&p["provider"]),
+        protocols.join(", "),
+        if p["live"].as_bool() == Some(true) {
+            "watched now"
+        } else {
+            "not live in this session"
+        }
+    ));
+    let mut tied = Vec::new();
+    for (k, name) in [
+        ("flow_id", "flow"),
+        ("job_id", "job"),
+        ("finding_id", "finding"),
+    ] {
+        if let Some(v) = p[k].as_i64() {
+            tied.push(format!("{name} {v}"));
+        }
+    }
+    if let Some(r) = p["rule_id"].as_str() {
+        tied.push(format!("rule {r}"));
+    }
+    if let Some(r) = p["param"].as_str() {
+        tied.push(format!("at {r}"));
+    }
+    if !tied.is_empty() {
+        lines.push(format!("  for:    {}", tied.join(", ")));
+    }
+    if let Some(t) = p["target"].as_str() {
+        lines.push(format!("  sent:   {}", clip(t, 200)));
+    }
+    if let Some(n) = p["note"].as_str() {
+        lines.push(format!("  note:   {}", clip(n, 300)));
+    }
+    if p["finding_pending"].as_bool() == Some(true) {
+        lines.push("  a callback raises the scan's finding".into());
+    }
+    lines
+}
+
+fn human_payloads(list: &[serde_json::Value]) -> String {
+    if list.is_empty() {
+        return "no OAST payloads (oxytalon oast new)".into();
+    }
+    let mut lines = vec![format!(
+        "{:<33} {:<7} {:>5}  {:<20}  {:<20}  for",
+        "ID", "SOURCE", "HITS", "LAST", "CREATED"
+    )];
+    for p in list {
+        let mut tied = Vec::new();
+        if let Some(l) = p["label"].as_str() {
+            tied.push(clip(l, 40));
+        }
+        for (k, name) in [
+            ("flow_id", "flow"),
+            ("job_id", "job"),
+            ("finding_id", "finding"),
+        ] {
+            if let Some(v) = p[k].as_i64() {
+                tied.push(format!("{name} {v}"));
+            }
+        }
+        if let Some(r) = p["rule_id"].as_str() {
+            tied.push(r.to_string());
+        }
+        if let Some(r) = p["param"].as_str() {
+            tied.push(r.to_string());
+        }
+        lines.push(format!(
+            "{:<33} {:<7} {:>5}  {:<20}  {:<20}  {}",
+            opt(&p["id"]),
+            opt(&p["source"]),
+            p["interactions"].as_u64().unwrap_or(0),
+            p["last_ms"]
+                .as_i64()
+                .map(when)
+                .unwrap_or_else(|| "-".into()),
+            when(p["created_ms"].as_i64().unwrap_or(0)),
+            tied.join(", ")
+        ));
+    }
+    lines.join("\n")
+}
+
+fn delay(ms: i64) -> String {
+    match ms {
+        ..0 => "-".into(),
+        0..1000 => format!("{ms}ms"),
+        1000..120_000 => format!("{:.1}s", ms as f64 / 1000.0),
+        120_000..7_200_000 => format!("{}m", ms / 60_000),
+        _ => format!("{}h", ms / 3_600_000),
+    }
+}
+
+fn human_interactions(list: &[serde_json::Value], full: bool) -> String {
+    let mut lines = Vec::new();
+    for i in list {
+        let mut tied = Vec::new();
+        if let Some(l) = i["label"].as_str() {
+            tied.push(clip(l, 40));
+        }
+        if let Some(j) = i["job_id"].as_i64() {
+            tied.push(format!("job {j}"));
+        }
+        if let Some(r) = i["rule_id"].as_str() {
+            tied.push(r.to_string());
+        }
+        if let Some(r) = i["param"].as_str() {
+            tied.push(r.to_string());
+        }
+        if let Some(f) = i["finding_id"].as_i64() {
+            tied.push(format!("finding {f}"));
+        }
+        lines.push(format!(
+            "#{} {} {:<5} from {}  payload {} (+{}{}){}",
+            i["id"].as_i64().unwrap_or(0),
+            when(i["at_ms"].as_i64().unwrap_or(0)),
+            opt(&i["kind"]),
+            opt(&i["remote_addr"]),
+            opt(&i["payload_id"]),
+            delay(i["delay_ms"].as_i64().unwrap_or(-1)),
+            if i["late"].as_bool() == Some(true) {
+                ", late"
+            } else {
+                ""
+            },
+            if tied.is_empty() {
+                String::new()
+            } else {
+                format!("  [{}]", tied.join(", "))
+            }
+        ));
+        let raw = i["raw"].as_str().unwrap_or("");
+        if full {
+            for l in raw.lines() {
+                lines.push(format!(
+                    "    | {}",
+                    l.chars()
+                        .filter(|c| !c.is_control() || *c == '\t')
+                        .collect::<String>()
+                ));
+            }
+        } else if let Some(first) = raw.lines().find(|l| !l.trim().is_empty()) {
+            lines.push(format!(
+                "    {}",
+                clip(
+                    &first
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .collect::<String>(),
+                    140
+                )
+            ));
+        }
+    }
+    lines.join("\n")
 }
 
 fn settings_lines(s: &pb::OastSettings) -> Vec<String> {
@@ -234,6 +494,192 @@ pub(crate) async fn oast(cmd: OastCmd, c: &mut Client, out: &Output) -> Result<(
                 lines.join("\n")
             });
         }
+        OastCmd::New {
+            label,
+            note,
+            flow,
+            job,
+            finding,
+        } => {
+            let r = c
+                .oast_new_payload(pb::OastNewPayloadRequest {
+                    label,
+                    note,
+                    flow_id: flow,
+                    job_id: job,
+                    finding_id: finding,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let p = parse_json(&r.payload_json)?;
+            out.ok(&p, || {
+                let mut lines = human_payload(&p);
+                lines.push(format!(
+                    "every callback is recorded: oxytalon oast interactions --payload {} --follow",
+                    opt(&p["id"])
+                ));
+                lines.join("\n")
+            });
+        }
+        OastCmd::Payloads {
+            job,
+            flow,
+            finding,
+            source,
+            hit,
+            limit,
+        } => {
+            let r = c
+                .oast_list_payloads(pb::OastListPayloadsRequest {
+                    job_id: job,
+                    flow_id: flow,
+                    finding_id: finding,
+                    source,
+                    hit,
+                    limit,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let list = parse_json(&r.payloads_json)?;
+            let items = list.as_array().cloned().unwrap_or_default();
+            out.ok(&list, || human_payloads(&items));
+        }
+        OastCmd::Show { id } => {
+            let r = c
+                .oast_get_payload(pb::OastGetPayloadRequest { id: id.clone() })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let p = parse_json(&r.payload_json)?;
+            let r = c
+                .oast_list_interactions(pb::OastListInteractionsRequest {
+                    payload_id: Some(id),
+                    limit: 1000,
+                    ..Default::default()
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let list = parse_json(&r.interactions_json)?;
+            let items = list.as_array().cloned().unwrap_or_default();
+            let data = serde_json::json!({ "payload": p, "interactions": list });
+            out.ok(&data, || {
+                let mut lines = human_payload(&p);
+                lines.push(String::new());
+                if items.is_empty() {
+                    lines.push("no callbacks yet".into());
+                } else {
+                    lines.push(human_interactions(&items, true));
+                }
+                lines.join("\n")
+            });
+        }
+        OastCmd::Interactions {
+            payload,
+            job,
+            finding,
+            kind,
+            after,
+            limit,
+            full,
+            follow,
+        } => {
+            let mut req = pb::OastListInteractionsRequest {
+                payload_id: payload,
+                job_id: job,
+                finding_id: finding,
+                kind,
+                after_id: after,
+                limit,
+            };
+            let mut first = true;
+            loop {
+                let r = c
+                    .oast_list_interactions(req.clone())
+                    .await
+                    .map_err(st)?
+                    .into_inner();
+                let list = parse_json(&r.interactions_json)?;
+                let items = list.as_array().cloned().unwrap_or_default();
+                if !items.is_empty() || (first && !follow) {
+                    out.ok(&list, || {
+                        if items.is_empty() {
+                            "no callbacks".into()
+                        } else {
+                            human_interactions(&items, full)
+                        }
+                    });
+                }
+                if !follow {
+                    break;
+                }
+                if first && items.is_empty() && !out.json {
+                    eprintln!("waiting for callbacks (Ctrl-C to stop)");
+                }
+                first = false;
+                if let Some(last) = items.last().and_then(|i| i["id"].as_i64()) {
+                    req.after_id = Some(last);
+                } else if req.after_id.is_none() {
+                    req.after_id = Some(0);
+                }
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+            }
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_views() {
+        let p = serde_json::json!({
+            "id": "abc", "label": "blind xss", "url": "http://abc.oast.fun",
+            "dns": "abc.oast.fun", "email": "oxytalon@abc.oast.fun",
+            "protocols": ["dns", "http", "smtp"], "provider": "interactsh (oast.fun)",
+            "live": true, "job_id": 4, "rule_id": "active/ssrf", "param": "query:url",
+            "target": "GET https://t.test/a?url=x", "finding_pending": true,
+            "source": "active", "interactions": 2, "created_ms": 1_796_378_400_000i64,
+        });
+        let text = human_payload(&p).join("\n");
+        for want in [
+            "payload abc  (blind xss)",
+            "dns:    abc.oast.fun",
+            "email:  oxytalon@abc.oast.fun",
+            "watched now",
+            "job 4, rule active/ssrf, at query:url",
+            "sent:   GET https://t.test/a",
+            "raises the scan's finding",
+        ] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        assert!(human_payloads(std::slice::from_ref(&p)).contains("active/ssrf"));
+        let i = serde_json::json!({
+            "id": 7, "payload_id": "abc", "kind": "dns", "remote_addr": "198.51.100.2",
+            "at_ms": 1_796_378_409_000i64, "delay_ms": 9000, "late": true, "job_id": 4,
+            "rule_id": "active/ssrf", "raw": "\n;; QUESTION\nabc.oast.fun. IN A\u{1b}[31m",
+        });
+        let one = human_interactions(std::slice::from_ref(&i), false);
+        assert!(
+            one.contains("#7")
+                && one.contains("(+9.0s, late)")
+                && one.contains("[job 4, active/ssrf]"),
+            "{one}"
+        );
+        assert!(
+            one.contains(";; QUESTION") && !one.contains('\u{1b}'),
+            "{one}"
+        );
+        let full = human_interactions(&[i], true);
+        assert!(
+            full.contains("| abc.oast.fun. IN A") && !full.contains('\u{1b}'),
+            "{full}"
+        );
+        assert_eq!(delay(250), "250ms");
+        assert_eq!(delay(600_000), "10m");
+    }
 }

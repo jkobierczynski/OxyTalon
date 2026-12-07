@@ -164,6 +164,27 @@ impl SelfHostedListener {
     }
 }
 
+impl SelfHostedListener {
+    /// The probe for `id` under this listener's public URL.
+    fn probe(&self, id: String) -> Probe {
+        let public = &self.config.public_url;
+        if self.config.wildcard {
+            let host = format!("{id}.{}", public.authority());
+            Probe {
+                url: format!("{}://{host}", public.scheme()),
+                host,
+                id,
+            }
+        } else {
+            Probe {
+                url: format!("{public}/{id}"),
+                host: public.authority(),
+                id,
+            }
+        }
+    }
+}
+
 impl Drop for SelfHostedListener {
     fn drop(&mut self) {
         self.stop();
@@ -179,25 +200,30 @@ impl Oast for SelfHostedListener {
                     "the OAST listener was stopped",
                 ));
             }
-            let id = ids::correlation_id();
-            let public = &self.config.public_url;
-            let probe = if self.config.wildcard {
-                let host = format!("{id}.{}", public.authority());
-                Probe {
-                    url: format!("{}://{host}", public.scheme()),
-                    host,
-                    id,
-                }
-            } else {
-                Probe {
-                    url: format!("{public}/{id}"),
-                    host: public.authority(),
-                    id,
-                }
-            };
+            let probe = self.probe(ids::correlation_id());
             lock(&self.state).add(probe.id.clone());
             Ok(probe)
         })
+    }
+
+    fn protocols(&self) -> &'static [&'static str] {
+        &["http"]
+    }
+
+    fn adopt(&self, probe: &Probe) -> bool {
+        let valid = probe.id.len() == ids::CORRELATION_ID_LEN
+            && probe
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        if self.closed.load(Ordering::Acquire) || !valid || self.probe(probe.id.clone()) != *probe {
+            return false;
+        }
+        let mut st = lock(&self.state);
+        if !st.probes.contains_key(&probe.id) {
+            st.add(probe.id.clone());
+        }
+        true
     }
 
     fn poll<'a>(&'a self, probe: &'a Probe) -> BoxFuture<'a, Result<Vec<Interaction>>> {
@@ -423,6 +449,34 @@ mod tests {
         send(l.local_addr(), &req).await;
         assert_eq!(l.poll(&p).await.unwrap().len(), 2);
         assert!(l.poll(&other).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_restarted_listener_adopts_its_old_probes() {
+        let first = SelfHostedListener::bind(config(true)).await.unwrap();
+        let p = first.register().await.unwrap();
+        let q = first.register().await.unwrap();
+        first.close().await;
+
+        let l = SelfHostedListener::bind(config(true)).await.unwrap();
+        assert_eq!(l.protocols(), ["http"]);
+        assert!(l.adopt(&p) && l.adopt(&q));
+        assert!(l.adopt(&p), "adopting twice is harmless");
+        // Another public URL, mode or a forged id: refused.
+        let path = SelfHostedListener::bind(config(false)).await.unwrap();
+        assert!(!path.adopt(&p));
+        let mut forged = p.clone();
+        forged.id = "../etc".into();
+        assert!(!l.adopt(&forged));
+
+        let req = |h: &str| format!("GET /x HTTP/1.1\r\nHost: {h}\r\n\r\n");
+        send(l.local_addr(), &req(&p.host)).await;
+        send(l.local_addr(), &req(&q.host)).await;
+        send(l.local_addr(), &req(&q.host)).await;
+        let got = l.poll_many(&[p.clone(), q.clone()]).await.unwrap();
+        let ids: Vec<&str> = got.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, [&p.id, &q.id, &q.id]);
+        assert!(l.poll_many(&[p, q]).await.unwrap().is_empty());
     }
 
     #[test]
