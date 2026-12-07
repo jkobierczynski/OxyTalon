@@ -13,7 +13,13 @@ One long-running daemon owns all state and exposes one typed gRPC API. The CLI, 
 
 The full design is in [docs/design.md](docs/design.md).
 
-> **Status:** phases 0 ("Spine") and 1 ("Proxy") of the [roadmap](docs/design.md#roadmap-and-open-questions) are done. The intercepting proxy works: an HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, and every exchange stored in a searchable flow history. Phase 2 (manual tools) brought match-and-replace, the intercept queue, replay, decoded bodies, the desktop app and the managed browser. Phase 3 (AI surface) adds an MCP server for external agents, with attribution, an approval queue, budgets and a kill switch (see [AI agents](#ai-agents-mcp)). Phase 4 (automation) has begun: [passive checks, findings and reports](#passive-checks-findings-and-reports), and the [fuzzer and race mode](#fuzzer-and-race-mode), run as jobs from the CLI, the desktop app and MCP. Phase 5 has begun with [session handling](#session-handling-csrf-tokens-cookie-jar-macros): CSRF tokens, a cookie jar and macros for Replay, the Fuzzer and races.
+> **Status:** the proxy, the manual tools, the AI surface and most of the automation are in place:
+> - **Proxy:** HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, every exchange stored in a searchable flow history; [WebSockets](#websockets) captured, intercepted, replayed and fuzzed.
+> - **Manual tools:** match-and-replace, the intercept queue, [replay](#replay) with versions, decoded bodies, the [decoder](#decoder), the [site map](#site-map), the desktop app and the [managed browser](#managed-browser).
+> - **Automation:** [passive checks, findings and reports](#passive-checks-findings-and-reports) (with scan-to-scan diffs), the [fuzzer and race mode](#fuzzer-and-race-mode) (with response clustering), [active scanning](#active-scanning) (61 rules), [Nuclei-format templates](#templates-nuclei-format), the [crawler](#crawler), [API import](#api-import-openapi-swagger-har-postman-graphql), [session handling](#session-handling-csrf-tokens-cookie-jar-macros), [access-control checks](#access-control-comparison), the [Sequencer](#sequencer-token-randomness), the [Comparer](#comparer-response-differential-analysis) and the [Collaborator](#collaborator) for out-of-band testing.
+> - **AI surface:** an [MCP server](#ai-agents-mcp) for external agents, with attribution, an approval queue, budgets and a kill switch.
+>
+> What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Screenshots
 
@@ -287,7 +293,15 @@ A handshake the target refuses, such as a 403 to a foreign `Origin`, is recorded
 
 Agents use the MCP tool `ws_send`; under the ask policy a person approves it first and sees the handshake and messages.
 
-Next is fuzzing a message with the existing payload sets (see [docs/ROADMAP.md](docs/ROADMAP.md)). WebSockets over HTTP/2 (RFC 8441) are not captured yet. Browsers open them over HTTP/1.1 through the proxy.
+**Fuzzing a message.** `oxytalon fuzz start --ws --from-flow 42 ...` fuzzes a WebSocket message with the usual payload sets and attack types. The template is the connection's last client message (or `--ws-message FILE`), with the insertion points marked as for HTTP. Every payload goes out on a *new* connection, after the client's earlier messages so the server is in the same state; the server's replies within `--ws-settle` seconds of quiet (default 1) are the result, with grep and length as for HTTP. Each connection is recorded like a captured one.
+
+```sh
+echo '{"action":"history","room":"§general§"}' > msg.json                   # the message, with its insertion point marked
+oxytalon fuzz start --ws --from-flow 42 --ws-message msg.json --payloads list:admin,staff,ops --dry-run
+oxytalon fuzz start --ws --from-flow 42 --ws-message msg.json --payloads file:rooms.txt --ws-settle 2
+```
+
+WebSockets over HTTP/2 (RFC 8441) are not captured yet. Browsers open them over HTTP/1.1 through the proxy.
 
 ### Replay
 
@@ -314,7 +328,9 @@ oxytalon diff 1234 1240 --request
 - HTTP/2 sessions (from HTTP/2 flows, or `--http-version 2`) hold the request in the capture format, `:method: POST` lines with pseudo-headers first, then a blank line and the body, and are sent with an HTTP/2 client. Header names are lower-cased and repeated names grouped, so HTTP/2 sends are not byte-exact.
 - `diff` compares heads and bodies line by line (Myers), with 3 lines of context per hunk. Bodies are decoded first (chunked framing and content codings undone, each body on its own, listed in the output); `--raw` compares the captured bytes. Binary bodies get a byte-level summary. `--json` gives hunks of `keep`, `add` and `remove` lines for other tools.
 
-### API import (OpenAPI, Swagger, HAR)
+In the desktop app's **Replay** view a session can hold several **versions** of its request, shown as tabs: try a variant without losing the original, and switch back. Each version has its own edit history (undo and redo). Versions live as long as the window does; every send is recorded as a flow whatever version it came from.
+
+### API import (OpenAPI, Swagger, HAR, Postman, GraphQL)
 
 `oxytalon import add FILE` records an API description or a capture as flows, so you can replay and scan an API before any browser traffic exists.
 
@@ -340,9 +356,17 @@ oxytalon active scan --from-flow 41 --from-flow 42
 ![Imports tab: the Swagger Petstore imported against a local lab, each request with its flow id and operation](docs/screenshots/desktop/imports.png)
 
 - **Desktop.** The **Imports** tab does the same. Type the file's path or drop the file on the window, optionally set a base URL, then press **Preview** or **Import**. The file is read on your machine, so this works with a remote daemon too. Each import lists its requests: click one to open it in History. **Show in History** filters History to the import's requests, and **Active scan…** plans a scan over all of them. You review the plan before anything is sent.
-- **Agents.** Agents use the MCP tool `api_import`, giving the file as `path` or `content`, plus `imports_list` and `import_get`.
+- **Agents.** Agents use the MCP tool `api_import`, giving the file as `path` or `content`, plus `imports_list` and `import_get`. All five formats work there too.
 
-Postman collections and GraphQL introspection come next (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+- **Postman collections (v2.x).** Each request in the collection, folders included, becomes a stored request. `{{variables}}` are filled from the collection's `variable` entries, and `--env FILE` (a Postman environment export) overrides them with its enabled values. Auth settings and bodies (raw, URL-encoded, form-data) are kept.
+- **GraphQL introspection.** Save the JSON an introspection query returns (`data.__schema` or a bare `__schema`) and import it with `--base-url` set to the endpoint (`/graphql` when the URL has no path). Each query root field becomes a `POST` with a generated document that selects scalar and enum fields a few levels deep, with example arguments built from the schema. Mutations are left out unless `--include-unsafe`; subscriptions are not imported.
+
+```
+oxytalon import add collection.postman_collection.json --env staging.postman_environment.json
+oxytalon import add introspection.json --base-url https://api.example.test/graphql --include-unsafe
+```
+
+The file's kind is recognised from its content (`log`, `openapi`, `swagger`, `item` or `__schema` at the top).
 
 ### Crawler
 
@@ -361,6 +385,8 @@ oxytalon crawl cancel 7
 By default a crawl stays on the seed hosts (`--cross-host` and `--host NAME` widen it, always inside scope), follows GET forms but not POST (`--submit-forms` opts in, since a POST can change state), obeys `robots.txt` (`--ignore-robots` turns it off), and stops at depth 3, 500 pages or `--max-duration` ms. Limits: `--max-depth`, `--max-pages`, `--per-host`, `--rate`. Over the API: `StartCrawl`.
 
 In the desktop app, the **Crawler** tab does the same: type seed URLs (or use **Crawl from here…** on a Site map node), set the limits, session profile and options, then **Preview** the plan or **Start crawl**. The crawl's pages appear as they are fetched, with their status, depth and how each was found (seed, link, form, sitemap); click one to open it in History. **Pause**, **Resume** and **Cancel** control a running crawl, **Active scan…** scans every page it fetched (you review the plan first), **Show in History** filters History to them, and **Crawl again…** puts a crawl's settings back in the form.
+
+There is no MCP tool for the crawler yet: agents work with the pages a crawl recorded, through `flows_query` and the other flow tools.
 
 ### Sequencer (token randomness)
 
@@ -510,7 +536,25 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check`, `flows_query`, `flow_get`, `flow_diff`, `replay_create`, `replay_list`, `replay_get`, `replay_edit`, `replay_send`, `intercept_list`, `intercept_get`, `intercept_forward`, `intercept_drop`, `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove`, `audit_tail`, `approval_status`, `findings_list`, `finding_get`, `finding_set_status`, `sitemap`, `ws_connections`, `ws_messages`, `api_import`, `imports_list`, `import_get` (see [API import](#api-import-openapi-swagger-har)), and for jobs `fuzz_start`, `race_start`, `jobs_list`, `job_status`, `job_results`, `job_cancel` (see [Fuzzer and race mode](#fuzzer-and-race-mode)), and for session profiles `sessions_list`, `session_get`, `session_flows`, `session_macro_test` (see [Session handling](#session-handling-csrf-tokens-cookie-jar-macros)). Each carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (only `replay_send`, `intercept_forward`, `fuzz_start`, `race_start` and `session_macro_test` put traffic on the wire, so only they are open-world). Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
+**Tools.** 56, grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+
+| Area | Tools |
+|---|---|
+| Start here | `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check` |
+| Traffic | `flows_query`, `flow_get`, `flow_diff`, `sitemap`, `audit_tail` |
+| Replay | `replay_list`, `replay_get`, `replay_create` (change), `replay_edit` (change), `replay_send` (send) |
+| Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_drop` (change), `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
+| Jobs | `fuzz_start`, `race_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel` (change); `active_rules_list`, `templates_list` |
+| Findings | `findings_list`, `findings_diff`, `finding_get`, `finding_set_status` (change) |
+| Access control | `access_run`, `access_horizontal`, `access_vertical` (sends) |
+| Comparer and Sequencer | `compare_flows`, `compare_identities` (send), `sequencer_analyze` |
+| Sessions | `sessions_list`, `session_get`, `session_flows`, `session_macro_test` (send) |
+| WebSockets | `ws_connections`, `ws_messages`, `ws_send` (send) |
+| API import | `api_import` (change; sends nothing), `imports_list`, `import_get` |
+| OAST | `oast_new_payload` (change; sends nothing), `oast_payloads`, `oast_interactions` |
+| Approvals | `approval_status` |
+
+Each tool carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`; exactly the *send* tools are open-world. Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
 
 **Sizes.** No result is unbounded. A tool result is at most 24 KiB of JSON text; long strings and lists are cut with explicit markers (`...[cut: N bytes in all]`, `{"truncated": "N more items not shown; ..."}`). Heads and bodies come in slices of 4 KiB by default (`max_bytes` up to 16 KiB), each saying `truncated`, which bytes are shown and the call that reads on (`flow_get with id=12, part=response, offset=4096`). Flow pages hold 20 rows by default (`limit` up to 100), audit tails 20 (up to 100), diffs up to 300 lines. Message bytes are marked as untrusted data from the target.
 
@@ -520,7 +564,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 
 Every API call can name its caller an agent (`x-oxytalon-actor: agent:NAME`; the MCP server always does, with `--agent-name` or the MCP client's own name). The daemon records that actor: flows the agent sends have origin `agent:NAME` (`oxytalon flows query 'origin~"agent:"'`), and its calls appear under that actor in the audit log.
 
-Calls by an agent that send traffic or change state (replay send, replay delete, intercept forward, drop and on/off, every match-and-replace change, finding status changes, enabling or disabling a passive check, fuzz and race jobs, resuming a job, session profile changes and macro runs) pass the project's agent policy:
+Calls by an agent that send traffic or change state pass the project's agent policy: replay sends and deletes; intercept forward, drop and on/off; every match-and-replace change; finding status changes; enabling or disabling a passive check; starting any job (fuzz, race, crawl, Sequencer capture, active scan, template scan) and resuming one; access checks (run, horizontal, vertical); comparing identities; WebSocket sends; session profile changes and macro runs. Importing an API and minting an OAST payload send nothing to a target and are not held.
 
 - **ask** (the default): the action is held as a *pending approval* until a person approves or rejects it. Sends are held with a copy of the exact bytes and target; the approved send uses that copy, whatever happened to the session since.
 - **auto**: allowed without asking, within scope and budget.
@@ -568,6 +612,7 @@ oxytalon findings set-status 12 false-positive --note "test key, revoked"   # op
 oxytalon checks list | show ID | enable ID | disable ID   # per project, audited
 oxytalon scan passive                                  # scanner counters since the daemon started
 oxytalon scan passive --rescan [--restart] [--batch 500]   # run the enabled checks over stored flows
+oxytalon findings diff --was 14 --now 22 [--min-severity medium]   # scan-to-scan: new, still present, not seen again, reopened
 oxytalon report --format html --out report.html [filters as for findings list]
 oxytalon report --format sarif --out oxytalon.sarif --min-severity low
 ```
@@ -578,7 +623,9 @@ A rescan works through stored flows in batches from a cursor kept in the project
 
 The desktop app's **Findings** view (Ctrl+6) lists findings with severity checkboxes, counts and a status filter; the detail shows the evidence with **Open flow in History**, every flow it was seen in, and Confirm, False positive, Fixed and Reopen with a note. It shows the scanner's counters (and a red warning if flows were dropped) and a **Rescan flows** button. Screenshots: `docs/screenshots/desktop/findings-*.png`.
 
-Agents read findings with `findings_list` and `finding_get`; `finding_set_status` is a change, held for approval under `ask`.
+A **scan-to-scan diff** compares the findings two finished scans (active, template or access jobs) saw: *new* in the later one, *still present*, *not seen again* (fixed or not reached) and *reopened* (marked fixed but seen again). Use it to retest after a fix or to see what changed between releases.
+
+Agents read findings with `findings_list`, `findings_diff` and `finding_get`; `finding_set_status` is a change, held for approval under `ask`.
 
 ### Templates (Nuclei format)
 
@@ -639,6 +686,19 @@ oxytalon access run --flow 42 --profile user-b --similarity 0.95           # str
 ```
 
 A test identity served an **equivalent** reply (same status class, and a 2xx body at least `--similarity` similar to the baseline's, default 0.90) means access control is not enforced for that request: a **Broken access control** finding (High, Medium confidence, CWE-285), recorded under the `access` source (`oxytalon findings --source access`) with the numbers for a person to confirm. A deny or a login redirect (401, 403, 3xx) is reported as *enforced*; same status but different content (each identity's own data) is *different* and not flagged. The replays go through the scope-checked connector like any other send, so an out-of-scope target is refused and never reached, and the scan is one audited action (`access.scan`) that counts against an agent's budget. This fits the Web Security Academy's large access-control topic.
+
+`unauthenticated` is a built-in identity: no session profile, with the `Cookie` and `Authorization` headers removed. Two more checks go beyond replaying a request as is:
+
+- **Horizontal IDOR** (`access horizontal`): OxyTalon finds the request's object-id slots (path segments, query parameters and JSON fields shaped like ids). `--swap PROFILE=FLOW[,FLOW...]` names each other identity and flows it recorded; the ids in those flows' requests are put into the matching slots, one at a time, and the request is replayed under that identity. A reply equivalent to the original user's baseline is flagged (`access/horizontal-idor`). A request with no id-shaped slot is refused with a message.
+- **Vertical privilege** (`access vertical`): an admin (or other higher-privilege) request replayed as each lower identity, as captured and with each other method (`--methods`, default GET, POST, PUT, PATCH, DELETE; the request's own method is skipped), to find functions that only hide their link from lower roles. An equivalent reply is flagged (`access/vertical-escalation`).
+
+```sh
+oxytalon access horizontal --flow 42 --swap user-b=51 --swap user-c=60,61   # alice's order, as bob and carol with their own ids
+oxytalon access vertical --flow 77 --profile user-b --profile unauthenticated
+oxytalon access vertical --flow 77 --profile user-b --methods GET,DELETE
+```
+
+Both use the same verdicts and similarity bar as `access run`, record findings under the `access` source, and are one audited, budgeted action each. Agents use the MCP tools `access_run`, `access_horizontal` and `access_vertical` (held for approval under `ask`). In the desktop app, **Access check…** on a History flow opens a dialog for all three checks, and the result is a matrix of identities against requests with each verdict.
 
 ### Out-of-band testing (OAST)
 
@@ -809,6 +869,8 @@ In the desktop app, right-click the lab's first flow and choose **Add host to wo
 | `crates/model` | Scope, origin and error types. No I/O. |
 | `crates/net` | The one outbound connector: resolve, check scope per address, dial only checked addresses. |
 | `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language (in SQL and in memory), match-and-replace rules, findings. |
+| `crates/http` | HTTP/1.x as seen on the wire, no I/O: lenient parsing that keeps the raw bytes, parser-differential anomalies (bare LF, folding, conflicting `Content-Length`, ...), body framing and decoding, and the WebSocket frame codec. |
+| `crates/proxy` | The proxy engine: the per-project CA, TLS interception (HTTP/1.1 and HTTP/2), the listener (HTTP proxy, CONNECT, SOCKS5 on one port), the hook pipeline and the WebSocket relay. |
 | `crates/replay` | Replay: byte-exact resend through the connector, HTTP/2 sends, message diff, race mode (last-byte and single-packet sync). |
 | `crates/session` | Session handling building blocks, no I/O: RFC 6265 cookie jar, extractors (regex, form input, meta, JSON path, header, cookie), byte-exact injectors, placeholders, rule and macro definitions. |
 | `crates/fuzz` | Fuzzer building blocks, no I/O: insertion points (marked and automatic), attack plans, payload sources and processors, grep, rate limiter. |
@@ -818,7 +880,7 @@ In the desktop app, right-click the lab's first flow and choose **Add host to wo
 | `crates/crawl` | The crawler's decisions, no I/O: URL canonicalisation, link, form, `robots.txt` and sitemap extraction, the frontier and its limits. The engine fetches. |
 | `crates/sequencer` | Token randomness analysis, no I/O: character- and bit-level tests, FIPS 140-2, compression, sequences and duplicates, and token extraction from responses. The engine captures. |
 | `crates/compare` | The Comparer, no I/O: byte, word (Myers) and structure (JSON, XML, HTML paths) comparison of responses, dynamic values (timestamps, ids, tokens, CSRF tokens, dynamic headers) masked, verdicts and summaries. The engine loads and sends. |
-| `crates/import` | API import, no I/O: OpenAPI 3 and Swagger 2 (JSON or YAML) and HAR files turned into HTTP/1.1 requests with example values from the schema. The engine records them as flows. |
+| `crates/import` | API import, no I/O: OpenAPI 3 and Swagger 2 (JSON or YAML), HAR, Postman collections (v2.x, with environments) and GraphQL introspection results turned into HTTP/1.1 requests with example values. The engine records them as flows. |
 | `crates/checks` | The Nuclei-format template engine, no I/O: parsing (serde-saphyr) with skip reasons, the DSL, matchers, extractors and request building; requests go out through a `Transport` the engine provides. Adapted from brainproxy. |
 | `crates/oast` | Out-of-band callbacks: the `Oast` trait (with batched polling and re-adoption of a listener's ids), the interactsh client (registration, polling, RSA-OAEP and AES-CFB decryption) and the self-hosted HTTP listener. Talks to OAST servers directly, not through the scope-checked connector (they are not targets). |
 | `crates/scan` | Passive checks (the `Check` trait, the ZAP rule ports in `zap/` with their data files in `data/`, OxyTalon's own checks in `checks/`), secret detection and redaction, report rendering (Markdown, HTML, JSON, SARIF). No I/O. |
@@ -829,7 +891,7 @@ In the desktop app, right-click the lab's first flow and choose **Add host to wo
 | `crates/desktop` | The desktop app (egui): a gRPC client of the daemon. |
 | `crates/oxytalon` | The binary: daemon and CLI. |
 
-More crates arrive with each phase (`http`, `proxy`, `replay`, `fuzz`, `scan`, `mcp`, `agent`, `desktop`, ...). See [docs/design.md](docs/design.md#crate-layout-and-technology-choices).
+The full design and the reasons behind the crate boundaries are in [docs/design.md](docs/design.md).
 
 ## Licence
 
