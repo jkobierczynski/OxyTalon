@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Findings, reports &amp; imports — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler</a>
+<a href="websockets.html">16. WebSockets</a>
+<a href="access.html">17. Access control</a>
+<a class="active" href="findings.html">18. Findings &amp; reports</a>
+<a href="findings.html#import">19. Imports &amp; GraphQL</a>
+<div class="grp">Automate</div>
+<a href="agents.html">20. MCP &amp; AI agents</a>
+<a href="agents.html#remote">21. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">22. CLI reference</a>
+<a href="reference.html#query">23. Query language</a>
+<a href="reference.html#limits">24. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>18–19. Findings, reports, imports</h1>
+
+<h2 id="findings">18. Findings &amp; reports</h2>
+<pre>oxytalon findings list --source access
+oxytalon findings show 12
+oxytalon findings set-status 12 fixed --note "patched upstream"
+oxytalon findings diff --was 5 --now 9     <span class="c"># still present / new / fixed / reopened</span>
+
+oxytalon report --output report.html       <span class="c"># self-contained HTML</span>
+oxytalon report --output report.md         <span class="c"># Markdown</span>
+oxytalon report --output report.sarif      <span class="c"># SARIF 2.1.0 (CI-friendly)</span>
+oxytalon report --output report.json</pre>
+<p>Findings carry: check id (rule id), title, severity, confidence, dedup key, parameter, description, remediation, evidence (location + excerpt + flow link) and, for active findings, the redacted payload. Status triage (open / confirmed / false positive / fixed) is stored and audited; re-observation reopens a fixed finding. The <strong>Findings view</strong> (Ctrl+6) filters by severity/status, shows the payload in the detail, and has "Diff two scans".</p>
+<figure>
+<img src="screenshots/findings.png" alt="Findings list and detail" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Findings: the list with severity and check ids, the detail with description, CVEs, evidence and remediation.</figcaption>
+</figure>
+<figure>
+<img src="screenshots/findings-detail.png" alt="A finding's flows" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>A finding's evidence flows, one click from History.</figcaption>
+</figure>
+<p><strong>Lab use:</strong> after the chapters so far, the report holds passive header/CVE findings, the active scanner's SQLi/XSS on DVWA and Mutillidae, and the access-control findings from chapter 17 — export <code>report.html</code> and hand it to the lab's owner.</p>
+
+<h2 id="import">19. Imports (APIs &amp; GraphQL)</h2>
+<p>Import turns API descriptions into <strong>seed flows</strong> — stored, unsent requests that feed Replay, active scans, access checks and template scans, with findings pointing back to the operation and parameter.</p>
+<pre><span class="c"># OpenAPI / Swagger (JSON or YAML):</span>
+oxytalon import swagger.json --base-url http://192.168.56.101
+<span class="c"># HAR capture:</span>
+oxytalon import capture.har
+<span class="c"># Postman collection with an environment file:</span>
+oxytalon import collection.json --env lab.env.json
+<span class="c"># GraphQL introspection result (mutations opt-in):</span>
+oxytalon import introspection.json --base-url http://192.168.56.101:4000/graphql
+oxytalon import introspection.json --base-url http://… --include-unsafe</pre>
+<ul>
+<li><strong>OpenAPI 3 / Swagger 2:</strong> every operation becomes a request with schema-driven example values; server variables resolved; PUT/PATCH/DELETE opt-in via <code>--include-unsafe</code>.</li>
+<li><strong>Postman:</strong> folder structure, environments (file overrides collection variables), bodies raw/urlencoded/multipart/GraphQL, bearer/basic/api-key auth.</li>
+<li><strong>GraphQL introspection:</strong> detected by <code>data.__schema</code>; every query and mutation root field becomes a stored POST with a generated document — scalar/enum leaves three levels deep, example arguments from required input types, cycles cut. The endpoint is <code>--base-url</code>'s path (<code>/graphql</code> when the URL names none); importing without it is refused. Mutations are opt-in; subscriptions are never imported.</li>
+<li>Bounded: 32 MiB input, 10,000 operations, explicit skip reasons. MCP: <code>api_import</code> (with <code>env_path</code>); desktop: the <strong>Imports</strong> tab.</li>
+</ul>
+<figure>
+<img src="screenshots/imports.png" alt="The Imports tab" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The Imports tab: File, Name, Base URL, Environment, include-unsafe, Import/Preview.</figcaption>
+</figure>
+<p><span class="tag">not in Metasploitable</span> Metasploitable&nbsp;2 exposes no GraphQL and no API-description files. Use any lab API in scope; the seed-flow pipeline then drives the scans exactly as the DVWA flows do.</p>
+
+<div class="pager"><a href="access.html">← Access control</a><a href="agents.html">Next: MCP &amp; agents →</a></div>
+</main>
+</div>
+</body>
+</html>

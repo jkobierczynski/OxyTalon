@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Access control &amp; identities — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler</a>
+<a href="websockets.html">16. WebSockets</a>
+<a class="active" href="access.html">17. Access control</a>
+<a href="findings.html">18. Findings &amp; reports</a>
+<a href="findings.html#import">19. Imports &amp; GraphQL</a>
+<div class="grp">Automate</div>
+<a href="agents.html">20. MCP &amp; AI agents</a>
+<a href="agents.html#remote">21. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">22. CLI reference</a>
+<a href="reference.html#query">23. Query language</a>
+<a href="reference.html#limits">24. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>17. Access control &amp; the identity matrix</h1>
+<p>OxyTalon's clearest differentiator: the <strong>identity matrix</strong>. Identities are <em>session profiles</em> — named cookie/header/variable rewriting rules — plus a built-in <code>unauthenticated</code> identity that strips <code>Cookie</code> and <code>Authorization</code>. Every request a scan sends goes through the scope-checked connector with the profile applied.</p>
+
+<h2>17.1 Session profiles</h2>
+<pre><span class="c"># a DVWA admin profile (cookie captured from the browser session):</span>
+oxytalon session new dvwa-admin
+oxytalon session var set dvwa-admin PHPSESSID &lt;captured value&gt;
+oxytalon session rule add dvwa-admin --inject 'PHPSESSID=cookie:PHPSESSID'
+oxytalon session list
+
+<span class="c"># Mutillidae identities for the matrix:</span>
+oxytalon session new mutillidae-samurai
+oxytalon session var set mutillidae-samurai username samurai
+oxytalon session track mutillidae-samurai 192.168.56.101   <span class="c"># keep the jar fresh</span></pre>
+<p>Profiles also carry <strong>extraction and injection rules</strong> (regex, form, meta, JSON, header, cookie) and <strong>macros</strong>: requests run before the main one — a login, say — with a "Test macro" button in the desktop <strong>Sessions</strong> view (Ctrl+0) to see what the profile fetched.</p>
+<figure>
+<img src="screenshots/sessions.png" alt="The Sessions view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The Sessions view with the lab's profile.</figcaption>
+</figure>
+
+<h2>17.2 Identity replay (broken access control)</h2>
+<pre>oxytalon access run --flow 42 --profile mutillidae-samurai --profile unauthenticated
+oxytalon access run --flow 42,43,44 --profile dvwa-user --baseline-profile dvwa-admin</pre>
+<p>Each flow is replayed under each test identity and the reply compared with the baseline identity's: same status and ≥90% body similarity (tunable) on a protected resource ⇒ a <code>access/broken-access-control</code> finding (CWE-285) naming the identity.</p>
+
+<h2>17.3 Horizontal IDOR</h2>
+<pre>oxytalon access horizontal 101 --swap mutillidae-samurai=97,98 --swap unauthenticated=99</pre>
+<p>OxyTalon discovers the id slots in the request — path segments, query parameters and JSON fields with id-shaped values (digits or UUIDs; names like <code>id</code>/<code>*_id</code>/<code>uuid</code>/<code>guid</code>/<code>key</code>) — takes each other identity's <em>own</em> ids from that identity's captured flows, swaps them in (target rewrite, or JSON body rewrite with <code>Content-Length</code> fixed), replays under that identity and compares. A served same-resource reply is an <code>access/horizontal-idor</code> finding (CWE-639) with both ids in the evidence.</p>
+<p><strong>Lab walkthrough (Mutillidae):</strong> capture admin viewing account data on the user-info pages, capture samurai's equivalent flows, then run the horizontal swap above — the served "other user's record" is flagged.</p>
+
+<h2>17.4 Vertical checks</h2>
+<pre>oxytalon access vertical 77 --profile dvwa-user --profile unauthenticated
+oxytalon access vertical 88 --profile dvwa-user --methods GET,POST,PUT</pre>
+<p>A higher-privilege request is replayed as each lower identity twice: the route as-is, and with every other HTTP method (GET, POST, PUT, PATCH, DELETE by default). A served same-resource reply is an <code>access/vertical-escalation</code> finding. <strong>Lab use:</strong> DVWA admin pages replayed with a plain-user cookie, and Tomcat's <code>/manager/html</code> on port 8180 as an unauthenticated identity.</p>
+
+<h2>17.5 The dialog and the matrix view</h2>
+<p>Every flow in History carries an <strong>Access check…</strong> dialog with three modes — Identity replay / Horizontal IDOR / Vertical checks. Identity lists are comma-separated (the built-in <code>unauthenticated</code> included); the horizontal mode takes one swap per line (<code>profile=flow[,flow…]</code>); the vertical mode a method list. <strong>Run</strong> sends synchronously and fills the <strong>matrix</strong> below: rows are what was replayed, columns the identities, each cell <code>verdict · status · similarity</code> — <span class="bad">same resource = broken</span> in red, <span class="good">enforced</span> in green, amber for different content.</p>
+<figure>
+<img src="screenshots/access-dialog.png" alt="The Access check dialog" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The Access check dialog (Identity replay mode) on a lab flow.</figcaption>
+</figure>
+<figure>
+<img src="screenshots/access-matrix.png" alt="The verdict matrix after a run" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The matrix after a run: <code>flow #11</code> replayed as <code>unauthenticated</code> came back <span class="bad">same resource · 200 · 100%</span> — broken access control, one new finding recorded.</figcaption>
+</figure>
+<p>All three scans are also MCP tools (<code>access_run</code>, <code>access_horizontal</code>, <code>access_vertical</code>), so an agent can run the same matrix under the same approvals.</p>
+
+<div class="pager"><a href="websockets.html">← WebSockets</a><a href="findings.html">Next: Findings &amp; imports →</a></div>
+</main>
+</div>
+</body>
+</html>

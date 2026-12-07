@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replay, Fuzzer, Races — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a class="active" href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler</a>
+<a href="websockets.html">16. WebSockets</a>
+<a href="access.html">17. Access control</a>
+<a href="findings.html">18. Findings &amp; reports</a>
+<a href="findings.html#import">19. Imports &amp; GraphQL</a>
+<div class="grp">Automate</div>
+<a href="agents.html">20. MCP &amp; AI agents</a>
+<a href="agents.html#remote">21. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">22. CLI reference</a>
+<a href="reference.html#query">23. Query language</a>
+<a href="reference.html#limits">24. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>9–11. Replay, Fuzzer, Races</h1>
+
+<h2 id="replay">9. Replay &amp; Diff</h2>
+<h3>9.1 Sessions and sends</h3>
+<pre><span class="c"># from a captured flow (id 42):</span>
+oxytalon replay new --from-flow 42 --name dvwa-login
+oxytalon replay edit dvwa-login --set-request-file req.txt
+oxytalon replay send dvwa-login
+oxytalon replay send dvwa-login --update-content-length
+oxytalon replay list
+oxytalon replay show dvwa-login</pre>
+<p>HTTP/1.x sends are <strong>byte-exact</strong>: what you see is what goes on the wire (only opt-in <code>--update-content-length</code> fixes <code>Content-Length</code> after edits). HTTP/2 sends parse the rendered head and go through <code>h2</code>. Every send is recorded as a flow (origin: you) and audited as <code>replay.send</code>, refusals included. Sends respect the scope-checked connector and path/Host/SNI checks.</p>
+<figure>
+<img src="screenshots/replay-open.png" alt="Replay view with a sent session and its response" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The Replay view: session list, request editor, send history, response.</figcaption>
+</figure>
+<p><strong>Lab use:</strong> replay the DVWA login; change the SQL injection payload; send again; use the session's send history to step through what changed between attempts.</p>
+<h3>9.2 Version tabs (Repeater-style)</h3>
+<p>In the desktop Replay view, the request editor has version tabs above it: <strong>+</strong> copies the current request into a new tab, each tab keeps its own bytes, and every Send/Save/Snapshot records a point in that version's edit history. <strong>◀ Back / Forward ▶</strong> walk the history ("change N of M"); editing after going back drops the redo tail. Tabs are per replay session and live in the window; the daemon-side session holds the saved request.</p>
+<h3>9.3 Diff</h3>
+<pre>oxytalon diff 101 107                <span class="c"># responses, line by line (decoded by default)</span>
+oxytalon diff 101 107 --requests     <span class="c"># compare requests</span>
+oxytalon diff 101 107 --raw          <span class="c"># captured bytes, no decoding</span></pre>
+<figure>
+<img src="screenshots/replay-send.png" alt="Replay with Response and Diff tabs" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The session with its sends, and the Response | Diff tabs under the editor.</figcaption>
+</figure>
+<p><strong>Lab use:</strong> send <code>/dvwa/vulnerabilities/sqli/?id=1</code> and <code>?id=1'</code> from Replay and diff the replies — the MySQL error is the finding; the diff shows exactly which lines changed.</p>
+
+<h2 id="fuzz">10. Fuzzer (Intruder)</h2>
+<h3>10.1 Points and payloads</h3>
+<p>Mark insertion points with <strong>§</strong> around a value (<code>username=§admin§</code>) or let the auto-point finder use query/form/JSON/cookie/header values. Four Burp attack types:</p>
+<table>
+<tr><th>Attack</th><th>Behaviour</th></tr>
+<tr><td>sniper</td><td>one payload set, each point in turn</td></tr>
+<tr><td>battering_ram</td><td>one set, every point at once</td></tr>
+<tr><td>pitchfork</td><td>one set per point, in step</td></tr>
+<tr><td>cluster_bomb</td><td>one set per point, every combination</td></tr>
+</table>
+<figure>
+<img src="screenshots/replay-versions.png" alt="Section markers in the request editor" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The Replay session with its version tabs (1, +), Back/Forward history controls and Snapshot.</figcaption>
+</figure>
+<pre><span class="c"># DVWA login brute force (cluster bomb, two point sets):</span>
+oxytalon fuzz start --from-flow 42 --update-content-length \
+  --attack cluster_bomb \
+  --set 'admin, samurai, gordonb, 1337, pablo, smithy' \
+  --set 'password, 123456, abc123, letmein, monkey' \
+  --grep 'Welcome' --grep 'login failed' \
+  --rate 20 --max-requests 200
+
+oxytalon fuzz list
+oxytalon fuzz status 3
+oxytalon fuzz results 3
+oxytalon fuzz pause 3   <span class="c"># and resume / cancel</span></pre>
+<p>Limits default to 4 concurrent, 10 requests/s, 10,000 requests, 15 s per request; stop conditions (<code>stop_on_status</code>, <code>stop_error_rate</code>, <code>stop_time_ms</code>) end a job early. <code>dry_run</code> shows the points and the exact request count before anything is sent. <code>--baseline</code> sends the unmodified request first and flags results that differ. <code>--grep</code> extracts text or a regex group per response. Every request goes through the scope-checked connector; out-of-scope payloads (a payload in the Host header, say) are refused and counted.</p>
+<p><strong>Lab walkthroughs:</strong></p>
+<ul>
+<li><strong>DVWA SQLi (sniper):</strong> point on <code>id=§1§</code> with <code>1, 1', 1" OR "1"="1, 1 UNION SELECT user,password FROM users--</code>; grep for <code>Surname</code>.</li>
+<li><strong>DVWA command injection (sniper):</strong> point on the <code>ip</code> parameter with <code>127.0.0.1, 127.0.0.1; cat /etc/passwd, 127.0.0.1 &amp;&amp; uname -a</code>.</li>
+<li><strong>Mutillidae login (cluster bomb):</strong> the six DVWA accounts; the <code>Welcome</code> grep separates successes.</li>
+<li><strong>phpMyAdmin (battering_ram):</strong> <code>pma_password=§password§</code> against <code>root:</code>.</li>
+</ul>
+<figure>
+<img src="screenshots/fuzzer.png" alt="The Fuzzer setup view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The Fuzzer tab: jobs with state, progress and summary.</figcaption>
+</figure>
+<figure>
+<img src="screenshots/findings.png" alt="Fuzzer results table" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Findings raised by the scans, with triage and evidence.</figcaption>
+</figure>
+<h3>10.2 WebSocket fuzzing</h3>
+<p><code>fuzz start --ws --from-flow ID</code> fuzzes a captured WebSocket message instead: each payload goes out on a <em>new connection</em> that recreates the captured handshake (optionally through a session profile), after the client's earlier messages; each result counts the server's replies (settle window <code>--ws-settle</code>, default 1 s). The desktop Fuzzer has a WebSocket mode with the flow selector and a marked last client message. <span class="tag">not in Metasploitable — needs a WS target</span></p>
+
+<h2 id="race">11. Race conditions</h2>
+<pre>oxytalon race --from-flow 57 --count 20
+oxytalon race --from-flow 57 --variants 'coupon=A, coupon=B, coupon=C'</pre>
+<p>Sends N copies (or N variants, one per payload in every § point) so they arrive together: HTTP/1.x targets get last-byte sync over N connections; HTTP/2 targets write every stream's final frame in one TCP write. Timing (release offsets, time-to-first-byte) is printed per request. Races are jobs: same list, pause, cancel and budget as fuzzing.</p>
+<p><strong>Lab use:</strong> Mutillidae's coupon or voting pages — send the same state-changing POST 20 times at once and watch the totals.</p>
+
+<div class="pager"><a href="proxy.html">← Proxy workflow</a><a href="scanning.html">Next: Scanners &amp; crawler →</a></div>
+</main>
+</div>
+</body>
+</html>

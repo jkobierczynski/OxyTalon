@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebSockets — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler</a>
+<a class="active" href="websockets.html">16. WebSockets</a>
+<a href="access.html">17. Access control</a>
+<a href="findings.html">18. Findings &amp; reports</a>
+<a href="findings.html#import">19. Imports &amp; GraphQL</a>
+<div class="grp">Automate</div>
+<a href="agents.html">20. MCP &amp; AI agents</a>
+<a href="agents.html#remote">21. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">22. CLI reference</a>
+<a href="reference.html#query">23. Query language</a>
+<a href="reference.html#limits">24. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>16. WebSockets</h1>
+<p>WebSockets are a first-class workflow, not a blind relay: frames on the upgraded tunnel are parsed and stored — fragmentation reassembly, permessage-deflate, ping/pong and close — linked to the handshake flow with direction, opcode, text/binary and timestamps.</p>
+<figure>
+<img src="screenshots/websockets.png" alt="The WebSockets view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The WebSockets view.</figcaption>
+</figure>
+<ul>
+<li><strong>View:</strong> the WebSockets tab lists connections and messages (<code>oxytalon ws list/show</code>); passive checks flag a missing Origin check, plaintext <code>ws://</code>, and tokens in URLs.</li>
+<li><strong>Intercept:</strong> hold, edit, drop and forward messages in each direction through the same intercept queue and agent approvals.</li>
+<li><strong>Replay &amp; fuzz:</strong> <code>ws send</code> recreates the handshake (optionally through a session profile) on a new connection and sends your edited message; <code>fuzz start --ws</code> fuzzes the marked client message with the full payload machinery — each payload on a new connection after the client's earlier messages, each result counting the server's replies (<code>--ws-settle</code>, default 1 s). The desktop Fuzzer has a WebSocket mode with the flow selector and a marked last client message. MCP: <code>ws_send</code> and the read tools.</li>
+</ul>
+<p><span class="tag">not in Metasploitable</span> Metasploitable&nbsp;2 ships no WebSocket endpoint. To exercise this, run any WS echo/chat lab locally (in scope as <code>127.0.0.1</code>) and repeat the capture → intercept → replay → fuzz loop. The screenshot above shows the view with a local lab connection.</p>
+
+<div class="pager"><a href="scanning.html">← Scanners</a><a href="access.html">Next: Access control →</a></div>
+</main>
+</div>
+</body>
+</html>

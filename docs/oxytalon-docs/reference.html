@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler</a>
+<a href="websockets.html">16. WebSockets</a>
+<a href="access.html">17. Access control</a>
+<a href="findings.html">18. Findings &amp; reports</a>
+<a href="findings.html#import">19. Imports &amp; GraphQL</a>
+<div class="grp">Automate</div>
+<a href="agents.html">20. MCP &amp; AI agents</a>
+<a href="agents.html#remote">21. Remote daemon</a>
+<div class="grp">Reference</div>
+<a class="active" href="reference.html">22. CLI reference</a>
+<a href="reference.html#query">23. Query language</a>
+<a href="reference.html#limits">24. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>22–24. Reference</h1>
+
+<h2 id="cli">22. CLI reference</h2>
+<table>
+<tr><th>Command</th><th>Purpose</th></tr>
+<tr><td><code>init</code>, <code>status</code>, <code>stop</code>, <code>daemon</code></td><td>Project lifecycle; the daemon auto-starts on first use</td></tr>
+<tr><td><code>engagement new --name N --scope-file F</code></td><td>Locked outer scope (<code>--allow/--deny</code> host patterns also work)</td></tr>
+<tr><td><code>scope show / check T --port P / set-working --scope-file F / clear-working</code></td><td>Working scope and scope decisions</td></tr>
+<tr><td><code>audit [--verify]</code></td><td>Hash-chained audit log</td></tr>
+<tr><td><code>events stream/list</code></td><td>Live event bus</td></tr>
+<tr><td><code>proxy start/stop/status</code></td><td>HTTP/CONNECT/SOCKS5 proxy, HTTP/2 to clients</td></tr>
+<tr><td><code>ca export</code></td><td>Per-project CA and leaf pin</td></tr>
+<tr><td><code>flows query/show/tail/reindex</code></td><td>History; decoded-body reindex</td></tr>
+<tr><td><code>intercept on/off/list/show/forward/drop</code></td><td>Intercept queue</td></tr>
+<tr><td><code>rules add/list/move/remove</code></td><td>Match-and-replace</td></tr>
+<tr><td><code>replay new/list/show/edit/rm/send</code></td><td>Replay sessions, byte-exact sends</td></tr>
+<tr><td><code>diff A B [--requests|--raw]</code></td><td>Flow comparison</td></tr>
+<tr><td><code>browser [--wait] [--browser-arg…]</code></td><td>Managed Chromium-family browser</td></tr>
+<tr><td><code>fuzz start/list/status/results/pause/resume/cancel</code></td><td>Intruder jobs (<code>--payloads list:a,b,c|range:1:100|file:F</code>, <code>--auto query,form,json,cookie,header</code>, <code>--ws</code>)</td></tr>
+<tr><td><code>race --from-flow F --count N | --variants …</code></td><td>Last-byte / single-packet races</td></tr>
+<tr><td><code>active scan/status/results/cancel/rules/policy</code></td><td>Active scanner and its policy</td></tr>
+<tr><td><code>crawl start/status/results/cancel</code></td><td>Static crawler</td></tr>
+<tr><td><code>ws list/show</code> + WS send tooling</td><td>WebSocket history and send</td></tr>
+<tr><td><code>access run/horizontal/vertical</code></td><td>Identity matrix scans</td></tr>
+<tr><td><code>findings list/show/set-status/diff</code></td><td>Findings store and triage</td></tr>
+<tr><td><code>checks list/show/enable/disable</code>, <code>scan passive [--rescan]</code></td><td>Passive checks</td></tr>
+<tr><td><code>scan templates …</code></td><td>Nuclei-format template scans</td></tr>
+<tr><td><code>session new/list/show/rm/rule/macro/jar/var/track/flows</code></td><td>Session profiles (identities)</td></tr>
+<tr><td><code>import FILE [--base-url U] [--env F] [--include-unsafe]</code></td><td>HAR/OpenAPI/Swagger/Postman/GraphQL</td></tr>
+<tr><td><code>report --output F</code></td><td>Markdown / HTML / JSON / SARIF 2.1.0</td></tr>
+<tr><td><code>mcp --agent NAME</code>, <code>approvals list/approve/reject</code>, <code>agent policy</code></td><td>Agent surface</td></tr>
+</table>
+<p>JSON envelope on non-terminal stdout; streams are JSON lines; <code>--oneshot</code> runs the same API in-process (CI and containers); <code>--project DIR</code> or <code>$OXYTALON_PROJECT</code> selects the project everywhere.</p>
+
+<h2 id="query">23. Flow query language</h2>
+<p>One language everywhere (History filter, <code>flows query</code>, hook filters), parsed identically for SQL (the FTS-backed store) and in-memory evaluation:</p>
+<pre>host eq 192.168.56.101
+path contains /dvwa/ and method eq POST
+status in 400..499 or status in 500..599
+body contains "warning: mysql"
+header x-powered-by contains PHP
+origin eq agent:claude-code
+extension eq .php and time &gt; 2026-12-07T00:00:00Z</pre>
+<p>Fields cover method, host, port, path, extension, status, scheme, origin, time, headers, decoded body and more; search runs over the decoded body and the FTS trigram index.</p>
+
+<h2 id="limits">24. Limits &amp; gaps</h2>
+<p>Said plainly (each is tracked in the roadmap):</p>
+<ul>
+<li>Active rules needing an out-of-band <em>DNS</em> channel wait for the DNS OAST listener (the HTTP listener and interactsh exist); rules needing a logged-in scan session (session fixation, username enumeration) and DoS-class rules are deliberately out.</li>
+<li>HTTP/2 replay is not byte-exact (h2 normalises header order/case); h2 trailers are forwarded but not captured; no h2c, no CONNECT over HTTP/2.</li>
+<li>Request smuggling, OAuth/OIDC checks, cache poisoning, verification tiers, the SPA (CDP) crawler and the CI baseline mode are on the roadmap, not shipped.</li>
+<li>The extension system is designed (WASM/component model) but not built.</li>
+<li>No team/multi-user engagements, no PDF reports, no Burp-extension compatibility (by design).</li>
+</ul>
+<p class="note">Generated from the repository state of December 2026. All screenshots were taken from the current build against a staged lab at <code>127.0.0.1:8099</code> standing in for Metasploitable&nbsp;2 (<code>192.168.56.101</code> in the examples). Where a feature is marked <span class="tag">not in Metasploitable</span>, the workflow needs a different lab target.</p>
+
+<div class="pager"><a href="agents.html">← Agents</a><a href="index.html">← Start</a></div>
+</main>
+</div>
+</body>
+</html>

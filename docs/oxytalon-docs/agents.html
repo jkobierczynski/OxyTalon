@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP, agents &amp; remote — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler</a>
+<a href="websockets.html">16. WebSockets</a>
+<a href="access.html">17. Access control</a>
+<a href="findings.html">18. Findings &amp; reports</a>
+<a href="findings.html#import">19. Imports &amp; GraphQL</a>
+<div class="grp">Automate</div>
+<a class="active" href="agents.html">20. MCP &amp; AI agents</a>
+<a href="agents.html#remote">21. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">22. CLI reference</a>
+<a href="reference.html#query">23. Query language</a>
+<a href="reference.html#limits">24. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>20–21. MCP agents &amp; the remote daemon</h1>
+
+<h2 id="mcp">20. MCP &amp; AI agents</h2>
+<p><code>oxytalon mcp --agent claude-code</code> serves a hand-written MCP server (JSON-RPC 2.0 over stdio; the 2025-11-25 handshake and the older stateless era) with tools mapped one-to-one onto the API:</p>
+<table>
+<tr><th>Group</th><th>Tools</th></tr>
+<tr><td>Flows</td><td><code>flows_query</code>, <code>flow_get</code> (decoded bodies), <code>sitemap</code>, <code>flow_diff</code></td></tr>
+<tr><td>Proxy</td><td><code>intercept_list/get/forward/drop</code>, <code>rule_add/remove/set_enabled</code></td></tr>
+<tr><td>Replay</td><td><code>replay_create/edit/send/list/get</code></td></tr>
+<tr><td>Jobs</td><td><code>fuzz_start</code> (all attacks, WebSocket mode), <code>race_start</code>, <code>job_status/results/cancel</code>, <code>active_scan_start</code> (dry-run), <code>active_rules_list</code>, <code>template_scan_start</code>, <code>access_run</code>, <code>access_horizontal</code>, <code>access_vertical</code></td></tr>
+<tr><td>Sessions</td><td><code>session_macro_test</code></td></tr>
+<tr><td>WebSockets</td><td><code>ws_send</code> and the read tools</td></tr>
+<tr><td>Imports</td><td><code>api_import</code> (HAR/OpenAPI/Swagger/Postman/GraphQL, <code>env_path</code>)</td></tr>
+<tr><td>Findings</td><td><code>findings_list</code>, <code>findings_diff</code>, <code>finding_get</code>, <code>finding_set_status</code></td></tr>
+</table>
+<p><strong>Supervision</strong> is the point: agent calls are attributed <code>agent:NAME</code> in flows and the audit log; a per-agent <strong>policy</strong> (<code>oxytalon agent policy</code>) sets what a Send-class action does — auto-approve under a request budget, or <strong>ask</strong>, which parks it in the <strong>approval queue</strong> (<code>oxytalon approvals list/approve/reject</code>, desktop Agent view, Ctrl+5) with the resolved target, request bytes, plan and estimate. Budgets cover an action's whole estimate; a <strong>kill switch</strong> cancels an agent's in-flight work; pending calls time out to a <code>pending</code> answer with an approval id. Results are bounded (24 KiB default) with pointer-based paging.</p>
+<figure>
+<img src="screenshots/agent.png" alt="The Agent view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The Agent view: policy, queue and what the agent did.</figcaption>
+</figure>
+<p><strong>Lab walkthrough:</strong> point Claude Code (or any MCP client) at the project and ask it to fuzz the DVWA login like §10. Under policy <code>ask</code>, nothing is sent until you approve: the approval shows the resolved target, the exact request, the attack plan and the request count; the budget counts every planned request; the audit log records the approval and every send as <code>agent:NAME</code>.</p>
+
+<h2 id="remote">21. Remote daemon</h2>
+<pre>oxytalon init --remote ssh://user@vps.example.com/absolute/path ~/labs/msf
+oxytalon status            <span class="c"># talks to the remote daemon over ssh</span></pre>
+<p>The client-only ssh connector runs the daemon on a host that can reach the target (a VPS with interactsh reachability, say), with the control channel forwarded over ssh. With a remote project, the managed browser opens its own <code>ssh -L</code> forward and uses only that forward's local end; loopback proxy addresses reported by a remote daemon are refused locally. The desktop app supports the same endpoints.</p>
+
+<div class="pager"><a href="findings.html">← Findings &amp; imports</a><a href="reference.html">Next: Reference →</a></div>
+</main>
+</div>
+</body>
+</html>

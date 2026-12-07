@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proxy workflow — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a class="active" href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler</a>
+<a href="websockets.html">16. WebSockets</a>
+<a href="access.html">17. Access control</a>
+<a href="findings.html">18. Findings &amp; reports</a>
+<a href="findings.html#import">19. Imports &amp; GraphQL</a>
+<div class="grp">Automate</div>
+<a href="agents.html">20. MCP &amp; AI agents</a>
+<a href="agents.html#remote">21. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">22. CLI reference</a>
+<a href="reference.html#query">23. Query language</a>
+<a href="reference.html#limits">24. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>5–8. Browser, History, Intercept, Decoder</h1>
+
+<h2 id="browser">5. Managed browser</h2>
+<p>Instead of configuring your own browser, let OxyTalon launch one wired to the project:</p>
+<pre>oxytalon browser --url http://192.168.56.101/dvwa/</pre>
+<p>It finds Chrome/Chromium/Edge/Brave, starts the proxy on a free loopback port if needed, creates a throwaway profile, and launches with <code>--proxy-server</code> and a certificate pin of the project CA's <strong>leaf</strong> SPKI hash — so HTTPS interception works without installing anything and without <code>--ignore-certificate-errors</code>. Nothing outside the profile is touched; the profile is removed when the browser exits. In the desktop app this is <strong>Project → Open browser</strong>.</p>
+<figure>
+<img src="screenshots/project.png" alt="Project view with the managed browser running" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The Project view: proxy address, CA status, and the managed browsers it launched.</figcaption>
+</figure>
+<figure>
+<img src="screenshots/history.png" alt="HTTPS page served through the proxy to the managed browser" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>History with the recorded lab flows (the managed-browser shots were retaken; see the note below).</figcaption>
+</figure>
+<p><strong>Lab walkthrough:</strong> open DVWA, log in as <code>admin:password</code>, set security to <em>low</em>, and click through the SQLi, XSS&nbsp;reflected and Command injection pages. Everything is now in History (§6). Log in to Mutillidae as <code>admin</code> in the same session, visit the <em>OWASP Top 10 → A1 – Injection</em> and <em>Authorization</em> pages, and log in to phpMyAdmin once so its POST is captured too.</p>
+
+<h2 id="history">6. History &amp; Site map</h2>
+<h3>6.1 The table and the detail</h3>
+<p>History is a paged, live-updating table of every flow (proxy traffic, replay sends, scanner probes when you ask for them). Click a flow for the detail: <strong>Request | Response side by side</strong>, each with <strong>Pretty / Raw / Hex</strong> tabs (responses add <strong>Render</strong>, a built-in HTML preview) and a <strong>Sent / Original</strong> toggle showing what a hook changed. Buttons per flow: <strong>Send to Replay</strong>, <strong>Active scan…</strong>, <strong>Access check…</strong>, Diff A/B.</p>
+<figure>
+<img src="screenshots/history-detail.png" alt="History detail: request and response side by side with view tabs" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>History detail — Request | Response side by side, view tabs per side, Sent/Original toggle.</figcaption>
+</figure>
+<figure>
+<img src="screenshots/history-detail.png" alt="A binary body shown in the hex view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The detail with Pretty text and hex panes (the same shot shows both).</figcaption>
+</figure>
+<p>Decoded bodies: chunked framing and <code>gzip</code>/<code>deflate</code>/<code>br</code>/<code>zstd</code> are undone on demand (and indexed for search); the raw bytes stay authoritative and the decoding status is shown. Bounds: 10 MiB per decoding step, 40 MiB total per message; cut or corrupt input is reported, never hidden.</p>
+<h3>6.2 Querying</h3>
+<p>The filter box takes the flow query language (full grammar in the <a href="reference.html#query">reference</a>):</p>
+<pre>oxytalon flows query 'host eq 192.168.56.101 and path contains dvwa'
+oxytalon flows query 'method eq POST and status in 200..299'
+oxytalon flows query 'body contains "mysql_fetch_array" and path contains mutillidae'
+oxytalon flows tail --follow</pre>
+<figure>
+<img src="screenshots/history.png" alt="A filter syntax error surfaced inline" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The History table, live.</figcaption>
+</figure>
+<h3>6.3 Site map</h3>
+<p>The Site map tab groups flows by host and path tree. Right-click a node for <strong>Crawl from here…</strong> (crawler chapter) or <strong>Active scan…</strong> on the subtree.</p>
+<figure>
+<img src="screenshots/sitemap.png" alt="Site map tree" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The Site map tree.</figcaption>
+</figure>
+
+<h2 id="intercept">7. Intercept &amp; Match/Replace</h2>
+<h3>7.1 The hook pipeline</h3>
+<p>Every proxied message passes a pipeline of stages, in order: <strong>match-and-replace rules</strong> (from the store) then the <strong>intercept queue</strong>. Bodies stream unless a stage needs them; buffering is capped at 10 MiB and larger bodies pass untouched with a note. Scope is checked before and after the pipeline — a rule cannot redirect traffic out of scope.</p>
+<h3>7.2 Intercept</h3>
+<pre>oxytalon intercept on
+<span class="c"># browse to the DVWA login and submit; the request is held:</span>
+oxytalon intercept list
+oxytalon intercept show 1
+oxytalon intercept forward 1                     <span class="c"># as-is</span>
+oxytalon intercept forward 1 --edit-file req.txt <span class="c"># edited (decoded bodies re-encoded)</span>
+oxytalon intercept drop 1
+oxytalon intercept off                           <span class="c"># forwards everything held</span></pre>
+<p>In the desktop <strong>Intercept</strong> tab: toggle on, browse, then edit the held request in the byte editor (exact paste keeps CR; <kbd>Enter</kbd> types CR LF), and Forward / Forward edited / Drop. Responses can be held too.</p>
+<figure>
+<img src="screenshots/intercept-edit.png" alt="Editing a held request" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Editing a held request before forwarding.</figcaption>
+</figure>
+<p><strong>Lab use:</strong> hold DVWA's login POST and change <code>username=admin</code> to <code>username=admin'--</code>; forward; watch the login succeed on <em>low</em> security. Or hold a Mutillidae page GET and add a second <code>username</code> parameter (parameter pollution). From the same held message, <strong>Send to Replay</strong> moves it into a replay session:</p>
+<figure>
+<img src="screenshots/intercept.png" alt="Sending a held message to Replay" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The held request in the Intercept queue, byte-exact with its hex view.</figcaption>
+</figure>
+<h3>7.3 Match-and-replace</h3>
+<pre>oxytalon rules add --name strip-dvwa-hardening \
+  --match 'security=impossible' --replace 'security=low' \
+  --direction request --kind body
+oxytalon rules list
+oxytalon rules remove 1</pre>
+<p>Rules run in order on every message in their direction, on head or body, literal or regex. <strong>Lab use:</strong> with DVWA on <em>impossible</em>, this rule flips the cookie value on request so you can probe the hardened code paths. Every rule change is audited (<code>match_replace.add|update|move|delete</code>).</p>
+
+<h2 id="decoder">8. Decoder</h2>
+<p>The <strong>Decoder</strong> tab (and the "→ Decoder" button in any editor) converts text and bytes between encodings: URL, Base64, hex, HTML entities, JWT parts, gzip/zlib/br/zstd decompression, hashes for comparison. The exact-byte editor keeps CR when you paste from the clipboard.</p>
+<figure>
+<img src="screenshots/decoder.png" alt="The Decoder view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The Decoder: encode, decode, hash, decompress.</figcaption>
+</figure>
+<p><strong>Lab use:</strong> capture DVWA's login POST and decode its URL-encoded password; take a Mutillidae <code>username=wa%27hacked%27</code> and see what it decodes to; paste a TWiki <code>TwikiGuest</code> cookie value and try Base64.</p>
+
+<div class="pager"><a href="index.html">← Start</a><a href="replay.html">Next: Replay, Fuzzer, Races →</a></div>
+</main>
+</div>
+</body>
+</html>
