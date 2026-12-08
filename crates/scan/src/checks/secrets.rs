@@ -1,6 +1,9 @@
 //! Secrets in responses. Evidence shows a redacted prefix only.
 
+use std::sync::OnceLock;
+
 use oxytalon_model::{Confidence, Dedup, Issue, Location, Severity};
+use regex::bytes::Regex;
 
 use super::Def;
 use crate::redact::{JWT_KIND, find_jwts, find_secrets};
@@ -29,7 +32,60 @@ pub(crate) const DEFS: &[Def] = &[
         docs: "Looks in response headers and the decoded body for `eyJ...` tokens with a JSON header and payload. Informational: review where tokens appear. The evidence shows only a prefix. One finding per path.",
         run: jwts,
     },
+    Def {
+        id: "db-connection-string",
+        name: "Database connection string in response",
+        severity: Severity::High,
+        confidence: Confidence::Medium,
+        dedup: Dedup::Path,
+        description: "The response contains a database connection string, with the host and often a password. Anyone who can load this response learns how to reach the database, and may obtain credentials for it.",
+        remediation: "Keep connection strings on the server side only (configuration or a secrets manager); never return them to the client, and rotate any that leaked.",
+        docs: "Looks in response headers and the decoded body (first 1 MiB) for database connection strings: a URI with embedded credentials for a database scheme (`mongodb://`, `postgres(ql)://`, `mysql://`, `mariadb://`, `redis(s)://`, `amqp(s)://`, `mssql://`, `sqlserver://`, `jdbc:...://user:pass@`), and ADO.NET/ODBC key-value strings that pair a source keyword (`Server`, `Data Source`, `Host`, `Initial Catalog`) with a `Password`/`Pwd` keyword. The password is redacted in the evidence. One finding per path.",
+        run: conn_strings,
+    },
 ];
+
+/// First database connection string in `bytes`, as a byte range.
+fn find_conn_string(bytes: &[u8]) -> Option<(usize, usize)> {
+    static URI: OnceLock<Regex> = OnceLock::new();
+    static ADO: OnceLock<Regex> = OnceLock::new();
+    // A URI with user:password@ for a database (or JDBC) scheme.
+    let uri = URI.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:jdbc:[a-z0-9]+:)?(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|rediss?|amqps?|mssql|sqlserver)://[^\s:@/]+:[^\s:@/]+@[^\s/]+",
+        )
+        .expect("valid pattern")
+    });
+    // ADO.NET/ODBC key-value pairs: a source keyword and a password keyword
+    // within the same `;`-separated string (either order, short window).
+    let ado = ADO.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:(?:data source|server|host|initial catalog|database)\s*=[^;]{1,200};[^\n]{0,200}?(?:password|pwd)\s*=[^;\s]+|(?:password|pwd)\s*=[^;]{1,200};[^\n]{0,200}?(?:data source|server|host|initial catalog|database)\s*=[^;\s]+)",
+        )
+        .expect("valid pattern")
+    });
+    let first = |re: &Regex| re.find(bytes).map(|m| (m.start(), m.end()));
+    match (first(uri), first(ado)) {
+        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+        (a, b) => a.or(b),
+    }
+}
+
+fn conn_strings(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
+    let r = &ex.response;
+    for (loc, bytes) in [
+        (Location::ResponseHead, r.head),
+        (Location::ResponseBody, r.body),
+    ] {
+        if let Some((start, end)) = find_conn_string(bytes) {
+            out.push(info.issue(
+                "Database connection string in response",
+                match_evidence(loc, bytes, start, end),
+            ));
+            return;
+        }
+    }
+}
 
 fn secrets(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
     let r = &ex.response;
@@ -120,6 +176,41 @@ mod tests {
         assert!(
             https("HTTP/1.1 200 OK", "AKIA and ghp_ and sk_test_123")
                 .run("secret-in-response")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn connection_strings() {
+        // URI with embedded credentials: flagged, password redacted.
+        let i = https(
+            "HTTP/1.1 200 OK",
+            "db: mongodb://admin:s3cr3tpw@db.internal:27017/app",
+        )
+        .run("db-connection-string");
+        assert_eq!(i.len(), 1);
+        assert!(
+            !i[0].evidence.excerpt.contains("s3cr3tpw"),
+            "{}",
+            i[0].evidence.excerpt
+        );
+        assert_eq!(i[0].severity, Severity::High);
+        // ADO.NET key-value with a password.
+        let ado = https(
+            "HTTP/1.1 200 OK",
+            "Server=db;Initial Catalog=App;User Id=sa;Password=hunter2secret;",
+        )
+        .run("db-connection-string");
+        assert_eq!(ado.len(), 1);
+        assert!(
+            !ado[0].evidence.excerpt.contains("hunter2secret"),
+            "{}",
+            ado[0].evidence.excerpt
+        );
+        // A bare URL without credentials is not flagged.
+        assert!(
+            https("HTTP/1.1 200 OK", "see http://example.test/api")
+                .run("db-connection-string")
                 .is_empty()
         );
     }

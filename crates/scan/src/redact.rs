@@ -95,7 +95,10 @@ const JWT: &str = r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*
 /// session ids (by parameter name; the name is kept) and card numbers
 /// (Luhn-checked).
 const HASH: &str = r"\$(?:2[abxy]?|1|5|6|apr1|md5)\$[./A-Za-z0-9$]{8,}";
-const SESSION: &str = r"(?i)\b((?:jsessionid|phpsessid|aspsessionid[a-z]*|asp\.net_sessionid|sessionid|session_id|sessid|sid|cfid|cftoken|zenid)=)([^&;#?\s\x22'<>]{4,})";
+const SESSION: &str = r"(?i)\b((?:jsessionid|phpsessid|aspsessionid[a-z]*|asp\.net_sessionid|sessionid|session_id|sessid|sid|cfid|cftoken|zenid|password|passwd|pwd)\s*=\s*)([^&;#?\s\x22'<>]{4,})";
+/// Credentials embedded in a URI (`scheme://user:password@host`): keep the
+/// scheme, user and `@`, redact the password.
+const URI_CRED: &str = r"(?i)(://[^:@/\s]+:)([^@/\s]+)(@)";
 const CARD: &str = r"\b[0-9]{13,19}\b";
 
 struct Compiled {
@@ -105,6 +108,7 @@ struct Compiled {
     key_block: Regex,
     hash: Regex,
     session: Regex,
+    uri_cred: Regex,
     card: Regex,
 }
 
@@ -122,6 +126,7 @@ fn compiled() -> &'static Compiled {
         .expect("valid key pattern"),
         hash: Regex::new(&format!("(?-u){HASH}")).expect("valid hash pattern"),
         session: Regex::new(&format!("(?-u){SESSION}")).expect("valid session pattern"),
+        uri_cred: Regex::new(&format!("(?-u){URI_CRED}")).expect("valid uri-cred pattern"),
         card: Regex::new(&format!("(?-u){CARD}")).expect("valid card pattern"),
     })
 }
@@ -253,6 +258,18 @@ pub fn redact_secrets(text: &str) -> Cow<'_, str> {
             .into_owned();
         cur = Cow::Owned(String::from_utf8_lossy(&replaced).into_owned());
     }
+    if c.uri_cred.is_match(cur.as_bytes()) {
+        let replaced = c
+            .uri_cred
+            .replace_all(cur.as_bytes(), |caps: &regex::bytes::Captures<'_>| {
+                let mut out = caps[1].to_vec();
+                out.extend(redact_value(&String::from_utf8_lossy(&caps[2])).into_bytes());
+                out.extend_from_slice(&caps[3]);
+                out
+            })
+            .into_owned();
+        cur = Cow::Owned(String::from_utf8_lossy(&replaced).into_owned());
+    }
     if c.card.find_iter(cur.as_bytes()).any(|m| luhn(m.as_bytes())) {
         let replaced = c
             .card
@@ -323,6 +340,21 @@ mod tests {
         assert!(r.contains("card ...[redacted, 16 chars],"), "{r}");
         assert!(r.contains("order 4111111111111112"), "not Luhn-valid: {r}");
         assert!(r.contains("ts 1700000000"), "{r}");
+    }
+
+    #[test]
+    fn connection_string_credentials_are_redacted() {
+        // URI embedded credentials: scheme, user and @ kept, password hidden.
+        let uri = super::redact_secrets("mongodb://admin:s3cr3tpw@db.internal:27017/app");
+        assert!(!uri.contains("s3cr3tpw"), "{uri}");
+        assert!(
+            uri.contains("mongodb://admin:") && uri.contains("@db.internal"),
+            "{uri}"
+        );
+        // ADO.NET key-value password.
+        let ado = super::redact_secrets("Server=db;User Id=sa;Password=hunter2secret;");
+        assert!(!ado.contains("hunter2secret"), "{ado}");
+        assert!(ado.contains("Password="), "{ado}");
     }
 
     use super::*;
