@@ -92,9 +92,7 @@ impl DiscoverSpec {
             match Url::parse(s) {
                 Some(u) => urls.push(u),
                 None => {
-                    return Err(Error::invalid(format!(
-                        "not an absolute http(s) URL: {s}"
-                    )));
+                    return Err(Error::invalid(format!("not an absolute http(s) URL: {s}")));
                 }
             }
         }
@@ -209,7 +207,10 @@ impl DiscoverSpec {
         if let Some(o) = observed
             && (o.dirs.len() + o.files.len()) > 0
         {
-            what.push(format!("{} names seen on the host", o.dirs.len() + o.files.len()));
+            what.push(format!(
+                "{} names seen on the host",
+                o.dirs.len() + o.files.len()
+            ));
         }
         if self.routes {
             what.push("routes".into());
@@ -501,7 +502,10 @@ async fn run_discovery(
             .map(|r| r.head.clone())
             .unwrap_or_default();
         let location = header_value(&head, "location");
-        let retry_after = header_value(&head, "retry-after").trim().parse::<u64>().ok();
+        let retry_after = header_value(&head, "retry-after")
+            .trim()
+            .parse::<u64>()
+            .ok();
         let resp = if refused_here || status == 0 {
             no_response()
         } else {
@@ -540,7 +544,12 @@ async fn run_discovery(
             // Throttled: wait, then go on at half the rate.
             rate = (rate / 2.0).max(MIN_RATE);
             min_interval = Duration::from_secs_f64(1.0 / rate);
-            tracing::info!(job = id, wait_s = secs, rate, "discovery throttled; slowing down");
+            tracing::info!(
+                job = id,
+                wait_s = secs,
+                rate,
+                "discovery throttled; slowing down"
+            );
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
                 _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }

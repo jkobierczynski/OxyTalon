@@ -25,34 +25,69 @@ type Seen = Arc<Mutex<Vec<String>>>;
 fn site(target: &str, throttled: &mut bool) -> (u16, String, &'static str, String) {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     match path {
-        "/" => (200, String::new(), "text/html", "<html><a href=/index.php>shop</a></html>".into()),
+        "/" => (
+            200,
+            String::new(),
+            "text/html",
+            "<html><a href=/index.php>shop</a></html>".into(),
+        ),
         "/index.php" => (
             200,
             String::new(),
             "text/html",
             "<html><script src=\"/static/app.js\"></script>Welcome to the shop</html>".into(),
         ),
-        "/index.php.bak" => (200, String::new(), "application/octet-stream", "<?php $db_pass='x';".into()),
+        "/index.php.bak" => (
+            200,
+            String::new(),
+            "application/octet-stream",
+            "<?php $db_pass='x';".into(),
+        ),
         "/static/app.js" => (
             200,
             String::new(),
             "application/javascript",
             "fetch('/api/internal/report'); fetch(\"https://elsewhere.test/x\");".into(),
         ),
-        "/api/internal/report" => (200, String::new(), "application/json", "{\"rows\":[1,2,3]}".into()),
-        "/.env" => (200, String::new(), "text/plain", "APP_KEY=base64:abc\nDB_PASSWORD=hunter2".into()),
-        "/admin" => (301, "Location: /admin/\r\n".into(), "text/html", String::new()),
+        "/api/internal/report" => (
+            200,
+            String::new(),
+            "application/json",
+            "{\"rows\":[1,2,3]}".into(),
+        ),
+        "/.env" => (
+            200,
+            String::new(),
+            "text/plain",
+            "APP_KEY=base64:abc\nDB_PASSWORD=hunter2".into(),
+        ),
+        "/admin" => (
+            301,
+            "Location: /admin/\r\n".into(),
+            "text/html",
+            String::new(),
+        ),
         "/admin/" => (403, String::new(), "text/html", "<h1>Forbidden</h1>".into()),
         "/search.php" => {
             let q = query
                 .split('&')
                 .find_map(|p| p.strip_prefix("q="))
                 .unwrap_or("");
-            (200, String::new(), "text/html", format!("<h1>Search</h1><p>Results for {q}</p>"))
+            (
+                200,
+                String::new(),
+                "text/html",
+                format!("<h1>Search</h1><p>Results for {q}</p>"),
+            )
         }
         "/slow" if !*throttled => {
             *throttled = true;
-            (429, "Retry-After: 1\r\n".into(), "text/plain", "slow down".into())
+            (
+                429,
+                "Retry-After: 1\r\n".into(),
+                "text/plain",
+                "slow down".into(),
+            )
         }
         "/slow" => (200, String::new(), "text/plain", "ok now".into()),
         p if p.starts_with("/app/") => (
@@ -130,9 +165,19 @@ fn spec(port: u16) -> DiscoverSpec {
     DiscoverSpec {
         urls: vec![format!("http://127.0.0.1:{port}/")],
         lists: vec![List::Config, List::Backups],
-        words: ["admin", "index.php", "search.php", "static", "slow", "logout", "app", "app/a", "app/b.php"]
-            .map(String::from)
-            .to_vec(),
+        words: [
+            "admin",
+            "index.php",
+            "search.php",
+            "static",
+            "slow",
+            "logout",
+            "app",
+            "app/a",
+            "app/b.php",
+        ]
+        .map(String::from)
+        .to_vec(),
         extensions: vec!["php".into()],
         exclude: vec!["/logout".into()],
         rate: 1000.0,
@@ -147,7 +192,11 @@ async fn wait_done(engine: &Engine, id: i64) -> JobRecord {
         if !oxytalon_store::job_state_live(&j.state) {
             return j;
         }
-        assert!(start.elapsed() < Duration::from_secs(90), "discovery {id} still {}", j.state);
+        assert!(
+            start.elapsed() < Duration::from_secs(90),
+            "discovery {id} still {}",
+            j.state
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -164,7 +213,13 @@ async fn finds_what_exists_and_not_the_catch_all() {
     assert_eq!(done.state, "done", "{:?}", done.message);
 
     let results = engine
-        .job_results(job.id, ResultQuery { limit: 1000, ..Default::default() })
+        .job_results(
+            job.id,
+            ResultQuery {
+                limit: 1000,
+                ..Default::default()
+            },
+        )
         .unwrap()
         .results;
     let found: Vec<(String, String, String)> = results
@@ -173,7 +228,11 @@ async fn finds_what_exists_and_not_the_catch_all() {
             let x = r.extra.as_ref().unwrap();
             let url = x["url"].as_str().unwrap();
             let path = url.split_once(&format!(":{port}")).unwrap().1.to_string();
-            (path, x["kind"].as_str().unwrap().to_string(), x["class"].as_str().unwrap().to_string())
+            (
+                path,
+                x["kind"].as_str().unwrap().to_string(),
+                x["class"].as_str().unwrap().to_string(),
+            )
         })
         .collect();
     let has = |path: &str, kind: &str, class: &str| {
@@ -188,13 +247,17 @@ async fn finds_what_exists_and_not_the_catch_all() {
     assert!(has("/api/internal/report", "route", "found"), "{found:#?}");
     assert!(has("/slow", "word", "found"), "{found:#?}");
     assert!(
-        found.iter().any(|(p, k, c)| p.starts_with("/search.php?q=") && k == "param" && c == "reflected"),
+        found
+            .iter()
+            .any(|(p, k, c)| p.starts_with("/search.php?q=") && k == "param" && c == "reflected"),
         "{found:#?}"
     );
     // The catch-all under /app/ answered 200 to everything: /app/ is
     // there, but nothing in it is reported (nor app/a, app/b.php).
     assert!(
-        !found.iter().any(|(p, _, _)| p.starts_with("/app/") && p != "/app/"),
+        !found
+            .iter()
+            .any(|(p, _, _)| p.starts_with("/app/") && p != "/app/"),
         "{found:#?}"
     );
 
@@ -281,11 +344,26 @@ async fn bad_specs_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let engine = engine(dir.path(), port);
     for bad in [
-        DiscoverSpec { urls: vec!["not a url".into()], ..spec(port) },
-        DiscoverSpec { urls: Vec::new(), ..spec(port) },
-        DiscoverSpec { rate: 0.0, ..spec(port) },
-        DiscoverSpec { max_depth: 99, ..spec(port) },
-        DiscoverSpec { words: vec!["a\nb".into()], ..spec(port) },
+        DiscoverSpec {
+            urls: vec!["not a url".into()],
+            ..spec(port)
+        },
+        DiscoverSpec {
+            urls: Vec::new(),
+            ..spec(port)
+        },
+        DiscoverSpec {
+            rate: 0.0,
+            ..spec(port)
+        },
+        DiscoverSpec {
+            max_depth: 99,
+            ..spec(port)
+        },
+        DiscoverSpec {
+            words: vec!["a\nb".into()],
+            ..spec(port)
+        },
     ] {
         assert!(engine.start_discovery(&me(), bad).is_err());
     }

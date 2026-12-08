@@ -42,7 +42,8 @@ pub const DEFAULT_MAX_DEPTH: u32 = 3;
 /// The deepest recursion allowed.
 pub const MAX_DEPTH: u32 = 16;
 /// Extensions tried with each file name by default.
-pub const DEFAULT_EXTENSIONS: [&str; 8] = ["php", "asp", "aspx", "jsp", "html", "js", "json", "txt"];
+pub const DEFAULT_EXTENSIONS: [&str; 8] =
+    ["php", "asp", "aspx", "jsp", "html", "js", "json", "txt"];
 /// Most custom words.
 pub const MAX_WORDS: usize = 100_000;
 /// Body bytes kept per hit for the lookalike groups.
@@ -246,10 +247,23 @@ struct Fingerprint {
 enum Purpose {
     Base,
     /// A candidate in directory `dir` of name class `class`.
-    Probe { dir: String, class: String, name: String },
-    Fingerprint { dir: String, class: String, name: String },
-    ParamControl { job: usize },
-    ParamBatch { job: usize, names: Vec<(String, String)> },
+    Probe {
+        dir: String,
+        class: String,
+        name: String,
+    },
+    Fingerprint {
+        dir: String,
+        class: String,
+        name: String,
+    },
+    ParamControl {
+        job: usize,
+    },
+    ParamBatch {
+        job: usize,
+        names: Vec<(String, String)>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -317,7 +331,11 @@ fn dir_of(path: &str) -> &str {
 fn norm_location(loc: &str, path: &str, name: &str) -> String {
     let mut l = loc.to_string();
     let rel = path.trim_start_matches('/');
-    for p in [rel.replace('/', "%2F"), rel.replace('/', "%2f"), rel.to_string()] {
+    for p in [
+        rel.replace('/', "%2F"),
+        rel.replace('/', "%2f"),
+        rel.to_string(),
+    ] {
         if p.len() >= 2 {
             l = l.replace(&p, "⟪path⟫");
         }
@@ -332,7 +350,11 @@ fn norm_location(loc: &str, path: &str, name: &str) -> String {
 /// The class of a name: which fingerprint judges it.
 fn class_of(name: &str) -> String {
     if let Some(inner) = name.strip_suffix('/') {
-        return if inner.contains('/') { "n/".into() } else { "/".into() };
+        return if inner.contains('/') {
+            "n/".into()
+        } else {
+            "/".into()
+        };
     }
     let nested = name.contains('/');
     let last = name.rsplit('/').next().unwrap_or(name);
@@ -364,7 +386,11 @@ fn name_of_class(class: &str, word: &str, word2: &str) -> String {
         "" => word.to_string(),
         ext => format!("{word}{ext}"),
     };
-    if nested { format!("{word2}/{leaf}") } else { leaf }
+    if nested {
+        format!("{word2}/{leaf}")
+    } else {
+        leaf
+    }
 }
 
 impl Discovery {
@@ -522,7 +548,13 @@ impl Discovery {
         if lists.contains(&List::Dirs) {
             dir_words.extend(List::Dirs.words().into_iter().map(|w| (w, Kind::Dir)));
         }
-        dir_words.extend(self.opts.observed.dirs.iter().map(|w| (w.clone(), Kind::Dir)));
+        dir_words.extend(
+            self.opts
+                .observed
+                .dirs
+                .iter()
+                .map(|w| (w.clone(), Kind::Dir)),
+        );
         dir_words.extend(self.opts.words.iter().map(|w| (w.clone(), Kind::Word)));
         for (w, k) in dir_words {
             if !w.contains('.') || k == Kind::Word {
@@ -536,7 +568,13 @@ impl Discovery {
         if lists.contains(&List::Files) {
             file_words.extend(List::Files.words().into_iter().map(|w| (w, Kind::File)));
         }
-        file_words.extend(self.opts.observed.files.iter().map(|w| (w.clone(), Kind::File)));
+        file_words.extend(
+            self.opts
+                .observed
+                .files
+                .iter()
+                .map(|w| (w.clone(), Kind::File)),
+        );
         file_words.extend(self.opts.words.iter().map(|w| (w.clone(), Kind::Word)));
         for (w, k) in file_words {
             let w = w.trim_matches('/');
@@ -683,7 +721,9 @@ impl Discovery {
                 self.report.fingerprints += 1;
                 let fp = resp.status.map(|status| Fingerprint {
                     status: Some(status),
-                    location: resp.location.map(|l| norm_location(l, &q.req.url.path, &name)),
+                    location: resp
+                        .location
+                        .map(|l| norm_location(l, &q.req.url.path, &name)),
                     body: self.masked(resp.body, &[&q.req.url.path, &name]),
                 });
                 self.fingerprints.insert((dir, class), fp);
@@ -705,7 +745,14 @@ impl Discovery {
         }
     }
 
-    fn judge(&mut self, req: &Request, resp: &Response<'_>, dir: &str, class: &str, name: &str) -> Outcome {
+    fn judge(
+        &mut self,
+        req: &Request,
+        resp: &Response<'_>,
+        dir: &str,
+        class: &str,
+        name: &str,
+    ) -> Outcome {
         let Some(status) = resp.status else {
             return Outcome::default();
         };
@@ -769,32 +816,58 @@ impl Discovery {
         }
     }
 
-    fn classify(&self, req: &Request, resp: &Response<'_>, status: u16, fp: Option<&Fingerprint>) -> (&'static str, String) {
+    fn classify(
+        &self,
+        req: &Request,
+        resp: &Response<'_>,
+        status: u16,
+        fp: Option<&Fingerprint>,
+    ) -> (&'static str, String) {
         let vs = match fp.and_then(|f| f.status) {
             Some(s) if s != status => format!(" (unknown names answer {s})"),
             Some(_) => " (unlike the answer to an unknown name)".to_string(),
             None => String::new(),
         };
         if is_redirect(status) {
-            let to_slash = resp.location.and_then(|l| req.url.resolve(l)).is_some_and(|u| {
-                u.path == format!("{}/", req.url.path.trim_end_matches('/')) && u.host == req.url.host
-            });
+            let to_slash = resp
+                .location
+                .and_then(|l| req.url.resolve(l))
+                .is_some_and(|u| {
+                    u.path == format!("{}/", req.url.path.trim_end_matches('/'))
+                        && u.host == req.url.host
+                });
             if to_slash {
-                return ("directory", format!("{status} to the same path with a slash{vs}"));
+                return (
+                    "directory",
+                    format!("{status} to the same path with a slash{vs}"),
+                );
             }
-            return ("redirect", format!("{status} to {}{vs}", resp.location.unwrap_or("?")));
+            return (
+                "redirect",
+                format!("{status} to {}{vs}", resp.location.unwrap_or("?")),
+            );
         }
         match status {
             200..=299 => ("found", format!("{status}{vs}")),
             401 => ("auth", format!("401: asks for credentials{vs}")),
             403 => ("forbidden", format!("403: exists but forbidden{vs}")),
             405 => ("method", format!("405: exists, GET not allowed{vs}")),
-            500..=599 => ("server_error", format!("{status}: the server failed on it{vs}")),
+            500..=599 => (
+                "server_error",
+                format!("{status}: the server failed on it{vs}"),
+            ),
             s => ("status", format!("{s}{vs}")),
         }
     }
 
-    fn add_hit(&mut self, req: &Request, resp: &Response<'_>, status: u16, class: &str, reason: String) -> Option<Hit> {
+    fn add_hit(
+        &mut self,
+        req: &Request,
+        resp: &Response<'_>,
+        status: u16,
+        class: &str,
+        reason: String,
+    ) -> Option<Hit> {
         if self.hits.len() >= MAX_HITS {
             return None;
         }
@@ -812,7 +885,8 @@ impl Discovery {
             content_type: resp.content_type.to_string(),
         };
         self.hits.push(hit.clone());
-        self.bodies.push(resp.body[..resp.body.len().min(HIT_BODY)].to_vec());
+        self.bodies
+            .push(resp.body[..resp.body.len().min(HIT_BODY)].to_vec());
         self.report.hits = self.hits.len();
         Some(hit)
     }
@@ -841,7 +915,12 @@ impl Discovery {
                 }
             }
         }
-        if !last.is_empty() && last.contains('.') && !is_static && req.kind != Kind::Backup && self.opts.lists.contains(&List::Backups) {
+        if !last.is_empty()
+            && last.contains('.')
+            && !is_static
+            && req.kind != Kind::Backup
+            && self.opts.lists.contains(&List::Backups)
+        {
             let mut dir = url.clone();
             dir.path = dir_of(&url.path).to_string();
             dir.query.clear();
@@ -918,7 +997,8 @@ impl Discovery {
                 return Some(self.param_request(url, n, depth, Purpose::ParamControl { job }));
             }
             if !j.started {
-                let alike = Self::alike(&j.controls[0].1, &j.controls[1].1) && j.controls[0].0 == j.controls[1].0;
+                let alike = Self::alike(&j.controls[0].1, &j.controls[1].1)
+                    && j.controls[0].0 == j.controls[1].0;
                 let jm = &mut self.params[job];
                 jm.started = true;
                 if !alike || jm.controls[0].0.is_none() {
@@ -945,7 +1025,12 @@ impl Discovery {
             };
             let depth = self.params[job].depth;
             self.params[job].spent += 1;
-            return Some(self.param_request(url, label, depth, Purpose::ParamBatch { job, names: pairs }));
+            return Some(self.param_request(
+                url,
+                label,
+                depth,
+                Purpose::ParamBatch { job, names: pairs },
+            ));
         }
         None
     }
@@ -966,7 +1051,13 @@ impl Discovery {
         }
     }
 
-    fn judge_params(&mut self, req: &Request, resp: &Response<'_>, job: usize, names: Vec<(String, String)>) -> Outcome {
+    fn judge_params(
+        &mut self,
+        req: &Request,
+        resp: &Response<'_>,
+        job: usize,
+        names: Vec<(String, String)>,
+    ) -> Outcome {
         let Some(status) = resp.status else {
             return Outcome::default();
         };
@@ -977,9 +1068,19 @@ impl Discovery {
             if body.contains(v.as_str()) && self.params[job].found.insert(n.clone()) {
                 let mut u = self.params[job].url.clone();
                 u = Self::with_params(&u, &[(n.clone(), v.clone())]);
-                let r = Request { url: u, label: n.clone(), ..req.clone() };
+                let r = Request {
+                    url: u,
+                    label: n.clone(),
+                    ..req.clone()
+                };
                 self.report.params += 1;
-                if let Some(h) = self.add_hit(&r, resp, status, "reflected", format!("the value of {n} is reflected in the response")) {
+                if let Some(h) = self.add_hit(
+                    &r,
+                    resp,
+                    status,
+                    "reflected",
+                    format!("the value of {n} is reflected in the response"),
+                ) {
                     outcome.hit.get_or_insert(h);
                 }
             }
@@ -994,11 +1095,17 @@ impl Discovery {
                 if self.params[job].found.insert(n.clone()) {
                     self.report.params += 1;
                     let why = if c_status != Some(status) {
-                        format!("{n} changes the status from {} to {status}", c_status.unwrap_or(0))
+                        format!(
+                            "{n} changes the status from {} to {status}",
+                            c_status.unwrap_or(0)
+                        )
                     } else {
                         format!("{n} changes the response body")
                     };
-                    let r = Request { label: n.clone(), ..req.clone() };
+                    let r = Request {
+                        label: n.clone(),
+                        ..req.clone()
+                    };
                     if let Some(h) = self.add_hit(&r, resp, status, "changes_response", why) {
                         outcome.hit.get_or_insert(h);
                     }
@@ -1040,7 +1147,8 @@ impl Discovery {
         if self.hits.len() < 2 {
             return Vec::new();
         }
-        let comparer = Comparer::new(oxytalon_compare::Options::default()).expect("default options");
+        let comparer =
+            Comparer::new(oxytalon_compare::Options::default()).expect("default options");
         let items: Vec<oxytalon_compare::ClusterItem<'_>> = self
             .hits
             .iter()

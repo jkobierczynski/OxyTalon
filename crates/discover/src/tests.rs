@@ -95,7 +95,10 @@ fn finds_files_and_directories_and_recurses() {
         ]
     );
     // Searched /admin/ and /admin/secret/ in turn.
-    assert!(sent.iter().any(|r| r.url.target() == "/admin/secret/login.php"));
+    assert!(
+        sent.iter()
+            .any(|r| r.url.target() == "/admin/secret/login.php")
+    );
     assert_eq!(d.report().directories, 2);
     let r = d.report();
     assert_eq!(r.requests, sent.len());
@@ -110,7 +113,11 @@ fn depth_limits_recursion() {
     // Every a/ exists: /a/, /a/a/, /a/a/a/ …
     let site = |u: &Url| {
         let t = u.target();
-        if t.trim_start_matches('/').split('/').filter(|s| !s.is_empty()).all(|s| s == "a") {
+        if t.trim_start_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .all(|s| s == "a")
+        {
             page(200, "text/html", &format!("dir {t}"))
         } else {
             page(404, "text/html", "nope")
@@ -131,7 +138,11 @@ fn catch_all_answers_are_not_reported() {
     let site = |u: &Url| {
         n.set(n.get() + 1);
         if u.target() == "/real.php" {
-            return page(200, "text/html", "<h1>Real report</h1><table>rows of data here</table>");
+            return page(
+                200,
+                "text/html",
+                "<h1>Real report</h1><table>rows of data here</table>",
+            );
         }
         page(
             200,
@@ -164,7 +175,11 @@ fn redirect_everything_is_not_reported() {
     let f = found(&d);
     assert!(f.contains(&("/panel/".into(), "found".into())), "{f:?}");
     assert!(!f.iter().any(|(_, c)| c == "redirect"), "{f:?}");
-    assert!(!f.iter().any(|(p, _)| p.starts_with("/admin") || p.starts_with("/about")), "{f:?}");
+    assert!(
+        !f.iter()
+            .any(|(p, _)| p.starts_with("/admin") || p.starts_with("/about")),
+        "{f:?}"
+    );
 }
 
 #[test]
@@ -183,7 +198,12 @@ fn config_files_backups_and_observed_names() {
     };
     run(&mut d, site);
     let f = found(&d);
-    for want in ["/shop/.env", "/shop/.git/HEAD", "/shop/view.php.bak", "/shop/view.php~"] {
+    for want in [
+        "/shop/.env",
+        "/shop/.git/HEAD",
+        "/shop/view.php.bak",
+        "/shop/view.php~",
+    ] {
         assert!(f.iter().any(|(p, _)| p == want), "{want}: {f:?}");
     }
     let kinds: HashMap<String, Kind> = d
@@ -212,8 +232,15 @@ fn routes_in_responses_are_tried() {
     };
     run(&mut d, site);
     let f = found(&d);
-    assert!(f.contains(&("/api/internal/report".into(), "found".into())), "{f:?}");
-    let route = d.hits().iter().find(|h| h.url.ends_with("/report")).unwrap();
+    assert!(
+        f.contains(&("/api/internal/report".into(), "found".into())),
+        "{f:?}"
+    );
+    let route = d
+        .hits()
+        .iter()
+        .find(|h| h.url.ends_with("/report"))
+        .unwrap();
     assert_eq!(route.kind, Kind::Route);
     assert!(d.report().routes >= 2);
 }
@@ -237,7 +264,9 @@ fn parameters_by_reflection_and_by_change() {
             body.push_str(&format!("<p>Results for {v}</p>"));
         }
         if q.contains_key("debug") {
-            body.push_str("<pre>debug: sql=SELECT * FROM items; time=3ms; cache=miss; user=guest</pre>");
+            body.push_str(
+                "<pre>debug: sql=SELECT * FROM items; time=3ms; cache=miss; user=guest</pre>",
+            );
         }
         page(200, "text/html", &body)
     };
@@ -273,7 +302,9 @@ fn unstable_endpoints_are_not_probed_for_parameters() {
             return page(404, "text/html", "missing");
         }
         // A different story on every load.
-        let story: String = (0..30).map(|i| format!("w{} ", (n.get() * 7919 + i * 31) % 1000)).collect();
+        let story: String = (0..30)
+            .map(|i| format!("w{} ", (n.get() * 7919 + i * 31) % 1000))
+            .collect();
         page(200, "text/html", &story)
     };
     let sent = run(&mut d, site);
@@ -292,7 +323,13 @@ fn throttling_backs_off_and_retries() {
         let out = d.record(
             req.id,
             &Response {
-                status: Some(if busy { 429 } else if req.url.target() == "/x.php" { 200 } else { 404 }),
+                status: Some(if busy {
+                    429
+                } else if req.url.target() == "/x.php" {
+                    200
+                } else {
+                    404
+                }),
                 location: None,
                 content_type: "text/plain",
                 body: b"ok",
@@ -359,16 +396,27 @@ fn lookalike_hits_are_grouped_and_flagged() {
     // pageN answers the same "maintenance" page.
     let site = |u: &Url| {
         if u.path.starts_with("/page") && !u.path.ends_with('/') {
-            page(200, "text/html", "<h1>Down for maintenance</h1><p>Back soon.</p>")
+            page(
+                200,
+                "text/html",
+                "<h1>Down for maintenance</h1><p>Back soon.</p>",
+            )
         } else if u.path == "/" {
-            page(200, "text/html", "<h1>Home</h1><p>Welcome to the lab shop, enjoy.</p>")
+            page(
+                200,
+                "text/html",
+                "<h1>Home</h1><p>Welcome to the lab shop, enjoy.</p>",
+            )
         } else {
             page(404, "text/plain", "")
         }
     };
     run(&mut d, site);
     let groups = d.lookalikes();
-    let big = groups.iter().find(|g| g.members.len() == 12).expect("a group of 12");
+    let big = groups
+        .iter()
+        .find(|g| g.members.len() == 12)
+        .expect("a group of 12");
     assert!(big.likely_false_positive);
     assert_eq!(big.status, Some(200));
 }

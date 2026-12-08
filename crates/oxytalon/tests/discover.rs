@@ -46,7 +46,11 @@ async fn origin() -> u16 {
                         Ok(n) => got.extend_from_slice(&buf[..n]),
                     }
                 }
-                let line = String::from_utf8_lossy(&got).lines().next().unwrap_or("").to_string();
+                let line = String::from_utf8_lossy(&got)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
                 let target = line.split(' ').nth(1).unwrap_or("/").to_string();
                 let (status, body) = match target.as_str() {
                     "/admin/" => (403, "forbidden"),
@@ -131,7 +135,13 @@ async fn discover_from_the_cli() {
     let (code, v) = run(&["--dry-run"]).await;
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["state"], "preview", "{v}");
-    assert!(v["data"]["message"].as_str().unwrap().contains("config, 2 custom words"), "{v}");
+    assert!(
+        v["data"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("config, 2 custom words"),
+        "{v}"
+    );
 
     let (code, _) = run(&["--list", "nope"]).await;
     assert_ne!(code, 0, "an unknown list is refused");
@@ -151,7 +161,11 @@ async fn discover_from_the_cli() {
         .map(|r| {
             let e: serde_json::Value =
                 serde_json::from_str(r["extra_json"].as_str().unwrap()).unwrap();
-            format!("{} {}", e["url"].as_str().unwrap(), e["class"].as_str().unwrap())
+            format!(
+                "{} {}",
+                e["url"].as_str().unwrap(),
+                e["class"].as_str().unwrap()
+            )
         })
         .collect();
     assert_eq!(

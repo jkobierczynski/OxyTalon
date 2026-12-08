@@ -188,12 +188,21 @@ mod tests {
     #[test]
     fn backups_of_a_file() {
         let b = backup_names("index.php");
-        for want in ["index.php.bak", "index.php~", ".index.php.swp", "index.bak", "index_old.php"] {
+        for want in [
+            "index.php.bak",
+            "index.php~",
+            ".index.php.swp",
+            "index.bak",
+            "index_old.php",
+        ] {
             assert!(b.contains(&want.to_string()), "{want}: {b:?}");
         }
         let b = backup_names("README");
         assert!(b.contains(&"README.bak".to_string()));
-        assert!(b.iter().all(|n| !n.contains("{") && !n.ends_with('.')), "{b:?}");
+        assert!(
+            b.iter().all(|n| !n.contains("{") && !n.ends_with('.')),
+            "{b:?}"
+        );
     }
 
     #[test]

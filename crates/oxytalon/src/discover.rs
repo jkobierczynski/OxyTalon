@@ -197,7 +197,10 @@ async fn wait(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
         }
         if tty {
             let found = summary(&j)["hits"].as_u64().unwrap_or(0);
-            eprint!("\rdiscover {id} {}: {} sent, {found} found   ", j.state, j.sent);
+            eprint!(
+                "\rdiscover {id} {}: {} sent, {found} found   ",
+                j.state, j.sent
+            );
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     }

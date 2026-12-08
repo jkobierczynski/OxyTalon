@@ -9,8 +9,8 @@ pub const MAX_PER_BODY: usize = 200;
 
 /// Extensions of files that are not endpoints.
 const STATIC: [&str; 20] = [
-    "png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "bmp", "css", "woff", "woff2", "ttf",
-    "eot", "otf", "map", "mp4", "mp3", "webm", "avif", "pdf",
+    "png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "bmp", "css", "woff", "woff2", "ttf", "eot",
+    "otf", "map", "mp4", "mp3", "webm", "avif", "pdf",
 ];
 
 /// Same-host URLs of the routes quoted in `body`, fetched from `from`.
@@ -62,8 +62,11 @@ fn route(from: &Url, s: &str) -> Option<Url> {
         return None;
     } else if s.starts_with('/') || s.starts_with("./") || s.starts_with("../") {
         s.to_string()
-    } else if lower.starts_with("api/") || lower.starts_with("rest/") || lower.starts_with("v1/")
-        || lower.starts_with("v2/") || lower.starts_with("graphql")
+    } else if lower.starts_with("api/")
+        || lower.starts_with("rest/")
+        || lower.starts_with("v1/")
+        || lower.starts_with("v2/")
+        || lower.starts_with("graphql")
     {
         format!("/{s}")
     } else {
