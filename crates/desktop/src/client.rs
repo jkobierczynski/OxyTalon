@@ -234,22 +234,34 @@ pub enum FlowPurpose {
     JobResult,
 }
 
-/// What to do with a whole flow (`Backend::flow_export`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FlowExport {
+/// What to put on the clipboard for flows (`Backend::flow_copy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyAs {
     /// A bash curl command that sends the request again.
     Curl,
-    /// The raw request or response, as text, to the clipboard.
-    CopyRequest,
-    CopyResponse,
-    /// Write the raw bytes (request, response, or both one after the
-    /// other) to a file on this machine.
-    Save {
-        path: PathBuf,
-        request: bool,
-        response: bool,
-    },
+    /// A Python `requests` script.
+    Python,
+    /// A PowerShell `Invoke-WebRequest` command.
+    PowerShell,
+    /// The raw request or response, as text.
+    Request,
+    Response,
 }
+
+impl CopyAs {
+    pub fn label(self) -> &'static str {
+        match self {
+            CopyAs::Curl => "a curl command",
+            CopyAs::Python => "Python requests",
+            CopyAs::PowerShell => "PowerShell",
+            CopyAs::Request => "the raw request",
+            CopyAs::Response => "the raw response",
+        }
+    }
+}
+
+/// Most flows one copy reads.
+pub const MAX_COPY_FLOWS: usize = 50;
 
 /// A flow with its heads and bodies whole, as captured.
 #[derive(Debug, Clone, Default)]
@@ -959,6 +971,7 @@ impl Backend {
                     limit: req.limit,
                     after_id: req.after_id,
                     oldest_first: req.oldest_first,
+                    headers: req.headers.clone(),
                 })
                 .await;
             Ok(match r {
@@ -1364,54 +1377,75 @@ impl Backend {
         });
     }
 
-    /// Read a flow whole and copy it as curl or raw text, or save its raw
-    /// bytes to a file.
-    pub fn flow_export(&self, id: i64, what: FlowExport) {
+    /// Read flows whole and copy them, one after the other, as `how`.
+    pub fn flow_copy(&self, ids: Vec<i64>, how: CopyAs) {
         self.call("GetFlow", move |mut c| async move {
-            let w = whole_flow(&mut c, id, what == FlowExport::Curl).await?;
-            let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-            let joined = |(h, b): &(Vec<u8>, Vec<u8>)| [h.as_slice(), b].concat();
-            let response = || {
-                w.response
-                    .as_ref()
-                    .ok_or_else(|| ApiError::local(format!("flow {id} has no response")))
+            if ids.len() > MAX_COPY_FLOWS {
+                return Err(ApiError::local(format!(
+                    "copy at most {MAX_COPY_FLOWS} flows at a time"
+                )));
+            }
+            let decoded = matches!(how, CopyAs::Curl | CopyAs::Python | CopyAs::PowerShell);
+            let mut parts = Vec::new();
+            for &id in &ids {
+                let w = whole_flow(&mut c, id, decoded).await?;
+                let joined = |(h, b): &(Vec<u8>, Vec<u8>)| {
+                    String::from_utf8_lossy(&[h.as_slice(), b].concat()).into_owned()
+                };
+                parts.push(match how {
+                    CopyAs::Curl => crate::export::curl_command(&w),
+                    CopyAs::Python => crate::export::python_requests(&w),
+                    CopyAs::PowerShell => crate::export::powershell(&w),
+                    CopyAs::Request => joined(&w.request),
+                    CopyAs::Response => match &w.response {
+                        Some(r) => joined(r),
+                        // Several flows: skip the ones without a response.
+                        None if ids.len() > 1 => continue,
+                        None => return Err(ApiError::local(format!("flow {id} has no response"))),
+                    },
+                });
+            }
+            let what = match ids.as_slice() {
+                [id] => format!("copied #{id} as {}", how.label()),
+                _ => format!("copied {} flows as {}", parts.len(), how.label()),
             };
-            Ok(match what {
-                FlowExport::Curl => Reply::Copy(
-                    crate::export::curl_command(&w),
-                    format!("copied #{id} as a curl command"),
-                ),
-                FlowExport::CopyRequest => Reply::Copy(
-                    text(&joined(&w.request)),
-                    format!("copied the request of #{id}"),
-                ),
-                FlowExport::CopyResponse => Reply::Copy(
-                    text(&joined(response()?)),
-                    format!("copied the response of #{id}"),
-                ),
-                FlowExport::Save {
-                    path,
-                    request,
-                    response: with_response,
-                } => {
-                    let mut bytes = Vec::new();
-                    if request {
-                        bytes = joined(&w.request);
-                    }
-                    if with_response {
-                        if request {
-                            bytes.extend_from_slice(b"\r\n");
-                        }
-                        bytes.extend_from_slice(&joined(response()?));
-                    }
-                    let (p, n) = (path.clone(), bytes.len());
-                    tokio::task::spawn_blocking(move || std::fs::write(&p, bytes))
-                        .await
-                        .map_err(|e| ApiError::local(e.to_string()))?
-                        .map_err(|e| ApiError::local(format!("{}: {e}", path.display())))?;
-                    Reply::Info(format!("saved #{id} ({n} bytes) to {}", path.display()))
+            let sep = match how {
+                CopyAs::Request | CopyAs::Response => "\r\n\r\n",
+                _ => "\n\n",
+            };
+            Ok(Reply::Copy(parts.join(sep), what))
+        })
+    }
+
+    /// Write a flow's raw bytes (request, response, or both one after the
+    /// other) to a file on this machine.
+    pub fn flow_save(&self, id: i64, path: PathBuf, request: bool, response: bool) {
+        self.call("GetFlow", move |mut c| async move {
+            let w = whole_flow(&mut c, id, false).await?;
+            let joined = |(h, b): &(Vec<u8>, Vec<u8>)| [h.as_slice(), b].concat();
+            let mut bytes = Vec::new();
+            if request {
+                bytes = joined(&w.request);
+            }
+            if response {
+                let r = w
+                    .response
+                    .as_ref()
+                    .ok_or_else(|| ApiError::local(format!("flow {id} has no response")))?;
+                if request {
+                    bytes.extend_from_slice(b"\r\n");
                 }
-            })
+                bytes.extend_from_slice(&joined(r));
+            }
+            let (p, n) = (path.clone(), bytes.len());
+            tokio::task::spawn_blocking(move || std::fs::write(&p, bytes))
+                .await
+                .map_err(|e| ApiError::local(e.to_string()))?
+                .map_err(|e| ApiError::local(format!("{}: {e}", path.display())))?;
+            Ok(Reply::Info(format!(
+                "saved #{id} ({n} bytes) to {}",
+                path.display()
+            )))
         });
     }
 
@@ -2415,6 +2449,7 @@ impl Backend {
                     limit: 100,
                     after_id: None,
                     oldest_first: false,
+                    headers: Vec::new(),
                 })
                 .await?
                 .into_inner()

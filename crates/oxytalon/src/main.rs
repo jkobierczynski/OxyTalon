@@ -789,6 +789,10 @@ enum FlowsCmd {
         /// Oldest first.
         #[arg(long)]
         oldest_first: bool,
+        /// Also show this header's value per flow: NAME or resp:NAME for a
+        /// response header, req:NAME for a request header. Repeatable (8).
+        #[arg(long = "header", value_name = "NAME")]
+        headers: Vec<String>,
     },
     /// Show one flow. Heads and bodies are cut at --max-bytes.
     Show {
@@ -1608,6 +1612,7 @@ waiting for the browser to exit..."
             limit,
             after,
             oldest_first,
+            headers,
         }) => {
             let mut c = client().await?;
             let r = c
@@ -1616,6 +1621,7 @@ waiting for the browser to exit..."
                     limit,
                     after_id: after,
                     oldest_first,
+                    headers,
                 })
                 .await
                 .map_err(st)?
@@ -3702,6 +3708,9 @@ fn human_flows(r: &pb::QueryFlowsReply) -> String {
         }
         if let Some(t) = &f.comment {
             line.push_str(&format!("  // {}", clip(t, 60)));
+        }
+        for (k, v) in &f.headers {
+            line.push_str(&format!("  {k}: {}", clip(v, 60)));
         }
     }
     if let Some(next) = r.next_after_id {

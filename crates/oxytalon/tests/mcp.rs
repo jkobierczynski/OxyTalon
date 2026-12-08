@@ -454,6 +454,9 @@ async fn an_agent_works_under_supervision() {
         let q2 = m.ok("flows_query", json!({ "query": "highlight:green" }));
         assert_eq!((q2["count"].as_u64(), q2["flows"][0]["comment"].as_str()), (Some(1), Some("agent: login form")), "{q2}");
         assert_eq!(m.err("flows_mark", json!({ "ids": [id] }))["code"], "invalid_argument");
+        let q3 = m.ok("flows_query", json!({ "query": "highlight:green", "headers": ["req:Host", "X-None"] }));
+        assert!(q3["flows"][0]["headers"]["req:Host"].as_str().is_some(), "{q3}");
+        assert!(q3["flows"][0]["headers"].get("X-None").is_none(), "{q3}");
         // The site map: read-only, hosts then paths, each with its query.
         assert_eq!(ann("sitemap")["readOnlyHint"], true);
         let sm = m.ok("sitemap", json!({}));

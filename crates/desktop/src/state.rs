@@ -26,6 +26,8 @@ pub struct PageRequest {
     /// Fetches flows newer than the newest row (live updates), always
     /// oldest first, as opposed to the next page of the listing.
     pub newer: bool,
+    /// Header values to list with each row (header columns).
+    pub headers: Vec<String>,
 }
 
 /// The history table: rows loaded so far, in display order.
@@ -59,6 +61,8 @@ pub struct History {
     max_id: Option<i64>,
     /// Rows per page; 0 means [`PAGE`].
     pub page_size: u32,
+    /// Header values each row carries (the History's header columns).
+    pub headers: Vec<String>,
     /// Rows live updates added since [`take_live_added`](Self::take_live_added).
     live_added: usize,
 }
@@ -72,6 +76,7 @@ impl History {
             oldest_first,
             generation: self.generation + 1,
             page_size: self.page_size,
+            headers: std::mem::take(&mut self.headers),
             ..Default::default()
         };
     }
@@ -128,6 +133,7 @@ impl History {
                 (false, n) => n,
             },
             newer,
+            headers: self.headers.clone(),
         }
     }
 

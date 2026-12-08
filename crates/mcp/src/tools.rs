@@ -143,7 +143,8 @@ fn base_tools() -> Vec<Tool> {
                     "query": { "type": "string", "description": "Flow query; empty matches all." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": render::MAX_FLOWS, "description": "Rows (default 20, max 100)." },
                     "after_id": { "type": "integer", "description": "Continue after this id (next_after_id of the previous page)." },
-                    "oldest_first": { "type": "boolean" }
+                    "oldest_first": { "type": "boolean" },
+                    "headers": { "type": "array", "items": { "type": "string" }, "maxItems": 8, "description": "Also show these headers' values per row: NAME or resp:NAME (response), req:NAME (request)." }
                 }),
                 &[],
             ),
@@ -773,6 +774,14 @@ fn flow_row(f: &pb::FlowSummary) -> Value {
     if let Some(c) = &f.comment {
         v["comment"] = json!(clip(c, MAX_FIELD));
     }
+    if !f.headers.is_empty() {
+        let h: serde_json::Map<String, Value> = f
+            .headers
+            .iter()
+            .map(|(k, val)| (k.clone(), json!(clip(val, MAX_FIELD))))
+            .collect();
+        v["headers"] = Value::Object(h);
+    }
     v
 }
 
@@ -1071,6 +1080,7 @@ async fn flows_query(ctx: &Ctx, a: &Args<'_>) -> R {
             limit,
             after_id: a.int("after_id")?,
             oldest_first: a.flag("oldest_first")?,
+            headers: a.strs("headers")?,
         }))
         .await?
         .into_inner();

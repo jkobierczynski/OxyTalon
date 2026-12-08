@@ -207,6 +207,28 @@ async fn flows_end_to_end() {
             !out.status.success(),
             "a mark needs --highlight or --comment"
         );
+        // Header columns: request and response header values per row.
+        let (code, v) = oxy(
+            p,
+            &[
+                "flows",
+                "query",
+                "id=2",
+                "--header",
+                "req:host",
+                "--header",
+                "X-Missing",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        let h = &v["data"]["flows"][0]["headers"];
+        assert!(h["req:host"].as_str().is_some_and(|s| !s.is_empty()), "{v}");
+        assert!(h.get("X-Missing").is_none(), "{v}");
+        let (code, v) = oxy(p, &["flows", "query", "--header", "bad name"]);
+        assert_eq!(
+            (code, v["error"]["code"].as_str()),
+            (2, Some("invalid_argument"))
+        );
 
         // The site map: hosts, then paths, parents before children.
         let (code, v) = oxy(p, &["sitemap"]);

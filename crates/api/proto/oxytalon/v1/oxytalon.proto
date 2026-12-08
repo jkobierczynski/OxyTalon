@@ -1600,6 +1600,10 @@ message QueryFlowsRequest {
   optional int64 after_id = 3;
   // Oldest first instead of newest first.
   bool oldest_first = 4;
+  // Also return these headers' values (FlowSummary.headers): NAME or
+  // resp:NAME for a response header, req:NAME for a request header. At
+  // most 8.
+  repeated string headers = 5;
 }
 message QueryFlowsReply {
   repeated FlowSummary flows = 1;
@@ -1651,6 +1655,9 @@ message FlowSummary {
   // Set with MarkFlows: a colour name or #rrggbb, and a comment.
   optional string highlight = 30;
   optional string comment = 31;
+  // The headers QueryFlowsRequest.headers asked for, by the name as asked;
+  // repeated headers joined with ", ". Absent headers are left out.
+  map<string, string> headers = 32;
 }
 
 message MarkFlowsRequest {

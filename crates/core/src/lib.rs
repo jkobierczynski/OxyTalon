@@ -39,7 +39,9 @@ pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};
 pub use oxytalon_http::DecodeInfo;
 pub use oxytalon_scan::report::Format as ReportFormat;
 pub use oxytalon_store::ReindexProgress;
-pub use oxytalon_store::{COMMENT_MAX, FlowMark, MARK_MAX, flow_highlight};
+pub use oxytalon_store::{
+    COMMENT_MAX, FlowMark, MARK_MAX, MAX_HEADER_COLUMNS, check_header_names, flow_highlight,
+};
 pub use oxytalon_store::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, Occurrence,
 };
@@ -710,18 +712,32 @@ impl Engine {
         after: Option<i64>,
         oldest_first: bool,
     ) -> Result<FlowPage, Error> {
+        self.query_flows_with_headers(query, limit, after, oldest_first, &[])
+    }
+
+    /// [`query_flows`](Self::query_flows), each row with the values of the
+    /// headers `headers` names (`Server`, `req:Authorization`).
+    pub fn query_flows_with_headers(
+        &self,
+        query: &str,
+        limit: usize,
+        after: Option<i64>,
+        oldest_first: bool,
+        headers: &[String],
+    ) -> Result<FlowPage, Error> {
         let q = parse_query(query)?;
         let limit = match limit {
             0 => DEFAULT_FLOW_LIMIT,
             n => n.min(MAX_FLOW_LIMIT),
         };
-        let flows = self.reader().query(
+        let flows = self.reader().query_with_headers(
             &q,
             oxytalon_store::Page {
                 after,
                 limit,
                 oldest_first,
             },
+            headers,
         )?;
         let next_after = (flows.len() == limit)
             .then(|| flows.last().map(|f| f.id))
