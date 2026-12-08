@@ -330,9 +330,17 @@ async fn an_agent_run_waits_for_approval_and_respects_the_kill_switch() {
         panic!("held for approval");
     };
     assert_eq!(a.cost, 1);
-    assert!(a.summary.contains("run workflow \"jwt-none\" on flow"), "{}", a.summary);
+    assert!(
+        a.summary.contains("run workflow \"jwt-none\" on flow"),
+        "{}",
+        a.summary
+    );
     assert!(a.request.is_some(), "the input request is shown");
-    assert_eq!(seen.load(Ordering::SeqCst), 0, "nothing sent before approval");
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        0,
+        "nothing sent before approval"
+    );
 
     // The saved workflow changes; the approved run is the one approved.
     let mut changed = def.clone();
@@ -347,7 +355,12 @@ async fn an_agent_run_waits_for_approval_and_respects_the_kill_switch() {
 
     // Saving and deleting are changes an agent must ask for too.
     let Performed::Pending(_) = e
-        .perform(&bot(), Action::WorkflowDelete { name: "jwt-none".into() })
+        .perform(
+            &bot(),
+            Action::WorkflowDelete {
+                name: "jwt-none".into(),
+            },
+        )
         .await
         .unwrap()
     else {

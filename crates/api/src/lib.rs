@@ -1947,8 +1947,9 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::WorkflowSaveRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let def = oxytalon_workflow::Workflow::from_json(req.into_inner().definition_json.as_bytes())
-            .map_err(to_status)?;
+        let def =
+            oxytalon_workflow::Workflow::from_json(req.into_inner().definition_json.as_bytes())
+                .map_err(to_status)?;
         Ok(json_reply(&serde_json::json!({
             "ok": true,
             "name": def.name,
@@ -1963,9 +1964,13 @@ impl OxyTalon for Service {
         req: Request<pb::WorkflowSaveRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
         let actor = self.actor(&req);
-        let def = oxytalon_workflow::Workflow::from_json(req.into_inner().definition_json.as_bytes())
-            .map_err(to_status)?;
-        match self.perform(&actor, Action::WorkflowSave(Box::new(def))).await? {
+        let def =
+            oxytalon_workflow::Workflow::from_json(req.into_inner().definition_json.as_bytes())
+                .map_err(to_status)?;
+        match self
+            .perform(&actor, Action::WorkflowSave(Box::new(def)))
+            .await?
+        {
             Outcome::Workflow(w) => Ok(json_reply(&w)),
             o => Err(unexpected(o)),
         }
@@ -1977,7 +1982,10 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
         let actor = self.actor(&req);
         let name = req.into_inner().name;
-        match self.perform(&actor, Action::WorkflowDelete { name }).await? {
+        match self
+            .perform(&actor, Action::WorkflowDelete { name })
+            .await?
+        {
             Outcome::WorkflowDeleted(w) => Ok(json_reply(&w)),
             o => Err(unexpected(o)),
         }
@@ -2002,7 +2010,10 @@ impl OxyTalon for Service {
             let run = engine.run_workflow(&actor, spec).await.map_err(to_status)?;
             return Ok(json_reply(&run));
         }
-        match self.perform(&actor, Action::WorkflowRun(Box::new(spec))).await? {
+        match self
+            .perform(&actor, Action::WorkflowRun(Box::new(spec)))
+            .await?
+        {
             Outcome::WorkflowRan(r) => Ok(json_reply(&r)),
             o => Err(unexpected(o)),
         }

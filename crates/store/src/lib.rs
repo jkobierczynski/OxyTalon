@@ -28,13 +28,14 @@ pub mod rules;
 mod sessions;
 mod settings;
 pub mod sitemap;
-pub mod ws;
 mod workflows;
+pub mod ws;
 
 pub use blob::BlobStore;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, Occurrence,
-    Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_TEMPLATE, SOURCE_WORKFLOW,
+    Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_TEMPLATE,
+    SOURCE_WORKFLOW,
 };
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
@@ -73,8 +74,8 @@ pub use rules::{
     WsRuleDirection, WsRuleSpec,
 };
 pub use sessions::{SessionFlowLink, StoredProfile};
-pub use workflows::StoredWorkflow;
 pub use sitemap::{SiteMapPage, SiteMapQuery, SiteNode, StatusCounts};
+pub use workflows::StoredWorkflow;
 
 pub const DB_FILE: &str = "project.db";
 

@@ -130,7 +130,10 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
                     .into_inner(),
             )?;
             out.ok(&v, || {
-                format!("deleted workflow {}", v["name"].as_str().unwrap_or_default())
+                format!(
+                    "deleted workflow {}",
+                    v["name"].as_str().unwrap_or_default()
+                )
             });
         }
         WorkflowCmd::Run {
@@ -218,7 +221,10 @@ fn run_text(v: &Value) -> String {
         "workflow {}: {}{} ({} step(s) run)",
         v["workflow"].as_str().unwrap_or_default(),
         s["state"].as_str().unwrap_or_default(),
-        match (s["step"].as_str(), s["error"].as_str().or(s["reason"].as_str())) {
+        match (
+            s["step"].as_str(),
+            s["error"].as_str().or(s["reason"].as_str())
+        ) {
             (Some(step), Some(e)) => format!(" at {step}: {e}"),
             _ => String::new(),
         },
@@ -256,7 +262,10 @@ fn run_text(v: &Value) -> String {
         ));
     }
     for s in v["skipped_findings"].as_array().into_iter().flatten() {
-        t.push(format!("  finding not stored: {}", s.as_str().unwrap_or_default()));
+        t.push(format!(
+            "  finding not stored: {}",
+            s.as_str().unwrap_or_default()
+        ));
     }
     for l in r["log"].as_array().into_iter().flatten() {
         t.push(format!("  log {}", l.as_str().unwrap_or_default()));

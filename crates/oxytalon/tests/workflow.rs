@@ -174,7 +174,10 @@ async fn workflows_from_the_cli() {
             "--var",
             "path=/admin",
         ]);
-        assert_eq!(r["findings"][0]["check_id"], "workflow/debug-banner/banner", "{r}");
+        assert_eq!(
+            r["findings"][0]["check_id"], "workflow/debug-banner/banner",
+            "{r}"
+        );
         let f = ok(&["findings", "list", "--source", "workflow"]);
         let f = f["findings"].as_array().or(f.as_array()).unwrap().clone();
         assert_eq!(f.len(), 1, "{f:?}");
@@ -182,7 +185,13 @@ async fn workflows_from_the_cli() {
 
         // Unknown parameters fail the run, nothing is sent.
         let r = ok(&[
-            "workflow", "run", "debug-banner", "--url", &url, "--var", "nope=1",
+            "workflow",
+            "run",
+            "debug-banner",
+            "--url",
+            &url,
+            "--var",
+            "nope=1",
         ]);
         assert_eq!(r["report"]["status"]["state"], "failed", "{r}");
         assert_eq!(r["report"]["sends"].as_array().unwrap().len(), 0);

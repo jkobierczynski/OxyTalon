@@ -28,7 +28,7 @@ pub(crate) struct TimelineArgs {
     #[arg(long, value_name = "WHO")]
     origin: Option<String>,
     /// What sent a request (proxy, replay, fuzz, race, active, template,
-    /// crawl, sequencer, access, compare, websocket, macro, import), a
+    /// crawl, sequencer, access, compare, websocket, macro, import, workflow), a
     /// finding's source, a job's kind or an action's area.
     #[arg(long, value_name = "NAME")]
     component: Option<String>,

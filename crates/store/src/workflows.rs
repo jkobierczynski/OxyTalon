@@ -175,10 +175,7 @@ mod tests {
         assert_ne!(w2.sha256, w.sha256);
         assert_eq!(s.workflows().expect("list").len(), 1);
         s.delete_workflow(&who, "a").expect("delete");
-        assert_eq!(
-            s.workflow("a").expect_err("gone").code,
-            ErrorCode::NotFound
-        );
+        assert_eq!(s.workflow("a").expect_err("gone").code, ErrorCode::NotFound);
         let audit: Vec<String> = s
             .audit_entries(100)
             .expect("audit")

@@ -1,0 +1,113 @@
+# Workflows
+
+A workflow is a small graph of steps, stored as data, that extracts values, decodes and transforms them, branches, sends requests and raises findings. It is OxyTalon's no-code extension point: a check or a small tool that a tester writes as JSON instead of Rust or a plugin.
+
+Workflows run on demand against a flow (its request, response and target) or against a URL. Every request a workflow sends goes through the scope-checked connector and is recorded as a flow with component `workflow`. Its findings are stored with source `workflow` and check id `workflow/<name>/<check>`. Every run is audited (`workflow.run`).
+
+## Example
+
+```json
+{
+  "name": "jwt-none",
+  "description": "Replay the request with an unsigned JWT",
+  "max_sends": 1,
+  "steps": [
+    {"op": "extract", "from": "request", "header": "authorization",
+     "regex": "Bearer [^.]+\\.([^.]+)\\.", "into": "claims"},
+    {"op": "branch", "when": {"var": "claims", "exists": false}, "then": "end"},
+    {"op": "set", "var": "forged", "value": "eyJhbGciOiJub25lIn0.{{claims}}."},
+    {"op": "replace", "input": "{{request}}", "regex": "Bearer \\S+",
+     "with": "Bearer {{forged}}", "into": "attack"},
+    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"op": "finding", "if": {"var": "reply.status", "equals": "200"},
+     "check": "accepted", "title": "Unsigned JWT accepted at {{request.path}}",
+     "severity": "high", "evidence": "{{forged}}"},
+    {"id": "end", "op": "stop"}
+  ]
+}
+```
+
+```
+oxytalon workflow save jwt-none.json
+oxytalon workflow run jwt-none --flow 1234
+```
+
+## Definition
+
+| Key | Meaning |
+| --- | --- |
+| `name` | 1-64 of `A-Z a-z 0-9 _ -`, not only digits. |
+| `description` | Free text. |
+| `format` | `1` (the default). |
+| `max_sends` | Requests one run may send, 0-1000 (default 10). 0 means the workflow never sends. For an agent this is the run's cost against its budget. |
+| `params` | Parameters a caller sets with `--var name=value`, each with a default or `null` (must be given). |
+| `steps` | 1-100 steps. |
+
+Unknown keys are refused, so a typo is an error instead of a silently ignored setting.
+
+## Steps
+
+Steps run in order. Every step may have:
+
+- `id`: a name other steps jump to.
+- `if`: a condition; the step is skipped when it does not hold.
+- `next`: the id of the step to go to after this one.
+
+| `op` | Fields | Does |
+| --- | --- | --- |
+| `set` | `var`, `value` | Sets a variable from a template. |
+| `extract` | `from`, `into`, one of `header`, `cookie`, `json`, `form`, `meta`, or `regex` (with `group` and `part`: `all`, `head` or `body`) | Pulls a value out of the message held in `from`. `regex` can also narrow a header, cookie, JSON or form value. Nothing found leaves `into` unset. `cookie` reads `Set-Cookie` in a response, else `Cookie` in a request. |
+| `codec` | `input`, `ops`, `into` | Runs Decoder steps over a template: `"base64 decode"`, `"url encode"`, `"sha256"` and so on. |
+| `replace` | `input`, `regex`, `with`, `into` | Replaces every match; `$1` names a group, and `with` is a template. |
+| `branch` | `when`, `then`, `else` | Jumps to `then` when the condition holds, else to `else` (or on). |
+| `send` | `request`, `into`, `target`, `update_content_length` | Sends a request (a template) to `target` (default: the input target) and keeps the response, with its body decoded, in `into`. A send without a response leaves `into` unset. `Content-Length` is updated unless `update_content_length` is false. |
+| `finding` | `check`, `title`, `severity`, `confidence`, `detail`, `evidence`, `flow`, `param` | Raises a finding on the flow held in `flow` (default: the last response sent, else the input flow). Evidence is redacted like every other source. |
+| `log` | `message` | Adds a line to the run's log. |
+| `output` | `value` | Sets the run's output. |
+| `stop` | | Ends the run. |
+
+A run executes at most 1,000 steps, so a loop through `branch` ends. A value is at most 4 MiB.
+
+## Variables and templates
+
+Values are bytes. A run starts with:
+
+- `request`, `response`: the input flow's messages (response body decoded).
+- `target`: `scheme://host:port` of the input flow or `--url`.
+- `payload`: `--payload`.
+- every parameter in `params`.
+
+A template inserts `{{name}}` or `{{name|filter|filter}}`. Filters are Decoder codecs (`base64`, `url`, `base64 decode`, `sha256`, …) and `len`, `lower`, `upper`, `trim`. A variable that holds an HTTP message also offers `name.head`, `name.body`, `name.status`, `name.method`, `name.target`, `name.path` and `name.header.NAME`.
+
+A template that reads a variable that is not set fails the run at that step. Variables are checked when the workflow is saved: a template that names a variable no step sets is refused.
+
+## Conditions
+
+```json
+{"var": "reply.status", "in": ["200", "201"]}
+{"var": "reply.body", "matches": "(?i)sql syntax"}
+{"all": [{"var": "jwt", "exists": true}, {"not": {"var": "jwt", "contains": "."}}]}
+```
+
+A test names `var` and exactly one of `exists`, `equals`, `contains`, `starts_with`, `matches`, `in`, `greater_than`, `less_than` (the value read as a number), `longer_than`, `shorter_than` (length in bytes). `ignore_case` applies to the text comparisons. `all`, `any` and `not` combine tests, up to 64 in one condition.
+
+## How a run ends
+
+| Status | Meaning |
+| --- | --- |
+| `completed` | The last step or a `stop` ran. |
+| `failed` | A step failed (a variable not set, a bad codec input, `max_sends` reached); nothing after it ran. |
+| `out_of_scope` | A send was refused by scope; nothing was sent. |
+| `stopped` | The kill switch or a cancel stopped it. |
+
+## Agents
+
+Saving and deleting a workflow are changes: an agent's call waits for approval under policy `ask`. Running a workflow that sends is one approval whose cost is its `max_sends`. The definition is fixed when the run is held, so the run that is approved is the one the person saw. A workflow that never sends only reads and raises findings, so it runs at once.
+
+## Interfaces
+
+- CLI: `oxytalon workflow list|show|check|save|rm|run`.
+- MCP: `workflows_list`, `workflow_get`, `workflow_check`, `workflow_save`, `workflow_delete`, `workflow_run`.
+- API: `WorkflowList`, `WorkflowGet`, `WorkflowCheck`, `WorkflowSave`, `WorkflowDelete`, `WorkflowRun` (JSON replies).
+
+Running workflows as passive hooks and fuzzer processors, and a desktop editor, come next.

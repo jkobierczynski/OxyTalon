@@ -14,7 +14,9 @@ use std::sync::Arc;
 use oxytalon_model::{Dedup, Error, Evidence, Issue, Location, Origin};
 use oxytalon_replay::SendOptions;
 use oxytalon_store::{FindingFlow, FlowSource, StoredWorkflow};
-use oxytalon_workflow::{Host, HostError, Report, RunInput, RunStatus, SendRequest, Sent, Workflow};
+use oxytalon_workflow::{
+    Host, HostError, Report, RunInput, RunStatus, SendRequest, Sent, Workflow,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::Engine;
@@ -330,61 +332,63 @@ struct EngineHost {
 }
 
 impl Host for EngineHost {
-    fn send(
-        &mut self,
-        req: SendRequest,
-    ) -> impl std::future::Future<Output = Result<Sent, HostError>> + Send {
-        async move {
-            if matches!(self.actor, Origin::Agent(_)) && self.engine.agents_stopped() {
-                return Err(HostError::Stopped("agents are stopped (kill switch)".into()));
-            }
-            let target = match &self.input_target {
-                Some((url, t)) if *url == req.target => t.clone(),
-                _ => {
-                    let (t, _, _, _) = self
-                        .engine
-                        .replay_source(ReplaySource::Raw {
-                            url: req.target.clone(),
-                            request: req.raw.clone(),
-                            sni: None,
-                            http_version: None,
-                        })
-                        .map_err(|e| HostError::Failed(e.message))?;
-                    t
-                }
-            };
-            if req.raw.is_empty() {
-                return Err(HostError::Failed("the request is empty".into()));
-            }
-            let mut opts = SendOptions::new(self.actor.clone());
-            opts.update_content_length = req.update_content_length;
-            let sent =
-                oxytalon_replay::send(self.engine.connector(), &target_of(&target), &req.raw, &opts)
-                    .await
-                    .map_err(|e| HostError::Failed(e.message))?;
-            if let Some(r) = &sent.refusal {
-                return Err(HostError::OutOfScope(r.message.clone()));
-            }
-            let source = FlowSource::new(COMPONENT).test(Some(&format!("{} {}", self.workflow, req.step)));
-            let flow_id = self.engine.store_flow_as(&sent.flow, source).ok();
-            let response = match &sent.flow.response {
-                Some(r) => {
-                    let d = oxytalon_http::decode_message(
-                        &r.head,
-                        &r.body,
-                        r.body_truncated,
-                        &self.engine.decode_limits(),
-                    );
-                    [r.head.clone(), d.body].concat()
-                }
-                None => Vec::new(),
-            };
-            Ok(Sent {
-                response,
-                flow_id,
-                error: sent.flow.error.clone(),
-            })
+    async fn send(&mut self, req: SendRequest) -> Result<Sent, HostError> {
+        if matches!(self.actor, Origin::Agent(_)) && self.engine.agents_stopped() {
+            return Err(HostError::Stopped(
+                "agents are stopped (kill switch)".into(),
+            ));
         }
+        let target = match &self.input_target {
+            Some((url, t)) if *url == req.target => t.clone(),
+            _ => {
+                let (t, _, _, _) = self
+                    .engine
+                    .replay_source(ReplaySource::Raw {
+                        url: req.target.clone(),
+                        request: req.raw.clone(),
+                        sni: None,
+                        http_version: None,
+                    })
+                    .map_err(|e| HostError::Failed(e.message))?;
+                t
+            }
+        };
+        if req.raw.is_empty() {
+            return Err(HostError::Failed("the request is empty".into()));
+        }
+        let mut opts = SendOptions::new(self.actor.clone());
+        opts.update_content_length = req.update_content_length;
+        let sent = oxytalon_replay::send(
+            self.engine.connector(),
+            &target_of(&target),
+            &req.raw,
+            &opts,
+        )
+        .await
+        .map_err(|e| HostError::Failed(e.message))?;
+        if let Some(r) = &sent.refusal {
+            return Err(HostError::OutOfScope(r.message.clone()));
+        }
+        let source =
+            FlowSource::new(COMPONENT).test(Some(&format!("{} {}", self.workflow, req.step)));
+        let flow_id = self.engine.store_flow_as(&sent.flow, source).ok();
+        let response = match &sent.flow.response {
+            Some(r) => {
+                let d = oxytalon_http::decode_message(
+                    &r.head,
+                    &r.body,
+                    r.body_truncated,
+                    &self.engine.decode_limits(),
+                );
+                [r.head.clone(), d.body].concat()
+            }
+            None => Vec::new(),
+        };
+        Ok(Sent {
+            response,
+            flow_id,
+            error: sent.flow.error.clone(),
+        })
     }
 
     fn stopped(&self) -> bool {
