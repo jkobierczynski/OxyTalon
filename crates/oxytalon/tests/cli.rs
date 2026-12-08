@@ -111,6 +111,42 @@ fn spine_end_to_end() {
         "{v}"
     );
     assert_eq!(oxy(&p, &["modules", "show", "nope"]).0, 3);
+    // A new project: the active scanner is off until a person enables it.
+    assert_eq!(active["enabled"], false, "{active}");
+    let (code, v) = oxy(&p, &["modules", "enable", "scanner.active"]);
+    assert_eq!(
+        (code, v["data"]["enabled"].as_bool()),
+        (0, Some(true)),
+        "{v}"
+    );
+    assert_eq!(
+        oxy(&p, &["modules", "disable", "proxy"]).0,
+        2,
+        "core modules stay on"
+    );
+    let (code, v) = oxy(&p, &["modules", "loadable", "--deny", "scanner.active"]);
+    assert_eq!(
+        (code, v["data"]["denied"][0].as_str()),
+        (0, Some("scanner.active")),
+        "{v}"
+    );
+    let (code, v) = oxy(&p, &["modules", "show", "scanner.active"]);
+    assert_eq!(
+        (code, v["data"]["enabled"].as_bool()),
+        (0, Some(false)),
+        "{v}"
+    );
+    assert_eq!(
+        oxy(&p, &["modules", "enable", "scanner.active"]).0,
+        1,
+        "not loadable"
+    );
+    let (code, v) = oxy(&p, &["modules", "loadable", "--allow", "scanner.active"]);
+    assert_eq!(
+        (code, v["data"]["denied"].as_array().map(Vec::len)),
+        (0, Some(0)),
+        "{v}"
+    );
 
     // Nothing is reachable before an engagement.
     assert_eq!(oxy(&p, &["scope", "check", "93.184.216.34"]).0, 4);
@@ -166,7 +202,9 @@ fn spine_end_to_end() {
 
     let (code, v) = oxy(&p, &["audit", "--verify"]);
     assert_eq!(code, 0);
-    assert_eq!(v["data"]["verified"], 5, "{v}");
+    // project.create, modules.set (setup), engine.start, the three module
+    // changes above, engagement.new and two working-scope changes.
+    assert_eq!(v["data"]["verified"], 9, "{v}");
 
     // The proxy: loopback only unless explicitly allowed, one at a time, audited.
     let (code, v) = oxy(&p, &["proxy", "start", "--listen", "0.0.0.0:0"]);

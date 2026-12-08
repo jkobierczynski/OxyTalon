@@ -259,6 +259,7 @@ impl Engine {
         actor: &Origin,
         spec: DiscoverSpec,
     ) -> Result<JobRecord, Error> {
+        self.require_module("discover")?;
         let urls = spec.validate()?;
         let session = spec
             .session
@@ -308,6 +309,7 @@ impl Engine {
         actor: &Origin,
         spec: &DiscoverSpec,
     ) -> Result<JobRecord, Error> {
+        self.require_module("discover")?;
         let urls = spec.validate()?;
         let observed = if spec.observed {
             Some(self.observed_names(&urls)?)

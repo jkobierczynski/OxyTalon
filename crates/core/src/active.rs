@@ -661,6 +661,7 @@ impl Engine {
     /// Resolve, select rules, find insertion points and estimate the request
     /// count without sending anything.
     pub fn prepare_active(&self, spec: &ActiveSpec) -> Result<PreparedActive, Error> {
+        self.require_module("scanner.active")?;
         validate_active_limits(&spec.limits)?;
         let targets = self.resolve_active_targets(&spec.targets)?;
         let policy = spec.policy.clone();
@@ -941,6 +942,7 @@ impl Engine {
     /// as `active.policy.set`). The policy is validated against the known
     /// rules.
     pub fn set_active_policy(&self, actor: &Origin, policy: Policy) -> Result<Policy, Error> {
+        self.require_module("scanner.active")?;
         crate::agent::human_only(actor, "change the active-scan policy")?;
         let policy = policy.validate(&av::all_rules()).map_err(Error::invalid)?;
         let value = serde_json::to_value(&policy).map_err(|e| Error::internal(e.to_string()))?;

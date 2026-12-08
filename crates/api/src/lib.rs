@@ -2084,6 +2084,41 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn set_module_enabled(
+        &self,
+        req: Request<pb::SetModuleEnabledRequest>,
+    ) -> Result<Response<pb::ModuleInfo>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let action = Action::ModuleSet {
+            id: r.id,
+            enabled: r.enabled,
+        };
+        match self.perform(&actor, action).await? {
+            Outcome::Module(m) => Ok(Response::new(convert::module_to_pb(*m))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn get_module_loadable(
+        &self,
+        _req: Request<pb::GetModuleLoadableRequest>,
+    ) -> Result<Response<pb::ModuleLoadable>, Status> {
+        Ok(Response::new(convert::loadable_to_pb(
+            self.engine.module_loadable(),
+        )))
+    }
+
+    async fn set_module_loadable(
+        &self,
+        req: Request<pb::ModuleLoadable>,
+    ) -> Result<Response<pb::ModuleLoadable>, Status> {
+        let actor = self.actor(&req);
+        let next = convert::loadable_from_pb(req.into_inner());
+        let l = blocking(&self.engine, move |e| e.set_module_loadable(&actor, next)).await?;
+        Ok(Response::new(convert::loadable_to_pb(l)))
+    }
+
     async fn list_checks(
         &self,
         _req: Request<pb::ListChecksRequest>,

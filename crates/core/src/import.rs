@@ -89,6 +89,7 @@ impl Engine {
         actor: &Origin,
         spec: ImportSpec,
     ) -> Result<ImportReport, Error> {
+        self.require_module("import")?;
         let name = spec.name.trim();
         let name = if name.is_empty() { "import" } else { name };
         let name: String = name.chars().take(200).collect();

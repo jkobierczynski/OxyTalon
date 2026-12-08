@@ -73,7 +73,8 @@ impl Drop for StopOnDrop<'_> {
 fn oast_cli_end_to_end() {
     let dir = tempdir();
     let p = dir.path().join("p");
-    assert_eq!(oxy(&p, &["init"]).0, 0);
+    // The OAST module is off in a new project unless chosen at setup.
+    assert_eq!(oxy(&p, &["init", "--enable", "oast"]).0, 0);
 
     // Off by default; nothing starts.
     let (code, v, _) = oxy(&p, &["--oneshot", "oast", "status"]);

@@ -11,6 +11,13 @@ service OxyTalon {
   // Clients build tabs and menus from this (ModulesChanged says when to
   // ask again) and ignore ids they do not know.
   rpc GetModules(GetModulesRequest) returns (GetModulesReply);
+  // Switch a built-in module on or off in this project (audited
+  // modules.set; agents under their approval policy). Data is kept.
+  rpc SetModuleEnabled(SetModuleEnabledRequest) returns (ModuleInfo);
+  // The protected list of modules that may be loaded in this project.
+  rpc GetModuleLoadable(GetModuleLoadableRequest) returns (ModuleLoadable);
+  // Replace it (audited modules.loadable). People only: never agents.
+  rpc SetModuleLoadable(ModuleLoadable) returns (ModuleLoadable);
   // Ask the daemon to exit. Admin only.
   rpc Shutdown(ShutdownRequest) returns (ShutdownReply);
 
@@ -1354,9 +1361,23 @@ message ModuleInfo {
   // "core" (always on) or "builtin" (optional per project).
   string kind = 4;
   string description = 5;
+  // On in this project (always for core modules).
   bool enabled = 6;
   repeated ModuleView views = 7;
   repeated ModuleAction actions = 8;
+  // Allowed by the project's loadable list.
+  bool loadable = 9;
+}
+message SetModuleEnabledRequest {
+  string id = 1;
+  bool enabled = 2;
+}
+message GetModuleLoadableRequest {}
+message ModuleLoadable {
+  // Built-in modules that may not be loaded; every other one may.
+  repeated string denied = 1;
+  // Whether unsigned extension bundles may be loaded (extension host).
+  bool allow_unsigned = 2;
 }
 message ModuleView {
   // Stable, such as "comparer".

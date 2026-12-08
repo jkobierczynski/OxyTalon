@@ -537,6 +537,7 @@ impl Engine {
         &self,
         spec: &TemplateScanSpec,
     ) -> Result<Arc<TemplatePlan>, Error> {
+        self.require_module("checks")?;
         if let Some(p) = &spec.resolved {
             return Ok(p.clone());
         }

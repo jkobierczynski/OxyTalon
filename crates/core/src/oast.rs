@@ -137,6 +137,7 @@ impl Engine {
         config: OastConfig,
         token: Option<String>,
     ) -> Result<OastSettings, Error> {
+        self.require_module("oast")?;
         crate::agent::human_only(actor, "configure OAST")?;
         config.validate()?;
         let token = token.filter(|t| !t.is_empty());
@@ -170,6 +171,9 @@ impl Engine {
     /// The project's OAST backend, started on first use; `None` when OAST
     /// is off. This is what out-of-band rules call: `None` means skip.
     pub async fn oast(self: &Arc<Self>) -> Result<Option<Arc<dyn Oast>>, Error> {
+        if !self.module_enabled("oast") {
+            return Ok(None);
+        }
         let _gate = self.oast_start.lock().await;
         if let Some(s) = self.oast_slot().as_ref() {
             return Ok(Some(s.backend.clone()));

@@ -249,7 +249,11 @@ async fn an_agent_works_under_supervision() {
         tempfile::Builder::new().prefix("oxy").tempdir()
     }
     .unwrap();
-    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
     let engine = Engine::open(
         &p,
         SystemScopeSource::Fixed(SystemScope::Absent),
@@ -459,6 +463,7 @@ async fn an_agent_works_under_supervision() {
         assert!(q3["flows"][0]["headers"].get("X-None").is_none(), "{q3}");
         // The module registry: read-only.
         assert_eq!(ann("modules_list")["readOnlyHint"], true);
+        assert_eq!(ann("module_set")["readOnlyHint"], false);
         let ml = m.ok("modules_list", json!({}));
         assert!(ml["modules"].as_array().unwrap().iter().any(|x| x["id"] == "workflows"), "{ml}");
         // The site map: read-only, hosts then paths, each with its query.
@@ -740,7 +745,11 @@ async fn agents_cannot_supervise_themselves() {
         tempfile::Builder::new().prefix("oxy").tempdir()
     }
     .unwrap();
-    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
     let engine = Engine::open(
         &p,
         SystemScopeSource::Fixed(SystemScope::Absent),
@@ -823,7 +832,11 @@ async fn an_agent_fuzzes_and_races_under_supervision() {
         tempfile::Builder::new().prefix("oxy").tempdir()
     }
     .unwrap();
-    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
     let engine = Engine::open(
         &p,
         SystemScopeSource::Fixed(SystemScope::Absent),
@@ -974,7 +987,11 @@ async fn an_agent_sends_with_a_session_profile() {
         tempfile::Builder::new().prefix("oxy").tempdir()
     }
     .unwrap();
-    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
     let engine = Engine::open(
         &p,
         SystemScopeSource::Fixed(SystemScope::Absent),
@@ -1166,7 +1183,11 @@ async fn an_agent_runs_templates_under_supervision() {
         tempfile::Builder::new().prefix("oxy").tempdir()
     }
     .unwrap();
-    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
     std::fs::create_dir_all(p.join("checks")).unwrap();
     std::fs::write(p.join("checks/dotenv.yaml"), DOTENV).unwrap();
     std::fs::write(p.join("checks/intrusive.yaml"), INTRUSIVE).unwrap();
@@ -1279,7 +1300,11 @@ async fn an_agent_runs_an_active_scan_under_supervision() {
         tempfile::Builder::new().prefix("oxy").tempdir()
     }
     .unwrap();
-    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
     let engine = Engine::open(
         &p,
         SystemScopeSource::Fixed(SystemScope::Absent),
@@ -1406,7 +1431,11 @@ async fn an_agent_compares_identities_under_supervision() {
         tempfile::Builder::new().prefix("oxy").tempdir()
     }
     .unwrap();
-    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
     let engine = Engine::open(
         &p,
         SystemScopeSource::Fixed(SystemScope::Absent),
@@ -1514,7 +1543,11 @@ async fn an_agent_mints_an_oast_payload_and_reads_its_callback() {
         tempfile::Builder::new().prefix("oxy").tempdir()
     }
     .unwrap();
-    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
     let engine = Engine::open(
         &p,
         SystemScopeSource::Fixed(SystemScope::Absent),
@@ -1622,7 +1655,11 @@ async fn a_person_and_an_agent_organize_evidence() {
         tempfile::Builder::new().prefix("oxy").tempdir()
     }
     .unwrap();
-    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
     let engine = Engine::open(
         &p,
         SystemScopeSource::Fixed(SystemScope::Absent),
@@ -1784,7 +1821,11 @@ async fn an_agent_runs_a_workflow_under_supervision() {
         tempfile::Builder::new().prefix("oxy").tempdir()
     }
     .unwrap();
-    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
     let engine = Engine::open(
         &p,
         SystemScopeSource::Fixed(SystemScope::Absent),

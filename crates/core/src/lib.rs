@@ -68,6 +68,13 @@ pub const PROJECT_MARKER: &str = oxytalon_store::DB_FILE;
 
 /// Create a project directory and return its absolute path.
 pub fn create_project(dir: &Path) -> Result<PathBuf, Error> {
+    create_project_with(dir, &modules::ModuleChoice::Defaults)
+}
+
+/// Create a project directory with a choice of modules (project setup):
+/// the agreed defaults, or every module on, or the defaults with changes.
+/// Opening an existing project keeps its choice.
+pub fn create_project_with(dir: &Path, choice: &modules::ModuleChoice) -> Result<PathBuf, Error> {
     #[cfg(windows)]
     if !dir.join(PROJECT_MARKER).exists() {
         // Owner-only before anything is written into it.
@@ -75,7 +82,8 @@ pub fn create_project(dir: &Path) -> Result<PathBuf, Error> {
             .map_err(|e| Error::internal(format!("cannot create {}: {e}", dir.display())))?;
         restrict_dir(dir)?;
     }
-    let store = Store::create(dir)?;
+    let mut store = Store::create(dir)?;
+    modules::write_initial_choice(&mut store, choice)?;
     std::fs::canonicalize(store.dir()).map_err(|e| Error::internal(e.to_string()))
 }
 
@@ -395,6 +403,8 @@ pub struct Engine {
     passive: scan::Passive,
     /// The modules and what they register.
     registry: modules::Registry,
+    /// Which modules this project switched on, and which may be loaded.
+    module_state: Mutex<modules::ModuleState>,
     /// Workflows run on every scanned flow, compiled.
     workflow_hooks: Mutex<Arc<Vec<workflows::LiveHook>>>,
     /// Session profiles in use: live state and tracked hosts.
@@ -522,6 +532,7 @@ impl Engine {
         let ws_rules = hooks::compile_ws_all(&store.ws_match_replace_rules()?);
         let agent_policy = agent::load_policy(&store)?;
         let disabled_checks = scan::load_disabled(&store)?;
+        let module_state = modules::ModuleState::load(&store)?;
         let (system_scope, watch_path) = match system {
             SystemScopeSource::File(p) => (load_system_scope(&p), Some(p)),
             SystemScopeSource::Fixed(s) => (s, None),
@@ -556,6 +567,7 @@ impl Engine {
             passive: scan::Passive::new(disabled_checks),
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
             registry: modules::Registry::builtin(),
+            module_state: Mutex::new(module_state),
             sessions: Mutex::new(session::Sessions::default()),
             replay_pool: Arc::new(oxytalon_replay::Pool::new()),
         });

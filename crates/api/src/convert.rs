@@ -2366,6 +2366,20 @@ pub fn import_detail_to_pb(d: oxytalon_core::import::ImportDetail) -> pb::GetImp
     }
 }
 
+pub fn loadable_to_pb(l: oxytalon_core::modules::Loadable) -> pb::ModuleLoadable {
+    pb::ModuleLoadable {
+        denied: l.denied.into_iter().collect(),
+        allow_unsigned: l.allow_unsigned,
+    }
+}
+
+pub fn loadable_from_pb(l: pb::ModuleLoadable) -> oxytalon_core::modules::Loadable {
+    oxytalon_core::modules::Loadable {
+        denied: l.denied.into_iter().collect(),
+        allow_unsigned: l.allow_unsigned,
+    }
+}
+
 pub fn module_to_pb(m: oxytalon_core::modules::ModuleInfo) -> pb::ModuleInfo {
     pb::ModuleInfo {
         id: m.id,
@@ -2374,6 +2388,7 @@ pub fn module_to_pb(m: oxytalon_core::modules::ModuleInfo) -> pb::ModuleInfo {
         kind: m.kind.as_str().to_string(),
         description: m.description,
         enabled: m.enabled,
+        loadable: m.loadable,
         views: m
             .views
             .into_iter()
