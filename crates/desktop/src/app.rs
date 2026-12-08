@@ -3033,21 +3033,33 @@ impl App {
             .weak(),
         );
         ui.add_space(4.0);
-        // Header row, aligned with the grid (checkbox column first).
-        egui::Grid::new(if ws {
-            "ws-rules-head"
+        // Header and rows share these widths (after the checkbox column).
+        const CHECK_W: f32 = 30.0;
+        let widths: &[f32] = if ws {
+            &[110.0, 180.0, 260.0, 340.0, 70.0]
         } else {
-            "http-rules-head"
-        })
-        .num_columns(columns.len() + 1)
-        .show(ui, |ui| {
-            ui.weak("");
-            for c in columns {
-                ui.label(RichText::new(*c).strong());
-            }
-            ui.end_row();
-        });
+            &[230.0, 180.0, 260.0, 340.0, 70.0]
+        };
+        let (head, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
+        let mut x = head.left() + CHECK_W;
+        for (c, w) in columns.iter().zip(widths) {
+            let cell = Rect::from_min_size(egui::pos2(x, head.top()), Vec2::new(*w - 4.0, ROW_H));
+            ui.painter().with_clip_rect(cell).text(
+                cell.left_center() + Vec2::new(4.0, 0.0),
+                Align2::LEFT_CENTER,
+                *c,
+                FontId::proportional(14.0),
+                ui.visuals().strong_text_color(),
+            );
+            x += w;
+        }
         ui.separator();
+        let selected = if ws {
+            self.ws_rule_selected
+        } else {
+            self.rule_selected
+        };
         let mut toggled: Option<i64> = None;
         let mut picked: Option<i64> = None;
         egui::ScrollArea::vertical()
@@ -3060,44 +3072,74 @@ impl App {
             // Leave room for the button row below the table.
             .max_height((ui.available_height() - 44.0).max(120.0))
             .show(ui, |ui| {
-                egui::Grid::new(if ws {
-                    "ws-rules-grid"
-                } else {
-                    "http-rules-grid"
-                })
-                .striped(true)
-                .num_columns(columns.len() + 1)
-                .show(ui, |ui| {
-                    for (i, row) in rows.iter().enumerate() {
-                        let id = if ws {
-                            self.ws_rules.get(i).map(|r| r.id)
-                        } else {
-                            self.rules.get(i).map(|r| r.id)
-                        };
-                        if let Some(id) = id {
-                            let mut e = if ws {
-                                self.ws_rules[i].spec.as_ref().is_some_and(|s| s.enabled)
-                            } else {
-                                self.rules[i].spec.as_ref().is_some_and(|s| s.enabled)
-                            };
-                            if ui.checkbox(&mut e, "").changed() {
-                                toggled = Some(id);
-                            }
-                        } else {
-                            ui.label("");
-                        }
-                        for (ci, cell) in row.iter().enumerate() {
-                            let r = ui.add_sized(
-                                [240.0, 18.0],
-                                egui::Label::new(RichText::new(cell).monospace()).truncate(),
-                            );
-                            if ci == 0 && r.clicked() {
-                                picked = id;
-                            }
-                        }
-                        ui.end_row();
+                for (i, row) in rows.iter().enumerate() {
+                    let (id, mut enabled) = if ws {
+                        let r = &self.ws_rules[i];
+                        (r.id, r.spec.as_ref().is_some_and(|s| s.enabled))
+                    } else {
+                        let r = &self.rules[i];
+                        (r.id, r.spec.as_ref().is_some_and(|s| s.enabled))
+                    };
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), ROW_H + 2.0),
+                        Sense::click(),
+                    );
+                    if selected == Some(id) {
+                        ui.painter()
+                            .rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(
+                            rect,
+                            0.0,
+                            ui.visuals().widgets.hovered.weak_bg_fill,
+                        );
+                    } else if i % 2 == 1 {
+                        ui.painter()
+                            .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
                     }
-                });
+                    if resp.clicked() {
+                        picked = Some(id);
+                    }
+                    let check = Rect::from_min_size(
+                        rect.left_top() + Vec2::new(4.0, 1.0),
+                        Vec2::new(CHECK_W - 6.0, ROW_H),
+                    );
+                    if ui
+                        .put(check, egui::Checkbox::without_text(&mut enabled))
+                        .changed()
+                    {
+                        toggled = Some(id);
+                    }
+                    let mut x = rect.left() + CHECK_W;
+                    let color = if enabled {
+                        ui.visuals().text_color()
+                    } else {
+                        ui.visuals().weak_text_color()
+                    };
+                    for (cell, w) in row.iter().zip(widths) {
+                        let r = Rect::from_min_size(
+                            egui::pos2(x, rect.top()),
+                            Vec2::new(*w - 4.0, rect.height()),
+                        );
+                        ui.painter().with_clip_rect(r).text(
+                            r.left_center() + Vec2::new(4.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            cell,
+                            FontId::monospace(13.0),
+                            color,
+                        );
+                        x += w;
+                    }
+                    // Cells are clipped: the whole rule on hover.
+                    resp.on_hover_text(
+                        columns
+                            .iter()
+                            .zip(row)
+                            .map(|(c, v)| format!("{c}: {v}"))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
+                }
                 if rows.is_empty() {
                     ui.label(RichText::new("No rules.").weak());
                 }
