@@ -457,6 +457,10 @@ async fn an_agent_works_under_supervision() {
         let q3 = m.ok("flows_query", json!({ "query": "highlight:green", "headers": ["req:Host", "X-None"] }));
         assert!(q3["flows"][0]["headers"]["req:Host"].as_str().is_some(), "{q3}");
         assert!(q3["flows"][0]["headers"].get("X-None").is_none(), "{q3}");
+        // The module registry: read-only.
+        assert_eq!(ann("modules_list")["readOnlyHint"], true);
+        let ml = m.ok("modules_list", json!({}));
+        assert!(ml["modules"].as_array().unwrap().iter().any(|x| x["id"] == "workflows"), "{ml}");
         // The site map: read-only, hosts then paths, each with its query.
         assert_eq!(ann("sitemap")["readOnlyHint"], true);
         let sm = m.ok("sitemap", json!({}));

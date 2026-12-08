@@ -170,6 +170,13 @@ W2, offline runs: `oxytalon_workflow::run_offline` runs a workflow with a host t
 
 W3, desktop: the Workflows view (`crates/desktop/src/app/workflows.rs`, `--view workflows`; client calls `Backend::workflow_*`, reply `Reply::Workflow(WorkflowReply)`): saved list, a JSON editor (`pretty_definition`: one step per line, `id`/`op`/`if` first), **Insert step** templates (`step_template`), an outline drawn from the text, Check/Save/Delete, Run on a flow or URL with the report, and the passive hooks. Window-free helpers are unit-tested in that file; `crates/desktop/tests/client_layer.rs` (`workflows_through_the_client_layer`). Screenshot `docs/screenshots/desktop/workflows.png`.
 
+Phase 7, M1 module registry (`crates/core/src/modules.rs`):
+
+- `Module` trait (`id`, `name`, `version`, `kind` core or builtin, `description`, `register(&mut Registrar)`, `shutdown`); `Registrar::view(id, title, order, hint)` and `action(id, title, target, view)` (targets `flows`, `site_node`, `finding`, `project`). `Registry::new` refuses duplicate module, view or action ids and actions naming a view nobody registered. `Registry::builtin()` is the `BUILTINS` table: every feature that has a tab or a context action names its module there. Ids are stable: clients key on them. `Engine::modules()` lists them; every module is enabled until M2 adds per-project switches (`EventKind::ModulesChanged` is already in the API).
+- API `GetModules`, event `ModulesChanged`; CLI `oxytalon modules list|show`; MCP `modules_list` (read-only).
+- Desktop (`crates/desktop/src/modules.rs`): `KNOWN_VIEWS` is the app's code for each view id; `Modules::tabs()` shows the known views of enabled modules in the daemon's order, `has_action` gates context actions (`active.scan_flows`, `active.scan_node`, `templates.run`, `compare.send_to`, `browser.open`). Unknown ids are ignored; before the daemon answers, or if `GetModules` fails (older daemon), everything is shown. A test checks every `KNOWN_VIEWS` id parses as a `View`. **Adding a view**: register it in `BUILTINS`, add it to `KNOWN_VIEWS` and `View::parse`/`view_id`.
+- Tests: `modules.rs` unit tests (consistency, refusals), `crates/oxytalon/tests/cli.rs` (spine), `crates/oxytalon/tests/mcp.rs`, `crates/desktop/tests/client_layer.rs` (`modules_through_the_client_layer`).
+
 Workflow gaps: no graphical step editor (JSON text with templates); races take no payload workflow; hooks see HTTP flows, not WebSocket messages; runs are synchronous calls, not jobs (no progress or cancel beyond the kill switch); sends use default replay options (no session profile, no redirects).
 
 ## Workflow on GitHub

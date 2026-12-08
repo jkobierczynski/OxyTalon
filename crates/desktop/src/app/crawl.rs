@@ -566,10 +566,11 @@ impl App {
             if is_live(&j.state) && ui.button("Cancel").clicked() {
                 self.backend.control_crawl(j.id, "cancel");
             }
-            if ui
-                .add_enabled(!ids.is_empty(), egui::Button::new("Active scan…"))
-                .on_hover_text("Scan every page of this crawl (you review the plan first)")
-                .clicked()
+            if self.modules.has_action("active.scan_flows")
+                && ui
+                    .add_enabled(!ids.is_empty(), egui::Button::new("Active scan…"))
+                    .on_hover_text("Scan every page of this crawl (you review the plan first)")
+                    .clicked()
             {
                 self.open_active_flows(
                     ids.clone(),

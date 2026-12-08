@@ -26,6 +26,7 @@ mod hooks;
 pub mod import;
 pub mod jobs;
 pub mod logger;
+pub mod modules;
 pub mod oast;
 pub mod organizer;
 pub mod proxy;
@@ -185,6 +186,9 @@ pub enum EventKind {
         id: i64,
         status: String,
     },
+    /// The modules, or what they register, changed (clients ask
+    /// [`Engine::modules`] again).
+    ModulesChanged,
     /// A passive check was enabled or disabled.
     CheckChanged {
         id: String,
@@ -389,6 +393,8 @@ pub struct Engine {
     jobs: Mutex<jobs::LiveJobs>,
     /// The passive scanner's queue, checks and counters.
     passive: scan::Passive,
+    /// The modules and what they register.
+    registry: modules::Registry,
     /// Workflows run on every scanned flow, compiled.
     workflow_hooks: Mutex<Arc<Vec<workflows::LiveHook>>>,
     /// Session profiles in use: live state and tracked hosts.
@@ -549,6 +555,7 @@ impl Engine {
             jobs: Mutex::new(jobs::LiveJobs::new()),
             passive: scan::Passive::new(disabled_checks),
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
+            registry: modules::Registry::builtin(),
             sessions: Mutex::new(session::Sessions::default()),
             replay_pool: Arc::new(oxytalon_replay::Pool::new()),
         });

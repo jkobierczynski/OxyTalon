@@ -2070,6 +2070,20 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn get_modules(
+        &self,
+        _req: Request<pb::GetModulesRequest>,
+    ) -> Result<Response<pb::GetModulesReply>, Status> {
+        Ok(Response::new(pb::GetModulesReply {
+            modules: self
+                .engine
+                .modules()
+                .into_iter()
+                .map(convert::module_to_pb)
+                .collect(),
+        }))
+    }
+
     async fn list_checks(
         &self,
         _req: Request<pb::ListChecksRequest>,

@@ -128,6 +128,12 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "modules_list",
+            "List modules",
+            "The modules the daemon runs with: id, kind (core: always on; builtin: optional), whether each is on, and the views and context actions it registers. A tool whose module is off is not available.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "scope_check",
             "Check scope for a URL",
             "Resolve a URL's host (DNS only; nothing is sent to the target) and report, per address, whether scope allows it and which layer refuses it. Scope is enforced on every send; out-of-scope targets cannot be reached by any tool.",
@@ -1088,6 +1094,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
     let a = Args(args);
     match name {
         "status" => status(ctx).await,
+        "modules_list" => modules_list(ctx).await,
         "scope_check" => scope_check(ctx, &a).await,
         "flows_query" => flows_query(ctx, &a).await,
         "flow_get" => flow_get(ctx, &a).await,
@@ -1156,6 +1163,25 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
             },
         },
     }
+}
+
+async fn modules_list(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_modules(ctx.req(pb::GetModulesRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "modules": r.modules.iter().map(|m| json!({
+            "id": m.id,
+            "name": m.name,
+            "kind": m.kind,
+            "enabled": m.enabled,
+            "description": m.description,
+            "views": m.views.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
+            "actions": m.actions.iter().map(|a| json!({"id": a.id, "title": a.title, "target": a.target})).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>()
+    }))
 }
 
 async fn status(ctx: &Ctx) -> R {
@@ -2330,6 +2356,7 @@ mod tests {
         for n in [
             "status",
             "scope_check",
+            "modules_list",
             "flows_query",
             "sitemap",
             "flow_get",

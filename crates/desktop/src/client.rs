@@ -673,6 +673,8 @@ pub enum Reply {
     LogPage(u64, Box<serde_json::Value>),
     /// A Logger trace (request number, FlowTrace or FindingTrace as JSON).
     LogTrace(u64, Box<serde_json::Value>),
+    /// The daemon's modules (GetModules).
+    Modules(Vec<pb::ModuleInfo>),
     /// A workflow call's JSON reply (Workflows view).
     Workflow(WorkflowReply),
     /// Organizer items (request number, OrganizerItem list as JSON).
@@ -2085,6 +2087,14 @@ impl Backend {
                 r.items,
                 path.display()
             )))
+        });
+    }
+
+    /// The modules the daemon runs with (tabs and context actions).
+    pub fn get_modules(&self) {
+        self.call("GetModules", move |mut c| async move {
+            let r = c.get_modules(pb::GetModulesRequest {}).await?.into_inner();
+            Ok(Reply::Modules(r.modules))
         });
     }
 

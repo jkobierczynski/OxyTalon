@@ -1,0 +1,651 @@
+//! The module registry (phase 7, M1; see the plugin system design).
+//!
+//! Every capability the engine offers belongs to a module. A module
+//! implements [`Module`] and, at engine start, registers what it brings
+//! into a [`Registry`]: its views and the context actions other views can
+//! offer. Clients (the desktop app first) build their tab bar and menus
+//! from [`Engine::modules`] instead of hard-coding them, so a daemon built
+//! or configured without a module simply does not show it.
+//!
+//! Two kinds of module exist today: `core` (always on: the proxy, history,
+//! replay, findings and the other parts every engagement uses) and
+//! `builtin` (the tool suites the design lists as optional: active
+//! scanner, passive scanner, templates, OAST, crawler, discovery,
+//! sequencer, comparer, importers, managed browser). M1 registers them
+//! all as enabled; per-project enabling (M2) and extensions (M3) plug into
+//! the same registry.
+//!
+//! Ids are stable: clients match views and actions by id and ignore ids
+//! they do not know.
+
+use std::collections::BTreeSet;
+
+use oxytalon_model::Error;
+use serde::Serialize;
+
+use crate::Engine;
+
+/// What a module registers into.
+pub trait Module: Send + Sync {
+    /// Stable id, such as `scanner.active`.
+    fn id(&self) -> &'static str;
+    fn name(&self) -> &'static str;
+    fn version(&self) -> &str {
+        crate::VERSION
+    }
+    /// `core` or `builtin`.
+    fn kind(&self) -> ModuleKind;
+    fn description(&self) -> &'static str;
+    /// Add the module's views and actions.
+    fn register(&self, r: &mut Registrar<'_>);
+    /// Called when the module is switched off (M2).
+    fn shutdown(&self) {}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleKind {
+    /// Part of every engagement; cannot be switched off.
+    Core,
+    /// Compiled in, optional per project (from M2).
+    Builtin,
+}
+
+impl ModuleKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ModuleKind::Core => "core",
+            ModuleKind::Builtin => "builtin",
+        }
+    }
+}
+
+/// A view a module contributes: a tab in a client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ViewInfo {
+    /// Stable id, such as `comparer`.
+    pub id: String,
+    pub title: String,
+    /// One line for a tooltip.
+    pub hint: String,
+    /// Order in the tab bar (lower first).
+    pub order: u32,
+}
+
+/// What a context action applies to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionTarget {
+    /// One or more flows (History, Logger, ...).
+    Flows,
+    /// A site map node (a host or path prefix).
+    SiteNode,
+    /// A finding.
+    Finding,
+    /// The project as a whole (Project view).
+    Project,
+}
+
+impl ActionTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ActionTarget::Flows => "flows",
+            ActionTarget::SiteNode => "site_node",
+            ActionTarget::Finding => "finding",
+            ActionTarget::Project => "project",
+        }
+    }
+}
+
+/// A context action a module offers to other views, such as "Active
+/// scan…" on flows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ActionInfo {
+    /// Stable id, such as `active.scan`.
+    pub id: String,
+    pub title: String,
+    pub target: ActionTarget,
+    /// The view that handles it, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+}
+
+/// A registered module, as clients see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModuleInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub kind: ModuleKind,
+    pub description: String,
+    pub enabled: bool,
+    pub views: Vec<ViewInfo>,
+    pub actions: Vec<ActionInfo>,
+}
+
+/// One module's registration handle.
+pub struct Registrar<'a> {
+    info: &'a mut ModuleInfo,
+}
+
+impl Registrar<'_> {
+    pub fn view(&mut self, id: &str, title: &str, order: u32, hint: &str) -> &mut Self {
+        self.info.views.push(ViewInfo {
+            id: id.into(),
+            title: title.into(),
+            hint: hint.into(),
+            order,
+        });
+        self
+    }
+
+    pub fn action(
+        &mut self,
+        id: &str,
+        title: &str,
+        target: ActionTarget,
+        view: Option<&str>,
+    ) -> &mut Self {
+        self.info.actions.push(ActionInfo {
+            id: id.into(),
+            title: title.into(),
+            target,
+            view: view.map(str::to_string),
+        });
+        self
+    }
+}
+
+/// The modules the engine runs with, in registration order.
+pub struct Registry {
+    modules: Vec<Box<dyn Module>>,
+    infos: Vec<ModuleInfo>,
+}
+
+impl std::fmt::Debug for Registry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registry")
+            .field(
+                "modules",
+                &self.infos.iter().map(|m| &m.id).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+impl Registry {
+    /// Register `modules`. Ids of modules, views and actions must be
+    /// unique across the registry.
+    pub fn new(modules: Vec<Box<dyn Module>>) -> Result<Self, Error> {
+        let mut infos = Vec::with_capacity(modules.len());
+        let (mut ids, mut views, mut actions) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        for m in &modules {
+            if !ids.insert(m.id()) {
+                return Err(Error::internal(format!(
+                    "module {:?} registered twice",
+                    m.id()
+                )));
+            }
+            let mut info = ModuleInfo {
+                id: m.id().into(),
+                name: m.name().into(),
+                version: m.version().into(),
+                kind: m.kind(),
+                description: m.description().into(),
+                enabled: true,
+                views: Vec::new(),
+                actions: Vec::new(),
+            };
+            m.register(&mut Registrar { info: &mut info });
+            for v in &info.views {
+                if !views.insert(v.id.clone()) {
+                    return Err(Error::internal(format!(
+                        "view {:?} of module {:?} is already registered",
+                        v.id, info.id
+                    )));
+                }
+            }
+            for a in &info.actions {
+                if !actions.insert(a.id.clone()) {
+                    return Err(Error::internal(format!(
+                        "action {:?} of module {:?} is already registered",
+                        a.id, info.id
+                    )));
+                }
+            }
+            infos.push(info);
+        }
+        // An action that names a view must name a registered one.
+        for info in &infos {
+            for a in &info.actions {
+                if let Some(v) = &a.view
+                    && !views.contains(v)
+                {
+                    return Err(Error::internal(format!(
+                        "action {:?} names view {v:?}, which no module registers",
+                        a.id
+                    )));
+                }
+            }
+        }
+        Ok(Self { modules, infos })
+    }
+
+    /// The registry of the built-in modules.
+    pub fn builtin() -> Self {
+        Self::new(builtin_modules()).expect("the built-in modules register consistently")
+    }
+
+    pub fn modules(&self) -> &[ModuleInfo] {
+        &self.infos
+    }
+
+    pub fn module(&self, id: &str) -> Option<&ModuleInfo> {
+        self.infos.iter().find(|m| m.id == id)
+    }
+
+    /// Whether an enabled module registers action `id`.
+    pub fn has_action(&self, id: &str) -> bool {
+        self.infos
+            .iter()
+            .filter(|m| m.enabled)
+            .any(|m| m.actions.iter().any(|a| a.id == id))
+    }
+
+    /// The registered modules themselves (from M2, to shut one down when
+    /// it is disabled).
+    pub fn module_impls(&self) -> impl Iterator<Item = &dyn Module> {
+        self.modules.iter().map(|m| &**m)
+    }
+}
+
+/// A module described by a table row: what every built-in module is in
+/// M1. Its views and actions are fixed lists.
+struct Builtin {
+    id: &'static str,
+    name: &'static str,
+    kind: ModuleKind,
+    description: &'static str,
+    /// id, title, order, hint
+    views: &'static [(&'static str, &'static str, u32, &'static str)],
+    /// id, title, target, view
+    actions: &'static [(
+        &'static str,
+        &'static str,
+        ActionTarget,
+        Option<&'static str>,
+    )],
+}
+
+impl Module for Builtin {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn kind(&self) -> ModuleKind {
+        self.kind
+    }
+    fn description(&self) -> &'static str {
+        self.description
+    }
+    fn register(&self, r: &mut Registrar<'_>) {
+        for (id, title, order, hint) in self.views {
+            r.view(id, title, *order, hint);
+        }
+        for (id, title, target, view) in self.actions {
+            r.action(id, title, *target, *view);
+        }
+    }
+}
+
+use ActionTarget::{Flows, Project, SiteNode};
+use ModuleKind::{Builtin as B, Core as C};
+
+/// The built-in modules: the core of every engagement, then the optional
+/// tool suites of the design's table.
+const BUILTINS: &[Builtin] = &[
+    Builtin {
+        id: "proxy",
+        name: "Proxy and history",
+        kind: C,
+        description: "Intercepting proxy, flow history, WebSocket capture, site map and project settings",
+        views: &[
+            ("history", "History", 10, "Every request and response, live"),
+            (
+                "proxy",
+                "Proxy",
+                20,
+                "Intercept queue and match-and-replace rules",
+            ),
+            (
+                "project",
+                "Project",
+                40,
+                "Engagement, scope, proxy, CA and browser",
+            ),
+            ("sitemap", "Site map", 80, "Hosts and paths seen, as a tree"),
+            (
+                "websockets",
+                "WebSockets",
+                110,
+                "WebSocket connections and their messages",
+            ),
+        ],
+        actions: &[],
+    },
+    Builtin {
+        id: "replay",
+        name: "Replay",
+        kind: C,
+        description: "Edit and resend requests, compare responses",
+        views: &[("replay", "Replay", 30, "Edit and resend requests")],
+        actions: &[("replay.send_to", "Send to Replay", Flows, Some("replay"))],
+    },
+    Builtin {
+        id: "agents",
+        name: "Agents",
+        kind: C,
+        description: "Agent policy, approvals and the kill switch",
+        views: &[(
+            "agent",
+            "Agent",
+            50,
+            "Agent policy, approvals and the kill switch",
+        )],
+        actions: &[],
+    },
+    Builtin {
+        id: "findings",
+        name: "Findings",
+        kind: C,
+        description: "Findings from every source, triage and reports",
+        views: &[("findings", "Findings", 60, "Findings, triage and reports")],
+        actions: &[],
+    },
+    Builtin {
+        id: "fuzzer",
+        name: "Fuzzer and race",
+        kind: C,
+        description: "Payload attacks and race-condition sends, and the job list",
+        views: &[(
+            "fuzzer",
+            "Fuzzer",
+            70,
+            "Payload attacks, races and running jobs",
+        )],
+        actions: &[],
+    },
+    Builtin {
+        id: "decoder",
+        name: "Decoder",
+        kind: C,
+        description: "Encode, decode and hash",
+        views: &[("decoder", "Decoder", 90, "Encode, decode and hash")],
+        actions: &[],
+    },
+    Builtin {
+        id: "sessions",
+        name: "Session handling",
+        kind: C,
+        description: "Session profiles: cookie jars, macros and token injection",
+        views: &[(
+            "sessions",
+            "Sessions",
+            100,
+            "Session profiles, macros and cookie jars",
+        )],
+        actions: &[],
+    },
+    Builtin {
+        id: "organizer",
+        name: "Organizer",
+        kind: C,
+        description: "Saved evidence: collections, tags, notes, export",
+        views: &[(
+            "organizer",
+            "Organizer",
+            200,
+            "Saved evidence: collections, tags, notes",
+        )],
+        actions: &[(
+            "organizer.save",
+            "Save to Organizer",
+            Flows,
+            Some("organizer"),
+        )],
+    },
+    Builtin {
+        id: "workflows",
+        name: "Workflows",
+        kind: C,
+        description: "No-code step graphs: run on demand, as passive hooks or payload processors",
+        views: &[(
+            "workflows",
+            "Workflows",
+            210,
+            "Workflows: read, transform, send, raise findings",
+        )],
+        actions: &[],
+    },
+    Builtin {
+        id: "logger",
+        name: "Logger",
+        kind: C,
+        description: "One timeline of requests, findings, callbacks, jobs and actions",
+        views: &[(
+            "logger",
+            "Logger",
+            220,
+            "One timeline of everything, with traces",
+        )],
+        actions: &[("logger.trace", "Trace in Logger", Flows, Some("logger"))],
+    },
+    Builtin {
+        id: "scanner.passive",
+        name: "Passive scanner",
+        kind: B,
+        description: "ZAP passive rules and OxyTalon's checks on every flow",
+        views: &[],
+        actions: &[],
+    },
+    Builtin {
+        id: "scanner.active",
+        name: "Active scanner",
+        kind: B,
+        description: "Active rules (ZAP ports) against chosen flows and site map nodes",
+        views: &[],
+        actions: &[
+            ("active.scan_flows", "Active scan…", Flows, None),
+            ("active.scan_node", "Active scan…", SiteNode, None),
+        ],
+    },
+    Builtin {
+        id: "checks",
+        name: "Templates",
+        kind: B,
+        description: "Nuclei-format template scans",
+        views: &[],
+        actions: &[("templates.run", "Run templates…", SiteNode, None)],
+    },
+    Builtin {
+        id: "oast",
+        name: "Collaborator (OAST)",
+        kind: B,
+        description: "Out-of-band payloads and their callbacks",
+        views: &[(
+            "collaborator",
+            "Collaborator",
+            160,
+            "Out-of-band payloads and callbacks",
+        )],
+        actions: &[],
+    },
+    Builtin {
+        id: "crawl",
+        name: "Crawler",
+        kind: B,
+        description: "Crawl a site from seed URLs",
+        views: &[("crawler", "Crawler", 130, "Crawl a site from seed URLs")],
+        actions: &[],
+    },
+    Builtin {
+        id: "discover",
+        name: "Discovery",
+        kind: B,
+        description: "Content discovery: files, directories, backups, routes and parameters",
+        views: &[(
+            "discovery",
+            "Discovery",
+            170,
+            "Content discovery: what nothing links to",
+        )],
+        actions: &[],
+    },
+    Builtin {
+        id: "sequencer",
+        name: "Sequencer",
+        kind: B,
+        description: "Token randomness analysis",
+        views: &[("sequencer", "Sequencer", 140, "Token randomness analysis")],
+        actions: &[],
+    },
+    Builtin {
+        id: "compare",
+        name: "Comparer",
+        kind: B,
+        description: "Compare responses across flows and identities",
+        views: &[(
+            "comparer",
+            "Comparer",
+            150,
+            "Compare responses: IDOR, enumeration",
+        )],
+        actions: &[("compare.send_to", "Compare…", Flows, Some("comparer"))],
+    },
+    Builtin {
+        id: "import",
+        name: "Importers",
+        kind: B,
+        description: "OpenAPI, Swagger, HAR, Postman and GraphQL imports",
+        views: &[(
+            "imports",
+            "Imports",
+            120,
+            "Import API definitions and archives",
+        )],
+        actions: &[],
+    },
+    Builtin {
+        id: "browser",
+        name: "Managed browser",
+        kind: B,
+        description: "A Chromium-family browser set up for the proxy",
+        views: &[],
+        actions: &[("browser.open", "Open browser", Project, None)],
+    },
+];
+
+fn builtin_modules() -> Vec<Box<dyn Module>> {
+    BUILTINS
+        .iter()
+        .map(|b| {
+            Box::new(Builtin {
+                id: b.id,
+                name: b.name,
+                kind: b.kind,
+                description: b.description,
+                views: b.views,
+                actions: b.actions,
+            }) as Box<dyn Module>
+        })
+        .collect()
+}
+
+impl Engine {
+    /// The modules this engine runs with, their views and actions.
+    pub fn modules(&self) -> Vec<ModuleInfo> {
+        self.registry.modules().to_vec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_builtin_registry_is_consistent() {
+        let r = Registry::builtin();
+        let ids: Vec<&str> = r.modules().iter().map(|m| m.id.as_str()).collect();
+        // The optional tool suites of the design are builtin modules.
+        for id in [
+            "scanner.active",
+            "scanner.passive",
+            "checks",
+            "oast",
+            "crawl",
+            "discover",
+            "sequencer",
+            "compare",
+            "import",
+            "browser",
+        ] {
+            assert_eq!(r.module(id).unwrap().kind, ModuleKind::Builtin, "{id}");
+        }
+        assert!(ids.contains(&"proxy"));
+        assert!(r.modules().iter().all(|m| m.enabled));
+        assert!(r.has_action("active.scan_flows"));
+        assert!(!r.has_action("nope"));
+        let views: Vec<&str> = r
+            .modules()
+            .iter()
+            .flat_map(|m| m.views.iter().map(|v| v.id.as_str()))
+            .collect();
+        assert_eq!(views.len(), 20, "{views:?}");
+    }
+
+    struct M(&'static str, &'static str, Option<&'static str>);
+    impl Module for M {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+        fn name(&self) -> &'static str {
+            self.0
+        }
+        fn kind(&self) -> ModuleKind {
+            ModuleKind::Builtin
+        }
+        fn description(&self) -> &'static str {
+            ""
+        }
+        fn register(&self, r: &mut Registrar<'_>) {
+            r.view(self.1, "V", 1, "");
+            if let Some(v) = self.2 {
+                r.action("a", "A", ActionTarget::Flows, Some(v));
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_ids_and_dangling_views_are_refused() {
+        let twice = Registry::new(vec![
+            Box::new(M("a", "v1", None)),
+            Box::new(M("a", "v2", None)),
+        ]);
+        assert!(twice.unwrap_err().message.contains("twice"));
+        let view = Registry::new(vec![
+            Box::new(M("a", "v", None)),
+            Box::new(M("b", "v", None)),
+        ]);
+        assert!(view.unwrap_err().message.contains("view \"v\""));
+        let dangling = Registry::new(vec![Box::new(M("a", "v", Some("missing")))]);
+        assert!(
+            dangling
+                .unwrap_err()
+                .message
+                .contains("no module registers")
+        );
+        assert!(Registry::new(vec![Box::new(M("a", "v", Some("v")))]).is_ok());
+    }
+}

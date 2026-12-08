@@ -80,6 +80,38 @@ fn spine_end_to_end() {
     assert_eq!(code, 0, "{v}");
     assert!(v["data"]["engagement"].is_null());
 
+    // The module registry: every view and action comes from a module.
+    let (code, v) = oxy(&p, &["modules", "list"]);
+    assert_eq!(code, 0, "{v}");
+    let mods = v["data"].as_array().expect("module list");
+    let proxy = mods
+        .iter()
+        .find(|m| m["id"] == "proxy")
+        .expect("proxy module");
+    assert_eq!(
+        (proxy["kind"].as_str(), proxy["enabled"].as_bool()),
+        (Some("core"), Some(true))
+    );
+    let active = mods
+        .iter()
+        .find(|m| m["id"] == "scanner.active")
+        .expect("active scanner");
+    assert!(
+        active["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == "active.scan_flows"),
+        "{active}"
+    );
+    let (code, v) = oxy(&p, &["modules", "show", "workflows"]);
+    assert_eq!(
+        (code, v["data"]["views"][0]["id"].as_str()),
+        (0, Some("workflows")),
+        "{v}"
+    );
+    assert_eq!(oxy(&p, &["modules", "show", "nope"]).0, 3);
+
     // Nothing is reachable before an engagement.
     assert_eq!(oxy(&p, &["scope", "check", "93.184.216.34"]).0, 4);
 

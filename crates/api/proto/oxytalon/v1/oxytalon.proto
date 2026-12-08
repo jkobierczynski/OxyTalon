@@ -7,6 +7,10 @@ package oxytalon.v1;
 service OxyTalon {
   // Daemon and project state.
   rpc Status(StatusRequest) returns (StatusReply);
+  // The modules the daemon runs with: their views and context actions.
+  // Clients build tabs and menus from this (ModulesChanged says when to
+  // ask again) and ignore ids they do not know.
+  rpc GetModules(GetModulesRequest) returns (GetModulesReply);
   // Ask the daemon to exit. Admin only.
   rpc Shutdown(ShutdownRequest) returns (ShutdownReply);
 
@@ -1340,6 +1344,38 @@ message CheckChanged {
   bool enabled = 2;
 }
 
+message GetModulesRequest {}
+message GetModulesReply { repeated ModuleInfo modules = 1; }
+message ModuleInfo {
+  // Stable, such as "scanner.active".
+  string id = 1;
+  string name = 2;
+  string version = 3;
+  // "core" (always on) or "builtin" (optional per project).
+  string kind = 4;
+  string description = 5;
+  bool enabled = 6;
+  repeated ModuleView views = 7;
+  repeated ModuleAction actions = 8;
+}
+message ModuleView {
+  // Stable, such as "comparer".
+  string id = 1;
+  string title = 2;
+  string hint = 3;
+  // Tab order, lower first.
+  uint32 order = 4;
+}
+message ModuleAction {
+  // Stable, such as "active.scan_flows".
+  string id = 1;
+  string title = 2;
+  // "flows", "site_node", "finding" or "project".
+  string target = 3;
+  // The view that handles it; empty when it opens a dialog.
+  string view = 4;
+}
+
 message GetAgentPolicyRequest {}
 message SetAgentPolicyRequest {
   // "ask" or "auto"; unset keeps the mode.
@@ -1571,8 +1607,11 @@ message Event {
     SessionChanged session_changed = 54;
     OastInteractionEvent oast_interaction = 55;
     OrganizerChanged organizer_changed = 56;
+    ModulesChanged modules_changed = 57;
   }
 }
+// The set of modules, or what one registers, changed: call GetModules again.
+message ModulesChanged {}
 // An Organizer item (item) or collection (collection) was saved, changed
 // or deleted.
 message OrganizerChanged {

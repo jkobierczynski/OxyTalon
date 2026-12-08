@@ -624,11 +624,12 @@ impl App {
                 ui.ctx().copy_text(query.clone());
                 ui.close();
             }
-            if ui.button("Run templates…").clicked() {
+            if self.modules.has_action("templates.run") && ui.button("Run templates…").clicked() {
                 self.open_templates(n);
                 ui.close();
             }
-            if ui.button("Active scan…").clicked() {
+            if self.modules.has_action("active.scan_node") && ui.button("Active scan…").clicked()
+            {
                 self.open_active_subtree(&n.host, &n.path);
                 ui.close();
             }
@@ -762,7 +763,8 @@ impl App {
                 if ui.button("Open in History").clicked() {
                     self.view = View::History;
                 }
-                if ui.button("Run templates…").clicked() {
+                if self.modules.has_action("templates.run") && ui.button("Run templates…").clicked()
+                {
                     let node = self
                         .sitemap
                         .hosts
@@ -777,12 +779,13 @@ impl App {
                         self.open_templates(&n);
                     }
                 }
-                if ui
-                    .button("Active scan…")
-                    .on_hover_text(
-                        "Run the active-scan rules over this subtree's recorded requests",
-                    )
-                    .clicked()
+                if self.modules.has_action("active.scan_node")
+                    && ui
+                        .button("Active scan…")
+                        .on_hover_text(
+                            "Run the active-scan rules over this subtree's recorded requests",
+                        )
+                        .clicked()
                 {
                     self.open_active_subtree(&host, &path);
                 }
