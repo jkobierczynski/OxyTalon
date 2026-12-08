@@ -1899,45 +1899,20 @@
       "plugin_id": 10047,
       "reason": "Same scheme-switch requirement as HttpOnlySite (10106)."
     },
-    "Log4ShellScanRule": {
-      "addon": "ascanrules",
-      "plugin_id": 40043,
-      "reason": "Log4Shell JNDI callback needs an out-of-band (OAST) listener; out of scope."
-    },
     "React2ShellScanRule": {
       "addon": "ascanrules",
       "plugin_id": 40048,
       "reason": "Newer React/Next SSR RCE rule; not ported yet."
-    },
-    "SourceCodeDisclosureWebInfScanRule": {
-      "addon": "ascanrules",
-      "plugin_id": 10045,
-      "reason": "WEB-INF Java class/source disclosure and decompile; not ported yet."
-    },
-    "CrossDomainScanRule": {
-      "addon": "ascanrulesBeta",
-      "plugin_id": 20016,
-      "reason": "Cross-domain policy (crossdomain.xml / clientaccesspolicy.xml) misconfiguration; not ported yet."
     },
     "CsrfTokenScanRule": {
       "addon": "ascanrulesBeta",
       "plugin_id": 20012,
       "reason": "Anti-CSRF token checks need form/session handling the active engine does not have yet."
     },
-    "HttPoxyScanRule": {
-      "addon": "ascanrulesBeta",
-      "plugin_id": 10107,
-      "reason": "httpoxy needs an out-of-band (OAST) listener; out of scope."
-    },
     "IntegerOverflowScanRule": {
       "addon": "ascanrulesBeta",
       "plugin_id": 30003,
       "reason": "C/C++ integer overflow via crafted values; not ported yet."
-    },
-    "OutOfBandXssScanRule": {
-      "addon": "ascanrulesBeta",
-      "plugin_id": 40031,
-      "reason": "Out-of-band XSS needs an OAST listener; out of scope."
     },
     "ProxyDisclosureScanRule": {
       "addon": "ascanrulesBeta",
@@ -1954,20 +1929,10 @@
       "plugin_id": 43,
       "reason": "Source disclosure via local file inclusion; not ported yet."
     },
-    "Text4ShellScanRule": {
-      "addon": "ascanrulesBeta",
-      "plugin_id": 40047,
-      "reason": "Text4Shell needs an out-of-band (OAST) listener; out of scope."
-    },
     "UsernameEnumerationScanRule": {
       "addon": "ascanrulesBeta",
       "plugin_id": 40023,
       "reason": "Needs a login form and a known/unknown user pair (auth configuration) the active engine lacks."
-    },
-    "WebCacheDeceptionScanRule": {
-      "addon": "ascanrulesAlpha",
-      "plugin_id": 40039,
-      "reason": "Web cache deception; not ported yet."
     },
     "WSDLFilePassiveScanRule": {
       "addon": "soap",

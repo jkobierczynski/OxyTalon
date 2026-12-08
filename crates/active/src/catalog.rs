@@ -255,6 +255,34 @@ const DOCS: &[(&str, &str)] = &[
         "active/graphql",
         "On a GraphQL endpoint, sends read-only __typename/__schema probes and reports introspection enabled, field \"Did you mean\" suggestions, array and alias batching, and queries accepted over GET or a simple (form/text) POST a browser can forge cross-site.",
     ),
+    (
+        "active/cross-domain-policy",
+        "Host-scoped: reads `/crossdomain.xml` (Flash) and `/clientaccesspolicy.xml` (Silverlight) at the host root and reports a wildcard (`domain=\"*\"` / `uri=\"*\"`) that lets any origin make credentialed cross-domain requests. HTML pages served with a 200 are ruled out.",
+    ),
+    (
+        "active/web-inf",
+        "Requests `WEB-INF/web.xml` in the page's directory and at the host root and reports it when served (a `<web-app` deployment descriptor), which the servlet container should keep private. ZAP's further reading and decompiling of the servlet classes it names is not ported.",
+    ),
+    (
+        "active/web-cache-deception",
+        "Appends a made-up static file name to an authenticated page's URL (`/account` → `/account/oxytalon-wcd.css`) and reports when the server still returns the same private page (ZAP's ComparableResponse ≥ 0.9), which a cache keyed on the extension may store and serve to others. Only runs when the request carries a Cookie or Authorization header.",
+    ),
+    (
+        "active/log4shell",
+        "Out-of-band: injects a Log4j JNDI lookup (`${jndi:ldap://host/…}`, a dns variant and a lower-case-obfuscated one) whose host is a unique callback target into each insertion point; a callback (DNS/LDAP lookup) means a vulnerable Log4j logged and expanded it (CVE-2021-44228). Needs OAST configured; a late callback is caught by the end-of-scan sweep.",
+    ),
+    (
+        "active/text4shell",
+        "Out-of-band: injects Apache Commons Text `${url:…}` and `${dns:…}` interpolators pointing at a unique callback host into each insertion point; a callback means a vulnerable Commons Text expanded it (CVE-2022-42889). Needs OAST configured.",
+    ),
+    (
+        "active/httpoxy",
+        "Out-of-band, page-scoped: resends the request with a `Proxy:` header pointing at a unique callback host; a callback means the application used it as its outbound HTTP proxy (the CGI HTTP_PROXY collision, httpoxy / CVE-2016-5385). Needs OAST configured.",
+    ),
+    (
+        "active/oob-xss",
+        "Out-of-band: injects a marker that loads a script/image from a unique callback host into each insertion point; a callback means the markup was later rendered in a browser (stored/blind cross-site scripting). Needs OAST configured; the callback usually arrives after the scan, via the end-of-scan sweep. Intrusive (the payload is stored).",
+    ),
 ];
 
 fn repo_root() -> PathBuf {
