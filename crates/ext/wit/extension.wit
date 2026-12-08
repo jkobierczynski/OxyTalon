@@ -1,0 +1,73 @@
+// The OxyTalon extension interface (phase 7, M3). Semver: within 0.x a
+// minor release may add functions and record fields; a component built for
+// 0.1 keeps loading on a 0.2 host through an adapter until 1.0.
+//
+// A component imports only the interfaces it needs and the project grants;
+// it exports whichever of passive-check and payload-generator it implements
+// (traffic hooks, active rules, commands and views come in M4 and M5).
+package oxytalon:extension@0.1.0;
+
+interface types {
+  /// A recorded request and its response. Bodies are decoded (gzip, br,
+  /// chunked undone) and cut at 1 MiB; they are untrusted target bytes.
+  record exchange {
+    method: string,
+    url: string,
+    status: u16,
+    request-head: list<u8>,
+    request-body: list<u8>,
+    response-head: list<u8>,
+    response-body: list<u8>,
+  }
+
+  enum severity { info, low, medium, high, critical }
+
+  /// A problem a check found in one exchange.
+  record issue {
+    /// Short, stable title; with the check and the place it identifies a
+    /// finding.
+    title: string,
+    severity: severity,
+    detail: string,
+    /// The bytes that show it; redacted by the host when they look secret.
+    evidence: string,
+    /// The parameter, header or cookie it concerns, if any.
+    param: option<string>,
+  }
+}
+
+/// Write to the project's extension log (capability "log").
+interface log {
+  enum level { debug, info, warn, error }
+  log: func(level: level, message: string);
+}
+
+/// A small key-value store of the extension's own, kept in the project and
+/// kept when the extension is unloaded (capability "storage").
+interface storage {
+  get: func(key: string) -> option<list<u8>>;
+  set: func(key: string, value: list<u8>) -> result<_, string>;
+  delete: func(key: string);
+}
+
+/// A passive check: runs on every scanned flow, sends nothing.
+interface passive-check {
+  use types.{exchange, issue};
+  check: func(ex: exchange) -> list<issue>;
+}
+
+/// A payload generator for the fuzzer: parameters in (JSON text, as the
+/// manifest's schema describes), payloads out.
+interface payload-generator {
+  generate: func(params: string) -> result<list<list<u8>>, string>;
+}
+
+/// Everything the host knows. A component imports a subset of these and
+/// exports a subset; the host links only granted imports and looks up only
+/// the exports the manifest declares.
+world extension {
+  import log;
+  import storage;
+  export passive-check;
+  export payload-generator;
+}
