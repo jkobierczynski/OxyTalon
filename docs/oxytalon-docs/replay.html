@@ -64,7 +64,7 @@ oxytalon replay send dvwa-sqli --update-content-length  <span class="c"># fix Co
 <span class="c"># from raw bytes</span>
 oxytalon replay new --target http://192.168.56.101 --raw req.txt --name hand
 oxytalon replay list</pre>
-<p>HTTP/1.x sends are <strong>byte-exact</strong>: what the request holds goes on the wire unchanged, except that <code>--update-content-length</code> rewrites <code>Content-Length</code> to the body length. HTTP/2 sessions (<code>--http-version 2</code>) write the head as <code>:method: GET</code> lines and send through <code>h2</code>. <code>--sni</code> sends a different TLS server name than the host. Every send is a flow with your origin and an audited <code>replay.send</code>; a send refused by scope is recorded too. <code>replay rm</code> deletes the session and its history, but the flows it sent stay.</p>
+<p>HTTP/1.x sends are <strong>byte-exact</strong>: what the request holds goes on the wire unchanged, except for the request options you turn on (§9.3), such as <code>--update-content-length</code>, which rewrites <code>Content-Length</code> to the body length. HTTP/2 sessions (<code>--http-version 2</code>) write the head as <code>:method: GET</code> lines and send through <code>h2</code>. <code>--sni</code> sends a different TLS server name than the host. Every send is a flow with your origin and an audited <code>replay.send</code>; a send refused by scope is recorded too. <code>replay rm</code> deletes the session and its history, but the flows it sent stay.</p>
 <figure>
 <img src="screenshots/replay-open.png" alt="Replay view with a sent session and its response" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>The Replay view: session list, request editor, send history and response.</figcaption>
@@ -80,7 +80,39 @@ oxytalon replay list</pre>
 <figcaption>Version tabs (1, +), the Back / Forward history controls and Snapshot.</figcaption>
 </figure>
 
-<h3>9.3 Diff</h3>
+<h3>9.3 Request options</h3>
+<p>Each session has request options, like Burp Repeater's per-tab settings. <strong>⚙ Options</strong> next to <strong>Send</strong> opens them; a <strong>•</strong> on the button means the session has its own options, otherwise it follows the <strong>project defaults</strong>. <strong>Restore project defaults</strong> drops the session's own options; <strong>Save as project defaults</strong> makes the shown options the defaults for every session without its own. Out of the box the defaults keep sends <strong>byte-exact</strong>: everything that changes what goes on the wire is off.</p>
+<table>
+<tr><th>Option</th><th>Key</th><th>What it does</th></tr>
+<tr><td>Update Content-Length</td><td><code>update_content_length</code></td><td>Rewrites the value of each <code>Content-Length</code> header to the body length. Adds no header.</td></tr>
+<tr><td>Unpack compressed responses</td><td><code>unpack_compressed</code></td><td>Shows the response with chunked framing and gzip, deflate, br or zstd undone. The flow keeps the bytes as received. On by default.</td></tr>
+<tr><td>Follow redirections</td><td><code>follow_redirects</code></td><td><code>never</code>, <code>on_site</code> (same host name) or <code>in_scope</code> (any host the scope allows). Each hop is a send of its own: scope-checked, recorded as a flow linked to the session and audited. A 303, and a 301 or 302 to a POST, becomes a GET without a body. A hop to another host drops <code>Authorization</code> and <code>Cookie</code>. The chain stops after 10 redirects, or at a redirect that is off-site or out of scope, and says why.</td></tr>
+<tr><td>Process cookies in redirections</td><td><code>redirect_cookies</code></td><td>Sends the cookies each redirect sets on the hops they apply to. Domain, path, <code>Secure</code> and deletions are respected.</td></tr>
+<tr><td>Enforce protocol choice on cross-domain redirections</td><td><code>enforce_protocol</code></td><td>Keeps the session's HTTP version on a redirect to another host. When off, such a hop goes over HTTP/1.1.</td></tr>
+<tr><td>Normalize HTTP/1 line endings</td><td><code>normalize_line_endings</code></td><td>Ends every line of the request head with CRLF. The body is left alone.</td></tr>
+<tr><td>Enable HTTP/1 connection reuse</td><td><code>http1_reuse</code></td><td>Keeps keep-alive connections open (up to 60&nbsp;s idle) and sends the next request on them. A connection the server closed is replaced. Every request on a reused connection is checked against the live scope again.</td></tr>
+<tr><td>Enable HTTP/2 connection reuse</td><td><code>http2_reuse</code></td><td>The same for HTTP/2: the next request goes out as a new stream on the open connection.</td></tr>
+<tr><td>Strip Connection header over HTTP/2</td><td><code>strip_http2_connection</code></td><td>Drops <code>Connection</code>, the headers it names, <code>Keep-Alive</code>, <code>Proxy-Connection</code>, <code>Transfer-Encoding</code>, <code>Upgrade</code>, and <code>TE</code> other than <code>trailers</code>. HTTP/2 forbids these headers. With the option off, a request that carries one is refused by the HTTP/2 client and the flow records why. On by default.</td></tr>
+<tr><td>Allow HTTP/2 ALPN override</td><td><code>http2_alpn_override</code></td><td>Sends HTTP/2 even when TLS did not negotiate <code>h2</code>.</td></tr>
+<tr><td>Streaming response timeout</td><td><code>stream_timeout_ms</code></td><td>Stops reading a response body this long after its head arrived and keeps what came, marked truncated. Use it for event streams and long polls. <code>0</code> turns it off.</td></tr>
+</table>
+<p>From the command line, <code>replay settings</code> shows or changes a session's options. <code>--defaults</code> works on the project defaults instead. <code>replay send --set</code> changes options for one send only:</p>
+<pre>oxytalon replay settings login                                  <span class="c"># the options it sends with</span>
+oxytalon replay settings login --set follow_redirects=in_scope --set redirect_cookies=true
+oxytalon replay settings login --reset                          <span class="c"># back to the project defaults</span>
+oxytalon replay settings --defaults --set update_content_length=true
+oxytalon replay send login --set normalize_line_endings=true    <span class="c"># this send only</span></pre>
+<p>A send that followed redirects names the hops before the final response (<code>redirect_flows</code>). If the chain stopped at a redirect, it says why (<code>redirect_note</code>). Agents use the <code>replay_settings</code> tool, and the <code>settings</code> argument of <code>replay_send</code>. A session profile applies to the session's own request, not to the redirect hops.</p>
+<figure>
+<img src="screenshots/replay-options.png" alt="The Replay options menu next to Send, with the streaming timeout submenu open" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>⚙ Options next to Send: the session's own options, with Restore and Save as project defaults.</figcaption>
+</figure>
+<figure>
+<img src="screenshots/replay-redirects.png" alt="A send that followed a redirect: the 302 and the final 200 in the send list, the unpacked response" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>A login that redirects: the 302 and the final 200 are both sends. The cookie the 302 set went with the second request, and the gzip body is shown unpacked.</figcaption>
+</figure>
+
+<h3>9.4 Diff</h3>
 <p>Compare two flows line by line — the two sends of a request, or any two flows by id:</p>
 <pre>oxytalon diff 101 107                 <span class="c"># responses, decoded by default</span>
 oxytalon diff 101 107 --request       <span class="c"># compare the requests instead</span>

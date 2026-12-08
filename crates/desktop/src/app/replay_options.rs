@@ -62,7 +62,12 @@ impl App {
             "⚙ Options"
         };
         let summary = options_summary(&o);
-        ui.menu_button(title, |ui| {
+        // Stays open while options are toggled; a click outside closes it.
+        let config = egui::containers::menu::MenuConfig::new()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let (button, _) = egui::containers::menu::MenuButton::new(title)
+            .config(config)
+            .ui(ui, |ui| {
             ui.label(RichText::new("Replay options for this session").strong());
             ui.label(
                 RichText::new(if own {
@@ -161,9 +166,8 @@ impl App {
             )
             .response
             .on_hover_text("Stop reading a response body this long after its head arrived and show what came (for event streams and long polls). Off: read until the body ends or the send times out.");
-        })
-        .response
-        .on_hover_text(summary);
+            });
+        button.on_hover_text(summary);
         if restore {
             self.backend.set_replay_options(s.id, None);
         } else if save_defaults {

@@ -71,7 +71,7 @@ mcp_servers:
 <p>The server speaks MCP 2026-07-28 (stateless) and the earlier revisions back to 2024-11-05 (the <code>initialize</code> handshake), as newline-delimited JSON-RPC 2.0. Requests run concurrently and <code>notifications/cancelled</code> stops one. Logs go to stderr. It works the same with a remote daemon: <code>oxytalon --remote ssh://… mcp</code>.</p>
 
 <h3 id="tools">25.2 Tool reference</h3>
-<p>68 tools. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§25.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
+<p>69 tools. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§25.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
 <table>
 <tr><th>Tool</th><th>Kind</th><th>What it does</th></tr>
 <tr><th colspan="3">Project &amp; scope</th></tr>
@@ -100,6 +100,7 @@ mcp_servers:
 <tr><td><code>replay_get</code></td><td>read</td><td>A replay session&#x27;s target, raw request bytes (cut at max_bytes, read on with offset) and its last sends (flow ids and statuses)</td></tr>
 <tr><td><code>replay_edit</code></td><td>change</td><td>Replace a replay session&#x27;s request bytes, target, SNI, HTTP version or name</td></tr>
 <tr><td><code>replay_send</code></td><td><strong>send</strong></td><td>Send a replay session&#x27;s request to its target, exactly as written, through the scope-checked connector</td></tr>
+<tr><td><code>replay_settings</code></td><td>change</td><td>Read or change a replay session&#x27;s request options (Content-Length, redirects, line endings, connection reuse, HTTP/2 options, streaming timeout), or the project defaults</td></tr>
 <tr><th colspan="3">Jobs: fuzz, race</th></tr>
 <tr><td><code>fuzz_start</code></td><td><strong>send</strong></td><td>Start a fuzz job: send the request many times with payloads in its insertion points, through the scope-checked connector</td></tr>
 <tr><td><code>race_start</code></td><td><strong>send</strong></td><td>Send N copies (count, 2 to 100) or N variants (one per payload in variants, put in every § point) of a request so they arrive together: HTTP/1.x targets get last-byte sync over N connections,…</td></tr>
