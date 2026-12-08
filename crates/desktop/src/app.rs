@@ -2337,7 +2337,7 @@ impl App {
         let cols: Vec<ColRef> = self.hist.visible();
         let (header, head_resp) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H + 4.0), Sense::click());
-        head_resp.context_menu(|ui| self.history_columns_menu(ui));
+        history::columns_popup(&head_resp).show(|ui| self.history_columns_menu(ui));
         ui.painter()
             .rect_filled(header, 0.0, ui.visuals().faint_bg_color);
         let mut x = header.left();
@@ -2385,7 +2385,7 @@ impl App {
                     self.hist.help(i)
                 ))
             };
-            r.context_menu(|ui| self.history_columns_menu(ui));
+            history::columns_popup(&r).show(|ui| self.history_columns_menu(ui));
             let handle =
                 Rect::from_x_y_ranges(cellr.right() - 3.0..=cellr.right() + 3.0, cellr.y_range());
             let h = ui

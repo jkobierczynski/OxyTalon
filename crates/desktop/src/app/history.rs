@@ -557,6 +557,12 @@ impl HistoryUi {
     }
 }
 
+/// The header's right-click menu. It stays open while you tick columns or
+/// type a header name; a click outside it (or Escape) closes it.
+pub(super) fn columns_popup(header: &egui::Response) -> egui::Popup<'_> {
+    egui::Popup::context_menu(header).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+}
+
 impl App {
     /// The header's right-click menu: which columns to show, and header
     /// columns.
@@ -621,7 +627,9 @@ impl App {
                         .hint_text("X-Powered-By, req:Authorization"),
                 );
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Add").clicked() || enter {
+                let typed = !self.hist.header_input.trim().is_empty();
+                let add = ui.add_enabled(typed, egui::Button::new("Add")).clicked();
+                if typed && (add || enter) {
                     match check_header_column(&self.hist.header_input) {
                         Ok(h) if self.hist.header_cols.contains(&h) => {
                             self.hist.header_error = Some(format!("{h} is shown already"));
