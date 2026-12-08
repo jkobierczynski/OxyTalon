@@ -11,7 +11,7 @@ A web security testing platform in Rust, in the class of Burp Suite, Caido and O
 
 One long-running daemon owns all state and exposes one typed gRPC API. The CLI, a desktop application and the AI layer are equal clients of that API: nothing a person can do is unavailable to a script or an agent, and nothing an agent does bypasses the limits a person sees. Scope is enforced at the socket, on the resolved address, below every interface.
 
-The full design is in [docs/design.md](docs/design.md).
+The full documentation, with a lab walkthrough for every feature, is at **[jkobierczynski.github.io/OxyTalon](https://jkobierczynski.github.io/OxyTalon/)** (source in [`docs/`](docs/index.html)). The full design is in [docs/design.md](docs/design.md).
 
 > **Status:** the proxy, the manual tools, the AI surface and most of the automation are in place:
 > - **Proxy:** HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, every exchange stored in a searchable flow history; [WebSockets](#websockets) captured, intercepted, replayed and fuzzed.
