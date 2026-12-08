@@ -3592,6 +3592,7 @@ dependencies = [
  "lz4_flex",
  "oxytalon-http",
  "oxytalon-model",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
