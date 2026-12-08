@@ -33,6 +33,7 @@ mod history;
 mod imports;
 mod logger;
 mod organizer;
+mod replay_options;
 mod scope;
 mod sequencer;
 mod sessions;
@@ -441,7 +442,10 @@ pub struct App {
     replay_marked: std::collections::BTreeSet<i64>,
     /// Sessions waiting for the delete confirmation.
     replay_confirm_delete: Option<Vec<i64>>,
-    replay_update_cl: bool,
+    /// The project's default request options (sessions without their own).
+    replay_defaults: pb::ReplaySettings,
+    /// The last send's redirect chain, or why a redirect was not followed.
+    replay_note: Option<String>,
     replay_timeout_s: u32,
     replay_sending: bool,
     replay_tab: ReplayTab,
@@ -551,7 +555,10 @@ impl App {
             replay_version: 0,
             replay_marked: Default::default(),
             replay_confirm_delete: None,
-            replay_update_cl: true,
+            replay_defaults: oxytalon_api::convert::replay_settings_to_pb(
+                oxytalon_model::ReplaySettings::default(),
+            ),
+            replay_note: None,
             replay_timeout_s: 30,
             replay_sending: false,
             replay_tab: ReplayTab::Response,
@@ -725,6 +732,7 @@ impl App {
         self.backend.list_rules();
         self.backend.list_ws_rules();
         self.backend.list_replay();
+        self.backend.replay_defaults();
         if let Some(id) = self.replay_selected {
             self.backend.get_replay(id);
         }
@@ -860,10 +868,13 @@ impl App {
             Reply::Flow(FlowPurpose::ReplayResponse, f) => {
                 if Some(f.id) == self.response_shown {
                     self.response_title = flow_title(&f);
-                    match &f.response {
-                        Some(m) => self.response_view.set(message_bytes(m)),
-                        None => self.response_view.set(Vec::new()),
-                    }
+                    let unpack = self.replay_options().unpack_compressed;
+                    let bytes = f
+                        .response
+                        .clone()
+                        .map(|m| response_bytes(m, unpack))
+                        .unwrap_or_default();
+                    self.response_view.set(bytes);
                 }
             }
             Reply::Intercept(s) => {
@@ -962,8 +973,31 @@ impl App {
                 ));
                 self.response_shown = Some(flow.id);
                 self.response_title = summary_title(&flow);
-                self.response_view
-                    .set(r.response.as_ref().map(message_bytes).unwrap_or_default());
+                let unpack = r.settings.as_ref().is_some_and(|s| s.unpack_compressed);
+                self.response_view.set(
+                    r.response
+                        .clone()
+                        .map(|m| response_bytes(m, unpack))
+                        .unwrap_or_default(),
+                );
+                let hops = r.redirect_flows.len();
+                self.replay_note = match (&r.redirect_note, hops) {
+                    (Some(n), _) => Some(format!("Redirect not followed: {n}")),
+                    (None, 0) => None,
+                    (None, n) => Some(format!(
+                        "Followed {n} redirect{}: flows {} → #{}",
+                        if n == 1 { "" } else { "s" },
+                        r.redirect_flows
+                            .iter()
+                            .map(|id| format!("#{id}"))
+                            .collect::<Vec<_>>()
+                            .join(" → "),
+                        flow.id
+                    )),
+                };
+                if let Some(n) = &self.replay_note {
+                    self.log.info(n.clone());
+                }
                 self.replay_tab = ReplayTab::Response;
                 // Next diff: previous send against this one.
                 self.diff_a = std::mem::take(&mut self.diff_b);
@@ -972,6 +1006,29 @@ impl App {
                     self.backend.get_replay(id);
                 }
                 self.backend.list_replay();
+            }
+            Reply::ReplayOptions(s) => {
+                if let Some(r) = &mut self.replay
+                    && let Some(cur) = &mut r.session
+                    && cur.id == s.id
+                {
+                    cur.settings = s.settings.clone();
+                }
+                self.log.info(format!(
+                    "replay session {}: {}",
+                    s.name,
+                    if s.settings.is_some() {
+                        "options saved"
+                    } else {
+                        "back to the project defaults"
+                    }
+                ));
+            }
+            Reply::ReplayDefaults(d, changed) => {
+                self.replay_defaults = d;
+                if changed {
+                    self.log.info("saved the project's default replay options");
+                }
             }
             Reply::Diff(d) => {
                 self.diff_title = format!("{} of #{} (left) vs #{} (right)", d.side, d.a, d.b);
@@ -1360,10 +1417,12 @@ impl App {
             .is_modified()
             .then(|| self.replay_editor.bytes().to_vec());
         self.replay_sending = true;
+        self.replay_note = None;
         self.backend.send_replay_with(
             id,
             req,
-            self.replay_update_cl,
+            // The session's options (or the project defaults) decide.
+            false,
             self.replay_timeout_s.saturating_mul(1000),
             Some(self.replay_profile.clone()).filter(|p| !p.is_empty()),
         );
@@ -1373,6 +1432,7 @@ impl App {
         if self.replay_selected != Some(id) {
             self.replay_selected = Some(id);
             self.replay = None;
+            self.replay_note = None;
             self.replay_editor.set(Vec::new());
             self.replay_versions.clear();
             self.replay_version = 0;
@@ -3570,6 +3630,7 @@ impl App {
                         }
                     });
                 if let Some(fid) = view {
+                    self.replay_note = None;
                     self.response_shown = Some(fid);
                     self.replay_tab = ReplayTab::Response;
                     self.backend
@@ -3622,13 +3683,13 @@ impl App {
                     egui::Button::new(RichText::new(label).strong()),
                 )
                 .on_hover_text(
-                    "Ctrl+Enter. Saves edits first, then sends the bytes exactly as shown.",
+                    "Ctrl+Enter. Saves edits first, then sends the bytes as shown, with the session's options (⚙ Options).",
                 )
                 .clicked()
             {
                 self.send_replay();
             }
-            ui.checkbox(&mut self.replay_update_cl, "update Content-Length");
+            self.replay_options_menu(ui, &s);
             let names = self.profiles.names();
             ui.label("session")
                 .on_hover_text("Send with a session profile: its macros run first, its cookie jar and variables go into the request (Sessions view)");
@@ -3693,6 +3754,9 @@ impl App {
                             );
                         } else {
                             ui.label(RichText::new(&self.response_title).monospace());
+                            if let Some(n) = &self.replay_note {
+                                ui.label(RichText::new(n).weak());
+                            }
                             self.response_view.show(ui);
                         }
                     }
@@ -3700,7 +3764,7 @@ impl App {
                 }
             });
         ui.label(
-            RichText::new("Request (sent byte for byte; HTTP/2 targets: a rendered header block)")
+            RichText::new("Request (sent as written, with the session's options; HTTP/2 targets: a rendered header block)")
                 .weak(),
         );
         // Request versions (Repeater-style tabs) and the edit history.
@@ -4146,6 +4210,17 @@ fn render_html(ui: &mut egui::Ui, body: &[u8]) {
             ui.set_min_width(ui.available_width());
             ui.label(RichText::new(html_text(body)).monospace());
         });
+}
+
+/// A response as Replay shows it: with `unpack`, the decoded body in place
+/// of the raw one when decoding undid something.
+fn response_bytes(m: pb::FlowMessage, unpack: bool) -> Vec<u8> {
+    let undone = m.decoding.as_ref().is_some_and(|d| !d.undone.is_empty());
+    if unpack && undone {
+        message_bytes(&crate::state::decoded_message(m))
+    } else {
+        message_bytes(&m)
+    }
 }
 
 fn message_bytes(m: &pb::FlowMessage) -> Vec<u8> {

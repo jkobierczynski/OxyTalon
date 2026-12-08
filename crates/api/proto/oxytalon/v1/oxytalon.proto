@@ -105,11 +105,16 @@ service OxyTalon {
   rpc GetReplaySession(GetReplaySessionRequest) returns (GetReplaySessionReply);
   rpc UpdateReplaySession(UpdateReplaySessionRequest) returns (ReplaySessionReply);
   rpc DeleteReplaySession(DeleteReplaySessionRequest) returns (ReplaySessionReply);
-  // Send the session's request exactly as written, through the scope-checked
+  // Send the session's request as written, with its request options applied
+  // (ReplaySettings), through the scope-checked
   // connector. Each send is recorded as a flow and audited. Out of scope is
   // FAILED_PRECONDITION (`out_of_scope`) and is recorded too; connection
   // errors and timeouts are not errors: the flow carries them.
   rpc SendReplay(SendReplayRequest) returns (SendReplayReply);
+  // The project's default request options for replay sessions. Sessions
+  // without options of their own send with these.
+  rpc GetReplayDefaults(GetReplayDefaultsRequest) returns (ReplayDefaultsReply);
+  rpc SetReplayDefaults(SetReplayDefaultsRequest) returns (ReplayDefaultsReply);
   // Line diff of the responses (or requests) of two flows.
   rpc DiffFlows(DiffFlowsRequest) returns (DiffFlowsReply);
 
@@ -1990,7 +1995,47 @@ message ReplaySession {
   int64 created_ms = 7;
   int64 updated_ms = 8;
   uint64 send_count = 9;
+  // The session's own request options; unset: it follows the project
+  // defaults (GetReplayDefaults).
+  optional ReplaySettings settings = 10;
 }
+// How a replay session sends. The built-in defaults are Burp Repeater's:
+// update_content_length, unpack_compressed, normalize_line_endings,
+// http2_reuse and strip_http2_connection on, the rest off.
+message ReplaySettings {
+  // Rewrite the value of each Content-Length header to the body length.
+  bool update_content_length = 1;
+  // Return (and show) responses with chunked framing and content codings
+  // undone, in `decoded_body`. The flow keeps the bytes as received.
+  bool unpack_compressed = 2;
+  // "never" (or empty), "on_site" (same host name) or "in_scope" (any host
+  // the scope allows). Each hop is recorded as a flow and audited; at most
+  // 10 hops.
+  string follow_redirects = 3;
+  // While following redirects, send the cookies the responses set.
+  bool redirect_cookies = 4;
+  // Keep the session's HTTP version on a redirect to another host; off,
+  // such a hop is sent over HTTP/1.1.
+  bool enforce_protocol = 5;
+  // HTTP/1: end every line of the request head with CRLF.
+  bool normalize_line_endings = 6;
+  // Keep HTTP/1 connections open and send the next request on them.
+  bool http1_reuse = 7;
+  // Keep HTTP/2 connections open and send the next request on them.
+  bool http2_reuse = 8;
+  // HTTP/2: drop Connection, the headers it names, Keep-Alive,
+  // Proxy-Connection, Transfer-Encoding, Upgrade, and TE other than
+  // "trailers" (HTTP/2 forbids them; the client refuses to send them).
+  bool strip_http2_connection = 9;
+  // Send HTTP/2 even when TLS did not negotiate h2.
+  bool http2_alpn_override = 10;
+  // Stop reading a response body this long after its head arrived and keep
+  // what came (0: off). At most 600 000.
+  uint32 stream_timeout_ms = 11;
+}
+message GetReplayDefaultsRequest {}
+message SetReplayDefaultsRequest { ReplaySettings settings = 1; }
+message ReplayDefaultsReply { ReplaySettings settings = 1; }
 message ReplaySend {
   int64 flow_id = 1;
   int64 sent_ms = 2;
@@ -2035,6 +2080,10 @@ message UpdateReplaySessionRequest {
   // Empty clears the override.
   optional string sni = 5;
   optional string http_version = 6;
+  // Give the session its own request options.
+  optional ReplaySettings settings = 7;
+  // Return the session to the project defaults (wins over `settings`).
+  bool reset_settings = 8;
 }
 message DeleteReplaySessionRequest { string session = 1; }
 message SendReplayRequest {
@@ -2047,6 +2096,8 @@ message SendReplayRequest {
   uint32 max_bytes = 4;
   // Send with this session profile (jar, rules, macros).
   optional string session_profile = 5;
+  // Request options for this send only, instead of the session's.
+  optional ReplaySettings settings = 6;
 }
 message SendReplayReply {
   int64 session_id = 1;
@@ -2055,6 +2106,13 @@ message SendReplayReply {
   optional FlowMessage response = 3;
   // Flows the session profile's macros sent for this request.
   repeated int64 session_flows = 4;
+  // With redirects followed: the flows before `flow`, oldest first (the
+  // first is the session's request); `flow` and `response` are the last hop.
+  repeated int64 redirect_flows = 5;
+  // Why the chain stopped at a redirect that was not followed.
+  optional string redirect_note = 6;
+  // The options the send used.
+  ReplaySettings settings = 7;
 }
 
 message DiffFlowsRequest {

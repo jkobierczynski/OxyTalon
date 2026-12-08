@@ -237,7 +237,8 @@ async fn race_h1(
                 opts.timeout,
                 receive_h1(&mut io, &r, &opts, &mut p, release),
             )
-            .await;
+            .await
+            .map(|r| r.map(|_reusable| ()));
             (i, p, res, release.elapsed())
         });
     }

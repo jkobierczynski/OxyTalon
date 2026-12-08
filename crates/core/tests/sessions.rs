@@ -236,6 +236,7 @@ fn opts(session: Option<&str>) -> ReplaySendOptions {
         timeout: Some(Duration::from_secs(5)),
         max_bytes: 0,
         session: session.map(SessionSel::named),
+        settings: None,
     }
 }
 

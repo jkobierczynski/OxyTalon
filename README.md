@@ -317,7 +317,7 @@ WebSockets over HTTP/2 (RFC 8441) are not captured yet. Browsers open them over 
 
 ### Replay
 
-A replay session holds a target (scheme, host, port, optional SNI override, HTTP version) and a request as raw bytes, plus the history of its sends. HTTP/1.x requests are sent byte for byte: nothing is normalised, so malformed requests, bare LF, duplicate headers and odd spacing reach the target as written. Every send goes through the scope-checked connector (the path, the `Host` header and an SNI override are checked too), is stored as a flow with you as its origin, and is written to the audit log as `replay.send`. An out-of-scope send is refused, recorded and audited, and exits with code 4.
+A replay session holds a target (scheme, host, port, optional SNI override, HTTP version) and a request as raw bytes, plus the history of its sends. With `normalize_line_endings` and `update_content_length` off, HTTP/1.x requests are sent byte for byte: malformed requests, bare LF, duplicate headers and odd spacing reach the target as written. Every send goes through the scope-checked connector (the path, the `Host` header and an SNI override are checked too), is stored as a flow with you as its origin, and is written to the audit log as `replay.send`. An out-of-scope send is refused, recorded and audited, and exits with code 4.
 
 ```
 oxytalon replay new --from-flow 1234 --name login     # copy a flow's target and request bytes
@@ -328,6 +328,9 @@ oxytalon replay edit login --target https://staging.acme.test:8443 --sni api.acm
 oxytalon replay send login                            # status, timing and the response
 oxytalon replay send login --update-content-length --timeout 10
 oxytalon replay send login --raw > resp.bin           # exactly the response bytes
+oxytalon replay settings login --set follow_redirects=in_scope --set http1_reuse=true
+oxytalon replay settings --defaults                   # the options sessions follow by default
+oxytalon replay send login --set normalize_line_endings=true   # this send only
 oxytalon replay list
 oxytalon replay show login                            # target, request and send history
 oxytalon replay rm login                              # the sent flows stay in history
@@ -336,6 +339,7 @@ oxytalon diff 1234 1240 --request
 ```
 
 - `--update-content-length` rewrites only the value of existing `Content-Length` headers to the body length; it adds nothing.
+- **Request options** (Burp Repeater's per-tab settings) are kept per session, with project defaults for sessions without their own. The keys are `update_content_length`, `unpack_compressed`, `follow_redirects` (`never`, `on_site`, `in_scope`), `redirect_cookies`, `enforce_protocol`, `normalize_line_endings`, `http1_reuse`, `http2_reuse`, `strip_http2_connection`, `http2_alpn_override` and `stream_timeout_ms`. The defaults are Burp Repeater's: `update_content_length`, `unpack_compressed`, `normalize_line_endings`, `http2_reuse` and `strip_http2_connection` on, the rest off. Turn off `update_content_length` and `normalize_line_endings` for byte-exact sends. Each redirect hop is a scope-checked, recorded and audited send, up to 10 hops. A reused connection is checked against the live scope again for every request. In the desktop app they are under **⚙ Options** next to Send.
 - A send that fails on the wire (connection refused, invalid response, `--timeout`, default 30 s) is recorded with its error and exits with code 1; the message names the flow.
 - HTTP/2 sessions (from HTTP/2 flows, or `--http-version 2`) hold the request in the capture format, `:method: POST` lines with pseudo-headers first, then a blank line and the body, and are sent with an HTTP/2 client. Header names are lower-cased and repeated names grouped, so HTTP/2 sends are not byte-exact.
 - `diff` compares heads and bodies line by line (Myers), with 3 lines of context per hunk. Bodies are decoded first (chunked framing and content codings undone, each body on its own, listed in the output); `--raw` compares the captured bytes. Binary bodies get a byte-level summary. `--json` gives hunks of `keep`, `add` and `remove` lines for other tools.
