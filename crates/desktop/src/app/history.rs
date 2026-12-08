@@ -752,7 +752,9 @@ impl App {
             }
             ui.close();
         }
-        if ui.button(format!("Send {n} to Comparer")).clicked() {
+        if self.modules.has_action("compare.send_to")
+            && ui.button(format!("Send {n} to Comparer")).clicked()
+        {
             for &i in &ids {
                 self.compare_from_flow(i);
             }

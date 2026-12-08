@@ -1336,3 +1336,45 @@ fn workflows_through_the_client_layer() {
     h.backend.workflow_delete("echo".into());
     assert!(matches!(reply(&mut h, "delete"), Ok(WorkflowReply::Deleted(n)) if n == "echo"));
 }
+
+#[test]
+fn modules_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    h.backend.get_modules();
+    let list = h.wait("modules", |_, m| match m {
+        Msg::Reply(Reply::Modules(l)) => Some(l.clone()),
+        _ => None,
+    });
+    let mut mods = oxytalon_desktop::modules::Modules::default();
+    // Before the daemon answers, everything is shown.
+    assert!(mods.has_action("active.scan_flows") && mods.shows("workflows"));
+    mods.set(list);
+    let tabs: Vec<String> = mods.tabs().into_iter().map(|t| t.id).collect();
+    assert_eq!(
+        tabs.first().map(String::as_str),
+        Some("history"),
+        "{tabs:?}"
+    );
+    for v in ["workflows", "findings", "comparer", "collaborator"] {
+        assert!(tabs.iter().any(|t| t == v), "{v} missing from {tabs:?}");
+    }
+    assert!(mods.has_action("active.scan_node"));
+    assert!(!mods.has_action("no.such.action"));
+}

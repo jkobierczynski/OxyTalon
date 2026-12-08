@@ -228,6 +228,7 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         EventKind::FindingChanged { id, status } => {
             Kind::FindingChanged(pb::FindingChanged { id, status })
         }
+        EventKind::ModulesChanged => Kind::ModulesChanged(pb::ModulesChanged {}),
         EventKind::CheckChanged { id, enabled } => {
             Kind::CheckChanged(pb::CheckChanged { id, enabled })
         }
@@ -2362,6 +2363,37 @@ pub fn import_detail_to_pb(d: oxytalon_core::import::ImportDetail) -> pb::GetImp
             })
             .collect(),
         skipped: d.skipped.into_iter().map(import_skipped_to_pb).collect(),
+    }
+}
+
+pub fn module_to_pb(m: oxytalon_core::modules::ModuleInfo) -> pb::ModuleInfo {
+    pb::ModuleInfo {
+        id: m.id,
+        name: m.name,
+        version: m.version,
+        kind: m.kind.as_str().to_string(),
+        description: m.description,
+        enabled: m.enabled,
+        views: m
+            .views
+            .into_iter()
+            .map(|v| pb::ModuleView {
+                id: v.id,
+                title: v.title,
+                hint: v.hint,
+                order: v.order,
+            })
+            .collect(),
+        actions: m
+            .actions
+            .into_iter()
+            .map(|a| pb::ModuleAction {
+                id: a.id,
+                title: a.title,
+                target: a.target.as_str().to_string(),
+                view: a.view.unwrap_or_default(),
+            })
+            .collect(),
     }
 }
 

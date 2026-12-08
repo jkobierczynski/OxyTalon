@@ -100,6 +100,14 @@ impl View {
     }
 }
 
+/// The registry id of a view (the inverse of [`View::parse`]).
+pub fn view_id(v: View) -> Option<&'static str> {
+    crate::modules::KNOWN_VIEWS
+        .iter()
+        .map(|(id, _, _)| *id)
+        .find(|id| View::parse(id) == Some(v))
+}
+
 /// The Proxy view's inner panes, in Burp's layout: the intercept queue,
 /// then the two match-and-replace rule tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -490,6 +498,8 @@ pub struct App {
     collab: collaborator::CollabUi,
     logger: logger::LoggerUi,
     workflows: workflows::WorkflowsUi,
+    /// What the daemon offers: tabs and context actions.
+    modules: crate::modules::Modules,
     org: organizer::OrganizerUi,
 }
 
@@ -599,6 +609,7 @@ impl App {
             collab: collaborator::CollabUi::default(),
             logger: logger::LoggerUi::default(),
             workflows: workflows::WorkflowsUi::default(),
+            modules: crate::modules::Modules::default(),
             org: organizer::OrganizerUi::default(),
         };
         let last = if app.config.last_was_remote {
@@ -710,6 +721,7 @@ impl App {
         self.logger_reset();
         self.organizer_reset();
         self.workflows_reset();
+        self.modules.reset();
         self.replay_profile.clear();
     }
 
@@ -734,6 +746,7 @@ impl App {
     }
 
     fn reload_all(&mut self) {
+        self.backend.get_modules();
         self.backend.status();
         self.backend.proxy_status();
         self.history
@@ -771,6 +784,7 @@ impl App {
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
             K::SessionChanged(_) | K::OrganizerChanged(_) => {}
+            K::ModulesChanged(_) => self.backend.get_modules(),
             K::InterceptHeld(h) => {
                 self.queue.on_held(&h);
                 if self.held_selected.is_none() {
@@ -1147,6 +1161,15 @@ impl App {
             | Reply::OastInteractions(..)) => self.collab_reply(r),
             r @ (Reply::LogPage(..) | Reply::LogTrace(..)) => self.logger_reply(r),
             Reply::Workflow(r) => self.workflows_reply(r),
+            Reply::Modules(m) => {
+                self.modules.set(m);
+                // A view whose module went away: back to History.
+                if let Some(id) = view_id(self.view)
+                    && !self.modules.shows(id)
+                {
+                    self.view = View::History;
+                }
+            }
             r @ (Reply::OrgList(..)
             | Reply::OrgOverview(_)
             | Reply::OrgItem(_)
@@ -1188,6 +1211,11 @@ impl App {
             return;
         }
         if self.workflows_error(op, &err) {
+            return;
+        }
+        if op == "GetModules" {
+            // An older daemon without the registry: show everything.
+            self.modules.reset();
             return;
         }
         if self.collab_error(op, &err) {
@@ -1664,89 +1692,38 @@ impl App {
         }
     }
 
+    /// A tab's label: its title, with a count or state where the view
+    /// has one.
+    fn tab_label(&self, view: View, title: &str) -> RichText {
+        let count = |n: usize| {
+            if n > 0 {
+                format!("{title} ({n})")
+            } else {
+                title.to_string()
+            }
+        };
+        match view {
+            View::Proxy => RichText::new(count(self.queue.items.len())),
+            View::Agent => self.agent_tab_label(),
+            View::Findings => self.findings_tab_label(),
+            View::Fuzzer => self.fuzzer_tab_label(),
+            View::Sessions => RichText::new(count(self.profiles.list.len())),
+            View::Collaborator => RichText::new(count(self.collab.unseen as usize)),
+            _ => RichText::new(title),
+        }
+    }
+
     fn top_tabs(&mut self, ui: &mut egui::Ui) {
         ui.heading(RichText::new("OxyTalon").strong());
         ui.separator();
-        let held = self.queue.items.len();
-        for (v, label) in [
-            (View::History, "History".to_string()),
-            (
-                View::Proxy,
-                if held > 0 {
-                    format!("Proxy ({held})")
-                } else {
-                    "Proxy".into()
-                },
-            ),
-            (View::Replay, "Replay".into()),
-            (View::Project, "Project".into()),
-        ] {
-            ui.selectable_value(&mut self.view, v, label);
+        for tab in self.modules.tabs() {
+            let Some(view) = View::parse(&tab.id) else {
+                continue;
+            };
+            let label = self.tab_label(view, &tab.title);
+            ui.selectable_value(&mut self.view, view, label)
+                .on_hover_text(tab.hint);
         }
-        let agent_label = self.agent_tab_label();
-        ui.selectable_value(&mut self.view, View::Agent, agent_label)
-            .on_hover_text("Agent approvals, policy and kill switch (Ctrl+5)");
-        let findings_label = self.findings_tab_label();
-        ui.selectable_value(&mut self.view, View::Findings, findings_label)
-            .on_hover_text("Findings of the passive checks (Ctrl+6)");
-        let fuzzer_label = self.fuzzer_tab_label();
-        ui.selectable_value(&mut self.view, View::Fuzzer, fuzzer_label)
-            .on_hover_text("Fuzz and race jobs (Ctrl+7)");
-        ui.selectable_value(&mut self.view, View::SiteMap, "Site map")
-            .on_hover_text("Hosts and paths seen in the traffic (Ctrl+8)");
-        ui.selectable_value(&mut self.view, View::Decoder, "Decoder")
-            .on_hover_text("Decode, encode and hash bytes, step by step (Ctrl+9)");
-        let n = self.profiles.list.len();
-        ui.selectable_value(
-            &mut self.view,
-            View::Sessions,
-            if n > 0 {
-                format!("Sessions ({n})")
-            } else {
-                "Sessions".into()
-            },
-        )
-        .on_hover_text("Session profiles: cookie jar, CSRF tokens, macros (Ctrl+0)");
-        ui.selectable_value(&mut self.view, View::WebSockets, "WebSockets")
-            .on_hover_text("WebSocket connections and their messages");
-        ui.selectable_value(&mut self.view, View::Imports, "Imports")
-            .on_hover_text("Import OpenAPI, Swagger, HAR or Postman files as requests");
-        ui.selectable_value(&mut self.view, View::Crawler, "Crawler")
-            .on_hover_text("Crawl a site from seed URLs; each page becomes a flow");
-        ui.selectable_value(&mut self.view, View::Sequencer, "Sequencer")
-            .on_hover_text("Token randomness: session ids, reset and CSRF tokens");
-        ui.selectable_value(&mut self.view, View::Comparer, "Comparer")
-            .on_hover_text("Compare responses across flows and identities: IDOR, enumeration");
-        let unseen = self.collab.unseen;
-        ui.selectable_value(
-            &mut self.view,
-            View::Collaborator,
-            if unseen > 0 {
-                format!("Collaborator ({unseen})")
-            } else {
-                "Collaborator".into()
-            },
-        )
-        .on_hover_text("Out-of-band payloads and their DNS, HTTP and SMTP callbacks (OAST)");
-        ui.selectable_value(&mut self.view, View::Discovery, "Discovery")
-            .on_hover_text(
-                "Content discovery: files, directories, backups, configuration files, routes \
-             and parameters nothing links to",
-            );
-        ui.selectable_value(&mut self.view, View::Organizer, "Organizer")
-            .on_hover_text(
-                "Saved evidence: collections, tags, statuses, notes and links; compare and export",
-            );
-        ui.selectable_value(&mut self.view, View::Workflows, "Workflows")
-            .on_hover_text(
-                "Workflows: small step graphs that read, transform, send and raise findings; \
-             run on demand, as passive hooks or as fuzzer payload processors",
-            );
-        ui.selectable_value(&mut self.view, View::Logger, "Logger")
-            .on_hover_text(
-                "One timeline of requests, findings, callbacks, jobs and actions, with who sent \
-             each request; trace a request to its findings",
-            );
         ui.separator();
         ui.menu_button("Theme", |ui| {
             // Grouped light to dark: the built-ins, the neutral greys, the
@@ -2155,7 +2132,7 @@ impl App {
             let connected = self.conn == ConnState::Connected;
             let open = ui
                 .add_enabled(
-                    connected,
+                    connected && self.modules.has_action("browser.open"),
                     egui::Button::new(RichText::new("Open browser").strong()),
                 )
                 .on_hover_text("Starts the proxy on a free loopback port if it is not running");
@@ -2310,10 +2287,11 @@ impl App {
                 {
                     self.fuzz_flow(id);
                 }
-                if ui
-                    .button("Active scan…")
-                    .on_hover_text("Run the active-scan rules against this request")
-                    .clicked()
+                if self.modules.has_action("active.scan_flows")
+                    && ui
+                        .button("Active scan…")
+                        .on_hover_text("Run the active-scan rules against this request")
+                        .clicked()
                 {
                     self.open_active_flow(id);
                 }
@@ -2595,7 +2573,9 @@ impl App {
                         self.backend.create_replay(id);
                         ui.close();
                     }
-                    if ui.button(format!("Active scan #{id}…")).clicked() {
+                    if self.modules.has_action("active.scan_flows")
+                        && ui.button(format!("Active scan #{id}…")).clicked()
+                    {
                         self.open_active_flow(id);
                         ui.close();
                     }
@@ -2607,12 +2587,13 @@ impl App {
                         self.sequencer_from_flow(id);
                         ui.close();
                     }
-                    if ui
-                        .button(format!("Send #{id} to Comparer"))
-                        .on_hover_text(
-                            "Compare its response with others, or send it as other identities",
-                        )
-                        .clicked()
+                    if self.modules.has_action("compare.send_to")
+                        && ui
+                            .button(format!("Send #{id} to Comparer"))
+                            .on_hover_text(
+                                "Compare its response with others, or send it as other identities",
+                            )
+                            .clicked()
                     {
                         self.compare_from_flow(id);
                         ui.close();

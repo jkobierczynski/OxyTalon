@@ -27,6 +27,7 @@ mod discover;
 mod fuzz;
 mod import;
 mod logger;
+mod modules;
 mod oast;
 mod organizer;
 mod sequencer;
@@ -302,6 +303,9 @@ enum Command {
     /// delete and run them on a flow or against a URL.
     #[command(subcommand)]
     Workflow(workflow::WorkflowCmd),
+    /// The modules the daemon runs with and what each registers.
+    #[command(subcommand)]
+    Modules(modules::ModulesCmd),
     /// The site map: hosts, then path segments, built from recorded flows,
     /// with counts, methods, status classes and scope refusals per node.
     /// Without --host it starts at the hosts.
@@ -1814,6 +1818,7 @@ waiting for the browser to exit..."
         Command::Organizer(cmd) => organizer::organizer(cmd, &mut client().await?, out).await?,
         Command::Logger(cmd) => logger::logger(cmd, &mut client().await?, out).await?,
         Command::Workflow(cmd) => workflow::workflow(cmd, &mut client().await?, out).await?,
+        Command::Modules(cmd) => modules::modules(cmd, &mut client().await?, out).await?,
         Command::Session(cmd) => session::session(cmd, &mut client().await?, out).await?,
         Command::Diff { a, b, request, raw } => {
             let r = client()

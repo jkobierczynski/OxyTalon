@@ -382,10 +382,11 @@ impl App {
     fn import_actions(&mut self, ui: &mut egui::Ui, ops: &[pb::ImportOperation], name: &str) {
         let ids: Vec<i64> = ops.iter().filter_map(|o| o.flow_id).collect();
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!ids.is_empty(), egui::Button::new("Active scan…"))
-                .on_hover_text("Scan every request of this import (you review the plan first)")
-                .clicked()
+            if self.modules.has_action("active.scan_flows")
+                && ui
+                    .add_enabled(!ids.is_empty(), egui::Button::new("Active scan…"))
+                    .on_hover_text("Scan every request of this import (you review the plan first)")
+                    .clicked()
             {
                 self.open_active_flows(ids.clone(), format!("{name} ({} request(s))", ids.len()));
             }
