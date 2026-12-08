@@ -101,7 +101,20 @@ some-tool | oxytalon sequencer analyze -         <span class="c"># or from stdin
 <p>Analysing a file sends nothing, so it works on tokens you collected elsewhere: from a log, another tool, or a mobile app.</p>
 
 <h2 id="desktop">17.4 In the desktop app</h2>
-<p>Right-click a flow in History and choose <strong>Send to Sequencer</strong>. The <strong>Sequencer</strong> view opens with that request and lists the cookies its response sets, so you can pick the token (or choose a header, or the body with a regex). <strong>Preview</strong> shows the plan; <strong>Start capture</strong> runs it. Progress and tokens show as they arrive. When the capture ends the report appears: the rating and effective bits on a meter, the issues found, a chart per character position and per bit (hover for the figures), the FIPS 140-2 results, compression and ordering. <strong>Analyse tokens</strong> takes pasted tokens instead.</p>
+<p>Right-click a flow in History and choose <strong>Send to Sequencer</strong>, or type a flow number in the <strong>Request</strong> row (<strong>Selected</strong> takes the flow selected in History). The <strong>Sequencer</strong> view shows the request line and, under <strong>set by this response</strong>, the cookies its response sets: click one to pick it as the token. You can also choose a header, or the body with a regex. Set the samples, the rate, how many requests are <strong>In flight</strong>, a time limit and a session profile; <strong>Keep the request's cookies</strong> sends its <code>Cookie</code> header (off by default, so each response issues a new token). <strong>Preview</strong> shows the plan; <strong>Start capture</strong> runs it.</p>
+<p>Progress and tokens show as they arrive (<strong>Analyse so far</strong> reads what has come in). When the capture ends, the <strong>Report</strong> tab shows:</p>
+<ul>
+<li>the rating and effective bits on a meter;</li>
+<li>samples, length, alphabet, entropy, fixed prefix, compression and ordering;</li>
+<li>the issues found;</li>
+<li>a chart per character position and per bit (hover for the figures);</li>
+<li>the FIPS 140-2 results.</li>
+</ul>
+<p><strong>Tokens</strong> lists every sample. <strong>Analyse again</strong> re-runs the analysis, and <strong>Capture again…</strong> puts the capture's settings back in the form. Past captures are listed under <strong>Captures</strong> with their rating. <strong>Analyse tokens</strong> takes pasted tokens instead (at least 20, in the order they were issued).</p>
+<figure>
+<img src="screenshots/sequencer.png" alt="The Sequencer view with a capture report" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>200 samples of a <code>cf_clearance</code> cookie, rated excellent at 1927 effective bits. The first character never changes, and one position is spread unevenly over the alphabet: both are listed as issues even though they do not lower the rating. The character and bit charts and FIPS 140-2 are below.</figcaption>
+</figure>
 <p>For agents: MCP <code>sequencer_capture</code> needs one approval and its budget counts every sample; <code>sequencer_analyze</code> is read-only.</p>
 
 <h2 id="lab">17.5 Lab walkthrough</h2>
