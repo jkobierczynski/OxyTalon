@@ -255,6 +255,18 @@ const DOCS: &[(&str, &str)] = &[
         "active/graphql",
         "On a GraphQL endpoint, sends read-only __typename/__schema probes and reports introspection enabled, field \"Did you mean\" suggestions, array and alias batching, and queries accepted over GET or a simple (form/text) POST a browser can forge cross-site.",
     ),
+    (
+        "active/cross-domain-policy",
+        "Host-scoped: reads `/crossdomain.xml` (Flash) and `/clientaccesspolicy.xml` (Silverlight) at the host root and reports a wildcard (`domain=\"*\"` / `uri=\"*\"`) that lets any origin make credentialed cross-domain requests. HTML pages served with a 200 are ruled out.",
+    ),
+    (
+        "active/web-inf",
+        "Requests `WEB-INF/web.xml` in the page's directory and at the host root and reports it when served (a `<web-app` deployment descriptor), which the servlet container should keep private. ZAP's further reading and decompiling of the servlet classes it names is not ported.",
+    ),
+    (
+        "active/web-cache-deception",
+        "Appends a made-up static file name to an authenticated page's URL (`/account` → `/account/oxytalon-wcd.css`) and reports when the server still returns the same private page (ZAP's ComparableResponse ≥ 0.9), which a cache keyed on the extension may store and serve to others. Only runs when the request carries a Cookie or Authorization header.",
+    ),
 ];
 
 fn repo_root() -> PathBuf {

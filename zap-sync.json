@@ -1909,16 +1909,6 @@
       "plugin_id": 40048,
       "reason": "Newer React/Next SSR RCE rule; not ported yet."
     },
-    "SourceCodeDisclosureWebInfScanRule": {
-      "addon": "ascanrules",
-      "plugin_id": 10045,
-      "reason": "WEB-INF Java class/source disclosure and decompile; not ported yet."
-    },
-    "CrossDomainScanRule": {
-      "addon": "ascanrulesBeta",
-      "plugin_id": 20016,
-      "reason": "Cross-domain policy (crossdomain.xml / clientaccesspolicy.xml) misconfiguration; not ported yet."
-    },
     "CsrfTokenScanRule": {
       "addon": "ascanrulesBeta",
       "plugin_id": 20012,
@@ -1963,11 +1953,6 @@
       "addon": "ascanrulesBeta",
       "plugin_id": 40023,
       "reason": "Needs a login form and a known/unknown user pair (auth configuration) the active engine lacks."
-    },
-    "WebCacheDeceptionScanRule": {
-      "addon": "ascanrulesAlpha",
-      "plugin_id": 40039,
-      "reason": "Web cache deception; not ported yet."
     },
     "WSDLFilePassiveScanRule": {
       "addon": "soap",

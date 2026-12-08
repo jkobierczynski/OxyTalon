@@ -149,6 +149,9 @@ The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBet
 | `active/spring-actuator` | 40042 | 215 | 13 | disclosure | medium | no | Host-scoped: requests `actuator/health` and reports a Spring Boot Actuator JSON health response that is not the host's not-found page. |
 | `active/cloud-metadata` | 90034 | 1230 | 0 | misconfiguration | high | no | Host-scoped: requests cloud metadata paths (AWS/GCP/Azure/OCI/Alibaba/IBM/OpenStack) through the target with the metadata service in the Host header, and reports a response containing that provider's metadata indicators. |
 | `active/cors` | 40040 | 942 | 14 | other | medium | no | Host-scoped: resends the request with a probe Origin header and reads the Access-Control-Allow-Origin response header, reporting a reflected origin, `*`, or `null` (higher confidence when Access-Control-Allow-Credentials is true). |
+| `active/cross-domain-policy` | 20016 | 264 | 14 | misconfiguration | medium | no | Host-scoped: reads `/crossdomain.xml` (Flash) and `/clientaccesspolicy.xml` (Silverlight) at the host root and reports a wildcard (`domain="*"` / `uri="*"`) that lets any origin make credentialed cross-domain requests. HTML pages served with a 200 are ruled out. |
+| `active/web-inf` | 10045 | 541 | 34 | disclosure | high | no | Requests `WEB-INF/web.xml` in the page's directory and at the host root and reports it when served (a `<web-app` deployment descriptor), which the servlet container should keep private. ZAP's further reading and decompiling of the servlet classes it names is not ported. |
+| `active/web-cache-deception` | 40039 | 525 | 13 | misconfiguration | medium | no | Appends a made-up static file name to an authenticated page's URL (`/account` → `/account/oxytalon-wcd.css`) and reports when the server still returns the same private page (ZAP's ComparableResponse ≥ 0.9), which a cache keyed on the extension may store and serve to others. Only runs when the request carries a Cookie or Authorization header. |
 | `active/forbidden-bypass` | 40038 | 285 | 2 | other | medium | no | When the base response is 403, resends the request with trusted-client headers (X-Forwarded-For and friends) and path rewrites (trailing slash, `/.`, `%2e`) and reports a variant the server answers with success. |
 | `active/get-for-post` | 10058 | 16 | 20 | other | info | no | Resends a form POST as a GET with the fields in the query and reports when the answer is the same page (ZAP's ComparableResponse ≥ 0.95), meaning the endpoint accepts either method. |
 | `active/user-agent` | 10104 | 0 | 0 | other | info | no | Resends the request with each of ZAP's User-Agent strings and reports one that changes the status or body (after checking the page is not simply dynamic). |
@@ -169,7 +172,6 @@ The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBet
 
 | ZAP rule | Add-on | Why |
 |---|---|---|
-| 20016 (CrossDomainScanRule) | ascanrulesBeta | Cross-domain policy (crossdomain.xml / clientaccesspolicy.xml) misconfiguration; not ported yet. |
 | 20012 (CsrfTokenScanRule) | ascanrulesBeta | Anti-CSRF token checks need form/session handling the active engine does not have yet. |
 | 40044 (ExponentialEntityExpansionScanRule) | ascanrules | Denial-of-service (billion-laughs entity expansion); out of scope, OxyTalon does not send DoS payloads. |
 | 20015 (HeartBleedActiveScanRule) | ascanrules | Needs a raw TLS heartbeat exchange below the HTTP connector; out of scope. |
@@ -183,8 +185,6 @@ The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBet
 | 40048 (React2ShellScanRule) | ascanrules | Newer React/Next SSR RCE rule; not ported yet. |
 | 40013 (SessionFixationScanRule) | ascanrulesBeta | Needs a logged-in scan session (login configuration) the active engine lacks. |
 | 43 (SourceCodeDisclosureFileInclusionScanRule) | ascanrulesBeta | Source disclosure via local file inclusion; not ported yet. |
-| 10045 (SourceCodeDisclosureWebInfScanRule) | ascanrules | WEB-INF Java class/source disclosure and decompile; not ported yet. |
 | 40047 (Text4ShellScanRule) | ascanrulesBeta | Text4Shell needs an out-of-band (OAST) listener; out of scope. |
 | 40023 (UsernameEnumerationScanRule) | ascanrulesBeta | Needs a login form and a known/unknown user pair (auth configuration) the active engine lacks. |
 | 90030 (WSDLFilePassiveScanRule) | soap | Passive WSDL file disclosure rule, outside the active-scan scope ported here. |
-| 40039 (WebCacheDeceptionScanRule) | ascanrulesAlpha | Web cache deception; not ported yet. |

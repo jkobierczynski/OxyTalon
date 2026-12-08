@@ -12,7 +12,7 @@ The outside review was based on documentation, and parts of it were out of date:
 
 | Review said | Actually |
 |---|---|
-| Active scanner: 4 built-in checks | **61 rules** (SQLi incl. 6 time-based DBMS variants, NoSQL, LDAP, XPath, SSTI, cmd injection, XXE, SSRF, stored XSS, JWT, GraphQL, CORS, host header, …). The README was stale; fixed together with this roadmap. |
+| Active scanner: 4 built-in checks | **64 rules** (SQLi incl. 6 time-based DBMS variants, NoSQL, LDAP, XPath, SSTI, cmd injection, XXE, SSRF, stored XSS, JWT, GraphQL, CORS, host header, …). The README was stale; fixed together with this roadmap. |
 | Intruder: limited | All four Burp attack modes (sniper, battering ram, pitchfork, cluster bomb), plus race mode. |
 | OAST: initial SSRF only | interactsh + self-hosted HTTP listener, SSRF and out-of-band XXE rules, late-callback sweep. |
 | Access control: foundation | Comparison across session profiles shipped (#49). |
