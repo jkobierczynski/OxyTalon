@@ -35,6 +35,7 @@ oxytalon-crawl = { path = "crates/crawl" }
 oxytalon-discover = { path = "crates/discover" }
 oxytalon-sequencer = { path = "crates/sequencer" }
 oxytalon-compare = { path = "crates/compare" }
+oxytalon-workflow = { path = "crates/workflow" }
 
 anyhow = "1"
 # OAST (approved 2026-12-04): the interactsh client's crypto. RSA-2048 keys,

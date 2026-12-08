@@ -109,6 +109,8 @@ The engine keeps two views of every message: the raw bytes as seen on the wire, 
 
 **Workflows.** Small directed graphs of steps (decode, transform, send, branch, raise finding), stored as data. They run as passive hooks, as fuzzer processors or on demand. This is the no-code extension point.
 
+*Built (W1, on demand):* `crates/workflow` is pure (format, checks, interpreter; sends go out through its `Host` trait), `crates/core/src/workflows.rs` stores definitions (migration 22) and runs them through the connector like replay. The format and limits are in docs/WORKFLOWS.md. Passive hooks and fuzzer processors are W2.
+
 **Plugins.** WebAssembly components run in an embedded runtime with no ambient access: a plugin gets only the capabilities its manifest declares (read flows, modify flows, send in-scope requests, add findings, register a UI panel). Any language that compiles to a WebAssembly component can be used. A faulty or hostile plugin cannot read the file system or reach hosts outside scope.
 
 **Job manager and event bus.** Scans, fuzz runs and crawls are jobs with state, progress and cancel. Every state change is published on an in-process event bus, which the API layer forwards to subscribers. This is what lets a desktop window, a terminal `tail` and an agent all watch the same scan live.

@@ -1,0 +1,392 @@
+//! Workflows end to end: a lab origin that accepts unsigned JWTs on one
+//! path and refuses them on its safe twin. A workflow forges the token,
+//! sends through the connector, and raises a finding only on the vulnerable
+//! path; scope, saving, agent approval and the kill switch apply.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode};
+use oxytalon_core::workflows::WorkflowRunSpec;
+use oxytalon_core::{Engine, SystemScopeSource};
+use oxytalon_model::scope::SystemScope;
+use oxytalon_model::{CapturedMessage, ErrorCode, HttpVersion, NewFlow, Origin, Scheme, Scope};
+use oxytalon_net::Resolver;
+use oxytalon_store::{FindingFilter, Store};
+use oxytalon_workflow::{RunStatus, Workflow};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn me() -> Origin {
+    Origin::User("tester".into())
+}
+
+fn bot() -> Origin {
+    Origin::Agent("bot".into())
+}
+
+/// `eyJhbGciOiJub25lIn0` is base64url of `{"alg":"none"}`.
+const NONE_HEADER: &str = "eyJhbGciOiJub25lIn0";
+
+async fn origin() -> (u16, Arc<AtomicU64>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen = Arc::new(AtomicU64::new(0));
+    let s = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            let seen = s.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match c.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                seen.fetch_add(1, Ordering::SeqCst);
+                let head = String::from_utf8_lossy(&buf).into_owned();
+                let path = head.split(' ').nth(1).unwrap_or("/").to_string();
+                let unsigned = head.contains(&format!("Bearer {NONE_HEADER}."));
+                let (status, body) = match (path.as_str(), unsigned) {
+                    ("/vuln/me", true) => (200, r#"{"user":"admin"}"#),
+                    ("/safe/me", true) => (401, r#"{"error":"bad signature"}"#),
+                    (_, false) => (200, r#"{"user":"ann"}"#),
+                    _ => (404, "{}"),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = c.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (port, seen)
+}
+
+fn engine(dir: &Path, port: u16) -> Arc<Engine> {
+    drop(Store::create(dir).unwrap());
+    let e = Engine::open(
+        dir,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    e.new_engagement(&me(), "lab", scope).unwrap();
+    e
+}
+
+/// The JWT "none" workflow: forge the input request's token, send it, and
+/// raise a finding when the server still answers 200.
+fn jwt_none() -> serde_json::Value {
+    serde_json::json!({
+        "name": "jwt-none",
+        "description": "Replay the request with an unsigned JWT",
+        "max_sends": 1,
+        "steps": [
+            {"op": "extract", "from": "request", "header": "authorization",
+             "regex": "Bearer [^.]+\\.([^.]+)\\.", "into": "claims"},
+            {"op": "branch", "when": {"var": "claims", "exists": false}, "then": "end"},
+            {"op": "set", "var": "forged", "value": format!("{NONE_HEADER}.{{{{claims}}}}.")},
+            {"op": "replace", "input": "{{request}}", "regex": "Bearer \\S+",
+             "with": "Bearer {{forged}}", "into": "attack"},
+            {"op": "send", "request": "{{attack}}", "into": "reply"},
+            {"op": "finding", "if": {"var": "reply.status", "equals": "200"},
+             "check": "accepted", "title": "Unsigned JWT accepted at {{request.path}}",
+             "severity": "high", "confidence": "high",
+             "detail": "The server answered {{reply.status}} to a token with alg none.",
+             "evidence": "{{forged}}"},
+            {"id": "end", "op": "stop"}
+        ]
+    })
+}
+
+/// Record a flow as if the proxy captured it.
+fn captured(e: &Engine, port: u16, path: &str) -> i64 {
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbm4ifQ.c2ln\r\n\r\n"
+    );
+    let body = r#"{"user":"ann","debug":"stack trace at Foo.bar"}"#;
+    e.record_flow(NewFlow {
+        origin: Origin::Proxy,
+        scheme: Scheme::Http,
+        host: "127.0.0.1".into(),
+        port,
+        ip: None,
+        http_version: HttpVersion::Http11,
+        method: "GET".into(),
+        target: path.into(),
+        request: CapturedMessage {
+            head: req.into_bytes(),
+            body: Vec::new(),
+            body_truncated: false,
+        },
+        response: Some(CapturedMessage {
+            head: b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_vec(),
+            body: body.as_bytes().to_vec(),
+            body_truncated: false,
+        }),
+        status: Some(200),
+        started_ms: 1,
+        ttfb_ms: Some(1),
+        duration_ms: Some(1),
+        tls: None,
+        error: None,
+        original_request: None,
+        original_response: None,
+        hooks: Vec::new(),
+    })
+    .unwrap()
+    .0
+}
+
+fn workflow_findings(e: &Engine) -> Vec<oxytalon_store::Finding> {
+    e.findings(&FindingFilter {
+        source: Some("workflow".into()),
+        ..FindingFilter::default()
+    })
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_finds_the_vulnerable_path_and_not_its_twin() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    let def: Workflow = serde_json::from_value(jwt_none()).unwrap();
+    let saved = e.save_workflow(&me(), &def).unwrap();
+    assert_eq!(saved.name, "jwt-none");
+    assert_eq!(e.workflows().unwrap().len(), 1);
+
+    let vuln = captured(&e, port, "/vuln/me");
+    let safe = captured(&e, port, "/safe/me");
+    let run = |flow| WorkflowRunSpec {
+        workflow: Some("jwt-none".into()),
+        flow: Some(flow),
+        ..WorkflowRunSpec::default()
+    };
+
+    let r = e.run_workflow(&me(), run(vuln)).await.unwrap();
+    assert_eq!(r.report.status, RunStatus::Completed, "{:?}", r.report);
+    assert_eq!(r.report.sends.len(), 1);
+    assert_eq!(r.report.sends[0].status, Some(200));
+    assert_eq!(r.findings.len(), 1, "{r:?}");
+    assert!(r.findings[0].new);
+    let sent_flow = r.report.sends[0].flow_id.expect("recorded");
+    assert_eq!(r.findings[0].flow_id, sent_flow);
+
+    let f = workflow_findings(&e);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].check_id, "workflow/jwt-none/accepted");
+    assert_eq!(f[0].title, "Unsigned JWT accepted at /vuln/me");
+    assert_eq!(f[0].path, "/vuln/me");
+    assert_eq!(f[0].source, "workflow");
+    // Evidence is redacted like every other source (a JWT is a secret).
+    assert!(
+        f[0].evidence.excerpt.contains("redacted"),
+        "{}",
+        f[0].evidence.excerpt
+    );
+
+    // The sent flow carries the forged token and is tagged as the
+    // workflow's.
+    let detail = e.get_flow(sent_flow, 0, 0).unwrap();
+    assert_eq!(detail.flow.origin, me());
+    let trace = e.trace_flow(sent_flow).unwrap();
+    assert_eq!(trace.request.component.as_deref(), Some("workflow"));
+    assert_eq!(trace.request.test.as_deref(), Some("jwt-none #5"));
+
+    // The safe twin refuses the token: a send, no finding.
+    let r = e.run_workflow(&me(), run(safe)).await.unwrap();
+    assert_eq!(r.report.sends[0].status, Some(401));
+    assert!(r.findings.is_empty());
+    assert_eq!(workflow_findings(&e).len(), 1);
+
+    // Running again de-duplicates.
+    let r = e.run_workflow(&me(), run(vuln)).await.unwrap();
+    assert!(!r.findings[0].new);
+    assert_eq!(workflow_findings(&e).len(), 1);
+    assert_eq!(seen.load(Ordering::SeqCst), 3);
+
+    // Every run is audited.
+    let runs = e
+        .audit(200)
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.action == "workflow.run")
+        .count();
+    assert_eq!(runs, 3);
+
+    e.delete_workflow(&me(), "jwt-none").unwrap();
+    let err = e.run_workflow(&me(), run(vuln)).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sends_out_of_scope_are_refused_and_nothing_leaves() {
+    let (port, seen) = origin().await;
+    let (other, other_seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    let spec = WorkflowRunSpec {
+        definition: Some(serde_json::json!({
+            "name": "escape", "max_sends": 2,
+            "steps": [
+                {"op": "send", "request": "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "into": "a"},
+                {"op": "send", "target": format!("http://127.0.0.1:{other}"),
+                 "request": "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "into": "b"},
+                {"op": "log", "message": "after"}
+            ]
+        })),
+        url: Some(format!("http://127.0.0.1:{port}")),
+        ..WorkflowRunSpec::default()
+    };
+    let r = e.run_workflow(&me(), spec).await.unwrap();
+    assert!(
+        matches!(&r.report.status, RunStatus::OutOfScope { step, .. } if step == "#2"),
+        "{:?}",
+        r.report.status
+    );
+    assert!(r.report.log.is_empty());
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    assert_eq!(other_seen.load(Ordering::SeqCst), 0, "nothing left scope");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_workflow_raises_findings_on_its_input_flow() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    let flow = captured(&e, port, "/vuln/me");
+    let spec = WorkflowRunSpec {
+        definition: Some(serde_json::json!({
+            "name": "debug-leak", "max_sends": 0,
+            "steps": [
+                {"op": "extract", "from": "response", "json": "debug", "into": "debug"},
+                {"op": "finding", "if": {"var": "debug", "matches": "stack trace"},
+                 "check": "stack", "title": "Debug output", "severity": "low",
+                 "evidence": "{{debug}}", "param": "debug"}
+            ]
+        })),
+        flow: Some(flow),
+        ..WorkflowRunSpec::default()
+    };
+    // An agent may run it directly: it never sends.
+    let r = e.run_workflow(&bot(), spec.clone()).await.unwrap();
+    assert_eq!(r.findings.len(), 1);
+    assert_eq!(r.findings[0].flow_id, flow);
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+    let f = workflow_findings(&e);
+    assert_eq!(f[0].param.as_deref(), Some("debug"));
+    assert_eq!(f[0].raised_by, "agent:bot");
+
+    // A finding with no flow to attach to is reported, not stored.
+    let spec = WorkflowRunSpec {
+        definition: Some(serde_json::json!({
+            "name": "nowhere", "max_sends": 0,
+            "steps": [{"op": "finding", "check": "x", "title": "t"}]
+        })),
+        ..WorkflowRunSpec::default()
+    };
+    let r = e.run_workflow(&me(), spec).await.unwrap();
+    assert!(r.findings.is_empty());
+    assert_eq!(r.skipped_findings.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_run_waits_for_approval_and_respects_the_kill_switch() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    e.set_agent_policy(&me(), Some(PolicyMode::Ask), Some(100))
+        .unwrap();
+    let def: Workflow = serde_json::from_value(jwt_none()).unwrap();
+    e.save_workflow(&me(), &def).unwrap();
+    let vuln = captured(&e, port, "/vuln/me");
+    let spec = WorkflowRunSpec {
+        workflow: Some("jwt-none".into()),
+        flow: Some(vuln),
+        ..WorkflowRunSpec::default()
+    };
+
+    // An agent cannot skip the approval path for a sending workflow.
+    let err = e.run_workflow(&bot(), spec.clone()).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+
+    let Performed::Pending(a) = e
+        .perform(&bot(), Action::WorkflowRun(Box::new(spec.clone())))
+        .await
+        .unwrap()
+    else {
+        panic!("held for approval");
+    };
+    assert_eq!(a.cost, 1);
+    assert!(
+        a.summary.contains("run workflow \"jwt-none\" on flow"),
+        "{}",
+        a.summary
+    );
+    assert!(a.request.is_some(), "the input request is shown");
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        0,
+        "nothing sent before approval"
+    );
+
+    // The saved workflow changes; the approved run is the one approved.
+    let mut changed = def.clone();
+    changed.max_sends = 0;
+    changed.steps = vec![serde_json::from_value(serde_json::json!({"op": "stop"})).unwrap()];
+    e.save_workflow(&me(), &changed).unwrap();
+    let done = e.approve(&me(), a.id).await.unwrap();
+    let o = done.outcome.unwrap();
+    assert!(o.ok, "{}", o.message);
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    assert_eq!(workflow_findings(&e).len(), 1);
+
+    // Saving and deleting are changes an agent must ask for too.
+    let Performed::Pending(_) = e
+        .perform(
+            &bot(),
+            Action::WorkflowDelete {
+                name: "jwt-none".into(),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("held");
+    };
+
+    // Kill switch: refused outright.
+    e.stop_agents(&me(), "test").unwrap();
+    let err = e
+        .perform(&bot(), Action::WorkflowRun(Box::new(spec)))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+
+    // A person's run through perform runs at once.
+    let spec = WorkflowRunSpec {
+        definition: Some(jwt_none()),
+        flow: Some(vuln),
+        ..WorkflowRunSpec::default()
+    };
+    match e
+        .perform(&me(), Action::WorkflowRun(Box::new(spec)))
+        .await
+        .unwrap()
+    {
+        Performed::Done(Outcome::WorkflowRan(r)) => assert_eq!(r.report.sends.len(), 1),
+        other => panic!("{other:?}"),
+    }
+}

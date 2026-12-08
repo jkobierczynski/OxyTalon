@@ -28,12 +28,14 @@ pub mod rules;
 mod sessions;
 mod settings;
 pub mod sitemap;
+mod workflows;
 pub mod ws;
 
 pub use blob::BlobStore;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, Occurrence,
     Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_TEMPLATE,
+    SOURCE_WORKFLOW,
 };
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
@@ -73,6 +75,7 @@ pub use rules::{
 };
 pub use sessions::{SessionFlowLink, StoredProfile};
 pub use sitemap::{SiteMapPage, SiteMapQuery, SiteNode, StatusCounts};
+pub use workflows::StoredWorkflow;
 
 pub const DB_FILE: &str = "project.db";
 
@@ -138,6 +141,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     logger::MIGRATION,
     marks::MIGRATION,
     replay::SETTINGS_MIGRATION,
+    workflows::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

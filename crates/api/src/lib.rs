@@ -1924,6 +1924,101 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn workflow_list(
+        &self,
+        _req: Request<pb::WorkflowListRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, |e| e.workflows()).await?,
+        ))
+    }
+
+    async fn workflow_get(
+        &self,
+        req: Request<pb::WorkflowGetRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let name = req.into_inner().name;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.workflow(&name)).await?,
+        ))
+    }
+
+    async fn workflow_check(
+        &self,
+        req: Request<pb::WorkflowSaveRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let def =
+            oxytalon_workflow::Workflow::from_json(req.into_inner().definition_json.as_bytes())
+                .map_err(to_status)?;
+        Ok(json_reply(&serde_json::json!({
+            "ok": true,
+            "name": def.name,
+            "steps": def.steps.len(),
+            "sends": def.sends(),
+            "max_sends": def.max_sends,
+        })))
+    }
+
+    async fn workflow_save(
+        &self,
+        req: Request<pb::WorkflowSaveRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let def =
+            oxytalon_workflow::Workflow::from_json(req.into_inner().definition_json.as_bytes())
+                .map_err(to_status)?;
+        match self
+            .perform(&actor, Action::WorkflowSave(Box::new(def)))
+            .await?
+        {
+            Outcome::Workflow(w) => Ok(json_reply(&w)),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn workflow_delete(
+        &self,
+        req: Request<pb::WorkflowDeleteRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let name = req.into_inner().name;
+        match self
+            .perform(&actor, Action::WorkflowDelete { name })
+            .await?
+        {
+            Outcome::WorkflowDeleted(w) => Ok(json_reply(&w)),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn workflow_run(
+        &self,
+        req: Request<pb::WorkflowRunRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let spec: oxytalon_core::workflows::WorkflowRunSpec =
+            from_json(&req.into_inner().spec_json, "workflow run")?;
+        // A workflow that never sends only reads and raises findings: it
+        // runs at once, like the passive scanner. One that sends is an
+        // action (approval and budget for agents).
+        let engine = self.engine.clone();
+        let probe = spec.clone();
+        let sends = blocking(&self.engine, move |e| e.resolve_workflow(&probe))
+            .await?
+            .sends();
+        if !sends {
+            let run = engine.run_workflow(&actor, spec).await.map_err(to_status)?;
+            return Ok(json_reply(&run));
+        }
+        match self
+            .perform(&actor, Action::WorkflowRun(Box::new(spec)))
+            .await?
+        {
+            Outcome::WorkflowRan(r) => Ok(json_reply(&r)),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn list_job_results(
         &self,
         req: Request<pb::ListJobResultsRequest>,

@@ -20,6 +20,7 @@ mod oast;
 mod organizer;
 mod sessions;
 mod templates;
+mod workflows;
 mod ws;
 
 /// A tool and its behaviour hints.
@@ -113,6 +114,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(oast::tools());
     all.extend(organizer::tools());
     all.extend(logger::tools());
+    all.extend(workflows::tools());
     all
 }
 
@@ -496,7 +498,7 @@ fn base_tools() -> Vec<Tool> {
                     "statuses": { "type": "array", "items": { "type": "string", "enum": ["open", "confirmed", "false_positive", "fixed"] } },
                     "host": { "type": "string", "description": "example.com or *.example.com" },
                     "check_id": { "type": "string", "description": "A passive check id, or template:<template id>." },
-                    "source": { "type": "string", "enum": ["passive", "template", "active", "access", "sequencer"], "description": "passive checks, template scans, active scans, access-control comparisons or sequencer captures." },
+                    "source": { "type": "string", "enum": ["passive", "template", "active", "access", "sequencer", "workflow"], "description": "passive checks, template scans, active scans, access-control comparisons, sequencer captures or workflows." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": render::MAX_FINDINGS, "description": "Rows (default 20, max 100)." },
                     "offset": { "type": "integer", "minimum": 0 }
                 }),
@@ -1136,9 +1138,13 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
                                             Some(r) => r,
                                             None => match logger::call(ctx, other, &a).await {
                                                 Some(r) => r,
-                                                None => Err(ToolError::invalid(format!(
-                                                    "unknown tool {other}"
-                                                ))),
+                                                None => match workflows::call(ctx, other, &a).await
+                                                {
+                                                    Some(r) => r,
+                                                    None => Err(ToolError::invalid(format!(
+                                                        "unknown tool {other}"
+                                                    ))),
+                                                },
                                             },
                                         },
                                     },
@@ -2356,6 +2362,9 @@ mod tests {
             "organizer_export",
             "logger_timeline",
             "logger_trace",
+            "workflows_list",
+            "workflow_get",
+            "workflow_check",
         ] {
             let t = get(n);
             assert!(

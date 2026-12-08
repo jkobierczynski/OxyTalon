@@ -1269,12 +1269,12 @@ pub fn finding_filter_from_pb(
         check_id: f.check_id.filter(|c| !c.is_empty()),
         source: match f.source.as_deref().map(str::trim) {
             None | Some("") => None,
-            Some(s @ ("passive" | "template" | "active" | "access" | "sequencer")) => {
+            Some(s @ ("passive" | "template" | "active" | "access" | "sequencer" | "workflow")) => {
                 Some(s.to_string())
             }
             Some(other) => {
                 return Err(Error::invalid(format!(
-                    "unknown finding source {other:?}; use passive, template, active, access or sequencer"
+                    "unknown finding source {other:?}; use passive, template, active, access, sequencer or workflow"
                 )));
             }
         },

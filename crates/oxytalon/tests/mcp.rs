@@ -1771,3 +1771,105 @@ async fn a_person_and_an_agent_organize_evidence() {
     .await;
     engine.shutting_down(&Origin::System);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_runs_a_workflow_under_supervision() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let port = origin(received.clone()).await;
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+    let url = format!("http://127.0.0.1:{port}");
+    let def = json!({
+        "name": "echo", "max_sends": 2,
+        "steps": [
+            {"op": "send", "request": "GET /a HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "into": "a"},
+            {"op": "finding", "if": {"var": "a.body", "contains": "GET /a"},
+             "check": "echo", "title": "Request line echoed", "severity": "info"},
+            {"op": "output", "value": "{{a.status}}"}
+        ]
+    });
+
+    let (m, call) = blocking({
+        let (p, d, def, url) = (p.clone(), d.clone(), def.clone(), url.clone());
+        move || {
+            let mut m = Mcp::start(&p, &d.join("mcp.log"));
+            m.call(
+                "initialize",
+                json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+            );
+            m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            let ok = m.ok("workflow_check", json!({ "definition": def }));
+            assert_eq!(ok["sends"], true, "{ok}");
+            let bad = m.err(
+                "workflow_check",
+                json!({ "definition": { "name": "x", "steps": [{ "op": "nope" }] } }),
+            );
+            assert!(bad.to_string().contains("unknown variant"), "{bad}");
+            let id = m.request(
+                "tools/call",
+                json!({ "name": "workflow_run", "arguments": {
+                    "definition": def, "url": url, "wait_s": 30
+                } }),
+            );
+            (m, id)
+        }
+    })
+    .await;
+    let pending = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || wait_pending(&p, &d)
+    })
+    .await;
+    assert_eq!(pending["action"], "workflow.run");
+    assert_eq!(pending["cost"], 2, "{pending}");
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "nothing before approval"
+    );
+    let aid = pending["id"].as_u64().unwrap();
+    let (code, v) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["approvals", "approve", &aid.to_string()])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+
+    blocking({
+        let received = received.clone();
+        move || {
+            let mut m = m;
+            let r = m.response(call);
+            let v: Value =
+                serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let run = &v["result"];
+            assert_eq!(run["report"]["status"]["state"], "completed", "{v}");
+            assert_eq!(run["report"]["output"], "200", "{v}");
+            assert_eq!(run["findings"][0]["check_id"], "workflow/echo/echo", "{v}");
+            assert_eq!(received.lock().unwrap().len(), 1);
+            m
+        }
+    })
+    .await;
+    engine.shutting_down(&Origin::System);
+}

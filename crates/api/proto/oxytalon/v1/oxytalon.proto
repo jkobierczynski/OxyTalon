@@ -372,6 +372,26 @@ service OxyTalon {
   // A flow from request to finding (FlowTrace), or a finding with its
   // flows and the trace of the flow that raised it (FindingTrace).
   rpc LoggerTrace(LoggerTraceRequest) returns (OrganizerJsonReply);
+
+  // Workflows: small step graphs (extract, decode, transform, branch,
+  // send, raise finding) stored as data; the format is oxytalon-workflow's
+  // JSON (docs/WORKFLOWS.md). Replies are JSON.
+  // Saved workflows (StoredWorkflow list), by name.
+  rpc WorkflowList(WorkflowListRequest) returns (OrganizerJsonReply);
+  // One saved workflow (StoredWorkflow).
+  rpc WorkflowGet(WorkflowGetRequest) returns (OrganizerJsonReply);
+  // Check and save a definition, creating or replacing it by name. A
+  // change: agents need approval under ask. Returns the StoredWorkflow.
+  rpc WorkflowSave(WorkflowSaveRequest) returns (OrganizerJsonReply);
+  // Delete a saved workflow (a change). Returns the deleted StoredWorkflow.
+  rpc WorkflowDelete(WorkflowDeleteRequest) returns (OrganizerJsonReply);
+  // Run a workflow (WorkflowRunSpec as JSON) on a flow or a URL. A
+  // workflow that sends is a Send-class action (cost: its max_sends); one
+  // that never sends runs at once. Returns a WorkflowRun.
+  rpc WorkflowRun(WorkflowRunRequest) returns (OrganizerJsonReply);
+  // Check a definition without saving it; returns {"ok":true,"sends":...}
+  // or an invalid-argument error naming the step.
+  rpc WorkflowCheck(WorkflowSaveRequest) returns (OrganizerJsonReply);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->
@@ -2618,3 +2638,9 @@ message LoggerTraceRequest {
   int64 flow_id = 1;
   int64 finding_id = 2;
 }
+
+message WorkflowListRequest {}
+message WorkflowGetRequest { string name = 1; }
+message WorkflowSaveRequest { string definition_json = 1; }
+message WorkflowDeleteRequest { string name = 1; }
+message WorkflowRunRequest { string spec_json = 1; }

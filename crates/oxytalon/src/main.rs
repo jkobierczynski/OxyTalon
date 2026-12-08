@@ -32,6 +32,7 @@ mod organizer;
 mod sequencer;
 mod session;
 mod templates;
+mod workflow;
 mod ws;
 
 #[derive(Parser)]
@@ -296,6 +297,11 @@ enum Command {
     /// or finding from request to response, analysis and finding.
     #[command(subcommand)]
     Logger(logger::LoggerCmd),
+    /// Workflows: small step graphs (extract, decode, transform, branch,
+    /// send, raise finding) stored as data. Check, save, list, show,
+    /// delete and run them on a flow or against a URL.
+    #[command(subcommand)]
+    Workflow(workflow::WorkflowCmd),
     /// The site map: hosts, then path segments, built from recorded flows,
     /// with counts, methods, status classes and scope refusals per node.
     /// Without --host it starts at the hosts.
@@ -380,7 +386,7 @@ struct FindingFilterArgs {
     #[arg(long)]
     check: Option<String>,
     /// Only findings from this source: passive, template, active or access.
-    #[arg(long, value_parser = ["passive", "template", "active", "access", "sequencer"])]
+    #[arg(long, value_parser = ["passive", "template", "active", "access", "sequencer", "workflow"])]
     source: Option<String>,
 }
 
@@ -1807,6 +1813,7 @@ waiting for the browser to exit..."
         Command::Oast(cmd) => oast::oast(cmd, &mut client().await?, out).await?,
         Command::Organizer(cmd) => organizer::organizer(cmd, &mut client().await?, out).await?,
         Command::Logger(cmd) => logger::logger(cmd, &mut client().await?, out).await?,
+        Command::Workflow(cmd) => workflow::workflow(cmd, &mut client().await?, out).await?,
         Command::Session(cmd) => session::session(cmd, &mut client().await?, out).await?,
         Command::Diff { a, b, request, raw } => {
             let r = client()

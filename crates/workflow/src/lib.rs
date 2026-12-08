@@ -1,0 +1,684 @@
+//! Workflows: small directed graphs of steps, stored as data, that extract,
+//! decode, transform, branch, send and raise findings. They are the no-code
+//! extension point of OxyTalon (docs/design.md, "Workflows").
+//!
+//! This crate is pure: it parses and checks a [`Workflow`], compiles it and
+//! runs it ([`run::run`]) against a [`run::Host`], the only way out. The
+//! engine's host sends through the scope-checked connector, records flows
+//! and findings and enforces budgets and approval; a test host answers from
+//! memory.
+//!
+//! A workflow is JSON:
+//!
+//! ```json
+//! {
+//!   "name": "jwt-none",
+//!   "description": "Replay the request with an unsigned JWT",
+//!   "max_sends": 1,
+//!   "steps": [
+//!     {"id": "tok", "op": "extract", "from": "request", "header": "authorization",
+//!      "regex": "Bearer (.+)", "group": 1, "into": "jwt"},
+//!     {"op": "branch", "when": {"var": "jwt", "exists": false}, "then": "end"},
+//!     {"op": "send", "request": "{{request}}", "into": "reply"},
+//!     {"op": "finding", "if": {"var": "reply.status", "equals": "200"},
+//!      "check": "jwt-none", "title": "Unsigned JWT accepted", "severity": "high"},
+//!     {"id": "end", "op": "stop"}
+//!   ]
+//! }
+//! ```
+//!
+//! Steps run in order; `branch` jumps by step id, `next` on any step jumps
+//! after it, and every step may carry an `if` that skips it when false.
+//! Values are bytes. Templates (`"{{name}}"`, `"{{name|base64}}"`) insert
+//! variables, with Decoder codecs as filters. A variable that holds an HTTP
+//! message also offers `name.head`, `name.body`, `name.status`,
+//! `name.method`, `name.path` and `name.header.NAME`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use oxytalon_model::{Confidence, Error, Severity};
+use serde::{Deserialize, Serialize};
+
+pub mod cond;
+pub mod run;
+pub mod template;
+
+#[cfg(test)]
+mod tests;
+
+pub use cond::Condition;
+pub use run::{Host, HostError, Report, RunInput, RunStatus, SendRequest, Sent, run};
+pub use template::Template;
+
+/// The workflow format this build reads and writes.
+pub const FORMAT: u32 = 1;
+/// Most steps in one workflow.
+pub const MAX_STEPS: usize = 100;
+/// Most steps executed in one run (loops through `branch` count each pass).
+pub const MAX_EXECUTED: u32 = 1_000;
+/// Default and largest number of requests one run may send.
+pub const DEFAULT_SENDS: u32 = 10;
+pub const MAX_SENDS: u32 = 1_000;
+/// Largest value a variable may hold; longer results are an error.
+pub const VALUE_MAX: usize = 4 * 1024 * 1024;
+/// Largest workflow definition, as JSON.
+pub const DEFINITION_MAX: usize = 256 * 1024;
+/// Longest name of a workflow, step or variable.
+pub const NAME_MAX: usize = 64;
+/// Longest regex source.
+pub const REGEX_MAX: usize = 4 * 1024;
+/// Compiled regex size limit (bytes of the program).
+pub const REGEX_SIZE_LIMIT: usize = 1024 * 1024;
+
+/// Variables every run may have, set from the input.
+pub const INPUTS: [&str; 4] = ["request", "response", "target", "payload"];
+
+/// A workflow definition, as stored and exchanged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Workflow {
+    /// 1-64 of `A-Z a-z 0-9 _ -`, not only digits. Findings are named
+    /// `workflow/<name>/<check>`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default = "format_default")]
+    pub format: u32,
+    /// Requests one run may send. 0 means the workflow never sends.
+    #[serde(default = "sends_default")]
+    pub max_sends: u32,
+    /// Named parameters a caller may set (`--var name=value`), with their
+    /// defaults. A parameter without a default must be given.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, Option<String>>,
+    pub steps: Vec<Step>,
+}
+
+fn format_default() -> u32 {
+    FORMAT
+}
+
+fn sends_default() -> u32 {
+    DEFAULT_SENDS
+}
+
+/// One step: an optional id (a jump target), an optional condition, an
+/// optional jump after it, and what it does. Read through
+/// [`StepRepr`] so an unknown key is refused (serde's `flatten` would let
+/// it through silently).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "StepRepr")]
+pub struct Step {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Run the step only when this holds; otherwise go on to the next.
+    #[serde(default, rename = "if", skip_serializing_if = "Option::is_none")]
+    pub when: Option<Condition>,
+    /// The step to go to after this one (default: the following step).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    #[serde(flatten)]
+    pub op: Op,
+}
+
+/// A step as written: its own keys, and the rest for [`Op`].
+#[derive(Deserialize)]
+pub struct StepRepr {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default, rename = "if")]
+    when: Option<Condition>,
+    #[serde(default)]
+    next: Option<String>,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
+}
+
+impl TryFrom<StepRepr> for Step {
+    type Error = String;
+
+    fn try_from(r: StepRepr) -> Result<Self, String> {
+        let op: Op =
+            serde_json::from_value(serde_json::Value::Object(r.rest)).map_err(|e| e.to_string())?;
+        Ok(Step {
+            id: r.id,
+            when: r.when,
+            next: r.next,
+            op,
+        })
+    }
+}
+
+/// What a step does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Op {
+    /// Set a variable from a template.
+    Set { var: String, value: String },
+    /// Pull a value out of a message held in `from` (a variable), into
+    /// `into`. Exactly one of the location fields is given; `regex` may
+    /// also narrow a `header`, `cookie`, `json` or `body` value.
+    Extract {
+        from: String,
+        into: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        header: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cookie: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        json: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        form: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meta: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        regex: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<usize>,
+        /// Where `regex` alone looks: `all` (head then body, default),
+        /// `head` or `body`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<Part>,
+    },
+    /// Run Decoder steps (`"base64 decode"`, `"url encode"`, `"sha256"`)
+    /// over a template, into a variable.
+    Codec {
+        input: String,
+        ops: Vec<String>,
+        into: String,
+    },
+    /// Replace every match of `regex` in a template's value by `with` (a
+    /// template; `$1` refers to groups), into a variable.
+    Replace {
+        input: String,
+        regex: String,
+        with: String,
+        into: String,
+    },
+    /// Jump to `then` when the condition holds, else to `else` (or on to
+    /// the next step when there is no `else`).
+    Branch {
+        #[serde(rename = "when", alias = "cond")]
+        cond: Condition,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        then: Option<String>,
+        #[serde(default, rename = "else", skip_serializing_if = "Option::is_none")]
+        otherwise: Option<String>,
+    },
+    /// Send a request (a template) to `target` (a template URL, default the
+    /// input target) and keep the response in `into`.
+    Send {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        into: String,
+        /// Set `Content-Length` to the body's length (default true).
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        update_content_length: bool,
+    },
+    /// Raise a finding. `flow` names the message variable whose flow is the
+    /// evidence (default: the last response sent, else the input flow).
+    Finding {
+        check: String,
+        title: String,
+        #[serde(default = "severity_default")]
+        severity: Severity,
+        #[serde(default = "confidence_default")]
+        confidence: Confidence,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flow: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        param: Option<String>,
+    },
+    /// Add a line to the run's log.
+    Log { message: String },
+    /// Set the run's output (what a fuzzer processor or a caller gets back).
+    Output { value: String },
+    /// End the run.
+    Stop {},
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn severity_default() -> Severity {
+    Severity::Info
+}
+
+fn confidence_default() -> Confidence {
+    Confidence::Medium
+}
+
+/// Where a bare `regex` extraction looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    All,
+    Head,
+    Body,
+}
+
+impl Workflow {
+    /// Parse a definition from JSON and check it.
+    pub fn from_json(text: &[u8]) -> Result<Workflow, Error> {
+        if text.len() > DEFINITION_MAX {
+            return Err(Error::invalid(format!(
+                "workflow definition is {} bytes; at most {DEFINITION_MAX}",
+                text.len()
+            )));
+        }
+        let wf: Workflow = serde_json::from_slice(text)
+            .map_err(|e| Error::invalid(format!("invalid workflow: {e}")))?;
+        wf.compile()?;
+        Ok(wf)
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("a workflow serializes")
+    }
+
+    /// Whether any step sends.
+    pub fn sends(&self) -> bool {
+        self.steps.iter().any(|s| matches!(s.op, Op::Send { .. }))
+    }
+
+    /// Check the definition and compile its regexes, templates and codec
+    /// steps. Every problem names the step (1-based) it is in.
+    pub fn compile(&self) -> Result<Compiled, Error> {
+        validate_name("workflow", &self.name)?;
+        if self.format != FORMAT {
+            return Err(Error::invalid(format!(
+                "workflow format {} is not supported; this build reads format {FORMAT}",
+                self.format
+            )));
+        }
+        if self.max_sends > MAX_SENDS {
+            return Err(Error::invalid(format!(
+                "max_sends is {}; at most {MAX_SENDS}",
+                self.max_sends
+            )));
+        }
+        if self.steps.is_empty() {
+            return Err(Error::invalid("a workflow needs at least one step"));
+        }
+        if self.steps.len() > MAX_STEPS {
+            return Err(Error::invalid(format!(
+                "{} steps; at most {MAX_STEPS}",
+                self.steps.len()
+            )));
+        }
+        if self.sends() && self.max_sends == 0 {
+            return Err(Error::invalid(
+                "the workflow has a send step but max_sends is 0",
+            ));
+        }
+        for p in self.params.keys() {
+            validate_var("parameter", p)?;
+            if INPUTS.contains(&p.as_str()) {
+                return Err(Error::invalid(format!(
+                    "parameter {p:?} clashes with the input variable of that name"
+                )));
+            }
+        }
+
+        let mut ids = BTreeMap::new();
+        for (i, s) in self.steps.iter().enumerate() {
+            if let Some(id) = &s.id {
+                validate_name("step", id).map_err(|e| at(i, e))?;
+                if ids.insert(id.clone(), i).is_some() {
+                    return Err(at(
+                        i,
+                        Error::invalid(format!("step id {id:?} is used twice")),
+                    ));
+                }
+            }
+        }
+
+        // Every variable a step may set, so references can be checked
+        // without following every path.
+        let mut known: BTreeSet<String> = INPUTS.iter().map(|s| s.to_string()).collect();
+        known.extend(self.params.keys().cloned());
+        for (i, s) in self.steps.iter().enumerate() {
+            if let Some(v) = s.op.sets() {
+                validate_var("variable", v).map_err(|e| at(i, e))?;
+                known.insert(v.to_string());
+            }
+        }
+
+        let jump = |i: usize, id: &Option<String>| -> Result<Option<usize>, Error> {
+            match id {
+                None => Ok(None),
+                Some(id) => ids
+                    .get(id)
+                    .copied()
+                    .map(Some)
+                    .ok_or_else(|| at(i, Error::invalid(format!("no step has the id {id:?}")))),
+            }
+        };
+
+        let mut steps = Vec::with_capacity(self.steps.len());
+        for (i, s) in self.steps.iter().enumerate() {
+            let when = match &s.when {
+                Some(c) => Some(c.compile(&known).map_err(|e| at(i, e))?),
+                None => None,
+            };
+            let next = jump(i, &s.next)?;
+            let op = s.op.compile(&known, &jump, i).map_err(|e| at(i, e))?;
+            steps.push(run::CStep {
+                index: i,
+                label: s.id.clone().unwrap_or_else(|| format!("#{}", i + 1)),
+                when,
+                next,
+                op,
+            });
+        }
+        Ok(Compiled {
+            def: self.clone(),
+            steps,
+        })
+    }
+}
+
+impl Op {
+    /// The variable this step writes, if any.
+    pub fn sets(&self) -> Option<&str> {
+        match self {
+            Op::Set { var, .. } => Some(var),
+            Op::Extract { into, .. }
+            | Op::Codec { into, .. }
+            | Op::Replace { into, .. }
+            | Op::Send { into, .. } => Some(into),
+            _ => None,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Op::Set { .. } => "set",
+            Op::Extract { .. } => "extract",
+            Op::Codec { .. } => "codec",
+            Op::Replace { .. } => "replace",
+            Op::Branch { .. } => "branch",
+            Op::Send { .. } => "send",
+            Op::Finding { .. } => "finding",
+            Op::Log { .. } => "log",
+            Op::Output { .. } => "output",
+            Op::Stop {} => "stop",
+        }
+    }
+
+    fn compile(
+        &self,
+        known: &BTreeSet<String>,
+        jump: &Jump<'_>,
+        i: usize,
+    ) -> Result<run::COp, Error> {
+        let t = |s: &str| Template::parse(s, known);
+        Ok(match self {
+            Op::Set { var, value } => run::COp::Set {
+                var: var.clone(),
+                value: t(value)?,
+            },
+            Op::Extract {
+                from,
+                into,
+                header,
+                cookie,
+                json,
+                form,
+                meta,
+                regex,
+                group,
+                part,
+            } => {
+                check_ref(from, known)?;
+                let regex = regex.as_deref().map(compile_regex).transpose()?;
+                let given = [
+                    header.is_some(),
+                    cookie.is_some(),
+                    json.is_some(),
+                    form.is_some(),
+                    meta.is_some(),
+                ]
+                .iter()
+                .filter(|b| **b)
+                .count();
+                if given > 1 {
+                    return Err(Error::invalid(
+                        "extract takes one of header, cookie, json, form or meta",
+                    ));
+                }
+                if given == 0 && regex.is_none() {
+                    return Err(Error::invalid(
+                        "extract needs header, cookie, json, form, meta or regex",
+                    ));
+                }
+                if part.is_some() && given > 0 {
+                    return Err(Error::invalid(
+                        "part applies only to a bare regex extraction",
+                    ));
+                }
+                let loc = if let Some(h) = header {
+                    run::Loc::Header(h.clone())
+                } else if let Some(c) = cookie {
+                    run::Loc::Cookie(c.clone())
+                } else if let Some(j) = json {
+                    run::Loc::Json(
+                        oxytalon_session::json_path(j)
+                            .map_err(|e| Error::invalid(format!("bad json path {j:?}: {e}")))?,
+                    )
+                } else if let Some(f) = form {
+                    run::Loc::Form(f.clone())
+                } else if let Some(m) = meta {
+                    run::Loc::Meta(m.clone())
+                } else {
+                    run::Loc::Part(part.unwrap_or(Part::All))
+                };
+                if let (Some(g), Some(re)) = (group, &regex)
+                    && *g >= re.captures_len()
+                {
+                    return Err(Error::invalid(format!(
+                        "group {g} does not exist; the regex has {} group(s)",
+                        re.captures_len() - 1
+                    )));
+                }
+                if group.is_some() && regex.is_none() {
+                    return Err(Error::invalid("group needs a regex"));
+                }
+                let group = group.unwrap_or(usize::from(regex_has_group(regex.as_ref())));
+                run::COp::Extract {
+                    from: from.clone(),
+                    into: into.clone(),
+                    loc,
+                    regex,
+                    group,
+                }
+            }
+            Op::Codec { input, ops, into } => {
+                if ops.is_empty() {
+                    return Err(Error::invalid("codec needs at least one op"));
+                }
+                if ops.len() > 16 {
+                    return Err(Error::invalid("codec takes at most 16 ops"));
+                }
+                run::COp::Codec {
+                    input: t(input)?,
+                    ops: ops
+                        .iter()
+                        .map(|o| parse_codec_op(o))
+                        .collect::<Result<_, _>>()?,
+                    into: into.clone(),
+                }
+            }
+            Op::Replace {
+                input,
+                regex,
+                with,
+                into,
+            } => run::COp::Replace {
+                input: t(input)?,
+                regex: compile_regex(regex)?,
+                with: t(with)?,
+                into: into.clone(),
+            },
+            Op::Branch {
+                cond,
+                then,
+                otherwise,
+            } => {
+                if then.is_none() && otherwise.is_none() {
+                    return Err(Error::invalid("branch needs then, else or both"));
+                }
+                run::COp::Branch {
+                    cond: cond.compile(known)?,
+                    then: jump(i, then)?,
+                    otherwise: jump(i, otherwise)?,
+                }
+            }
+            Op::Send {
+                request,
+                target,
+                into,
+                update_content_length,
+            } => run::COp::Send {
+                request: t(request)?,
+                target: target.as_deref().map(t).transpose()?,
+                into: into.clone(),
+                update_content_length: *update_content_length,
+            },
+            Op::Finding {
+                check,
+                title,
+                severity,
+                confidence,
+                detail,
+                evidence,
+                flow,
+                param,
+            } => {
+                validate_name("check", check)?;
+                if title.trim().is_empty() {
+                    return Err(Error::invalid("a finding needs a title"));
+                }
+                if let Some(f) = flow {
+                    check_ref(f, known)?;
+                }
+                run::COp::Finding {
+                    check: check.clone(),
+                    title: t(title)?,
+                    severity: *severity,
+                    confidence: *confidence,
+                    detail: t(detail)?,
+                    evidence: evidence.as_deref().map(t).transpose()?,
+                    flow: flow.clone(),
+                    param: param.as_deref().map(t).transpose()?,
+                }
+            }
+            Op::Log { message } => run::COp::Log(t(message)?),
+            Op::Output { value } => run::COp::Output(t(value)?),
+            Op::Stop {} => run::COp::Stop,
+        })
+    }
+}
+
+/// Resolves a step id to its index (step index given for errors).
+type Jump<'a> = dyn Fn(usize, &Option<String>) -> Result<Option<usize>, Error> + 'a;
+
+fn regex_has_group(re: Option<&regex::bytes::Regex>) -> bool {
+    re.is_some_and(|r| r.captures_len() > 1)
+}
+
+/// A checked workflow, ready to run.
+#[derive(Debug, Clone)]
+pub struct Compiled {
+    pub def: Workflow,
+    pub(crate) steps: Vec<run::CStep>,
+}
+
+fn at(i: usize, e: Error) -> Error {
+    Error::invalid(format!("step {}: {}", i + 1, e.message))
+}
+
+/// A workflow, step or check name: 1-64 of `A-Z a-z 0-9 _ -`, not only
+/// digits (a string of digits is an id).
+pub fn validate_name(what: &str, name: &str) -> Result<(), Error> {
+    let ok = !name.is_empty()
+        && name.len() <= NAME_MAX
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && !name.bytes().all(|b| b.is_ascii_digit());
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::invalid(format!(
+            "invalid {what} name {name:?}: use 1-{NAME_MAX} letters, digits, '_' or '-', not only digits"
+        )))
+    }
+}
+
+/// A variable name: like [`validate_name`] but starting with a letter or
+/// `_` (`.` is reserved for message parts).
+pub fn validate_var(what: &str, name: &str) -> Result<(), Error> {
+    validate_name(what, name)?;
+    if name.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
+        return Err(Error::invalid(format!(
+            "invalid {what} name {name:?}: start with a letter or '_'"
+        )));
+    }
+    Ok(())
+}
+
+/// A reference to a variable, possibly with a message part
+/// (`reply.body`, `reply.header.Location`): its base must be known.
+pub(crate) fn check_ref(r: &str, known: &BTreeSet<String>) -> Result<(), Error> {
+    let base = r.split('.').next().unwrap_or(r);
+    if known.contains(base) {
+        Ok(())
+    } else {
+        Err(Error::invalid(format!(
+            "unknown variable {base:?}; known: {}",
+            known.iter().cloned().collect::<Vec<_>>().join(", ")
+        )))
+    }
+}
+
+pub(crate) fn compile_regex(src: &str) -> Result<regex::bytes::Regex, Error> {
+    if src.len() > REGEX_MAX {
+        return Err(Error::invalid(format!(
+            "regex is {} bytes; at most {REGEX_MAX}",
+            src.len()
+        )));
+    }
+    regex::bytes::RegexBuilder::new(src)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .build()
+        .map_err(|e| Error::invalid(format!("bad regex {src:?}: {e}")))
+}
+
+/// `"base64 decode"`, `"url encode"`, `"decode base64"`, `"sha256"`.
+pub(crate) fn parse_codec_op(s: &str) -> Result<oxytalon_codec::Op, Error> {
+    use oxytalon_codec::{Codec, Dir, Op};
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let (name, dir) = match words.as_slice() {
+        [n, "decode"] | ["decode", n] => (*n, Dir::Decode),
+        [n, "encode"] | ["encode", n] => (*n, Dir::Encode),
+        [n] => (*n, Dir::Encode),
+        _ => {
+            return Err(Error::invalid(format!(
+                "bad codec op {s:?}: use \"NAME decode\", \"NAME encode\" or a hash name"
+            )));
+        }
+    };
+    let codec = Codec::parse(name, dir).map_err(|e| Error::invalid(e.message))?;
+    Ok(Op { dir, codec })
+}
