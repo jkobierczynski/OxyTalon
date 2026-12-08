@@ -146,14 +146,16 @@ oxytalon diff 41 42                                 <span class="c"># responses 
 <table>
 <tr><th>Field</th><th>Type</th><th>Operators</th></tr>
 <tr><td><code>id</code>, <code>port</code>, <code>status</code></td><td>integer</td><td><code>:</code> <code>=</code> <code>!=</code> <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code></td></tr>
-<tr><td><code>host</code>, <code>scheme</code>, <code>content_type</code></td><td>text, case-insensitive</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
-<tr><td><code>method</code>, <code>path</code>, <code>target</code>, <code>origin</code>, <code>ip</code>, <code>error</code></td><td>text</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
-<tr><td><code>component</code>, <code>highlight</code></td><td>text, case-insensitive: what sent the flow; its highlight colour</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
-<tr><td><code>identity</code>, <code>test</code>, <code>title</code>, <code>comment</code></td><td>text</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
-<tr><td><code>req.head</code>, <code>resp.head</code>, <code>req.body</code>, <code>resp.body</code></td><td>bytes; bodies searched decoded</td><td><code>~</code> <code>!~</code></td></tr>
+<tr><td><code>host</code>, <code>scheme</code>, <code>content_type</code></td><td>text, case-insensitive</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
+<tr><td><code>method</code>, <code>path</code>, <code>target</code>, <code>origin</code>, <code>ip</code>, <code>error</code></td><td>text</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
+<tr><td><code>component</code>, <code>highlight</code></td><td>text, case-insensitive: what sent the flow; its highlight colour</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
+<tr><td><code>identity</code>, <code>test</code>, <code>title</code>, <code>comment</code></td><td>text</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
+<tr><td><code>req.head</code>, <code>resp.head</code>, <code>req.body</code>, <code>resp.body</code></td><td>bytes; bodies searched decoded</td><td><code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
 </table>
 <ul>
 <li><code>:</code> is equality with <code>*</code> as a wildcard (<code>host:*.example.test</code>); <code>~</code> is "contains", case-insensitive.</li>
+<li><code>~~</code> is a regular-expression match (Rust syntax, case-sensitive &mdash; use <code>(?i)</code> to fold case); <code>!~</code>, <code>!~~</code> are the negations of <code>~</code>, <code>~~</code>. Quote a pattern with spaces or parentheses; inside a quoted <code>~~</code> value backslashes are verbatim, e.g. <code>resp.body~~"(?i)stack\s+trace"</code>.</li>
+<li>The <code>req.</code>/<code>resp.</code> prefix is optional on fields that belong to one side: <code>resp.status</code> is <code>status</code>, <code>req.host</code> is <code>host</code>.</li>
 <li><code>AND</code>, <code>OR</code>, <code>NOT</code>, parentheses; upper-case keywords; terms side by side are ANDed.</li>
 <li>A bare word or quoted string is a full-text search over host, target, error, heads and text bodies.</li>
 <li>A missing value fails every comparison, so <code>status!=200</code> includes flows with no response.</li>
@@ -163,6 +165,7 @@ oxytalon diff 41 42                                 <span class="c"># responses 
 path~dvwa AND resp.body~"You have an error in your SQL syntax"
 host:192.168.56.101 AND port:8180                  <span class="c"># Tomcat only</span>
 status&gt;=500 OR resp.body~"Warning: mysql_"         <span class="c"># errors and PHP MySQL warnings</span>
+resp.body~~"(?i)stack\s+trace"                     <span class="c"># ~~ is a regex; (?i) folds case</span>
 origin~agent                                       <span class="c"># what an AI agent sent</span>
 highlight:* OR comment:*                           <span class="c"># everything you marked</span>
 error~"out of scope"                               <span class="c"># what scope refused</span>

@@ -17,7 +17,7 @@ use serde::Serialize;
 use oxytalon_http::decode::{DecodeLimits, Decoded, decode_message};
 
 use crate::blob::BlobStore;
-use crate::query::{self, Atom, Bytes, Compiled, Query, Side};
+use crate::query::{self, Atom, Bytes, Compiled, Query, ReEngine, ReSource, Side};
 use crate::{DB_FILE, Store, db_err};
 
 /// Bodies larger than this (decoded) are not put in the full-text index.
@@ -965,6 +965,9 @@ impl FlowReader {
                 .map(|a| match a {
                     Atom::Sql(s) => s.clone(),
                     Atom::Contains { .. } => "NULL".into(),
+                    // A column regex reads its value from this slot; head/body
+                    // regexes read bytes in `confirm`, so select NULL.
+                    Atom::Regex { select, .. } => select.clone(),
                 })
                 .collect();
             format!(
@@ -981,10 +984,11 @@ impl FlowReader {
                 stmt.raw_bind_parameter(idx, v).map_err(db_err)?;
             }
         }
+        let engines = c.regex_engines()?;
         let mut rows = stmt.raw_query();
         let mut out = Vec::new();
         while let Some(r) = rows.next().map_err(db_err)? {
-            if !exact && !self.confirm(c, r)? {
+            if !exact && !self.confirm(c, r, &engines)? {
                 continue;
             }
             out.push(summary(r).map_err(db_err)?);
@@ -996,11 +1000,29 @@ impl FlowReader {
     }
 
     /// Evaluate the whole query on one candidate row, reading bodies as needed.
-    fn confirm(&self, c: &Compiled, r: &Row<'_>) -> Result<bool, Error> {
+    /// `engines` holds the compiled regex for each `Atom::Regex` (see
+    /// [`Compiled::regex_engines`]).
+    fn confirm(
+        &self,
+        c: &Compiled,
+        r: &Row<'_>,
+        engines: &[Option<ReEngine>],
+    ) -> Result<bool, Error> {
         let mut bodies: HashMap<Side, Vec<u8>> = HashMap::new();
         let side_ix = |s: Side| match s {
             Side::Request => 0,
             Side::Response => 1,
+        };
+        // Decode a side's body into the cache if not already there.
+        let ensure_body = |bodies: &mut HashMap<Side, Vec<u8>>, side: Side| -> Result<(), Error> {
+            if let Entry::Vacant(e) = bodies.entry(side) {
+                let hash: Option<String> = r.get(N_SUMMARY + 2 + side_ix(side)).map_err(db_err)?;
+                e.insert(self.body(hash.as_deref()).map_err(|e| {
+                    let id: i64 = r.get(0).unwrap_or_default();
+                    Error::internal(format!("flow {id}: {}", e.message))
+                })?);
+            }
+            Ok(())
         };
         c.eval(&mut |i| match &c.atoms[i] {
             Atom::Sql(_) => r.get::<_, bool>(N_SUMMARY + 6 + i).map_err(db_err),
@@ -1021,18 +1043,29 @@ impl FlowReader {
                 {
                     return Ok(false);
                 }
-                let body = match bodies.entry(side) {
-                    Entry::Occupied(e) => e.into_mut(),
-                    Entry::Vacant(e) => {
-                        let hash: Option<String> =
-                            r.get(N_SUMMARY + 2 + side_ix(side)).map_err(db_err)?;
-                        e.insert(self.body(hash.as_deref()).map_err(|e| {
-                            let id: i64 = r.get(0).unwrap_or_default();
-                            Error::internal(format!("flow {id}: {}", e.message))
-                        })?)
+                ensure_body(&mut bodies, side)?;
+                Ok(query::contains_ci(&bodies[&side], needle))
+            }
+            Atom::Regex { source, .. } => {
+                let re = engines[i]
+                    .as_ref()
+                    .expect("a regex engine for a Regex atom");
+                match (source, re) {
+                    (ReSource::Column, ReEngine::Text(re)) => {
+                        let val: Option<String> = r.get(N_SUMMARY + 6 + i).map_err(db_err)?;
+                        Ok(val.is_some_and(|s| re.is_match(&s)))
                     }
-                };
-                Ok(query::contains_ci(body, needle))
+                    (ReSource::Head(s), ReEngine::Bytes(re)) => {
+                        let head: Option<Vec<u8>> =
+                            r.get(N_SUMMARY + side_ix(*s)).map_err(db_err)?;
+                        Ok(re.is_match(&head.unwrap_or_default()))
+                    }
+                    (ReSource::Body(s), ReEngine::Bytes(re)) => {
+                        ensure_body(&mut bodies, *s)?;
+                        Ok(re.is_match(&bodies[s]))
+                    }
+                    _ => Ok(false),
+                }
             }
         })
     }
@@ -1547,6 +1580,31 @@ mod tests {
             "brotli-token",
             "resp.body~brotli",
             "resp.body~\"\\\"token\"",
+            // Regex operator (`~~` / `!~~`), case-sensitive unless `(?i)`.
+            "host~~acme",
+            "host~~ACME",
+            "host~~^api\\.acme",
+            "host!~~^api",
+            "NOT host~~acme",
+            "path~~^/v1/",
+            "method~~^POST$",
+            "resp.body~~Stack\\s+Trace",
+            "resp.body~~\"(?i)stack trace\"",
+            "resp.body!~~password",
+            "resp.head~~image/png",
+            "req.head~~application/json",
+            "content_type~~json",
+            "req.body~~Admin",
+            "host~~\"acme OR status\"",
+            // Optional req./resp. namespace resolves to the flat field.
+            "resp.status=302",
+            "resp.status>=500",
+            "req.host:api.acme.test",
+            "req.method:POST",
+            "req.path=/x",
+            "resp.content_type:application/json",
+            "req.target~next=",
+            "req.host~~^api",
         ];
         for q in queries {
             let parsed = Query::parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));
@@ -1627,6 +1685,23 @@ mod tests {
             ),
             ("resp.body~\"stack trace\" OR error~timeout", &[2, 3, 5]),
             ("NOT (resp.body~stack OR host:*.acme.test)", &[5, 6]),
+            // Regex: case-sensitive, anchors, classes; `(?i)` folds case.
+            ("host~~^api\\.acme", &[1, 2]),
+            ("host~~ACME", &[]),
+            ("host~~\"(?i)ACME\"", &[1, 2, 3, 4]),
+            ("host!~~\\.acme\\.", &[5, 6]),
+            ("path~~^/v1/", &[2]),
+            ("method~~^POST$", &[5]),
+            ("resp.body~~\"Stack\\s+Trace\"", &[2]),
+            ("resp.body~~\"(?i)stack trace\"", &[2, 3]),
+            ("content_type~~json", &[2]),
+            ("resp.head~~\"image/[a-z]+\"", &[3]),
+            // Optional req./resp. namespace == the flat field.
+            ("resp.status>=500", &[2]),
+            ("req.method:POST", &[5]),
+            ("req.host:api.acme.test", &[1, 2]),
+            ("resp.content_type:application/json", &[2]),
+            ("req.path=/q", &[5]),
         ];
         for (q, want) in cases {
             assert_eq!(ids(&r, q), *want, "{q}");

@@ -9,7 +9,7 @@
 //! term     = FIELD OP value                   status>=500, host:*.acme.test
 //!          | WORD | STRING                    full-text search
 //! value    = WORD | STRING
-//! OP       = ":" | "=" | "!=" | ">" | ">=" | "<" | "<=" | "~" | "!~"
+//! OP       = ":" | "=" | "!=" | ">" | ">=" | "<" | "<=" | "~" | "!~" | "~~" | "!~~"
 //! WORD     = run of characters other than whitespace, "(" and ")"
 //! STRING   = '"' { any character except '"' and '\', or '\' any character } '"'
 //! ```
@@ -20,17 +20,30 @@
 //! | Field | Type | Operators |
 //! | --- | --- | --- |
 //! | `id`, `port`, `status` | integer | `:` `=` `!=` `>` `>=` `<` `<=` |
-//! | `host`, `scheme`, `content_type` | text, case-insensitive | `:` `=` `!=` `~` `!~` |
-//! | `method`, `path`, `target`, `origin`, `ip`, `error` | text | `:` `=` `!=` `~` `!~` |
-//! | `req.head`, `resp.head`, `req.body`, `resp.body` | bytes | `~` `!~` |
+//! | `host`, `scheme`, `content_type` | text, case-insensitive | `:` `=` `!=` `~` `!~` `~~` `!~~` |
+//! | `method`, `path`, `target`, `origin`, `ip`, `error` | text | `:` `=` `!=` `~` `!~` `~~` `!~~` |
+//! | `req.head`, `resp.head`, `req.body`, `resp.body` | bytes | `~` `!~` `~~` `!~~` |
 //!
 //! `:` is equality where `*` matches any run of characters; `=` is exact
-//! equality. `~` is "contains", case-insensitive for ASCII letters. `!=` and
-//! `!~` are the negations of `=` and `~`, so a flow with no status matches
-//! `status!=200`. Comparisons with a missing value (no status, no response,
-//! no error) are false. `content_type` is the response media type without
-//! parameters (`application/json`). `origin` reads `user:NAME`, `agent:NAME`
-//! or `system`.
+//! equality. `~` is "contains", case-insensitive for ASCII letters. `~~` is a
+//! regular-expression match (Rust `regex` syntax, case-sensitive — use `(?i)`
+//! to fold case; on bodies and heads it matches the raw bytes). Quote a pattern
+//! that contains spaces or parentheses, e.g. `host~~"(?i)acme"`; inside a `~~`
+//! value the quotes are verbatim (no `\` escapes, so `\s` stays `\s`; write a
+//! literal quote as `""`). `!=`, `!~` and
+//! `!~~` are the negations of `=`, `~` and `~~`, so a flow with no status
+//! matches `status!=200`. Comparisons with a missing value (no status, no
+//! response, no error) are false. `content_type` is the response media type
+//! without parameters (`application/json`). `origin` reads `user:NAME`,
+//! `agent:NAME` or `system`.
+//!
+//! A field may carry an optional `req.`/`resp.` namespace where it is natural:
+//! `resp.status`, `resp.content_type`, `req.host`, `req.method`, `req.path` and
+//! so on are the same fields as their bare names. A mismatched prefix
+//! (`req.status`, `resp.host`) is an error, and flow-level fields (`id`,
+//! `origin`, `error`, and the logger fields) take no prefix. `req.head`,
+//! `resp.head`, `req.body` and `resp.body` always carry the prefix, since both
+//! sides exist.
 //!
 //! A bare word or quoted string matches when the host, target, error, either
 //! head or either *text* body contains it (case-insensitive). Text bodies are the ones
@@ -237,6 +250,35 @@ impl Field {
     }
 }
 
+/// The side a flat field inherently belongs to, so an optional `req.`/`resp.`
+/// prefix can be accepted (and a wrong one rejected). `None` for flow-level
+/// fields (`id`, `origin`, `error`, logger fields) that take no prefix.
+fn natural_side(name: &str) -> Option<Side> {
+    match name {
+        "host" | "scheme" | "port" | "method" | "path" | "target" | "ip" => Some(Side::Request),
+        "status" | "content_type" => Some(Side::Response),
+        _ => None,
+    }
+}
+
+/// Resolve a field name, allowing an optional `req.`/`resp.` namespace on the
+/// flat fields: `resp.status` and `status` are the same field, `req.host` and
+/// `host` the same, while a mismatched prefix (`resp.host`, `req.status`) is
+/// rejected. `req.head`/`resp.head`/`req.body`/`resp.body` match directly.
+fn resolve_field(name: &str) -> Option<Field> {
+    if let Some(f) = FIELDS.iter().find(|f| f.name == name).copied() {
+        return Some(f);
+    }
+    let (prefix, rest) = name.split_once('.')?;
+    let side = match prefix {
+        "req" => Side::Request,
+        "resp" => Side::Response,
+        _ => return None,
+    };
+    let f = FIELDS.iter().find(|f| f.name == rest).copied()?;
+    (natural_side(rest) == Some(side)).then_some(f)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
     /// `:` equality, `*` is a wildcard.
@@ -249,6 +291,10 @@ pub enum Op {
     Le,
     Contains,
     NotContains,
+    /// `~~` regular-expression match (case-sensitive; use `(?i)` to fold case).
+    Regex,
+    /// `!~~` negated regular-expression match.
+    NotRegex,
 }
 
 impl Op {
@@ -263,6 +309,8 @@ impl Op {
             Op::Le => "<=",
             Op::Contains => "~",
             Op::NotContains => "!~",
+            Op::Regex => "~~",
+            Op::NotRegex => "!~~",
         }
     }
 }
@@ -412,12 +460,12 @@ fn lex(input: &str) -> Result<Vec<Token>, QueryError> {
                 match (j > i).then(|| operator(&chars, j)).flatten() {
                     Some((op, op_len)) => {
                         let name: String = chars[i..j].iter().collect();
-                        let Some(field) = FIELDS.iter().find(|f| f.name == name).copied() else {
+                        let Some(field) = resolve_field(&name) else {
                             let names: Vec<&str> = FIELDS.iter().map(|f| f.name).collect();
                             return err(
                                 start,
                                 format!(
-                                    "unknown field {name:?} (fields: {}; quote text that contains an operator to search for it)",
+                                    "unknown field {name:?} (fields: {}; an optional req./resp. prefix is allowed, e.g. resp.status; quote text that contains an operator to search for it)",
                                     names.join(", ")
                                 ),
                             );
@@ -425,7 +473,11 @@ fn lex(input: &str) -> Result<Vec<Token>, QueryError> {
                         i = j + op_len;
                         let vpos = i;
                         let raw = if chars.get(i) == Some(&'"') {
-                            quoted(&chars, &mut i)?
+                            if matches!(op, Op::Regex | Op::NotRegex) {
+                                quoted_raw(&chars, &mut i)?
+                            } else {
+                                quoted(&chars, &mut i)?
+                            }
                         } else {
                             let s = i;
                             while i < chars.len() && !ends_word(chars[i]) {
@@ -466,16 +518,20 @@ fn lex(input: &str) -> Result<Vec<Token>, QueryError> {
 fn operator(chars: &[char], at: usize) -> Option<(Op, usize)> {
     let c0 = *chars.get(at)?;
     let c1 = chars.get(at + 1).copied();
-    Some(match (c0, c1) {
-        ('!', Some('=')) => (Op::Ne, 2),
-        ('!', Some('~')) => (Op::NotContains, 2),
-        ('>', Some('=')) => (Op::Ge, 2),
-        ('<', Some('=')) => (Op::Le, 2),
-        (':', _) => (Op::Glob, 1),
-        ('=', _) => (Op::Eq, 1),
-        ('>', _) => (Op::Gt, 1),
-        ('<', _) => (Op::Lt, 1),
-        ('~', _) => (Op::Contains, 1),
+    let c2 = chars.get(at + 2).copied();
+    // Longest match first: `!~~` before `!~`, `~~` before `~`.
+    Some(match (c0, c1, c2) {
+        ('!', Some('~'), Some('~')) => (Op::NotRegex, 3),
+        ('!', Some('='), _) => (Op::Ne, 2),
+        ('!', Some('~'), _) => (Op::NotContains, 2),
+        ('~', Some('~'), _) => (Op::Regex, 2),
+        ('>', Some('='), _) => (Op::Ge, 2),
+        ('<', Some('='), _) => (Op::Le, 2),
+        (':', _, _) => (Op::Glob, 1),
+        ('=', _, _) => (Op::Eq, 1),
+        ('>', _, _) => (Op::Gt, 1),
+        ('<', _, _) => (Op::Lt, 1),
+        ('~', _, _) => (Op::Contains, 1),
         _ => return None,
     })
 }
@@ -502,6 +558,29 @@ fn quoted(chars: &[char], i: &mut usize) -> Result<String, QueryError> {
     err(start, "unterminated string")
 }
 
+/// Read a double-quoted string verbatim (no backslash escapes), for regex
+/// patterns where `\` is a regex metacharacter, not a string escape. A literal
+/// double quote is written by doubling it (`""`).
+fn quoted_raw(chars: &[char], i: &mut usize) -> Result<String, QueryError> {
+    let start = *i;
+    *i += 1;
+    let mut s = String::new();
+    while let Some(&c) = chars.get(*i) {
+        *i += 1;
+        if c == '"' {
+            if chars.get(*i) == Some(&'"') {
+                s.push('"');
+                *i += 1;
+            } else {
+                return Ok(s);
+            }
+        } else {
+            s.push(c);
+        }
+    }
+    err(start, "unterminated string")
+}
+
 fn typed(field: Field, op: Op, raw: String, fpos: usize, vpos: usize) -> Result<Value, QueryError> {
     let ops_err = |allowed: &str| {
         err(
@@ -513,9 +592,21 @@ fn typed(field: Field, op: Op, raw: String, fpos: usize, vpos: usize) -> Result<
             ),
         )
     };
+    // A regex operator's value must be a valid regular expression.
+    let check_regex = |raw: String| {
+        regex::Regex::new(&raw)
+            .map(|_| Value::Text(raw))
+            .map_err(|e| QueryError {
+                pos: vpos,
+                message: format!("invalid regular expression: {e}"),
+            })
+    };
     match field.kind {
         Kind::Int => {
-            if matches!(op, Op::Contains | Op::NotContains) {
+            if matches!(
+                op,
+                Op::Contains | Op::NotContains | Op::Regex | Op::NotRegex
+            ) {
                 return ops_err(": = != > >= < <=");
             }
             raw.parse::<i64>().map(Value::Int).or_else(|_| {
@@ -527,13 +618,22 @@ fn typed(field: Field, op: Op, raw: String, fpos: usize, vpos: usize) -> Result<
         }
         Kind::Text(_) => {
             if matches!(op, Op::Gt | Op::Ge | Op::Lt | Op::Le) {
-                return ops_err(": = != ~ !~");
+                return ops_err(": = != ~ !~ ~~ !~~");
+            }
+            if matches!(op, Op::Regex | Op::NotRegex) {
+                return check_regex(raw);
             }
             Ok(Value::Text(raw))
         }
         Kind::Head(_) | Kind::Body(_) => {
-            if !matches!(op, Op::Contains | Op::NotContains) {
-                return ops_err("~ !~");
+            if !matches!(
+                op,
+                Op::Contains | Op::NotContains | Op::Regex | Op::NotRegex
+            ) {
+                return ops_err("~ !~ ~~ !~~");
+            }
+            if matches!(op, Op::Regex | Op::NotRegex) {
+                return check_regex(raw);
             }
             Ok(Value::Text(raw))
         }
@@ -667,6 +767,15 @@ pub(crate) enum Bytes {
     TextBody(Side),
 }
 
+/// Where a regex-match atom reads the value it tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReSource {
+    /// A text column; its value is the atom's own SELECT slot.
+    Column,
+    Head(Side),
+    Body(Side),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Atom {
     /// An SQL boolean that is never NULL and exact.
@@ -677,6 +786,14 @@ pub(crate) enum Atom {
         bytes: Bytes,
         needle: Vec<u8>,
         candidates: String,
+    },
+    /// "`source` matches the regular expression `pattern`", checked in Rust.
+    /// For [`ReSource::Column`], `select` is the SQL expression for the column
+    /// value, read from the atom's SELECT slot; otherwise it is `NULL`.
+    Regex {
+        source: ReSource,
+        pattern: String,
+        select: String,
     },
 }
 
@@ -697,10 +814,40 @@ pub(crate) struct Compiled {
     pub params: Vec<SqlValue>,
 }
 
+/// A compiled regular expression for a [`Atom::Regex`]: a byte regex for
+/// head/body, a text regex for a column value.
+pub(crate) enum ReEngine {
+    Text(regex::Regex),
+    Bytes(regex::bytes::Regex),
+}
+
 impl Compiled {
     /// True when the SQL alone decides the result.
     pub fn exact(&self) -> bool {
         self.atoms.iter().all(|a| matches!(a, Atom::Sql(_)))
+    }
+
+    /// Compile the regex of each [`Atom::Regex`] (`None` for other atoms), once
+    /// per run so the engines are reused across candidate rows. Patterns were
+    /// validated when the query was parsed.
+    pub(crate) fn regex_engines(&self) -> Result<Vec<Option<ReEngine>>, Error> {
+        let bad = |e| Error::invalid(format!("invalid regular expression: {e}"));
+        self.atoms
+            .iter()
+            .map(|a| match a {
+                Atom::Regex {
+                    source: ReSource::Column,
+                    pattern,
+                    ..
+                } => regex::Regex::new(pattern)
+                    .map(|r| Some(ReEngine::Text(r)))
+                    .map_err(bad),
+                Atom::Regex { pattern, .. } => regex::bytes::Regex::new(pattern)
+                    .map(|r| Some(ReEngine::Bytes(r)))
+                    .map_err(bad),
+                _ => Ok(None),
+            })
+            .collect()
     }
 
     /// SQL true for every row that might match (exactly the matches when [`Self::exact`]).
@@ -718,6 +865,9 @@ impl Compiled {
                 Atom::Sql(s) => s.clone(),
                 Atom::Contains { candidates, .. } if upper => candidates.clone(),
                 Atom::Contains { .. } => "0".into(),
+                // A regex cannot be narrowed by the index: every row is a
+                // candidate (upper bound), none under negation (lower bound).
+                Atom::Regex { .. } => if upper { "1" } else { "0" }.into(),
             },
         }
     }
@@ -813,6 +963,23 @@ impl Compiled {
         let col = field.column;
         match (field.kind, value) {
             (Kind::Head(s), Value::Text(t)) | (Kind::Body(s), Value::Text(t)) => {
+                if matches!(op, Op::Regex | Op::NotRegex) {
+                    let source = if matches!(field.kind, Kind::Head(_)) {
+                        ReSource::Head(s)
+                    } else {
+                        ReSource::Body(s)
+                    };
+                    let plan = self.atom(Atom::Regex {
+                        source,
+                        pattern: t.clone(),
+                        select: "NULL".into(),
+                    })?;
+                    return Ok(if op == Op::NotRegex {
+                        Plan::Not(Box::new(plan))
+                    } else {
+                        plan
+                    });
+                }
                 let bytes = if matches!(field.kind, Kind::Head(_)) {
                     Bytes::Head(s)
                 } else {
@@ -833,10 +1000,25 @@ impl Compiled {
                     Op::Ge => (">=", false),
                     Op::Lt => ("<", false),
                     Op::Le => ("<=", false),
-                    Op::Contains | Op::NotContains => unreachable!("rejected by the lexer"),
+                    Op::Contains | Op::NotContains | Op::Regex | Op::NotRegex => {
+                        unreachable!("rejected by the lexer")
+                    }
                 };
                 let plan = self.atom(Atom::Sql(format!("COALESCE({col} {sym} {p}, 0)")))?;
                 Ok(if negate {
+                    Plan::Not(Box::new(plan))
+                } else {
+                    plan
+                })
+            }
+            (Kind::Text(_), Value::Text(t)) if matches!(op, Op::Regex | Op::NotRegex) => {
+                // Case-sensitive regex over the raw column; `(?i)` folds case.
+                let plan = self.atom(Atom::Regex {
+                    source: ReSource::Column,
+                    pattern: t.clone(),
+                    select: col.to_string(),
+                })?;
+                Ok(if op == Op::NotRegex {
                     Plan::Not(Box::new(plan))
                 } else {
                     plan
@@ -867,6 +1049,7 @@ impl Compiled {
                         )
                     }
                     Op::Gt | Op::Ge | Op::Lt | Op::Le => unreachable!("rejected by the lexer"),
+                    Op::Regex | Op::NotRegex => unreachable!("handled by the regex arm"),
                 };
                 let plan = self.atom(Atom::Sql(sql))?;
                 Ok(if negate {
@@ -1056,6 +1239,14 @@ impl<'a> View<'a> {
 fn eval_cond(v: &View<'_>, field: Field, op: Op, value: &Value) -> bool {
     match (field.kind, value) {
         (Kind::Head(s), Value::Text(t)) | (Kind::Body(s), Value::Text(t)) => {
+            if matches!(op, Op::Regex | Op::NotRegex) {
+                let bytes = match field.kind {
+                    Kind::Head(_) => v.head(s),
+                    _ => v.body(s),
+                };
+                let hit = regex::bytes::Regex::new(t).is_ok_and(|re| re.is_match(bytes));
+                return if op == Op::NotRegex { !hit } else { hit };
+            }
             let bytes = if matches!(field.kind, Kind::Head(_)) {
                 Bytes::Head(s)
             } else {
@@ -1071,9 +1262,15 @@ fn eval_cond(v: &View<'_>, field: Field, op: Op, value: &Value) -> bool {
                 Op::Ge => x >= *n,
                 Op::Lt => x < *n,
                 Op::Le => x <= *n,
-                Op::Contains | Op::NotContains => false,
+                Op::Contains | Op::NotContains | Op::Regex | Op::NotRegex => false,
             });
             if op == Op::Ne { !hit } else { hit }
+        }
+        (Kind::Text(_), Value::Text(t)) if matches!(op, Op::Regex | Op::NotRegex) => {
+            let hit = v
+                .text(field.name)
+                .is_some_and(|c| regex::Regex::new(t).is_ok_and(|re| re.is_match(c)));
+            if op == Op::NotRegex { !hit } else { hit }
         }
         (Kind::Text(ci), Value::Text(t)) => {
             let col = v.text(field.name).map(|c| {
@@ -1094,7 +1291,7 @@ fn eval_cond(v: &View<'_>, field: Field, op: Op, value: &Value) -> bool {
                 Op::Contains | Op::NotContains => {
                     contains_ci(c.as_bytes(), t.to_ascii_lowercase().as_bytes())
                 }
-                Op::Gt | Op::Ge | Op::Lt | Op::Le => false,
+                Op::Gt | Op::Ge | Op::Lt | Op::Le | Op::Regex | Op::NotRegex => false,
             });
             if matches!(op, Op::Ne | Op::NotContains) {
                 !hit
@@ -1229,6 +1426,20 @@ mod tests {
                 c("content_type", Op::Glob, t("application/json")),
             ),
             ("req.head~cookie", c("req.head", Op::Contains, t("cookie"))),
+            ("host~~^a.*z$", c("host", Op::Regex, t("^a.*z$"))),
+            ("path!~~\\.php", c("path", Op::NotRegex, t("\\.php"))),
+            (
+                r#"resp.body~~"[0-9]{3}""#,
+                c("resp.body", Op::Regex, t("[0-9]{3}")),
+            ),
+            // Optional namespace resolves to the same field as the bare name.
+            ("resp.status>=500", c("status", Op::Ge, Value::Int(500))),
+            ("req.host:acme.test", c("host", Op::Glob, t("acme.test"))),
+            ("req.method:POST", c("method", Op::Glob, t("POST"))),
+            (
+                "resp.content_type:application/json",
+                c("content_type", Op::Glob, t("application/json")),
+            ),
             ("password", Expr::Search("password".into())),
             (r#""stack trace""#, Expr::Search("stack trace".into())),
             ("and", Expr::Search("and".into())),
@@ -1262,8 +1473,13 @@ mod tests {
             ("status>=500 AND hots:a", 16, "unknown field"),
             ("status:abc", 7, "integer"),
             ("status~5", 0, "does not support"),
+            ("status~~5", 0, "does not support"),
             ("host>a", 0, "does not support"),
             ("resp.body:x", 0, "does not support"),
+            ("host~~[", 6, "invalid regular expression"),
+            ("resp.body~~\"(\"", 11, "invalid regular expression"),
+            ("req.status:200", 0, "unknown field"),
+            ("resp.host:x", 0, "unknown field"),
             ("host:", 5, "expected a value"),
             ("(host:a", 0, "never closed"),
             ("host:a)", 6, "unmatched"),
