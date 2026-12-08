@@ -2363,6 +2363,7 @@ mod tests {
             "logger_timeline",
             "logger_trace",
             "workflows_list",
+            "workflow_hooks_list",
             "workflow_get",
             "workflow_check",
         ] {

@@ -27,6 +27,12 @@ pub(super) fn tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "workflow_hooks_list",
+            "List passive workflow hooks",
+            "Saved workflows (that never send) run on every flow the passive scanner scans, each with an optional flow-query filter. Their findings have source workflow. Only a person can change the hooks (`oxytalon workflow hooks`).",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "workflow_get",
             "Read a workflow",
             "One saved workflow's definition.",
@@ -100,6 +106,7 @@ pub(super) fn tools() -> Vec<Tool> {
 pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
     Some(match name {
         "workflows_list" => list(ctx).await,
+        "workflow_hooks_list" => hooks(ctx).await,
         "workflow_get" => get(ctx, a).await,
         "workflow_check" => check(ctx, a).await,
         "workflow_save" => save(ctx, a).await,
@@ -115,6 +122,18 @@ fn definition(a: &Args<'_>) -> Result<String, ToolError> {
         Some(Value::String(s)) => Ok(s.clone()),
         _ => Err(ToolError::invalid("definition must be a JSON object")),
     }
+}
+
+async fn hooks(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .workflow_hooks_get(ctx.req(pb::WorkflowListRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "hooks": super::json_or_text(&r.json),
+        "note": "only a person can change passive hooks",
+    }))
 }
 
 async fn list(ctx: &Ctx) -> R {

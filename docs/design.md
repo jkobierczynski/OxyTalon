@@ -109,7 +109,7 @@ The engine keeps two views of every message: the raw bytes as seen on the wire, 
 
 **Workflows.** Small directed graphs of steps (decode, transform, send, branch, raise finding), stored as data. They run as passive hooks, as fuzzer processors or on demand. This is the no-code extension point.
 
-*Built (W1, on demand):* `crates/workflow` is pure (format, checks, interpreter; sends go out through its `Host` trait), `crates/core/src/workflows.rs` stores definitions (migration 22) and runs them through the connector like replay. The format and limits are in docs/WORKFLOWS.md. Passive hooks and fuzzer processors are W2.
+*Built (W1, on demand):* `crates/workflow` is pure (format, checks, interpreter; sends go out through its `Host` trait), `crates/core/src/workflows.rs` stores definitions (migration 22) and runs them through the connector like replay. The format and limits are in docs/WORKFLOWS.md. *Built (W2):* workflows without send steps also run offline (`oxytalon_workflow::run_offline`) as passive hooks on every scanned flow and as fuzzer payload processors.
 
 **Plugins.** WebAssembly components run in an embedded runtime with no ambient access: a plugin gets only the capabilities its manifest declares (read flows, modify flows, send in-scope requests, add findings, register a UI panel). Any language that compiles to a WebAssembly component can be used. A faulty or hostile plugin cannot read the file system or reach hosts outside scope.
 

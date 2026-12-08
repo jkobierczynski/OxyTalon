@@ -125,10 +125,17 @@ async fn workflows_from_the_cli() {
         r#"{"name":"bad","steps":[{"op":"set","var":"a","value":"{{nope}}"}]}"#,
     )
     .unwrap();
+    let ro = dir.path().join("ro.json");
+    std::fs::write(
+        &ro,
+        r#"{"name":"ro","steps":[{"op":"log","message":"{{request.path}}"}]}"#,
+    )
+    .unwrap();
     let url = format!("http://127.0.0.1:{port}");
-    let (file, bad) = (
+    let (file, bad, ro) = (
         file.to_str().unwrap().to_string(),
         bad.to_str().unwrap().to_string(),
+        ro.to_str().unwrap().to_string(),
     );
     blocking(move || {
         let ok = |args: &[&str]| {
@@ -195,6 +202,35 @@ async fn workflows_from_the_cli() {
         ]);
         assert_eq!(r["report"]["status"]["state"], "failed", "{r}");
         assert_eq!(r["report"]["sends"].as_array().unwrap().len(), 0);
+
+        // Passive hooks: only workflows that never send.
+        ok(&["workflow", "save", &ro]);
+        let (code, v) = oxy(&p, &["--json", "workflow", "hooks", "add", "debug-banner"]);
+        assert_ne!(code, 0);
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("must not send"),
+            "{v}"
+        );
+        let h = ok(&[
+            "workflow",
+            "hooks",
+            "add",
+            "ro",
+            "--filter",
+            "host:127.0.0.1",
+        ]);
+        assert_eq!(h[0]["workflow"], "ro", "{h}");
+        assert_eq!(h[0]["filter"], "host:127.0.0.1", "{h}");
+        let h = ok(&["workflow", "hooks", "list"]);
+        assert_eq!(h.as_array().unwrap().len(), 1, "{h}");
+        let (code, _) = oxy(&p, &["--json", "workflow", "rm", "ro"]);
+        assert_ne!(code, 0, "a hooked workflow cannot be deleted");
+        let h = ok(&["workflow", "hooks", "rm", "ro"]);
+        assert_eq!(h.as_array().unwrap().len(), 0, "{h}");
+        ok(&["workflow", "rm", "ro"]);
 
         ok(&["workflow", "rm", "debug-banner"]);
         let (code, _) = oxy(&p, &["--json", "workflow", "show", "debug-banner"]);

@@ -47,7 +47,7 @@ pub mod template;
 mod tests;
 
 pub use cond::Condition;
-pub use run::{Host, HostError, Report, RunInput, RunStatus, SendRequest, Sent, run};
+pub use run::{Host, HostError, Report, RunInput, RunStatus, SendRequest, Sent, run, run_offline};
 pub use template::Template;
 
 /// The workflow format this build reads and writes.

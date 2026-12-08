@@ -7,23 +7,65 @@
 //! agent's run is one approval whose cost is the workflow's `max_sends`.
 //! Findings a run raises are stored with source `workflow` and check id
 //! `workflow/<name>/<check>`. Every run is audited (`workflow.run`).
+//!
+//! Workflows that never send can also run offline, without the network:
+//! as passive hooks on every scanned flow (setting `workflows.passive`,
+//! person-only, audited `workflow.hooks.set`) and as fuzzer payload
+//! processors (`FuzzSpec::payload_workflow`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use oxytalon_model::{Dedup, Error, Evidence, Issue, Location, Origin};
 use oxytalon_replay::SendOptions;
-use oxytalon_store::{FindingFlow, FlowSource, StoredWorkflow};
+use oxytalon_store::{FindingFlow, FlowReader, FlowSource, Query, StoredWorkflow};
 use oxytalon_workflow::{
-    Host, HostError, Report, RunInput, RunStatus, SendRequest, Sent, Workflow,
+    Compiled, Host, HostError, Report, RunInput, RunStatus, SendRequest, Sent, Workflow,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::Engine;
+use crate::agent::human_only;
 use crate::replay::{ReplaySource, SessionTarget, target_of};
+use crate::{Engine, EventKind};
 
 /// The flows' component and the findings' source.
 pub const COMPONENT: &str = "workflow";
+
+/// The setting that holds the passive hooks.
+pub const HOOKS_KEY: &str = "workflows.passive";
+
+/// At most this many passive hooks.
+pub const MAX_HOOKS: usize = 32;
+
+/// A workflow run on every flow the passive scanner scans (and on
+/// rescans), optionally only on flows a query selects. It must not send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PassiveHook {
+    pub workflow: String,
+    /// A flow query (the History language); absent means every flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+}
+
+/// A passive hook, compiled.
+#[derive(Debug)]
+pub(crate) struct LiveHook {
+    name: String,
+    filter: Option<Query>,
+    compiled: Compiled,
+}
+
+/// A workflow that runs offline (hook or payload processor), checked.
+pub(crate) fn offline(def: Workflow, role: &str) -> Result<Compiled, Error> {
+    if def.sends() {
+        return Err(Error::invalid(format!(
+            "workflow {:?} has send steps; a {role} runs without network access, so it must not send",
+            def.name
+        )));
+    }
+    def.compile()
+}
 
 /// What to run, and on what.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -86,12 +128,180 @@ impl Engine {
     /// Check and save a definition (create or replace by name).
     pub fn save_workflow(&self, actor: &Origin, def: &Workflow) -> Result<StoredWorkflow, Error> {
         def.compile()?;
+        let hooked = self.hooked(&def.name)?;
+        if hooked {
+            offline(def.clone(), "passive hook").map_err(|e| {
+                Error::invalid(format!(
+                    "{} (it is a passive hook: remove it with `oxytalon workflow hooks set` first)",
+                    e.message
+                ))
+            })?;
+        }
         let value = serde_json::to_value(def).map_err(|e| Error::internal(e.to_string()))?;
-        self.store().save_workflow(actor, &def.name, &value)
+        let saved = self.store().save_workflow(actor, &def.name, &value)?;
+        if hooked {
+            self.load_workflow_hooks()?;
+        }
+        Ok(saved)
     }
 
     pub fn delete_workflow(&self, actor: &Origin, name: &str) -> Result<StoredWorkflow, Error> {
+        if self.hooked(name)? {
+            return Err(Error::invalid(format!(
+                "workflow {name:?} is a passive hook: remove it from the hooks first"
+            )));
+        }
         self.store().delete_workflow(actor, name)
+    }
+
+    fn hooked(&self, name: &str) -> Result<bool, Error> {
+        Ok(self.workflow_hooks()?.iter().any(|h| h.workflow == name))
+    }
+
+    /// The passive hooks, as set.
+    pub fn workflow_hooks(&self) -> Result<Vec<PassiveHook>, Error> {
+        Ok(match self.store().setting(HOOKS_KEY)? {
+            Some(v) => serde_json::from_value(v)
+                .map_err(|e| Error::internal(format!("stored workflow hooks are corrupt: {e}")))?,
+            None => Vec::new(),
+        })
+    }
+
+    fn compile_hooks(&self, hooks: &[PassiveHook]) -> Result<Vec<LiveHook>, Error> {
+        hooks
+            .iter()
+            .map(|h| {
+                let filter = h
+                    .filter
+                    .as_deref()
+                    .filter(|f| !f.trim().is_empty())
+                    .map(Query::parse)
+                    .transpose()?;
+                let def = self.resolve_workflow(&WorkflowRunSpec {
+                    workflow: Some(h.workflow.clone()),
+                    ..Default::default()
+                })?;
+                Ok(LiveHook {
+                    name: h.workflow.clone(),
+                    filter,
+                    compiled: offline(def, "passive hook")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Compile the stored hooks. One that no longer compiles is left out
+    /// (and logged); saving and deleting keep that from happening.
+    pub(crate) fn load_workflow_hooks(&self) -> Result<(), Error> {
+        let mut live = Vec::new();
+        for h in self.workflow_hooks()? {
+            match self.compile_hooks(std::slice::from_ref(&h)) {
+                Ok(mut c) => live.append(&mut c),
+                Err(e) => {
+                    tracing::warn!(workflow = %h.workflow, error = %e, "passive workflow hook not loaded")
+                }
+            }
+        }
+        *self
+            .workflow_hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Arc::new(live);
+        Ok(())
+    }
+
+    /// Replace the passive hooks (person-only). Each must name a saved
+    /// workflow that does not send; filters are flow queries.
+    pub fn set_workflow_hooks(
+        &self,
+        actor: &Origin,
+        hooks: Vec<PassiveHook>,
+    ) -> Result<Vec<PassiveHook>, Error> {
+        human_only(actor, "change the passive workflow hooks")?;
+        if hooks.len() > MAX_HOOKS {
+            return Err(Error::invalid(format!("at most {MAX_HOOKS} passive hooks")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for h in &hooks {
+            if !seen.insert(h.workflow.as_str()) {
+                return Err(Error::invalid(format!(
+                    "workflow {:?} is listed twice; combine the filters with `or`",
+                    h.workflow
+                )));
+            }
+        }
+        let live = self.compile_hooks(&hooks)?;
+        let value = serde_json::to_value(&hooks).map_err(|e| Error::internal(e.to_string()))?;
+        self.store().set_setting(
+            actor,
+            HOOKS_KEY,
+            &value,
+            "workflow.hooks.set",
+            &serde_json::json!({ "hooks": hooks }),
+        )?;
+        *self
+            .workflow_hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Arc::new(live);
+        Ok(hooks)
+    }
+
+    pub(crate) fn has_workflow_hooks(&self) -> bool {
+        !self
+            .workflow_hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+    }
+
+    /// Run the passive hooks on a scanned flow: `request` and `response`
+    /// with decoded bodies. Returns the findings raised and how many were
+    /// new. A hook that fails is logged and skipped.
+    pub(crate) fn run_workflow_hooks(
+        &self,
+        reader: &FlowReader,
+        flow_id: i64,
+        target: String,
+        request: Vec<u8>,
+        response: Vec<u8>,
+    ) -> (u64, u64) {
+        let hooks = self
+            .workflow_hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let (mut raised, mut new) = (0, 0);
+        for h in hooks.iter() {
+            if let Some(q) = &h.filter {
+                match reader.matches(q, flow_id) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(e) => {
+                        tracing::warn!(workflow = %h.name, flow = flow_id, error = %e, "workflow hook filter failed");
+                        continue;
+                    }
+                }
+            }
+            let report = oxytalon_workflow::run_offline(
+                &h.compiled,
+                RunInput {
+                    request: Some(request.clone()),
+                    response: Some(response.clone()),
+                    flow_id: Some(flow_id),
+                    target: Some(target.clone()),
+                    ..RunInput::default()
+                },
+            );
+            if let RunStatus::Failed { step, error } = &report.status {
+                tracing::debug!(workflow = %h.name, flow = flow_id, step, error, "workflow hook failed");
+            }
+            let (stored, skipped) = self.store_run_findings(&Origin::System, &h.name, &report);
+            for s in skipped {
+                tracing::warn!(workflow = %h.name, flow = flow_id, "{s}");
+            }
+            raised += stored.len() as u64;
+            new += stored.iter().filter(|f| f.new).count() as u64;
+        }
+        (raised, new)
     }
 
     /// The definition a spec runs: the snapshot, the inline one or the
@@ -285,6 +495,20 @@ impl Engine {
             {
                 Ok(r) => {
                     for rec in r {
+                        if rec.new || rec.reopened {
+                            self.publish(
+                                actor,
+                                EventKind::FindingRaised {
+                                    id: rec.finding_id,
+                                    check_id: check_id.clone(),
+                                    title: crate::cut(issue.title.clone()),
+                                    severity: issue.severity.as_str().to_string(),
+                                    host: crate::cut(flow.host.clone()),
+                                    flow_id,
+                                    reopened: rec.reopened,
+                                },
+                            );
+                        }
                         stored.push(RunFinding {
                             check_id: check_id.clone(),
                             finding_id: rec.finding_id,
@@ -303,12 +527,16 @@ impl Engine {
 /// `https://host:port` of a target (always with the port, so a rendered
 /// `{{target}}` compares equal).
 fn url_of(t: &SessionTarget) -> String {
-    let host = if t.host.contains(':') {
-        format!("[{}]", t.host)
+    origin_url(t.scheme.as_str(), &t.host, t.port)
+}
+
+/// `scheme://host:port`, IPv6 hosts in brackets.
+pub(crate) fn origin_url(scheme: &str, host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("{scheme}://[{host}]:{port}")
     } else {
-        t.host.clone()
-    };
-    format!("{}://{host}:{}", t.scheme.as_str(), t.port)
+        format!("{scheme}://{host}:{port}")
+    }
 }
 
 fn cut(s: &mut String, max: usize) {

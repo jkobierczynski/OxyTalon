@@ -374,6 +374,19 @@ impl Engine {
             issues: issues.len() as u64,
             new_findings: 0,
         };
+        // Workflow hooks see the same exchange: the request and what the
+        // target sent, both with decoded bodies.
+        if self.has_workflow_hooks() {
+            let (raised, new) = self.run_workflow_hooks(
+                reader,
+                id,
+                crate::workflows::origin_url(flow.scheme.as_str(), &flow.host, flow.port),
+                [flow.request.head.as_slice(), &req_decoded.body].concat(),
+                [resp.head.as_slice(), &resp_decoded.body].concat(),
+            );
+            out.issues += raised;
+            out.new_findings += new;
+        }
         if issues.is_empty() {
             return Ok(Some(out));
         }

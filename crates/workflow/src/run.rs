@@ -680,3 +680,39 @@ fn cut(s: &mut String, max: usize) {
         s.push('…');
     }
 }
+
+/// A host that never sends: every `send` step fails the run.
+struct Offline;
+
+impl Host for Offline {
+    async fn send(&mut self, _req: SendRequest) -> Result<Sent, HostError> {
+        Err(HostError::Failed(
+            "this workflow runs without network access (passive hook or payload processor)".into(),
+        ))
+    }
+}
+
+/// Run a workflow that does not send, synchronously. Every `await` in the
+/// interpreter is a `send`, which [`Offline`] answers at once, so the future
+/// finishes without ever waiting; it is polled with a no-op waker.
+pub fn run_offline(wf: &Compiled, input: RunInput) -> Report {
+    let mut host = Offline;
+    let mut fut = std::pin::pin!(run(wf, input, &mut host));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match fut.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(r) => r,
+        // Not reachable with `Offline`; fail closed rather than spin.
+        std::task::Poll::Pending => Report {
+            status: RunStatus::Failed {
+                step: String::new(),
+                error: "the workflow waited on something an offline run cannot give".into(),
+            },
+            steps_run: 0,
+            sends: Vec::new(),
+            findings: Vec::new(),
+            log: Vec::new(),
+            output: None,
+            vars: BTreeMap::new(),
+        },
+    }
+}

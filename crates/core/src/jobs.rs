@@ -206,6 +206,20 @@ pub struct FuzzSpec {
     /// last client message, and every payload goes out on a new connection
     /// after the client's earlier messages. `None` means HTTP.
     pub ws: Option<WsFuzzSpec>,
+    /// Run every payload through this workflow (after the set's
+    /// processors): its `payload` variable is the payload and its `output`
+    /// is what goes in. It must not send. A run that fails or sets no
+    /// output means that request is not sent (its result says why).
+    pub payload_workflow: Option<PayloadWorkflow>,
+}
+
+/// A workflow as a fuzzer payload processor.
+#[derive(Debug, Clone)]
+pub struct PayloadWorkflow {
+    /// A saved workflow's name.
+    pub name: String,
+    /// The definition, fixed when an agent's job is held for approval.
+    pub definition: Option<Box<oxytalon_workflow::Workflow>>,
 }
 
 /// The WebSocket part of a fuzz spec.
@@ -251,6 +265,8 @@ pub struct PreparedFuzz {
     pub matchers: Vec<Matcher>,
     /// Set when the job fuzzes a WebSocket message.
     pub ws: Option<PreparedWs>,
+    /// The payload processor workflow, checked.
+    pub payload_workflow: Option<Arc<oxytalon_workflow::Compiled>>,
 }
 
 /// A resolved WebSocket fuzz: what opens every connection and what is sent
@@ -378,6 +394,10 @@ impl PreparedFuzz {
                 "prior_messages": w.prior.len(),
                 "settle_ms": w.settle.as_millis() as u64,
             })),
+            "payload_workflow": self.payload_workflow.as_ref().map(|w| serde_json::json!({
+                "name": w.def.name,
+                "steps": w.def.steps.len(),
+            })),
         })
     }
 
@@ -419,6 +439,52 @@ impl PreparedFuzz {
                 .as_ref()
                 .map(|s| format!("; session profile {}", s.profile))
                 .unwrap_or_default()
+            + &self
+                .payload_workflow
+                .as_ref()
+                .map(|w| {
+                    format!(
+                        "; payloads processed by workflow {:?} ({} step(s))",
+                        w.def.name,
+                        w.def.steps.len()
+                    )
+                })
+                .unwrap_or_default()
+    }
+}
+
+/// Run a payload through the processor workflow: its `output`, or why
+/// the request cannot be sent.
+pub(crate) fn process_payload(
+    wf: &oxytalon_workflow::Compiled,
+    payload: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    let report = oxytalon_workflow::run_offline(
+        wf,
+        oxytalon_workflow::RunInput {
+            payload: Some(payload),
+            ..Default::default()
+        },
+    );
+    match report.status {
+        oxytalon_workflow::RunStatus::Completed => report.output.ok_or_else(|| {
+            format!(
+                "payload workflow {:?} set no output; the request was not sent",
+                wf.def.name
+            )
+        }),
+        oxytalon_workflow::RunStatus::Failed { step, error }
+        | oxytalon_workflow::RunStatus::Stopped {
+            step,
+            reason: error,
+        }
+        | oxytalon_workflow::RunStatus::OutOfScope {
+            step,
+            reason: error,
+        } => Err(format!(
+            "payload workflow {:?} failed at {step}: {error}; the request was not sent",
+            wf.def.name
+        )),
     }
 }
 
@@ -503,6 +569,10 @@ impl Engine {
         let planned = attack_count
             .saturating_add(u64::from(spec.baseline))
             .min(spec.limits.max_requests);
+        let payload_workflow = match &spec.payload_workflow {
+            Some(pw) => Some(Arc::new(self.payload_workflow(pw)?)),
+            None => None,
+        };
         Ok(PreparedFuzz {
             target,
             template,
@@ -512,6 +582,7 @@ impl Engine {
             planned,
             matchers,
             ws,
+            payload_workflow,
         })
     }
 
@@ -588,6 +659,18 @@ impl Engine {
                 settle,
             },
         ))
+    }
+
+    /// Resolve and check a payload processor workflow.
+    fn payload_workflow(&self, pw: &PayloadWorkflow) -> Result<oxytalon_workflow::Compiled, Error> {
+        let def = match &pw.definition {
+            Some(d) => (**d).clone(),
+            None => self.resolve_workflow(&crate::workflows::WorkflowRunSpec {
+                workflow: Some(pw.name.clone()),
+                ..Default::default()
+            })?,
+        };
+        crate::workflows::offline(def, "payload processor")
     }
 
     /// Check a race spec and build its requests.
@@ -1499,6 +1582,34 @@ async fn run_fuzz(
             let stop = spec.limits.stop.clone();
             async move {
                 let _permit = permit;
+                let payloads = match &prep.payload_workflow {
+                    Some(wf) => {
+                        let processed: Result<Vec<Option<Vec<u8>>>, String> = payloads
+                            .iter()
+                            .map(|p| p.clone().map(|p| process_payload(wf, p)).transpose())
+                            .collect();
+                        match processed {
+                            Ok(p) => p,
+                            Err(e) => {
+                                let texts = payloads
+                                    .iter()
+                                    .map(|p| p.as_deref().map(payload_text))
+                                    .collect();
+                                let mut result = empty_result(id, seq, texts);
+                                result.error = Some(e);
+                                let (engine2, r) = (engine.clone(), result.clone());
+                                tokio::task::spawn_blocking(move || {
+                                    engine2.store().insert_job_result(&r)
+                                })
+                                .await
+                                .map_err(|e| Error::internal(e.to_string()))??;
+                                account(&t, &result, &stop);
+                                return Ok(());
+                            }
+                        }
+                    }
+                    None => payloads,
+                };
                 let refs: Vec<Option<&[u8]>> = payloads.iter().map(|p| p.as_deref()).collect();
                 let bytes = prep.template.render(&refs);
                 let texts: Vec<Option<String>> = payloads

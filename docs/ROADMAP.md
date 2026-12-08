@@ -86,7 +86,7 @@ No new dependencies: the frame codec is ours, and permessage-deflate uses `flate
 ### 7. Extensions
 The order follows the modular plugin design (approved 2026-12-08): workflows first, then the module registry, then WebAssembly extensions.
 - **W1 Workflows, on demand.** *Done: the `oxytalon-workflow` crate (JSON steps: set, extract, codec, replace, branch, send, finding, log, output, stop; conditions; templates with Decoder filters; no I/O), store migration 22, engine runs on a flow or a URL through the connector (flows tagged component `workflow`, findings with source `workflow`, audited `workflow.run`), agent approval with cost = `max_sends`, API `Workflow*`, `oxytalon workflow list|show|check|save|rm|run`, MCP `workflows_list`, `workflow_get`, `workflow_check`, `workflow_save`, `workflow_delete`, `workflow_run`. See docs/WORKFLOWS.md.*
-- **W2 Workflows as passive hooks and fuzzer processors.**
+- **W2 Workflows as passive hooks and fuzzer processors.** *Done: offline runs (`run_offline`, no network); passive hooks run on every scanned flow with an optional flow-query filter (setting `workflows.passive`, person-only, audited `workflow.hooks.set`; `oxytalon workflow hooks`, API `WorkflowHooksGet|Set`, MCP `workflow_hooks_list`); fuzzer payload processor (`--payload-workflow`, `payload_workflow` on `StartFuzz` and MCP `fuzz_start`, the desktop Fuzzer field). Only workflows without send steps qualify.*
 - **W3 Desktop workflow editor** (a list-based editor; the visual graph editor stays deferred).
 - **M1 Module registry, M2 built-in modules behind it, M3-M6 WebAssembly extensions** (wasmtime and wit-bindgen approved 2026-12-08). Every extension call goes through the same scope, budget, approval and audit path.
 

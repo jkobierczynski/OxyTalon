@@ -1991,6 +1991,27 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn workflow_hooks_get(
+        &self,
+        _req: Request<pb::WorkflowListRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, |e| e.workflow_hooks()).await?,
+        ))
+    }
+
+    async fn workflow_hooks_set(
+        &self,
+        req: Request<pb::WorkflowHooksSetRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let hooks: Vec<oxytalon_core::workflows::PassiveHook> =
+            from_json(&req.into_inner().hooks_json, "workflow hooks")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.set_workflow_hooks(&actor, hooks)).await?,
+        ))
+    }
+
     async fn workflow_run(
         &self,
         req: Request<pb::WorkflowRunRequest>,
