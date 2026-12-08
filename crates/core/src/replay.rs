@@ -9,9 +9,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use oxytalon_model::{Error, ErrorCode, HttpVersion, Origin};
+use oxytalon_model::{Error, ErrorCode, HttpVersion, MAX_REDIRECTS, NewFlow, Origin};
+pub use oxytalon_model::{FollowRedirects, ReplaySettings};
 pub use oxytalon_replay::diff::{BodyDiff, LineOp, MessageDiff, TextDiff};
 use oxytalon_replay::diff::{Message, diff_messages_with};
+use oxytalon_replay::redirect::{Jar, Next, next_hop};
 use oxytalon_replay::{SendOptions, Target};
 use oxytalon_store::{FlowReader, ReplayUpdate, SessionRef, StoredMessage};
 pub use oxytalon_store::{ReplaySend, ReplaySession, SessionTarget};
@@ -44,6 +46,8 @@ pub struct ReplayEdit {
     /// `Some(None)` clears the SNI override.
     pub sni: Option<Option<String>>,
     pub http_version: Option<HttpVersion>,
+    /// `Some(None)` returns the session to the project defaults.
+    pub settings: Option<Option<ReplaySettings>>,
 }
 
 /// A session with its request bytes and send history.
@@ -62,6 +66,9 @@ pub struct ReplaySendOptions {
     pub max_bytes: usize,
     /// Send with this session profile (jar, rules, macros).
     pub session: Option<SessionSel>,
+    /// Request options for this send only; `None` uses the session's.
+    /// `update_content_length` above turns that option on either way.
+    pub settings: Option<ReplaySettings>,
 }
 
 /// The outcome of a send that reached the wire (or failed on it).
@@ -74,7 +81,17 @@ pub struct ReplaySendResult {
     /// Flows a session profile's macros sent for this request (and a first
     /// attempt that was retried), oldest first.
     pub session_flows: Vec<i64>,
+    /// With redirects followed: the flows before `flow`, oldest first (the
+    /// first is the session's own request). `flow` is the last hop.
+    pub redirect_flows: Vec<i64>,
+    /// Why the chain stopped at a redirect that was not followed.
+    pub redirect_note: Option<String>,
+    /// The options the send used.
+    pub settings: ReplaySettings,
 }
+
+/// Where the project's replay defaults are kept (the `settings` table).
+const DEFAULTS_KEY: &str = "replay.defaults";
 
 /// Which message of two flows to compare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -114,6 +131,14 @@ fn session_target(t: Target) -> SessionTarget {
         sni: t.sni,
         http_version: t.http_version,
     }
+}
+
+/// The status and response head of a flow that may be a redirect.
+fn redirect_of(flow: &NewFlow) -> Option<(u16, Vec<u8>)> {
+    if flow.error.is_some() {
+        return None;
+    }
+    Some((flow.status?, flow.response.as_ref()?.head.clone()))
 }
 
 /// Head and body of a stored message, the body read in full.
@@ -270,7 +295,14 @@ impl Engine {
         if edit.request.as_ref().is_some_and(Vec::is_empty) {
             return Err(Error::invalid("the request is empty"));
         }
-        if edit.name.is_none() && edit.request.is_none() && target.is_none() {
+        if let Some(Some(s)) = &edit.settings {
+            s.validate()?;
+        }
+        if edit.name.is_none()
+            && edit.request.is_none()
+            && target.is_none()
+            && edit.settings.is_none()
+        {
             return Err(Error::invalid("nothing to change"));
         }
         store.update_replay_session(
@@ -280,6 +312,7 @@ impl Engine {
                 name: edit.name,
                 request: edit.request,
                 target,
+                settings: edit.settings,
             },
         )
     }
@@ -326,14 +359,64 @@ impl Engine {
         self.send_replay_bytes(actor, session, opts).await
     }
 
+    /// The project's default request options for replay sessions.
+    pub fn replay_defaults(&self) -> Result<ReplaySettings, Error> {
+        match self.store().setting(DEFAULTS_KEY)? {
+            Some(v) => serde_json::from_value(v)
+                .map_err(|e| Error::internal(format!("stored replay defaults: {e}"))),
+            None => Ok(ReplaySettings::default()),
+        }
+    }
+
+    /// Change the defaults. Sessions without their own options follow them.
+    pub fn set_replay_defaults(
+        &self,
+        actor: &Origin,
+        settings: &ReplaySettings,
+    ) -> Result<ReplaySettings, Error> {
+        settings.validate()?;
+        let value = serde_json::to_value(settings).map_err(|e| Error::internal(e.to_string()))?;
+        self.store().set_setting(
+            actor,
+            DEFAULTS_KEY,
+            &value,
+            "replay.defaults",
+            &serde_json::json!({ "settings": value }),
+        )?;
+        Ok(settings.clone())
+    }
+
+    /// The options a session sends with: its own, or the project defaults.
+    pub fn replay_settings(&self, session: &ReplaySession) -> Result<ReplaySettings, Error> {
+        match &session.settings {
+            Some(s) => Ok(s.clone()),
+            None => self.replay_defaults(),
+        }
+    }
+
+    /// Close the connections replay keeps for reuse.
+    pub fn close_replay_connections(&self) -> usize {
+        let n = self.replay_pool.idle_count();
+        self.replay_pool.clear();
+        n
+    }
+
     async fn send_replay_bytes(
         self: &Arc<Self>,
         actor: &Origin,
         session: ReplaySession,
         opts: ReplaySendOptions,
     ) -> Result<ReplaySendResult, Error> {
+        let mut settings = match &opts.settings {
+            Some(s) => {
+                s.validate()?;
+                s.clone()
+            }
+            None => self.replay_settings(&session)?,
+        };
+        settings.update_content_length |= opts.update_content_length;
         let mut send_opts = SendOptions::new(actor.clone());
-        send_opts.update_content_length = opts.update_content_length;
+        send_opts.apply(&settings, &self.replay_pool);
         if let Some(t) = opts.timeout {
             if t.is_zero() || t > MAX_REPLAY_TIMEOUT {
                 return Err(Error::invalid(format!(
@@ -381,9 +464,6 @@ impl Engine {
             (None, Some(_)) => "error",
             (None, None) => "ok",
         };
-        let engine = self.clone();
-        let actor = actor.clone();
-        let session_id = session.id;
         let session_flows: Vec<i64> = links
             .as_ref()
             .map(|(_, l)| l.iter().map(|l| l.flow_id).collect())
@@ -391,9 +471,148 @@ impl Engine {
         let extra = links.as_ref().map(
             |(name, _)| serde_json::json!({ "profile": name, "session_flows": session_flows }),
         );
-        let detail = tokio::task::spawn_blocking(move || {
-            let id = engine.record_flow(sent.flow)?;
-            if let Some((_, l)) = &links {
+        let mut last = redirect_of(&sent.flow);
+        let first = self
+            .record_replay_hop(
+                actor,
+                &session,
+                sent.flow,
+                result,
+                extra,
+                links.map(|l| l.1),
+            )
+            .await?;
+        if let Some(e) = sent.refusal {
+            return Err(Error::new(
+                e.code,
+                format!("{} (recorded as flow {first})", e.message),
+            ));
+        }
+
+        // Follow redirects: each hop is a send of its own, recorded and audited.
+        let mut ids = vec![first];
+        let mut note = None;
+        let mut jar = Jar::default();
+        let (mut hop_target, mut hop_request) = (target, session.request.clone());
+        while let Some((status, head)) = last.take() {
+            let hop = match next_hop(
+                &hop_target,
+                &hop_request,
+                status,
+                &head,
+                &settings,
+                &mut jar,
+            ) {
+                Next::Done => break,
+                Next::Stop(why) => {
+                    note = Some(why);
+                    break;
+                }
+                Next::Follow(hop) => hop,
+            };
+            if ids.len() > MAX_REDIRECTS {
+                note = Some(format!(
+                    "stopped after {MAX_REDIRECTS} redirects; the next goes to {}",
+                    hop.url
+                ));
+                break;
+            }
+            let sent =
+                match oxytalon_replay::send(&self.connector, &hop.target, &hop.request, &send_opts)
+                    .await
+                {
+                    Ok(s) => s,
+                    Err(e) => {
+                        note = Some(format!(
+                            "not following the redirect to {}: {}",
+                            hop.url, e.message
+                        ));
+                        break;
+                    }
+                };
+            if let Some(e) = &sent.refusal {
+                // Nothing was sent: the chain ends here, and the refusal is audited.
+                let _ = self.store().append_audit(
+                    actor,
+                    "replay.send",
+                    &serde_json::json!({
+                        "session_id": session.id,
+                        "name": session.name,
+                        "redirect_from": ids.last(),
+                        "url": hop.url,
+                        "error": e.message,
+                    }),
+                    e.code.as_str(),
+                );
+                note = Some(format!(
+                    "not following the redirect to {}: {}",
+                    hop.url, e.message
+                ));
+                break;
+            }
+            last = redirect_of(&sent.flow);
+            let result = if sent.flow.error.is_some() {
+                "error"
+            } else {
+                "ok"
+            };
+            let extra = serde_json::json!({
+                "redirect_from": ids.last(),
+                "url": hop.url,
+                "http_version": hop.target.http_version,
+            });
+            let id = self
+                .record_replay_hop(actor, &session, sent.flow, result, Some(extra), None)
+                .await?;
+            ids.push(id);
+            (hop_target, hop_request) = (hop.target, hop.request);
+        }
+
+        let last_id = ids.pop().expect("the first send is recorded");
+        let engine = self.clone();
+        let decoded = settings.unpack_compressed;
+        let mut detail = tokio::task::spawn_blocking(move || {
+            engine.get_flow_view(last_id, opts.max_bytes, 0, decoded)
+        })
+        .await
+        .map_err(|e| Error::internal(e.to_string()))??;
+        // Nothing to unpack: leave out the copy of the body.
+        if let Some(r) = &mut detail.response
+            && r.decoding
+                .as_ref()
+                .is_some_and(|d| d.undone.is_empty() && d.notes.is_empty())
+        {
+            r.decoded_body = None;
+            r.decoding = None;
+        }
+        Ok(ReplaySendResult {
+            session_id: session.id,
+            flow: summary_of(&detail.flow),
+            response: detail.response,
+            session_flows,
+            redirect_flows: ids,
+            redirect_note: note,
+            settings,
+        })
+    }
+
+    /// Record one send of a session (the request, or a redirect hop) as a
+    /// flow linked to the session, and audit it. Returns the flow id.
+    async fn record_replay_hop(
+        self: &Arc<Self>,
+        actor: &Origin,
+        session: &ReplaySession,
+        flow: NewFlow,
+        result: &'static str,
+        extra: Option<serde_json::Value>,
+        links: Option<Vec<crate::session::SessionFlowLink>>,
+    ) -> Result<i64, Error> {
+        let engine = self.clone();
+        let actor = actor.clone();
+        let session = session.clone();
+        tokio::task::spawn_blocking(move || {
+            let id = engine.record_flow(flow)?;
+            if let Some(l) = &links {
                 engine.link_session(l, Some(id.0))?;
             }
             engine.store().record_replay_send_with(
@@ -403,22 +622,10 @@ impl Engine {
                 result,
                 extra.as_ref(),
             )?;
-            engine.get_flow(id.0, opts.max_bytes, 0)
+            Ok(id.0)
         })
         .await
-        .map_err(|e| Error::internal(e.to_string()))??;
-        if let Some(e) = sent.refusal {
-            return Err(Error::new(
-                e.code,
-                format!("{} (recorded as flow {})", e.message, detail.flow.id.0),
-            ));
-        }
-        Ok(ReplaySendResult {
-            session_id,
-            flow: summary_of(&detail.flow),
-            response: detail.response,
-            session_flows,
-        })
+        .map_err(|e| Error::internal(e.to_string()))?
     }
 
     /// Compare the responses (or the requests) of two flows, bodies decoded.
@@ -569,6 +776,7 @@ mod tests {
             timeout: Some(Duration::from_secs(5)),
             max_bytes: 0,
             session: None,
+            settings: None,
         };
         // Replay sends bypass the proxy's hook stages: a rule that would
         // rewrite the request and an intercept that would hold it change nothing.
@@ -695,6 +903,164 @@ mod tests {
         assert_eq!(
             engine.get_replay_session("replay").unwrap_err().code,
             ErrorCode::NotFound
+        );
+        engine.verify_audit().unwrap();
+    }
+
+    /// Redirects by path: /start → /next (setting a cookie), /loop → /loop,
+    /// /away → an out-of-scope address; anything else echoes the request head.
+    async fn redirecting_origin() -> u16 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = req.split(' ').nth(1).unwrap_or("/").to_string();
+                    let resp = match path.as_str() {
+                        "/start" => "HTTP/1.1 302 Found\r\nSet-Cookie: k=v; Path=/\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n".to_string(),
+                        "/loop" => "HTTP/1.1 301 Moved\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n".to_string(),
+                        "/away" => format!("HTTP/1.1 307 Temp\r\nLocation: http://127.0.0.2:{port}/x\r\nContent-Length: 0\r\n\r\n"),
+                        _ => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{req}", req.len()),
+                    };
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn options_follow_redirects_and_fall_back_to_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let port = redirecting_origin().await;
+        let scope: Scope = serde_json::from_str(&format!(
+            r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+        ))
+        .unwrap();
+        engine.new_engagement(&me(), "lab", scope).unwrap();
+        let s = engine
+            .create_replay_session(
+                &me(),
+                Some("chain".into()),
+                ReplaySource::Raw {
+                    url: format!("http://127.0.0.1:{port}"),
+                    request: b"GET /start HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: a=1\r\n\r\n"
+                        .to_vec(),
+                    sni: None,
+                    http_version: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(s.settings, None);
+        let opts = || ReplaySendOptions {
+            update_content_length: false,
+            timeout: Some(Duration::from_secs(5)),
+            max_bytes: 0,
+            session: None,
+            settings: None,
+        };
+
+        // The defaults: the redirect itself comes back.
+        let r = engine.send_replay(&me(), "chain", opts()).await.unwrap();
+        assert_eq!(r.flow.status, Some(302));
+        assert!(r.redirect_flows.is_empty() && r.redirect_note.is_none());
+        assert_eq!(r.settings, ReplaySettings::default());
+
+        // Project defaults that follow redirects, with cookies.
+        let follow = ReplaySettings {
+            follow_redirects: FollowRedirects::OnSite,
+            redirect_cookies: true,
+            ..Default::default()
+        };
+        engine.set_replay_defaults(&me(), &follow).unwrap();
+        assert_eq!(engine.replay_defaults().unwrap(), follow);
+        let r = engine.send_replay(&me(), "chain", opts()).await.unwrap();
+        assert_eq!(r.flow.status, Some(200));
+        assert_eq!(r.redirect_flows.len(), 1);
+        let body = String::from_utf8_lossy(&r.response.as_ref().unwrap().body.data).to_string();
+        assert!(
+            body.starts_with("GET /next HTTP/1.1\r\nHost: 127.0.0.1:"),
+            "{body}"
+        );
+        assert!(body.contains("\r\nCookie: a=1; k=v\r\n"), "{body}");
+        let d = engine.get_replay_session("chain").unwrap();
+        assert_eq!(
+            d.sends.iter().map(|x| x.flow_id).collect::<Vec<_>>()[1..],
+            [r.redirect_flows[0], r.flow.id]
+        );
+
+        // The session's own options win; a loop stops after 10 hops.
+        let own = ReplaySettings {
+            follow_redirects: FollowRedirects::InScope,
+            ..Default::default()
+        };
+        engine
+            .update_replay_session(
+                &me(),
+                "chain",
+                ReplayEdit {
+                    request: Some(b"GET /loop HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec()),
+                    settings: Some(Some(own.clone())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let r = engine.send_replay(&me(), "chain", opts()).await.unwrap();
+        assert_eq!(r.settings, own);
+        assert_eq!(r.redirect_flows.len(), MAX_REDIRECTS);
+        assert!(
+            r.redirect_note
+                .as_deref()
+                .unwrap()
+                .contains("stopped after 10")
+        );
+
+        // Out of scope: the chain stops before connecting, and says why.
+        engine
+            .update_replay_session(
+                &me(),
+                "chain",
+                ReplayEdit {
+                    request: Some(b"GET /away HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let r = engine.send_replay(&me(), "chain", opts()).await.unwrap();
+        assert_eq!(r.flow.status, Some(307));
+        let note = r.redirect_note.unwrap();
+        assert!(
+            note.contains("127.0.0.2") && note.contains("out of scope"),
+            "{note}"
+        );
+
+        // A one-off override, then back to the defaults.
+        let mut never = opts();
+        never.settings = Some(ReplaySettings::default());
+        let r = engine.send_replay(&me(), "chain", never).await.unwrap();
+        assert!(r.redirect_flows.is_empty() && r.redirect_note.is_none());
+        let back = engine
+            .update_replay_session(
+                &me(),
+                "chain",
+                ReplayEdit {
+                    settings: Some(None),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(back.settings, None);
+        let audit = engine.audit(200).unwrap();
+        assert!(audit.iter().any(|e| e.action == "replay.defaults"));
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.action == "replay.send" && e.result == "out_of_scope"),
+            "the refused hop is audited"
         );
         engine.verify_audit().unwrap();
     }

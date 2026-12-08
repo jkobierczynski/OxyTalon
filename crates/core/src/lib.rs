@@ -389,6 +389,8 @@ pub struct Engine {
     passive: scan::Passive,
     /// Session profiles in use: live state and tracked hosts.
     sessions: Mutex<session::Sessions>,
+    /// Connections replay sessions keep open for reuse.
+    replay_pool: Arc<oxytalon_replay::Pool>,
 }
 
 /// Read the system scope file. Absent is fine; present-but-unusable refuses all traffic.
@@ -543,6 +545,7 @@ impl Engine {
             jobs: Mutex::new(jobs::LiveJobs::new()),
             passive: scan::Passive::new(disabled_checks),
             sessions: Mutex::new(session::Sessions::default()),
+            replay_pool: Arc::new(oxytalon_replay::Pool::new()),
         });
         engine.load_session_tracking()?;
         scan::start(&engine)?;

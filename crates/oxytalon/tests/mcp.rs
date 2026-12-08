@@ -660,6 +660,21 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(e["code"], "permission_denied");
         assert!(e["message"].as_str().unwrap().contains("budget exhausted"), "{e}");
         // Changes are not counted against the request budget.
+        let o = m.ok("replay_settings", json!({ "defaults": true }));
+        assert_eq!(o["settings"]["follow_redirects"], "never", "{o}");
+        let o = m.ok(
+            "replay_settings",
+            json!({ "session": "login", "settings": { "follow_redirects": "in_scope", "http1_reuse": true } }),
+        );
+        assert_eq!(o["follows_defaults"], false, "{o}");
+        assert_eq!(o["settings"]["follow_redirects"], "in_scope");
+        assert_eq!(o["settings"]["http1_reuse"], true);
+        let g = m.ok("replay_get", json!({ "session": "login" }));
+        assert_eq!(g["session"]["own_settings"]["http1_reuse"], true, "{g}");
+        let e = m.err("replay_settings", json!({ "session": "login", "settings": { "nope": 1 } }));
+        assert_eq!(e["code"], "invalid_argument");
+        let o = m.ok("replay_settings", json!({ "session": "login", "reset": true }));
+        assert_eq!(o["follows_defaults"], true, "{o}");
         let rule = m.ok(
             "rule_add",
             json!({ "name": "ua", "direction": "request", "part": "header", "header_name": "User-Agent", "match": "x", "replace": "y" }),

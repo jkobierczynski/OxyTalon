@@ -360,3 +360,175 @@ fn scope_paths() {
     assert_eq!(scope_path("https://h"), "/");
     assert_eq!(scope_path("*"), "*");
 }
+
+/// An origin that answers every request on every connection with `response`
+/// (keep-alive), closing each connection after `per_conn` requests.
+/// Returns its address and the number of connections it accepted.
+async fn keep_alive_origin(
+    response: &'static [u8],
+    per_conn: usize,
+) -> (SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = accepted.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut served = 0;
+                while served < per_conn {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                    while let Some(i) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                        got.drain(..i + 4);
+                        let _ = s.write_all(response).await;
+                        served += 1;
+                    }
+                }
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    (addr, accepted)
+}
+
+#[tokio::test]
+async fn normalizes_head_line_endings_when_asked() {
+    let raw: &[u8] = b"POST / HTTP/1.1\nHost: 127.0.0.1\r\nX: 1\n\nline1\nline2";
+    let want: &[u8] = b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nX: 1\r\n\r\nline1\nline2";
+    let (addr, got) = origin(want.len(), Some(b"HTTP/1.1 204 No Content\r\n\r\n")).await;
+    let mut o = opts();
+    o.normalize_line_endings = true;
+    let sent = send(&connector(&[addr.port()]), &target(addr.port()), raw, &o)
+        .await
+        .unwrap();
+    assert_eq!(got.await.unwrap(), want);
+    assert_eq!(
+        sent.flow.request.head,
+        b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nX: 1\r\n\r\n"
+    );
+    assert_eq!(sent.flow.status, Some(204));
+}
+
+#[tokio::test]
+async fn reuses_http1_connections_and_replaces_closed_ones() {
+    let raw: &[u8] = b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let ok: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let (addr, accepted) = keep_alive_origin(ok, 2).await;
+    let c = connector(&[addr.port()]);
+    let mut o = opts();
+    o.http1_reuse = true;
+    o.pool = Some(Arc::new(Pool::new()));
+    let n = || accepted.load(std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..2 {
+        let f = send(&c, &target(addr.port()), raw, &o).await.unwrap().flow;
+        assert_eq!((f.status, f.error), (Some(200), None));
+    }
+    assert_eq!(n(), 1, "the second send used the first connection");
+    // The origin closed that connection after two requests: the next send
+    // finds it dead and opens a new one.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let f = send(&c, &target(addr.port()), raw, &o).await.unwrap().flow;
+    assert_eq!((f.status, f.error), (Some(200), None));
+    assert_eq!(n(), 2);
+    // Reuse off: a new connection per send.
+    o.http1_reuse = false;
+    send(&c, &target(addr.port()), raw, &o).await.unwrap();
+    assert_eq!(n(), 3);
+    // A request that asks to close is not pooled.
+    o.http1_reuse = true;
+    let close: &[u8] = b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    let pool = o.pool.clone().unwrap();
+    pool.clear();
+    send(&c, &target(addr.port()), close, &o).await.unwrap();
+    assert_eq!(pool.idle_count(), 0);
+}
+
+#[tokio::test]
+async fn the_streaming_timeout_keeps_what_arrived() {
+    let raw: &[u8] = b"GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    // Promises 100 bytes, sends 5, then stalls.
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf).await;
+        let _ = s
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\n\r\nhello")
+            .await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+    let mut o = opts();
+    o.stream_timeout = Some(Duration::from_millis(300));
+    let t0 = Instant::now();
+    let f = send(&connector(&[addr.port()]), &target(addr.port()), raw, &o)
+        .await
+        .unwrap()
+        .flow;
+    assert!(t0.elapsed() < Duration::from_secs(5));
+    assert_eq!(f.error, None);
+    assert_eq!(f.status, Some(200));
+    let resp = f.response.unwrap();
+    assert_eq!(resp.body, b"hello");
+    assert!(resp.body_truncated);
+}
+
+#[tokio::test]
+async fn reuses_http2_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca = Arc::new(oxytalon_proxy::CertificateAuthority::load_or_create(dir.path()).unwrap());
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = accepted.clone();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let ca = ca.clone();
+            tokio::spawn(async move {
+                let (tls, _) = tls::accept(&ca, s, "localhost", &[tls::ALPN_H2])
+                    .await
+                    .unwrap();
+                let mut conn = h2::server::handshake(tls).await.unwrap();
+                while let Some(Ok((_req, mut respond))) = conn.accept().await {
+                    let resp = http::Response::builder().status(200).body(()).unwrap();
+                    let mut s = respond.send_response(resp, false).unwrap();
+                    s.send_data(Bytes::from_static(b"ok"), true).unwrap();
+                }
+            });
+        }
+    });
+    let t = Target {
+        scheme: Scheme::Https,
+        host: "a.test".into(),
+        port,
+        sni: None,
+        http_version: HttpVersion::Http2,
+    };
+    // A Connection header HTTP/2 forbids: stripped, so the request goes out.
+    let raw = b":method: GET\r\n:path: /\r\nconnection: keep-alive\r\n\r\n";
+    let mut o = opts();
+    o.http2_reuse = true;
+    o.strip_http2_connection = true;
+    o.pool = Some(Arc::new(Pool::new()));
+    for _ in 0..3 {
+        let f = send(&connector(&[port]), &t, raw, &o).await.unwrap().flow;
+        assert_eq!((f.status, f.error), (Some(200), None));
+    }
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // Without stripping, the h2 client refuses to send it; the flow says so.
+    o.strip_http2_connection = false;
+    let f = send(&connector(&[port]), &t, raw, &o).await.unwrap().flow;
+    assert!(f.error.is_some() && f.status.is_none(), "{f:?}");
+    // ...and the connection stays in use.
+    o.strip_http2_connection = true;
+    send(&connector(&[port]), &t, raw, &o).await.unwrap();
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

@@ -48,7 +48,7 @@ fn bad(why: impl std::fmt::Display) -> Error {
 
 /// Split a rendered header block from its body: the lines before the first
 /// empty line (CRLF or bare LF), and the bytes after it.
-fn split_head(raw: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
+pub(crate) fn split_head(raw: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
     let mut lines = Vec::new();
     let mut start = 0;
     while let Some(i) = raw[start..].iter().position(|b| *b == b'\n') {
@@ -64,7 +64,7 @@ fn split_head(raw: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
 }
 
 /// `name: value`; a pseudo-header's name includes its leading colon.
-fn split_line(line: &[u8]) -> Option<(&[u8], &[u8])> {
+pub(crate) fn split_line(line: &[u8]) -> Option<(&[u8], &[u8])> {
     let from = usize::from(line.starts_with(b":"));
     let i = from + line[from..].iter().position(|b| *b == b':')?;
     let value = &line[i + 1..];
@@ -121,6 +121,9 @@ pub(crate) fn prepare(target: &Target, raw: &[u8], opts: &SendOptions) -> Result
                 headers.append(name, value);
             }
         }
+    }
+    if opts.strip_http2_connection {
+        strip_connection_headers(&mut headers);
     }
     if opts.update_content_length && headers.contains_key(CONTENT_LENGTH) {
         headers.insert(CONTENT_LENGTH, HeaderValue::from(body.len()));
@@ -180,24 +183,33 @@ impl Drop for AbortOnDrop {
     }
 }
 
-pub(crate) async fn exchange(
+/// Start an HTTP/2 connection on `io`; the driver runs until it is dropped.
+pub(crate) async fn handshake(
     io: Box<dyn Io>,
-    r: &H2Request,
     opts: &SendOptions,
-    p: &mut Progress,
-    t0: Instant,
-) -> Result<(), Error> {
+) -> Result<(h2::client::SendRequest<Bytes>, AbortOnDrop), Error> {
     let (send, connection) = h2::client::Builder::new()
         .enable_push(false)
         .max_header_list_size(u32::try_from(opts.limits.max_head).unwrap_or(u32::MAX))
         .handshake::<_, Bytes>(io)
         .await
         .map_err(|e| h2_err("http/2 handshake", e))?;
-    let _driver = AbortOnDrop(tokio::spawn(async move {
+    let driver = AbortOnDrop(tokio::spawn(async move {
         if let Err(e) = connection.await {
             tracing::debug!(error = %e, "replay http/2 connection ended");
         }
     }));
+    Ok((send, driver))
+}
+
+/// Send `r` on an open connection and read the response into `p`.
+pub(crate) async fn exchange_on(
+    send: h2::client::SendRequest<Bytes>,
+    r: &H2Request,
+    opts: &SendOptions,
+    p: &mut Progress,
+    t0: Instant,
+) -> Result<(), Error> {
     let mut send = send
         .ready()
         .await
@@ -247,14 +259,61 @@ pub(crate) async fn receive(
             .map(|(n, v)| (n.as_str().as_bytes(), v.as_bytes())),
     );
     p.response_head = Some(render_h2_head(pairs));
-    while let Some(chunk) = body.data().await {
-        let chunk = chunk.map_err(|e| h2_err("receiving response body", e))?;
-        p.capture(&chunk, opts.capture_limit);
-        let _ = body.flow_control().release_capacity(chunk.len());
+    let read = async {
+        while let Some(chunk) = body.data().await {
+            let chunk = chunk.map_err(|e| h2_err("receiving response body", e))?;
+            p.capture(&chunk, opts.capture_limit);
+            let _ = body.flow_control().release_capacity(chunk.len());
+        }
+        // Trailers are read so the stream completes, but not captured.
+        let _ = body.trailers().await;
+        Ok::<(), Error>(())
+    };
+    match opts.stream_timeout {
+        // Cut short: the stream is reset when `body` drops; the connection stays.
+        Some(limit) => match tokio::time::timeout(limit, read).await {
+            Ok(r) => r,
+            Err(_) => {
+                p.body_truncated = true;
+                Ok(())
+            }
+        },
+        None => read.await,
     }
-    // Trailers are read so the stream completes, but not captured.
-    let _ = body.trailers().await;
-    Ok(())
+}
+
+/// Headers HTTP/2 forbids (RFC 9113 §8.2.2), which the `h2` client refuses
+/// to send: `Connection` and every header it names, `Keep-Alive`,
+/// `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`, and `TE` other than
+/// `trailers`.
+fn strip_connection_headers(headers: &mut HeaderMap) {
+    let named: Vec<String> = headers
+        .get_all(http::header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    for n in named {
+        headers.remove(n.as_str());
+    }
+    for n in [
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        headers.remove(n);
+    }
+    let te_ok = headers
+        .get_all(http::header::TE)
+        .iter()
+        .all(|v| v.as_bytes().eq_ignore_ascii_case(b"trailers"));
+    if !te_ok {
+        headers.remove(http::header::TE);
+    }
 }
 
 #[cfg(test)]
@@ -292,6 +351,24 @@ mod tests {
         // Bare LF, explicit authority.
         let r = prepare(&target(), b":method: GET\n:authority: b.test\n\n", &opts).unwrap();
         assert_eq!(r.uri.to_string(), "https://b.test/");
+    }
+
+    #[test]
+    fn strips_connection_headers_when_asked() {
+        let raw = b":method: GET\r\n:path: /\r\nconnection: keep-alive, x-hop\r\nx-hop: 1\r\nkeep-alive: 5\r\nupgrade: h2c\r\nte: gzip\r\nx-keep: 1\r\n\r\n";
+        let mut opts = SendOptions::new(Origin::System);
+        let r = prepare(&target(), raw, &opts).unwrap();
+        assert!(r.headers.contains_key("connection"), "off by default");
+        opts.strip_http2_connection = true;
+        let r = prepare(&target(), raw, &opts).unwrap();
+        let names: Vec<&str> = r.headers.keys().map(|k| k.as_str()).collect();
+        assert_eq!(names, ["x-keep"]);
+        assert_eq!(
+            r.head,
+            b":method: GET\r\n:scheme: https\r\n:authority: a.test:8443\r\n:path: /\r\nx-keep: 1\r\n\r\n"
+        );
+        let r = prepare(&target(), b":method: GET\r\nte: trailers\r\n\r\n", &opts).unwrap();
+        assert_eq!(r.headers["te"], "trailers");
     }
 
     #[test]

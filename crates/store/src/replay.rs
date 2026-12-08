@@ -2,7 +2,7 @@
 //! history of its sends. Each send is a flow; `replay_sends` links them.
 //! Creating, changing and deleting a session, and every send, are audited.
 
-use oxytalon_model::{Error, ErrorCode, HttpVersion, Origin, Scheme};
+use oxytalon_model::{Error, ErrorCode, HttpVersion, Origin, ReplaySettings, Scheme};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
@@ -29,6 +29,11 @@ CREATE TABLE replay_sends (
     sent_ms     INTEGER NOT NULL
 );
 CREATE INDEX replay_sends_session ON replay_sends (session_id, id);
+"#;
+
+/// Per-session request options (JSON); NULL follows the project defaults.
+pub(crate) const SETTINGS_MIGRATION: &str = r#"
+ALTER TABLE replay_sessions ADD COLUMN settings TEXT;
 "#;
 
 /// Longest session name.
@@ -105,6 +110,9 @@ pub struct ReplaySession {
     pub created_ms: i64,
     pub updated_ms: i64,
     pub send_count: u64,
+    /// The session's own request options; `None` follows the project
+    /// defaults.
+    pub settings: Option<ReplaySettings>,
 }
 
 /// One send of a session: the flow it produced, with its outcome.
@@ -123,6 +131,8 @@ pub struct ReplayUpdate {
     pub name: Option<String>,
     pub request: Option<Vec<u8>>,
     pub target: Option<SessionTarget>,
+    /// `Some(None)` returns the session to the project defaults.
+    pub settings: Option<Option<ReplaySettings>>,
 }
 
 fn scheme_from(s: &str) -> rusqlite::Result<Scheme> {
@@ -152,7 +162,7 @@ fn corrupt(what: &str, v: &str) -> rusqlite::Error {
 
 const COLS: &str = "s.id, s.name, s.scheme, s.host, s.port, s.sni, s.http_version, \
     s.source_flow, s.created_ms, s.updated_ms, length(s.request), \
-    (SELECT count(*) FROM replay_sends r WHERE r.session_id = s.id)";
+    (SELECT count(*) FROM replay_sends r WHERE r.session_id = s.id), s.settings";
 
 fn session(r: &Row<'_>) -> rusqlite::Result<ReplaySession> {
     Ok(ReplaySession {
@@ -171,6 +181,10 @@ fn session(r: &Row<'_>) -> rusqlite::Result<ReplaySession> {
         updated_ms: r.get(9)?,
         request_len: r.get::<_, i64>(10)?.max(0) as u64,
         send_count: r.get::<_, i64>(11)?.max(0) as u64,
+        settings: r
+            .get::<_, Option<String>>(12)?
+            .map(|t| serde_json::from_str(&t).map_err(|_| corrupt("settings", &t)))
+            .transpose()?,
     })
 }
 
@@ -296,7 +310,7 @@ impl Store {
                 [arg],
                 |row| {
                     let mut s = session(row)?;
-                    s.request = row.get(12)?;
+                    s.request = row.get(13)?;
                     Ok(s)
                 },
             )
@@ -373,6 +387,21 @@ impl Store {
             .map_err(db_err)?;
             changed.push("target");
         }
+        if let Some(settings) = &u.settings {
+            if let Some(s) = settings {
+                s.validate()?;
+            }
+            let text = settings
+                .as_ref()
+                .map(|s| serde_json::to_string(s).map_err(|e| Error::internal(e.to_string())))
+                .transpose()?;
+            tx.execute(
+                "UPDATE replay_sessions SET settings = ?1 WHERE id = ?2",
+                params![text, before.id],
+            )
+            .map_err(db_err)?;
+            changed.push("settings");
+        }
         tx.execute(
             "UPDATE replay_sessions SET updated_ms = ?1 WHERE id = ?2",
             params![now_ms(), before.id],
@@ -389,6 +418,10 @@ impl Store {
                 "changed": changed,
                 "target": u.target.as_ref().map(target_url),
                 "request_len": u.request.as_ref().map(Vec::len),
+                "settings": u.settings.as_ref().map(|s| match s {
+                    Some(s) => serde_json::json!(s),
+                    None => serde_json::json!("defaults"),
+                }),
             }),
             "ok",
         )?;
@@ -573,10 +606,46 @@ mod tests {
                     name: Some("login-v2".into()),
                     request: Some(b"POST / HTTP/1.1\r\n\r\n".to_vec()),
                     target: Some(t.clone()),
+                    ..Default::default()
                 },
             )
             .unwrap();
         assert_eq!(u.name, "login-v2");
+        assert_eq!(u.settings, None, "new sessions follow the defaults");
+
+        // Own settings, then back to the defaults.
+        let own = ReplaySettings {
+            http2_reuse: true,
+            follow_redirects: oxytalon_model::FollowRedirects::OnSite,
+            ..Default::default()
+        };
+        let set = |s: &mut Store, v: Option<ReplaySettings>| {
+            s.update_replay_session(
+                &me,
+                &SessionRef::Name("login-v2".into()),
+                &ReplayUpdate {
+                    settings: Some(v),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(set(&mut s, Some(own.clone())).unwrap().settings, Some(own));
+        assert_eq!(
+            s.replay_sessions().unwrap()[0]
+                .settings
+                .as_ref()
+                .map(|x| x.http2_reuse),
+            Some(true)
+        );
+        assert_eq!(set(&mut s, None).unwrap().settings, None);
+        let bad = ReplaySettings {
+            stream_timeout_ms: u32::MAX,
+            ..Default::default()
+        };
+        assert_eq!(
+            set(&mut s, Some(bad)).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
         assert_eq!(u.request, b"POST / HTTP/1.1\r\n\r\n");
         assert_eq!(u.target, t);
         let e = s
@@ -628,6 +697,8 @@ mod tests {
             [
                 ("replay.create", "ok"),
                 ("replay.create", "ok"),
+                ("replay.update", "ok"),
+                ("replay.update", "ok"),
                 ("replay.update", "ok"),
                 ("replay.send", "out_of_scope"),
                 ("replay.delete", "ok"),

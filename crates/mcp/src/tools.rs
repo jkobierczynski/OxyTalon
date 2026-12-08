@@ -269,7 +269,8 @@ fn base_tools() -> Vec<Tool> {
                         "update_content_length": { "type": "boolean", "description": "Set each Content-Length header to the body length before sending." },
                         "timeout_s": { "type": "number", "minimum": 0.001, "maximum": 600, "description": "Seconds for the whole exchange (default 30)." },
                         "max_bytes": { "type": "integer", "minimum": 1, "maximum": MAX_PART_BYTES, "description": "Response head and body bytes to return (default 4096)." },
-                        "session_profile": { "type": "string", "description": SESSION_PROFILE }
+                        "session_profile": { "type": "string", "description": SESSION_PROFILE },
+                        "settings": { "type": "object", "description": "Request options for this send only, on top of the session's (see replay_settings), e.g. {\"follow_redirects\": \"in_scope\"}." }
                     }),
                     wait.clone(),
                 ),
@@ -279,6 +280,24 @@ fn base_tools() -> Vec<Tool> {
             destructive: true,
             idempotent: false,
             open_world: true,
+        },
+        Tool {
+            name: "replay_settings",
+            title: "Replay request options",
+            description: "Read or change a replay session's request options, or the project defaults (defaults=true) that sessions without their own follow. Options: update_content_length, unpack_compressed (responses returned decoded), follow_redirects (never, on_site, in_scope; every hop is scope-checked, recorded and audited, at most 10), redirect_cookies, enforce_protocol (keep HTTP/2 on cross-host redirects), normalize_line_endings (HTTP/1 head lines end with CRLF), http1_reuse, http2_reuse (keep connections open between sends), strip_http2_connection, http2_alpn_override, stream_timeout_ms (stop reading a body this long after its head; 0 off). The defaults keep sends byte-exact. Give settings to change some options (the rest keep their value), reset=true to return a session to the defaults. Nothing is sent.",
+            input_schema: obj(
+                json!({
+                    "session": { "type": "string", "description": "Session name or id; leave out with defaults=true." },
+                    "defaults": { "type": "boolean", "description": "The project defaults instead of one session's options." },
+                    "settings": { "type": "object", "description": "Options to change, e.g. {\"follow_redirects\": \"on_site\", \"http2_reuse\": true}." },
+                    "reset": { "type": "boolean", "description": "Return the session to the project defaults." }
+                }),
+                &[],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
         },
         ro(
             "intercept_list",
@@ -864,7 +883,134 @@ fn session_json(s: &pb::ReplaySession) -> Value {
         "request_len": s.request_len,
         "sends": s.send_count,
         "source_flow": s.source_flow_id,
+        "own_settings": s.settings.as_ref().map(settings_json),
     })
+}
+
+fn settings_json(s: &pb::ReplaySettings) -> Value {
+    oxytalon_api::convert::replay_settings_from_pb(s.clone())
+        .ok()
+        .and_then(|s| serde_json::to_value(s).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// Whether the session has options of its own, and the options it sends
+/// with (the project defaults without a session).
+async fn replay_options(
+    ctx: &Ctx,
+    session: Option<&str>,
+) -> Result<(bool, pb::ReplaySettings), ToolError> {
+    if let Some(session) = session {
+        let s = ctx
+            .client()
+            .get_replay_session(ctx.req(pb::GetReplaySessionRequest {
+                session: session.to_string(),
+            }))
+            .await?
+            .into_inner()
+            .session
+            .unwrap_or_default();
+        if let Some(own) = s.settings {
+            return Ok((true, own));
+        }
+    }
+    let d = ctx
+        .client()
+        .get_replay_defaults(ctx.req(pb::GetReplayDefaultsRequest {}))
+        .await?
+        .into_inner()
+        .settings
+        .unwrap_or_default();
+    Ok((false, d))
+}
+
+/// `current` with the options in `changes` (a JSON object) applied.
+fn apply_options(
+    current: pb::ReplaySettings,
+    changes: &Value,
+) -> Result<pb::ReplaySettings, ToolError> {
+    let Value::Object(m) = changes else {
+        return Err(ToolError::invalid("settings must be an object"));
+    };
+    let invalid = |e: oxytalon_model::Error| ToolError::invalid(e.message);
+    let mut s = oxytalon_api::convert::replay_settings_from_pb(current).map_err(invalid)?;
+    for (k, v) in m {
+        let v = match v {
+            Value::String(t) => t.clone(),
+            Value::Bool(_) | Value::Number(_) => v.to_string(),
+            _ => {
+                return Err(ToolError::invalid(format!(
+                    "settings.{k}: give a string, number or boolean"
+                )));
+            }
+        };
+        s.set(k, &v).map_err(invalid)?;
+    }
+    Ok(oxytalon_api::convert::replay_settings_to_pb(s))
+}
+
+async fn replay_settings(ctx: &Ctx, a: &Args<'_>) -> R {
+    let session = a.str("session")?;
+    let defaults = a.flag("defaults")?;
+    match (&session, defaults) {
+        (Some(_), true) => {
+            return Err(ToolError::invalid(
+                "give session or defaults=true, not both",
+            ));
+        }
+        (None, false) => return Err(ToolError::invalid("give session, or defaults=true")),
+        _ => {}
+    }
+    let changes = a.0.get("settings").filter(|v| !v.is_null());
+    if a.flag("reset")? {
+        let Some(session) = &session else {
+            return Err(ToolError::invalid("reset applies to a session"));
+        };
+        if changes.is_some() {
+            return Err(ToolError::invalid("give settings or reset=true, not both"));
+        }
+        ctx.client()
+            .update_replay_session(ctx.req(pb::UpdateReplaySessionRequest {
+                session: session.clone(),
+                reset_settings: true,
+                ..Default::default()
+            }))
+            .await?;
+    }
+    let (mut own, mut current) = replay_options(ctx, session.as_deref()).await?;
+    if let Some(changes) = changes {
+        let changed = apply_options(current, changes)?;
+        current = match &session {
+            Some(session) => {
+                own = true;
+                ctx.client()
+                    .update_replay_session(ctx.req(pb::UpdateReplaySessionRequest {
+                        session: session.clone(),
+                        settings: Some(changed),
+                        ..Default::default()
+                    }))
+                    .await?
+                    .into_inner()
+                    .session
+                    .and_then(|s| s.settings)
+                    .unwrap_or_default()
+            }
+            None => ctx
+                .client()
+                .set_replay_defaults(ctx.req(pb::SetReplayDefaultsRequest {
+                    settings: Some(changed),
+                }))
+                .await?
+                .into_inner()
+                .settings
+                .unwrap_or_default(),
+        };
+    }
+    Ok(json!({
+        "session": session,
+        "follows_defaults": session.is_some() && !own,
+        "settings": settings_json(&current),
+    }))
 }
 
 fn rule_json(r: &pb::MatchReplaceRule) -> Value {
@@ -950,6 +1096,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "replay_get" => replay_get(ctx, &a).await,
         "replay_edit" => replay_edit(ctx, &a).await,
         "replay_send" => replay_send(ctx, &a).await,
+        "replay_settings" => replay_settings(ctx, &a).await,
         "intercept_list" => intercept_list(ctx).await,
         "intercept_get" => intercept_get(ctx, &a).await,
         "intercept_forward" => intercept_forward(ctx, &a).await,
@@ -1411,6 +1558,7 @@ async fn replay_edit(ctx: &Ctx, a: &Args<'_>) -> R {
             url: a.str("url")?,
             sni: a.str("sni")?,
             http_version: http_version(a.str("http_version")?)?,
+            ..Default::default()
         }))
         .await?
         .into_inner()
@@ -1437,14 +1585,23 @@ async fn replay_send(ctx: &Ctx, a: &Args<'_>) -> R {
         None => 0,
     };
     let max_bytes = a.max_bytes()?;
+    let session = a.req_str("session")?;
+    let settings = match a.0.get("settings").filter(|v| !v.is_null()) {
+        Some(changes) => {
+            let (_, current) = replay_options(ctx, Some(&session)).await?;
+            Some(apply_options(current, changes)?)
+        }
+        None => None,
+    };
     let r = ctx
         .client()
         .send_replay(ctx.req(pb::SendReplayRequest {
-            session: a.req_str("session")?,
+            session,
             update_content_length: a.flag("update_content_length")?,
             timeout_ms,
             max_bytes,
             session_profile: a.str("session_profile")?,
+            settings,
         }))
         .await;
     match r {
@@ -1453,6 +1610,12 @@ async fn replay_send(ctx: &Ctx, a: &Args<'_>) -> R {
             let mut v = send_json(&r.flow.unwrap_or_default(), r.response.as_ref());
             if !r.session_flows.is_empty() {
                 v["session_flows"] = json!(r.session_flows);
+            }
+            if !r.redirect_flows.is_empty() {
+                v["redirect_flows"] = json!(r.redirect_flows);
+            }
+            if let Some(n) = &r.redirect_note {
+                v["redirect_note"] = json!(n);
             }
             Ok(v)
         }
@@ -2233,6 +2396,10 @@ mod tests {
         let mint = get("oast_new_payload");
         assert!(!mint.read_only && !mint.destructive && !mint.idempotent && !mint.open_world);
         assert!(get("replay_edit").destructive);
+        let options = get("replay_settings");
+        assert!(
+            !options.read_only && !options.destructive && options.idempotent && !options.open_world
+        );
         let ws = get("ws_send");
         assert!(!ws.read_only && ws.destructive && ws.open_world);
         // Importing records requests but sends nothing.

@@ -3,6 +3,7 @@
 pub mod error;
 pub mod finding;
 pub mod flow;
+pub mod replay;
 pub mod scope;
 pub mod target;
 pub mod ws;
@@ -13,6 +14,7 @@ pub use finding::{
     clip,
 };
 pub use flow::{CapturedMessage, FlowId, HookEvent, HttpVersion, NewFlow, Scheme, TlsInfo};
+pub use replay::{FollowRedirects, MAX_REDIRECTS, ReplaySettings};
 pub use scope::{
     Decision, HostPattern, Layer, PortRange, Rule, Scope, ScopeLayers, SystemScope, Target,
 };

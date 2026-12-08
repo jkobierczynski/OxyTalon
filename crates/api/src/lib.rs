@@ -864,6 +864,15 @@ impl OxyTalon for Service {
                 .map(convert::http_version_from_str)
                 .transpose()
                 .map_err(to_status)?,
+            settings: if r.reset_settings {
+                Some(None)
+            } else {
+                r.settings
+                    .map(convert::replay_settings_from_pb)
+                    .transpose()
+                    .map_err(to_status)?
+                    .map(Some)
+            },
         };
         let session = blocking(&self.engine, move |e| {
             e.update_replay_session(&actor, &r.session, edit)
@@ -900,6 +909,11 @@ impl OxyTalon for Service {
             timeout: (r.timeout_ms != 0).then(|| Duration::from_millis(r.timeout_ms.into())),
             max_bytes: r.max_bytes as usize,
             session: convert::session_sel_from_pb(r.session_profile),
+            settings: r
+                .settings
+                .map(convert::replay_settings_from_pb)
+                .transpose()
+                .map_err(to_status)?,
         };
         let action = Action::ReplaySend {
             session: r.session,
@@ -910,6 +924,32 @@ impl OxyTalon for Service {
             Outcome::ReplaySent(result) => Ok(Response::new(convert::send_result_to_pb(*result))),
             o => Err(unexpected(o)),
         }
+    }
+
+    async fn get_replay_defaults(
+        &self,
+        _req: Request<pb::GetReplayDefaultsRequest>,
+    ) -> Result<Response<pb::ReplayDefaultsReply>, Status> {
+        let s = blocking(&self.engine, |e| e.replay_defaults()).await?;
+        Ok(Response::new(pb::ReplayDefaultsReply {
+            settings: Some(convert::replay_settings_to_pb(s)),
+        }))
+    }
+
+    async fn set_replay_defaults(
+        &self,
+        req: Request<pb::SetReplayDefaultsRequest>,
+    ) -> Result<Response<pb::ReplayDefaultsReply>, Status> {
+        let actor = self.actor(&req);
+        let s = req
+            .into_inner()
+            .settings
+            .ok_or_else(|| to_status(Error::invalid("give the settings")))?;
+        let s = convert::replay_settings_from_pb(s).map_err(to_status)?;
+        let s = blocking(&self.engine, move |e| e.set_replay_defaults(&actor, &s)).await?;
+        Ok(Response::new(pb::ReplayDefaultsReply {
+            settings: Some(convert::replay_settings_to_pb(s)),
+        }))
     }
 
     async fn diff_flows(

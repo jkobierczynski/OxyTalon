@@ -556,6 +556,10 @@ pub enum Reply {
     ReplaySaved(pb::ReplaySession),
     ReplayDeleted(i64),
     ReplaySent(Box<pb::SendReplayReply>),
+    /// A session's request options changed (the session as it is now).
+    ReplayOptions(pb::ReplaySession),
+    /// The project's default replay options; `true` when they were just changed.
+    ReplayDefaults(pb::ReplaySettings, bool),
     Diff(pb::DiffFlowsReply),
     FindingsDiff(Box<pb::FindingsDiffReply>),
     Info(String),
@@ -1021,8 +1025,9 @@ impl Backend {
                     id,
                     max_bytes,
                     offset,
-                    // The detail view can show bodies decoded.
-                    decoded: purpose == FlowPurpose::Detail,
+                    // The detail view can show bodies decoded; Replay
+                    // unpacks compressed responses.
+                    decoded: matches!(purpose, FlowPurpose::Detail | FlowPurpose::ReplayResponse),
                 })
                 .await?
                 .into_inner();
@@ -1293,6 +1298,47 @@ impl Backend {
         });
     }
 
+    /// Give a session its own request options, or (`None`) return it to
+    /// the project defaults.
+    pub fn set_replay_options(&self, id: i64, settings: Option<pb::ReplaySettings>) {
+        self.call("UpdateReplaySession", move |mut c| async move {
+            let s = c
+                .update_replay_session(pb::UpdateReplaySessionRequest {
+                    session: id.to_string(),
+                    reset_settings: settings.is_none(),
+                    settings,
+                    ..Default::default()
+                })
+                .await?
+                .into_inner()
+                .session
+                .ok_or_else(|| ApiError::local("no session in reply"))?;
+            Ok(Reply::ReplayOptions(s))
+        });
+    }
+
+    pub fn replay_defaults(&self) {
+        self.call("GetReplayDefaults", |mut c| async move {
+            let r = c
+                .get_replay_defaults(pb::GetReplayDefaultsRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::ReplayDefaults(r.settings.unwrap_or_default(), false))
+        });
+    }
+
+    pub fn set_replay_defaults(&self, settings: pb::ReplaySettings) {
+        self.call("SetReplayDefaults", move |mut c| async move {
+            let r = c
+                .set_replay_defaults(pb::SetReplayDefaultsRequest {
+                    settings: Some(settings),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::ReplayDefaults(r.settings.unwrap_or_default(), true))
+        });
+    }
+
     pub fn delete_replay(&self, id: i64) {
         self.call("DeleteReplaySession", move |mut c| async move {
             c.delete_replay_session(pb::DeleteReplaySessionRequest {
@@ -1335,6 +1381,7 @@ impl Backend {
                     timeout_ms,
                     max_bytes: crate::state::VIEW_BYTES,
                     session_profile,
+                    settings: None,
                 })
                 .await?;
             Ok(Reply::ReplaySent(Box::new(r.into_inner())))
