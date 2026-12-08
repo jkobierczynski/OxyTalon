@@ -389,6 +389,8 @@ pub struct Engine {
     jobs: Mutex<jobs::LiveJobs>,
     /// The passive scanner's queue, checks and counters.
     passive: scan::Passive,
+    /// Workflows run on every scanned flow, compiled.
+    workflow_hooks: Mutex<Arc<Vec<workflows::LiveHook>>>,
     /// Session profiles in use: live state and tracked hosts.
     sessions: Mutex<session::Sessions>,
     /// Connections replay sessions keep open for reuse.
@@ -546,10 +548,12 @@ impl Engine {
             agents: Mutex::new(agent::AgentState::new(agent_policy)),
             jobs: Mutex::new(jobs::LiveJobs::new()),
             passive: scan::Passive::new(disabled_checks),
+            workflow_hooks: Mutex::new(Arc::new(Vec::new())),
             sessions: Mutex::new(session::Sessions::default()),
             replay_pool: Arc::new(oxytalon_replay::Pool::new()),
         });
         engine.load_session_tracking()?;
+        engine.load_workflow_hooks()?;
         scan::start(&engine)?;
         engine.store().append_audit(
             &Origin::System,

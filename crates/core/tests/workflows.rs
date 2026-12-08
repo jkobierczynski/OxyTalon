@@ -120,7 +120,7 @@ fn captured(e: &Engine, port: u16, path: &str) -> i64 {
         scheme: Scheme::Http,
         host: "127.0.0.1".into(),
         port,
-        ip: None,
+        ip: Some(std::net::Ipv4Addr::LOCALHOST.into()),
         http_version: HttpVersion::Http11,
         method: "GET".into(),
         target: path.into(),
@@ -389,4 +389,187 @@ async fn an_agent_run_waits_for_approval_and_respects_the_kill_switch() {
         Performed::Done(Outcome::WorkflowRan(r)) => assert_eq!(r.report.sends.len(), 1),
         other => panic!("{other:?}"),
     }
+}
+
+/// Raises a finding when the decoded response leaks a stack trace.
+fn debug_leak() -> Workflow {
+    Workflow::from_json(
+        serde_json::json!({
+            "name": "debug-leak", "max_sends": 0,
+            "steps": [
+                {"op": "extract", "from": "response", "json": "debug", "into": "debug"},
+                {"op": "finding", "if": {"var": "debug", "matches": "stack trace"},
+                 "check": "stack", "title": "Debug output at {{request.path}}",
+                 "severity": "low", "evidence": "{{debug}}", "param": "debug"}
+            ]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
+fn hook(name: &str, filter: Option<&str>) -> oxytalon_core::workflows::PassiveHook {
+    oxytalon_core::workflows::PassiveHook {
+        workflow: name.into(),
+        filter: filter.map(str::to_string),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn passive_hooks_run_on_scanned_flows_and_never_send() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    e.save_workflow(&me(), &debug_leak()).unwrap();
+    let jwt = Workflow::from_json(jwt_none().to_string().as_bytes()).unwrap();
+    e.save_workflow(&me(), &jwt).unwrap();
+
+    // A workflow that sends cannot be a hook; agents cannot set hooks;
+    // unknown workflows and bad filters are refused.
+    let err = e
+        .set_workflow_hooks(&me(), vec![hook("jwt-none", None)])
+        .unwrap_err();
+    assert!(err.message.contains("must not send"), "{}", err.message);
+    let err = e
+        .set_workflow_hooks(&bot(), vec![hook("debug-leak", None)])
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert_eq!(
+        e.set_workflow_hooks(&me(), vec![hook("nope", None)])
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert!(
+        e.set_workflow_hooks(&me(), vec![hook("debug-leak", Some("path:("))])
+            .is_err()
+    );
+    assert!(e.workflow_hooks().unwrap().is_empty());
+
+    e.set_workflow_hooks(&me(), vec![hook("debug-leak", Some("path:/vuln/*"))])
+        .unwrap();
+    let vuln = captured(&e, port, "/vuln/me");
+    captured(&e, port, "/safe/me");
+    assert!(e.passive_idle(std::time::Duration::from_secs(10)).await);
+    let f = workflow_findings(&e);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].check_id, "workflow/debug-leak/stack");
+    assert_eq!(f[0].path, "/vuln/me");
+    assert_eq!(f[0].raised_by, "system");
+    assert_eq!(f[0].first_flow_id, Some(vuln));
+    assert_eq!(seen.load(Ordering::SeqCst), 0, "a hook never sends");
+
+    // While hooked, the workflow cannot gain a send step or be deleted.
+    let mut v = serde_json::to_value(debug_leak()).unwrap();
+    v["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"op": "send", "request": "{{request}}", "into": "r"}));
+    v["max_sends"] = 1.into();
+    let changed = Workflow::from_json(v.to_string().as_bytes()).unwrap();
+    let err = e.save_workflow(&me(), &changed).unwrap_err();
+    assert!(err.message.contains("passive hook"), "{}", err.message);
+    assert!(e.delete_workflow(&me(), "debug-leak").is_err());
+
+    // The change is audited; clearing the hooks frees the workflow.
+    assert!(
+        e.audit(200)
+            .unwrap()
+            .iter()
+            .any(|a| a.action == "workflow.hooks.set")
+    );
+    e.set_workflow_hooks(&me(), Vec::new()).unwrap();
+    e.delete_workflow(&me(), "debug-leak").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_processes_fuzzer_payloads() {
+    use oxytalon_core::jobs::{
+        Attack, FuzzSpec, JobLimits, JobResultQuery, JobSource, Markers, PayloadSet,
+        PayloadWorkflow, PointSpec,
+    };
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    let wrap = Workflow::from_json(
+        br#"{"name":"wrap","steps":[
+            {"op":"branch","when":{"var":"payload","equals":"skip"},"then":"end"},
+            {"op":"codec","input":"{{payload}}","ops":["base64 encode"],"into":"b"},
+            {"op":"output","value":"x{{b}}"},
+            {"id":"end","op":"stop"}]}"#,
+    )
+    .unwrap();
+    e.save_workflow(&me(), &wrap).unwrap();
+    let jwt = Workflow::from_json(jwt_none().to_string().as_bytes()).unwrap();
+    e.save_workflow(&me(), &jwt).unwrap();
+
+    let spec = |name: &str| FuzzSpec {
+        source: JobSource::Raw {
+            url: format!("http://127.0.0.1:{port}"),
+            request: b"GET /?q=\xc2\xa7a\xc2\xa7 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec(),
+            sni: None,
+            http_version: None,
+        },
+        points: PointSpec::Markers(Markers::default()),
+        attack: Attack::Sniper,
+        sets: vec![PayloadSet::list([b"hi".to_vec(), b"skip".to_vec()])],
+        limits: JobLimits {
+            rate_per_s: 1000.0,
+            ..JobLimits::default()
+        },
+        grep: Vec::new(),
+        update_content_length: false,
+        baseline: false,
+        session: None,
+        payload_workflow: Some(PayloadWorkflow {
+            name: name.into(),
+            definition: None,
+        }),
+        ws: None,
+    };
+
+    // A sending workflow is refused as a processor.
+    let err = e.start_fuzz(&me(), spec("jwt-none")).unwrap_err();
+    assert!(err.message.contains("must not send"), "{}", err.message);
+    assert!(
+        e.preview_fuzz(&me(), &spec("wrap"))
+            .unwrap()
+            .message
+            .unwrap()
+            .contains("payloads processed by workflow \"wrap\"")
+    );
+
+    let job = e.start_fuzz(&me(), spec("wrap")).unwrap();
+    let start = std::time::Instant::now();
+    while oxytalon_store::job_state_live(&e.get_job(job.id).unwrap().state) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let mut results = e
+        .job_results(job.id, JobResultQuery::default())
+        .unwrap()
+        .results;
+    results.sort_by_key(|r| r.seq);
+    assert_eq!(results.len(), 2);
+    // "hi" went out as its processed form; "skip" set no output and was
+    // not sent.
+    assert_eq!(results[0].payloads, vec![Some("xaGk=".to_string())]);
+    assert!(results[0].flow_id.is_some() && results[0].error.is_none());
+    assert!(results[1].flow_id.is_none());
+    assert!(
+        results[1]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("set no output"),
+        "{:?}",
+        results[1].error
+    );
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    let flow = e
+        .get_flow(results[0].flow_id.unwrap(), 4096, 0)
+        .unwrap()
+        .flow;
+    assert!(flow.target.contains("q=xaGk="), "{}", flow.target);
 }

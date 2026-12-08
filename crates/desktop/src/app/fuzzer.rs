@@ -112,6 +112,8 @@ pub struct Form {
     pub race_variants: bool,
     /// Session profile for every request (empty: none).
     pub session_profile: String,
+    /// Saved workflow every payload goes through (empty: none).
+    pub payload_workflow: String,
 }
 
 impl Default for Form {
@@ -143,6 +145,7 @@ impl Default for Form {
             race_count: "10".into(),
             race_variants: false,
             session_profile: String::new(),
+            payload_workflow: String::new(),
         }
     }
 }
@@ -309,6 +312,7 @@ impl Form {
             baseline: self.baseline,
             dry_run,
             session_profile: Some(self.session_profile.clone()).filter(|p| !p.is_empty()),
+            payload_workflow: self.payload_workflow.trim().to_string(),
             ws: self.ws.then(|| pb::WsFuzz {
                 settle_ms: self
                     .ws_settle_s
@@ -1330,6 +1334,18 @@ impl App {
                 "Every request gets the profile's cookies and variables (after the payloads are placed); its macros run as configured (Sessions view)",
             );
             changed |= super::sessions::picker(ui, "fuzz-session-profile", &mut form.session_profile, &names);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Payload workflow").on_hover_text(
+                "A saved workflow every payload goes through after the set's processors: `payload` in, its `output` is sent (it must not send; `oxytalon workflow list`)",
+            );
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut form.payload_workflow)
+                        .desired_width(160.0)
+                        .hint_text("none"),
+                )
+                .changed();
         });
         if changed {
             f.preview = None;

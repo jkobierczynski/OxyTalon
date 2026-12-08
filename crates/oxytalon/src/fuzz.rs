@@ -150,6 +150,11 @@ pub(crate) enum FuzzCmd {
         /// Send the base request first; results flag status and length that differ from it.
         #[arg(long)]
         baseline: bool,
+        /// Run every payload through this saved workflow after --process:
+        /// its `payload` variable is the payload and its `output` is sent.
+        /// It must not send (`oxytalon workflow check`).
+        #[arg(long, value_name = "NAME")]
+        payload_workflow: Option<String>,
         /// Fuzz a WebSocket message instead of an HTTP request: --from-flow
         /// is a captured WebSocket handshake flow, the template is its last
         /// client message (marked), and every payload goes out on a new
@@ -544,6 +549,7 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
             grep_regex,
             update_content_length,
             baseline,
+            payload_workflow,
             ws,
             ws_settle,
             ws_message,
@@ -599,6 +605,7 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                 baseline,
                 dry_run,
                 session_profile: source.session_profile.clone(),
+                payload_workflow: payload_workflow.clone().unwrap_or_default(),
                 ws: ws.then(|| {
                     let ms = (ws_settle.clamp(0.0, 30.0) * 1000.0).round();
                     pb::WsFuzz {

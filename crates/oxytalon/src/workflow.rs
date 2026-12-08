@@ -26,6 +26,10 @@ pub(crate) enum WorkflowCmd {
     Save { file: PathBuf },
     /// Delete a saved workflow. Its flows and findings stay.
     Rm { name: String },
+    /// Passive hooks: saved workflows that never send, run on every flow
+    /// the passive scanner scans (and on rescans). Person-only.
+    #[command(subcommand)]
+    Hooks(HooksCmd),
     /// Run a saved workflow (or --file) on a flow or against a URL. A
     /// workflow that sends goes through scope, budget and approval like a
     /// replay send; its requests are recorded as flows (component
@@ -50,6 +54,25 @@ pub(crate) enum WorkflowCmd {
         #[arg(long)]
         payload: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum HooksCmd {
+    /// The hooks, in order.
+    List,
+    /// Add a hook, or replace the filter of an existing one.
+    Add {
+        /// A saved workflow with no send steps.
+        name: String,
+        /// Only flows this query selects (the History language), e.g.
+        /// `host:api.example.com and status:200`.
+        #[arg(long)]
+        filter: Option<String>,
+    },
+    /// Remove a hook (the workflow stays saved).
+    Rm { name: String },
+    /// Remove every hook.
+    Clear,
 }
 
 fn parse_var(s: &str) -> Result<(String, String), String> {
@@ -136,6 +159,7 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
                 )
             });
         }
+        WorkflowCmd::Hooks(cmd) => hooks(cmd, c, out).await?,
         WorkflowCmd::Run {
             name,
             file,
@@ -274,4 +298,68 @@ fn run_text(v: &Value) -> String {
         t.push(format!("  output {o}"));
     }
     t.join("\n")
+}
+
+async fn hooks(cmd: HooksCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let current = parse(
+        c.workflow_hooks_get(pb::WorkflowListRequest {})
+            .await
+            .map_err(st)?
+            .into_inner(),
+    )?;
+    let mut list: Vec<Value> = current.as_array().cloned().unwrap_or_default();
+    let next = match cmd {
+        HooksCmd::List => None,
+        HooksCmd::Add { name, filter } => {
+            let hook = match filter {
+                Some(f) => json!({ "workflow": name, "filter": f }),
+                None => json!({ "workflow": name }),
+            };
+            match list.iter_mut().find(|h| h["workflow"] == name.as_str()) {
+                Some(h) => *h = hook,
+                None => list.push(hook),
+            }
+            Some(list)
+        }
+        HooksCmd::Rm { name } => {
+            let before = list.len();
+            list.retain(|h| h["workflow"] != name.as_str());
+            if list.len() == before {
+                return Err(Error::new(
+                    oxytalon_model::ErrorCode::NotFound,
+                    format!("{name:?} is not a passive hook"),
+                ));
+            }
+            Some(list)
+        }
+        HooksCmd::Clear => Some(Vec::new()),
+    };
+    let v = match next {
+        None => current,
+        Some(list) => parse(
+            c.workflow_hooks_set(pb::WorkflowHooksSetRequest {
+                hooks_json: Value::Array(list).to_string(),
+            })
+            .await
+            .map_err(st)?
+            .into_inner(),
+        )?,
+    };
+    out.ok(&v, || {
+        let list = v.as_array().cloned().unwrap_or_default();
+        if list.is_empty() {
+            return "no passive workflow hooks".to_string();
+        }
+        list.iter()
+            .map(|h| match h["filter"].as_str() {
+                Some(f) => format!("{}  (only {f})", h["workflow"].as_str().unwrap_or_default()),
+                None => format!(
+                    "{}  (every flow)",
+                    h["workflow"].as_str().unwrap_or_default()
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    Ok(())
 }

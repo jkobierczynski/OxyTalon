@@ -84,6 +84,7 @@ pub(super) fn tools() -> Vec<Tool> {
                             "ws": { "type": "object", "properties": { "settle_ms": { "type": "integer", "minimum": 1, "maximum": 30000, "description": "Quiet time to wait for the server's replies after the payload message (default 1000)." }, "message": { "type": "string", "description": "Send this message instead of the connection's last client message; mark the insertion points in it (utf8)." } }, "additionalProperties": false, "description": "Fuzz a WebSocket message instead of an HTTP request: from_flow is a captured WebSocket handshake flow, the insertion points are marked in its last client message (or ws.message), and every payload goes out on a new connection after the client's earlier messages. Results count the server's replies." },
                             "grep": { "type": "array", "items": { "type": "object", "properties": { "pattern": { "type": "string" }, "regex": { "type": "boolean" } }, "required": ["pattern"], "additionalProperties": false }, "description": "Look for text (case-insensitive) or a regex (first group extracted) in each response." },
                             "baseline": { "type": "boolean", "description": "Send the unmodified request first; results then flag status and length that differ from it." },
+                            "payload_workflow": { "type": "string", "description": "A saved workflow (workflows_list) that every payload goes through after the set's processors: its `payload` variable is the payload, its `output` is what is sent. It must not send." },
                             "update_content_length": { "type": "boolean" },
                             "dry_run": { "type": "boolean", "description": "Describe the job (points, request count, limits); send nothing." }
                         }),
@@ -623,6 +624,7 @@ async fn fuzz_start(ctx: &Ctx, a: &Args<'_>) -> R {
         dry_run,
         session_profile: a.str("session_profile")?,
         ws,
+        payload_workflow: a.str("payload_workflow")?.unwrap_or_default(),
     };
     let r = ctx.client().start_fuzz(ctx.req(req)).await;
     if dry_run {

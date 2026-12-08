@@ -813,6 +813,7 @@ async fn a_websocket_fuzz_sends_each_payload_on_a_new_connection() {
         update_content_length: false,
         baseline: false,
         session: None,
+        payload_workflow: None,
         ws: Some(WsFuzzSpec {
             settle: Duration::from_millis(300),
             message: Some("§1§".as_bytes().to_vec()),
@@ -876,6 +877,7 @@ async fn a_websocket_fuzz_sends_each_payload_on_a_new_connection() {
             update_content_length: false,
             baseline: false,
             session: None,
+            payload_workflow: None,
             ws: Some(WsFuzzSpec {
                 settle: Duration::from_millis(100),
                 message: Some("§1§".as_bytes().to_vec()),

@@ -386,6 +386,7 @@ async fn fuzz_job_requests_each_get_a_fresh_token() {
         update_content_length: false,
         baseline: false,
         session: Some(SessionSel::named("lab")),
+        payload_workflow: None,
         ws: None,
     };
     let job = e.start_fuzz(&me(), spec).unwrap();
@@ -647,6 +648,7 @@ async fn agents_see_the_macro_in_one_approval_and_pay_for_it() {
         update_content_length: false,
         baseline: false,
         session: Some(SessionSel::named("lab2")),
+        payload_workflow: None,
         ws: None,
     };
     // 2 points x 7 payloads = 14 requests, + 14 macro steps = 28 > 29 - 2 used.

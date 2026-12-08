@@ -392,6 +392,11 @@ service OxyTalon {
   // Check a definition without saving it; returns {"ok":true,"sends":...}
   // or an invalid-argument error naming the step.
   rpc WorkflowCheck(WorkflowSaveRequest) returns (OrganizerJsonReply);
+  // The passive hooks: saved workflows (that never send) run on every
+  // flow the passive scanner scans, optionally filtered by a flow query.
+  rpc WorkflowHooksGet(WorkflowListRequest) returns (OrganizerJsonReply);
+  // Replace the passive hooks (person-only; audited workflow.hooks.set).
+  rpc WorkflowHooksSet(WorkflowHooksSetRequest) returns (OrganizerJsonReply);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->
@@ -629,6 +634,10 @@ message StartFuzzRequest {
   // last client message (marked); every earlier client message is sent
   // first, each payload on a new connection. Unset means HTTP.
   optional WsFuzz ws = 14;
+  // Run every payload through this saved workflow (after the set's
+  // processors): `payload` in, its `output` goes in. It must not send.
+  // Empty means none.
+  string payload_workflow = 15;
 }
 message WsFuzz {
   // Quiet time to wait for the server's replies after the payload message;
@@ -2644,3 +2653,5 @@ message WorkflowGetRequest { string name = 1; }
 message WorkflowSaveRequest { string definition_json = 1; }
 message WorkflowDeleteRequest { string name = 1; }
 message WorkflowRunRequest { string spec_json = 1; }
+// A JSON array of {"workflow": NAME, "filter": QUERY}.
+message WorkflowHooksSetRequest { string hooks_json = 1; }

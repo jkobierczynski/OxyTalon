@@ -100,14 +100,32 @@ A test names `var` and exactly one of `exists`, `equals`, `contains`, `starts_wi
 | `out_of_scope` | A send was refused by scope; nothing was sent. |
 | `stopped` | The kill switch or a cancel stopped it. |
 
+## Offline runs: passive hooks and payload processors
+
+A workflow with no `send` step can also run offline, without network access, in two places. A `send` step makes it ineligible (saving one that is in use is refused).
+
+**Passive hooks.** Hooks run on every flow the passive scanner scans, and on rescans, after the built-in checks. They see the same exchange as the checks: `request` and `response` with decoded bodies, `target`, and the flow as evidence. A hook can have a filter, a flow query in the History language, such as `host:api.example.com and status:200`. Its findings are stored with source `workflow` and raised by `system`. A hook that fails is logged and skipped. Only a person can change the hooks (`oxytalon workflow hooks add|rm|clear|list`, audited `workflow.hooks.set`). A hooked workflow cannot be deleted. There are at most 32 hooks.
+
+```
+oxytalon workflow hooks add debug-leak --filter 'path:/api/*'
+```
+
+**Fuzzer payload processors.** `oxytalon fuzz start --payload-workflow NAME` runs every payload through the workflow after the set's `--process` steps. The workflow's `payload` variable holds the payload, and what its last `output` step sets is what gets inserted. When a run fails or sets no output, that request is not sent, and its result says why. The job's configuration and approval name the workflow. When an agent's job is held for approval, the definition is fixed at that point.
+
+```json
+{"name": "wrap", "steps": [
+  {"op": "codec", "input": "{{payload}}", "ops": ["base64 encode"], "into": "b"},
+  {"op": "output", "value": "{\"q\":\"{{b}}\"}"}
+]}
+```
+
 ## Agents
 
 Saving and deleting a workflow are changes: an agent's call waits for approval under policy `ask`. Running a workflow that sends is one approval whose cost is its `max_sends`. The definition is fixed when the run is held, so the run that is approved is the one the person saw. A workflow that never sends only reads and raises findings, so it runs at once.
 
 ## Interfaces
 
-- CLI: `oxytalon workflow list|show|check|save|rm|run`.
-- MCP: `workflows_list`, `workflow_get`, `workflow_check`, `workflow_save`, `workflow_delete`, `workflow_run`.
-- API: `WorkflowList`, `WorkflowGet`, `WorkflowCheck`, `WorkflowSave`, `WorkflowDelete`, `WorkflowRun` (JSON replies).
-
-Running workflows as passive hooks and fuzzer processors, and a desktop editor, come next.
+- CLI: `oxytalon workflow list|show|check|save|rm|run|hooks`, `oxytalon fuzz start --payload-workflow`.
+- MCP: `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflow_save`, `workflow_delete`, `workflow_run`, and `payload_workflow` on `fuzz_start`.
+- API: `WorkflowList`, `WorkflowGet`, `WorkflowCheck`, `WorkflowSave`, `WorkflowDelete`, `WorkflowRun`, `WorkflowHooksGet`, `WorkflowHooksSet` (JSON replies), and `StartFuzzRequest.payload_workflow`.
+- Desktop: the Fuzzer's **Payload workflow** field. A workflow editor comes next (W3).

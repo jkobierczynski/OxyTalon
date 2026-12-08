@@ -429,3 +429,27 @@ fn definitions_round_trip() {
     assert_eq!(w, again);
     assert!(w.sends());
 }
+
+#[test]
+fn offline_runs_transform_a_payload_and_refuse_sends() {
+    let c = wf(r#"{"name":"wrap","steps":[
+        {"op":"codec","input":"{{payload}}","ops":["base64 encode"],"into":"b"},
+        {"op":"output","value":"x-{{b}}"}]}"#);
+    let r = run_offline(
+        &c,
+        RunInput {
+            payload: Some(b"hi".to_vec()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(r.status, RunStatus::Completed);
+    assert_eq!(r.output.as_deref(), Some(&b"x-aGk="[..]));
+
+    let c = wf(r#"{"name":"sender","steps":[{"op":"send","request":"{{request}}","into":"r"}]}"#);
+    let r = run_offline(&c, input());
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("without network")),
+        "{:?}",
+        r.status
+    );
+}

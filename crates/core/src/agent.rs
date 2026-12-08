@@ -852,6 +852,17 @@ impl Engine {
             Action::FuzzStart(spec) => {
                 let (target, request) = self.resolve_job_source(&spec.source)?;
                 spec.source = JobSource::Resolved { target, request };
+                // The payload workflow the person sees is the one that runs.
+                if let Some(pw) = &mut spec.payload_workflow
+                    && pw.definition.is_none()
+                {
+                    pw.definition = Some(Box::new(self.resolve_workflow(
+                        &crate::workflows::WorkflowRunSpec {
+                            workflow: Some(pw.name.clone()),
+                            ..Default::default()
+                        },
+                    )?));
+                }
                 let planned = self.prepare_fuzz(spec)?.planned;
                 let extra = snapshot_session(self, &mut spec.session)?
                     .map_or(0, |c| c.extra_requests(planned));

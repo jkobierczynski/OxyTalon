@@ -1024,6 +1024,12 @@ pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
         update_content_length: r.update_content_length,
         baseline: r.baseline,
         session: session_sel(r.session_profile),
+        payload_workflow: Some(r.payload_workflow)
+            .filter(|n| !n.is_empty())
+            .map(|name| oxytalon_core::jobs::PayloadWorkflow {
+                name,
+                definition: None,
+            }),
         ws: r.ws.map(|w| oxytalon_core::jobs::WsFuzzSpec {
             settle: std::time::Duration::from_millis(u64::from(w.settle_ms)),
             message: Some(w.message).filter(|m| !m.is_empty()),

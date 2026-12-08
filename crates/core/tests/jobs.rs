@@ -141,6 +141,7 @@ fn spec(source: JobSource, attack: Attack, sets: Vec<PayloadSet>) -> FuzzSpec {
         update_content_length: false,
         baseline: false,
         session: None,
+        payload_workflow: None,
         ws: None,
     }
 }
