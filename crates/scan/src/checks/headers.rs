@@ -9,17 +9,58 @@ use crate::{CheckInfo, Exchange, header_evidence, missing_evidence};
 const HSTS_MIN_AGE: u64 = 15_552_000;
 pub(crate) const HSTS_SHORT_TITLE: &str = "HSTS max-age is shorter than 180 days";
 
-pub(crate) const DEFS: &[Def] = &[Def {
-    id: "referrer-policy",
-    name: "Referrer-Policy missing or unsafe",
-    severity: Severity::Info,
-    confidence: Confidence::High,
-    dedup: Dedup::Host,
-    description: "The page does not set a Referrer-Policy, or sets one that sends the full URL (path and query) to other sites. URLs often carry identifiers or tokens.",
-    remediation: "Send `Referrer-Policy: strict-origin-when-cross-origin` (or `no-referrer`/`same-origin`).",
-    docs: "Checks HTML responses that are not 1xx, 204 or 304. Raised at info when the header is missing (current browsers default to strict-origin-when-cross-origin), and at low for `unsafe-url`, which sends the full URL cross-site even from HTTPS to HTTP. `no-referrer-when-downgrade` is noted at info. The last valid policy in the header counts. One finding per host and value.",
-    run: referrer,
-}];
+pub(crate) const DEFS: &[Def] = &[
+    Def {
+        id: "referrer-policy",
+        name: "Referrer-Policy missing or unsafe",
+        severity: Severity::Info,
+        confidence: Confidence::High,
+        dedup: Dedup::Host,
+        description: "The page does not set a Referrer-Policy, or sets one that sends the full URL (path and query) to other sites. URLs often carry identifiers or tokens.",
+        remediation: "Send `Referrer-Policy: strict-origin-when-cross-origin` (or `no-referrer`/`same-origin`).",
+        docs: "Checks HTML responses that are not 1xx, 204 or 304. Raised at info when the header is missing (current browsers default to strict-origin-when-cross-origin), and at low for `unsafe-url`, which sends the full URL cross-site even from HTTPS to HTTP. `no-referrer-when-downgrade` is noted at info. The last valid policy in the header counts. One finding per host and value.",
+        run: referrer,
+    },
+    Def {
+        id: "duplicate-set-cookie",
+        name: "Cookie set more than once",
+        severity: Severity::Info,
+        confidence: Confidence::Medium,
+        dedup: Dedup::Path,
+        description: "The response sets the same cookie name in more than one Set-Cookie header. Browsers keep only one, and which one is not specified, so the value, flags (Secure, HttpOnly, SameSite) or scope that takes effect can differ between browsers or from what the application intends.",
+        remediation: "Send one Set-Cookie header per cookie name per response; remove the duplicate code path.",
+        docs: "Responses that set the same cookie name in two or more Set-Cookie headers. Cookies being deleted (the later a delete of the earlier) still count, as the pair is ambiguous. One finding per path and cookie name.",
+        run: duplicate_cookie,
+    },
+];
+
+fn duplicate_cookie(info: &CheckInfo, ex: &Exchange<'_>, out: &mut Vec<Issue>) {
+    let names: Vec<(String, &crate::Header)> = ex
+        .response
+        .headers_named("set-cookie")
+        .filter_map(|h| {
+            let first = h.value.split(';').next().unwrap_or("");
+            let name = first.split('=').next().unwrap_or("").trim();
+            (!name.is_empty()).then(|| (name.to_ascii_lowercase(), h))
+        })
+        .collect();
+    let mut reported: Vec<&str> = Vec::new();
+    for (i, (name, _)) in names.iter().enumerate() {
+        if reported.contains(&name.as_str()) {
+            continue;
+        }
+        if names.iter().skip(i + 1).any(|(n, _)| n == name) {
+            reported.push(name);
+            let (_, h) = &names[i];
+            let mut issue = info.issue(
+                format!("Cookie \"{name}\" set more than once"),
+                header_evidence(Location::ResponseHead, h),
+            );
+            issue.param = Some(name.clone());
+            out.push(issue);
+        }
+    }
+}
 /// Kept for what the ZAP port of check `hsts` does not cover (see
 /// `checks::extra`).
 pub(crate) const HSTS: Def = Def {
@@ -180,6 +221,36 @@ mod tests {
         assert!(
             https("HTTP/1.1 200 OK\nContent-Type: text/css", "a{}")
                 .run("referrer-policy")
+                .is_empty()
+        );
+    }
+}
+
+#[cfg(test)]
+mod duplicate_cookie_tests {
+    use crate::testing::https;
+
+    const OK: &str = "HTTP/1.1 200 OK\nContent-Type: text/html";
+
+    #[test]
+    fn duplicate_set_cookie() {
+        let i = https(
+            &format!("{OK}\nSet-Cookie: sid=1; Path=/\nSet-Cookie: sid=2; Secure"),
+            "",
+        )
+        .run("duplicate-set-cookie");
+        assert_eq!(i.len(), 1);
+        assert_eq!(i[0].param.as_deref(), Some("sid"));
+        // Different names: not flagged.
+        assert!(
+            https(&format!("{OK}\nSet-Cookie: a=1\nSet-Cookie: b=2"), "")
+                .run("duplicate-set-cookie")
+                .is_empty()
+        );
+        // One cookie: not flagged.
+        assert!(
+            https(&format!("{OK}\nSet-Cookie: a=1"), "")
+                .run("duplicate-set-cookie")
                 .is_empty()
         );
     }

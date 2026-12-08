@@ -13,6 +13,7 @@ mod cache;
 mod content;
 mod disclosure;
 pub(crate) mod extra;
+mod forms;
 mod headers;
 mod secrets;
 mod url;
@@ -75,10 +76,17 @@ fn build(d: &Def) -> Box<dyn Check> {
 pub fn builtin() -> Vec<Box<dyn Check>> {
     let mut all = crate::zap::ports();
     all.extend(
-        [headers::DEFS, disclosure::DEFS, secrets::DEFS, cache::DEFS]
-            .iter()
-            .flat_map(|defs| defs.iter())
-            .map(build),
+        [
+            headers::DEFS,
+            disclosure::DEFS,
+            secrets::DEFS,
+            cache::DEFS,
+            forms::DEFS,
+            content::DEFS,
+        ]
+        .iter()
+        .flat_map(|defs| defs.iter())
+        .map(build),
     );
     all
 }
