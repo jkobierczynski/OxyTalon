@@ -128,4 +128,4 @@ Saving and deleting a workflow are changes: an agent's call waits for approval u
 - CLI: `oxytalon workflow list|show|check|save|rm|run|hooks`, `oxytalon fuzz start --payload-workflow`.
 - MCP: `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflow_save`, `workflow_delete`, `workflow_run`, and `payload_workflow` on `fuzz_start`.
 - API: `WorkflowList`, `WorkflowGet`, `WorkflowCheck`, `WorkflowSave`, `WorkflowDelete`, `WorkflowRun`, `WorkflowHooksGet`, `WorkflowHooksSet` (JSON replies), and `StartFuzzRequest.payload_workflow`.
-- Desktop: the Fuzzer's **Payload workflow** field. A workflow editor comes next (W3).
+- Desktop: the **Workflows** view (`--view workflows`): saved workflows, a JSON editor with one step per line, an **Insert step** menu of templates, a step outline, **Check**, **Save** and **Delete** through the daemon, **Run** on a flow id or URL with payload and parameters (status, sends, findings, output and log), and the passive hooks (add with a filter, remove). The Fuzzer has a **Payload workflow** field. ![Workflows view](screenshots/desktop/workflows.png)

@@ -40,6 +40,7 @@ mod sequencer;
 mod sessions;
 mod sitemap;
 mod websockets;
+mod workflows;
 
 const ROW_H: f32 = 20.0;
 const RED: Color32 = Color32::from_rgb(235, 90, 80);
@@ -68,6 +69,7 @@ pub enum View {
     Discovery,
     Logger,
     Organizer,
+    Workflows,
 }
 
 impl View {
@@ -92,6 +94,7 @@ impl View {
             "discovery" | "discover" => View::Discovery,
             "logger" | "log" => View::Logger,
             "organizer" | "org" => View::Organizer,
+            "workflows" | "workflow" => View::Workflows,
             _ => return None,
         })
     }
@@ -486,6 +489,7 @@ pub struct App {
     cmp: compare::CompareUi,
     collab: collaborator::CollabUi,
     logger: logger::LoggerUi,
+    workflows: workflows::WorkflowsUi,
     org: organizer::OrganizerUi,
 }
 
@@ -594,6 +598,7 @@ impl App {
             cmp: compare::CompareUi::default(),
             collab: collaborator::CollabUi::default(),
             logger: logger::LoggerUi::default(),
+            workflows: workflows::WorkflowsUi::default(),
             org: organizer::OrganizerUi::default(),
         };
         let last = if app.config.last_was_remote {
@@ -704,6 +709,7 @@ impl App {
         self.collab_reset();
         self.logger_reset();
         self.organizer_reset();
+        self.workflows_reset();
         self.replay_profile.clear();
     }
 
@@ -1140,6 +1146,7 @@ impl App {
             | Reply::OastPayloads(_)
             | Reply::OastInteractions(..)) => self.collab_reply(r),
             r @ (Reply::LogPage(..) | Reply::LogTrace(..)) => self.logger_reply(r),
+            Reply::Workflow(r) => self.workflows_reply(r),
             r @ (Reply::OrgList(..)
             | Reply::OrgOverview(_)
             | Reply::OrgItem(_)
@@ -1178,6 +1185,9 @@ impl App {
             return;
         }
         if self.logger_error(op, &err) {
+            return;
+        }
+        if self.workflows_error(op, &err) {
             return;
         }
         if self.collab_error(op, &err) {
@@ -1621,7 +1631,8 @@ impl App {
             | View::Collaborator
             | View::Discovery
             | View::Logger
-            | View::Organizer => {}
+            | View::Organizer
+            | View::Workflows => {}
         }
     }
 
@@ -1725,6 +1736,11 @@ impl App {
         ui.selectable_value(&mut self.view, View::Organizer, "Organizer")
             .on_hover_text(
                 "Saved evidence: collections, tags, statuses, notes and links; compare and export",
+            );
+        ui.selectable_value(&mut self.view, View::Workflows, "Workflows")
+            .on_hover_text(
+                "Workflows: small step graphs that read, transform, send and raise findings; \
+             run on demand, as passive hooks or as fuzzer payload processors",
             );
         ui.selectable_value(&mut self.view, View::Logger, "Logger")
             .on_hover_text(
@@ -4386,6 +4402,7 @@ impl eframe::App for App {
         self.collab_tick(&ctx);
         self.logger_tick(&ctx);
         self.organizer_tick(&ctx);
+        self.workflows_tick();
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.view {
@@ -4408,6 +4425,7 @@ impl eframe::App for App {
             View::Discovery => self.discover_view(ui),
             View::Logger => self.logger_view(ui),
             View::Organizer => self.organizer_view(ui),
+            View::Workflows => self.workflows_view(ui),
         });
         self.decoder_pickup();
         self.active_dialog(&ctx);
