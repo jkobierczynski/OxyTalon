@@ -1,0 +1,260 @@
+//! `oxytalon ext`: WebAssembly extensions in the project (phase 7, M3).
+//! The bundle directory is read here, on the client: the manifest
+//! (`oxytalon-extension.toml`) and the component it names.
+
+use std::path::{Component as PathPart, Path, PathBuf};
+
+use clap::Subcommand;
+use oxytalon_api::{Client, pb};
+use oxytalon_ext::{MANIFEST_FILE, Manifest};
+use oxytalon_model::{Error, ErrorCode};
+use serde_json::{Value, json};
+
+use super::{Output, st};
+
+#[derive(Subcommand)]
+pub(crate) enum ExtCmd {
+    /// Installed extensions: version, pinned hash, grants, whether loaded.
+    List,
+    /// One extension.
+    Show { id: String },
+    /// Install or update from a bundle directory (people only; the project
+    /// must allow unsigned bundles: `oxytalon modules loadable --allow-unsigned`).
+    Install {
+        /// Directory holding oxytalon-extension.toml and the component.
+        dir: PathBuf,
+        /// Grant every capability the manifest asks for.
+        #[arg(long)]
+        grant: bool,
+    },
+    /// Set the granted capabilities (people only), e.g. `grant ID log storage`.
+    Grant {
+        id: String,
+        capabilities: Vec<String>,
+    },
+    /// Load the extension (needs its capabilities granted).
+    Enable { id: String },
+    /// Unload it; its data is kept.
+    Disable { id: String },
+    /// Remove it (people only); its data stays unless --purge.
+    Rm {
+        id: String,
+        #[arg(long)]
+        purge: bool,
+    },
+    /// Its newest log lines.
+    Log {
+        id: String,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+    /// Run its payload generator and print the payloads (one per line,
+    /// or as JSON).
+    Generate {
+        id: String,
+        /// Parameters as JSON text.
+        #[arg(long, default_value = "{}")]
+        params: String,
+    },
+}
+
+pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
+    json!({
+        "id": x.id, "name": x.name, "version": x.version, "description": x.description,
+        "sha256": x.sha256, "size": x.size, "requested": x.requested, "granted": x.granted,
+        "missing_grants": x.missing_grants, "provides": x.provides, "enabled": x.enabled,
+        "loaded": x.loaded,
+        "fault": if x.fault.is_empty() { Value::Null } else { json!(x.fault) },
+        "installed_ms": x.installed_ms, "updated_ms": x.updated_ms,
+    })
+}
+
+fn line(x: &pb::ExtensionInfo) -> String {
+    let state = if x.loaded {
+        "loaded".to_string()
+    } else if !x.fault.is_empty() {
+        format!("faulted: {}", x.fault)
+    } else if !x.missing_grants.is_empty() {
+        format!("needs grant: {}", x.missing_grants.join(", "))
+    } else if x.enabled {
+        "enabled, not loaded".into()
+    } else {
+        "off".into()
+    };
+    format!(
+        "{:<20} {:<10} {} [{}] {}",
+        x.id,
+        x.version,
+        &x.sha256[..x.sha256.len().min(12)],
+        x.provides.join(", "),
+        state
+    )
+}
+
+/// Read a bundle directory: the manifest text and the component bytes.
+pub(crate) fn read_bundle(dir: &Path) -> Result<(String, Vec<u8>), Error> {
+    let mpath = dir.join(MANIFEST_FILE);
+    let manifest = std::fs::read_to_string(&mpath).map_err(|e| {
+        Error::new(
+            ErrorCode::NotFound,
+            format!("cannot read {}: {e}", mpath.display()),
+        )
+    })?;
+    let m = Manifest::parse(&manifest)?;
+    let rel = Path::new(&m.component);
+    if rel.components().any(|c| !matches!(c, PathPart::Normal(_))) {
+        return Err(Error::invalid(format!(
+            "component {:?}: give a file inside the bundle directory",
+            m.component
+        )));
+    }
+    let cpath = dir.join(rel);
+    let component = std::fs::read(&cpath).map_err(|e| {
+        Error::new(
+            ErrorCode::NotFound,
+            format!("cannot read {}: {e}", cpath.display()),
+        )
+    })?;
+    Ok((manifest, component))
+}
+
+pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let one = |x: pb::ExtensionInfo, out: &Output| out.ok(&ext_json(&x), || line(&x));
+    match cmd {
+        ExtCmd::List => {
+            let r = c
+                .list_extensions(pb::ListExtensionsRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            let v: Vec<Value> = r.extensions.iter().map(ext_json).collect();
+            out.ok(&v, || {
+                if r.extensions.is_empty() {
+                    "no extensions installed".into()
+                } else {
+                    r.extensions.iter().map(line).collect::<Vec<_>>().join("\n")
+                }
+            });
+        }
+        ExtCmd::Show { id } => {
+            let r = c
+                .list_extensions(pb::ListExtensionsRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            let x = r
+                .extensions
+                .into_iter()
+                .find(|x| x.id == id)
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::NotFound,
+                        format!("no extension {id:?} (oxytalon ext list)"),
+                    )
+                })?;
+            one(x, out);
+        }
+        ExtCmd::Install { dir, grant } => {
+            let (manifest, component) = read_bundle(&dir)?;
+            let x = c
+                .install_extension(pb::InstallExtensionRequest {
+                    manifest,
+                    component,
+                    grant,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            one(x, out);
+        }
+        ExtCmd::Grant { id, capabilities } => {
+            let x = c
+                .grant_extension(pb::GrantExtensionRequest {
+                    id,
+                    granted: capabilities,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            one(x, out);
+        }
+        ExtCmd::Enable { id } => {
+            let x = c
+                .set_extension_enabled(pb::SetExtensionEnabledRequest { id, enabled: true })
+                .await
+                .map_err(st)?
+                .into_inner();
+            one(x, out);
+        }
+        ExtCmd::Disable { id } => {
+            let x = c
+                .set_extension_enabled(pb::SetExtensionEnabledRequest { id, enabled: false })
+                .await
+                .map_err(st)?
+                .into_inner();
+            one(x, out);
+        }
+        ExtCmd::Rm { id, purge } => {
+            let x = c
+                .uninstall_extension(pb::UninstallExtensionRequest { id, purge })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&json!({ "removed": x.id, "purged": purge }), || {
+                format!(
+                    "removed {}{}",
+                    x.id,
+                    if purge {
+                        " and its data"
+                    } else {
+                        " (its data is kept)"
+                    }
+                )
+            });
+        }
+        ExtCmd::Log { id, limit } => {
+            let r = c
+                .extension_log(pb::ExtensionLogRequest { id, limit })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let v: Vec<Value> = r
+                .lines
+                .iter()
+                .map(|l| json!({ "id": l.id, "ts_ms": l.ts_ms, "level": l.level, "message": l.message }))
+                .collect();
+            out.ok(&v, || {
+                r.lines
+                    .iter()
+                    .map(|l| format!("{} {:<5} {}", l.ts_ms, l.level, l.message))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        ExtCmd::Generate { id, params } => {
+            let r = c
+                .extension_generate(pb::ExtensionGenerateRequest { id, params })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let v: Vec<Value> = r
+                .payloads
+                .iter()
+                .map(|p| match std::str::from_utf8(p) {
+                    Ok(s) => json!(s),
+                    Err(_) => {
+                        json!({ "hex": p.iter().map(|b| format!("{b:02x}")).collect::<String>() })
+                    }
+                })
+                .collect();
+            out.ok(&json!({ "count": r.payloads.len(), "payloads": v }), || {
+                r.payloads
+                    .iter()
+                    .map(|p| String::from_utf8_lossy(p).into_owned())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+    }
+    Ok(())
+}

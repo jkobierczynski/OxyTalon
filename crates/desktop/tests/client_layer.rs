@@ -1403,3 +1403,77 @@ fn modules_through_the_client_layer() {
     assert_eq!(l.denied, vec!["oast".to_string()]);
     assert!(!mods.has_action("no.such.action"));
 }
+
+#[test]
+fn extensions_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let bundle = dir.path().join("bundle");
+    std::fs::create_dir(&bundle).unwrap();
+    std::fs::write(
+        bundle.join("oxytalon-extension.toml"),
+        oxytalon_ext::samples::manifest("loud", &["payload-generator"], &["log"]),
+    )
+    .unwrap();
+    std::fs::write(
+        bundle.join("loud.wat"),
+        oxytalon_ext::samples::logging_generator(),
+    )
+    .unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let list = |h: &mut Harness, what: &str| {
+        h.wait(what, |_, m| match m {
+            Msg::Reply(Reply::Extensions(l)) => Some(l.clone()),
+            _ => None,
+        })
+    };
+    h.backend.list_extensions();
+    assert!(list(&mut h, "empty list").is_empty());
+
+    h.backend
+        .set_module_loadable(oxytalon_api::pb::ModuleLoadable {
+            denied: vec![],
+            allow_unsigned: true,
+        });
+    h.wait("loadable", |_, m| {
+        matches!(m, Msg::Reply(Reply::ModuleLoadable(_))).then_some(())
+    });
+    h.backend.install_extension(bundle.clone(), false);
+    let l = list(&mut h, "installed");
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].id, "loud");
+    assert_eq!(l[0].missing_grants, vec!["log".to_string()]);
+
+    h.backend.grant_extension("loud".into(), vec!["log".into()]);
+    assert!(list(&mut h, "granted")[0].missing_grants.is_empty());
+    h.backend.set_extension_enabled("loud".into(), true);
+    let l = list(&mut h, "enabled");
+    assert!(l[0].enabled && l[0].loaded, "{l:?}");
+
+    h.backend.extension_log("loud".into());
+    let (id, lines) = h.wait("log", |_, m| match m {
+        Msg::Reply(Reply::ExtensionLog(id, lines)) => Some((id.clone(), lines.clone())),
+        _ => None,
+    });
+    assert_eq!(id, "loud");
+    // Loading runs nothing, so the log may be empty; it must still answer.
+    assert!(lines.len() <= 200);
+
+    h.backend.uninstall_extension("loud".into(), true);
+    assert!(list(&mut h, "removed").is_empty());
+}

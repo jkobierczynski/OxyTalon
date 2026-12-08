@@ -22,6 +22,7 @@ pub mod collaborator;
 pub mod compare;
 pub mod crawl;
 pub mod discover;
+pub mod extensions;
 mod hooks;
 pub mod import;
 pub mod jobs;
@@ -405,6 +406,8 @@ pub struct Engine {
     registry: modules::Registry,
     /// Which modules this project switched on, and which may be loaded.
     module_state: Mutex<modules::ModuleState>,
+    /// Loaded WebAssembly extensions.
+    extensions: Mutex<extensions::ExtRuntime>,
     /// Workflows run on every scanned flow, compiled.
     workflow_hooks: Mutex<Arc<Vec<workflows::LiveHook>>>,
     /// Session profiles in use: live state and tracked hosts.
@@ -568,11 +571,13 @@ impl Engine {
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
             registry: modules::Registry::builtin(),
             module_state: Mutex::new(module_state),
+            extensions: Mutex::new(extensions::ExtRuntime::default()),
             sessions: Mutex::new(session::Sessions::default()),
             replay_pool: Arc::new(oxytalon_replay::Pool::new()),
         });
         engine.load_session_tracking()?;
         engine.load_workflow_hooks()?;
+        engine.sync_extensions();
         scan::start(&engine)?;
         engine.store().append_audit(
             &Origin::System,

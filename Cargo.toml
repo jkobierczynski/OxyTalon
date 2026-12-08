@@ -41,6 +41,8 @@ oxytalon-ext = { path = "crates/ext" }
 anyhow = "1"
 # Extension host (approved 2026-12-08): WebAssembly components, compiled with
 # Cranelift, no WASI. `wat` lets tests (and authors) load the text format.
+# Extension manifests (approved 2026-12-08): parse only, through serde.
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "wat"] }
 # OAST (approved 2026-12-04): the interactsh client's crypto. RSA-2048 keys,
 # RSA-OAEP-SHA256 and AES-256-CFB, pure Rust, MIT OR Apache-2.0.

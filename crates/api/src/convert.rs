@@ -1276,12 +1276,13 @@ pub fn finding_filter_from_pb(
         check_id: f.check_id.filter(|c| !c.is_empty()),
         source: match f.source.as_deref().map(str::trim) {
             None | Some("") => None,
-            Some(s @ ("passive" | "template" | "active" | "access" | "sequencer" | "workflow")) => {
-                Some(s.to_string())
-            }
+            Some(
+                s @ ("passive" | "template" | "active" | "access" | "sequencer" | "workflow"
+                | "extension"),
+            ) => Some(s.to_string()),
             Some(other) => {
                 return Err(Error::invalid(format!(
-                    "unknown finding source {other:?}; use passive, template, active, access, sequencer or workflow"
+                    "unknown finding source {other:?}; use passive, template, active, access, sequencer, workflow or extension"
                 )));
             }
         },
@@ -2363,6 +2364,26 @@ pub fn import_detail_to_pb(d: oxytalon_core::import::ImportDetail) -> pb::GetImp
             })
             .collect(),
         skipped: d.skipped.into_iter().map(import_skipped_to_pb).collect(),
+    }
+}
+
+pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::ExtensionInfo {
+    pb::ExtensionInfo {
+        id: x.stored.id,
+        name: x.stored.name,
+        version: x.stored.version,
+        description: x.stored.description,
+        sha256: x.stored.sha256,
+        size: x.stored.size,
+        requested: x.stored.requested,
+        granted: x.stored.granted,
+        missing_grants: x.missing_grants,
+        provides: x.provides,
+        enabled: x.stored.enabled,
+        loaded: x.loaded,
+        fault: x.fault.unwrap_or_default(),
+        installed_ms: x.stored.installed_ms,
+        updated_ms: x.stored.updated_ms,
     }
 }
 

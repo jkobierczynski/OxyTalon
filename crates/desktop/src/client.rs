@@ -677,6 +677,10 @@ pub enum Reply {
     Modules(Vec<pb::ModuleInfo>),
     /// The project's loadable list (after a read or a change).
     ModuleLoadable(pb::ModuleLoadable),
+    /// The project's extensions (after a read or any change).
+    Extensions(Vec<pb::ExtensionInfo>),
+    /// An extension's newest log lines.
+    ExtensionLog(String, Vec<pb::ExtensionLogLine>),
     /// A workflow call's JSON reply (Workflows view).
     Workflow(WorkflowReply),
     /// Organizer items (request number, OrganizerItem list as JSON).
@@ -2128,6 +2132,84 @@ impl Backend {
         });
     }
 
+    pub fn list_extensions(&self) {
+        self.call("ListExtensions", move |mut c| async move {
+            let r = c
+                .list_extensions(pb::ListExtensionsRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Extensions(r.extensions))
+        });
+    }
+
+    /// Install or update from a bundle directory on this machine: the
+    /// manifest and the component it names are read here and sent.
+    pub fn install_extension(&self, dir: PathBuf, grant: bool) {
+        self.call("InstallExtension", move |mut c| async move {
+            let (manifest, component) = read_bundle(&dir)?;
+            c.install_extension(pb::InstallExtensionRequest {
+                manifest,
+                component,
+                grant,
+            })
+            .await?;
+            let r = c
+                .list_extensions(pb::ListExtensionsRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Extensions(r.extensions))
+        });
+    }
+
+    pub fn grant_extension(&self, id: String, granted: Vec<String>) {
+        self.call("GrantExtension", move |mut c| async move {
+            c.grant_extension(pb::GrantExtensionRequest { id, granted })
+                .await?;
+            let r = c
+                .list_extensions(pb::ListExtensionsRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Extensions(r.extensions))
+        });
+    }
+
+    pub fn set_extension_enabled(&self, id: String, enabled: bool) {
+        self.call("SetExtensionEnabled", move |mut c| async move {
+            c.set_extension_enabled(pb::SetExtensionEnabledRequest { id, enabled })
+                .await?;
+            let r = c
+                .list_extensions(pb::ListExtensionsRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Extensions(r.extensions))
+        });
+    }
+
+    pub fn uninstall_extension(&self, id: String, purge: bool) {
+        self.call("UninstallExtension", move |mut c| async move {
+            c.uninstall_extension(pb::UninstallExtensionRequest { id, purge })
+                .await?;
+            let r = c
+                .list_extensions(pb::ListExtensionsRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Extensions(r.extensions))
+        });
+    }
+
+    pub fn extension_log(&self, id: String) {
+        self.call("ExtensionLog", move |mut c| async move {
+            let r = c
+                .extension_log(pb::ExtensionLogRequest {
+                    id: id.clone(),
+                    limit: 200,
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::ExtensionLog(id, r.lines))
+        });
+    }
+
     pub fn workflow_list(&self) {
         self.call("WorkflowList", move |mut c| async move {
             let r = c
@@ -2903,6 +2985,40 @@ pub fn fuzz_ws_base_of_flow(
         http_version: f.http_version.clone(),
         request: last.payload.clone(),
     })
+}
+
+/// The manifest text and component bytes of a bundle directory. Only the
+/// manifest's `component` key is read here; the daemon checks the rest.
+pub fn read_bundle(dir: &std::path::Path) -> Result<(String, Vec<u8>), ApiError> {
+    let local = |code: &str, message: String| ApiError {
+        code: code.into(),
+        message,
+    };
+    let mpath = dir.join("oxytalon-extension.toml");
+    let manifest = std::fs::read_to_string(&mpath)
+        .map_err(|e| local("not_found", format!("cannot read {}: {e}", mpath.display())))?;
+    let table: toml::Table = toml::from_str(&manifest)
+        .map_err(|e| local("invalid_argument", format!("{}: {e}", mpath.display())))?;
+    let Some(component) = table.get("component").and_then(|v| v.as_str()) else {
+        return Err(local(
+            "invalid_argument",
+            "the manifest names no component file".into(),
+        ));
+    };
+    let rel = std::path::Path::new(component);
+    if rel
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(local(
+            "invalid_argument",
+            format!("component {component:?}: give a file inside the bundle directory"),
+        ));
+    }
+    let cpath = dir.join(rel);
+    let bytes = std::fs::read(&cpath)
+        .map_err(|e| local("not_found", format!("cannot read {}: {e}", cpath.display())))?;
+    Ok((manifest, bytes))
 }
 
 #[cfg(test)]

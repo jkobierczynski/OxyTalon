@@ -18,6 +18,21 @@ service OxyTalon {
   rpc GetModuleLoadable(GetModuleLoadableRequest) returns (ModuleLoadable);
   // Replace it (audited modules.loadable). People only: never agents.
   rpc SetModuleLoadable(ModuleLoadable) returns (ModuleLoadable);
+  // WebAssembly extensions installed in this project.
+  rpc ListExtensions(ListExtensionsRequest) returns (ListExtensionsReply);
+  // Install or update one from its manifest and component (people only;
+  // needs unsigned bundles allowed). Audited extension.install.
+  rpc InstallExtension(InstallExtensionRequest) returns (ExtensionInfo);
+  // Replace its granted capabilities (people only). Audited extension.grant.
+  rpc GrantExtension(GrantExtensionRequest) returns (ExtensionInfo);
+  // Load or unload it (agents under their approval policy). Data is kept.
+  rpc SetExtensionEnabled(SetExtensionEnabledRequest) returns (ExtensionInfo);
+  // Remove it (people only); its data stays unless purge.
+  rpc UninstallExtension(UninstallExtensionRequest) returns (ExtensionInfo);
+  // Its newest log lines.
+  rpc ExtensionLog(ExtensionLogRequest) returns (ExtensionLogReply);
+  // Run its payload generator (sends nothing).
+  rpc ExtensionGenerate(ExtensionGenerateRequest) returns (ExtensionGenerateReply);
   // Ask the daemon to exit. Admin only.
   rpc Shutdown(ShutdownRequest) returns (ShutdownReply);
 
@@ -1373,6 +1388,68 @@ message SetModuleEnabledRequest {
   bool enabled = 2;
 }
 message GetModuleLoadableRequest {}
+message ListExtensionsRequest {}
+message ListExtensionsReply { repeated ExtensionInfo extensions = 1; }
+message ExtensionInfo {
+  string id = 1;
+  string name = 2;
+  string version = 3;
+  string description = 4;
+  // SHA-256 of the component, hex: what the project pins.
+  string sha256 = 5;
+  int64 size = 6;
+  repeated string requested = 7;
+  repeated string granted = 8;
+  // Requested and not granted: it cannot load until a person grants them.
+  repeated string missing_grants = 9;
+  // passive-check, payload-generator.
+  repeated string provides = 10;
+  bool enabled = 11;
+  // Running now.
+  bool loaded = 12;
+  // Why it is enabled but not running, or why it stopped.
+  string fault = 13;
+  int64 installed_ms = 14;
+  int64 updated_ms = 15;
+}
+message InstallExtensionRequest {
+  // oxytalon-extension.toml, as text.
+  string manifest = 1;
+  // The component (.wasm, or the text format).
+  bytes component = 2;
+  // Grant every capability the manifest asks for.
+  bool grant = 3;
+}
+message GrantExtensionRequest {
+  string id = 1;
+  repeated string granted = 2;
+}
+message SetExtensionEnabledRequest {
+  string id = 1;
+  bool enabled = 2;
+}
+message UninstallExtensionRequest {
+  string id = 1;
+  bool purge = 2;
+}
+message ExtensionLogRequest {
+  string id = 1;
+  uint32 limit = 2;
+}
+message ExtensionLogLine {
+  int64 id = 1;
+  int64 ts_ms = 2;
+  string level = 3;
+  string message = 4;
+}
+message ExtensionLogReply { repeated ExtensionLogLine lines = 1; }
+message ExtensionGenerateRequest {
+  string id = 1;
+  // JSON text, as the extension documents.
+  string params = 2;
+}
+message ExtensionGenerateReply { repeated bytes payloads = 1; }
+
 message ModuleLoadable {
   // Built-in modules that may not be loaded; every other one may.
   repeated string denied = 1;

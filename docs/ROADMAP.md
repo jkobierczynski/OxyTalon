@@ -23,7 +23,7 @@ The real gaps the review named are confirmed:
 - ~~**No crawler.**~~ *Done: C1 static crawler (`oxytalon crawl`), see phase 4.*
 - **No Postman or GraphQL import.** OpenAPI 3, Swagger 2 and HAR import is done.
 - **No DNS OAST listener** (there is a TODO in `oast/src/listener.rs`).
-- **No extension system.** WASM is designed (`docs/design.md`) but not built.
+- **Extensions are young.** The WASM host runs passive checks and payload generators; hooks, active checks and SDKs are still to come.
 - **No scan-to-scan comparison or retest.**
 
 ## Order and why
@@ -90,7 +90,8 @@ The order follows the modular plugin design (approved 2026-12-08): workflows fir
 - **W3 Desktop workflow editor.** *Done: the Workflows view (`crates/desktop/src/app/workflows.rs`): list, JSON editor with step templates and an outline, check, save, delete, run with its report, passive hooks. A graphical step editor is not built; the daemon's check stays the authority.*
 - **M1 Module registry.** *Done: the `Module` trait and `Registry` in `crates/core/src/modules.rs` (core modules and built-in modules, each registering its views and context actions), API `GetModules` and the `ModulesChanged` event, `oxytalon modules list|show`, MCP `modules_list`. The desktop builds its tab bar and the context actions (Active scan, Run templates, Send to Comparer, Open browser) from the registry, ignores ids it has no code for, and shows everything when the daemon is older.*
 - **M2a Per-project modules.** *Done: built-in modules switch on and off per project (`oxytalon modules enable|disable`, audited `modules.set`, agents under approval), new projects start with everything on except the active scanner, OAST and discovery (`init --enable|--all-modules`), the person-only loadable list (`oxytalon modules loadable`, audited `modules.loadable`), calls of an off module refused, the desktop Modules grid in the Project view.*
-- **M3-M6 WebAssembly extensions** (wasmtime and wit-bindgen approved 2026-12-08). Every extension call goes through the same scope, budget, approval and audit path.
+- **M3 WebAssembly extension host.** *Done: the `oxytalon-ext` crate (WIT interface `oxytalon:extension@0.1.0`, wasmtime with fuel, memory limits and no WASI, capability grants for `log` and `storage`), bundles with an `oxytalon-extension.toml` manifest, per-project install, grant, enable and uninstall (person-only install, unsigned bundles only when the loadable list allows them, data kept on unload), passive checks raising findings and payload generators, `oxytalon ext`, MCP `extensions_list`, `extension_set`, `extension_generate`, the desktop Extensions section.*
+- **M4-M6 Hooks, active checks, commands, declarative UI, SDKs** (wit-bindgen approved 2026-12-08). Every extension call goes through the same scope, budget, approval and audit path.
 
 ### Deferred
 Cargo features per built-in module (deferred 2026-12-08; the per-project switches cover engagements), DNS OAST listener (blocked on a delegated domain), HTTP/3 and QUIC, a visual workflow editor, team or multi-user engagements, PDF or Word reports, CVSS 4.0, and Burp extension compatibility (won't do).

@@ -305,6 +305,11 @@ pub enum Action {
         id: String,
         enabled: bool,
     },
+    /// Load (enable) or unload (disable) an installed extension.
+    ExtensionSet {
+        id: String,
+        enabled: bool,
+    },
     /// Create, change or delete a session profile.
     SessionChange {
         profile: String,
@@ -412,6 +417,8 @@ impl Action {
             Action::CheckSet { enabled: true, .. } => "scan.check.enable",
             Action::CheckSet { .. } => "scan.check.disable",
             Action::ModuleSet { .. } => "modules.set",
+            Action::ExtensionSet { enabled: true, .. } => "extension.enable",
+            Action::ExtensionSet { .. } => "extension.disable",
             Action::SessionChange { change, .. } => change.kind(),
             Action::SessionMacroRun { .. } => "session.macro.run",
             Action::WorkflowRun(_) => "workflow.run",
@@ -449,6 +456,7 @@ pub enum Outcome {
     Finding(Box<oxytalon_store::Finding>),
     Check(Box<crate::scan::CheckView>),
     Module(Box<crate::modules::ModuleInfo>),
+    Extension(Box<crate::extensions::ExtensionView>),
     Session(Box<SessionProfile>),
     MacroRun(Box<MacroRun>),
     /// An access-control comparison report.
@@ -1534,6 +1542,13 @@ impl Engine {
                     serde_json::json!({ "id": id, "from": f.status, "to": status, "note": note }),
                 )
             }
+            Action::ExtensionSet { id, enabled } => (
+                format!(
+                    "{} the {id} extension",
+                    if *enabled { "load" } else { "unload" }
+                ),
+                serde_json::json!({ "extension": id, "enabled": enabled }),
+            ),
             Action::ModuleSet { id, enabled } => (
                 format!(
                     "{} the {id} module in this project",
@@ -2142,6 +2157,13 @@ impl Engine {
                             item: None,
                             collection: Some(name),
                         })
+                }))
+                .await
+            }
+            Action::ExtensionSet { id, enabled } => {
+                blocking(Box::new(move |e| {
+                    e.set_extension_enabled(&a, &id, enabled)
+                        .map(|x| Outcome::Extension(Box::new(x)))
                 }))
                 .await
             }

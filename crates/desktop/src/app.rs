@@ -28,6 +28,7 @@ mod compare;
 mod crawl;
 pub mod decoder;
 mod discover;
+mod extensions;
 mod findings;
 pub mod fuzzer;
 mod history;
@@ -498,6 +499,7 @@ pub struct App {
     collab: collaborator::CollabUi,
     logger: logger::LoggerUi,
     workflows: workflows::WorkflowsUi,
+    extensions: extensions::ExtensionsUi,
     /// What the daemon offers: tabs and context actions.
     modules: crate::modules::Modules,
     org: organizer::OrganizerUi,
@@ -609,6 +611,7 @@ impl App {
             collab: collaborator::CollabUi::default(),
             logger: logger::LoggerUi::default(),
             workflows: workflows::WorkflowsUi::default(),
+            extensions: extensions::ExtensionsUi::default(),
             modules: crate::modules::Modules::default(),
             org: organizer::OrganizerUi::default(),
         };
@@ -721,6 +724,7 @@ impl App {
         self.logger_reset();
         self.organizer_reset();
         self.workflows_reset();
+        self.extensions_reset();
         self.modules.reset();
         self.replay_profile.clear();
     }
@@ -787,6 +791,7 @@ impl App {
             K::ModulesChanged(_) => {
                 self.backend.get_modules();
                 self.backend.get_module_loadable();
+                self.backend.list_extensions();
             }
             K::InterceptHeld(h) => {
                 self.queue.on_held(&h);
@@ -1165,6 +1170,8 @@ impl App {
             r @ (Reply::LogPage(..) | Reply::LogTrace(..)) => self.logger_reply(r),
             Reply::Workflow(r) => self.workflows_reply(r),
             Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
+            Reply::Extensions(l) => self.extensions.set(l),
+            Reply::ExtensionLog(id, lines) => self.extensions.set_log(id, lines),
             Reply::Modules(m) => {
                 self.modules.set(m);
                 // A view whose module went away: back to History.
@@ -2121,6 +2128,8 @@ impl App {
             self.browser_section(ui);
             ui.separator();
             self.modules_section(ui);
+            ui.separator();
+            self.extensions_section(ui);
         });
     }
 
@@ -2158,7 +2167,9 @@ impl App {
                 ui.label(RichText::new("What it does").strong());
                 ui.end_row();
                 for m in self.modules.list() {
-                    let core = m.kind == "core";
+                    // Core modules are always on; extensions are switched
+                    // in the Extensions section.
+                    let core = m.kind == "core" || m.kind == "extension";
                     ui.label(&m.name).on_hover_text(&m.id);
                     let mut on = m.enabled;
                     let r =

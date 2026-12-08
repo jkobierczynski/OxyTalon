@@ -11,6 +11,7 @@ publish.workspace = true
 oxytalon-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 wasmtime.workspace = true
 
 [lints]

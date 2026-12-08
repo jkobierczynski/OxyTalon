@@ -23,12 +23,14 @@ oxytalon-model.workspace = true
 oxytalon-sequencer.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 tonic.workspace = true
 
 [dev-dependencies]
 oxytalon-core.workspace = true
+oxytalon-ext.workspace = true
 oxytalon-http.workspace = true
 tempfile.workspace = true
 

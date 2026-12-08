@@ -25,6 +25,10 @@ use oxytalon_model::{Error, ErrorCode};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
+pub mod manifest;
+pub mod samples;
+pub use manifest::{MANIFEST_FILE, Manifest};
+
 mod bindings {
     wasmtime::component::bindgen!({
         path: "wit",
