@@ -15,7 +15,11 @@ use oxytalon_model::{ErrorCode, Origin};
 use oxytalon_store::{OastInteractionFilter, OastPayloadFilter};
 
 fn engine(dir: &std::path::Path) -> Arc<Engine> {
-    let p = oxytalon_core::create_project(&dir.join("p")).unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
     Engine::open(
         &p,
         SystemScopeSource::Fixed(SystemScope::Absent),

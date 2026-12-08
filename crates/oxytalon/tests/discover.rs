@@ -81,7 +81,11 @@ async fn discover_from_the_cli() {
         tempfile::Builder::new().prefix("oxy").tempdir()
     }
     .unwrap();
-    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
     let engine = Engine::open(
         &p,
         SystemScopeSource::Fixed(SystemScope::Absent),

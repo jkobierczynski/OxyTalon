@@ -101,7 +101,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Create a project directory (with --remote: on the remote host, over ssh).
-    Init,
+    /// Every built-in module starts on except the active scanner, OAST and
+    /// discovery; change that here or later with `oxytalon modules`.
+    Init(modules::InitModules),
     /// Run the daemon in the foreground.
     Daemon,
     /// Show daemon, project and scope state.
@@ -1210,7 +1212,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
     }
     if matches!(
         cli.command,
-        Command::Init
+        Command::Init(_)
             | Command::Daemon
             | Command::Stop
             | Command::Events(_)
@@ -1267,7 +1269,13 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                     "`bridge` is for the remote host, not --remote",
                 ));
             }
-            Command::Init => {
+            Command::Init(m) => {
+                if !m.is_default() {
+                    return Err(Error::invalid(
+                        "module choices are not passed over ssh: run init, then \
+                         `oxytalon --remote ... modules enable|disable`",
+                    ));
+                }
                 let data = r.init().await?;
                 out.ok(&data, || {
                     format!(
@@ -1338,8 +1346,8 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 _ = oxytalon_api::stop_signal() => {}
             }
         }
-        Command::Init => {
-            let store = oxytalon_core::create_project(&project)?;
+        Command::Init(m) => {
+            let store = oxytalon_core::create_project_with(&project, &m.choice())?;
             out.ok(&serde_json::json!({ "project": store }), || {
                 format!("created project in {}", store.display())
             });

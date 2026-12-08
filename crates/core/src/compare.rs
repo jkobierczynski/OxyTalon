@@ -242,6 +242,7 @@ impl Engine {
     /// Group a fuzz or race job's responses by kind and find its slow
     /// responses. Reads stored flows; sends nothing.
     pub fn cluster_job(&self, job_id: i64, spec: ClusterSpec) -> Result<JobClusters, Error> {
+        self.require_module("compare")?;
         let job = self.get_job(job_id)?;
         if !matches!(job.kind.as_str(), "fuzz" | "race") {
             return Err(Error::invalid(format!(
@@ -358,6 +359,7 @@ impl Engine {
         ids: &[i64],
         options: CompareOptions,
     ) -> Result<CompareReport, Error> {
+        self.require_module("compare")?;
         if ids.len() < 2 {
             return Err(Error::invalid(
                 "give at least two flows: a baseline and one to compare",
@@ -394,6 +396,7 @@ impl Engine {
         actor: &Origin,
         spec: IdentitySpec,
     ) -> Result<CompareReport, Error> {
+        self.require_module("compare")?;
         spec.validate()?;
         let comparer =
             oxytalon_compare::Comparer::new(spec.options.clone()).map_err(Error::invalid)?;

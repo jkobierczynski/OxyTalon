@@ -675,6 +675,8 @@ pub enum Reply {
     LogTrace(u64, Box<serde_json::Value>),
     /// The daemon's modules (GetModules).
     Modules(Vec<pb::ModuleInfo>),
+    /// The project's loadable list (after a read or a change).
+    ModuleLoadable(pb::ModuleLoadable),
     /// A workflow call's JSON reply (Workflows view).
     Workflow(WorkflowReply),
     /// Organizer items (request number, OrganizerItem list as JSON).
@@ -2095,6 +2097,34 @@ impl Backend {
         self.call("GetModules", move |mut c| async move {
             let r = c.get_modules(pb::GetModulesRequest {}).await?.into_inner();
             Ok(Reply::Modules(r.modules))
+        });
+    }
+
+    /// Switch a module on or off; the daemon's `ModulesChanged` event
+    /// brings the new list, and the list is read again here too.
+    pub fn set_module_enabled(&self, id: String, enabled: bool) {
+        self.call("SetModuleEnabled", move |mut c| async move {
+            c.set_module_enabled(pb::SetModuleEnabledRequest { id, enabled })
+                .await?;
+            let r = c.get_modules(pb::GetModulesRequest {}).await?.into_inner();
+            Ok(Reply::Modules(r.modules))
+        });
+    }
+
+    pub fn get_module_loadable(&self) {
+        self.call("GetModuleLoadable", move |mut c| async move {
+            let r = c
+                .get_module_loadable(pb::GetModuleLoadableRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::ModuleLoadable(r))
+        });
+    }
+
+    pub fn set_module_loadable(&self, next: pb::ModuleLoadable) {
+        self.call("SetModuleLoadable", move |mut c| async move {
+            let r = c.set_module_loadable(next).await?.into_inner();
+            Ok(Reply::ModuleLoadable(r))
         });
     }
 

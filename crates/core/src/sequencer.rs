@@ -166,6 +166,7 @@ impl Engine {
         actor: &Origin,
         mut spec: CaptureSpec,
     ) -> Result<JobRecord, Error> {
+        self.require_module("sequencer")?;
         let (target, request, extractor) = self.prepare_capture(&spec)?;
         let session = spec
             .session
@@ -212,6 +213,7 @@ impl Engine {
     /// What [`Self::start_capture`] would start, without sending or storing
     /// anything: id 0, state `preview`.
     pub fn preview_capture(&self, actor: &Origin, spec: &CaptureSpec) -> Result<JobRecord, Error> {
+        self.require_module("sequencer")?;
         let (target, request, _) = self.prepare_capture(spec)?;
         let secs = f64::from(spec.samples) / spec.rate;
         let message = format!(
@@ -303,6 +305,7 @@ impl Engine {
         tokens: Vec<String>,
         job_id: Option<i64>,
     ) -> Result<Analysis, Error> {
+        self.require_module("sequencer")?;
         let tokens = match job_id {
             Some(id) => self.sequencer_tokens(id)?,
             None => tokens,

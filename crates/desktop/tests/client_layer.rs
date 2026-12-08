@@ -1372,9 +1372,34 @@ fn modules_through_the_client_layer() {
         Some("history"),
         "{tabs:?}"
     );
-    for v in ["workflows", "findings", "comparer", "collaborator"] {
+    for v in ["workflows", "findings", "comparer"] {
         assert!(tabs.iter().any(|t| t == v), "{v} missing from {tabs:?}");
     }
-    assert!(mods.has_action("active.scan_node"));
+    // A new project: OAST, discovery and the active scanner are off.
+    assert!(!mods.shows("collaborator") && !mods.shows("discovery"));
+    assert!(!mods.has_action("active.scan_node"));
+
+    // Switching one on brings its view and actions.
+    for id in ["scanner.active", "oast"] {
+        h.backend.set_module_enabled(id.into(), true);
+        let list = h.wait("modules after enable", |_, m| match m {
+            Msg::Reply(Reply::Modules(l)) => Some(l.clone()),
+            _ => None,
+        });
+        mods.set(list);
+    }
+    assert!(mods.has_action("active.scan_node") && mods.shows("collaborator"));
+
+    // The loadable list round-trips.
+    h.backend
+        .set_module_loadable(oxytalon_api::pb::ModuleLoadable {
+            denied: vec!["oast".into()],
+            allow_unsigned: false,
+        });
+    let l = h.wait("loadable", |_, m| match m {
+        Msg::Reply(Reply::ModuleLoadable(l)) => Some(l.clone()),
+        _ => None,
+    });
+    assert_eq!(l.denied, vec!["oast".to_string()]);
     assert!(!mods.has_action("no.such.action"));
 }

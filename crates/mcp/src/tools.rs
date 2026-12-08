@@ -531,6 +531,25 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({ "id": { "type": "integer" } }), &["id"]),
         ),
         Tool {
+            name: "module_set",
+            title: "Switch a module on or off",
+            description: "Switch a built-in module (see modules_list) on or off in this project. Its data is kept when off. Core modules are always on; a module the project's loadable list denies cannot be switched on (only a person changes that list). Audited. May need a person's approval (see wait_s).",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "id": { "type": "string", "description": "Module id, such as scanner.active" },
+                        "enabled": { "type": "boolean" }
+                    }),
+                    wait.clone(),
+                ),
+                &["id", "enabled"],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+        },
+        Tool {
             name: "finding_set_status",
             title: "Triage a finding",
             description: "Set a finding's status: open, confirmed (you verified it), false_positive (with a note why) or fixed. Audited. May need a person's approval (see wait_s).",
@@ -1124,6 +1143,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "findings_diff" => findings_diff(ctx, &a).await,
         "finding_get" => finding_get(ctx, &a).await,
         "finding_set_status" => finding_set_status(ctx, &a).await,
+        "module_set" => module_set(ctx, &a).await,
         "flows_mark" => flows_mark(ctx, &a).await,
         other => match access::call(ctx, other, &a).await {
             Some(r) => r,
@@ -1177,6 +1197,7 @@ async fn modules_list(ctx: &Ctx) -> R {
             "name": m.name,
             "kind": m.kind,
             "enabled": m.enabled,
+            "loadable": m.loadable,
             "description": m.description,
             "views": m.views.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
             "actions": m.actions.iter().map(|a| json!({"id": a.id, "title": a.title, "target": a.target})).collect::<Vec<_>>(),
@@ -2232,6 +2253,24 @@ async fn finding_get(ctx: &Ctx, a: &Args<'_>) -> R {
     }))
 }
 
+async fn module_set(ctx: &Ctx, a: &Args<'_>) -> R {
+    let id = a.req_str("id")?;
+    let enabled = a
+        .bool("enabled")?
+        .ok_or_else(|| ToolError::invalid("enabled is required"))?;
+    let r = ctx
+        .client()
+        .set_module_enabled(ctx.req(pb::SetModuleEnabledRequest { id, enabled }))
+        .await;
+    match r {
+        Ok(m) => {
+            let m = m.into_inner();
+            Ok(json!({ "module": { "id": m.id, "enabled": m.enabled, "loadable": m.loadable } }))
+        }
+        Err(s) => pending_or(ctx, a, s, DEFAULT_PART_BYTES).await,
+    }
+}
+
 async fn finding_set_status(ctx: &Ctx, a: &Args<'_>) -> R {
     let id = a.req_int("id")?;
     let status = a.req_str("status")?;
@@ -2465,6 +2504,7 @@ mod tests {
             "rule_set_enabled",
             "rule_remove",
             "finding_set_status",
+            "module_set",
             "session_macro_test",
             "organizer_delete",
         ] {

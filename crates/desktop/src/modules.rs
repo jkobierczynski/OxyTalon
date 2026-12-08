@@ -110,12 +110,15 @@ pub const KNOWN_VIEWS: [(&str, &str, &str); 20] = [
 #[derive(Debug, Clone, Default)]
 pub struct Modules {
     known: Option<Vec<pb::ModuleInfo>>,
+    /// The project's loadable list, once read.
+    pub loadable: Option<pb::ModuleLoadable>,
 }
 
 impl Modules {
     /// Forget what the daemon said (another project, or a reconnect).
     pub fn reset(&mut self) {
         self.known = None;
+        self.loadable = None;
     }
 
     pub fn set(&mut self, modules: Vec<pb::ModuleInfo>) {

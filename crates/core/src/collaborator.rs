@@ -374,6 +374,7 @@ impl Engine {
         actor: &Origin,
         spec: OastPayloadSpec,
     ) -> Result<OastPayloadView, Error> {
+        self.require_module("oast")?;
         let label = clean(spec.label, MAX_LABEL, "label")?;
         let note = clean(spec.note, MAX_NOTE, "note")?;
         if let Some(id) = spec.flow_id {
@@ -415,6 +416,7 @@ impl Engine {
 
     /// Mint a payload through the API's `OastRegister` (no association).
     pub async fn oast_register(self: &Arc<Self>, actor: &Origin) -> Result<Probe, Error> {
+        self.require_module("oast")?;
         let v = self
             .oast_new_payload(actor, OastPayloadSpec::default())
             .await?;

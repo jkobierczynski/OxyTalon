@@ -11,17 +11,27 @@
 //! replay, findings and the other parts every engagement uses) and
 //! `builtin` (the tool suites the design lists as optional: active
 //! scanner, passive scanner, templates, OAST, crawler, discovery,
-//! sequencer, comparer, importers, managed browser). M1 registers them
-//! all as enabled; per-project enabling (M2) and extensions (M3) plug into
-//! the same registry.
+//! sequencer, comparer, importers, managed browser).
+//!
+//! M2: built-in modules are switched on and off per project
+//! ([`Engine::set_module_enabled`], setting `modules.enabled`, audited
+//! `modules.set`). A new project starts with every module on except
+//! [`DEFAULT_OFF`]; a project made before M2 has no setting and keeps
+//! everything on. Whether a module may be loaded at all is the protected
+//! loadable list ([`Engine::set_module_loadable`], setting
+//! `modules.loadable`, audited `modules.loadable`): only a person can
+//! change it (an admin-role token once tokens have roles), never an agent.
+//! A disabled module's calls are refused with `permission_denied`
+//! ([`Engine::require_module`]); its stored data stays.
 //!
 //! Ids are stable: clients match views and actions by id and ignore ids
 //! they do not know.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use oxytalon_model::Error;
-use serde::Serialize;
+use oxytalon_model::{Error, ErrorCode, Origin};
+use oxytalon_store::Store;
+use serde::{Deserialize, Serialize};
 
 use crate::Engine;
 
@@ -118,7 +128,10 @@ pub struct ModuleInfo {
     pub version: String,
     pub kind: ModuleKind,
     pub description: String,
+    /// On in this project (always for core modules).
     pub enabled: bool,
+    /// May be loaded in this project (the protected loadable list).
+    pub loadable: bool,
     pub views: Vec<ViewInfo>,
     pub actions: Vec<ActionInfo>,
 }
@@ -193,6 +206,7 @@ impl Registry {
                 kind: m.kind(),
                 description: m.description().into(),
                 enabled: true,
+                loadable: true,
                 views: Vec::new(),
                 actions: Vec::new(),
             };
@@ -563,10 +577,266 @@ fn builtin_modules() -> Vec<Box<dyn Module>> {
         .collect()
 }
 
+/// Built-in modules a new project starts with switched off: a person
+/// enables them during setup or later (decided 2026-12-08).
+pub const DEFAULT_OFF: [&str; 3] = ["scanner.active", "oast", "discover"];
+
+const SETTING_ENABLED: &str = "modules.enabled";
+const SETTING_LOADABLE: &str = "modules.loadable";
+
+/// The modules chosen when a project is created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModuleChoice {
+    /// Everything except [`DEFAULT_OFF`].
+    Defaults,
+    /// Every built-in module on.
+    All,
+    /// The defaults, then these switched on or off.
+    Custom(BTreeMap<String, bool>),
+}
+
+/// The protected loadable list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Loadable {
+    /// Modules that may not be loaded (absent: may be).
+    #[serde(default)]
+    pub denied: BTreeSet<String>,
+    /// Whether unsigned extension bundles may be loaded (stored now, used
+    /// by the extension host from M3; off by default).
+    #[serde(default)]
+    pub allow_unsigned: bool,
+}
+
+/// A project's module switches, cached by the engine.
+#[derive(Debug, Clone, Default)]
+pub struct ModuleState {
+    /// `None` for a project made before M2: everything on.
+    enabled: Option<BTreeMap<String, bool>>,
+    loadable: Loadable,
+}
+
+impl ModuleState {
+    pub(crate) fn load(store: &Store) -> Result<Self, Error> {
+        let enabled = match store.setting(SETTING_ENABLED)? {
+            None => None,
+            Some(v) => Some(serde_json::from_value(v).map_err(|e| {
+                Error::internal(format!("setting {SETTING_ENABLED} is corrupt: {e}"))
+            })?),
+        };
+        let loadable = match store.setting(SETTING_LOADABLE)? {
+            None => Loadable::default(),
+            Some(v) => serde_json::from_value(v).map_err(|e| {
+                Error::internal(format!("setting {SETTING_LOADABLE} is corrupt: {e}"))
+            })?,
+        };
+        Ok(Self { enabled, loadable })
+    }
+
+    /// Whether builtin module `id` is switched on (before the loadable
+    /// list).
+    fn switched_on(&self, id: &str) -> bool {
+        match &self.enabled {
+            None => true,
+            Some(m) => m.get(id).copied().unwrap_or(!DEFAULT_OFF.contains(&id)),
+        }
+    }
+
+    fn is_loadable(&self, id: &str) -> bool {
+        !self.loadable.denied.contains(id)
+    }
+
+    /// Whether module `info` is on: core always, builtin when switched on
+    /// and loadable.
+    fn effective(&self, info: &ModuleInfo) -> bool {
+        info.kind == ModuleKind::Core || (self.is_loadable(&info.id) && self.switched_on(&info.id))
+    }
+}
+
+/// The switches a new project starts with.
+fn initial_switches(choice: &ModuleChoice) -> Result<BTreeMap<String, bool>, Error> {
+    let registry = Registry::builtin();
+    let mut out: BTreeMap<String, bool> = registry
+        .modules()
+        .iter()
+        .filter(|m| m.kind == ModuleKind::Builtin)
+        .map(|m| {
+            let on = match choice {
+                ModuleChoice::All => true,
+                _ => !DEFAULT_OFF.contains(&m.id.as_str()),
+            };
+            (m.id.clone(), on)
+        })
+        .collect();
+    if let ModuleChoice::Custom(changes) = choice {
+        for (id, on) in changes {
+            check_builtin(&registry, id)?;
+            out.insert(id.clone(), *on);
+        }
+    }
+    Ok(out)
+}
+
+/// Write the module choice of a project being created.
+pub(crate) fn write_initial_choice(store: &mut Store, choice: &ModuleChoice) -> Result<(), Error> {
+    let switches = initial_switches(choice)?;
+    let v = serde_json::to_value(&switches).map_err(|e| Error::internal(e.to_string()))?;
+    store.set_setting(
+        &Origin::System,
+        SETTING_ENABLED,
+        &v,
+        "modules.set",
+        &serde_json::json!({ "setup": true, "modules": switches }),
+    )
+}
+
+/// `id` must be a registered builtin module.
+fn check_builtin<'a>(registry: &'a Registry, id: &str) -> Result<&'a ModuleInfo, Error> {
+    match registry.module(id) {
+        None => Err(Error::new(
+            ErrorCode::NotFound,
+            format!("no module {id:?} (oxytalon modules list)"),
+        )),
+        Some(m) if m.kind == ModuleKind::Core => Err(Error::invalid(format!(
+            "{id} is a core module: it is always on"
+        ))),
+        Some(m) => Ok(m),
+    }
+}
+
 impl Engine {
-    /// The modules this engine runs with, their views and actions.
+    fn module_state(&self) -> std::sync::MutexGuard<'_, ModuleState> {
+        self.module_state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The modules this engine runs with, their views and actions, and
+    /// whether each is on in this project.
     pub fn modules(&self) -> Vec<ModuleInfo> {
-        self.registry.modules().to_vec()
+        let state = self.module_state().clone();
+        self.registry
+            .modules()
+            .iter()
+            .map(|m| {
+                let mut m = m.clone();
+                m.enabled = state.effective(&m);
+                m.loadable = m.kind == ModuleKind::Core || state.is_loadable(&m.id);
+                m
+            })
+            .collect()
+    }
+
+    pub fn module_info(&self, id: &str) -> Result<ModuleInfo, Error> {
+        self.modules()
+            .into_iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::NotFound,
+                    format!("no module {id:?} (oxytalon modules list)"),
+                )
+            })
+    }
+
+    /// Whether module `id` is on in this project (unknown ids: off).
+    pub fn module_enabled(&self, id: &str) -> bool {
+        match self.registry.module(id) {
+            None => false,
+            Some(m) => self.module_state().effective(m),
+        }
+    }
+
+    /// Refuse a call of module `id` while it is off.
+    pub fn require_module(&self, id: &str) -> Result<(), Error> {
+        if self.module_enabled(id) {
+            return Ok(());
+        }
+        let name = self
+            .registry
+            .module(id)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| id.into());
+        Err(Error::permission_denied(format!(
+            "the {name} module ({id}) is off in this project; a person can enable it \
+             (oxytalon modules enable {id})"
+        )))
+    }
+
+    /// Switch builtin module `id` on or off in this project (audited
+    /// `modules.set`). Its stored data is kept either way. Agents come
+    /// through [`Engine::perform`].
+    pub fn set_module_enabled(
+        &self,
+        actor: &Origin,
+        id: &str,
+        enabled: bool,
+    ) -> Result<ModuleInfo, Error> {
+        check_builtin(&self.registry, id)?;
+        // The store lock is never taken while the module state is locked
+        // (other code checks modules while holding the store).
+        let state = self.module_state().clone();
+        if enabled && !state.is_loadable(id) {
+            return Err(Error::permission_denied(format!(
+                "{id} is not loadable in this project; the project administrator \
+                 decides that (oxytalon modules loadable)"
+            )));
+        }
+        let mut switches = match &state.enabled {
+            Some(m) => m.clone(),
+            // A project from before M2: write down what it runs now.
+            None => self
+                .registry
+                .modules()
+                .iter()
+                .filter(|m| m.kind == ModuleKind::Builtin)
+                .map(|m| (m.id.clone(), true))
+                .collect(),
+        };
+        let was = state.switched_on(id);
+        switches.insert(id.to_string(), enabled);
+        let v = serde_json::to_value(&switches).map_err(|e| Error::internal(e.to_string()))?;
+        self.store().set_setting(
+            actor,
+            SETTING_ENABLED,
+            &v,
+            "modules.set",
+            &serde_json::json!({ "module": id, "enabled": enabled, "was": was }),
+        )?;
+        self.module_state().enabled = Some(switches);
+        if !enabled && let Some(m) = self.registry.module_impls().find(|m| m.id() == id) {
+            m.shutdown();
+        }
+        self.publish(actor, crate::EventKind::ModulesChanged);
+        self.module_info(id)
+    }
+
+    /// The protected loadable list.
+    pub fn module_loadable(&self) -> Loadable {
+        self.module_state().loadable.clone()
+    }
+
+    /// Replace the loadable list (audited `modules.loadable`). Person only:
+    /// agents can never change it. A module taken off the list is off
+    /// until it is put back and enabled again.
+    pub fn set_module_loadable(&self, actor: &Origin, next: Loadable) -> Result<Loadable, Error> {
+        crate::agent::human_only(actor, "change which modules may be loaded")?;
+        for id in &next.denied {
+            check_builtin(&self.registry, id)?;
+        }
+        let v = serde_json::to_value(&next).map_err(|e| Error::internal(e.to_string()))?;
+        self.store().set_setting(
+            actor,
+            SETTING_LOADABLE,
+            &v,
+            "modules.loadable",
+            &serde_json::json!({ "denied": next.denied, "allow_unsigned": next.allow_unsigned }),
+        )?;
+        self.module_state().loadable = next.clone();
+        for m in self.registry.module_impls() {
+            if next.denied.contains(m.id()) {
+                m.shutdown();
+            }
+        }
+        self.publish(actor, crate::EventKind::ModulesChanged);
+        Ok(next)
     }
 }
 

@@ -160,6 +160,7 @@ impl Engine {
         actor: &Origin,
         launch: &BrowserLaunch,
     ) -> Result<(), Error> {
+        self.require_module("browser")?;
         let field = |name: &str, v: &str| -> Result<String, Error> {
             if v.len() > LAUNCH_FIELD_MAX || v.chars().any(char::is_control) {
                 return Err(Error::invalid(format!(

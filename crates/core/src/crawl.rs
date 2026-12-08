@@ -152,6 +152,7 @@ impl Engine {
         actor: &Origin,
         spec: CrawlSpec,
     ) -> Result<JobRecord, Error> {
+        self.require_module("crawl")?;
         let seeds = spec.validate()?;
         let session = spec
             .session
@@ -191,6 +192,7 @@ impl Engine {
     /// What [`Self::start_crawl`] would start, without sending or storing
     /// anything: id 0, state `preview`.
     pub fn preview_crawl(&self, actor: &Origin, spec: &CrawlSpec) -> Result<JobRecord, Error> {
+        self.require_module("crawl")?;
         let seeds = spec.validate()?;
         let total = spec.max_pages.clamp(1, MAX_PAGES) as u64;
         let message = format!(

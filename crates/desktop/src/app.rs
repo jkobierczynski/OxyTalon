@@ -784,7 +784,10 @@ impl App {
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
             K::SessionChanged(_) | K::OrganizerChanged(_) => {}
-            K::ModulesChanged(_) => self.backend.get_modules(),
+            K::ModulesChanged(_) => {
+                self.backend.get_modules();
+                self.backend.get_module_loadable();
+            }
             K::InterceptHeld(h) => {
                 self.queue.on_held(&h);
                 if self.held_selected.is_none() {
@@ -1161,6 +1164,7 @@ impl App {
             | Reply::OastInteractions(..)) => self.collab_reply(r),
             r @ (Reply::LogPage(..) | Reply::LogTrace(..)) => self.logger_reply(r),
             Reply::Workflow(r) => self.workflows_reply(r),
+            Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
             Reply::Modules(m) => {
                 self.modules.set(m);
                 // A view whose module went away: back to History.
@@ -2115,7 +2119,91 @@ impl App {
             });
             ui.separator();
             self.browser_section(ui);
+            ui.separator();
+            self.modules_section(ui);
         });
+    }
+
+    /// The project's modules: switch built-in ones on or off, and the
+    /// protected loadable list.
+    fn modules_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Modules");
+        ui.label(
+            RichText::new(
+                "Built-in modules can be switched on or off for this project; their data is kept while \
+                 off. Core modules are always on. \"Loadable\" is the project administrator's list: a \
+                 module taken off it is off and cannot be switched on.",
+            )
+            .weak(),
+        );
+        if !self.modules.is_known() {
+            ui.label(RichText::new("The daemon has not listed its modules.").weak());
+            return;
+        }
+        if self.modules.loadable.is_none() && self.conn == ConnState::Connected {
+            // Read once per connection; a failure shows as an error.
+            self.modules.loadable = Some(pb::ModuleLoadable::default());
+            self.backend.get_module_loadable();
+        }
+        let mut set: Option<(String, bool)> = None;
+        let mut loadable_change: Option<(String, bool)> = None;
+        egui::Grid::new("modules_grid")
+            .striped(true)
+            .num_columns(5)
+            .show(ui, |ui| {
+                ui.label(RichText::new("Module").strong());
+                ui.label(RichText::new("On").strong());
+                ui.label(RichText::new("Loadable").strong());
+                ui.label(RichText::new("Kind").strong());
+                ui.label(RichText::new("What it does").strong());
+                ui.end_row();
+                for m in self.modules.list() {
+                    let core = m.kind == "core";
+                    ui.label(&m.name).on_hover_text(&m.id);
+                    let mut on = m.enabled;
+                    let r =
+                        ui.add_enabled(!core && m.loadable, egui::Checkbox::without_text(&mut on));
+                    if r.changed() {
+                        set = Some((m.id.clone(), on));
+                    }
+                    let mut loadable = m.loadable;
+                    let r = ui
+                        .add_enabled(!core, egui::Checkbox::without_text(&mut loadable))
+                        .on_hover_text(
+                            "Whether this module may be loaded in this project (people only)",
+                        );
+                    if r.changed() {
+                        loadable_change = Some((m.id.clone(), loadable));
+                    }
+                    ui.label(&m.kind);
+                    ui.label(RichText::new(&m.description).weak());
+                    ui.end_row();
+                }
+            });
+        if let Some((id, on)) = set {
+            self.backend.set_module_enabled(id, on);
+        }
+        if let Some((id, loadable)) = loadable_change {
+            let mut next = self.modules.loadable.clone().unwrap_or_default();
+            next.denied.retain(|d| *d != id);
+            if !loadable {
+                next.denied.push(id);
+            }
+            self.backend.set_module_loadable(next);
+        }
+        if let Some(l) = self.modules.loadable.clone() {
+            let mut unsigned = l.allow_unsigned;
+            if ui
+                .checkbox(&mut unsigned, "Allow unsigned extension bundles")
+                .on_hover_text("Used by the extension host; off by default")
+                .changed()
+            {
+                self.backend.set_module_loadable(pb::ModuleLoadable {
+                    allow_unsigned: unsigned,
+                    ..l
+                });
+            }
+        }
     }
 
     fn browser_section(&mut self, ui: &mut egui::Ui) {

@@ -300,6 +300,11 @@ pub enum Action {
         id: String,
         enabled: bool,
     },
+    /// Switch a built-in module on or off in this project.
+    ModuleSet {
+        id: String,
+        enabled: bool,
+    },
     /// Create, change or delete a session profile.
     SessionChange {
         profile: String,
@@ -349,6 +354,20 @@ impl Action {
         }
     }
 
+    /// The module whose calls this is: refused while that module is off.
+    pub fn module(&self) -> Option<&'static str> {
+        Some(match self {
+            Action::ActiveScanStart(_) => "scanner.active",
+            Action::CrawlStart(_) => "crawl",
+            Action::DiscoverStart(_) => "discover",
+            Action::SequencerCapture(_) => "sequencer",
+            Action::CompareIdentities(_) => "compare",
+            Action::TemplateScanStart(_) => "checks",
+            Action::CheckSet { .. } => "scanner.passive",
+            _ => return None,
+        })
+    }
+
     /// The audit-style name: `replay.send`, `rule.add`...
     pub fn kind(&self) -> &'static str {
         match self {
@@ -392,6 +411,7 @@ impl Action {
             Action::OrganizerDeleteCollection { .. } => "organizer.collection.delete",
             Action::CheckSet { enabled: true, .. } => "scan.check.enable",
             Action::CheckSet { .. } => "scan.check.disable",
+            Action::ModuleSet { .. } => "modules.set",
             Action::SessionChange { change, .. } => change.kind(),
             Action::SessionMacroRun { .. } => "session.macro.run",
             Action::WorkflowRun(_) => "workflow.run",
@@ -428,6 +448,7 @@ pub enum Outcome {
     Job(Box<JobRecord>),
     Finding(Box<oxytalon_store::Finding>),
     Check(Box<crate::scan::CheckView>),
+    Module(Box<crate::modules::ModuleInfo>),
     Session(Box<SessionProfile>),
     MacroRun(Box<MacroRun>),
     /// An access-control comparison report.
@@ -839,6 +860,9 @@ impl Engine {
         actor: &Origin,
         mut action: Action,
     ) -> Result<Performed, Error> {
+        if let Some(m) = action.module() {
+            self.require_module(m)?;
+        }
         let Origin::Agent(_) = actor else {
             return self.execute(actor, action).await.map(Performed::Done);
         };
@@ -1510,6 +1534,13 @@ impl Engine {
                     serde_json::json!({ "id": id, "from": f.status, "to": status, "note": note }),
                 )
             }
+            Action::ModuleSet { id, enabled } => (
+                format!(
+                    "{} the {id} module in this project",
+                    if *enabled { "enable" } else { "disable" }
+                ),
+                serde_json::json!({ "module": id, "enabled": enabled }),
+            ),
             Action::CheckSet { id, enabled } => (
                 format!(
                     "{} passive check {id:?}",
@@ -1917,6 +1948,11 @@ impl Engine {
     /// Run an action now, as `actor`.
     #[allow(clippy::type_complexity)]
     async fn execute(self: &Arc<Self>, actor: &Origin, action: Action) -> Result<Outcome, Error> {
+        // Again here: an approved action may run after its module was
+        // switched off.
+        if let Some(m) = action.module() {
+            self.require_module(m)?;
+        }
         let blocking = |f: Box<dyn FnOnce(&Engine) -> Result<Outcome, Error> + Send>| {
             let engine = self.clone();
             async move {
@@ -2106,6 +2142,13 @@ impl Engine {
                             item: None,
                             collection: Some(name),
                         })
+                }))
+                .await
+            }
+            Action::ModuleSet { id, enabled } => {
+                blocking(Box::new(move |e| {
+                    e.set_module_enabled(&a, &id, enabled)
+                        .map(|m| Outcome::Module(Box::new(m)))
                 }))
                 .await
             }

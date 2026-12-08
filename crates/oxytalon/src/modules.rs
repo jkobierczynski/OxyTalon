@@ -1,7 +1,11 @@
 //! `oxytalon modules`: the modules the daemon runs with, with the views and
-//! context actions each registers (the module registry, phase 7 M1).
+//! context actions each registers (the module registry, phase 7 M1), and
+//! the per-project switches and loadable list (M2). `oxytalon init`'s
+//! module flags are here too.
 
-use clap::Subcommand;
+use std::collections::BTreeMap;
+
+use clap::{Args, Subcommand};
 use oxytalon_api::{Client, pb};
 use oxytalon_model::{Error, ErrorCode};
 use serde_json::{Value, json};
@@ -15,6 +19,67 @@ pub(crate) enum ModulesCmd {
     List,
     /// One module's views and actions.
     Show { id: String },
+    /// Switch a built-in module on in this project.
+    Enable { id: String },
+    /// Switch a built-in module off in this project (its data is kept).
+    Disable { id: String },
+    /// Show or change which modules may be loaded at all (people only).
+    Loadable {
+        /// Take these modules off the loadable list (they are switched off).
+        #[arg(long, value_name = "ID")]
+        deny: Vec<String>,
+        /// Put these modules back on the list (then enable them).
+        #[arg(long, value_name = "ID")]
+        allow: Vec<String>,
+        /// Allow unsigned extension bundles (used by the extension host).
+        #[arg(long, conflicts_with = "no_unsigned")]
+        allow_unsigned: bool,
+        /// Refuse unsigned extension bundles (the default).
+        #[arg(long)]
+        no_unsigned: bool,
+    },
+}
+
+/// The module flags of `oxytalon init`.
+#[derive(Args, Debug, Default)]
+pub(crate) struct InitModules {
+    /// Switch every built-in module on.
+    #[arg(long, conflicts_with_all = ["enable", "disable"])]
+    all_modules: bool,
+    /// Also switch on this module (repeat; e.g. scanner.active, oast, discover).
+    #[arg(long, value_name = "ID")]
+    enable: Vec<String>,
+    /// Switch off this module (repeat).
+    #[arg(long, value_name = "ID")]
+    disable: Vec<String>,
+}
+
+impl InitModules {
+    pub(crate) fn is_default(&self) -> bool {
+        !self.all_modules && self.enable.is_empty() && self.disable.is_empty()
+    }
+
+    pub(crate) fn choice(&self) -> oxytalon_core::modules::ModuleChoice {
+        use oxytalon_core::modules::ModuleChoice;
+        if self.all_modules {
+            return ModuleChoice::All;
+        }
+        if self.is_default() {
+            return ModuleChoice::Defaults;
+        }
+        let mut m = BTreeMap::new();
+        for id in &self.enable {
+            m.insert(id.clone(), true);
+        }
+        for id in &self.disable {
+            m.insert(id.clone(), false);
+        }
+        ModuleChoice::Custom(m)
+    }
+}
+
+fn loadable_json(l: &pb::ModuleLoadable) -> Value {
+    json!({ "denied": l.denied, "allow_unsigned": l.allow_unsigned })
 }
 
 fn module_json(m: &pb::ModuleInfo) -> Value {
@@ -25,6 +90,7 @@ fn module_json(m: &pb::ModuleInfo) -> Value {
         "kind": m.kind,
         "description": m.description,
         "enabled": m.enabled,
+        "loadable": m.loadable,
         "views": m.views.iter().map(|v| json!({
             "id": v.id, "title": v.title, "hint": v.hint, "order": v.order,
         })).collect::<Vec<_>>(),
@@ -36,6 +102,69 @@ fn module_json(m: &pb::ModuleInfo) -> Value {
 }
 
 pub(crate) async fn modules(cmd: ModulesCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let cmd = match cmd {
+        ModulesCmd::Enable { .. } | ModulesCmd::Disable { .. } => {
+            let (id, enabled) = match cmd {
+                ModulesCmd::Enable { id } => (id, true),
+                ModulesCmd::Disable { id } => (id, false),
+                _ => unreachable!(),
+            };
+            let m = c
+                .set_module_enabled(pb::SetModuleEnabledRequest { id, enabled })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&module_json(&m), || {
+                format!("{} is {}", m.id, if m.enabled { "on" } else { "off" })
+            });
+            return Ok(());
+        }
+        ModulesCmd::Loadable {
+            deny,
+            allow,
+            allow_unsigned,
+            no_unsigned,
+        } => {
+            let mut l = c
+                .get_module_loadable(pb::GetModuleLoadableRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            let change = !deny.is_empty() || !allow.is_empty() || allow_unsigned || no_unsigned;
+            if change {
+                l.denied.retain(|d| !allow.contains(d));
+                for d in deny {
+                    if !l.denied.contains(&d) {
+                        l.denied.push(d);
+                    }
+                }
+                if allow_unsigned {
+                    l.allow_unsigned = true;
+                }
+                if no_unsigned {
+                    l.allow_unsigned = false;
+                }
+                l = c.set_module_loadable(l).await.map_err(st)?.into_inner();
+            }
+            out.ok(&loadable_json(&l), || {
+                format!(
+                    "not loadable: {}\nunsigned bundles: {}",
+                    if l.denied.is_empty() {
+                        "none".to_string()
+                    } else {
+                        l.denied.join(", ")
+                    },
+                    if l.allow_unsigned {
+                        "allowed"
+                    } else {
+                        "refused"
+                    }
+                )
+            });
+            return Ok(());
+        }
+        other => other,
+    };
     let r = c
         .get_modules(pb::GetModulesRequest {})
         .await
@@ -70,6 +199,9 @@ pub(crate) async fn modules(cmd: ModulesCmd, c: &mut Client, out: &Output) -> Re
                     .collect::<Vec<_>>()
                     .join("\n")
             });
+        }
+        ModulesCmd::Enable { .. } | ModulesCmd::Disable { .. } | ModulesCmd::Loadable { .. } => {
+            unreachable!("handled above")
         }
         ModulesCmd::Show { id } => {
             let m = r.modules.iter().find(|m| m.id == id).ok_or_else(|| {

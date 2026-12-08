@@ -360,7 +360,10 @@ impl Engine {
             response: Message::new(&resp.head, &resp_decoded.body),
             cache: Default::default(),
         };
-        let issues = {
+        // With the passive scanner module off, only workflow hooks run.
+        let issues = if !self.module_enabled("scanner.passive") {
+            Vec::new()
+        } else {
             let disabled = self.passive.disabled();
             let enabled = self
                 .passive
@@ -565,6 +568,7 @@ impl Engine {
         batch: usize,
         restart: bool,
     ) -> Result<RescanProgress, Error> {
+        self.require_module("scanner.passive")?;
         let batch = match batch {
             0 => DEFAULT_RESCAN_BATCH,
             n => n.min(MAX_RESCAN_BATCH),
