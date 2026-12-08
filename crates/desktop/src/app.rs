@@ -3764,7 +3764,7 @@ impl App {
                 }
             });
         ui.label(
-            RichText::new("Request (sent byte for byte; HTTP/2 targets: a rendered header block)")
+            RichText::new("Request (sent as written, with the session's options; HTTP/2 targets: a rendered header block)")
                 .weak(),
         );
         // Request versions (Repeater-style tabs) and the edit history.

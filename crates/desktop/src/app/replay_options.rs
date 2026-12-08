@@ -182,7 +182,7 @@ impl App {
     }
 }
 
-/// The options that differ from sending byte for byte, for the hover text.
+/// The options that change what is sent or shown, for the hover text.
 fn options_summary(o: &pb::ReplaySettings) -> String {
     let mut on = Vec::new();
     if o.update_content_length {

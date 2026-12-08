@@ -99,7 +99,7 @@ mcp_servers:
 <tr><td><code>replay_list</code></td><td>read</td><td>Replay sessions: id, name, target, request size, number of sends</td></tr>
 <tr><td><code>replay_get</code></td><td>read</td><td>A replay session&#x27;s target, raw request bytes (cut at max_bytes, read on with offset) and its last sends (flow ids and statuses)</td></tr>
 <tr><td><code>replay_edit</code></td><td>change</td><td>Replace a replay session&#x27;s request bytes, target, SNI, HTTP version or name</td></tr>
-<tr><td><code>replay_send</code></td><td><strong>send</strong></td><td>Send a replay session&#x27;s request to its target, exactly as written, through the scope-checked connector</td></tr>
+<tr><td><code>replay_send</code></td><td><strong>send</strong></td><td>Send a replay session&#x27;s request to its target, with the session&#x27;s request options applied, through the scope-checked connector</td></tr>
 <tr><td><code>replay_settings</code></td><td>change</td><td>Read or change a replay session&#x27;s request options (Content-Length, redirects, line endings, connection reuse, HTTP/2 options, streaming timeout), or the project defaults</td></tr>
 <tr><th colspan="3">Jobs: fuzz, race</th></tr>
 <tr><td><code>fuzz_start</code></td><td><strong>send</strong></td><td>Start a fuzz job: send the request many times with payloads in its insertion points, through the scope-checked connector</td></tr>

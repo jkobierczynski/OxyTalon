@@ -171,6 +171,30 @@ async fn replay_end_to_end() {
         let (_, v) = oxy(p, &["replay", "list"]);
         assert_eq!(v["data"]["sessions"].as_array().unwrap().len(), 2);
 
+        // Burp's defaults normalize line endings and fix Content-Length;
+        // turned off, sends are byte-exact.
+        let (code, v) = oxy(p, &["replay", "settings", "--defaults"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["normalize_line_endings"], true);
+        assert_eq!(v["data"]["update_content_length"], true);
+        assert_eq!(v["data"]["http2_reuse"], true);
+        let (code, v) = oxy(
+            p,
+            &[
+                "replay",
+                "settings",
+                "--defaults",
+                "--set",
+                "normalize_line_endings=false",
+                "--set",
+                "update_content_length=false",
+            ],
+        );
+        assert_eq!(
+            (code, &v["data"]["normalize_line_endings"]),
+            (0, &serde_json::json!(false))
+        );
+
         // Send: exactly the captured bytes reach the target.
         let (code, v) = oxy(p, &["replay", "send", "replay"]);
         assert_eq!(code, 0, "{v}");
@@ -199,7 +223,7 @@ async fn replay_end_to_end() {
             String::from_utf8_lossy(&want)
         );
 
-        // Request options: the defaults keep the bare LFs; a session's own
+        // Request options: these defaults keep the bare LFs; a session's own
         // options and a one-off --set normalize them; --reset goes back.
         let (code, v) = oxy(p, &["replay", "settings", "--defaults"]);
         assert_eq!(code, 0, "{v}");

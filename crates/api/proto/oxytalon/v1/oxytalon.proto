@@ -105,7 +105,8 @@ service OxyTalon {
   rpc GetReplaySession(GetReplaySessionRequest) returns (GetReplaySessionReply);
   rpc UpdateReplaySession(UpdateReplaySessionRequest) returns (ReplaySessionReply);
   rpc DeleteReplaySession(DeleteReplaySessionRequest) returns (ReplaySessionReply);
-  // Send the session's request exactly as written, through the scope-checked
+  // Send the session's request as written, with its request options applied
+  // (ReplaySettings), through the scope-checked
   // connector. Each send is recorded as a flow and audited. Out of scope is
   // FAILED_PRECONDITION (`out_of_scope`) and is recorded too; connection
   // errors and timeouts are not errors: the flow carries them.
@@ -1998,7 +1999,9 @@ message ReplaySession {
   // defaults (GetReplayDefaults).
   optional ReplaySettings settings = 10;
 }
-// How a replay session sends. The defaults keep sends byte-exact.
+// How a replay session sends. The built-in defaults are Burp Repeater's:
+// update_content_length, unpack_compressed, normalize_line_endings,
+// http2_reuse and strip_http2_connection on, the rest off.
 message ReplaySettings {
   // Rewrite the value of each Content-Length header to the body length.
   bool update_content_length = 1;

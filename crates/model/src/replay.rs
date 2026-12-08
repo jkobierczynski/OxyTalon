@@ -1,6 +1,8 @@
 //! How a replay session sends: the per-session settings, with project-wide
-//! defaults. The defaults keep sends byte-exact: every option that changes
-//! what goes on the wire is off.
+//! defaults. The built-in defaults are Burp Repeater's: Content-Length is
+//! updated, HTTP/1 line endings are normalized, HTTP/2 connections are reused
+//! and the HTTP/2 Connection header is stripped. Turn those off for a
+//! byte-exact send.
 
 use serde::{Deserialize, Serialize};
 
@@ -77,14 +79,14 @@ pub struct ReplaySettings {
 impl Default for ReplaySettings {
     fn default() -> Self {
         Self {
-            update_content_length: false,
+            update_content_length: true,
             unpack_compressed: true,
             follow_redirects: FollowRedirects::Never,
             redirect_cookies: false,
             enforce_protocol: false,
-            normalize_line_endings: false,
+            normalize_line_endings: true,
             http1_reuse: false,
-            http2_reuse: false,
+            http2_reuse: true,
             strip_http2_connection: true,
             http2_alpn_override: false,
             stream_timeout_ms: 0,
@@ -161,9 +163,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_byte_exact_and_set_parses() {
+    fn defaults_are_burps_and_set_parses() {
         let d = ReplaySettings::default();
-        assert!(!d.update_content_length && !d.normalize_line_endings);
+        assert!(d.update_content_length && d.normalize_line_endings && d.http2_reuse);
+        assert!(!d.http1_reuse && !d.redirect_cookies && !d.http2_alpn_override);
         assert_eq!(d.follow_redirects, FollowRedirects::Never);
         let mut s = d.clone();
         s.set("follow-redirects", "on-site").unwrap();
@@ -177,7 +180,7 @@ mod tests {
         assert!(s.set("stream_timeout_ms", "600001").is_err());
         // Missing fields take the defaults; unknown ones are refused.
         let p: ReplaySettings = serde_json::from_str(r#"{"http1_reuse":true}"#).unwrap();
-        assert!(p.http1_reuse && p.unpack_compressed);
+        assert!(p.http1_reuse && p.unpack_compressed && p.update_content_length);
         assert!(serde_json::from_str::<ReplaySettings>(r#"{"x":1}"#).is_err());
     }
 }
