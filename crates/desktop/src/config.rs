@@ -33,6 +33,12 @@ pub struct Config {
     /// History columns shown, by key; empty means the default set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history_columns: Vec<String>,
+    /// History header columns (`Server`, `req:Authorization`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_header_columns: Vec<String>,
+    /// History shows only flows with a highlight or a comment.
+    #[serde(default)]
+    pub history_marked_only: bool,
 }
 
 /// A remote project the app opened.

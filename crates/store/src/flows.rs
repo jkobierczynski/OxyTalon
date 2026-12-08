@@ -156,6 +156,11 @@ pub struct FlowSummary {
     /// Set by the user: a colour name or `#rrggbb`, and a comment.
     pub highlight: Option<String>,
     pub comment: Option<String>,
+    /// Header values asked for with [`FlowReader::query_with_headers`],
+    /// by the name as asked (`Server`, `req:Authorization`); repeated
+    /// headers joined with `, `. Absent headers are left out.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub headers: std::collections::BTreeMap<String, String>,
 }
 
 /// A message as stored: the head, and a reference to the body blob.
@@ -862,6 +867,49 @@ impl FlowReader {
     pub fn query(&self, q: &Query, page: Page) -> Result<Vec<FlowSummary>, Error> {
         let c = query::compile(q)?;
         self.run(&c, page, None)
+    }
+
+    /// Flows matching `q`, one page, each with the values of the headers
+    /// `names` lists (see [`crate::marks::check_header_names`]).
+    pub fn query_with_headers(
+        &self,
+        q: &Query,
+        page: Page,
+        names: &[String],
+    ) -> Result<Vec<FlowSummary>, Error> {
+        let names = crate::marks::check_header_names(names)?;
+        let mut rows = self.query(q, page)?;
+        if names.is_empty() || rows.is_empty() {
+            return Ok(rows);
+        }
+        let ids: Vec<String> = rows.iter().map(|r| r.id.to_string()).collect();
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT id, req_head, resp_head FROM flows WHERE id IN ({})",
+                ids.join(",")
+            ))
+            .map_err(db_err)?;
+        let heads: HashMap<i64, (Vec<u8>, Option<Vec<u8>>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)?;
+        for row in &mut rows {
+            let Some((req, resp)) = heads.get(&row.id) else {
+                continue;
+            };
+            for (asked, request, name) in &names {
+                let head = if *request { Some(req) } else { resp.as_ref() };
+                if let Some(v) = head.and_then(|h| crate::marks::header_values(h, name)) {
+                    let mut truncated = false;
+                    let v = cut(v, &mut truncated);
+                    row.truncated |= truncated;
+                    row.headers.insert(asked.clone(), v);
+                }
+            }
+        }
+        Ok(rows)
     }
 
     /// Whether flow `id` matches `q` (for filtered live tails).

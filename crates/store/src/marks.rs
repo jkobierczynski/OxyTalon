@@ -121,6 +121,64 @@ impl Store {
     }
 }
 
+/// Most header columns per listing.
+pub const MAX_HEADER_COLUMNS: usize = 8;
+
+/// Header names to list: `Name` or `resp:Name` for a response header,
+/// `req:Name` for a request header. Returns (as asked, request side,
+/// header name).
+pub fn check_header_names(names: &[String]) -> Result<Vec<(String, bool, String)>, Error> {
+    if names.len() > MAX_HEADER_COLUMNS {
+        return Err(Error::invalid(format!(
+            "at most {MAX_HEADER_COLUMNS} header columns"
+        )));
+    }
+    names
+        .iter()
+        .map(|n| {
+            let (request, name) = match n.split_once(':') {
+                Some((side, name)) if side.eq_ignore_ascii_case("req") => (true, name),
+                Some((side, name)) if side.eq_ignore_ascii_case("resp") => (false, name),
+                None => (false, n.as_str()),
+                Some(_) => {
+                    return Err(Error::invalid(format!(
+                        "header {n:?}: give NAME, req:NAME or resp:NAME"
+                    )));
+                }
+            };
+            let token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+            if name.is_empty() || name.len() > 100 || !name.bytes().all(token) {
+                return Err(Error::invalid(format!("header {n:?}: not a header name")));
+            }
+            Ok((n.clone(), request, name.to_string()))
+        })
+        .collect()
+}
+
+/// The values of header `name` in a head, joined with `, `.
+pub(crate) fn header_values(head: &[u8], name: &str) -> Option<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in head.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            break;
+        }
+        // HTTP/2 heads carry pseudo-headers (`:path: /`); skip their colon.
+        let from = usize::from(line.starts_with(b":"));
+        let Some(colon) = line[from..]
+            .iter()
+            .position(|b| *b == b':')
+            .map(|c| c + from)
+        else {
+            continue;
+        };
+        if line[..colon].eq_ignore_ascii_case(name.as_bytes()) {
+            out.push(String::from_utf8_lossy(line[colon + 1..].trim_ascii()).into_owned());
+        }
+    }
+    (!out.is_empty()).then(|| out.join(", "))
+}
+
 /// The `<title>` of an HTML page, whitespace collapsed and the common
 /// entities decoded.
 pub(crate) fn html_title(content_type: Option<&str>, text: &str) -> Option<String> {
@@ -280,6 +338,31 @@ mod tests {
         );
         assert_eq!((a.request_body_len, a.ttfb_ms, a.tls), (6, Some(2), false));
         assert_eq!((b.title.as_deref(), b.server.as_deref()), (None, None));
+        let page = Page {
+            after: None,
+            limit: 10,
+            oldest_first: true,
+        };
+        let names = [
+            "Server".to_string(),
+            "req:content-type".to_string(),
+            "X-None".to_string(),
+        ];
+        let rows = s
+            .flow_reader()
+            .unwrap()
+            .query_with_headers(&Query::parse("").unwrap(), page, &names)
+            .unwrap();
+        assert_eq!(
+            rows[0].headers.get("Server").map(String::as_str),
+            Some("lab")
+        );
+        assert_eq!(
+            rows[0].headers.get("req:content-type").map(String::as_str),
+            Some("application/x-www-form-urlencoded")
+        );
+        assert!(!rows[0].headers.contains_key("X-None"));
+        assert!(!rows[1].headers.contains_key("Server"));
 
         let both = FlowMark {
             highlight: Some("Red".into()),
@@ -366,6 +449,30 @@ mod tests {
             listed_headers(b"HTTP/1.1 200 OK\r\n\r\n"),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn header_columns_read_either_head() {
+        let head = b"GET / HTTP/1.1\r\nX-A: 1\r\nx-a: 2\r\nHost: h\r\n\r\nX-A: body";
+        assert_eq!(header_values(head, "x-a").as_deref(), Some("1, 2"));
+        assert_eq!(header_values(head, "X-B"), None);
+        assert_eq!(
+            header_values(b":path: /a\r\nx: y\r\n\r\n", "x").as_deref(),
+            Some("y")
+        );
+        let ok =
+            check_header_names(&["Server".into(), "req:Authorization".into(), "RESP:X".into()])
+                .unwrap();
+        assert_eq!(
+            ok.iter()
+                .map(|(_, r, n)| (*r, n.as_str()))
+                .collect::<Vec<_>>(),
+            [(false, "Server"), (true, "Authorization"), (false, "X")]
+        );
+        assert!(check_header_names(&["a b".into()]).is_err());
+        assert!(check_header_names(&["body:x".into()]).is_err());
+        assert!(check_header_names(&["req:".into()]).is_err());
+        assert!(check_header_names(&vec!["x".to_string(); 9]).is_err());
     }
 
     #[test]

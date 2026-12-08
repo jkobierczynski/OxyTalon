@@ -49,7 +49,9 @@ pub use logger::{
     TimelinePage, TraceFinding, TraceJob, TraceOast, TraceRef, TraceStep, job_component,
     request_result,
 };
-pub use marks::{COMMENT_MAX, FlowMark, MARK_MAX, flow_highlight};
+pub use marks::{
+    COMMENT_MAX, FlowMark, MARK_MAX, MAX_HEADER_COLUMNS, check_header_names, flow_highlight,
+};
 pub use oast::{
     MAX_OAST_LIST, NewOastInteraction, NewOastPayload, OAST_SOURCE_ACTIVE, OAST_SOURCE_MANUAL,
     OastInteraction, OastInteractionFilter, OastPayload, OastPayloadFilter, StoredOast,

@@ -311,15 +311,28 @@ enum ReplayTab {
 
 /// Matches flows scope did not refuse.
 const IN_SCOPE_ONLY: &str = r#"NOT error~"out of scope""#;
+/// Matches flows with a highlight or a comment.
+const MARKED_ONLY: &str = "(highlight:* OR comment:*)";
 
-/// `filter`, narrowed to flows scope did not refuse when `hide` is set.
-fn history_query(filter: &str, hide: bool) -> String {
+/// `filter`, narrowed to flows with a highlight or comment when `marked`
+/// is set and to flows scope did not refuse when `hide` is set.
+fn history_query(filter: &str, hide: bool, marked: bool) -> String {
     let filter = filter.trim();
-    match (hide, filter.is_empty()) {
-        (false, _) => filter.to_string(),
-        (true, true) => IN_SCOPE_ONLY.to_string(),
-        (true, false) => format!("({filter}) AND {IN_SCOPE_ONLY}"),
+    let mut parts = Vec::new();
+    if marked {
+        parts.push(MARKED_ONLY);
     }
+    if hide {
+        parts.push(IN_SCOPE_ONLY);
+    }
+    if parts.is_empty() {
+        return filter.to_string();
+    }
+    let filter = format!("({filter})");
+    if filter != "()" {
+        parts.insert(0, &filter);
+    }
+    parts.join(" AND ")
 }
 
 /// The path and query of a request target: origin form as is, the part
@@ -474,7 +487,9 @@ impl App {
         let backend = Backend::new(move || wake_ctx.request_repaint())?;
         let config_path = config::config_path();
         let config = config_path.as_deref().map(Config::load).unwrap_or_default();
-        let hist = history::HistoryUi::new(&config.history_columns);
+        let hist = history::HistoryUi::new(&config.history_columns, &config.history_header_columns);
+        let mut history = History::default();
+        history.headers = hist.header_cols.clone();
         let theme = Theme::from_config(&config.theme);
         let mut app = App {
             backend,
@@ -500,7 +515,7 @@ impl App {
             browser_url_input: String::new(),
             browser_found: oxytalon_browser::find(None).map_err(|e| e.message),
             browsers: Vec::new(),
-            history: History::default(),
+            history,
             filter_input: String::new(),
             focus_filter: false,
             hist,
@@ -638,6 +653,9 @@ impl App {
         self.status = None;
         self.proxy = None;
         self.history = History::default();
+        self.history.headers = self.hist.header_cols.clone();
+        self.hist.selection.clear();
+        self.hist.anchor = None;
         self.selected_flow = None;
         self.detail = None;
         self.detail_key = None;
@@ -1369,7 +1387,11 @@ impl App {
     /// The History query: the filter, without flows scope refused when
     /// those are hidden.
     fn history_query(&self) -> String {
-        history_query(&self.filter_input, self.config.hide_out_of_scope)
+        history_query(
+            &self.filter_input,
+            self.config.hide_out_of_scope,
+            self.config.history_marked_only,
+        )
     }
 
     fn save_config(&mut self) {
@@ -1497,9 +1519,17 @@ impl App {
                             None => 0,
                         };
                         if let Some(r) = self.history.row(next as usize).map(|r| r.id) {
+                            self.hist.selection = std::collections::BTreeSet::from([r]);
+                            self.hist.anchor = Some(r);
                             self.select_flow(r);
                             self.scroll_to_selected = true;
                         }
+                    }
+                    if pressed(cmd(Key::A)) {
+                        self.hist.selection = self.history.rows.iter().map(|r| r.id).collect();
+                    }
+                    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                        self.hist.selection.clear();
                     }
                 }
             }
@@ -2147,6 +2177,14 @@ impl App {
                 self.save_config();
                 self.apply_filter();
             }
+            if ui
+                .checkbox(&mut self.config.history_marked_only, "Marked only")
+                .on_hover_text("Only flows with a highlight or a comment")
+                .changed()
+            {
+                self.save_config();
+                self.apply_filter();
+            }
             ui.separator();
             ui.label(format!(
                 "{} flows loaded{}",
@@ -2235,8 +2273,8 @@ impl App {
     }
 
     fn flow_table(&mut self, ui: &mut egui::Ui) {
-        use history::COLS;
-        let cols: Vec<usize> = (0..COLS.len()).filter(|i| self.hist.shown[*i]).collect();
+        use history::{COLS, ColRef};
+        let cols: Vec<ColRef> = self.hist.visible();
         let (header, head_resp) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H + 4.0), Sense::click());
         head_resp.context_menu(|ui| self.history_columns_menu(ui));
@@ -2244,17 +2282,16 @@ impl App {
             .rect_filled(header, 0.0, ui.visuals().faint_bg_color);
         let mut x = header.left();
         for &i in &cols {
-            let def = &COLS[i];
             let cellr = Rect::from_min_size(
                 egui::pos2(x, header.top()),
-                Vec2::new(self.hist.widths[i], header.height()),
+                Vec2::new(self.hist.width(i), header.height()),
             );
-            let sortable = def.col == history::Col::Id;
+            let sortable = matches!(i, ColRef::Builtin(b) if COLS[b].col == history::Col::Id);
             let r = ui.interact(cellr, ui.scope_id().with(("head", i)), Sense::click());
             let title = if sortable {
                 format!(
                     "{} {}",
-                    def.title,
+                    self.hist.title(i),
                     if self.history.oldest_first {
                         "▲"
                     } else {
@@ -2262,7 +2299,7 @@ impl App {
                     }
                 )
             } else {
-                def.title.to_string()
+                self.hist.title(i)
             };
             ui.painter().with_clip_rect(cellr).text(
                 cellr.left_center() + Vec2::new(6.0, 0.0),
@@ -2283,7 +2320,10 @@ impl App {
                 }
                 r
             } else {
-                r.on_hover_text(format!("{}. Right-click: choose columns", def.help))
+                r.on_hover_text(format!(
+                    "{}. Right-click: choose columns",
+                    self.hist.help(i)
+                ))
             };
             r.context_menu(|ui| self.history_columns_menu(ui));
             let handle =
@@ -2292,7 +2332,7 @@ impl App {
                 .interact(handle, ui.scope_id().with(("resize", i)), Sense::drag())
                 .on_hover_cursor(egui::CursorIcon::ResizeColumn);
             if h.drag_started() {
-                self.hist.resize_from = self.hist.widths[i];
+                self.hist.resize_from = self.hist.width(i);
             }
             if h.dragged()
                 && let (Some(origin), Some(pos)) = (
@@ -2300,14 +2340,14 @@ impl App {
                     h.interact_pointer_pos(),
                 )
             {
-                self.hist.widths[i] = (self.hist.resize_from + pos.x - origin.x).max(30.0);
+                *self.hist.width_mut(i) = (self.hist.resize_from + pos.x - origin.x).max(30.0);
             }
             ui.painter().vline(
                 cellr.right(),
                 cellr.y_range(),
                 ui.visuals().widgets.noninteractive.bg_stroke,
             );
-            x += self.hist.widths[i];
+            x += self.hist.width(i);
         }
         let total = self.history.len();
         if total == 0 {
@@ -2325,7 +2365,7 @@ impl App {
             );
             return;
         }
-        let widths = self.hist.widths.clone();
+        let widths: Vec<f32> = cols.iter().map(|c| self.hist.width(*c)).collect();
         let mut clicked = None;
         let mut area = egui::ScrollArea::vertical()
             .auto_shrink(false)
@@ -2396,7 +2436,7 @@ impl App {
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
                 let painter = ui.painter();
                 let mark = row.highlight.as_deref().and_then(history::mark_color);
-                if Some(row.id) == self.selected_flow {
+                if self.history_is_selected(row.id) {
                     painter.rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
                 } else if let Some(c) = mark {
                     let a = if resp.hovered() { 0.45 } else { 0.30 };
@@ -2411,7 +2451,11 @@ impl App {
                     painter.rect_filled(stripe, 0.0, c);
                 }
                 if resp.clicked() {
-                    clicked = Some(row.id);
+                    clicked = Some((row.id, ui.input(|i| i.modifiers)));
+                }
+                // Right-click outside the selection acts on that row alone.
+                if resp.secondary_clicked() && !self.hist.selection.contains(&row.id) {
+                    self.hist.selection.clear();
                 }
                 let mut hover = Vec::new();
                 if let Some(e) = &row.error {
@@ -2426,14 +2470,13 @@ impl App {
                     resp.on_hover_text(hover.join("\n"))
                 };
                 let mut x = rect.left();
-                for &c in &cols {
-                    let col = COLS[c].col;
+                for (n, &c) in cols.iter().enumerate() {
                     let cellr = Rect::from_min_size(
                         egui::pos2(x, rect.top()),
-                        Vec2::new(widths[c] - 4.0, ROW_H),
+                        Vec2::new(widths[n] - 4.0, ROW_H),
                     );
-                    let color = match col {
-                        history::Col::Status => {
+                    let color = match c {
+                        ColRef::Builtin(b) if COLS[b].col == history::Col::Status => {
                             status_color(row.status, row.error.is_some(), text_color)
                         }
                         _ => text_color,
@@ -2441,14 +2484,17 @@ impl App {
                     painter.with_clip_rect(cellr).text(
                         cellr.left_center() + Vec2::new(6.0, 0.0),
                         Align2::LEFT_CENTER,
-                        history::cell(&row, col),
+                        self.hist.cell(&row, c),
                         FontId::monospace(12.5),
                         color,
                     );
-                    x += widths[c];
+                    x += widths[n];
                 }
                 let id = row.id;
                 resp.context_menu(|ui| {
+                    if self.history_bulk_menu(ui, id) {
+                        return;
+                    }
                     if ui.button(format!("Send #{id} to Replay")).clicked() {
                         self.backend.create_replay(id);
                         ui.close();
@@ -2535,8 +2581,8 @@ impl App {
                 self.hist.to_live_end = true;
             }
         }
-        if let Some(id) = clicked {
-            self.select_flow(id);
+        if let Some((id, m)) = clicked {
+            self.history_click(id, m);
         }
     }
 
@@ -4256,14 +4302,22 @@ fn url_host(host: &str) -> String {
 mod tests {
     #[test]
     fn history_can_hide_out_of_scope_flows() {
-        assert_eq!(super::history_query(" host:a ", false), "host:a");
+        assert_eq!(super::history_query(" host:a ", false, false), "host:a");
         assert_eq!(
-            super::history_query("", true),
+            super::history_query("", true, false),
             r#"NOT error~"out of scope""#
         );
         assert_eq!(
-            super::history_query("host:a OR host:b", true),
+            super::history_query("host:a OR host:b", true, false),
             r#"(host:a OR host:b) AND NOT error~"out of scope""#
+        );
+        assert_eq!(
+            super::history_query("host:a", true, true),
+            r#"(host:a) AND (highlight:* OR comment:*) AND NOT error~"out of scope""#
+        );
+        assert_eq!(
+            super::history_query("", false, true),
+            "(highlight:* OR comment:*)"
         );
     }
 

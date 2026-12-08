@@ -102,12 +102,22 @@ oxytalon proxy stop</pre>
 <li><strong>Sent / Original</strong>: when a rule or an intercept edit changed the message, see both.</li>
 <li><strong>Decoded</strong>: the body with chunked framing and gzip/deflate/br/zstd undone. The stored bytes never change.</li>
 <li><strong>Copy text</strong>, <strong>Copy hex</strong>, <strong>→ Decoder</strong> on the selection.</li>
+<li><strong>Select several flows</strong> with <kbd>Ctrl</kbd>+click (<kbd>Cmd</kbd> on macOS) and <kbd>Shift</kbd>+click, or <kbd>Ctrl</kbd>+<kbd>A</kbd> for every loaded row; <kbd>Esc</kbd> clears. Right-click one of them for the bulk menu: send them all to Replay or Comparer, copy their URLs or copy them as curl, Python, PowerShell or raw (up to 50 at a time), and highlight or comment them in one go.</li>
+<li><strong>Header columns</strong>: in the header's right-click menu, add a header by name (<code>X-Powered-By</code> for the response, <code>req:Authorization</code> for the request; up to 8) to show its value as a column. <strong>Marked only</strong>, next to Hide out of scope, shows only flows with a highlight or a comment.</li>
 <li>Toolbar actions on the selected flow: <strong>Send to Replay</strong> (<kbd>Ctrl</kbd>+<kbd>R</kbd>), <strong>Fuzz</strong>, <strong>Active scan…</strong>, <strong>Access check…</strong>, and <strong>Diff A</strong> / <strong>Diff B</strong> to compare two flows.</li>
-<li>Right-click a row: send it to Replay, Sequencer or Comparer, start an active scan, make an OAST payload for it. <strong>Copy URL</strong>; <strong>Copy as curl command (bash)</strong> (the same method, URL, headers and body; <code>Content-Length</code> is left to curl, a body with NUL bytes is piped in with <code>printf</code>); <strong>Copy raw</strong> request or response; <strong>Save raw to file…</strong> writes the request, the response or both, as captured, to a file on your machine. <strong>Highlight</strong> colours the row (nine colours, or any colour with the picker) and <strong>Add comment…</strong> notes something on it. Both are stored in the project, so they survive a restart, other clients and agents see them, and the filter finds them: <code>highlight:red</code>, <code>comment~csrf</code>. On a flow refused by scope, the menu says which layer refused it and offers <strong>New engagement with HOST added…</strong> and <strong>Show in Site map</strong>.</li>
+<li>Right-click a row: send it to Replay, Sequencer or Comparer, start an active scan, make an OAST payload for it. <strong>Copy URL</strong>; <strong>Copy as curl command (bash)</strong> (the same method, URL, headers and body; <code>Content-Length</code> is left to curl, a body with NUL bytes is piped in with <code>printf</code>); <strong>Copy as</strong> Python <code>requests</code>, PowerShell 7 (<code>Invoke-WebRequest</code>), raw request or raw response; <strong>Save raw to file…</strong> writes the request, the response or both, as captured, to a file on your machine. <strong>Highlight</strong> colours the row (nine colours, or any colour with the picker) and <strong>Add comment…</strong> notes something on it. Both are stored in the project, so they survive a restart, other clients and agents see them, and the filter finds them: <code>highlight:red</code>, <code>comment~csrf</code>. <strong>Filter</strong> adds a clause to the filter: only this host (with its port), only this path, only both, or hide the host or the path. On a flow refused by scope, the menu says which layer refused it and offers <strong>New engagement with HOST added…</strong> and <strong>Show in Site map</strong>.</li>
 </ul>
 <figure>
 <img src="screenshots/history-marks.png" alt="History with extra columns, highlighted rows and the highlight menu" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>History with the MIME, Params, Title, Comment, Server and Set-Cookie columns, three highlighted rows (one with a custom colour) and the row menu's highlight colours.</figcaption>
+</figure>
+<figure>
+<img src="screenshots/history-bulk-menu.png" alt="Five flows selected with the bulk menu open" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Several flows selected (Shift+click, Ctrl+click) and the bulk menu.</figcaption>
+</figure>
+<figure>
+<img src="screenshots/history-marked-only.png" alt="Marked only, with header columns X-Powered-By and req:Authorization" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Marked only: the flows highlighted and commented in bulk, with two header columns.</figcaption>
 </figure>
 <figure>
 <img src="screenshots/history-scope-menu.png" alt="History with the right-click menu on a refused flow" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
@@ -127,6 +137,7 @@ oxytalon flows show 42 --raw response &gt; resp.bin    <span class="c"># exactly
 oxytalon flows show 42 --raw original-request       <span class="c"># before a rule or edit changed it</span>
 oxytalon flows tail 'status&gt;=500'                   <span class="c"># new matching flows, one JSON object per line</span>
 oxytalon flows mark 41 42 --highlight red --comment "IDOR?"  <span class="c"># highlight and comment; --highlight none or --comment "" clears</span>
+oxytalon flows query 'status=200' --header X-Powered-By --header req:Authorization  <span class="c"># header values per flow</span>
 oxytalon diff 41 42                                 <span class="c"># responses line by line; --request for the requests</span></pre>
 <p><code>flows show</code> never returns unbounded output, except with <code>--raw</code>, which writes the whole message as captured and nothing else. <code>oxytalon flows reindex</code> decodes the bodies of flows recorded by an older version so they can be searched decoded; it is resumable.</p>
 

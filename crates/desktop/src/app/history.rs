@@ -2,6 +2,7 @@
 //! highlights and comments on flows, copying a flow as its URL, a curl
 //! command or raw text, and saving its raw bytes to a file.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use egui::{Color32, RichText};
@@ -9,7 +10,7 @@ use oxytalon_api::pb;
 
 use super::organizer::{HIGHLIGHTS, highlight_color, swatch};
 use super::{App, path_and_query};
-use crate::client::FlowExport;
+use crate::client::{CopyAs, MAX_COPY_FLOWS};
 use crate::export::flow_url;
 use crate::state;
 
@@ -392,14 +393,83 @@ struct SaveForm {
 }
 
 struct CommentForm {
-    id: i64,
+    ids: Vec<i64>,
     text: String,
+}
+
+/// A History column: one of [`COLS`], or a header column (its index in
+/// [`HistoryUi::header_cols`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum ColRef {
+    Builtin(usize),
+    Header(usize),
+}
+
+/// Most header columns (`oxytalon_core::MAX_HEADER_COLUMNS`).
+const MAX_HEADER_COLUMNS: usize = 8;
+const HEADER_WIDTH: f32 = 160.0;
+
+/// A header column name as the daemon takes it: `NAME`, `resp:NAME` or
+/// `req:NAME`, the name a header token.
+fn check_header_column(n: &str) -> Result<String, String> {
+    let n = n.trim();
+    let name = match n.split_once(':') {
+        Some((side, name))
+            if side.eq_ignore_ascii_case("req") || side.eq_ignore_ascii_case("resp") =>
+        {
+            name
+        }
+        Some(_) => return Err("give NAME, req:NAME or resp:NAME".into()),
+        None => n,
+    };
+    let token = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+    if name.is_empty() || name.len() > 100 || !name.bytes().all(token) {
+        return Err(format!("{n:?} is not a header name"));
+    }
+    Ok(n.to_string())
+}
+
+/// A filter value, quoted for the query language.
+fn quoted(v: &str) -> String {
+    format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// `filter` narrowed by `clause` (ANDed).
+fn and_filter(filter: &str, clause: &str) -> String {
+    match filter.trim() {
+        "" => clause.to_string(),
+        f => format!("({f}) AND {clause}"),
+    }
+}
+
+/// The query clause for a row's host (and port, when not the default).
+fn host_clause(f: &pb::FlowSummary) -> String {
+    let default = (f.scheme == "https" && f.port == 443) || (f.scheme == "http" && f.port == 80);
+    if default || f.port == 0 {
+        format!("host:{}", quoted(&f.host))
+    } else {
+        format!("(host:{} AND port={})", quoted(&f.host), f.port)
+    }
+}
+
+fn path_clause(f: &pb::FlowSummary) -> String {
+    format!("path={}", quoted(&f.path))
 }
 
 pub(super) struct HistoryUi {
     pub widths: Vec<f32>,
     pub shown: Vec<bool>,
     pub resize_from: f32,
+    /// Header columns (`Server`, `req:Authorization`) and their widths.
+    pub header_cols: Vec<String>,
+    pub header_widths: Vec<f32>,
+    header_input: String,
+    header_error: Option<String>,
+    /// Rows selected together (Ctrl+click, Shift+click); the bulk menu
+    /// acts on them when there are several.
+    pub selection: BTreeSet<i64>,
+    /// Where a Shift+click range starts.
+    pub anchor: Option<i64>,
     /// The colour "Custom" in the highlight menu offers.
     custom: Color32,
     comment: Option<CommentForm>,
@@ -413,11 +483,22 @@ pub(super) struct HistoryUi {
 }
 
 impl HistoryUi {
-    pub fn new(columns: &[String]) -> Self {
+    pub fn new(columns: &[String], headers: &[String]) -> Self {
+        let header_cols: Vec<String> = headers
+            .iter()
+            .filter_map(|h| check_header_column(h).ok())
+            .take(MAX_HEADER_COLUMNS)
+            .collect();
         HistoryUi {
             widths: COLS.iter().map(|c| c.width).collect(),
             shown: shown_from(columns),
             resize_from: 0.0,
+            header_widths: vec![HEADER_WIDTH; header_cols.len()],
+            header_cols,
+            header_input: String::new(),
+            header_error: None,
+            selection: BTreeSet::new(),
+            anchor: None,
             custom: Color32::from_rgb(120, 90, 200),
             comment: None,
             save: None,
@@ -426,15 +507,64 @@ impl HistoryUi {
             to_live_end: false,
         }
     }
+
+    /// The columns shown, in order: the chosen ones, then header columns.
+    pub fn visible(&self) -> Vec<ColRef> {
+        (0..COLS.len())
+            .filter(|i| self.shown[*i])
+            .map(ColRef::Builtin)
+            .chain((0..self.header_cols.len()).map(ColRef::Header))
+            .collect()
+    }
+
+    pub fn width(&self, c: ColRef) -> f32 {
+        match c {
+            ColRef::Builtin(i) => self.widths[i],
+            ColRef::Header(i) => self.header_widths[i],
+        }
+    }
+
+    pub fn width_mut(&mut self, c: ColRef) -> &mut f32 {
+        match c {
+            ColRef::Builtin(i) => &mut self.widths[i],
+            ColRef::Header(i) => &mut self.header_widths[i],
+        }
+    }
+
+    pub fn title(&self, c: ColRef) -> String {
+        match c {
+            ColRef::Builtin(i) => COLS[i].title.to_string(),
+            ColRef::Header(i) => self.header_cols[i].clone(),
+        }
+    }
+
+    pub fn help(&self, c: ColRef) -> String {
+        match c {
+            ColRef::Builtin(i) => COLS[i].help.to_string(),
+            ColRef::Header(i) => format!("Header column: {}", self.header_cols[i]),
+        }
+    }
+
+    pub fn cell(&self, row: &pb::FlowSummary, c: ColRef) -> String {
+        match c {
+            ColRef::Builtin(i) => cell(row, COLS[i].col),
+            ColRef::Header(i) => row
+                .headers
+                .get(&self.header_cols[i])
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
 }
 
 impl App {
-    /// The header's right-click menu: which columns to show.
+    /// The header's right-click menu: which columns to show, and header
+    /// columns.
     pub(super) fn history_columns_menu(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Columns").strong());
         let mut changed = false;
         egui::ScrollArea::vertical()
-            .max_height(420.0)
+            .max_height(380.0)
             .show(ui, |ui| {
                 for (i, c) in COLS.iter().enumerate() {
                     // Keep at least one column.
@@ -459,37 +589,263 @@ impl App {
             self.config.history_columns = keys_of(&self.hist.shown);
             self.save_config();
         }
+        ui.separator();
+        ui.label(RichText::new("Header columns").strong())
+            .on_hover_text(
+                "Show a header's value: NAME for the response, req:NAME for the request",
+            );
+        let mut headers_changed = false;
+        let mut remove = None;
+        for (i, h) in self.hist.header_cols.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(h).monospace());
+                if ui
+                    .small_button("✕")
+                    .on_hover_text("Remove this column")
+                    .clicked()
+                {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            self.hist.header_cols.remove(i);
+            self.hist.header_widths.remove(i);
+            headers_changed = true;
+        }
+        if self.hist.header_cols.len() < MAX_HEADER_COLUMNS {
+            ui.horizontal(|ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.hist.header_input)
+                        .desired_width(150.0)
+                        .hint_text("X-Powered-By, req:Authorization"),
+                );
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("Add").clicked() || enter {
+                    match check_header_column(&self.hist.header_input) {
+                        Ok(h) if self.hist.header_cols.contains(&h) => {
+                            self.hist.header_error = Some(format!("{h} is shown already"));
+                        }
+                        Ok(h) => {
+                            self.hist.header_cols.push(h);
+                            self.hist.header_widths.push(HEADER_WIDTH);
+                            self.hist.header_input.clear();
+                            self.hist.header_error = None;
+                            headers_changed = true;
+                        }
+                        Err(e) => self.hist.header_error = Some(e),
+                    }
+                }
+            });
+            if let Some(e) = &self.hist.header_error {
+                ui.colored_label(super::RED, e);
+            }
+        }
+        if headers_changed {
+            self.config.history_header_columns = self.hist.header_cols.clone();
+            self.save_config();
+            self.history.headers = self.hist.header_cols.clone();
+            self.apply_filter();
+        }
     }
 
-    /// The row menu's copy, save, highlight and comment entries.
-    pub(super) fn history_row_menu(&mut self, ui: &mut egui::Ui, row: &pb::FlowSummary) {
-        let id = row.id;
-        if ui.button("Copy URL").clicked() {
-            self.hist.copy = Some(flow_url(&row.scheme, &row.host, row.port, &row.target));
+    /// A row click: plain selects one flow, Ctrl (Cmd) adds or removes it,
+    /// Shift selects the range from the last click.
+    pub(super) fn history_click(&mut self, id: i64, m: egui::Modifiers) {
+        let pos = |a: &App, id: i64| a.history.rows.iter().position(|r| r.id == id);
+        if m.shift
+            && let Some(anchor) = self.hist.anchor
+            && let (Some(a), Some(b)) = (pos(self, anchor), pos(self, id))
+        {
+            let (lo, hi) = (a.min(b), a.max(b));
+            self.hist.selection = self.history.rows.range(lo..=hi).map(|r| r.id).collect();
+        } else if m.command {
+            if self.hist.selection.is_empty()
+                && let Some(cur) = self.selected_flow
+            {
+                self.hist.selection.insert(cur);
+            }
+            if !self.hist.selection.remove(&id) {
+                self.hist.selection.insert(id);
+            }
+            self.hist.anchor = Some(id);
+        } else {
+            self.hist.selection = BTreeSet::from([id]);
+            self.hist.anchor = Some(id);
+        }
+        self.select_flow(id);
+    }
+
+    /// Whether a row shows as selected.
+    pub(super) fn history_is_selected(&self, id: i64) -> bool {
+        if self.hist.selection.len() > 1 {
+            self.hist.selection.contains(&id)
+        } else {
+            self.selected_flow == Some(id)
+        }
+    }
+
+    /// What a row's menu acts on: the selection when the row is in it and
+    /// it holds several flows (in list order), else the row.
+    fn history_menu_ids(&self, id: i64) -> Vec<i64> {
+        if self.hist.selection.len() > 1 && self.hist.selection.contains(&id) {
+            self.history
+                .rows
+                .iter()
+                .map(|r| r.id)
+                .filter(|i| self.hist.selection.contains(i))
+                .collect()
+        } else {
+            vec![id]
+        }
+    }
+
+    /// The menu of several selected flows. Returns false when the row's
+    /// own menu should show instead.
+    pub(super) fn history_bulk_menu(&mut self, ui: &mut egui::Ui, id: i64) -> bool {
+        let ids = self.history_menu_ids(id);
+        if ids.len() < 2 {
+            return false;
+        }
+        let n = ids.len();
+        ui.label(RichText::new(format!("{n} flows selected")).strong());
+        if ui.button(format!("Send {n} to Replay")).clicked() {
+            for &i in &ids {
+                self.backend.create_replay(i);
+            }
             ui.close();
         }
+        if ui.button(format!("Send {n} to Comparer")).clicked() {
+            for &i in &ids {
+                self.compare_from_flow(i);
+            }
+            ui.close();
+        }
+        ui.separator();
+        self.history_copy_items(ui, &ids, None);
+        ui.separator();
+        self.history_mark_items(ui, &ids, None, None);
+        ui.separator();
+        if ui.button("Clear selection").clicked() {
+            self.hist.selection.clear();
+            ui.close();
+        }
+        true
+    }
+
+    /// The copy entries for `ids`; `row` when it is one flow.
+    fn history_copy_items(
+        &mut self,
+        ui: &mut egui::Ui,
+        ids: &[i64],
+        row: Option<&pb::FlowSummary>,
+    ) {
+        let many = ids.len() > 1;
         if ui
-            .button("Copy as curl command (bash)")
-            .on_hover_text("Same method, URL, headers and body; Content-Length is left to curl")
+            .button(if many { "Copy URLs" } else { "Copy URL" })
             .clicked()
         {
-            self.backend.flow_export(id, FlowExport::Curl);
+            let urls: Vec<String> = ids
+                .iter()
+                .filter_map(|i| self.history.rows.iter().find(|r| r.id == *i))
+                .map(|r| flow_url(&r.scheme, &r.host, r.port, &r.target))
+                .collect();
+            self.hist.copy = Some(urls.join("\n"));
             ui.close();
         }
-        ui.menu_button("Copy raw", |ui| {
-            if ui.button("Request").clicked() {
-                self.backend.flow_export(id, FlowExport::CopyRequest);
-                ui.close();
-            }
-            let has_response = row.status.is_some();
-            if ui
-                .add_enabled(has_response, egui::Button::new("Response"))
-                .clicked()
-            {
-                self.backend.flow_export(id, FlowExport::CopyResponse);
+        let too_many = ids.len() > MAX_COPY_FLOWS;
+        let tip = if too_many {
+            format!("Copy at most {MAX_COPY_FLOWS} flows at a time")
+        } else {
+            "Same method, URL, headers and body; Content-Length is left to curl".into()
+        };
+        if ui
+            .add_enabled(!too_many, egui::Button::new("Copy as curl command (bash)"))
+            .on_hover_text(tip)
+            .on_disabled_hover_text(format!("Copy at most {MAX_COPY_FLOWS} flows at a time"))
+            .clicked()
+        {
+            self.backend.flow_copy(ids.to_vec(), CopyAs::Curl);
+            ui.close();
+        }
+        ui.add_enabled_ui(!too_many, |ui| {
+            ui.menu_button("Copy as", |ui| {
+                for (how, label) in [
+                    (CopyAs::Python, "Python requests"),
+                    (CopyAs::PowerShell, "PowerShell (7+)"),
+                    (CopyAs::Request, "Raw request"),
+                    (CopyAs::Response, "Raw response"),
+                ] {
+                    let ok =
+                        how != CopyAs::Response || many || row.is_some_and(|r| r.status.is_some());
+                    if ui.add_enabled(ok, egui::Button::new(label)).clicked() {
+                        self.backend.flow_copy(ids.to_vec(), how);
+                        ui.close();
+                    }
+                }
+            });
+        });
+    }
+
+    /// The highlight and comment entries for `ids`.
+    fn history_mark_items(
+        &mut self,
+        ui: &mut egui::Ui,
+        ids: &[i64],
+        highlight: Option<&str>,
+        comment: Option<&str>,
+    ) {
+        ui.menu_button("Highlight", |ui| {
+            ui.horizontal(|ui| {
+                if swatch(ui, None, highlight.is_none() && ids.len() == 1)
+                    .on_hover_text("none")
+                    .clicked()
+                {
+                    self.backend
+                        .mark_flows(ids.to_vec(), Some("none".into()), None);
+                    ui.close();
+                }
+                for h in HIGHLIGHTS {
+                    if swatch(ui, highlight_color(h), highlight == Some(h))
+                        .on_hover_text(h)
+                        .clicked()
+                    {
+                        self.backend.mark_flows(ids.to_vec(), Some(h.into()), None);
+                        ui.close();
+                    }
+                }
+            });
+            ui.separator();
+            ui.label("Custom colour");
+            egui::color_picker::color_picker_color32(
+                ui,
+                &mut self.hist.custom,
+                egui::color_picker::Alpha::Opaque,
+            );
+            let custom = hex(self.hist.custom);
+            if ui.button(format!("Use {custom}")).clicked() {
+                self.backend.mark_flows(ids.to_vec(), Some(custom), None);
                 ui.close();
             }
         });
+        let label = match (ids.len(), comment) {
+            (1, Some(_)) => "Edit comment…".to_string(),
+            (1, None) => "Add comment…".to_string(),
+            (n, _) => format!("Comment on {n} flows…"),
+        };
+        if ui.button(label).clicked() {
+            self.hist.comment = Some(CommentForm {
+                ids: ids.to_vec(),
+                text: comment.unwrap_or_default().to_string(),
+            });
+            ui.close();
+        }
+    }
+
+    /// The row menu's copy, save, filter, highlight and comment entries.
+    pub(super) fn history_row_menu(&mut self, ui: &mut egui::Ui, row: &pb::FlowSummary) {
+        let id = row.id;
+        self.history_copy_items(ui, &[id], Some(row));
         if ui
             .button("Save raw to file…")
             .on_hover_text("The bytes as captured: request, response or both")
@@ -504,52 +860,36 @@ impl App {
             });
             ui.close();
         }
-        ui.separator();
-        ui.menu_button("Highlight", |ui| {
-            let cur = row.highlight.as_deref();
-            ui.horizontal(|ui| {
-                if swatch(ui, None, cur.is_none())
-                    .on_hover_text("none")
+        ui.menu_button("Filter", |ui| {
+            let (host, path) = (host_clause(row), path_clause(row));
+            let host_name = match row.port {
+                80 | 443 | 0 => row.host.clone(),
+                p => format!("{}:{p}", row.host),
+            };
+            let items = [
+                (format!("Only {host_name}"), host.clone()),
+                (format!("Only {}", row.path), path.clone()),
+                (
+                    format!("Only {host_name}{}", row.path),
+                    format!("{host} AND {path}"),
+                ),
+                (format!("Hide {host_name}"), format!("NOT {host}")),
+                (format!("Hide {}", row.path), format!("NOT {path}")),
+            ];
+            for (label, clause) in items {
+                if ui
+                    .button(label)
+                    .on_hover_text(format!("Adds {clause} to the filter"))
                     .clicked()
                 {
-                    self.backend.mark_flows(vec![id], Some("none".into()), None);
+                    self.filter_input = and_filter(&self.filter_input, &clause);
+                    self.apply_filter();
                     ui.close();
                 }
-                for h in HIGHLIGHTS {
-                    if swatch(ui, highlight_color(h), cur == Some(h))
-                        .on_hover_text(h)
-                        .clicked()
-                    {
-                        self.backend.mark_flows(vec![id], Some(h.into()), None);
-                        ui.close();
-                    }
-                }
-            });
-            ui.separator();
-            ui.label("Custom colour");
-            egui::color_picker::color_picker_color32(
-                ui,
-                &mut self.hist.custom,
-                egui::color_picker::Alpha::Opaque,
-            );
-            let custom = hex(self.hist.custom);
-            if ui.button(format!("Use {custom}")).clicked() {
-                self.backend.mark_flows(vec![id], Some(custom), None);
-                ui.close();
             }
         });
-        let label = if row.comment.is_some() {
-            "Edit comment…"
-        } else {
-            "Add comment…"
-        };
-        if ui.button(label).clicked() {
-            self.hist.comment = Some(CommentForm {
-                id,
-                text: row.comment.clone().unwrap_or_default(),
-            });
-            ui.close();
-        }
+        ui.separator();
+        self.history_mark_items(ui, &[id], row.highlight.as_deref(), row.comment.as_deref());
     }
 
     pub(super) fn history_marked(
@@ -570,7 +910,10 @@ impl App {
             let mut done: Option<Option<String>> = None;
             let r = egui::Modal::new(egui::Id::unique("history-comment")).show(ctx, |ui| {
                 ui.set_width(440.0);
-                ui.heading(format!("Comment on #{}", form.id));
+                ui.heading(match form.ids.as_slice() {
+                    [id] => format!("Comment on #{id}"),
+                    ids => format!("Comment on {} flows", ids.len()),
+                });
                 let edit = ui.add(
                     egui::TextEdit::multiline(&mut form.text)
                         .desired_rows(4)
@@ -603,10 +946,10 @@ impl App {
                 done.get_or_insert(None);
             }
             if let Some(d) = done {
-                let id = form.id;
+                let ids = std::mem::take(&mut form.ids);
                 self.hist.comment = None;
                 if let Some(text) = d {
-                    self.backend.mark_flows(vec![id], None, Some(text));
+                    self.backend.mark_flows(ids, None, Some(text));
                 }
             }
         }
@@ -661,13 +1004,11 @@ impl App {
             if let Some(save) = done {
                 let SaveForm { id, part, path, .. } = self.hist.save.take().expect("open");
                 if save {
-                    self.backend.flow_export(
+                    self.backend.flow_save(
                         id,
-                        FlowExport::Save {
-                            path: PathBuf::from(path.trim()),
-                            request: part != SavePart::Response,
-                            response: part != SavePart::Request,
-                        },
+                        PathBuf::from(path.trim()),
+                        part != SavePart::Response,
+                        part != SavePart::Request,
                     );
                 }
             }
@@ -711,6 +1052,37 @@ mod tests {
         all.sort();
         all.dedup();
         assert_eq!(all.len(), COLS.len());
+    }
+
+    #[test]
+    fn header_columns_and_row_filters() {
+        assert_eq!(
+            check_header_column(" req:Authorization ").unwrap(),
+            "req:Authorization"
+        );
+        assert_eq!(check_header_column("X-Powered-By").unwrap(), "X-Powered-By");
+        assert!(check_header_column("body:x").is_err());
+        assert!(check_header_column("a b").is_err());
+        assert!(check_header_column("").is_err());
+        let f = pb::FlowSummary {
+            scheme: "http".into(),
+            host: "lab.test".into(),
+            port: 8080,
+            path: "/a \"b\"".into(),
+            ..Default::default()
+        };
+        assert_eq!(host_clause(&f), r#"(host:"lab.test" AND port=8080)"#);
+        assert_eq!(path_clause(&f), r#"path="/a \"b\"""#);
+        assert_eq!(and_filter(" ", "x"), "x");
+        assert_eq!(and_filter("a OR b", "x"), "(a OR b) AND x");
+        let ui = HistoryUi::new(&[], &["Server".into(), "bad name".into()]);
+        assert_eq!(ui.header_cols, ["Server"]);
+        let row = pb::FlowSummary {
+            headers: [("Server".to_string(), "nginx".to_string())].into(),
+            ..Default::default()
+        };
+        assert_eq!(ui.cell(&row, ColRef::Header(0)), "nginx");
+        assert_eq!(ui.visible().last(), Some(&ColRef::Header(0)));
     }
 
     #[test]

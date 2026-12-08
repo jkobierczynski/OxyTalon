@@ -332,6 +332,7 @@ pub fn flow_summary_to_pb(f: FlowSummary) -> pb::FlowSummary {
         set_cookies: f.set_cookies,
         highlight: f.highlight,
         comment: f.comment,
+        headers: f.headers.into_iter().collect(),
     }
 }
 

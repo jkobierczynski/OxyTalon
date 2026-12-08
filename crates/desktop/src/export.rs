@@ -80,33 +80,22 @@ fn printf_format(bytes: &[u8]) -> String {
     out
 }
 
-/// A bash command that sends the flow's request again with curl: the same
-/// method, URL, HTTP version, headers and body. curl sets `Content-Length`
-/// itself; `Host` is kept only when it differs from the URL's authority;
-/// `Proxy-Connection` is dropped.
-pub fn curl_command(w: &WholeFlow) -> String {
+/// The headers a client should send to repeat the flow's request, as
+/// (name, value, the whole line). `Content-Length` is left to the client;
+/// `Host` is kept only when it differs from the URL's authority;
+/// `Proxy-Connection` is dropped, and `Transfer-Encoding` when the body is
+/// sent de-chunked. HTTP/2 pseudo-headers are skipped.
+fn request_headers(w: &WholeFlow) -> Vec<(&[u8], &[u8], &[u8])> {
     let f = &w.flow;
-    let url = flow_url(&f.scheme, &f.host, f.port, &f.target);
     let host = authority(&f.scheme, &f.host, f.port);
-    let (head, raw_body) = (&w.request.0, &w.request.1);
-    let body: &[u8] = w.request_dechunked.as_deref().unwrap_or(raw_body);
-    let mut args: Vec<String> = vec!["curl --path-as-is -i -s -k".into()];
-    match f.http_version.as_str() {
-        "HTTP/2" => args[0].push_str(" --http2"),
-        "HTTP/1.0" => args[0].push_str(" --http1.0"),
-        _ => {}
-    }
-    if f.method.eq_ignore_ascii_case("HEAD") {
-        args[0].push_str(" --head");
-    } else {
-        args.push(format!("-X {}", sh_quote(f.method.as_bytes())));
-    }
+    let head = &w.request.0;
     let mut lines = head.split(|b| *b == b'\n');
     // An HTTP/1 head starts with the request line; an HTTP/2 one with
     // pseudo-headers, skipped below.
     if !head.starts_with(b":") {
         lines.next();
     }
+    let mut out = Vec::new();
     for line in lines {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.is_empty() {
@@ -118,9 +107,8 @@ pub fn curl_command(w: &WholeFlow) -> String {
         let Some(colon) = line.iter().position(|b| *b == b':') else {
             continue;
         };
-        let (name, value) = (&line[..colon], line[colon + 1..].trim_ascii());
+        let (name, value) = (line[..colon].trim_ascii(), line[colon + 1..].trim_ascii());
         let is = |n: &str| name.eq_ignore_ascii_case(n.as_bytes());
-        // Proxy-Connection only means something to a proxy.
         if is("content-length")
             || is("proxy-connection")
             || (is("host") && value.eq_ignore_ascii_case(host.as_bytes()))
@@ -128,6 +116,38 @@ pub fn curl_command(w: &WholeFlow) -> String {
         {
             continue;
         }
+        out.push((name, value, line));
+    }
+    out
+}
+
+/// The body to send: de-chunked when chunked framing was all decoding undid.
+fn request_body(w: &WholeFlow) -> &[u8] {
+    w.request_dechunked.as_deref().unwrap_or(&w.request.1)
+}
+
+fn url_of(w: &WholeFlow) -> String {
+    let f = &w.flow;
+    flow_url(&f.scheme, &f.host, f.port, &f.target)
+}
+
+/// A bash command that sends the flow's request again with curl: the same
+/// method, URL, HTTP version, headers (see [`request_headers`]) and body.
+pub fn curl_command(w: &WholeFlow) -> String {
+    let f = &w.flow;
+    let body = request_body(w);
+    let mut args: Vec<String> = vec!["curl --path-as-is -i -s -k".into()];
+    match f.http_version.as_str() {
+        "HTTP/2" => args[0].push_str(" --http2"),
+        "HTTP/1.0" => args[0].push_str(" --http1.0"),
+        _ => {}
+    }
+    if f.method.eq_ignore_ascii_case("HEAD") {
+        args[0].push_str(" --head");
+    } else {
+        args.push(format!("-X {}", sh_quote(f.method.as_bytes())));
+    }
+    for (_, _, line) in request_headers(w) {
         args.push(format!("-H {}", sh_quote(line)));
     }
     let piped = body.contains(&0);
@@ -136,13 +156,155 @@ pub fn curl_command(w: &WholeFlow) -> String {
     } else if !body.is_empty() {
         args.push(format!("--data-binary {}", sh_quote(body)));
     }
-    args.push(sh_quote(url.as_bytes()));
+    args.push(sh_quote(url_of(w).as_bytes()));
     let cmd = args.join(" \\\n    ");
     if piped {
         format!("printf {} | {cmd}", printf_format(body))
     } else {
         cmd
     }
+}
+
+/// A Python string literal (`'...'`) for text.
+fn py_str(s: &str) -> String {
+    let mut out = String::from("'");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// A Python bytes literal (`b'...'`), exact for any bytes.
+fn py_bytes(b: &[u8]) -> String {
+    let mut out = String::from("b'");
+    for &c in b {
+        match c {
+            b'\\' => out.push_str("\\\\"),
+            b'\'' => out.push_str("\\'"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x20..=0x7e => out.push(c as char),
+            _ => out.push_str(&format!("\\x{c:02x}")),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// The request headers with repeated ones joined (cookies with `; `).
+fn joined_headers(w: &WholeFlow) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (name, value, _) in request_headers(w) {
+        let name = String::from_utf8_lossy(name).into_owned();
+        let value = String::from_utf8_lossy(value).into_owned();
+        match out.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+            Some((n, v)) => {
+                v.push_str(if n.eq_ignore_ascii_case("cookie") {
+                    "; "
+                } else {
+                    ", "
+                });
+                v.push_str(&value);
+            }
+            None => out.push((name, value)),
+        }
+    }
+    out
+}
+
+/// A Python script that sends the flow's request again with `requests`
+/// (which speaks HTTP/1.1 only; repeated headers are joined).
+pub fn python_requests(w: &WholeFlow) -> String {
+    let f = &w.flow;
+    let body = request_body(w);
+    let mut out = String::from("import requests\n\n");
+    if f.http_version == "HTTP/2" {
+        out.push_str("# Captured over HTTP/2; requests sends HTTP/1.1.\n");
+    }
+    out.push_str(&format!("url = {}\n", py_str(&url_of(w))));
+    out.push_str("headers = {\n");
+    for (name, value) in joined_headers(w) {
+        out.push_str(&format!("    {}: {},\n", py_str(&name), py_str(&value)));
+    }
+    out.push_str("}\n");
+    let data = if body.is_empty() {
+        ""
+    } else {
+        out.push_str(&format!("data = {}\n", py_bytes(body)));
+        ", data=data"
+    };
+    out.push_str(&format!(
+        "\nr = requests.request({}, url, headers=headers{data}, verify=False, \
+         allow_redirects=False)\nprint(r.status_code)\nprint(r.text)\n",
+        py_str(&f.method)
+    ));
+    out
+}
+
+/// A PowerShell string literal (`'...'`).
+fn ps_str(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// A PowerShell 7 script that sends the flow's request again with
+/// `Invoke-WebRequest`. `User-Agent` and `Content-Type` go in their own
+/// parameters; a body that is not plain ASCII text is sent as bytes.
+pub fn powershell(w: &WholeFlow) -> String {
+    let f = &w.flow;
+    let body = request_body(w);
+    let mut out = String::new();
+    let mut params = vec![
+        format!("-Uri {}", ps_str(&url_of(w))),
+        format!("-Method {}", ps_str(&f.method)),
+    ];
+    let mut headers = Vec::new();
+    for (name, value) in joined_headers(w) {
+        if name.eq_ignore_ascii_case("user-agent") {
+            params.push(format!("-UserAgent {}", ps_str(&value)));
+        } else if name.eq_ignore_ascii_case("content-type") {
+            params.push(format!("-ContentType {}", ps_str(&value)));
+        } else {
+            headers.push(format!("    {} = {}", ps_str(&name), ps_str(&value)));
+        }
+    }
+    if !headers.is_empty() {
+        out.push_str(&format!("$headers = @{{\n{}\n}}\n", headers.join("\n")));
+        params.push("-Headers $headers".into());
+    }
+    if !body.is_empty() {
+        let text = body
+            .iter()
+            .all(|b| (0x20..=0x7e).contains(b) || matches!(b, b'\n' | b'\t'));
+        if text {
+            let t = String::from_utf8_lossy(body);
+            out.push_str(&format!("$body = {}\n", ps_str(&t)));
+        } else {
+            let bytes: Vec<String> = body.iter().map(|b| format!("0x{b:02x}")).collect();
+            out.push_str(&format!("$body = [byte[]]@({})\n", bytes.join(",")));
+        }
+        params.push("-Body $body".into());
+    }
+    if f.http_version == "HTTP/2" {
+        params.push("-HttpVersion 2.0".into());
+    }
+    params.extend([
+        "-SkipCertificateCheck".to_string(),
+        "-SkipHeaderValidation".to_string(),
+        "-SkipHttpErrorCheck".to_string(),
+        "-MaximumRedirection 0".to_string(),
+    ]);
+    out.push_str(&format!("Invoke-WebRequest {}", params.join(" `\n    ")));
+    out
 }
 
 #[cfg(test)]
@@ -214,6 +376,52 @@ mod tests {
              -H 'Content-Type: application/json' \\\n    -H 'Cookie: s=1' \\\n    \
              --data-binary '{\"a\":\"b\"}' \\\n    $'https://lab.test:8443/api/x?a=1&b=\\'2\\''"
         );
+    }
+
+    #[test]
+    fn python_and_powershell_repeat_the_request() {
+        let w = whole(
+            "HTTP/1.1",
+            "POST /api/x HTTP/1.1\r\nHost: lab.test:8443\r\nUser-Agent: t/1\r\n\
+             Content-Type: application/json\r\nCookie: a=1\r\nCookie: b=2\r\n\
+             X-Q: it's\r\n\r\n",
+            b"{\"a\":\"\xff\"}",
+            None,
+        );
+        let py = python_requests(&w);
+        assert!(
+            py.contains(r"url = 'https://lab.test:8443/api/x?a=1&b=\'2\''"),
+            "{py}"
+        );
+        assert!(py.contains("    'Cookie': 'a=1; b=2',"), "{py}");
+        assert!(py.contains(r"    'X-Q': 'it\'s',"), "{py}");
+        assert!(py.contains(r#"data = b'{"a":"\xff"}'"#), "{py}");
+        assert!(
+            py.contains("requests.request('POST', url, headers=headers, data=data, verify=False"),
+            "{py}"
+        );
+        assert!(!py.contains("Host"), "{py}");
+
+        let ps = powershell(&w);
+        assert!(ps.contains("-UserAgent 't/1'"), "{ps}");
+        assert!(ps.contains("-ContentType 'application/json'"), "{ps}");
+        assert!(ps.contains("    'X-Q' = 'it''s'"), "{ps}");
+        assert!(ps.contains("$body = [byte[]]@(0x7b,"), "{ps}");
+        assert!(
+            ps.contains("-Uri 'https://lab.test:8443/api/x?a=1&b=''2'''"),
+            "{ps}"
+        );
+        assert!(!ps.contains("'User-Agent'"), "{ps}");
+
+        let w = whole("HTTP/2", ":method: GET\r\n:path: /\r\n\r\n", b"", None);
+        let ps = powershell(&w);
+        assert!(
+            ps.contains("-HttpVersion 2.0") && !ps.contains("$headers"),
+            "{ps}"
+        );
+        assert!(!python_requests(&w).contains("data="));
+        let w = whole("HTTP/1.1", "POST / HTTP/1.1\r\n\r\n", b"a=1&b=2", None);
+        assert!(powershell(&w).contains("$body = 'a=1&b=2'"));
     }
 
     #[test]
