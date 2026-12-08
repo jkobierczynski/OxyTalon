@@ -465,6 +465,10 @@ pub(super) struct HistoryUi {
     pub header_widths: Vec<f32>,
     header_input: String,
     header_error: Option<String>,
+    /// A header column to remove at the start of the next frame: the menu
+    /// is drawn while the table walks its columns, so removing one there
+    /// would leave the table indexing a column that is gone.
+    remove_header: Option<usize>,
     /// Rows selected together (Ctrl+click, Shift+click); the bulk menu
     /// acts on them when there are several.
     pub selection: BTreeSet<i64>,
@@ -497,6 +501,7 @@ impl HistoryUi {
             header_cols,
             header_input: String::new(),
             header_error: None,
+            remove_header: None,
             selection: BTreeSet::new(),
             anchor: None,
             custom: Color32::from_rgb(120, 90, 200),
@@ -535,6 +540,19 @@ impl HistoryUi {
         match c {
             ColRef::Builtin(i) => COLS[i].title.to_string(),
             ColRef::Header(i) => self.header_cols[i].clone(),
+        }
+    }
+
+    /// Remove the header column the menu asked to remove, if any; `true`
+    /// when one was removed.
+    pub fn take_header_removal(&mut self) -> bool {
+        match self.remove_header.take() {
+            Some(i) if i < self.header_cols.len() => {
+                self.header_cols.remove(i);
+                self.header_widths.remove(i);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -614,10 +632,9 @@ impl App {
                 }
             });
         }
-        if let Some(i) = remove {
-            self.hist.header_cols.remove(i);
-            self.hist.header_widths.remove(i);
-            headers_changed = true;
+        if remove.is_some() {
+            // Applied by `history_header_removal` before the next frame's table.
+            self.hist.remove_header = remove;
         }
         if self.hist.header_cols.len() < MAX_HEADER_COLUMNS {
             ui.horizontal(|ui| {
@@ -650,11 +667,23 @@ impl App {
             }
         }
         if headers_changed {
-            self.config.history_header_columns = self.hist.header_cols.clone();
-            self.save_config();
-            self.history.headers = self.hist.header_cols.clone();
-            self.apply_filter();
+            self.header_columns_changed();
         }
+    }
+
+    /// Apply a header column removal asked for in the column menu. Called
+    /// before the table takes its columns for the frame.
+    pub(super) fn history_header_removal(&mut self) {
+        if self.hist.take_header_removal() {
+            self.header_columns_changed();
+        }
+    }
+
+    fn header_columns_changed(&mut self) {
+        self.config.history_header_columns = self.hist.header_cols.clone();
+        self.save_config();
+        self.history.headers = self.hist.header_cols.clone();
+        self.apply_filter();
     }
 
     /// A row click: plain selects one flow, Ctrl (Cmd) adds or removes it,
@@ -1060,6 +1089,26 @@ mod tests {
         all.sort();
         all.dedup();
         assert_eq!(all.len(), COLS.len());
+    }
+
+    #[test]
+    fn a_header_column_is_removed_between_frames() {
+        let mut ui = HistoryUi::new(&[], &["Server".into(), "X-Powered-By".into()]);
+        let before = ui.visible();
+        // The menu only asks; the columns are untouched while the table
+        // still walks this frame's list.
+        ui.remove_header = Some(0);
+        for &c in &before {
+            let _ = (ui.width(c), ui.title(c));
+        }
+        assert!(ui.take_header_removal());
+        assert_eq!(ui.header_cols, ["X-Powered-By"]);
+        assert_eq!(ui.header_widths.len(), 1);
+        assert_eq!(ui.visible().last(), Some(&ColRef::Header(0)));
+        assert!(!ui.take_header_removal(), "applied once");
+        // A stale index is ignored.
+        ui.remove_header = Some(5);
+        assert!(!ui.take_header_removal());
     }
 
     #[test]

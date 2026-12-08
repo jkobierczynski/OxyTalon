@@ -2353,6 +2353,7 @@ impl App {
 
     fn flow_table(&mut self, ui: &mut egui::Ui) {
         use history::{COLS, ColRef};
+        self.history_header_removal();
         let cols: Vec<ColRef> = self.hist.visible();
         let (header, head_resp) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H + 4.0), Sense::click());
