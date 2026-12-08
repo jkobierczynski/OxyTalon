@@ -1,0 +1,197 @@
+//! `oxytalon workflow ...` end to end: the test serves an engine on the
+//! project socket and drives the real binary. A workflow is checked, saved,
+//! listed and run against a local origin whose admin page leaks a debug
+//! banner; it raises a finding stored with source `workflow`.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use oxytalon_core::{Engine, SystemScopeSource};
+use oxytalon_model::scope::SystemScope;
+use oxytalon_model::{Origin, Scope};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn oxy(project: &Path, args: &[&str]) -> (i32, serde_json::Value) {
+    let out = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+        .arg("--project")
+        .arg(project)
+        .arg("--no-start")
+        .args(args)
+        .env("OXYTALON_LOG", "warn")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run oxytalon");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let json = serde_json::from_str(stdout.lines().last().unwrap_or("null")).unwrap_or_else(|e| {
+        panic!(
+            "{args:?}: not JSON ({e}): {stdout}\nstderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (out.status.code().unwrap_or(-1), json)
+}
+
+/// `/admin` answers with a debug banner; everything else with a plain page.
+async fn origin() -> u16 {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&got).into_owned();
+                let body = if head.starts_with("GET /admin ") {
+                    "<html>DEBUG MODE build=4.2.1</html>"
+                } else {
+                    "<html>hello</html>"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    port
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f).await.unwrap()
+}
+
+const WORKFLOW: &str = r#"{
+  "name": "debug-banner",
+  "description": "Look for a debug banner on a path",
+  "max_sends": 1,
+  "params": {"path": "/"},
+  "steps": [
+    {"op": "send", "request": "GET {{path}} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "into": "page"},
+    {"op": "extract", "from": "page", "regex": "build=([0-9.]+)", "part": "body", "into": "build"},
+    {"op": "finding", "if": {"var": "build", "exists": true},
+     "check": "banner", "title": "Debug mode on {{path}}", "severity": "medium",
+     "evidence": "build={{build}}"},
+    {"op": "log", "message": "status {{page.status}}"}
+  ]
+}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflows_from_the_cli() {
+    // Short: Unix socket paths are limited to about 100 bytes.
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let port = origin().await;
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    let server = tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+    for _ in 0..250 {
+        if oxytalon_api::connect(&p).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let file = dir.path().join("wf.json");
+    std::fs::write(&file, WORKFLOW).unwrap();
+    let bad = dir.path().join("bad.json");
+    std::fs::write(
+        &bad,
+        r#"{"name":"bad","steps":[{"op":"set","var":"a","value":"{{nope}}"}]}"#,
+    )
+    .unwrap();
+    let url = format!("http://127.0.0.1:{port}");
+    let (file, bad) = (
+        file.to_str().unwrap().to_string(),
+        bad.to_str().unwrap().to_string(),
+    );
+    blocking(move || {
+        let ok = |args: &[&str]| {
+            let mut all = vec!["--json"];
+            all.extend_from_slice(args);
+            let (code, v) = oxy(&p, &all);
+            assert_eq!(code, 0, "{args:?}: {v}");
+            v["data"].clone()
+        };
+
+        let v = ok(&["workflow", "check", &file]);
+        assert_eq!(v["sends"], true, "{v}");
+        let (code, v) = oxy(&p, &["--json", "workflow", "check", &bad]);
+        assert_ne!(code, 0);
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("step 1: unknown variable \"nope\""),
+            "{v}"
+        );
+
+        ok(&["workflow", "save", &file]);
+        let list = ok(&["workflow", "list"]);
+        assert_eq!(list[0]["name"], "debug-banner", "{list}");
+        let shown = ok(&["workflow", "show", "debug-banner"]);
+        assert_eq!(shown["definition"]["max_sends"], 1, "{shown}");
+
+        // The plain page: a send, no finding.
+        let r = ok(&["workflow", "run", "debug-banner", "--url", &url]);
+        assert_eq!(r["report"]["status"]["state"], "completed", "{r}");
+        assert_eq!(r["report"]["sends"][0]["status"], 200, "{r}");
+        assert_eq!(r["findings"].as_array().unwrap().len(), 0, "{r}");
+        assert_eq!(r["report"]["log"][0], "#4: status 200", "{r}");
+
+        // The admin page, through a parameter: a finding.
+        let r = ok(&[
+            "workflow",
+            "run",
+            "debug-banner",
+            "--url",
+            &url,
+            "--var",
+            "path=/admin",
+        ]);
+        assert_eq!(r["findings"][0]["check_id"], "workflow/debug-banner/banner", "{r}");
+        let f = ok(&["findings", "list", "--source", "workflow"]);
+        let f = f["findings"].as_array().or(f.as_array()).unwrap().clone();
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0]["title"], "Debug mode on /admin");
+
+        // Unknown parameters fail the run, nothing is sent.
+        let r = ok(&[
+            "workflow", "run", "debug-banner", "--url", &url, "--var", "nope=1",
+        ]);
+        assert_eq!(r["report"]["status"]["state"], "failed", "{r}");
+        assert_eq!(r["report"]["sends"].as_array().unwrap().len(), 0);
+
+        ok(&["workflow", "rm", "debug-banner"]);
+        let (code, _) = oxy(&p, &["--json", "workflow", "show", "debug-banner"]);
+        assert_ne!(code, 0);
+    })
+    .await;
+
+    server.abort();
+}

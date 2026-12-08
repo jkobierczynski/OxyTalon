@@ -134,8 +134,8 @@ pub struct Report {
     pub sends: Vec<SendRecord>,
     pub findings: Vec<RaisedFinding>,
     pub log: Vec<String>,
-    /// What an `output` step set last.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// What an `output` step set last (serialized as text, lossy).
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "lossy_opt")]
     pub output: Option<Vec<u8>>,
     /// The variables at the end, as text (lossy), cut to 256 bytes each.
     pub vars: BTreeMap<String, String>,
@@ -657,6 +657,13 @@ fn cookie(m: &Message<'_>, name: &str) -> Option<String> {
             })
         })
     })
+}
+
+fn lossy_opt<S: serde::Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(b) => s.serialize_some(&lossy(b)),
+        None => s.serialize_none(),
+    }
 }
 
 fn lossy(v: &[u8]) -> String {
