@@ -17,6 +17,9 @@ pub mod params;
 pub mod probes;
 pub mod session;
 
+#[cfg(test)]
+pub(crate) mod oob_testkit;
+
 /// Every built-in active rule.
 pub fn all() -> Vec<Box<dyn ActiveRule>> {
     let mut rules: Vec<Box<dyn ActiveRule>> = vec![
@@ -87,6 +90,10 @@ pub fn all() -> Vec<Box<dyn ActiveRule>> {
         Box::new(session::jwt::JwtWeaknesses),
         Box::new(session::host_header::HostHeaderInjection),
         Box::new(session::graphql::GraphqlMisconfiguration),
+        Box::new(injection::log4shell::Log4Shell),
+        Box::new(injection::text4shell::Text4Shell),
+        Box::new(session::httpoxy::HttPoxy),
+        Box::new(session::oob_xss::OutOfBandXss),
     ]);
     // --- end ZAP active rule ports ---
     rules
