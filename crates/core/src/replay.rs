@@ -945,7 +945,7 @@ mod tests {
         let s = engine
             .create_replay_session(
                 &me(),
-                Some("chain".into()),
+                Some("chain"),
                 ReplaySource::Raw {
                     url: format!("http://127.0.0.1:{port}"),
                     request: b"GET /start HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: a=1\r\n\r\n"
