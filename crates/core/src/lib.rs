@@ -39,6 +39,7 @@ pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};
 pub use oxytalon_http::DecodeInfo;
 pub use oxytalon_scan::report::Format as ReportFormat;
 pub use oxytalon_store::ReindexProgress;
+pub use oxytalon_store::{COMMENT_MAX, FlowMark, MARK_MAX, flow_highlight};
 pub use oxytalon_store::{
     COMMENT_MAX, FlowMark, MARK_MAX, MAX_HEADER_COLUMNS, check_header_names, flow_highlight,
 };
