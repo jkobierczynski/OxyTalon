@@ -505,6 +505,71 @@ impl<'a> Differential<'a> {
     }
 }
 
+/// Run a param-scoped out-of-band (OAST) check at the current insertion point.
+///
+/// Registers one callback probe, sends every payload `build` makes from it
+/// (raw, unescaped, so template/JNDI syntax reaches the sink), and then either
+/// reports `alert` immediately when a callback is already in, or hands the probe
+/// to the engine's end-of-scan sweep for a late one. Does nothing when the
+/// project has no OAST configured. The finding names the insertion point and
+/// carries the payload that was sent.
+pub(crate) async fn param_oob_check(
+    cx: &crate::rule::Cx<'_>,
+    alert: &'static crate::rule::AlertDef,
+    build: impl Fn(&crate::oast::OastProbe) -> Vec<String>,
+    note: &str,
+) {
+    let Some(oast) = cx.oast() else {
+        return;
+    };
+    if cx.stopped() {
+        return;
+    }
+    let Ok(probe) = oast.register().await else {
+        return;
+    };
+    let label = cx.point().label();
+    let payloads = build(&probe);
+    let mut last = None;
+    for payload in &payloads {
+        if cx.stopped() {
+            return;
+        }
+        if let Ok(resp) = cx.send_payload_raw(payload).await {
+            last = Some((resp, payload.clone()));
+        }
+    }
+    let Some((resp, payload)) = last else {
+        return;
+    };
+    let finding = |extra: &str| {
+        let info = if extra.is_empty() {
+            note.to_string()
+        } else {
+            format!("{note} {extra}")
+        };
+        alert
+            .raise(Some(label.clone()), probe.url.clone())
+            .payload(payload.clone())
+            .other_info(info)
+    };
+    match oast.poll(&probe).await {
+        Ok(hits) if !hits.is_empty() => {
+            let kinds = kinds_note(&hits);
+            cx.report(finding(&kinds), &resp);
+        }
+        _ => cx.watch_oast(probe.clone(), finding(""), &resp),
+    }
+}
+
+/// A short note of the protocols a set of callbacks arrived over.
+pub(crate) fn kinds_note(hits: &[crate::oast::OastHit]) -> String {
+    let mut kinds: Vec<&str> = hits.iter().map(|h| h.kind.as_str()).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    format!("Out-of-band callback received ({}).", kinds.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

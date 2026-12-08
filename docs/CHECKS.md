@@ -167,6 +167,10 @@ The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBet
 | `active/jwt` | 40036 | 347 | 0 | misconfiguration | high, medium, high | yes | Finds a JSON Web Token in the request, cracks an HS256 signature offline against a common-secret list, then forges tokens (flipped signature, stripped signature, alg:none, past-expiry, kid path traversal) and reports each the server accepts in place of the real token. Intrusive. |
 | `active/host-header` | 100010 | 644 | 0 | misconfiguration | medium | no | Resends the page with a made-up .invalid host in X-Forwarded-Host and other forwarding headers, a Forwarded header, an absolute-URI request line and a second Host header, and reports the made-up host coming back as the host of a URL the page builds (reflected host-header injection). Out-of-band routing-SSRF and password-reset poisoning are out of scope. |
 | `active/graphql` | 100012 | 200 | 13 | misconfiguration | low | no | On a GraphQL endpoint, sends read-only __typename/__schema probes and reports introspection enabled, field "Did you mean" suggestions, array and alias batching, and queries accepted over GET or a simple (form/text) POST a browser can forge cross-site. |
+| `active/log4shell` | 40043 | 117 | 20 | injection | high | no | Out-of-band: injects a Log4j JNDI lookup (`${jndi:ldap://host/…}`, a dns variant and a lower-case-obfuscated one) whose host is a unique callback target into each insertion point; a callback (DNS/LDAP lookup) means a vulnerable Log4j logged and expanded it (CVE-2021-44228). Needs OAST configured; a late callback is caught by the end-of-scan sweep. |
+| `active/text4shell` | 40047 | 1336 | 20 | injection | high | no | Out-of-band: injects Apache Commons Text `${url:…}` and `${dns:…}` interpolators pointing at a unique callback host into each insertion point; a callback means a vulnerable Commons Text expanded it (CVE-2022-42889). Needs OAST configured. |
+| `active/httpoxy` | 10107 | 441 | 20 | misconfiguration | high | no | Out-of-band, page-scoped: resends the request with a `Proxy:` header pointing at a unique callback host; a callback means the application used it as its outbound HTTP proxy (the CGI HTTP_PROXY collision, httpoxy / CVE-2016-5385). Needs OAST configured. |
+| `active/oob-xss` | 40031 | 79 | 8 | xss | high | yes | Out-of-band: injects a marker that loads a script/image from a unique callback host into each insertion point; a callback means the markup was later rendered in a browser (stored/blind cross-site scripting). Needs OAST configured; the callback usually arrives after the scan, via the end-of-scan sweep. Intrusive (the payload is stored). |
 
 ## ZAP active rules not ported
 
@@ -175,16 +179,12 @@ The rules are ports of ZAP's active scan rules (the `ascanrules`, `ascanrulesBet
 | 20012 (CsrfTokenScanRule) | ascanrulesBeta | Anti-CSRF token checks need form/session handling the active engine does not have yet. |
 | 40044 (ExponentialEntityExpansionScanRule) | ascanrules | Denial-of-service (billion-laughs entity expansion); out of scope, OxyTalon does not send DoS payloads. |
 | 20015 (HeartBleedActiveScanRule) | ascanrules | Needs a raw TLS heartbeat exchange below the HTTP connector; out of scope. |
-| 10107 (HttPoxyScanRule) | ascanrulesBeta | httpoxy needs an out-of-band (OAST) listener; out of scope. |
 | 10106 (HttpOnlySiteScanRule) | ascanrules | Probes the site over plain HTTP by switching scheme; needs a scheme-switching probe the active engine interface does not offer yet. |
 | 10047 (HttpsAsHttpScanRule) | ascanrules | Same scheme-switch requirement as HttpOnlySite (10106). |
 | 30003 (IntegerOverflowScanRule) | ascanrulesBeta | C/C++ integer overflow via crafted values; not ported yet. |
-| 40043 (Log4ShellScanRule) | ascanrules | Log4Shell JNDI callback needs an out-of-band (OAST) listener; out of scope. |
-| 40031 (OutOfBandXssScanRule) | ascanrulesBeta | Out-of-band XSS needs an OAST listener; out of scope. |
 | 40025 (ProxyDisclosureScanRule) | ascanrulesBeta | Forward/reverse proxy disclosure via TRACE and Max-Forwards; not ported yet. |
 | 40048 (React2ShellScanRule) | ascanrules | Newer React/Next SSR RCE rule; not ported yet. |
 | 40013 (SessionFixationScanRule) | ascanrulesBeta | Needs a logged-in scan session (login configuration) the active engine lacks. |
 | 43 (SourceCodeDisclosureFileInclusionScanRule) | ascanrulesBeta | Source disclosure via local file inclusion; not ported yet. |
-| 40047 (Text4ShellScanRule) | ascanrulesBeta | Text4Shell needs an out-of-band (OAST) listener; out of scope. |
 | 40023 (UsernameEnumerationScanRule) | ascanrulesBeta | Needs a login form and a known/unknown user pair (auth configuration) the active engine lacks. |
 | 90030 (WSDLFilePassiveScanRule) | soap | Passive WSDL file disclosure rule, outside the active-scan scope ported here. |
