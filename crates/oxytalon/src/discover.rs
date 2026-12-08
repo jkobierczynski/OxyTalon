@@ -176,6 +176,15 @@ fn human_job(j: &pb::Job) -> String {
         if let Some(why) = s["stopped"].as_str() {
             text += &format!("\nstopped  {why}");
         }
+        if let Some(dirs) = s["catch_all"].as_array()
+            && !dirs.is_empty()
+        {
+            let dirs: Vec<&str> = dirs.iter().filter_map(|d| d.as_str()).collect();
+            text += &format!(
+                "\nleft     {} (answers everything alike: catch-all)",
+                dirs.join(", ")
+            );
+        }
     }
     text
 }

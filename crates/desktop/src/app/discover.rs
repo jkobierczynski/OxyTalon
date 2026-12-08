@@ -679,6 +679,18 @@ impl App {
         if let Some(why) = s["stopped"].as_str() {
             ui.label(RichText::new(format!("Stopped early: {why}")).color(AMBER));
         }
+        if let Some(dirs) = s["catch_all"].as_array()
+            && !dirs.is_empty()
+        {
+            let dirs: Vec<&str> = dirs.iter().filter_map(|d| d.as_str()).collect();
+            ui.label(
+                RichText::new(format!(
+                    "Left as catch-all (every name answered alike): {}",
+                    dirs.join(", ")
+                ))
+                .color(AMBER),
+            );
+        }
         if let Some(m) = &j.message {
             ui.label(RichText::new(m).color(AMBER));
         }

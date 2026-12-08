@@ -437,3 +437,57 @@ fn name_classes() {
         assert_eq!(class_of(&name_of_class(c, "abcd", "ef")), c, "{c}");
     }
 }
+
+#[test]
+fn follow_ups_come_before_the_wordlist() {
+    let many: Vec<String> = (0..500).map(|i| format!("word{i}")).collect();
+    let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+    let mut o = words(&refs);
+    o.lists = vec![List::Backups];
+    o.routes = true;
+    o.max_requests = 120;
+    let mut d = Discovery::new(&[Url::parse("http://lab.test/index.php").unwrap()], o);
+    let site = |u: &Url| match u.target().as_str() {
+        "/index.php" => page(200, "text/html", "<script>fetch('/api/hidden')</script>"),
+        "/index.php.bak" => page(200, "application/octet-stream", "<?php old"),
+        "/api/hidden" => page(200, "application/json", "{}"),
+        _ => page(404, "text/plain", "nope"),
+    };
+    run(&mut d, site);
+    let f = found(&d);
+    assert!(
+        f.contains(&("/index.php.bak".into(), "found".into())),
+        "{f:?}"
+    );
+    assert!(f.contains(&("/api/hidden".into(), "found".into())), "{f:?}");
+    assert!(
+        d.report().stopped.is_some(),
+        "the budget ran out before the wordlist did"
+    );
+}
+
+#[test]
+fn query_only_names_are_skipped() {
+    let mut d = Discovery::new(&[base()], words(&["?wsdl", "#top"]));
+    let sent = run(&mut d, |_| page(404, "text/plain", ""));
+    assert!(sent.iter().all(|r| r.url.query.is_empty()), "{sent:?}");
+}
+
+#[test]
+fn catch_all_directories_are_left() {
+    let many: Vec<String> = (0..400).map(|i| format!("w{i}")).collect();
+    let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+    let mut o = words(&refs);
+    o.extensions = Vec::new();
+    let mut d = Discovery::new(&[Url::parse("http://lab.test/app/").unwrap()], o);
+    let sent = run(&mut d, |u: &Url| {
+        page(
+            200,
+            "text/html",
+            &format!("<h1>App</h1><p>{} is not here</p>", u.path),
+        )
+    });
+    assert!(d.hits().is_empty());
+    assert_eq!(d.report().catch_all, ["http://lab.test/app/"]);
+    assert!(sent.len() < CATCH_ALL + 20, "{}", sent.len());
+}

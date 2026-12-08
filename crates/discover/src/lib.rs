@@ -62,6 +62,9 @@ pub const PARAM_BATCH: usize = 40;
 const PARAM_REQUESTS: usize = 80;
 /// Routes taken from responses, in all.
 pub const MAX_ROUTES: usize = 1_000;
+/// Not-found lookalikes in a directory, with nothing found there, after
+/// which the directory is taken for a catch-all and left.
+pub const CATCH_ALL: usize = 200;
 /// Times a throttled (429/503) request is tried again.
 const RETRIES: u8 = 3;
 
@@ -229,6 +232,8 @@ pub struct Report {
     pub params: usize,
     pub throttled: usize,
     pub excluded: usize,
+    /// Directories left after [`CATCH_ALL`] not-found lookalikes and no hit.
+    pub catch_all: Vec<String>,
     pub queued: usize,
     /// Why it stopped early, if it did.
     pub stopped: Option<String>,
@@ -291,7 +296,17 @@ struct ParamJob {
 pub struct Discovery {
     opts: Options,
     masker: Masker,
+    /// Wordlist requests, in order.
     queue: VecDeque<Queued>,
+    /// Follow-ups of what was found (backups, routes): before the queue.
+    urgent: VecDeque<Queued>,
+    /// Requests to send next: throttled ones again, a candidate held for
+    /// its fingerprint.
+    retry: VecDeque<Queued>,
+    /// While set, [`Self::push`] queues as urgent.
+    urgent_mode: bool,
+    /// Parameter requests and the queue take turns.
+    param_turn: bool,
     in_flight: HashMap<u64, Queued>,
     next_id: u64,
     rng: u64,
@@ -299,6 +314,10 @@ pub struct Discovery {
     dirs: HashSet<String>,
     fingerprints: HashMap<(String, String), Option<Fingerprint>>,
     fingerprinting: HashSet<(String, String)>,
+    /// Per directory: not-found lookalikes and hits.
+    dir_stats: HashMap<String, (usize, usize)>,
+    /// Directories left as catch-alls.
+    abandoned: HashSet<String>,
     params: Vec<ParamJob>,
     param_urls: HashSet<String>,
     hits: Vec<Hit>,
@@ -411,6 +430,10 @@ impl Discovery {
             masker: Masker::new(true, &[], &[]).expect("the built-in masks compile"),
             opts,
             queue: VecDeque::new(),
+            urgent: VecDeque::new(),
+            retry: VecDeque::new(),
+            urgent_mode: false,
+            param_turn: false,
             in_flight: HashMap::new(),
             next_id: 1,
             rng,
@@ -418,6 +441,8 @@ impl Discovery {
             dirs: HashSet::new(),
             fingerprints: HashMap::new(),
             fingerprinting: HashSet::new(),
+            dir_stats: HashMap::new(),
+            abandoned: HashSet::new(),
             params: Vec::new(),
             param_urls: HashSet::new(),
             hits: Vec::new(),
@@ -486,7 +511,7 @@ impl Discovery {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.queue.push_back(Queued {
+        let q = Queued {
             req: Request {
                 id,
                 url,
@@ -496,7 +521,12 @@ impl Discovery {
             },
             purpose,
             retries: 0,
-        });
+        };
+        if self.urgent_mode {
+            self.urgent.push_back(q);
+        } else {
+            self.queue.push_back(q);
+        }
         true
     }
 
@@ -504,6 +534,9 @@ impl Discovery {
     /// fingerprint of its own directory: `a/b.php` from `/` is a `.php`
     /// name in `/a/`.
     fn probe(&mut self, dir: &Url, name: &str, kind: Kind, depth: u32) {
+        if name.starts_with(['?', '#']) {
+            return;
+        }
         let Some(url) = dir.resolve(&name.replace(' ', "%20")) else {
             return;
         };
@@ -615,9 +648,25 @@ impl Discovery {
                 self.stopped = true;
                 return Step::Done;
             }
-            let Some(q) = self.queue.pop_front().or_else(|| self.next_param()) else {
+            let next = match self.retry.pop_front().or_else(|| self.urgent.pop_front()) {
+                Some(q) => Some(q),
+                None => {
+                    self.param_turn = !self.param_turn;
+                    if self.param_turn {
+                        self.next_param().or_else(|| self.queue.pop_front())
+                    } else {
+                        self.queue.pop_front().or_else(|| self.next_param())
+                    }
+                }
+            };
+            let Some(q) = next else {
                 return Step::Done;
             };
+            if let Purpose::Probe { dir, .. } = &q.purpose
+                && self.abandoned.contains(dir)
+            {
+                continue;
+            }
             // Learn what "not found" looks like before the first candidate
             // of a kind in a directory.
             if let Purpose::Probe { dir, class, .. } = &q.purpose {
@@ -635,7 +684,7 @@ impl Discovery {
                         let (w1, w2) = (self.random(12), self.random(8));
                         let name = name_of_class(class, &w1, &w2);
                         let depth = q.req.depth;
-                        self.queue.push_front(q);
+                        self.retry.push_front(q);
                         if let Some(url) = dir_url.resolve(&name) {
                             let id = self.next_id;
                             self.next_id += 1;
@@ -709,7 +758,7 @@ impl Discovery {
         {
             q.retries += 1;
             self.report.throttled += 1;
-            self.queue.push_front(q);
+            self.retry.push_front(q);
             let wait = resp.retry_after.unwrap_or(if s == 429 { 5 } else { 2 });
             return Outcome {
                 backoff_s: Some(wait.min(60)),
@@ -776,6 +825,11 @@ impl Discovery {
             };
             if same {
                 self.report.soft_404 += 1;
+                let st = self.dir_stats.entry(dir.to_string()).or_default();
+                st.0 += 1;
+                if st.0 >= CATCH_ALL && st.1 == 0 && self.abandoned.insert(dir.to_string()) {
+                    self.report.catch_all.push(dir.to_string());
+                }
                 return Outcome {
                     soft_404: true,
                     ..Default::default()
@@ -806,6 +860,7 @@ impl Discovery {
                 self.add_dir(&d, req.depth + 1);
             }
         }
+        self.dir_stats.entry(dir.to_string()).or_default().1 += 1;
         let hit = self.add_hit(req, resp, status, class_name, reason);
         if (200..300).contains(&status) {
             self.after_hit(req, resp);
@@ -894,6 +949,12 @@ impl Discovery {
     /// Follow up a successful answer: routes in it, backups of it, its
     /// parameters.
     fn after_hit(&mut self, req: &Request, resp: &Response<'_>) {
+        self.urgent_mode = true;
+        self.follow_up(req, resp);
+        self.urgent_mode = false;
+    }
+
+    fn follow_up(&mut self, req: &Request, resp: &Response<'_>) {
         let url = &req.url;
         let last = url.path.rsplit('/').next().unwrap_or("");
         let ext = last.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
@@ -1137,7 +1198,7 @@ impl Discovery {
 
     pub fn report(&self) -> Report {
         let mut r = self.report.clone();
-        r.queued = self.queue.len();
+        r.queued = self.queue.len() + self.urgent.len() + self.retry.len();
         r
     }
 

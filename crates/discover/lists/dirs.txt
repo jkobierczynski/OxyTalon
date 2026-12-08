@@ -211,3 +211,6 @@ legacy
 new
 old-site
 v0
+webdav
+dav
+phpMyAdmin

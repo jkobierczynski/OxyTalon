@@ -3411,7 +3411,6 @@ dependencies = [
  "oxytalon-crawl",
  "oxytalon-model",
  "serde",
- "serde_json",
 ]
 
 [[package]]

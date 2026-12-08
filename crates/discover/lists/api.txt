@@ -44,7 +44,6 @@ _debug
 __debug__/
 .well-known/
 wsdl
-?wsdl
 services
 jolokia
 jolokia/list

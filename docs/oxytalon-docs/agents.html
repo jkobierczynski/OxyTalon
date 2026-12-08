@@ -25,7 +25,7 @@
 <a href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
 <a href="scanning.html#templates">14. Template scans</a>
-<a href="scanning.html#crawl">15. Crawler</a>
+<a href="scanning.html#crawl">15. Crawler &amp; discovery</a>
 <a href="oast.html">16. Collaborator (OAST)</a>
 <a href="sequencer.html">17. Sequencer</a>
 <a href="comparer.html">18. Comparer</a>
@@ -71,7 +71,7 @@ mcp_servers:
 <p>The server speaks MCP 2026-07-28 (stateless) and the earlier revisions back to 2024-11-05 (the <code>initialize</code> handshake), as newline-delimited JSON-RPC 2.0. Requests run concurrently and <code>notifications/cancelled</code> stops one. Logs go to stderr. It works the same with a remote daemon: <code>oxytalon --remote ssh://… mcp</code>.</p>
 
 <h3 id="tools">25.2 Tool reference</h3>
-<p>69 tools. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§25.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
+<p>70 tools. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§25.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
 <table>
 <tr><th>Tool</th><th>Kind</th><th>What it does</th></tr>
 <tr><th colspan="3">Project &amp; scope</th></tr>
@@ -121,6 +121,7 @@ mcp_servers:
 <tr><td><code>compare_flows</code></td><td>read</td><td>Comparer: compare recorded flows&#x27; responses, each with the first (the baseline), at byte, word and structure level (JSON paths, XML and HTML element paths), with dynamic values ignored…</td></tr>
 <tr><td><code>compare_identities</code></td><td><strong>send</strong></td><td>Comparer across identities and authorization levels: send one request as captured (or under baseline_profile) and under each identity (session profile names, or `unauthenticated`: no session,…</td></tr>
 <tr><th colspan="3">Sequencer</th></tr>
+<tr><td><code>discover_start</code></td><td><strong>send</strong></td><td>Content discovery (kind discover): find files, directories, backups, configuration files and exposed artifacts, API descriptions, routes and parameters that nothing links to, under each URL's directory; not-found fingerprints and lookalike clustering keep false positives out</td></tr>
 <tr><td><code>sequencer_capture</code></td><td><strong>send</strong></td><td>Sequencer: send one request many times (samples, default 200) and collect the token each response issues, to test how random session ids, password-reset tokens, CSRF tokens and the like are</td></tr>
 <tr><td><code>sequencer_analyze</code></td><td>read</td><td>Analyse tokens for randomness, in the manner of Burp Sequencer: per character position (distinct values, entropy, chi-square), per bit (monobit, transitions between consecutive samples,…</td></tr>
 <tr><th colspan="3">Sessions</th></tr>

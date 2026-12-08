@@ -25,7 +25,7 @@
 <a href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
 <a href="scanning.html#templates">14. Template scans</a>
-<a href="scanning.html#crawl">15. Crawler</a>
+<a href="scanning.html#crawl">15. Crawler &amp; discovery</a>
 <a href="oast.html">16. Collaborator (OAST)</a>
 <a href="sequencer.html">17. Sequencer</a>
 <a href="comparer.html">18. Comparer</a>
@@ -78,6 +78,7 @@
 <tr><td><code>race</code></td><td>Race: send N copies (or variants) of a request so they arrive together (HTTP/1.x last-byte sync, HTTP/2 single packet) and print the timing</td><td></td></tr>
 <tr><td><code>active</code></td><td>Active scans: run the attack rules over flows, a site-map subtree or a raw request</td><td><code>scan</code> · <code>status</code> · <code>results</code> · <code>cancel</code> · <code>rules</code> · <code>policy</code></td></tr>
 <tr><td><code>crawl</code></td><td>Crawl: walk a site from seed URLs through the scope-checked connector, recording each page as a flow</td><td><code>start</code> · <code>status</code> · <code>results</code> · <code>cancel</code></td></tr>
+<tr><td><code>discover</code></td><td>Content discovery: files, directories, backups, configuration files, routes and parameters nothing links to</td><td><code>start</code> · <code>status</code> · <code>results</code> · <code>cancel</code></td></tr>
 <tr><td><code>sequencer</code></td><td>Sequencer: capture tokens (session cookies, reset and CSRF tokens) by sending one request many times, and analyse their randomness</td><td><code>capture</code> · <code>analyze</code> · <code>status</code> · <code>tokens</code> · <code>cancel</code></td></tr>
 <tr><td><code>compare</code></td><td>Comparer: compare responses at byte, word and structure (JSON, XML, HTML) level, dynamic values ignored: stored flows, one request sent under several identities, or…</td><td><code>flows</code> · <code>identities</code> · <code>files</code></td></tr>
 <tr><td><code>access</code></td><td>Access-control comparison: replay flows under test identities and flag replies served the same protected resource (broken access control)</td><td><code>run</code> · <code>horizontal</code> · <code>vertical</code></td></tr>
@@ -121,7 +122,7 @@
 <tr><td><code>id</code>, <code>port</code>, <code>status</code></td><td>integers</td><td><code>:</code> <code>=</code> <code>!=</code> <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code></td></tr>
 <tr><td><code>host</code>, <code>scheme</code>, <code>content_type</code></td><td>text, case-insensitive; <code>content_type</code> is the response media type</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
 <tr><td><code>method</code>, <code>path</code>, <code>target</code>, <code>origin</code>, <code>ip</code>, <code>error</code></td><td>text; <code>path</code> is the target before <code>?</code>; <code>origin</code> is <code>user:NAME</code>, <code>agent:NAME</code> or <code>system</code></td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
-<tr><td><code>component</code></td><td>text, case-insensitive: what sent the flow (<code>proxy</code>, <code>replay</code>, <code>fuzz</code>, <code>race</code>, <code>active</code>, <code>template</code>, <code>crawl</code>, <code>sequencer</code>, <code>access</code>, <code>compare</code>, <code>websocket</code>, <code>macro</code>, <code>import</code>; <a href="logger.html#sources">§24.1</a>)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
+<tr><td><code>component</code></td><td>text, case-insensitive: what sent the flow (<code>proxy</code>, <code>replay</code>, <code>fuzz</code>, <code>race</code>, <code>active</code>, <code>template</code>, <code>crawl</code>, <code>discover</code>, <code>sequencer</code>, <code>access</code>, <code>compare</code>, <code>websocket</code>, <code>macro</code>, <code>import</code>; <a href="logger.html#sources">§24.1</a>)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
 <tr><td><code>job</code></td><td>integer: the job that sent it</td><td><code>:</code> <code>=</code> <code>!=</code> <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code></td></tr>
 <tr><td><code>identity</code>, <code>test</code></td><td>text: the session profile or user it was sent as; the test case (<code>#7 1'</code>, a replay session, <code>login step 1</code>)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
 <tr><td><code>highlight</code></td><td>text, case-insensitive: the colour set with <code>flows mark</code> or in History (<code>red</code> … <code>gray</code>, or <code>#rrggbb</code>)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code></td></tr>
@@ -156,6 +157,7 @@ content_type:application/json AND NOT path~/static/
 <li><strong>HTTP/2 replay</strong> is not byte-exact: an HTTP/2 request is held as rendered header lines and sent with an HTTP/2 client, which lower-cases header names.</li>
 <li><strong>WebSockets over HTTP/2</strong> (RFC 8441) are not captured.</li>
 <li><strong>Crawler:</strong> static only (links, forms, robots.txt, sitemaps); no JavaScript-driven crawl yet, and no MCP tool.</li>
+<li><strong>Content discovery:</strong> GET only, one request at a time; the parameter probe covers query parameters (not body, header or cookie names) on at most 20 endpoints; routes are read from quoted strings, not by running JavaScript.</li>
 <li><strong>Scanner classes not shipped:</strong> request smuggling, OAuth and OIDC misconfigurations, cache poisoning and cache deception.</li>
 <li><strong>Decoder:</strong> no MD5 or SHA-1 (and template DSL functions that need them make a template skip).</li>
 <li><strong>Managed browser:</strong> Chromium-family only (no Firefox); a few start-up background requests reach the proxy and are refused by scope.</li>
