@@ -25,7 +25,7 @@
 <a href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
 <a href="scanning.html#templates">14. Template scans</a>
-<a href="scanning.html#crawl">15. Crawler</a>
+<a href="scanning.html#crawl">15. Crawler &amp; discovery</a>
 <a href="oast.html">16. Collaborator (OAST)</a>
 <a href="sequencer.html">17. Sequencer</a>
 <a href="comparer.html">18. Comparer</a>
@@ -54,8 +54,8 @@
 <p>Every flow records four things besides its origin (<code>proxy</code>, <code>user:NAME</code>, <code>agent:NAME</code>, <code>system</code>):</p>
 <table>
 <tr><th>Field</th><th>Meaning</th></tr>
-<tr><td>component</td><td>What sent it: <code>proxy</code>, <code>replay</code>, <code>fuzz</code>, <code>race</code>, <code>active</code> (the active scanner), <code>template</code>, <code>crawl</code>, <code>sequencer</code>, <code>access</code> (access checks), <code>compare</code> (identity comparison), <code>websocket</code> (WebSocket replays), <code>macro</code> (a session profile's login macro) or <code>import</code></td></tr>
-<tr><td>job</td><td>The job id for fuzz, race, scan, crawl and Sequencer requests</td></tr>
+<tr><td>component</td><td>What sent it: <code>proxy</code>, <code>replay</code>, <code>fuzz</code>, <code>race</code>, <code>active</code> (the active scanner), <code>template</code>, <code>crawl</code>, <code>discover</code> (content discovery), <code>sequencer</code>, <code>access</code> (access checks), <code>compare</code> (identity comparison), <code>websocket</code> (WebSocket replays), <code>macro</code> (a session profile's login macro) or <code>import</code></td></tr>
+<tr><td>job</td><td>The job id for fuzz, race, scan, crawl, discovery and Sequencer requests</td></tr>
 <tr><td>identity</td><td>The session profile or user it was sent as: a fuzz job's <code>--session</code>, a replay sent with a profile, a macro's profile, the identity an access check or comparison ran as</td></tr>
 <tr><td>test</td><td>The test case: <code>#SEQ PAYLOAD</code> for a job result (<code>#7 1' OR '1'='1</code>), the replay session's name, <code>MACRO step N</code>, the imported operation, the access check's case</td></tr>
 </table>
@@ -71,7 +71,7 @@ oxytalon flows query 'NOT component:proxy AND origin~"agent:"'   <span class="c"
 <tr><td><code>request</code></td><td>a flow: method, URL, status, with component, job, identity and test</td><td><code>2xx</code>..<code>5xx</code>, <code>error</code> (no response) or <code>refused</code> (blocked by scope)</td></tr>
 <tr><td><code>finding</code></td><td>a finding when it was first raised; component is its source (<code>passive</code>, <code>active</code>, <code>template</code>, an import)</td><td>its severity</td></tr>
 <tr><td><code>callback</code></td><td>an OAST interaction (DNS, HTTP, SMTP) with its payload and the job, flow or finding it belongs to; component <code>oast</code></td><td><code>on time</code> or <code>late</code></td></tr>
-<tr><td><code>job</code></td><td>a fuzz, race, scan, crawl or Sequencer job when it was created; component is its kind</td><td>its state</td></tr>
+<tr><td><code>job</code></td><td>a fuzz, race, scan, crawl, discovery or Sequencer job when it was created; component is its kind</td><td>its state</td></tr>
 <tr><td><code>action</code></td><td>an audit-log entry: every change by a person, an agent (through MCP) or the system; component is its area (<code>replay</code>, <code>organizer</code>, <code>approval</code>, ...)</td><td><code>ok</code>, or for an agent action held for approval <code>pending</code>, <code>approved</code>, <code>rejected</code></td></tr>
 </table>
 <pre>oxytalon logger timeline                                   <span class="c"># the last 50 of everything</span>

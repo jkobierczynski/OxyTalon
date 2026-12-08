@@ -246,6 +246,9 @@ pub enum Action {
     /// Start a crawl. Resolved like other jobs when held: the person
     /// approves the seeds, scope and limits.
     CrawlStart(Box<crate::crawl::CrawlSpec>),
+    /// Start a content discovery. The budget counts its request cap; the
+    /// approval shows the URLs, lists, depth, cap and rate.
+    DiscoverStart(Box<crate::discover::DiscoverSpec>),
     /// Start a sequencer capture: send one request many times and analyse
     /// the tokens it issues. Resolved like `FuzzStart` when held.
     SequencerCapture(Box<crate::sequencer::CaptureSpec>),
@@ -319,6 +322,7 @@ impl Action {
             | Action::RaceStart(_)
             | Action::ActiveScanStart(_)
             | Action::CrawlStart(_)
+            | Action::DiscoverStart(_)
             | Action::SequencerCapture(_)
             | Action::AccessScan(_)
             | Action::CompareIdentities(_)
@@ -356,6 +360,7 @@ impl Action {
             Action::RaceStart(_) => "race.start",
             Action::ActiveScanStart(_) => "active.start",
             Action::CrawlStart(_) => "crawl.start",
+            Action::DiscoverStart(_) => "discover.start",
             Action::SequencerCapture(_) => "sequencer.start",
             Action::AccessScan(_) => "access.scan",
             Action::CompareIdentities(_) => "compare.identities",
@@ -856,6 +861,12 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::DiscoverStart(spec) => {
+                let planned = spec.planned_requests() as u64;
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
             Action::SequencerCapture(spec) => {
                 let (target, request) = self.resolve_job_source(&spec.source)?;
                 spec.source = JobSource::Resolved { target, request };
@@ -999,6 +1010,7 @@ impl Engine {
             Action::RaceStart(spec) => spec.session.as_ref(),
             Action::ActiveScanStart(spec) => spec.session.as_ref(),
             Action::CrawlStart(spec) => spec.session.as_ref(),
+            Action::DiscoverStart(spec) => spec.session.as_ref(),
             Action::SequencerCapture(spec) => spec.session.as_ref(),
             Action::WsReplay(spec) => spec.session.as_ref(),
             _ => None,
@@ -1238,6 +1250,14 @@ impl Engine {
                 target = Some(spec.seeds.first().cloned().unwrap_or_default());
                 (
                     preview.message.unwrap_or_else(|| "crawl".into()),
+                    preview.config,
+                )
+            }
+            Action::DiscoverStart(spec) => {
+                let preview = self.preview_discovery(actor, spec)?;
+                target = Some(spec.urls.first().cloned().unwrap_or_default());
+                (
+                    preview.message.unwrap_or_else(|| "discover".into()),
                     preview.config,
                 )
             }
@@ -1930,6 +1950,9 @@ impl Engine {
             }
             Action::CrawlStart(spec) => self
                 .start_crawl(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::DiscoverStart(spec) => self
+                .start_discovery(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::SequencerCapture(spec) => self
                 .start_capture(&a, *spec)

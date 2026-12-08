@@ -174,6 +174,9 @@ service OxyTalon {
   // Crawl from seed URLs: fetch pages through the scope-checked connector,
   // follow links and forms, record each page as a flow. dry_run previews.
   rpc StartCrawl(StartCrawlRequest) returns (Job);
+  // Content discovery: wordlists, not-found fingerprints, recursion,
+  // backups, configuration files, routes and parameters (a Send action).
+  rpc StartDiscovery(StartDiscoveryRequest) returns (Job);
   // Sequencer: send one request many times (kind "sequencer") and collect
   // the token each response issues (a Set-Cookie value, a header, or a body
   // regex), one job result per sample, payload = the token. When it ends
@@ -733,6 +736,37 @@ message StartCrawlRequest {
   optional string session_profile = 12;
   // Check and describe the crawl (id 0, state "preview"); send nothing.
   bool dry_run = 13;
+}
+message StartDiscoveryRequest {
+  // Absolute http(s) URLs; each one's directory is searched.
+  repeated string urls = 1;
+  // Built-in lists: dirs, files, config, api, backups (empty: all, unless
+  // words are given).
+  repeated string lists = 2;
+  // Custom words (a wordlist, one entry each).
+  repeated string words = 3;
+  // Extensions tried with file names (empty: the defaults).
+  repeated string extensions = 4;
+  // Also try names already seen on the hosts (unset: yes).
+  optional bool observed = 5;
+  // Probe endpoints found for parameters (unset: yes).
+  optional bool params = 6;
+  // Take routes from responses (unset: yes).
+  optional bool routes = 7;
+  // How deep to search directories found (unset: 3; 0: the start only).
+  optional uint32 max_depth = 8;
+  // Most requests (0 uses the default, 5000).
+  uint64 max_requests = 9;
+  // Requests per second (0 uses the default).
+  double rate_per_s = 10;
+  // Stop after this long (0: no limit).
+  uint64 max_duration_ms = 11;
+  // Path prefixes never requested (/logout).
+  repeated string exclude = 12;
+  // Send under this session profile.
+  optional string session_profile = 13;
+  // Check and describe it (id 0, state "preview"); send nothing.
+  bool dry_run = 14;
 }
 message StartSequencerCaptureRequest {
   // The request that issues the token.

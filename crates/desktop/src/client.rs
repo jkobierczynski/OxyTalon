@@ -632,6 +632,14 @@ pub enum Reply {
     CrawlJob(Box<pb::Job>),
     /// The pages one crawl fetched (job id, results in order).
     CrawlPages(i64, pb::ListJobResultsReply),
+    /// A discovery's plan (dry run, state "preview") or the started one.
+    DiscoverStarted(Box<pb::Job>),
+    /// Content discovery jobs, newest first.
+    DiscoverJobs(Vec<pb::Job>),
+    /// One discovery job (after a poll or a pause, resume or cancel).
+    DiscoverJob(Box<pb::Job>),
+    /// What one discovery found (job id, hits in order).
+    DiscoverHits(i64, pb::ListJobResultsReply),
     /// A capture's plan (dry run, state "preview") or the started capture.
     SeqStarted(Box<pb::Job>),
     /// Sequencer captures, newest first.
@@ -1685,6 +1693,60 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::CrawlPages(job_id, r))
+        });
+    }
+
+    pub fn start_discovery(&self, req: pb::StartDiscoveryRequest) {
+        self.call("StartDiscovery", move |mut c| async move {
+            let j = c.start_discovery(req).await?.into_inner();
+            Ok(Reply::DiscoverStarted(Box::new(j)))
+        });
+    }
+
+    /// The content discovery jobs among the recent jobs.
+    pub fn list_discover_jobs(&self) {
+        self.call("ListDiscoverJobs", |mut c| async move {
+            let r = c.list_jobs(pb::ListJobsRequest { limit: 200 }).await?;
+            let jobs = r
+                .into_inner()
+                .jobs
+                .into_iter()
+                .filter(|j| j.kind == "discover")
+                .collect();
+            Ok(Reply::DiscoverJobs(jobs))
+        });
+    }
+
+    pub fn get_discover_job(&self, id: i64) {
+        self.call("GetDiscoverJob", move |mut c| async move {
+            let j = c.get_job(pb::GetJobRequest { id }).await?.into_inner();
+            Ok(Reply::DiscoverJob(Box::new(j)))
+        });
+    }
+
+    /// "pause", "resume" or "cancel" a discovery.
+    pub fn control_discover(&self, id: i64, op: &'static str) {
+        self.call("ControlDiscover", move |mut c| async move {
+            let j = c
+                .control_job(pb::ControlJobRequest { id, op: op.into() })
+                .await?
+                .into_inner();
+            Ok(Reply::DiscoverJob(Box::new(j)))
+        });
+    }
+
+    /// Up to `limit` hits of a discovery, in the order found.
+    pub fn discover_hits(&self, job_id: i64, limit: u32) {
+        self.call("DiscoverHits", move |mut c| async move {
+            let r = c
+                .list_job_results(pb::ListJobResultsRequest {
+                    job_id,
+                    limit,
+                    ..Default::default()
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::DiscoverHits(job_id, r))
         });
     }
 

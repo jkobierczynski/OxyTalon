@@ -23,6 +23,7 @@ mod access;
 mod active;
 mod compare;
 mod crawl;
+mod discover;
 mod fuzz;
 mod import;
 mod logger;
@@ -242,6 +243,11 @@ enum Command {
     /// connector, recording each page as a flow; status, results, cancel.
     #[command(subcommand)]
     Crawl(crawl::CrawlCmd),
+    /// Content discovery: find files, directories, backups, configuration
+    /// files, routes and parameters nothing links to; status, results,
+    /// cancel.
+    #[command(subcommand)]
+    Discover(discover::DiscoverCmd),
     /// Sequencer: capture tokens (session cookies, reset and CSRF tokens) by
     /// sending one request many times, and analyse their randomness;
     /// `analyze FILE` works without a project.
@@ -1791,6 +1797,7 @@ waiting for the browser to exit..."
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
         Command::Crawl(cmd) => crawl::crawl(cmd, &mut client().await?, out).await?,
+        Command::Discover(cmd) => discover::discover(cmd, &mut client().await?, out).await?,
         Command::Sequencer(cmd) => sequencer::sequencer(cmd, &mut client().await?, out).await?,
         Command::Compare(cmd) => compare::compare(cmd, &mut client().await?, out).await?,
         Command::Access(cmd) => access::access(cmd, &mut client().await?, out).await?,

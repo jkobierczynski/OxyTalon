@@ -25,7 +25,7 @@
 <a class="active" href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
 <a href="scanning.html#templates">14. Template scans</a>
-<a href="scanning.html#crawl">15. Crawler</a>
+<a href="scanning.html#crawl">15. Crawler &amp; discovery</a>
 <a href="oast.html">16. Collaborator (OAST)</a>
 <a href="sequencer.html">17. Sequencer</a>
 <a href="comparer.html">18. Comparer</a>
@@ -165,7 +165,7 @@ oxytalon findings list --source template</pre>
 <p><strong>Desktop.</strong> <strong>Run templates…</strong> on every Site map host and folder opens a dialog for directories, filters, opt-ins and limits, with <strong>Preview</strong> and <strong>Start scan</strong>. The scan shows in the Fuzzer view's job list.</p>
 <p><strong>Lab use.</strong> Metasploitable's software is old, so CVE and exposure templates for Apache, PHP, Tomcat, phpMyAdmin and TWiki match quickly. Preview first with <code>--dry-run</code>; templates are code you run against a target, so read the ones you opt in to.</p>
 
-<h2 id="crawl">15. Crawler</h2>
+<h2 id="crawl">15. Crawler &amp; content discovery</h2>
 <p>A crawl walks a site from seed URLs, following links and GET forms, reading <code>robots.txt</code> and the <code>Sitemap:</code> URLs it names. Each page it fetches becomes a stored flow, so replay, the fuzzer, active scans and access checks can start from it by flow id.</p>
 <pre>oxytalon crawl start http://192.168.56.101/dvwa/ http://192.168.56.101/mutillidae/ --dry-run   <span class="c"># plan only</span>
 oxytalon crawl start http://192.168.56.101/dvwa/ --session-profile dvwa-admin --max-depth 4 --rate 5
@@ -194,6 +194,38 @@ oxytalon crawl cancel 2</pre>
 </figure>
 
 <p><strong>Lab walkthrough.</strong> Crawl DVWA with a session profile (<a href="access.html">chapter 20</a>) so the logged-in pages under <code>/dvwa/vulnerabilities/</code> are found. Add a deny rule for <code>/dvwa/logout.php</code> to the engagement (see <a href="index.html#start">chapter 4</a>) or the crawl logs itself out. Then select the crawl's pages and start an active scan over them.</p>
+
+<h3 id="discover">15.1 Content discovery</h3>
+<p>The crawler finds what is linked. <strong>Content discovery</strong> finds what is not: forgotten directories and pages, backups (<code>index.php.bak</code>, <code>index.php~</code>, <code>.index.php.swp</code>), configuration files and exposed artifacts (<code>.env</code>, <code>.git/HEAD</code>, <code>web.config</code>, <code>WEB-INF/web.xml</code>, database dumps, logs), API descriptions and framework endpoints (<code>swagger.json</code>, <code>openapi.json</code>, <code>actuator/env</code>, <code>graphql</code>), routes named in JavaScript, JSON and HTML, and parameters an endpoint reads. It is the equivalent of Burp's Content discovery, and is most useful on older or poorly documented applications.</p>
+<pre>oxytalon discover start http://192.168.56.101/ --dry-run                <span class="c"># plan only</span>
+oxytalon discover start http://192.168.56.101/ --exclude /dvwa/logout.php
+oxytalon discover start http://192.168.56.101/mutillidae/ --list config --list backups --wordlist my-words.txt
+oxytalon discover status 3 --wait
+oxytalon discover results 3        <span class="c"># status, class, kind, URL; --all includes likely false positives</span>
+oxytalon discover cancel 3</pre>
+<table>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>--list</code></td><td>all five</td><td>built-in lists: <code>dirs</code>, <code>files</code>, <code>config</code>, <code>api</code>, <code>backups</code> (none when you give words, unless listed)</td></tr>
+<tr><td><code>--wordlist FILE</code>, <code>--word W</code></td><td></td><td>your own words, tried as directories and as files</td></tr>
+<tr><td><code>--ext</code></td><td>php asp aspx jsp html js json txt</td><td>extensions tried with each file name</td></tr>
+<tr><td><code>--max-depth</code></td><td>3</td><td>how deep directories found are searched in turn (0: the start directories only)</td></tr>
+<tr><td><code>--max-requests</code></td><td>5000</td><td>hard cap (at most 100,000)</td></tr>
+<tr><td><code>--rate</code></td><td>20/s</td><td>requests per second; halved on every 429 or 503</td></tr>
+<tr><td><code>--max-duration</code></td><td>none</td><td>stop after this long (ms)</td></tr>
+<tr><td><code>--exclude PREFIX</code></td><td></td><td>paths never requested, such as <code>/logout</code></td></tr>
+<tr><td><code>--no-observed</code></td><td>names seen are tried</td><td>do not try directory, file and parameter names from flows already recorded on the host</td></tr>
+<tr><td><code>--no-routes</code>, <code>--no-params</code></td><td>both on</td><td>do not take routes from responses; do not probe endpoints for parameters</td></tr>
+<tr><td><code>--session-profile</code></td><td></td><td>discover logged in</td></tr>
+</table>
+<p><strong>How it avoids false positives.</strong> Many applications answer an unknown path with <code>200</code>, a redirect to a login page or a custom error. So before the first name of each kind in a directory (a bare name, <code>name/</code>, <code>name.php</code>, <code>.name</code>, <code>name~</code>…) OxyTalon requests a random one there and keeps the answer as that directory's <em>not-found fingerprint</em>. A candidate is reported only if it answers differently: another status, another redirect target, or a body less than 90% alike once dynamic values (tokens, dates, ids) and the requested name are masked. A directory that answers 200 names alike with nothing found is left as a catch-all. When the run ends, the hits are clustered by status and body (the Comparer's clustering, <a href="comparer.html">chapter 18</a>); a large group of identical successful answers is flagged as <em>likely false positives</em> and hidden unless you ask for it.</p>
+<p><strong>What it tries, in order.</strong> Per directory: configuration files, API descriptions (at the start and one level down), directory names, then file names bare and with each extension. Whatever it finds is followed up before the rest of the wordlists: backup variants of every file, routes quoted in the response, and directories found are searched in turn up to the depth. Endpoints that answer HTML, JSON or text are probed for parameters, taking turns with the wordlists: two control requests check the endpoint is stable, then names go in batches of 40, each with its own random value. A value echoed back names its parameter at once; a batch that changes the response is split in half until one name is left. At most 20 endpoints and 80 requests each.</p>
+<p><strong>Scope and rate.</strong> Every request is a GET through the scope-checked connector; out-of-scope names are refused and counted, never sent, and routes to other hosts are ignored. The rate, request cap, time limit and excluded paths bound the run; <code>429</code> and <code>503</code> are waited out (honouring <code>Retry-After</code>, at most 60&nbsp;s) and halve the rate. Every request is a flow with component <code>discover</code> (Logger, <a href="logger.html">chapter 24</a>); the job's results are what was found, each with its class (<code>found</code>, <code>directory</code>, <code>redirect</code>, <code>auth</code>, <code>forbidden</code>, <code>method</code>, <code>server_error</code>, <code>reflected</code>, <code>changes_response</code>) and the reason.</p>
+<p><strong>Desktop.</strong> The <strong>Discovery</strong> view (between Collaborator and Organizer) takes the URLs, the lists, your words or a wordlist file, extensions, limits, excluded paths, a session profile and the options, with <strong>Preview</strong> and <strong>Start discovery</strong>. Hits appear as they are found, coloured by class; hover one for the reason, click it to open its flow. <strong>Hide likely false positives</strong> is on by default; <strong>Active scan…</strong> scans what was found, <strong>Show in History</strong> filters History to it and <strong>Discover again…</strong> refills the form. Agents use the <code>discover_start</code> MCP tool.</p>
+<figure>
+<img src="screenshots/discovery.png" alt="The Discovery view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Discovery against a lab origin: an exposed <code>.env</code> and <code>.git/HEAD</code>, a Swagger file, a forbidden <code>/admin/</code>, a backup of <code>index.php</code>, routes from <code>app.js</code>, a dump in a directory it found, a reflected parameter, and a catch-all directory left alone.</figcaption>
+</figure>
+<p><strong>Lab walkthrough.</strong> Crawl Metasploitable first (above), then start discovery at <code>http://192.168.56.101/</code> with <code>--exclude /dvwa/logout.php</code>. The names the crawl recorded (<code>dvwa</code>, <code>mutillidae</code>, <code>twiki</code> and the files under them) are tried in every directory, and the built-in lists try <code>/phpMyAdmin/</code>, <code>/dav/</code>, <code>/test/</code>, <code>phpinfo.php</code> and the backup and configuration names old applications leave behind. Then select its hits and start an active scan over them.</p>
 
 <div class="pager"><a href="replay.html">← Replay &amp; fuzzing</a><a href="oast.html">Next: Collaborator (OAST) →</a></div>
 </main>

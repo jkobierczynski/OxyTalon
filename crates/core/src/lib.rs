@@ -21,6 +21,7 @@ pub mod agent;
 pub mod collaborator;
 pub mod compare;
 pub mod crawl;
+pub mod discover;
 mod hooks;
 pub mod import;
 pub mod jobs;

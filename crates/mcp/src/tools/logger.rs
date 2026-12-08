@@ -19,7 +19,7 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "logger_timeline",
             "Read the Logger timeline",
-            "One timeline, newest first, over requests (each with the component that sent it: proxy, replay, fuzz, race, active, template, crawl, sequencer, access, compare, websocket, macro or import; its job, identity and test case), findings, OAST callbacks, jobs and audited actions (agents' MCP calls included). Every filter given must match; a filter a kind does not have leaves that kind out (identity shows requests and jobs only). Page back with cursor = next; follow with cursor = latest and newer = true. Read a request with flow_get on its id, or follow it with logger_trace.",
+            "One timeline, newest first, over requests (each with the component that sent it: proxy, replay, fuzz, race, active, template, crawl, discover, sequencer, access, compare, websocket, macro or import; its job, identity and test case), findings, OAST callbacks, jobs and audited actions (agents' MCP calls included). Every filter given must match; a filter a kind does not have leaves that kind out (identity shows requests and jobs only). Page back with cursor = next; follow with cursor = latest and newer = true. Read a request with flow_get on its id, or follow it with logger_trace.",
             obj(
                 json!({
                     "kinds": { "type": "array", "items": { "type": "string", "enum": ["request", "finding", "callback", "job", "action"] }, "description": "Only these kinds (default all)." },

@@ -209,6 +209,37 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "discover_start",
+            title: "Start content discovery",
+            description: "Content discovery (kind discover): find files, directories, backups, configuration files and exposed artifacts (.env, .git/HEAD, web.config, dumps), API descriptions (swagger, openapi, actuator, graphql), routes named in JavaScript/JSON/HTML and parameters that nothing links to, under each URL's directory, through the scope-checked connector (GET only). Before the first name of a kind in a directory it requests a random one to learn what \"not found\" looks like there; answers like that (a catch-all 200, a redirect to login, a custom error page) are not reported. Directories found are searched in turn up to max_depth; every file found gets its backup variants tried; endpoints found are probed for parameters in batches (reflected values, or a change in the response). 429/503 are waited out and halve the rate. At the end, hits that answered alike are grouped and large groups of identical successful answers are flagged as likely false positives (summary.likely_false_positives: result seq numbers). Built-in lists: dirs, files, config, api, backups (default: all; with words: none unless listed). Names already seen on the host (recorded flows) are tried too unless observed=false. Under policy ask a person approves it once; your budget must cover max_requests. Use dry_run first. Returns the job; read hits with job_results (extra: url, kind, class, reason); every request is a flow with component discover.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "urls": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Absolute http(s) URLs; each one's directory is searched." },
+                        "lists": { "type": "array", "items": { "type": "string", "enum": ["dirs", "files", "config", "api", "backups"] }, "description": "Built-in lists (default all, or none when words are given)." },
+                        "words": { "type": "array", "items": { "type": "string" }, "maxItems": 100000, "description": "Custom words, tried as directories and as files (bare and with each extension)." },
+                        "extensions": { "type": "array", "items": { "type": "string" }, "description": "Extensions tried with file names (default php, asp, aspx, jsp, html, js, json, txt)." },
+                        "observed": { "type": "boolean", "description": "Also try names already seen on the host (default true)." },
+                        "params": { "type": "boolean", "description": "Probe endpoints found for parameters (default true)." },
+                        "routes": { "type": "boolean", "description": "Take routes from responses (default true)." },
+                        "max_depth": { "type": "integer", "minimum": 0, "maximum": 16, "description": "How deep to search directories found (default 3; 0: the start directories only)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Hard cap (default 5000)." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 20)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "exclude": { "type": "array", "items": { "type": "string" }, "description": "Path prefixes never requested, e.g. /logout." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "dry_run": { "type": "boolean", "description": "Describe it (lists, depth, cap, rate); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &["urls"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
             name: "sequencer_capture",
             title: "Capture tokens for randomness analysis",
             description: "Sequencer: send one request many times (samples, default 200) and collect the token each response issues, to test how random session ids, password-reset tokens, CSRF tokens and the like are. Say where the token is: location cookie (the value a Set-Cookie header gives cookie `name`), header (response header `name`), or body (with regex; its first group, else the whole match). By default the request's Cookie header is removed so each response issues a new session (keep_cookies keeps it). When the capture ends the tokens are analysed (effective entropy in bits and a rating); a weak result raises a finding (source sequencer, CWE-330). Under policy ask a person approves it once; the budget counts every sample. Use dry_run first. Follow it with job_status, then sequencer_analyze job_id for the full report.",
@@ -270,6 +301,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "active_scan_start" => active_scan_start(ctx, a).await,
         "active_rules_list" => active_rules_list(ctx, a).await,
         "sequencer_capture" => sequencer_capture(ctx, a).await,
+        "discover_start" => discover_start(ctx, a).await,
         "sequencer_analyze" => sequencer_analyze(ctx, a).await,
         _ => return None,
     })
@@ -1000,6 +1032,47 @@ async fn sequencer_capture(ctx: &Ctx, a: &Args<'_>) -> R {
     if let Some(id) = job_id_of(&v) {
         v["next"] = json!(format!(
             "follow it with job_status id={id} (wait_s to wait for the end); then sequencer_analyze job_id={id} for the report; job_cancel id={id} stops it"
+        ));
+    }
+    Ok(v)
+}
+
+async fn discover_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let req = pb::StartDiscoveryRequest {
+        urls: a.strs("urls")?,
+        lists: a.strs("lists")?,
+        words: a.strs("words")?,
+        extensions: a.strs("extensions")?,
+        observed: a.bool("observed")?,
+        params: a.bool("params")?,
+        routes: a.bool("routes")?,
+        max_depth: a
+            .uint("max_depth")?
+            .map(|d| d.min(u64::from(u32::MAX)) as u32),
+        max_requests: a.uint("max_requests")?.unwrap_or(0),
+        rate_per_s: a.num("rate_per_s")?.unwrap_or(0.0),
+        max_duration_ms: match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        exclude: a.strs("exclude")?,
+        session_profile: a.str("session_profile")?,
+        dry_run,
+    };
+    let r = ctx.client().start_discovery(ctx.req(req)).await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call discover_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); read hits with job_results id={id} and leave out the seq numbers in summary.likely_false_positives; job_cancel id={id} stops it"
         ));
     }
     Ok(v)

@@ -16,7 +16,7 @@ The full design is in [docs/design.md](docs/design.md).
 > **Status:** the proxy, the manual tools, the AI surface and most of the automation are in place:
 > - **Proxy:** HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port, HTTP/1.1 and HTTP/2, scope checked on every connection and every request, every exchange stored in a searchable flow history; [WebSockets](#websockets) captured, intercepted, replayed and fuzzed.
 > - **Manual tools:** match-and-replace, the intercept queue, [replay](#replay) with versions, decoded bodies, the [decoder](#decoder), the [site map](#site-map), the desktop app and the [managed browser](#managed-browser).
-> - **Automation:** [passive checks, findings and reports](#passive-checks-findings-and-reports) (with scan-to-scan diffs), the [fuzzer and race mode](#fuzzer-and-race-mode) (with response clustering), [active scanning](#active-scanning) (61 rules), [Nuclei-format templates](#templates-nuclei-format), the [crawler](#crawler), [API import](#api-import-openapi-swagger-har-postman-graphql), [session handling](#session-handling-csrf-tokens-cookie-jar-macros), [access-control checks](#access-control-comparison), the [Sequencer](#sequencer-token-randomness), the [Comparer](#comparer-response-differential-analysis), the [Collaborator](#collaborator) for out-of-band testing, the [Organizer](#organizer-structured-investigation) for evidence and the [Logger](#logger-traffic-observability) for one timeline of everything the daemon did.
+> - **Automation:** [passive checks, findings and reports](#passive-checks-findings-and-reports) (with scan-to-scan diffs), the [fuzzer and race mode](#fuzzer-and-race-mode) (with response clustering), [active scanning](#active-scanning) (61 rules), [Nuclei-format templates](#templates-nuclei-format), the [crawler](#crawler), [content discovery](#content-discovery), [API import](#api-import-openapi-swagger-har-postman-graphql), [session handling](#session-handling-csrf-tokens-cookie-jar-macros), [access-control checks](#access-control-comparison), the [Sequencer](#sequencer-token-randomness), the [Comparer](#comparer-response-differential-analysis), the [Collaborator](#collaborator) for out-of-band testing, the [Organizer](#organizer-structured-investigation) for evidence and the [Logger](#logger-traffic-observability) for one timeline of everything the daemon did.
 > - **AI surface:** an [MCP server](#ai-agents-mcp) for external agents, with attribution, an approval queue, budgets and a kill switch.
 >
 > What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -164,7 +164,7 @@ The same filter language is used by the CLI, the API (`QueryFlows`, `Subscribe`)
 | `id`, `port`, `status` | integers | `:` `=` `!=` `>` `>=` `<` `<=` |
 | `host`, `scheme`, `content_type` | text, compared case-insensitively; `content_type` is the response media type (`application/json`) | `:` `=` `!=` `~` `!~` |
 | `method`, `path`, `target`, `origin`, `ip`, `error` | text; `path` is the target before `?`; `origin` is `user:NAME`, `agent:NAME` or `system` | `:` `=` `!=` `~` `!~` |
-| `component` | text, case-insensitive: what sent the flow (`proxy`, `replay`, `fuzz`, `race`, `active`, `template`, `crawl`, `sequencer`, `access`, `compare`, `websocket`, `macro`, `import`) | `:` `=` `!=` `~` `!~` |
+| `component` | text, case-insensitive: what sent the flow (`proxy`, `replay`, `fuzz`, `race`, `active`, `template`, `crawl`, `discover`, `sequencer`, `access`, `compare`, `websocket`, `macro`, `import`) | `:` `=` `!=` `~` `!~` |
 | `job` | integer: the job that sent it | `:` `=` `!=` `>` `>=` `<` `<=` |
 | `identity`, `test` | text: the session profile or user it was sent as; its test case (`#7 1'`, a replay session, `login step 1`). See the [Logger](#logger-traffic-observability) | `:` `=` `!=` `~` `!~` |
 | `highlight` | text, case-insensitive: the colour set with `flows mark` (`red` … `gray`, `#rrggbb`) | `:` `=` `!=` `~` `!~` |
@@ -404,6 +404,33 @@ In the desktop app, the **Crawler** tab does the same: type seed URLs (or use **
 
 There is no MCP tool for the crawler yet: agents work with the pages a crawl recorded, through `flows_query` and the other flow tools.
 
+### Content discovery
+
+The crawler finds what is linked; content discovery finds what is not: forgotten directories and pages, backups (`index.php.bak`, `index.php~`, `.index.php.swp`), configuration files and exposed artifacts (`.env`, `.git/HEAD`, `web.config`, `WEB-INF/web.xml`, dumps, logs), API descriptions and framework endpoints (`swagger.json`, `openapi.json`, `actuator/env`, `graphql`), routes quoted in JavaScript, JSON and HTML, and the parameters an endpoint reads. It is the counterpart of Burp's Content discovery, and most useful on older or poorly documented applications.
+
+```
+oxytalon discover start https://acme.test/ --dry-run                     # plan; nothing sent
+oxytalon discover start https://acme.test/ --exclude /logout
+oxytalon discover start https://acme.test/app/ --list config --list backups --wordlist words.txt --ext php
+oxytalon discover status 9 --wait
+oxytalon discover results 9                                              # status, class, kind, URL
+oxytalon discover results 9 --all                                        # likely false positives too
+oxytalon discover cancel 9
+```
+
+- **Wordlists.** Five built-in lists (`dirs`, `files`, `config`, `api`, `backups`; all by default), your own words (`--word`, `--wordlist FILE`), file names tried bare and with each extension (`--ext`; default php, asp, aspx, jsp, html, js, json, txt), and names already recorded on the host (directories, files and parameters from its flows; `--no-observed` turns that off).
+- **Not-found fingerprints.** Before the first name of a kind in a directory (a bare name, `name/`, `name.php`, `.name`, `name~`…) a random name of that kind is requested there. A candidate is reported only if it answers differently: another status, another redirect target, or a body less than 90% alike once dynamic values and the requested name are masked. So a catch-all `200`, a redirect to login or a custom error page reports nothing; a directory that answers 200 names alike with no hit is left as a catch-all.
+- **Follow-ups first.** Backups of every file found, routes quoted in what was found, and the directories found (searched in turn up to `--max-depth`, default 3) go before the rest of the wordlists.
+- **Parameters.** Up to 20 endpoints that answer HTML, JSON or text are probed, taking turns with the wordlists: two controls check the endpoint is stable, then names go in batches of 40 with random values. An echoed value names its parameter; a batch that changes the response is halved until one name is left.
+- **Lookalike clustering.** When the run ends, hits are clustered by status and body; a large group of identical successful answers is flagged as likely false positives (`summary.likely_false_positives`), hidden in `results` and the desktop unless asked for.
+- **Scope and rate.** GET only, through the scope-checked connector: out-of-scope requests are refused and counted, routes to other hosts ignored. `--rate` (default 20/s), `--max-requests` (default 5000, at most 100,000), `--max-duration` and `--exclude PREFIX` bound the run; `429` and `503` are waited out (honouring `Retry-After`, at most 60 s) and halve the rate.
+
+Every request is a flow with component `discover`; the job's results are the hits, each with a class (`found`, `directory`, `redirect`, `auth`, `forbidden`, `method`, `server_error`, `reflected`, `changes_response`) and the reason. Over the API: `StartDiscovery`; for agents: the `discover_start` MCP tool (a send action: one approval under policy ask, the budget counts `max_requests`).
+
+In the desktop app, the **Discovery** tab (between Collaborator and Organizer) holds the form (URLs, lists, your words or a wordlist file, extensions, limits, excluded paths, session profile, options) with **Preview** and **Start discovery**, and the hits as they are found, coloured by class; hover one for the reason, click it to open its flow. **Hide likely false positives** is on by default; **Active scan…**, **Show in History** and **Discover again…** work as in the Crawler.
+
+![The Discovery view](docs/screenshots/desktop/discovery.png)
+
 ### Sequencer (token randomness)
 
 The sequencer tests how random the tokens an application issues are: session identifiers, password-reset tokens, CSRF tokens, API keys, anything that must not be guessed. Like Burp Sequencer, it captures many samples and runs statistical tests over them:
@@ -582,7 +609,7 @@ Each tool carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openW
 
 Every API call can name its caller an agent (`x-oxytalon-actor: agent:NAME`; the MCP server always does, with `--agent-name` or the MCP client's own name). The daemon records that actor: flows the agent sends have origin `agent:NAME` (`oxytalon flows query 'origin~"agent:"'`), and its calls appear under that actor in the audit log.
 
-Calls by an agent that send traffic or change state pass the project's agent policy: replay sends and deletes; intercept forward, drop and on/off; every match-and-replace change; finding status changes; enabling or disabling a passive check; starting any job (fuzz, race, crawl, Sequencer capture, active scan, template scan) and resuming one; access checks (run, horizontal, vertical); comparing identities; WebSocket sends; session profile changes and macro runs. Importing an API and minting an OAST payload send nothing to a target and are not held.
+Calls by an agent that send traffic or change state pass the project's agent policy: replay sends and deletes; intercept forward, drop and on/off; every match-and-replace change; finding status changes; enabling or disabling a passive check; starting any job (fuzz, race, crawl, content discovery, Sequencer capture, active scan, template scan) and resuming one; access checks (run, horizontal, vertical); comparing identities; WebSocket sends; session profile changes and macro runs. Importing an API and minting an OAST payload send nothing to a target and are not held.
 
 - **ask** (the default): the action is held as a *pending approval* until a person approves or rejects it. Sends are held with a copy of the exact bytes and target; the approved send uses that copy, whatever happened to the session since.
 - **auto**: allowed without asking, within scope and budget.
@@ -669,7 +696,7 @@ The desktop app's **Organizer** view lists collections (create, rename, delete, 
 
 ### Logger (traffic observability)
 
-Everything that talks to a target goes through the daemon, so the daemon can say who sent what. Every flow records the **component** that sent it (`proxy`, `replay`, `fuzz`, `race`, `active`, `template`, `crawl`, `sequencer`, `access`, `compare`, `websocket`, `macro`, `import`), its **job**, the **identity** (session profile or user) it was sent as and its **test** case (`#7 1'` for a job result, the replay session, `login step 1`, the imported operation). Flows from older versions are filled in when the project is opened, from the job results, replay sends, macros and imports that link them. The four are query-language fields: `component:fuzz AND job=12 AND status>=500`.
+Everything that talks to a target goes through the daemon, so the daemon can say who sent what. Every flow records the **component** that sent it (`proxy`, `replay`, `fuzz`, `race`, `active`, `template`, `crawl`, `discover`, `sequencer`, `access`, `compare`, `websocket`, `macro`, `import`), its **job**, the **identity** (session profile or user) it was sent as and its **test** case (`#7 1'` for a job result, the replay session, `login step 1`, the imported operation). Flows from older versions are filled in when the project is opened, from the job results, replay sends, macros and imports that link them. The four are query-language fields: `component:fuzz AND job=12 AND status>=500`.
 
 The Logger reads one **timeline** from what the project already holds (no second event store): requests, findings, OAST callbacks, jobs and audited actions (every change by a person, an agent through MCP or the system), newest first.
 
@@ -937,6 +964,7 @@ In the desktop app, right-click the lab's first flow and choose **Add host to wo
 | `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
 | `crates/active` | The active scanner, no I/O: insertion points (query, path, form, JSON, XML, multipart, cookies, headers, names) with injection and re-encoding, the `ActiveRule` trait over a `Probe`, the scan policy, comparison, timing and canary helpers, and the rules (ZAP ports by way of brainproxy). The engine sends. |
 | `crates/crawl` | The crawler's decisions, no I/O: URL canonicalisation, link, form, `robots.txt` and sitemap extraction, the frontier and its limits. The engine fetches. |
+| `crates/discover` | Content discovery's decisions, no I/O: the built-in wordlists, not-found fingerprints, recursion, backups, routes from responses, parameter batches and bisection, lookalike clustering. The engine sends. |
 | `crates/sequencer` | Token randomness analysis, no I/O: character- and bit-level tests, FIPS 140-2, compression, sequences and duplicates, and token extraction from responses. The engine captures. |
 | `crates/compare` | The Comparer, no I/O: byte, word (Myers) and structure (JSON, XML, HTML paths) comparison of responses, dynamic values (timestamps, ids, tokens, CSRF tokens, dynamic headers) masked, verdicts and summaries. The engine loads and sends. |
 | `crates/import` | API import, no I/O: OpenAPI 3 and Swagger 2 (JSON or YAML), HAR, Postman collections (v2.x, with environments) and GraphQL introspection results turned into HTTP/1.1 requests with example values. The engine records them as flows. |

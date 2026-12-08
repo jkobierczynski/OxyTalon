@@ -1038,6 +1038,28 @@ impl FlowReader {
     }
 }
 
+impl FlowReader {
+    /// Request targets (`/path?query`) recorded on `host:port` that were
+    /// answered with something other than 404 or 410, newest first, without
+    /// repeats or content discovery's own requests: names for discovery to
+    /// try.
+    pub fn targets_on(&self, host: &str, port: u16, limit: usize) -> Result<Vec<String>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT target FROM flows
+                 WHERE lower(host) = lower(?1) AND port = ?2 AND status IS NOT NULL
+                   AND status NOT IN (404, 410) AND COALESCE(component, '') <> 'discover'
+                 GROUP BY target ORDER BY MAX(id) DESC LIMIT ?3",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(rusqlite::params![host, port, limit as i64], |r| r.get(0))
+            .map_err(db_err)?;
+        rows.collect::<Result<Vec<String>, _>>().map_err(db_err)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

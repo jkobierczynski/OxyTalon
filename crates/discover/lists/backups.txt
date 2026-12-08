@@ -1,0 +1,30 @@
+# Backup and editor-leftover variants of a file. {file} is the whole name
+# (index.php), {base} the name without its extension (index), {ext} the
+# extension (php).
+{file}.bak
+{file}.old
+{file}.orig
+{file}.save
+{file}.backup
+{file}.tmp
+{file}.swp
+{file}~
+{file}.1
+{file}.copy
+{file}.txt
+{file}.zip
+{file}.gz
+{file}.tar.gz
+.{file}.swp
+.{file}.swo
+{base}.bak
+{base}.old
+{base}_old.{ext}
+{base}_bak.{ext}
+{base}-old.{ext}
+{base}-backup.{ext}
+{base}.{ext}_
+{base}_backup.{ext}
+Copy of {file}
+{base} - Copy.{ext}
+{base}2.{ext}

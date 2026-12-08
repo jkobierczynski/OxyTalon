@@ -2368,6 +2368,12 @@ mod tests {
         assert!(!send.read_only && send.destructive && !send.idempotent && send.open_world);
         let capture = get("sequencer_capture");
         assert!(!capture.read_only && capture.destructive && capture.open_world);
+        let discover = get("discover_start");
+        assert!(!discover.read_only && discover.destructive && discover.open_world);
+        assert_eq!(
+            discover.input_schema["required"],
+            serde_json::json!(["urls"])
+        );
         let compare = get("compare_identities");
         assert!(!compare.read_only && compare.destructive && compare.open_world);
         assert!(

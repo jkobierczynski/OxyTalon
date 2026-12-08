@@ -27,6 +27,7 @@ mod collaborator;
 mod compare;
 mod crawl;
 pub mod decoder;
+mod discover;
 mod findings;
 pub mod fuzzer;
 mod history;
@@ -64,6 +65,7 @@ pub enum View {
     Sequencer,
     Comparer,
     Collaborator,
+    Discovery,
     Logger,
     Organizer,
 }
@@ -87,6 +89,7 @@ impl View {
             "sequencer" | "seq" => View::Sequencer,
             "comparer" | "compare" => View::Comparer,
             "collaborator" | "oast" => View::Collaborator,
+            "discovery" | "discover" => View::Discovery,
             "logger" | "log" => View::Logger,
             "organizer" | "org" => View::Organizer,
             _ => return None,
@@ -478,6 +481,7 @@ pub struct App {
     ws: websockets::WsUi,
     imports: imports::ImportsUi,
     crawl: crawl::CrawlUi,
+    discover: discover::DiscoverUi,
     seq: sequencer::SequencerUi,
     cmp: compare::CompareUi,
     collab: collaborator::CollabUi,
@@ -585,6 +589,7 @@ impl App {
             ws: websockets::WsUi::default(),
             imports: imports::ImportsUi::default(),
             crawl: crawl::CrawlUi::default(),
+            discover: discover::DiscoverUi::default(),
             seq: sequencer::SequencerUi::default(),
             cmp: compare::CompareUi::default(),
             collab: collaborator::CollabUi::default(),
@@ -693,6 +698,7 @@ impl App {
         self.ws = websockets::WsUi::default();
         self.imports_reset();
         self.crawl_reset();
+        self.discover_reset();
         self.sequencer_reset();
         self.compare_reset();
         self.collab_reset();
@@ -1117,6 +1123,10 @@ impl App {
             | Reply::CrawlJobs(_)
             | Reply::CrawlJob(_)
             | Reply::CrawlPages(..)) => self.crawl_reply(r),
+            r @ (Reply::DiscoverStarted(_)
+            | Reply::DiscoverJobs(_)
+            | Reply::DiscoverJob(_)
+            | Reply::DiscoverHits(..)) => self.discover_reply(r),
             r @ (Reply::SeqStarted(_)
             | Reply::SeqJobs(_)
             | Reply::SeqJob(_)
@@ -1153,6 +1163,9 @@ impl App {
         self.scope_error(op, &err);
         self.sessions_error(op);
         if self.crawl_error(op, &err) {
+            return;
+        }
+        if self.discover_error(op, &err) {
             return;
         }
         if self.sequencer_error(op, &err) {
@@ -1606,6 +1619,7 @@ impl App {
             | View::Sequencer
             | View::Comparer
             | View::Collaborator
+            | View::Discovery
             | View::Logger
             | View::Organizer => {}
         }
@@ -1703,6 +1717,11 @@ impl App {
             },
         )
         .on_hover_text("Out-of-band payloads and their DNS, HTTP and SMTP callbacks (OAST)");
+        ui.selectable_value(&mut self.view, View::Discovery, "Discovery")
+            .on_hover_text(
+                "Content discovery: files, directories, backups, configuration files, routes \
+             and parameters nothing links to",
+            );
         ui.selectable_value(&mut self.view, View::Organizer, "Organizer")
             .on_hover_text(
                 "Saved evidence: collections, tags, statuses, notes and links; compare and export",
@@ -4361,6 +4380,7 @@ impl eframe::App for App {
         self.ws_tick(&ctx);
         self.imports_tick(&ctx);
         self.crawl_tick(&ctx);
+        self.discover_tick(&ctx);
         self.sequencer_tick(&ctx);
         self.collab_tick(&ctx);
         self.logger_tick(&ctx);
@@ -4384,6 +4404,7 @@ impl eframe::App for App {
             View::Sequencer => self.sequencer_view(ui),
             View::Comparer => self.compare_view(ui),
             View::Collaborator => self.collab_view(ui),
+            View::Discovery => self.discover_view(ui),
             View::Logger => self.logger_view(ui),
             View::Organizer => self.organizer_view(ui),
         });

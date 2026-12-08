@@ -1419,6 +1419,27 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn start_discovery(
+        &self,
+        req: Request<pb::StartDiscoveryRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dry_run = r.dry_run;
+        let spec = convert::discover_spec_from_pb(r).map_err(to_status)?;
+        if dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_discovery(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::DiscoverStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn start_sequencer_capture(
         &self,
         req: Request<pb::StartSequencerCaptureRequest>,

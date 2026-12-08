@@ -56,7 +56,7 @@ UPDATE flows SET component = 'proxy' WHERE component IS NULL AND origin = 'proxy
 "#;
 
 /// Components that send or record flows.
-pub const FLOW_COMPONENTS: [&str; 13] = [
+pub const FLOW_COMPONENTS: [&str; 14] = [
     "proxy",
     "replay",
     "fuzz",
@@ -64,6 +64,7 @@ pub const FLOW_COMPONENTS: [&str; 13] = [
     "active",
     "template",
     "crawl",
+    "discover",
     "sequencer",
     "access",
     "compare",

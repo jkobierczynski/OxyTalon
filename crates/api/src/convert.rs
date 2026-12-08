@@ -1465,6 +1465,46 @@ pub fn crawl_spec_from_pb(r: pb::StartCrawlRequest) -> oxytalon_core::crawl::Cra
     }
 }
 
+pub fn discover_spec_from_pb(
+    r: pb::StartDiscoveryRequest,
+) -> Result<oxytalon_core::discover::DiscoverSpec, Error> {
+    let d = oxytalon_core::discover::DiscoverSpec::default();
+    let lists = r
+        .lists
+        .iter()
+        .map(|l| {
+            oxytalon_core::discover::List::parse(l).ok_or_else(|| {
+                Error::invalid(format!(
+                    "unknown list {l:?}: dirs, files, config, api or backups"
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(oxytalon_core::discover::DiscoverSpec {
+        urls: r.urls,
+        lists,
+        words: r.words,
+        extensions: r.extensions,
+        observed: r.observed.unwrap_or(d.observed),
+        params: r.params.unwrap_or(d.params),
+        routes: r.routes.unwrap_or(d.routes),
+        max_depth: r.max_depth.unwrap_or(d.max_depth),
+        max_requests: if r.max_requests == 0 {
+            d.max_requests
+        } else {
+            usize::try_from(r.max_requests).unwrap_or(usize::MAX)
+        },
+        rate: if r.rate_per_s <= 0.0 {
+            d.rate
+        } else {
+            r.rate_per_s
+        },
+        max_duration_ms: r.max_duration_ms,
+        exclude: r.exclude,
+        session: session_sel(r.session_profile),
+    })
+}
+
 pub fn capture_spec_from_pb(
     r: pb::StartSequencerCaptureRequest,
 ) -> Result<oxytalon_core::sequencer::CaptureSpec, Error> {

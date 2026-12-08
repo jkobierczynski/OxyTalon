@@ -32,6 +32,7 @@ oxytalon-checks = { path = "crates/checks" }
 oxytalon-oast = { path = "crates/oast" }
 oxytalon-import = { path = "crates/import" }
 oxytalon-crawl = { path = "crates/crawl" }
+oxytalon-discover = { path = "crates/discover" }
 oxytalon-sequencer = { path = "crates/sequencer" }
 oxytalon-compare = { path = "crates/compare" }
 

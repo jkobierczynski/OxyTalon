@@ -25,7 +25,7 @@
 <a href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
 <a href="scanning.html#templates">14. Template scans</a>
-<a href="scanning.html#crawl">15. Crawler</a>
+<a href="scanning.html#crawl">15. Crawler &amp; discovery</a>
 <a href="oast.html">16. Collaborator (OAST)</a>
 <a href="sequencer.html">17. Sequencer</a>
 <a href="comparer.html">18. Comparer</a>
@@ -66,6 +66,7 @@
 <tr><td>Passive checks, findings, reports</td><td>64 checks on every stored flow; de-duplicated findings; HTML, Markdown, JSON, SARIF reports; scan-to-scan diff</td><td>Scanner (passive), Issues</td><td><a href="scanning.html#passive">13</a>, <a href="findings.html">21</a></td></tr>
 <tr><td>Templates</td><td>Nuclei-format HTTP templates from directories you choose</td><td>BApps / extensions</td><td><a href="scanning.html#templates">14</a></td></tr>
 <tr><td>Crawler</td><td>Static crawl from seeds: links, forms, robots.txt, sitemap.xml</td><td>Crawler</td><td><a href="scanning.html#crawl">15</a></td></tr>
+<tr><td>Content discovery</td><td>Wordlists for directories, files, configuration files and API descriptions; backups; routes and parameters; recursion; not-found fingerprints and lookalike clustering against false positives</td><td>Content discovery</td><td><a href="scanning.html#discover">15.1</a></td></tr>
 <tr><td>WebSockets</td><td>Capture, intercept, replay on a new connection, fuzz one message</td><td>WebSockets history, Repeater</td><td><a href="websockets.html">19</a></td></tr>
 <tr><td>Access control</td><td>Replay as other identities; horizontal IDOR; vertical privilege checks</td><td>Autorize-style extensions</td><td><a href="access.html">20</a></td></tr>
 <tr><td>Sessions</td><td>Cookie jar, CSRF token extraction and injection, login macros</td><td>Session handling rules, macros</td><td><a href="access.html#sessions">20.1</a></td></tr>
@@ -75,7 +76,7 @@
 <tr><td>Collaborator (OAST)</td><td>Out-of-band payloads and their DNS, HTTP and SMTP callbacks; interactsh or self-hosted</td><td>Collaborator</td><td><a href="oast.html">16</a></td></tr>
 <tr><td>Organizer</td><td>Save flows, findings and test results as evidence; collections, tags, statuses, highlights, notes; links to endpoints, identities and vulnerabilities; compare and export</td><td>Organizer</td><td><a href="organizer.html">23</a></td></tr>
 <tr><td>Logger</td><td>One timeline of requests (with the component, job, identity and test that sent each), findings, OAST callbacks, jobs and audited actions; filters; live tail; trace from request to finding</td><td>Logger</td><td><a href="logger.html">24</a></td></tr>
-<tr><td>MCP server</td><td>67 tools for AI agents, under scope, policy, approvals, budget and kill switch</td><td>—</td><td><a href="agents.html">25</a></td></tr>
+<tr><td>MCP server</td><td>70 tools for AI agents, under scope, policy, approvals, budget and kill switch</td><td>—</td><td><a href="agents.html">25</a></td></tr>
 </table>
 <p>Everything in this documentation is demonstrated against <strong>Metasploitable&nbsp;2</strong>, the intentionally vulnerable Linux VM, assumed at <code>192.168.56.101</code> on a host-only network (adjust the address to your lab). Its web stack gives us DVWA, Mutillidae, TWiki, phpMyAdmin and a WebDAV share on Apache, plus Tomcat on port 8180: enough to exercise almost every feature end to end. The two things Metasploitable lacks (WebSocket services and a GraphQL endpoint) are marked where they come up, with the workflow shown against a local lab origin instead.</p>
 <div class="note warn"><strong>Authorisation.</strong> OxyTalon is a testing tool: it finds and demonstrates web vulnerabilities. It sends real requests, including attack payloads, to the targets in scope. Only point it at systems you are authorised to test, and keep the scope as narrow as the work allows. The scope engine in §2.3 is designed to make staying inside that authorisation the path of least resistance.</div>
@@ -244,6 +245,7 @@ oxytalon-desktop --remote ssh://me@vps/home/me/labs/msf  <span class="c"># a dae
 <tr><td>Sequencer</td><td></td><td>Capture tokens and see their randomness report.</td></tr>
 <tr><td>Comparer</td><td></td><td>Compare responses across flows or identities.</td></tr>
 <tr><td>Collaborator</td><td></td><td>OAST provider, payloads and their callbacks, live.</td></tr>
+<tr><td>Discovery</td><td></td><td>Content discovery: plan, run and review; likely false positives hidden.</td></tr>
 </table>
 <p>The top bar's <strong>Theme</strong> menu offers System, Light and Dark, six greys (Soft grey to Black), eight tinted neutrals (Sand, Sage, Mist, Taupe, Slate, Moss, Espresso, Heather), Solarized light and dark, and High contrast. <strong>Text size</strong> scales the whole interface: 80, 90, 100, 110, 125 or 150&nbsp;%. Both are kept in the config file. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> from any view stops all agents.</p>
 
