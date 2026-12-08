@@ -1,0 +1,431 @@
+use std::collections::BTreeMap;
+
+use oxytalon_model::Severity;
+
+use crate::*;
+
+/// A host that answers from a list and records what was sent.
+#[derive(Default)]
+struct FakeHost {
+    answers: Vec<Result<Sent, HostError>>,
+    sent: Vec<SendRequest>,
+    stop_after: Option<usize>,
+}
+
+impl Host for FakeHost {
+    fn send(
+        &mut self,
+        req: SendRequest,
+    ) -> impl std::future::Future<Output = Result<Sent, HostError>> + Send {
+        self.sent.push(req);
+        let a = if self.answers.is_empty() {
+            Err(HostError::Failed("no answer".into()))
+        } else {
+            self.answers.remove(0)
+        };
+        async move { a }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop_after.is_some_and(|n| self.sent.len() >= n)
+    }
+}
+
+fn ok(resp: &str, flow: i64) -> Result<Sent, HostError> {
+    Ok(Sent {
+        response: resp.as_bytes().to_vec(),
+        flow_id: Some(flow),
+        error: None,
+    })
+}
+
+fn wf(json: &str) -> Compiled {
+    Workflow::from_json(json.as_bytes())
+        .unwrap_or_else(|e| panic!("{}", e.message))
+        .compile()
+        .expect("compiles")
+}
+
+fn err(json: &str) -> String {
+    Workflow::from_json(json.as_bytes())
+        .expect_err("should be refused")
+        .message
+}
+
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime")
+        .block_on(f)
+}
+
+const REQ: &str = "GET /api/me?id=7 HTTP/1.1\r\nHost: app.test\r\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig\r\nCookie: sid=abc; theme=dark\r\n\r\n";
+const RESP: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: csrf=tok123; Path=/\r\n\r\n{\"user\":{\"id\":7,\"name\":\"ann\"},\"items\":[{\"id\":\"a1\"}]}";
+
+fn input() -> RunInput {
+    RunInput {
+        request: Some(REQ.as_bytes().to_vec()),
+        response: Some(RESP.as_bytes().to_vec()),
+        flow_id: Some(42),
+        target: Some("https://app.test".into()),
+        ..RunInput::default()
+    }
+}
+
+fn run_with(c: &Compiled, input: RunInput, host: &mut FakeHost) -> Report {
+    block_on(run(c, input, host))
+}
+
+#[test]
+fn extracts_every_location_and_message_parts() {
+    let c = wf(r#"{"name":"x","max_sends":0,"steps":[
+        {"op":"extract","from":"request","header":"authorization","regex":"Bearer (.+)","into":"jwt"},
+        {"op":"extract","from":"request","cookie":"sid","into":"sid"},
+        {"op":"extract","from":"response","cookie":"csrf","into":"csrf"},
+        {"op":"extract","from":"response","json":"user.name","into":"name"},
+        {"op":"extract","from":"response","json":"$.items[0].id","into":"item"},
+        {"op":"extract","from":"response","regex":"\"id\":(\\d+)","part":"body","into":"num"},
+        {"op":"set","var":"parts","value":"{{request.method}} {{request.path}} {{response.status}} {{response.header.content-type}}"},
+        {"op":"extract","from":"response","header":"x-missing","into":"missing"}
+    ]}"#);
+    let r = run_with(&c, input(), &mut FakeHost::default());
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(r.vars["jwt"], "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig");
+    assert_eq!(r.vars["sid"], "abc");
+    assert_eq!(r.vars["csrf"], "tok123");
+    assert_eq!(r.vars["name"], "ann");
+    assert_eq!(r.vars["item"], "a1");
+    assert_eq!(r.vars["num"], "7");
+    assert_eq!(r.vars["parts"], "GET /api/me 200 application/json");
+    assert!(!r.vars.contains_key("missing"), "not found leaves it unset");
+}
+
+#[test]
+fn codec_filters_and_replace() {
+    let c = wf(r#"{"name":"x","max_sends":0,"steps":[
+        {"op":"set","var":"a","value":"hello world"},
+        {"op":"codec","input":"{{a}}","ops":["base64 encode"],"into":"b"},
+        {"op":"codec","input":"{{b}}","ops":["decode base64","sha256"],"into":"h"},
+        {"op":"set","var":"f","value":"{{a|url}}|{{a|upper}}|{{a|len}}|{{b|base64 decode}}"},
+        {"op":"replace","input":"{{a}}","regex":"(\\w+) (\\w+)","with":"$2 {{b|len}}","into":"r"}
+    ]}"#);
+    let r = run_with(&c, RunInput::default(), &mut FakeHost::default());
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(r.vars["b"], "aGVsbG8gd29ybGQ=");
+    assert_eq!(
+        r.vars["h"],
+        "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+    );
+    assert_eq!(r.vars["f"], "hello%20world|HELLO WORLD|11|hello world");
+    assert_eq!(r.vars["r"], "world 16");
+}
+
+#[test]
+fn branches_conditions_and_findings() {
+    let c = wf(r#"{"name":"jwt-none","max_sends":2,"steps":[
+        {"op":"extract","from":"request","header":"authorization","regex":"Bearer ([^.]+)\\.([^.]+)\\.","group":2,"into":"claims"},
+        {"op":"branch","when":{"var":"claims","exists":false},"then":"end"},
+        {"op":"set","var":"none","value":"eyJhbGciOiJub25lIn0.{{claims}}."},
+        {"op":"replace","input":"{{request}}","regex":"Bearer \\S+","with":"Bearer {{none}}","into":"forged"},
+        {"op":"send","request":"{{forged}}","into":"reply"},
+        {"op":"finding","if":{"all":[{"var":"reply.status","in":["200","201"]},{"not":{"var":"reply.body","contains":"error"}}]},
+         "check":"jwt-none","title":"Unsigned JWT accepted at {{request.path}}","severity":"high",
+         "detail":"The server answered {{reply.status}}","evidence":"{{none}}","flow":"reply"},
+        {"id":"end","op":"stop"},
+        {"op":"log","message":"never runs"}
+    ]}"#);
+    let mut host = FakeHost {
+        answers: vec![ok("HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}", 99)],
+        ..FakeHost::default()
+    };
+    let r = run_with(&c, input(), &mut host);
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(host.sent.len(), 1);
+    let sent = String::from_utf8(host.sent[0].raw.clone()).expect("text");
+    assert!(
+        sent.contains("Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.\r\n"),
+        "{sent}"
+    );
+    assert_eq!(host.sent[0].target, "https://app.test");
+    assert_eq!(r.findings.len(), 1);
+    let f = &r.findings[0];
+    assert_eq!(f.check, "jwt-none");
+    assert_eq!(f.title, "Unsigned JWT accepted at /api/me");
+    assert_eq!(f.severity, Severity::High);
+    assert_eq!(f.flow_id, Some(99));
+    assert_eq!(f.detail, "The server answered 200");
+    assert!(r.log.is_empty());
+    assert_eq!(r.sends[0].status, Some(200));
+
+    // A 401 raises nothing; a request without a JWT jumps to the end.
+    let mut host = FakeHost {
+        answers: vec![ok("HTTP/1.1 401 Unauthorized\r\n\r\n", 100)],
+        ..FakeHost::default()
+    };
+    assert!(run_with(&c, input(), &mut host).findings.is_empty());
+    let mut no_jwt = input();
+    no_jwt.request = Some(b"GET / HTTP/1.1\r\nHost: app.test\r\n\r\n".to_vec());
+    let mut host = FakeHost::default();
+    let r = run_with(&c, no_jwt, &mut host);
+    assert_eq!(r.status, RunStatus::Completed);
+    assert!(host.sent.is_empty());
+}
+
+#[test]
+fn a_finding_without_a_send_points_at_the_input_flow() {
+    let c = wf(r#"{"name":"x","max_sends":0,"steps":[
+        {"op":"finding","if":{"var":"response.body","matches":"(?i)\"name\""},"check":"leak","title":"t"}
+    ]}"#);
+    let r = run_with(&c, input(), &mut FakeHost::default());
+    assert_eq!(r.findings[0].flow_id, Some(42));
+}
+
+#[test]
+fn sends_are_capped_and_loops_end() {
+    let c = wf(r#"{"name":"x","max_sends":3,"steps":[
+        {"id":"again","op":"send","request":"GET / HTTP/1.1\r\n\r\n","into":"r"},
+        {"op":"branch","when":{"var":"r","exists":true},"then":"again"}
+    ]}"#);
+    let mut host = FakeHost {
+        answers: (0..10).map(|i| ok("HTTP/1.1 200 OK\r\n\r\n", i)).collect(),
+        ..FakeHost::default()
+    };
+    let r = run_with(&c, input(), &mut host);
+    assert_eq!(host.sent.len(), 3);
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("max_sends")),
+        "{r:?}"
+    );
+
+    let c = wf(r#"{"name":"x","max_sends":0,"steps":[
+        {"id":"top","op":"set","var":"a","value":"1","next":"top"}
+    ]}"#);
+    let r = run_with(&c, RunInput::default(), &mut FakeHost::default());
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("loops")),
+        "{r:?}"
+    );
+    assert_eq!(r.steps_run, MAX_EXECUTED);
+}
+
+#[test]
+fn host_refusals_end_the_run() {
+    let c = wf(r#"{"name":"x","steps":[
+        {"op":"send","request":"GET / HTTP/1.1\r\n\r\n","target":"https://other.test","into":"r"},
+        {"op":"log","message":"after"}
+    ]}"#);
+    let mut host = FakeHost {
+        answers: vec![Err(HostError::OutOfScope(
+            "other.test is not in scope".into(),
+        ))],
+        ..FakeHost::default()
+    };
+    let r = run_with(&c, input(), &mut host);
+    assert!(matches!(r.status, RunStatus::OutOfScope { .. }), "{r:?}");
+    assert_eq!(host.sent[0].target, "https://other.test");
+    assert!(r.log.is_empty());
+
+    let mut host = FakeHost {
+        answers: vec![Err(HostError::Stopped("budget".into()))],
+        ..FakeHost::default()
+    };
+    let r = run_with(&c, input(), &mut host);
+    assert!(matches!(r.status, RunStatus::Stopped { .. }), "{r:?}");
+
+    // A send without a response leaves the variable unset.
+    let c = wf(r#"{"name":"x","steps":[
+        {"op":"send","request":"GET / HTTP/1.1\r\n\r\n","into":"r"},
+        {"op":"output","value":"{{r}}"}
+    ]}"#);
+    let mut host = FakeHost {
+        answers: vec![Ok(Sent {
+            response: Vec::new(),
+            flow_id: Some(5),
+            error: Some("timeout".into()),
+        })],
+        ..FakeHost::default()
+    };
+    let r = run_with(&c, input(), &mut host);
+    assert!(
+        matches!(&r.status, RunStatus::Failed { step, error } if step == "#2" && error == "r is not set"),
+        "{r:?}"
+    );
+    assert_eq!(r.sends[0].error.as_deref(), Some("timeout"));
+}
+
+#[test]
+fn a_stopped_host_stops_before_the_next_step() {
+    let c = wf(r#"{"name":"x","steps":[
+        {"op":"send","request":"GET / HTTP/1.1\r\n\r\n","into":"r"},
+        {"op":"send","request":"GET / HTTP/1.1\r\n\r\n","into":"r"}
+    ]}"#);
+    let mut host = FakeHost {
+        answers: vec![
+            ok("HTTP/1.1 200 OK\r\n\r\n", 1),
+            ok("HTTP/1.1 200 OK\r\n\r\n", 2),
+        ],
+        stop_after: Some(1),
+        ..FakeHost::default()
+    };
+    let r = run_with(&c, input(), &mut host);
+    assert_eq!(host.sent.len(), 1);
+    assert!(matches!(r.status, RunStatus::Stopped { .. }));
+}
+
+#[test]
+fn params_payload_and_output() {
+    let c = wf(
+        r#"{"name":"proc","max_sends":0,"params":{"prefix":"x-","suffix":null},"steps":[
+        {"op":"output","value":"{{prefix}}{{payload|base64}}{{suffix}}"}
+    ]}"#,
+    );
+    let mut params = BTreeMap::new();
+    params.insert("suffix".to_string(), "!".to_string());
+    let r = run_with(
+        &c,
+        RunInput {
+            payload: Some(b"ab".to_vec()),
+            params: params.clone(),
+            ..RunInput::default()
+        },
+        &mut FakeHost::default(),
+    );
+    assert_eq!(r.output.as_deref(), Some(&b"x-YWI=!"[..]));
+
+    let r = run_with(&c, RunInput::default(), &mut FakeHost::default());
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("\"suffix\" has no default")),
+        "{r:?}"
+    );
+    params.insert("nope".into(), "1".into());
+    let r = run_with(
+        &c,
+        RunInput {
+            params,
+            ..RunInput::default()
+        },
+        &mut FakeHost::default(),
+    );
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("no parameter \"nope\"")),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn definitions_are_checked() {
+    let cases: &[(&str, &str)] = &[
+        (r#"{"name":"x","steps":[]}"#, "at least one step"),
+        (
+            r#"{"name":"1","steps":[{"op":"stop"}]}"#,
+            "invalid workflow name",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"stop"}],"extra":1}"#,
+            "unknown field",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"stop","typo":1}]}"#,
+            "unknown field",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"explode"}]}"#,
+            "unknown variant",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"set","var":"a","value":"{{nope}}"}]}"#,
+            "step 1: unknown variable \"nope\"",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"set","var":"a","value":"{{a"}]}"#,
+            "unclosed",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"set","var":"a.b","value":""}]}"#,
+            "invalid variable name",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"branch","when":{"var":"request","exists":true},"then":"zz"}]}"#,
+            "no step has the id \"zz\"",
+        ),
+        (
+            r#"{"name":"x","steps":[{"id":"a","op":"stop"},{"id":"a","op":"stop"}]}"#,
+            "step 2: step id \"a\" is used twice",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"extract","from":"request","into":"a"}]}"#,
+            "extract needs",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"extract","from":"request","header":"a","cookie":"b","into":"a"}]}"#,
+            "one of header",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"extract","from":"request","regex":"(a)","group":2,"into":"a"}]}"#,
+            "group 2 does not exist",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"extract","from":"request","regex":"(","into":"a"}]}"#,
+            "bad regex",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"codec","input":"","ops":["md5"],"into":"a"}]}"#,
+            "md5 is not available",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"codec","input":"","ops":["sha256 decode"],"into":"a"}]}"#,
+            "one-way",
+        ),
+        (
+            r#"{"name":"x","max_sends":0,"steps":[{"op":"send","request":"","into":"a"}]}"#,
+            "max_sends is 0",
+        ),
+        (
+            r#"{"name":"x","max_sends":5000,"steps":[{"op":"stop"}]}"#,
+            "at most 1000",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"stop","if":{"var":"request"}}]}"#,
+            "needs exactly one of",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"stop","if":{"var":"request","exists":true,"all":[]}}]}"#,
+            "one of all, any, not",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"stop","if":{"var":"request","equals":"a","contains":"b"}}]}"#,
+            "needs exactly one of",
+        ),
+        (
+            r#"{"name":"x","format":2,"steps":[{"op":"stop"}]}"#,
+            "format 2 is not supported",
+        ),
+        (
+            r#"{"name":"x","params":{"request":null},"steps":[{"op":"stop"}]}"#,
+            "clashes",
+        ),
+        (
+            r#"{"name":"x","steps":[{"op":"finding","check":"c","title":" "}]}"#,
+            "needs a title",
+        ),
+    ];
+    for (json, want) in cases {
+        let got = err(json);
+        assert!(got.contains(want), "{json}\n  got: {got}\n  want: {want}");
+    }
+}
+
+#[test]
+fn definitions_round_trip() {
+    let json = r#"{"name":"rt","description":"d","max_sends":2,"params":{"p":"1"},"steps":[
+        {"id":"a","op":"set","var":"v","value":"{{p}}","if":{"var":"p","equals":"1","ignore_case":true}},
+        {"op":"branch","when":{"any":[{"var":"v","longer_than":3},{"var":"v","greater_than":0}]},"then":"a","else":"b"},
+        {"id":"b","op":"send","request":"{{request}}","into":"r","update_content_length":false},
+        {"op":"finding","check":"c","title":"t","severity":"low","confidence":"high"},
+        {"op":"stop"}
+    ]}"#;
+    let w = Workflow::from_json(json.as_bytes()).expect("parses");
+    let again = Workflow::from_json(w.to_json().as_bytes()).expect("round trips");
+    assert_eq!(w, again);
+    assert!(w.sends());
+}
