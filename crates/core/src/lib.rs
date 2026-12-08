@@ -34,6 +34,7 @@ pub mod scan;
 pub mod sequencer;
 pub mod session;
 pub mod templates;
+pub mod workflows;
 pub mod ws;
 
 pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};

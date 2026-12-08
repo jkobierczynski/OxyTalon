@@ -3361,6 +3361,7 @@ dependencies = [
  "oxytalon-session",
  "oxytalon-store",
  "oxytalon-winsec",
+ "oxytalon-workflow",
  "regex",
  "rustls",
  "serde",

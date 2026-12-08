@@ -380,7 +380,7 @@ struct FindingFilterArgs {
     #[arg(long)]
     check: Option<String>,
     /// Only findings from this source: passive, template, active or access.
-    #[arg(long, value_parser = ["passive", "template", "active", "access", "sequencer"])]
+    #[arg(long, value_parser = ["passive", "template", "active", "access", "sequencer", "workflow"])]
     source: Option<String>,
 }
 

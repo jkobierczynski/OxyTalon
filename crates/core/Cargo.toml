@@ -25,6 +25,7 @@ oxytalon-scan.workspace = true
 oxytalon-sequencer.workspace = true
 oxytalon-session.workspace = true
 oxytalon-store.workspace = true
+oxytalon-workflow.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

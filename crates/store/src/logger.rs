@@ -56,7 +56,7 @@ UPDATE flows SET component = 'proxy' WHERE component IS NULL AND origin = 'proxy
 "#;
 
 /// Components that send or record flows.
-pub const FLOW_COMPONENTS: [&str; 14] = [
+pub const FLOW_COMPONENTS: [&str; 15] = [
     "proxy",
     "replay",
     "fuzz",
@@ -71,6 +71,7 @@ pub const FLOW_COMPONENTS: [&str; 14] = [
     "websocket",
     "macro",
     "import",
+    "workflow",
 ];
 
 /// What the timeline holds, in the order entries with the same time sort.

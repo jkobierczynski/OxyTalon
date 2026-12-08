@@ -312,6 +312,15 @@ pub enum Action {
         macro_name: String,
         snapshot: Option<Box<ProfileConfig>>,
     },
+    /// Run a workflow that sends. When planned, its definition is fixed:
+    /// the approved run is the one the person saw. Cost = `max_sends`.
+    WorkflowRun(Box<crate::workflows::WorkflowRunSpec>),
+    /// Save (create or replace) a workflow definition.
+    WorkflowSave(Box<oxytalon_workflow::Workflow>),
+    /// Delete a saved workflow.
+    WorkflowDelete {
+        name: String,
+    },
 }
 
 impl Action {
@@ -330,7 +339,8 @@ impl Action {
             | Action::VerticalScan(_)
             | Action::WsReplay(_)
             | Action::TemplateScanStart(_)
-            | Action::SessionMacroRun { .. } => ActionClass::Send,
+            | Action::SessionMacroRun { .. }
+            | Action::WorkflowRun(_) => ActionClass::Send,
             Action::JobControl {
                 op: JobOp::Pause | JobOp::Cancel,
                 ..
@@ -384,6 +394,9 @@ impl Action {
             Action::CheckSet { .. } => "scan.check.disable",
             Action::SessionChange { change, .. } => change.kind(),
             Action::SessionMacroRun { .. } => "session.macro.run",
+            Action::WorkflowRun(_) => "workflow.run",
+            Action::WorkflowSave(_) => "workflow.save",
+            Action::WorkflowDelete { .. } => "workflow.delete",
         }
     }
 }
@@ -430,6 +443,9 @@ pub enum Outcome {
         item: Option<i64>,
         collection: Option<String>,
     },
+    Workflow(Box<oxytalon_store::StoredWorkflow>),
+    WorkflowDeleted(Box<oxytalon_store::StoredWorkflow>),
+    WorkflowRan(Box<crate::workflows::WorkflowRun>),
 }
 
 /// What [`Engine::perform`] did.
@@ -957,6 +973,17 @@ impl Engine {
             }
             Action::SessionChange { change, .. } => {
                 self.resolve_session_change(change)?;
+                0
+            }
+            Action::WorkflowRun(spec) => {
+                let def = self.resolve_workflow(spec)?;
+                def.compile()?;
+                let cost = u64::from(def.max_sends);
+                spec.resolved = Some(Box::new(def));
+                cost
+            }
+            Action::WorkflowSave(def) => {
+                def.compile()?;
                 0
             }
             _ if class == ActionClass::Send => 1,
@@ -1555,6 +1582,63 @@ impl Engine {
                     serde_json::json!({ "profile": profile, "macro": macro_name }),
                 )
             }
+            Action::WorkflowRun(spec) => {
+                let def = spec.resolved.as_ref().expect("resolved before describing");
+                if let Some(id) = spec.flow
+                    && let Ok((t, req)) = self.resolve_job_source(&JobSource::Flow(id))
+                {
+                    target = Some(format!(
+                        "{}://{}:{} {}",
+                        t.scheme.as_str(),
+                        t.host,
+                        t.port,
+                        t.http_version.as_str()
+                    ));
+                    request = Some(req);
+                }
+                let on = match (spec.flow, &spec.url) {
+                    (Some(f), _) => format!(" on flow {f}"),
+                    (None, Some(u)) => format!(" against {u}"),
+                    _ => String::new(),
+                };
+                (
+                    format!(
+                        "run workflow {:?}{on}: {} step(s), up to {} request(s)",
+                        def.name,
+                        def.steps.len(),
+                        def.max_sends
+                    ),
+                    serde_json::json!({
+                        "workflow": def.name,
+                        "saved": spec.workflow.is_some(),
+                        "flow": spec.flow,
+                        "url": spec.url,
+                        "params": spec.params,
+                        "definition": def,
+                    }),
+                )
+            }
+            Action::WorkflowSave(def) => {
+                let replaces = self.workflow(&def.name).is_ok();
+                (
+                    format!(
+                        "{} workflow {:?}: {} step(s){}",
+                        if replaces { "replace" } else { "save" },
+                        def.name,
+                        def.steps.len(),
+                        if def.sends() {
+                            format!(", sends up to {} request(s) per run", def.max_sends)
+                        } else {
+                            ", never sends".to_string()
+                        }
+                    ),
+                    serde_json::json!({ "definition": def, "replaces": replaces }),
+                )
+            }
+            Action::WorkflowDelete { name } => (
+                format!("delete workflow {name:?}"),
+                serde_json::json!({ "name": name }),
+            ),
         };
         if let Some((json, requests)) = session_info {
             let n = requests.len();
@@ -2036,6 +2120,24 @@ impl Engine {
                 .run_session_macro(actor, &profile, &macro_name, snapshot)
                 .await
                 .map(|r| Outcome::MacroRun(Box::new(r))),
+            Action::WorkflowRun(spec) => self
+                .run_workflow(actor, *spec)
+                .await
+                .map(|r| Outcome::WorkflowRan(Box::new(r))),
+            Action::WorkflowSave(def) => {
+                blocking(Box::new(move |e| {
+                    e.save_workflow(&a, &def)
+                        .map(|w| Outcome::Workflow(Box::new(w)))
+                }))
+                .await
+            }
+            Action::WorkflowDelete { name } => {
+                blocking(Box::new(move |e| {
+                    e.delete_workflow(&a, &name)
+                        .map(|w| Outcome::WorkflowDeleted(Box::new(w)))
+                }))
+                .await
+            }
         }
     }
 }

@@ -86,6 +86,8 @@ pub const SOURCE_ACTIVE: &str = "active";
 pub const SOURCE_ACCESS: &str = "access";
 /// The `source` of findings the sequencer raises (weak tokens).
 pub const SOURCE_SEQUENCER: &str = "sequencer";
+/// The `source` of findings workflows raise.
+pub const SOURCE_WORKFLOW: &str = "workflow";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -475,6 +477,17 @@ impl Store {
             Some(SOURCE_SEQUENCER),
             raised_by,
         )
+    }
+
+    /// [`Self::record_issues`] for findings a workflow raised: `source` is
+    /// [`SOURCE_WORKFLOW`]. De-duplicated the same way.
+    pub fn record_workflow_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], &[], Some(SOURCE_WORKFLOW), raised_by)
     }
 
     fn record_issues_from(

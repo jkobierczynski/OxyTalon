@@ -496,7 +496,7 @@ fn base_tools() -> Vec<Tool> {
                     "statuses": { "type": "array", "items": { "type": "string", "enum": ["open", "confirmed", "false_positive", "fixed"] } },
                     "host": { "type": "string", "description": "example.com or *.example.com" },
                     "check_id": { "type": "string", "description": "A passive check id, or template:<template id>." },
-                    "source": { "type": "string", "enum": ["passive", "template", "active", "access", "sequencer"], "description": "passive checks, template scans, active scans, access-control comparisons or sequencer captures." },
+                    "source": { "type": "string", "enum": ["passive", "template", "active", "access", "sequencer", "workflow"], "description": "passive checks, template scans, active scans, access-control comparisons, sequencer captures or workflows." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": render::MAX_FINDINGS, "description": "Rows (default 20, max 100)." },
                     "offset": { "type": "integer", "minimum": 0 }
                 }),
