@@ -595,6 +595,32 @@ enum ReplayCmd {
         /// request, and the response updates them.
         #[arg(long = "session-profile", visible_alias = "profile", alias = "session")]
         session_profile: Option<String>,
+        /// Change a request option for this send only: KEY=VALUE (see
+        /// `replay settings`). Repeatable.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
+    },
+    /// Show or change a session's request options (Content-Length, redirects,
+    /// line endings, connection reuse, HTTP/2 options, streaming timeout), or
+    /// the project defaults that sessions without their own follow.
+    Settings {
+        /// The session; leave it out with --defaults.
+        #[arg(required_unless_present = "defaults", conflicts_with = "defaults")]
+        session: Option<String>,
+        /// The project defaults instead of one session's options.
+        #[arg(long)]
+        defaults: bool,
+        /// Change an option: KEY=VALUE, such as follow_redirects=on_site,
+        /// http2_reuse=true or stream_timeout_ms=5000. Repeatable. Keys:
+        /// update_content_length, unpack_compressed, follow_redirects
+        /// (never, on_site, in_scope), redirect_cookies, enforce_protocol,
+        /// normalize_line_endings, http1_reuse, http2_reuse,
+        /// strip_http2_connection, http2_alpn_override, stream_timeout_ms.
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        /// Return the session to the project defaults.
+        #[arg(long, conflicts_with_all = ["defaults", "set"])]
+        reset: bool,
     },
 }
 
@@ -3077,6 +3103,7 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                     url: target,
                     sni,
                     http_version,
+                    ..Default::default()
                 })
                 .await
                 .map_err(st)?
@@ -3104,18 +3131,80 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                 format!("deleted replay session {} ({})", s.name, s.id)
             });
         }
+        ReplayCmd::Settings {
+            session,
+            defaults: _,
+            set,
+            reset,
+        } => {
+            let (mut own, current) = replay_settings_of(c, session.as_deref()).await?;
+            let current = if reset {
+                let session = session.clone().unwrap_or_default();
+                c.update_replay_session(pb::UpdateReplaySessionRequest {
+                    session,
+                    reset_settings: true,
+                    ..Default::default()
+                })
+                .await
+                .map_err(st)?;
+                own = false;
+                replay_settings_of(c, None).await?.1
+            } else if set.is_empty() {
+                current
+            } else {
+                let changed = apply_settings(current, &set)?;
+                match &session {
+                    Some(session) => {
+                        own = true;
+                        c.update_replay_session(pb::UpdateReplaySessionRequest {
+                            session: session.clone(),
+                            settings: Some(changed),
+                            ..Default::default()
+                        })
+                        .await
+                        .map_err(st)?
+                        .into_inner()
+                        .session
+                        .and_then(|s| s.settings)
+                        .unwrap_or_default()
+                    }
+                    None => c
+                        .set_replay_defaults(pb::SetReplayDefaultsRequest {
+                            settings: Some(changed),
+                        })
+                        .await
+                        .map_err(st)?
+                        .into_inner()
+                        .settings
+                        .unwrap_or_default(),
+                }
+            };
+            let label = match (&session, own) {
+                (None, _) => "project defaults".to_string(),
+                (Some(s), true) => format!("session {s}: its own options"),
+                (Some(s), false) => format!("session {s}: the project defaults"),
+            };
+            out.ok(&current, || human_replay_settings(&current, &label));
+        }
         ReplayCmd::Send {
             session,
             update_content_length,
             timeout,
             raw,
             session_profile,
+            set,
         } => {
             if !(timeout > 0.0 && timeout <= 600.0) {
                 return Err(Error::invalid(
                     "--timeout must be more than 0 and at most 600 seconds",
                 ));
             }
+            let settings = if set.is_empty() {
+                None
+            } else {
+                let (_, current) = replay_settings_of(c, Some(&session)).await?;
+                Some(apply_settings(current, &set)?)
+            };
             let r = c
                 .send_replay(pb::SendReplayRequest {
                     session,
@@ -3123,6 +3212,7 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                     timeout_ms: ((timeout * 1000.0).ceil() as u32).max(1),
                     max_bytes: 0,
                     session_profile,
+                    settings,
                 })
                 .await
                 .map_err(st)?
@@ -3154,9 +3244,27 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                             .join(", ")
                     );
                 }
+                if !r.redirect_flows.is_empty() {
+                    text += &format!(
+                        "  (after redirects: flows {})",
+                        r.redirect_flows
+                            .iter()
+                            .map(i64::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+                if let Some(n) = &r.redirect_note {
+                    text += &format!("\nredirect not followed: {n}");
+                }
                 if let Some(m) = &r.response {
                     text += "\n";
-                    for p in [&m.head, &m.body].into_iter().flatten() {
+                    let unpacked = r.settings.as_ref().is_some_and(|s| s.unpack_compressed);
+                    let body = match (&m.decoded_body, unpacked) {
+                        (Some(d), true) => Some(d),
+                        _ => m.body.as_ref(),
+                    };
+                    for p in [m.head.as_ref(), body].into_iter().flatten() {
                         text += &String::from_utf8_lossy(&p.data);
                         if p.truncated {
                             text += &format!(
@@ -3172,6 +3280,83 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
         }
     }
     Ok(())
+}
+
+/// Whether the session has options of its own, and the options it sends
+/// with (the project defaults without a session).
+async fn replay_settings_of(
+    c: &mut Client,
+    session: Option<&str>,
+) -> Result<(bool, pb::ReplaySettings), Error> {
+    if let Some(session) = session {
+        let s = c
+            .get_replay_session(pb::GetReplaySessionRequest {
+                session: session.to_string(),
+            })
+            .await
+            .map_err(st)?
+            .into_inner()
+            .session
+            .unwrap_or_default();
+        if let Some(own) = s.settings {
+            return Ok((true, own));
+        }
+    }
+    let d = c
+        .get_replay_defaults(pb::GetReplayDefaultsRequest {})
+        .await
+        .map_err(st)?
+        .into_inner()
+        .settings
+        .unwrap_or_default();
+    Ok((false, d))
+}
+
+/// `current` with each `KEY=VALUE` applied.
+fn apply_settings(
+    current: pb::ReplaySettings,
+    set: &[String],
+) -> Result<pb::ReplaySettings, Error> {
+    let mut s = oxytalon_api::convert::replay_settings_from_pb(current)?;
+    for kv in set {
+        let (k, v) = kv
+            .split_once('=')
+            .ok_or_else(|| Error::invalid(format!("--set {kv:?}: use KEY=VALUE")))?;
+        s.set(k, v)?;
+    }
+    Ok(oxytalon_api::convert::replay_settings_to_pb(s))
+}
+
+fn human_replay_settings(s: &pb::ReplaySettings, label: &str) -> String {
+    let follow = if s.follow_redirects.is_empty() {
+        "never"
+    } else {
+        &s.follow_redirects
+    };
+    let rows: [(&str, String); 11] = [
+        ("update_content_length", s.update_content_length.to_string()),
+        ("unpack_compressed", s.unpack_compressed.to_string()),
+        ("follow_redirects", follow.to_string()),
+        ("redirect_cookies", s.redirect_cookies.to_string()),
+        ("enforce_protocol", s.enforce_protocol.to_string()),
+        (
+            "normalize_line_endings",
+            s.normalize_line_endings.to_string(),
+        ),
+        ("http1_reuse", s.http1_reuse.to_string()),
+        ("http2_reuse", s.http2_reuse.to_string()),
+        (
+            "strip_http2_connection",
+            s.strip_http2_connection.to_string(),
+        ),
+        ("http2_alpn_override", s.http2_alpn_override.to_string()),
+        ("stream_timeout_ms", s.stream_timeout_ms.to_string()),
+    ];
+    let mut text = format!("replay options ({label})");
+    for (k, v) in rows {
+        text += &format!("\n  {k:<24}{v}");
+    }
+    text
 }
 
 fn target_url(t: &pb::ReplayTarget) -> String {

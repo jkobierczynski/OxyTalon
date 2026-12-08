@@ -171,6 +171,30 @@ async fn replay_end_to_end() {
         let (_, v) = oxy(p, &["replay", "list"]);
         assert_eq!(v["data"]["sessions"].as_array().unwrap().len(), 2);
 
+        // Burp's defaults normalize line endings and fix Content-Length;
+        // turned off, sends are byte-exact.
+        let (code, v) = oxy(p, &["replay", "settings", "--defaults"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["normalize_line_endings"], true);
+        assert_eq!(v["data"]["update_content_length"], true);
+        assert_eq!(v["data"]["http2_reuse"], true);
+        let (code, v) = oxy(
+            p,
+            &[
+                "replay",
+                "settings",
+                "--defaults",
+                "--set",
+                "normalize_line_endings=false",
+                "--set",
+                "update_content_length=false",
+            ],
+        );
+        assert_eq!(
+            (code, &v["data"]["normalize_line_endings"]),
+            (0, &serde_json::json!(false))
+        );
+
         // Send: exactly the captured bytes reach the target.
         let (code, v) = oxy(p, &["replay", "send", "replay"]);
         assert_eq!(code, 0, "{v}");
@@ -198,6 +222,61 @@ async fn replay_end_to_end() {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&want)
         );
+
+        // Request options: these defaults keep the bare LFs; a session's own
+        // options and a one-off --set normalize them; --reset goes back.
+        let (code, v) = oxy(p, &["replay", "settings", "--defaults"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["normalize_line_endings"], false);
+        assert_eq!(v["data"]["follow_redirects"], "never");
+        let crlf = |r: &[u8]| !r.windows(2).any(|w| w[1] == b'\n' && w[0] != b'\r');
+        let (code, v) = oxy(
+            p,
+            &[
+                "replay",
+                "send",
+                "login",
+                "--set",
+                "normalize_line_endings=true",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        assert!(crlf(received.lock().unwrap().last().unwrap()));
+        assert_eq!(v["data"]["settings"]["normalize_line_endings"], true);
+        let (code, v) = oxy(
+            p,
+            &[
+                "replay",
+                "settings",
+                "login",
+                "--set",
+                "normalize_line_endings=on",
+                "--set",
+                "follow_redirects=on-site",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["follow_redirects"], "on_site");
+        let (_, v) = oxy(p, &["replay", "show", "login"]);
+        assert_eq!(
+            v["data"]["session"]["settings"]["normalize_line_endings"],
+            true
+        );
+        oxy(p, &["replay", "send", "login"]);
+        assert!(crlf(received.lock().unwrap().last().unwrap()));
+        let (code, v) = oxy(p, &["replay", "settings", "login", "--reset"]);
+        assert_eq!(
+            (code, &v["data"]["normalize_line_endings"]),
+            (0, &serde_json::json!(false))
+        );
+        let (code, v) = oxy(p, &["replay", "settings", "login", "--set", "bogus=1"]);
+        assert_eq!(
+            (code, v["error"]["code"].as_str()),
+            (2, Some("invalid_argument")),
+            "{v}"
+        );
+        oxy(p, &["replay", "send", "login"]);
+        assert_eq!(received.lock().unwrap().last().unwrap(), captured);
 
         // Edit from a file, show --raw round-trips it, send, diff.
         let file = p.join("req.txt");
@@ -263,8 +342,9 @@ async fn replay_end_to_end() {
             .iter()
             .filter(|e| e["action"] == "replay.send")
             .collect();
-        assert_eq!(sends.len(), 4);
-        assert_eq!(sends[3]["result"], "out_of_scope");
+        // The four sends above, and the three of `login` with request options.
+        assert_eq!(sends.len(), 7);
+        assert_eq!(sends[6]["result"], "out_of_scope");
 
         // Remove; then it is gone.
         let (code, _) = oxy(p, &["replay", "rm", "replay"]);

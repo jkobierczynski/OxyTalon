@@ -5,8 +5,9 @@
 //! HTTP/1.x the bytes go on the wire unchanged (malformed requests, bare LF,
 //! duplicate headers and odd spacing included), so smuggling, header-injection
 //! and parser-differential tests send what the tester wrote. The only opt-in
-//! change is [`SendOptions::update_content_length`], which rewrites the value
-//! of existing `Content-Length` headers and nothing else.
+//! changes are the [`SendOptions`] a session turns on: rewriting the value
+//! of existing `Content-Length` headers, and ending request-head lines with
+//! CRLF.
 //!
 //! HTTP/2 requests are written in the capture format (`:method: GET` lines,
 //! see `oxytalon_model::CapturedMessage`) and sent with the `h2` client.
@@ -19,6 +20,7 @@
 //! [`diff`] compares two messages line by line, for any two flows.
 
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::BytesMut;
@@ -26,7 +28,8 @@ use oxytalon_http::head::{Limits, Parsed, RequestHead};
 use oxytalon_http::io::{forward_body, read_response_head};
 use oxytalon_http::{Framing, response_framing};
 use oxytalon_model::{
-    CapturedMessage, Error, ErrorCode, HttpVersion, NewFlow, Origin, Scheme, TlsInfo,
+    CapturedMessage, Error, ErrorCode, HttpVersion, NewFlow, Origin, ReplaySettings, Scheme,
+    TlsInfo,
 };
 use oxytalon_net::Connector;
 use oxytalon_proxy::tls;
@@ -35,8 +38,12 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 pub mod diff;
 mod http2;
+pub mod pool;
 pub mod race;
+pub mod redirect;
 pub mod ws;
+
+pub use pool::Pool;
 
 /// How long a send may take, from connecting to the last response byte.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -114,6 +121,19 @@ pub struct SendOptions {
     /// Bytes of each body kept on the flow (the proxy's limit by default).
     pub capture_limit: usize,
     pub limits: Limits,
+    /// HTTP/1: end every line of the request head with CRLF.
+    pub normalize_line_endings: bool,
+    /// HTTP/2: drop the connection-specific headers HTTP/2 forbids.
+    pub strip_http2_connection: bool,
+    /// HTTP/2: send even when TLS did not negotiate `h2`.
+    pub http2_alpn_override: bool,
+    /// Read a response body for at most this long after its head arrived,
+    /// then keep what came (the capture is marked truncated).
+    pub stream_timeout: Option<Duration>,
+    /// Where connections are kept for reuse, with which versions use it.
+    pub pool: Option<Arc<Pool>>,
+    pub http1_reuse: bool,
+    pub http2_reuse: bool,
 }
 
 impl SendOptions {
@@ -125,7 +145,37 @@ impl SendOptions {
             timeout: DEFAULT_TIMEOUT,
             capture_limit: proxy.capture_limit,
             limits: proxy.limits,
+            normalize_line_endings: false,
+            strip_http2_connection: false,
+            http2_alpn_override: false,
+            stream_timeout: None,
+            pool: None,
+            http1_reuse: false,
+            http2_reuse: false,
         }
+    }
+
+    /// Take the send-time options of a replay session. `pool` is used when
+    /// the settings reuse connections.
+    pub fn apply(&mut self, s: &ReplaySettings, pool: &Arc<Pool>) {
+        self.update_content_length = s.update_content_length;
+        self.normalize_line_endings = s.normalize_line_endings;
+        self.strip_http2_connection = s.strip_http2_connection;
+        self.http2_alpn_override = s.http2_alpn_override;
+        self.stream_timeout =
+            (s.stream_timeout_ms > 0).then(|| Duration::from_millis(s.stream_timeout_ms.into()));
+        self.http1_reuse = s.http1_reuse;
+        self.http2_reuse = s.http2_reuse;
+        self.pool = (s.http1_reuse || s.http2_reuse).then(|| pool.clone());
+    }
+
+    fn pool_for(&self, h2: bool) -> Option<&Arc<Pool>> {
+        let wanted = if h2 {
+            self.http2_reuse
+        } else {
+            self.http1_reuse
+        };
+        self.pool.as_ref().filter(|_| wanted)
     }
 }
 
@@ -271,10 +321,19 @@ struct H1Request {
     method: String,
     target: String,
     host_header: Option<String>,
+    /// The request asks the server to close the connection after it.
+    close: bool,
 }
 
 impl H1Request {
     fn prepare(raw: &[u8], opts: &SendOptions) -> Result<Self, Error> {
+        let normalized;
+        let raw = if opts.normalize_line_endings {
+            normalized = normalize_head(raw);
+            &normalized[..]
+        } else {
+            raw
+        };
         // Any head size: the tester wrote it, the limit is for untrusted peers.
         let limits = Limits {
             max_head: raw.len().max(opts.limits.max_head),
@@ -295,6 +354,8 @@ impl H1Request {
                         .header_value("host")
                         .and_then(|h| parse_authority(&String::from_utf8_lossy(&h), 0))
                         .map(|(h, _)| h),
+                    close: head.header_has_token("connection", "close")
+                        || head.version() != oxytalon_http::head::Version::Http11,
                 })
             }
             _ if opts.update_content_length => Err(Error::invalid(
@@ -314,6 +375,7 @@ impl H1Request {
                     method: words.next().unwrap_or_default().into_owned(),
                     target: words.next().unwrap_or_default().into_owned(),
                     host_header: None,
+                    close: true,
                 })
             }
         }
@@ -327,6 +389,24 @@ impl H1Request {
             body_truncated: body.len() > opts.capture_limit,
         }
     }
+}
+
+/// End every line of a request head with CRLF; the body is left alone.
+fn normalize_head(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len() + 32);
+    let mut start = 0;
+    while let Some(i) = raw[start..].iter().position(|b| *b == b'\n') {
+        let line = &raw[start..start + i];
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        out.extend_from_slice(line);
+        out.extend_from_slice(b"\r\n");
+        start += i + 1;
+        if line.is_empty() {
+            break;
+        }
+    }
+    out.extend_from_slice(&raw[start..]);
+    out
 }
 
 /// Replace the value of each `Content-Length` header with the body length,
@@ -431,68 +511,123 @@ async fn exchange(
     match prepared {
         Prepared::H1(r) => {
             let names: Vec<&str> = r.host_header.as_deref().into_iter().collect();
-            let io = connect(
-                connector,
-                target,
-                &scope_path(&r.target),
-                &names,
-                &[tls::ALPN_HTTP11],
-                p,
-            )
-            .await?;
-            exchange_h1(io, r, opts, p, t0).await
+            let path = scope_path(&r.target);
+            let pool = opts.pool_for(false);
+            let key = pool::key(target, false);
+            if let Some(idle) = pool.and_then(|pool| pool.take(&key)) {
+                check_request(connector, target, idle.ip, &path, &names)?;
+                p.ip = Some(idle.ip);
+                p.tls = idle.tls;
+                let pool::Conn::H1(mut io) = idle.conn else {
+                    unreachable!("HTTP/1 keys hold HTTP/1 connections")
+                };
+                match exchange_h1(&mut io, r, opts, p, t0).await {
+                    Ok(reuse) => {
+                        keep_h1(pool, key, io, reuse, p);
+                        return Ok(());
+                    }
+                    // The server closed the idle connection: send on a new one.
+                    Err(_) if p.response_head.is_none() => *p = Progress::default(),
+                    Err(e) => return Err(e),
+                }
+            }
+            let mut io = connect(connector, target, &path, &names, &[tls::ALPN_HTTP11], p).await?;
+            let reuse = exchange_h1(&mut io, r, opts, p, t0).await?;
+            keep_h1(pool, key, io, reuse, p);
+            Ok(())
         }
         Prepared::H2(r) => {
             let authority = r.uri.host().map(|h| h.trim_matches(['[', ']']));
             let names: Vec<&str> = authority.into_iter().collect();
+            let pool = opts.pool_for(true);
+            let key = pool::key(target, true);
+            if let Some(idle) = pool.and_then(|pool| pool.take(&key)) {
+                check_request(connector, target, idle.ip, &r.path(), &names)?;
+                let pool::Conn::H2 { send, driver } = idle.conn else {
+                    unreachable!("HTTP/2 keys hold HTTP/2 connections")
+                };
+                // A closed connection is replaced; anything else is this
+                // request's own outcome, and the connection stays pooled.
+                if send.clone().ready().await.is_ok() {
+                    p.ip = Some(idle.ip);
+                    p.tls = idle.tls.clone();
+                    let result = http2::exchange_on(send.clone(), r, opts, p, t0).await;
+                    if let Some(pool) = pool {
+                        let conn = pool::Conn::H2 { send, driver };
+                        pool.put(key, pool::Idle::new(conn, idle.ip, idle.tls));
+                    }
+                    return result;
+                }
+            }
             let io = connect(connector, target, &r.path(), &names, &[tls::ALPN_H2], p).await?;
-            if target.scheme == Scheme::Https {
+            if target.scheme == Scheme::Https && !opts.http2_alpn_override {
                 let alpn = p.tls.as_ref().and_then(|t| t.alpn.as_deref());
                 if alpn != Some("h2") {
                     return Err(Error::internal(format!(
-                        "the target did not negotiate HTTP/2 (ALPN: {})",
+                        "the target did not negotiate HTTP/2 (ALPN: {}); \
+                         allow the HTTP/2 ALPN override to send it anyway",
                         alpn.unwrap_or("none")
                     )));
                 }
             }
-            http2::exchange(io, r, opts, p, t0).await
+            let (send, driver) = http2::handshake(io, opts).await?;
+            http2::exchange_on(send.clone(), r, opts, p, t0).await?;
+            if let (Some(pool), Some(ip)) = (pool, p.ip) {
+                let conn = pool::Conn::H2 { send, driver };
+                pool.put(key, pool::Idle::new(conn, ip, p.tls.clone()));
+            }
+            Ok(())
         }
     }
 }
 
+/// Keep an HTTP/1 connection for the next send when it can take one.
+fn keep_h1(pool: Option<&Arc<Pool>>, key: String, io: Box<dyn Io>, reuse: bool, p: &Progress) {
+    if let (Some(pool), Some(ip), true) = (pool, p.ip, reuse) {
+        pool.put(key, pool::Idle::new(pool::Conn::H1(io), ip, p.tls.clone()));
+    }
+}
+
+/// Send `r` on `io` and read the response; true when the connection can
+/// carry another request.
 async fn exchange_h1(
-    mut io: Box<dyn Io>,
+    io: &mut Box<dyn Io>,
     r: &H1Request,
     opts: &SendOptions,
     p: &mut Progress,
     t0: Instant,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let io_err = |what: &str, e: std::io::Error| Error::internal(format!("{what}: {e}"));
     io.write_all(&r.bytes)
         .await
         .map_err(|e| io_err("sending request", e))?;
     io.flush().await.map_err(|e| io_err("sending request", e))?;
-    receive_h1(&mut io, r, opts, p, t0).await
+    receive_h1(io, r, opts, p, t0).await
 }
 
-/// Read the response to `r` from `io` into `p`.
+/// Read the response to `r` from `io` into `p`; true when the connection
+/// can carry another request.
 async fn receive_h1(
     io: &mut Box<dyn Io>,
     r: &H1Request,
     opts: &SendOptions,
     p: &mut Progress,
     t0: Instant,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let mut buf = BytesMut::new();
     let resp = receive_head(io, &mut buf, opts, p, t0).await?;
-    let framing = match response_framing(&resp, r.method.as_bytes()) {
+    let (framing, delimited) = match response_framing(&resp, r.method.as_bytes()) {
         // A 101 or a 2xx to CONNECT starts a tunnel: there is no body to read.
-        Ok(Framing::Tunnel) => Framing::Empty,
-        Ok(f) => f,
+        Ok(Framing::Tunnel) => (Framing::Empty, false),
+        Ok(Framing::CloseDelimited) => (Framing::CloseDelimited, false),
+        Ok(f) => (f, true),
         // Undelimitable: read to close; the anomalies are in the head.
-        Err(_) => Framing::CloseDelimited,
+        Err(_) => (Framing::CloseDelimited, false),
     };
-    receive_body(io, &mut buf, framing, opts, p).await
+    let complete = receive_body(io, &mut buf, framing, opts, p).await?;
+    let keep_alive = resp.version() == oxytalon_http::head::Version::Http11
+        && !resp.header_has_token("connection", "close");
+    Ok(delimited && complete && keep_alive && !r.close && buf.is_empty())
 }
 
 /// Read a final response head into `p`; bytes after it stay in `buf`.
@@ -528,21 +663,32 @@ async fn receive_head(
     Ok(resp)
 }
 
-/// Read a response body with `framing` into `p`.
+/// Read a response body with `framing` into `p`. False when the streaming
+/// response timeout cut it short.
 async fn receive_body(
     io: &mut Box<dyn Io>,
     buf: &mut BytesMut,
     framing: Framing,
     opts: &SendOptions,
     p: &mut Progress,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let mut sink = tokio::io::sink();
     // Capture straight into `p`, so a timeout mid-body keeps what arrived.
-    let result = forward_body(io, buf, &mut sink, framing, &mut p.body, opts.capture_limit).await;
+    let body = forward_body(io, buf, &mut sink, framing, &mut p.body, opts.capture_limit);
+    let result = match opts.stream_timeout {
+        Some(limit) => match tokio::time::timeout(limit, body).await {
+            Ok(r) => r,
+            Err(_) => {
+                p.body_truncated = true;
+                return Ok(false);
+            }
+        },
+        None => body.await,
+    };
     match result {
         Ok(f) => {
             p.body_truncated = f.truncated;
-            Ok(())
+            Ok(true)
         }
         Err(e) => Err(Error::internal(format!("receiving response: {e}"))),
     }

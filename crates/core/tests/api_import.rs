@@ -169,6 +169,7 @@ async fn openapi_operations_become_seed_flows_that_replay() {
                 timeout: None,
                 max_bytes: 0,
                 session: None,
+                settings: None,
             },
         )
         .await

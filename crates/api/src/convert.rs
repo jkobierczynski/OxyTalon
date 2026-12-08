@@ -6,7 +6,8 @@ use oxytalon_core::jobs::{
     PayloadSet, PointSpec, Processor, RaceSpec, StopOn,
 };
 use oxytalon_core::replay::{
-    BodyDiff, DiffSide, FlowDiff, LineOp, ReplaySend, ReplaySendResult, ReplaySession, TextDiff,
+    BodyDiff, DiffSide, FlowDiff, FollowRedirects, LineOp, ReplaySend, ReplaySendResult,
+    ReplaySession, ReplaySettings, TextDiff,
 };
 use oxytalon_core::templates::{
     TemplateCheck, TemplateFilter, TemplateLimits, TemplateListing, TemplateScanSpec,
@@ -595,7 +596,47 @@ pub fn replay_session_to_pb(s: ReplaySession) -> pb::ReplaySession {
         created_ms: s.created_ms,
         updated_ms: s.updated_ms,
         send_count: s.send_count,
+        settings: s.settings.map(replay_settings_to_pb),
     }
+}
+
+pub fn replay_settings_to_pb(s: ReplaySettings) -> pb::ReplaySettings {
+    pb::ReplaySettings {
+        update_content_length: s.update_content_length,
+        unpack_compressed: s.unpack_compressed,
+        follow_redirects: s.follow_redirects.as_str().into(),
+        redirect_cookies: s.redirect_cookies,
+        enforce_protocol: s.enforce_protocol,
+        normalize_line_endings: s.normalize_line_endings,
+        http1_reuse: s.http1_reuse,
+        http2_reuse: s.http2_reuse,
+        strip_http2_connection: s.strip_http2_connection,
+        http2_alpn_override: s.http2_alpn_override,
+        stream_timeout_ms: s.stream_timeout_ms,
+    }
+}
+
+pub fn replay_settings_from_pb(s: pb::ReplaySettings) -> Result<ReplaySettings, Error> {
+    let settings = ReplaySettings {
+        update_content_length: s.update_content_length,
+        unpack_compressed: s.unpack_compressed,
+        follow_redirects: FollowRedirects::parse(&s.follow_redirects).ok_or_else(|| {
+            Error::invalid(format!(
+                "follow_redirects {:?}: use never, on_site or in_scope",
+                s.follow_redirects
+            ))
+        })?,
+        redirect_cookies: s.redirect_cookies,
+        enforce_protocol: s.enforce_protocol,
+        normalize_line_endings: s.normalize_line_endings,
+        http1_reuse: s.http1_reuse,
+        http2_reuse: s.http2_reuse,
+        strip_http2_connection: s.strip_http2_connection,
+        http2_alpn_override: s.http2_alpn_override,
+        stream_timeout_ms: s.stream_timeout_ms,
+    };
+    settings.validate()?;
+    Ok(settings)
 }
 
 pub fn replay_send_to_pb(s: ReplaySend) -> pb::ReplaySend {
@@ -614,6 +655,9 @@ pub fn send_result_to_pb(r: ReplaySendResult) -> pb::SendReplayReply {
         flow: Some(flow_summary_to_pb(r.flow)),
         response: r.response.map(message_to_pb),
         session_flows: r.session_flows,
+        redirect_flows: r.redirect_flows,
+        redirect_note: r.redirect_note,
+        settings: Some(replay_settings_to_pb(r.settings)),
     }
 }
 
