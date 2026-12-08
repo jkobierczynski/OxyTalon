@@ -102,7 +102,7 @@ oxytalon replay settings login --set follow_redirects=in_scope --set redirect_co
 oxytalon replay settings login --reset                          <span class="c"># back to the project defaults</span>
 oxytalon replay settings --defaults --set update_content_length=true
 oxytalon replay send login --set normalize_line_endings=true    <span class="c"># this send only</span></pre>
-<p>A send that followed redirects names the hops before the final response (<code>redirect_flows</code>). If the chain stopped at a redirect, it says why (<code>redirect_note</code>). Agents use the <code>replay_settings</code> tool, and the <code>settings</code> argument of <code>replay_send</code>. A session profile applies to the session's own request, not to the redirect hops.</p>
+<p>A send that followed redirects names the hops before the final response (<code>redirect_flows</code>). If the chain stopped at a redirect, it says why (<code>redirect_note</code>). Agents use the <code>replay_settings</code> tool, and the <code>settings</code> argument of <code>replay_send</code>. A session profile applies to the session's own request, not to the redirect hops. An agent's send that follows redirects counts as 11 requests against its budget (the request and up to 10 hops). Its approval says that it follows redirects and lists the options.</p>
 <figure>
 <img src="screenshots/replay-options.png" alt="The Replay options menu next to Send, with the streaming timeout submenu open" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>⚙ Options next to Send: the session's own options, with Restore and Save as project defaults.</figcaption>

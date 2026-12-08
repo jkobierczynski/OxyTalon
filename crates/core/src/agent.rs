@@ -906,10 +906,23 @@ impl Engine {
                 spec.resolved = Some(plan.clone());
                 plan.planned
             }
-            Action::ReplaySend { opts, .. } => {
+            Action::ReplaySend { session, opts, .. } => {
                 let extra =
                     snapshot_session(self, &mut opts.session)?.map_or(0, |c| c.extra_requests(1));
-                1 + extra
+                // Following redirects may send up to MAX_REDIRECTS more requests.
+                let follows = match &opts.settings {
+                    Some(s) => s.follow_redirects,
+                    None => {
+                        let s = self.store().replay_session(&SessionRef::parse(session)?)?;
+                        self.replay_settings(&s)?.follow_redirects
+                    }
+                };
+                let hops = if follows == oxytalon_model::FollowRedirects::Never {
+                    0
+                } else {
+                    oxytalon_model::MAX_REDIRECTS as u64
+                };
+                1 + extra + hops
             }
             Action::SessionMacroRun {
                 profile,
@@ -999,11 +1012,25 @@ impl Engine {
                 let url = format!("{}://{}:{}", t.scheme.as_str(), t.host, t.port);
                 target = Some(format!("{url} {}", t.http_version.as_str()));
                 request = Some(s.request.clone());
+                let settings = match &opts.settings {
+                    Some(o) => o.clone(),
+                    None => self.replay_settings(s)?,
+                };
+                let follows = settings.follow_redirects != oxytalon_model::FollowRedirects::Never;
                 (
                     format!(
-                        "send replay {:?} to {url}: {}",
+                        "send replay {:?} to {url}: {}{}",
                         s.name,
-                        first_line(&s.request)
+                        first_line(&s.request),
+                        if follows {
+                            format!(
+                                " (following {} redirects, up to {})",
+                                settings.follow_redirects.as_str().replace('_', "-"),
+                                oxytalon_model::MAX_REDIRECTS
+                            )
+                        } else {
+                            String::new()
+                        }
                     ),
                     serde_json::json!({
                         "session_id": s.id,
@@ -1011,6 +1038,7 @@ impl Engine {
                         "sni": t.sni,
                         "update_content_length": opts.update_content_length,
                         "timeout_ms": opts.timeout.map(|d| d.as_millis() as u64),
+                        "settings": settings,
                     }),
                 )
             }
