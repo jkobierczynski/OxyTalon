@@ -71,7 +71,7 @@
 </table>
 
 <h2 id="ignore">18.2 Dynamic values</h2>
-<p>By default the Comparer ignores timestamps and dates, UUIDs, JWTs, Unix times, long hex ids and opaque tokens, CSRF tokens and nonces (in forms, meta tags, JSON and parameters), values under keys such as <code>requestId</code>, <code>timestamp</code>, <code>nonce</code> or <code>csrf_token</code>, and headers such as <code>Date</code>, <code>ETag</code>, <code>X-Request-Id</code> and <code>CF-Ray</code>. Adjust it with:</p>
+<p>By default the Comparer ignores timestamps and dates, UUIDs, JWTs, Unix times, long hex ids and opaque tokens, CSRF tokens and nonces (in forms, meta tags, JSON and parameters), values under keys such as <code>requestId</code>, <code>timestamp</code>, <code>nonce</code> or <code>csrf_token</code>, and headers such as <code>Date</code>, <code>Age</code>, <code>ETag</code>, <code>X-Request-Id</code>, <code>CF-Ray</code> and CDN timing headers. Adjust it with:</p>
 <ul>
 <li><code>--ignore REGEX</code>: also ignore what a regex matches (its first group, if it has one);</li>
 <li><code>--ignore-key KEY</code>: a JSON key, element, attribute or form field name, or a JSON path like <code>$.meta.version</code>;</li>
@@ -97,7 +97,12 @@ oxytalon compare identities --from-flow 57 --baseline-profile admin --identity u
 <p>Compares two raw HTTP responses (status line, headers, body) from files, with no project or daemon. Bodies are compared as they are in the files, not de-chunked or decompressed. Get the files with <code>oxytalon flows show ID --raw response</code>, or from another tool.</p>
 
 <h2 id="desktop">18.6 In the desktop app</h2>
-<p>Right-click flows in History and choose <strong>Send to Comparer</strong>. The <strong>Comparer</strong> view collects them; the first is the baseline, and ⬆ makes another one the baseline. Under <strong>Identities</strong> it sends the request as the session profiles you tick, and unauthenticated. The report lists each response with its verdict, status, length, time and what differs; pick one to see the overview, the word diff (inline or <strong>Side by side</strong>), the structure paths, the headers and the bytes.</p>
+<p>Right-click flows in History and choose <strong>Send to Comparer</strong>, or add them in the <strong>Comparer</strong> view: type a number in <strong>flow #</strong> and press <strong>Add</strong>, or <strong>Add selected</strong> for the flow selected in History. Under <strong>Stored flows</strong> the first flow is the baseline; ⬆ makes another one the baseline, ✕ takes one out and <strong>Clear</strong> empties the list. Under <strong>Identities</strong> it sends the request as the session profiles you tick, and unauthenticated. <strong>What to ignore</strong> holds the options of §18.2: <strong>Strict</strong>, extra regexes, keys and headers, and when a timing difference counts (by default at least 1 second and 1.5 times slower or faster). <strong>Compare</strong> runs it.</p>
+<p>The report lists each response with its status, length, time, verdict, similarity and what differs. Pick one to see it against the baseline: a one-line summary of what differs and what was ignored, then the <strong>Overview</strong>, <strong>Words</strong> (inline or <strong>Side by side</strong>), the structure paths for JSON, XML and HTML, <strong>Headers</strong> (ignored ones greyed out) and <strong>Bytes</strong>.</p>
+<figure>
+<img src="screenshots/comparer.png" alt="The Comparer view comparing two stored flows" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Two stored responses of the same endpoint. The bodies match; the only difference that counts is the <code>x-cache-hits</code> header. <code>date</code>, <code>age</code> and <code>x-timer</code> differ too, but are ignored as dynamic values.</figcaption>
+</figure>
 
 <h2 id="lab">18.7 Lab walkthrough</h2>
 <ol>
