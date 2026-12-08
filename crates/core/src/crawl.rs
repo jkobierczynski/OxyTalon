@@ -271,7 +271,7 @@ fn target_of(req: &Request) -> Target {
 
 /// The response's status, decoded body and lower-case content type from a
 /// recorded flow.
-fn response_parts(
+pub(crate) fn response_parts(
     flow: &oxytalon_model::NewFlow,
     limits: &oxytalon_http::DecodeLimits,
 ) -> (u16, String, Vec<u8>) {
@@ -291,7 +291,7 @@ fn response_parts(
 }
 
 /// The first value of header `name` from an HTTP/1.x head, case-insensitive.
-fn header_value(head: &[u8], name: &str) -> String {
+pub(crate) fn header_value(head: &[u8], name: &str) -> String {
     let text = String::from_utf8_lossy(head);
     for line in text.lines().skip(1) {
         if line.is_empty() {

@@ -1,0 +1,20 @@
+[package]
+name = "oxytalon-discover"
+description = "OxyTalon content discovery: wordlists, soft-404 fingerprints, recursion, backups, routes and parameters into requests (no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxytalon-compare.workspace = true
+oxytalon-crawl.workspace = true
+oxytalon-model.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

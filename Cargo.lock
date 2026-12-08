@@ -3347,6 +3347,7 @@ dependencies = [
  "oxytalon-checks",
  "oxytalon-compare",
  "oxytalon-crawl",
+ "oxytalon-discover",
  "oxytalon-fuzz",
  "oxytalon-http",
  "oxytalon-import",
@@ -3400,6 +3401,17 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tonic",
+]
+
+[[package]]
+name = "oxytalon-discover"
+version = "0.2.0"
+dependencies = [
+ "oxytalon-compare",
+ "oxytalon-crawl",
+ "oxytalon-model",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
