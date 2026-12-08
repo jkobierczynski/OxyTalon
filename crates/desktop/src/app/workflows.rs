@@ -1,0 +1,806 @@
+//! The Workflows view: saved workflows (docs/WORKFLOWS.md), a JSON editor
+//! with a step outline and step templates, check and save through the
+//! daemon, runs on a flow or a URL with their report, and the passive
+//! hooks.
+//!
+//! The daemon checks, stores and runs workflows; this view edits text and
+//! shows replies. The outline is drawn from the JSON as typed, only to
+//! find one's way around: the daemon's check is the authority.
+
+use egui::{FontId, RichText};
+use serde_json::{Value, json};
+
+use super::{AMBER, App, GREEN, RED};
+use crate::client::{ApiError, WorkflowReply};
+
+/// The step operations, in the order the insert menu shows them.
+pub const OPS: [&str; 10] = [
+    "set", "extract", "codec", "replace", "branch", "send", "finding", "log", "output", "stop",
+];
+
+/// A new workflow's text.
+pub const NEW_WORKFLOW: &str = r#"{
+  "name": "new-workflow",
+  "description": "",
+  "max_sends": 0,
+  "steps": [
+    {"op": "log", "message": "{{request.path}}"}
+  ]
+}"#;
+
+/// A step of `op` with its fields filled in as an example.
+pub fn step_template(op: &str) -> Value {
+    match op {
+        "set" => json!({"op": "set", "var": "name", "value": "text {{other}}"}),
+        "extract" => {
+            json!({"op": "extract", "from": "response", "regex": "token=([a-z0-9]+)", "into": "token"})
+        }
+        "codec" => {
+            json!({"op": "codec", "input": "{{token}}", "ops": ["base64 decode"], "into": "decoded"})
+        }
+        "replace" => {
+            json!({"op": "replace", "input": "{{request}}", "regex": "id=\\d+", "with": "id=1", "into": "attack"})
+        }
+        "branch" => {
+            json!({"op": "branch", "when": {"var": "token", "exists": false}, "then": "end"})
+        }
+        "send" => json!({"op": "send", "request": "{{attack}}", "into": "reply"}),
+        "finding" => json!({
+            "op": "finding", "if": {"var": "reply.status", "equals": "200"},
+            "check": "name", "title": "Title at {{request.path}}", "severity": "medium",
+            "evidence": "{{reply.status}}"
+        }),
+        "log" => json!({"op": "log", "message": "{{reply.status}}"}),
+        "output" => json!({"op": "output", "value": "{{payload}}"}),
+        _ => json!({"id": "end", "op": "stop"}),
+    }
+}
+
+/// A definition as text for the editor: the header fields first (name,
+/// description, then the rest), and each step on one line with `id`, `op`
+/// and `if` first.
+pub fn pretty_definition(v: &Value) -> String {
+    let Some(o) = v.as_object() else {
+        return v.to_string();
+    };
+    let field = |k: &str, v: &Value| format!("{}: {}", Value::from(k), v);
+    let mut keys: Vec<&String> = o.keys().filter(|k| *k != "steps").collect();
+    keys.sort_by_key(|k| match k.as_str() {
+        "name" => 0,
+        "description" => 1,
+        _ => 2,
+    });
+    let mut lines: Vec<String> = keys
+        .iter()
+        .map(|k| format!("  {}", field(k, &o[*k])))
+        .collect();
+    let steps = o
+        .get("steps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let step_lines: Vec<String> = steps
+        .iter()
+        .map(|s| match s.as_object() {
+            Some(m) => {
+                let mut ks: Vec<&String> = m.keys().collect();
+                ks.sort_by_key(|k| match k.as_str() {
+                    "id" => 0,
+                    "op" => 1,
+                    "if" => 2,
+                    _ => 3,
+                });
+                let parts: Vec<String> = ks.iter().map(|k| field(k, &m[*k])).collect();
+                format!("    {{{}}}", parts.join(", "))
+            }
+            None => format!("    {s}"),
+        })
+        .collect();
+    lines.push(if step_lines.is_empty() {
+        "  \"steps\": []".to_string()
+    } else {
+        format!("  \"steps\": [\n{}\n  ]", step_lines.join(",\n"))
+    });
+    format!("{{\n{}\n}}", lines.join(",\n"))
+}
+
+fn parse(text: &str) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
+    if !v.is_object() {
+        return Err("a workflow is a JSON object".into());
+    }
+    Ok(v)
+}
+
+/// The definition with a template step of `op` appended, pretty-printed.
+/// A `send` also raises `max_sends` to at least 1.
+pub fn insert_step(text: &str, op: &str) -> Result<String, String> {
+    let mut v = parse(text)?;
+    if !v["steps"].is_array() {
+        v["steps"] = json!([]);
+    }
+    if let Some(steps) = v["steps"].as_array_mut() {
+        steps.push(step_template(op));
+    }
+    if op == "send" && v["max_sends"].as_u64().unwrap_or(0) == 0 {
+        v["max_sends"] = json!(1);
+    }
+    Ok(pretty_definition(&v))
+}
+
+/// One line per step: number, id, operation and what it writes or raises.
+pub fn outline(text: &str) -> Result<Vec<String>, String> {
+    let v = parse(text)?;
+    let steps = v["steps"].as_array().cloned().unwrap_or_default();
+    Ok(steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let op = s["op"].as_str().unwrap_or("?");
+            let id = s["id"]
+                .as_str()
+                .map(|id| format!("[{id}] "))
+                .unwrap_or_default();
+            let cond = if s.get("if").is_some() { " (if)" } else { "" };
+            let what = match op {
+                "set" => format!("{} =", s["var"].as_str().unwrap_or("?")),
+                "branch" => format!(
+                    "then {} else {}",
+                    s["then"].as_str().unwrap_or("next"),
+                    s["else"].as_str().unwrap_or("next")
+                ),
+                "finding" => s["check"].as_str().unwrap_or("?").to_string(),
+                "send" | "extract" | "codec" | "replace" => {
+                    format!("→ {}", s["into"].as_str().unwrap_or("?"))
+                }
+                _ => String::new(),
+            };
+            format!("{}. {id}{op}{cond} {what}", i + 1)
+                .trim_end()
+                .to_string()
+        })
+        .collect())
+}
+
+/// The definition's name, if the text has one.
+pub fn name_of(text: &str) -> Option<String> {
+    parse(text).ok()?["name"].as_str().map(str::to_string)
+}
+
+/// A WorkflowRunSpec for a saved workflow (`name`) or the editor's text
+/// (`definition`), on a flow id or a URL, with `NAME=VALUE` lines.
+pub fn run_spec(
+    name: Option<&str>,
+    definition: Option<&str>,
+    flow: &str,
+    url: &str,
+    vars: &str,
+    payload: &str,
+) -> Result<Value, String> {
+    let mut spec = serde_json::Map::new();
+    match (name, definition) {
+        (Some(n), _) => {
+            spec.insert("workflow".into(), json!(n));
+        }
+        (None, Some(d)) => {
+            spec.insert("definition".into(), parse(d)?);
+        }
+        (None, None) => return Err("nothing to run".into()),
+    }
+    let (flow, url) = (flow.trim(), url.trim());
+    match (flow.is_empty(), url.is_empty()) {
+        (false, false) => return Err("give a flow or a URL, not both".into()),
+        (false, true) => {
+            let id: i64 = flow
+                .trim_start_matches('#')
+                .parse()
+                .map_err(|_| format!("flow {flow:?} is not a flow id"))?;
+            spec.insert("flow".into(), json!(id));
+        }
+        (true, false) => {
+            spec.insert("url".into(), json!(url));
+        }
+        (true, true) => {}
+    }
+    let mut params = serde_json::Map::new();
+    for line in vars.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (k, v) = line
+            .split_once('=')
+            .ok_or_else(|| format!("{line:?}: use NAME=VALUE"))?;
+        params.insert(k.trim().to_string(), json!(v));
+    }
+    if !params.is_empty() {
+        spec.insert("params".into(), Value::Object(params));
+    }
+    if !payload.is_empty() {
+        spec.insert("payload".into(), json!(payload));
+    }
+    Ok(Value::Object(spec))
+}
+
+/// The hooks with `name` added (or its filter replaced).
+pub fn hooks_with(hooks: &[Value], name: &str, filter: &str) -> Vec<Value> {
+    let hook = if filter.trim().is_empty() {
+        json!({"workflow": name})
+    } else {
+        json!({"workflow": name, "filter": filter.trim()})
+    };
+    let mut out: Vec<Value> = hooks.to_vec();
+    match out.iter_mut().find(|h| h["workflow"] == name) {
+        Some(h) => *h = hook,
+        None => out.push(hook),
+    }
+    out
+}
+
+pub fn hooks_without(hooks: &[Value], name: &str) -> Vec<Value> {
+    hooks
+        .iter()
+        .filter(|h| h["workflow"] != name)
+        .cloned()
+        .collect()
+}
+
+#[derive(Default)]
+pub struct WorkflowsUi {
+    loaded: bool,
+    /// Saved workflows (StoredWorkflow).
+    list: Vec<Value>,
+    /// The saved workflow the editor was loaded from.
+    selected: Option<String>,
+    text: String,
+    /// The text changed since it was loaded or saved.
+    dirty: bool,
+    /// The last check: Ok(summary) or Err(problem).
+    check: Option<Result<String, String>>,
+    run_flow: String,
+    run_url: String,
+    run_vars: String,
+    run_payload: String,
+    running: bool,
+    report: Option<Value>,
+    hooks: Vec<Value>,
+    hook_filter: String,
+    confirm_delete: bool,
+    error: Option<String>,
+}
+
+impl App {
+    pub(super) fn workflows_reset(&mut self) {
+        self.workflows = WorkflowsUi::default();
+    }
+
+    pub(super) fn workflows_tick(&mut self) {
+        if self.view != super::View::Workflows || !self.backend.is_connected() {
+            return;
+        }
+        if !self.workflows.loaded {
+            self.workflows.loaded = true;
+            if self.workflows.text.is_empty() {
+                self.workflows.text = NEW_WORKFLOW.into();
+            }
+            self.backend.workflow_list();
+            self.backend.workflow_hooks();
+        }
+    }
+
+    pub(super) fn workflows_reply(&mut self, r: WorkflowReply) {
+        let w = &mut self.workflows;
+        w.error = None;
+        match r {
+            WorkflowReply::List(list) => w.list = list,
+            WorkflowReply::Checked(v) => {
+                w.check = Some(Ok(format!(
+                    "OK: {}, up to {} request(s)",
+                    if v["sends"].as_bool().unwrap_or(false) {
+                        "sends"
+                    } else {
+                        "never sends (can be a passive hook or payload processor)"
+                    },
+                    v["max_sends"].as_u64().unwrap_or(0)
+                )));
+            }
+            WorkflowReply::Saved(v) => {
+                let name = v["name"].as_str().unwrap_or_default().to_string();
+                self.log.info(format!("saved workflow {name}"));
+                w.selected = Some(name);
+                w.dirty = false;
+                w.check = Some(Ok("saved".into()));
+                self.backend.workflow_list();
+            }
+            WorkflowReply::Deleted(name) => {
+                self.log.info(format!("deleted workflow {name}"));
+                if w.selected.as_deref() == Some(name.as_str()) {
+                    w.selected = None;
+                    w.dirty = true;
+                }
+                self.backend.workflow_list();
+            }
+            WorkflowReply::Ran(v) => {
+                w.running = false;
+                w.report = Some(*v);
+            }
+            WorkflowReply::Hooks(h) => w.hooks = h,
+        }
+    }
+
+    pub(super) fn workflows_error(&mut self, op: &str, err: &ApiError) -> bool {
+        if !op.starts_with("Workflow") {
+            return false;
+        }
+        let w = &mut self.workflows;
+        let msg = format!("[{}] {}", err.code, err.message);
+        match op {
+            "WorkflowCheck" | "WorkflowSave" => w.check = Some(Err(msg)),
+            "WorkflowRun" => {
+                w.running = false;
+                w.error = Some(msg);
+            }
+            _ => w.error = Some(msg),
+        }
+        true
+    }
+
+    fn workflows_open(&mut self, name: &str) {
+        let Some(item) = self
+            .workflows
+            .list
+            .iter()
+            .find(|i| i["name"] == name)
+            .cloned()
+        else {
+            return;
+        };
+        let w = &mut self.workflows;
+        w.text = pretty_definition(&item["definition"]);
+        w.selected = Some(name.to_string());
+        w.dirty = false;
+        w.check = None;
+        w.report = None;
+        w.confirm_delete = false;
+    }
+
+    pub(super) fn workflows_view(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("workflows-list")
+            .resizable(true)
+            .default_size(230.0)
+            .show(ui, |ui| self.workflows_list(ui));
+        egui::Panel::right("workflows-run")
+            .resizable(true)
+            .default_size(420.0)
+            .min_size(260.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("workflows-run-scroll")
+                    .auto_shrink(false)
+                    .show(ui, |ui| self.workflows_run_panel(ui));
+            });
+        self.workflows_editor(ui);
+    }
+
+    fn workflows_list(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Workflows");
+            if ui
+                .button("New")
+                .on_hover_text("Start a new workflow from a template")
+                .clicked()
+            {
+                let w = &mut self.workflows;
+                w.text = NEW_WORKFLOW.into();
+                w.selected = None;
+                w.dirty = true;
+                w.check = None;
+                w.report = None;
+            }
+            if ui.button("⟳").on_hover_text("Reload").clicked() {
+                self.backend.workflow_list();
+                self.backend.workflow_hooks();
+            }
+        });
+        ui.separator();
+        let mut open = None;
+        egui::ScrollArea::vertical()
+            .id_salt("workflows-list-scroll")
+            .max_height(ui.available_height() * 0.55)
+            .show(ui, |ui| {
+                if self.workflows.list.is_empty() {
+                    ui.weak("No saved workflows.");
+                }
+                for item in &self.workflows.list {
+                    let name = item["name"].as_str().unwrap_or_default();
+                    let hooked = self.workflows.hooks.iter().any(|h| h["workflow"] == name);
+                    let label = if hooked {
+                        format!("{name}  (hook)")
+                    } else {
+                        name.to_string()
+                    };
+                    let selected = self.workflows.selected.as_deref() == Some(name);
+                    let r = ui.selectable_label(selected, label);
+                    let desc = item["definition"]["description"].as_str().unwrap_or("");
+                    let r = if desc.is_empty() {
+                        r
+                    } else {
+                        r.on_hover_text(desc)
+                    };
+                    if r.clicked() {
+                        open = Some(name.to_string());
+                    }
+                }
+            });
+        if let Some(name) = open {
+            self.workflows_open(&name);
+        }
+        ui.separator();
+        ui.label(RichText::new("Passive hooks").strong())
+            .on_hover_text(
+                "Workflows that never send, run on every flow the passive scanner scans. Their \
+                 findings have source workflow. Only a person can change them.",
+            );
+        let mut remove = None;
+        for h in &self.workflows.hooks {
+            let name = h["workflow"].as_str().unwrap_or_default().to_string();
+            ui.horizontal(|ui| {
+                ui.label(&name);
+                ui.weak(h["filter"].as_str().unwrap_or("every flow"));
+                if ui
+                    .small_button("✕")
+                    .on_hover_text("Remove the hook")
+                    .clicked()
+                {
+                    remove = Some(name.clone());
+                }
+            });
+        }
+        if let Some(name) = remove {
+            self.backend
+                .workflow_hooks_set(hooks_without(&self.workflows.hooks, &name));
+        }
+        if let Some(name) = self.workflows.selected.clone() {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.workflows.hook_filter)
+                        .hint_text("filter, e.g. host:api.test")
+                        .desired_width(140.0),
+                )
+                .on_hover_text(
+                    "Only flows this query selects (the History language); empty: every flow",
+                );
+                if ui
+                    .button("Hook")
+                    .on_hover_text(format!("Run {name} on every scanned flow"))
+                    .clicked()
+                {
+                    let hooks =
+                        hooks_with(&self.workflows.hooks, &name, &self.workflows.hook_filter);
+                    self.backend.workflow_hooks_set(hooks);
+                }
+            });
+        }
+    }
+
+    fn workflows_editor(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let w = &mut self.workflows;
+            let title = match (&w.selected, w.dirty) {
+                (Some(n), false) => n.clone(),
+                (Some(n), true) => format!("{n} (changed)"),
+                (None, _) => {
+                    name_of(&w.text).map_or("unsaved".into(), |n| format!("{n} (not saved)"))
+                }
+            };
+            ui.heading(title);
+            if ui
+                .button("Check")
+                .on_hover_text(
+                    "Ask the daemon to check the definition; every problem names its step",
+                )
+                .clicked()
+            {
+                self.backend.workflow_check(w.text.clone());
+            }
+            if ui
+                .button("Save")
+                .on_hover_text("Check and save, replacing a saved workflow of the same name")
+                .clicked()
+            {
+                self.backend.workflow_save(w.text.clone());
+            }
+            ui.menu_button("Insert step", |ui| {
+                for op in OPS {
+                    if ui.button(op).clicked() {
+                        match insert_step(&w.text, op) {
+                            Ok(t) => {
+                                w.text = t;
+                                w.dirty = true;
+                            }
+                            Err(e) => w.check = Some(Err(e)),
+                        }
+                        ui.close();
+                    }
+                }
+            });
+            if let Some(name) = w.selected.clone() {
+                if w.confirm_delete {
+                    if ui
+                        .button(RichText::new("Delete for good").color(RED))
+                        .clicked()
+                    {
+                        w.confirm_delete = false;
+                        self.backend.workflow_delete(name);
+                    }
+                    if ui.button("Keep").clicked() {
+                        w.confirm_delete = false;
+                    }
+                } else if ui
+                    .button("Delete")
+                    .on_hover_text("Delete the saved workflow; its flows and findings stay")
+                    .clicked()
+                {
+                    w.confirm_delete = true;
+                }
+            }
+        });
+        if let Some(c) = &self.workflows.check {
+            match c {
+                Ok(s) => ui.colored_label(GREEN, s),
+                Err(e) => ui.colored_label(RED, e),
+            };
+        }
+        ui.separator();
+        let outline = outline(&self.workflows.text);
+        egui::Panel::bottom("workflows-outline")
+            .resizable(true)
+            .default_size(140.0)
+            .show(ui, |ui| {
+                ui.label(RichText::new("Steps").strong());
+                egui::ScrollArea::vertical()
+                    .id_salt("workflows-outline-scroll")
+                    .show(ui, |ui| match &outline {
+                        Ok(lines) => {
+                            for l in lines {
+                                ui.monospace(l);
+                            }
+                        }
+                        Err(e) => {
+                            ui.colored_label(AMBER, e);
+                        }
+                    });
+            });
+        egui::ScrollArea::vertical()
+            .id_salt("workflows-editor-scroll")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::multiline(&mut self.workflows.text)
+                        .font(FontId::monospace(13.0))
+                        .code_editor()
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(24),
+                );
+                if r.changed() {
+                    self.workflows.dirty = true;
+                    self.workflows.check = None;
+                }
+            });
+    }
+
+    fn workflows_run_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Run");
+        let w = &mut self.workflows;
+        egui::Grid::new("workflows-run-grid")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Flow")
+                    .on_hover_text("Its request, response and target are the input");
+                ui.add(egui::TextEdit::singleline(&mut w.run_flow).hint_text("flow id"));
+                ui.end_row();
+                ui.label("or URL")
+                    .on_hover_text("https://host[:port] when there is no flow");
+                ui.add(egui::TextEdit::singleline(&mut w.run_url).hint_text("https://host"));
+                ui.end_row();
+                ui.label("Payload");
+                ui.add(egui::TextEdit::singleline(&mut w.run_payload).hint_text("optional"));
+                ui.end_row();
+                ui.label("Parameters")
+                    .on_hover_text("One NAME=VALUE per line");
+                ui.add(
+                    egui::TextEdit::multiline(&mut w.run_vars)
+                        .hint_text("name=value")
+                        .desired_rows(2),
+                );
+                ui.end_row();
+            });
+        ui.horizontal(|ui| {
+            let label = if w.dirty || w.selected.is_none() {
+                "Run the editor's text"
+            } else {
+                "Run"
+            };
+            let busy = w.running;
+            if ui
+                .add_enabled(!busy, egui::Button::new(label))
+                .on_hover_text(
+                    "Sends go through scope like replay and are recorded as flows; findings are \
+                     stored with source workflow",
+                )
+                .clicked()
+            {
+                let saved = (!w.dirty).then(|| w.selected.clone()).flatten();
+                match run_spec(
+                    saved.as_deref(),
+                    Some(&w.text),
+                    &w.run_flow,
+                    &w.run_url,
+                    &w.run_vars,
+                    &w.run_payload,
+                ) {
+                    Ok(spec) => {
+                        w.running = true;
+                        w.error = None;
+                        self.backend.workflow_run(spec);
+                    }
+                    Err(e) => w.error = Some(e),
+                }
+            }
+            if busy {
+                ui.spinner();
+            }
+        });
+        let w = &self.workflows;
+        if let Some(e) = &w.error {
+            ui.colored_label(RED, e);
+        }
+        let Some(r) = &w.report else { return };
+        ui.separator();
+        let rep = &r["report"];
+        let state = rep["status"]["state"].as_str().unwrap_or("?");
+        let color = match state {
+            "completed" => GREEN,
+            "out_of_scope" | "failed" => RED,
+            _ => AMBER,
+        };
+        ui.horizontal(|ui| {
+            ui.colored_label(color, state);
+            ui.weak(format!(
+                "{} step(s) run",
+                rep["steps_run"].as_u64().unwrap_or(0)
+            ));
+        });
+        for k in ["step", "error", "reason"] {
+            if let Some(v) = rep["status"][k].as_str() {
+                ui.label(format!("{k}: {v}"));
+            }
+        }
+        let sends = rep["sends"].as_array().cloned().unwrap_or_default();
+        if !sends.is_empty() {
+            ui.label(RichText::new("Sends").strong());
+            for s in &sends {
+                ui.monospace(format!(
+                    "{}  flow {}  status {}",
+                    s["step"].as_str().unwrap_or("?"),
+                    s["flow_id"].as_i64().map_or("-".into(), |i| i.to_string()),
+                    s["status"].as_u64().map_or("-".into(), |i| i.to_string()),
+                ));
+            }
+        }
+        let findings = r["findings"].as_array().cloned().unwrap_or_default();
+        if !findings.is_empty() {
+            ui.label(RichText::new("Findings").strong());
+            for f in &findings {
+                ui.monospace(format!(
+                    "#{} {}{}",
+                    f["finding_id"].as_i64().unwrap_or(0),
+                    f["check_id"].as_str().unwrap_or("?"),
+                    if f["new"].as_bool().unwrap_or(false) {
+                        " (new)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+        }
+        for s in r["skipped_findings"].as_array().into_iter().flatten() {
+            ui.colored_label(AMBER, s.as_str().unwrap_or_default());
+        }
+        if let Some(o) = rep["output"].as_str() {
+            ui.label(RichText::new("Output").strong());
+            ui.monospace(o);
+        }
+        let log = rep["log"].as_array().cloned().unwrap_or_default();
+        if !log.is_empty() {
+            ui.label(RichText::new("Log").strong());
+            for l in &log {
+                ui.monospace(l.as_str().unwrap_or_default());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inserted_steps_land_at_the_end_and_sends_raise_max_sends() {
+        let t = insert_step(NEW_WORKFLOW, "send").unwrap();
+        let v: Value = serde_json::from_str(&t).unwrap();
+        assert_eq!(v["steps"].as_array().unwrap().len(), 2);
+        assert_eq!(v["steps"][1]["op"], "send");
+        assert_eq!(v["max_sends"], 1);
+        for op in OPS {
+            assert_eq!(step_template(op)["op"], op);
+        }
+        assert!(insert_step("[1]", "log").is_err());
+        assert!(insert_step("{", "log").is_err());
+    }
+
+    #[test]
+    fn definitions_print_one_step_per_line_and_read_back() {
+        let v: Value = serde_json::from_str(
+            r#"{"steps":[{"value":"a","var":"x","op":"set","id":"s"}],"max_sends":0,"name":"n"}"#,
+        )
+        .unwrap();
+        let t = pretty_definition(&v);
+        assert_eq!(
+            t,
+            "{\n  \"name\": \"n\",\n  \"max_sends\": 0,\n  \"steps\": [\n    {\"id\": \"s\", \"op\": \"set\", \"value\": \"a\", \"var\": \"x\"}\n  ]\n}"
+        );
+        assert_eq!(serde_json::from_str::<Value>(&t).unwrap(), v);
+        let empty = pretty_definition(&json!({"name": "e", "steps": []}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&empty).unwrap()["steps"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn the_outline_names_each_step() {
+        let t = insert_step(NEW_WORKFLOW, "branch").unwrap();
+        let t = insert_step(&t, "stop").unwrap();
+        let lines = outline(&t).unwrap();
+        assert_eq!(
+            lines,
+            vec![
+                "1. log".to_string(),
+                "2. branch then end else next".into(),
+                "3. [end] stop".into()
+            ]
+        );
+        assert_eq!(name_of(&t).as_deref(), Some("new-workflow"));
+    }
+
+    #[test]
+    fn run_specs_take_a_flow_or_a_url() {
+        let s = run_spec(Some("w"), None, "#12", "", "a=1\n b = x=y \n", "p").unwrap();
+        assert_eq!(
+            s,
+            json!({"workflow": "w", "flow": 12, "params": {"a": "1", "b": " x=y"}, "payload": "p"})
+        );
+        let s = run_spec(None, Some(NEW_WORKFLOW), "", "https://a.test", "", "").unwrap();
+        assert_eq!(s["url"], "https://a.test");
+        assert_eq!(s["definition"]["name"], "new-workflow");
+        assert!(run_spec(Some("w"), None, "1", "https://a.test", "", "").is_err());
+        assert!(run_spec(Some("w"), None, "x", "", "", "").is_err());
+        assert!(run_spec(Some("w"), None, "", "", "novalue", "").is_err());
+    }
+
+    #[test]
+    fn hooks_are_added_replaced_and_removed_by_name() {
+        let h = hooks_with(&[], "a", "");
+        assert_eq!(h, vec![json!({"workflow": "a"})]);
+        let h = hooks_with(&h, "b", " host:x ");
+        let h = hooks_with(&h, "a", "path:/y");
+        assert_eq!(
+            h,
+            vec![
+                json!({"workflow": "a", "filter": "path:/y"}),
+                json!({"workflow": "b", "filter": "host:x"})
+            ]
+        );
+        assert_eq!(
+            hooks_without(&h, "a"),
+            vec![json!({"workflow": "b", "filter": "host:x"})]
+        );
+    }
+}

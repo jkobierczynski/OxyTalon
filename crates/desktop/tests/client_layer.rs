@@ -1256,3 +1256,83 @@ fn scope_editing_and_site_map_through_the_client_layer() {
     let err = site(&mut h, key(None, ""), "resp.body~ok").unwrap_err();
     assert_eq!(err.code, "invalid_argument");
 }
+
+#[test]
+fn workflows_through_the_client_layer() {
+    use oxytalon_desktop::client::WorkflowReply;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let reply = |h: &mut Harness, what: &str| {
+        h.wait(what, |_, m| match m {
+            Msg::Reply(Reply::Workflow(r)) => Some(Ok(r.clone())),
+            Msg::Error { op, err } if op.starts_with("Workflow") => {
+                Some(Err(format!("{op}: {}", err.message)))
+            }
+            _ => None,
+        })
+    };
+
+    // A bad definition: the check names the step.
+    h.backend.workflow_check(
+        r#"{"name":"bad","steps":[{"op":"set","var":"a","value":"{{nope}}"}]}"#.into(),
+    );
+    let e = reply(&mut h, "check error").unwrap_err();
+    assert!(e.contains("step 1"), "{e}");
+
+    let def = r#"{"name":"echo","steps":[
+        {"op":"codec","input":"{{payload}}","ops":["base64 encode"],"into":"b"},
+        {"op":"output","value":"{{b}}"}]}"#;
+    h.backend.workflow_check(def.into());
+    let Ok(WorkflowReply::Checked(v)) = reply(&mut h, "check") else {
+        panic!("not checked")
+    };
+    assert_eq!(v["sends"], false, "{v}");
+    h.backend.workflow_save(def.into());
+    assert!(matches!(reply(&mut h, "save"), Ok(WorkflowReply::Saved(_))));
+    h.backend.workflow_list();
+    let Ok(WorkflowReply::List(list)) = reply(&mut h, "list") else {
+        panic!("no list")
+    };
+    assert_eq!(list[0]["name"], "echo");
+
+    // A run without a flow or URL: the payload goes in, the output comes out.
+    h.backend
+        .workflow_run(serde_json::json!({"workflow": "echo", "payload": "hi"}));
+    let Ok(WorkflowReply::Ran(r)) = reply(&mut h, "run") else {
+        panic!("not run")
+    };
+    assert_eq!(r["report"]["status"]["state"], "completed", "{r}");
+    assert_eq!(r["report"]["output"], "aGk=", "{r}");
+
+    // Hooks: set, read back, and the hooked workflow cannot be deleted.
+    h.backend.workflow_hooks_set(vec![
+        serde_json::json!({"workflow": "echo", "filter": "host:a.test"}),
+    ]);
+    let Ok(WorkflowReply::Hooks(hooks)) = reply(&mut h, "hooks set") else {
+        panic!("no hooks")
+    };
+    assert_eq!(hooks[0]["filter"], "host:a.test");
+    h.backend.workflow_delete("echo".into());
+    assert!(reply(&mut h, "delete error").is_err());
+    h.backend.workflow_hooks_set(Vec::new());
+    assert!(matches!(reply(&mut h, "hooks cleared"), Ok(WorkflowReply::Hooks(h)) if h.is_empty()));
+    h.backend.workflow_delete("echo".into());
+    assert!(matches!(reply(&mut h, "delete"), Ok(WorkflowReply::Deleted(n)) if n == "echo"));
+}

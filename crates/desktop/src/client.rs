@@ -673,6 +673,8 @@ pub enum Reply {
     LogPage(u64, Box<serde_json::Value>),
     /// A Logger trace (request number, FlowTrace or FindingTrace as JSON).
     LogTrace(u64, Box<serde_json::Value>),
+    /// A workflow call's JSON reply (Workflows view).
+    Workflow(WorkflowReply),
     /// Organizer items (request number, OrganizerItem list as JSON).
     OrgList(u64, Vec<serde_json::Value>),
     /// Organizer collections, tags and linked values (OrganizerOverview).
@@ -691,6 +693,34 @@ pub enum Reply {
     Copy(String, String),
     /// A managed browser exited (process id, how it ended or why waiting failed).
     BrowserClosed(u32, Result<oxytalon_browser::Exited, ApiError>),
+}
+
+/// What a workflow call returned, as the daemon's JSON.
+#[derive(Debug, Clone)]
+pub enum WorkflowReply {
+    /// Saved workflows (StoredWorkflow list).
+    List(Vec<serde_json::Value>),
+    /// A definition checked: `{"ok":true,"sends":..}`.
+    Checked(Box<serde_json::Value>),
+    /// A workflow was saved (StoredWorkflow).
+    Saved(Box<serde_json::Value>),
+    /// A workflow was deleted (its name).
+    Deleted(String),
+    /// A run finished (WorkflowRun).
+    Ran(Box<serde_json::Value>),
+    /// The passive hooks (PassiveHook list), after a read or a change.
+    Hooks(Vec<serde_json::Value>),
+}
+
+fn json_of(r: pb::OrganizerJsonReply, what: &str) -> Result<serde_json::Value, ApiError> {
+    serde_json::from_str(&r.json).map_err(|e| ApiError::local(format!("{what}: {e}")))
+}
+
+fn json_list(v: serde_json::Value) -> Vec<serde_json::Value> {
+    match v {
+        serde_json::Value::Array(a) => a,
+        _ => Vec::new(),
+    }
 }
 
 pub enum Msg {
@@ -2055,6 +2085,95 @@ impl Backend {
                 r.items,
                 path.display()
             )))
+        });
+    }
+
+    pub fn workflow_list(&self) {
+        self.call("WorkflowList", move |mut c| async move {
+            let r = c
+                .workflow_list(pb::WorkflowListRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::List(json_list(json_of(
+                r,
+                "workflows",
+            )?))))
+        });
+    }
+
+    /// Check a definition (JSON text) without saving it.
+    pub fn workflow_check(&self, definition_json: String) {
+        self.call("WorkflowCheck", move |mut c| async move {
+            let r = c
+                .workflow_check(pb::WorkflowSaveRequest { definition_json })
+                .await?
+                .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::Checked(Box::new(json_of(
+                r, "check",
+            )?))))
+        });
+    }
+
+    /// Check and save a definition (JSON text).
+    pub fn workflow_save(&self, definition_json: String) {
+        self.call("WorkflowSave", move |mut c| async move {
+            let r = c
+                .workflow_save(pb::WorkflowSaveRequest { definition_json })
+                .await?
+                .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::Saved(Box::new(json_of(
+                r, "save",
+            )?))))
+        });
+    }
+
+    pub fn workflow_delete(&self, name: String) {
+        self.call("WorkflowDelete", move |mut c| async move {
+            c.workflow_delete(pb::WorkflowDeleteRequest { name: name.clone() })
+                .await?;
+            Ok(Reply::Workflow(WorkflowReply::Deleted(name)))
+        });
+    }
+
+    /// Run a workflow (`spec` is a WorkflowRunSpec as JSON).
+    pub fn workflow_run(&self, spec: serde_json::Value) {
+        self.call("WorkflowRun", move |mut c| async move {
+            let r = c
+                .workflow_run(pb::WorkflowRunRequest {
+                    spec_json: spec.to_string(),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::Ran(Box::new(json_of(
+                r, "run",
+            )?))))
+        });
+    }
+
+    pub fn workflow_hooks(&self) {
+        self.call("WorkflowHooksGet", move |mut c| async move {
+            let r = c
+                .workflow_hooks_get(pb::WorkflowListRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::Hooks(json_list(json_of(
+                r, "hooks",
+            )?))))
+        });
+    }
+
+    /// Replace the passive hooks (a person's call).
+    pub fn workflow_hooks_set(&self, hooks: Vec<serde_json::Value>) {
+        self.call("WorkflowHooksSet", move |mut c| async move {
+            let r = c
+                .workflow_hooks_set(pb::WorkflowHooksSetRequest {
+                    hooks_json: serde_json::Value::Array(hooks).to_string(),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::Hooks(json_list(json_of(
+                r, "hooks",
+            )?))))
         });
     }
 
