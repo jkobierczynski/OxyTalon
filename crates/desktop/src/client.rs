@@ -711,6 +711,8 @@ pub enum Reply {
     Modules(Vec<pb::ModuleInfo>),
     /// The project's loadable list (after a read or a change).
     ModuleLoadable(pb::ModuleLoadable),
+    /// The project's network settings (after a read or a change).
+    Network(pb::NetworkSettings),
     /// The project's extensions (after a read or any change).
     Extensions(Vec<pb::ExtensionInfo>),
     /// A command run's result.
@@ -2175,6 +2177,26 @@ impl Backend {
         self.call("SetModuleLoadable", move |mut c| async move {
             let r = c.set_module_loadable(next).await?.into_inner();
             Ok(Reply::ModuleLoadable(r))
+        });
+    }
+
+    pub fn get_network_settings(&self) {
+        self.call("GetNetworkSettings", move |mut c| async move {
+            let r = c
+                .get_network_settings(pb::GetNetworkSettingsRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Network(r))
+        });
+    }
+
+    pub fn set_host_overrides(&self, hosts: Vec<pb::HostOverride>) {
+        self.call("SetHostOverrides", move |mut c| async move {
+            let r = c
+                .set_host_overrides(pb::SetHostOverridesRequest { hosts })
+                .await?
+                .into_inner();
+            Ok(Reply::Network(r))
         });
     }
 

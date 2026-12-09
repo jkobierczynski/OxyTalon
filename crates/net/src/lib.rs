@@ -58,12 +58,27 @@ impl Resolver {
     }
 }
 
+/// The project's network settings that change how targets are reached
+/// (Burp's "Network > Connections"). Set by a person, read live by every
+/// connection. None of them can widen scope: every address still goes
+/// through the scope check.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetConfig {
+    /// Hostname resolution overrides: a name (normalized, lower case) is
+    /// resolved to these addresses instead of asking DNS. The addresses are
+    /// checked against scope like any DNS answer.
+    pub hosts: HashMap<String, Vec<IpAddr>>,
+}
+
 /// The scope decision for each address a name resolved to.
 #[derive(Debug, Clone, Serialize)]
 pub struct Resolution {
     pub host: String,
     pub port: u16,
     pub addresses: Vec<AddressDecision>,
+    /// The addresses come from a hostname resolution override, not DNS.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overridden: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,11 +121,42 @@ impl Resolution {
 pub struct Connector {
     scope: watch::Receiver<Arc<ScopeLayers>>,
     resolver: Resolver,
+    net: watch::Receiver<Arc<NetConfig>>,
 }
 
 impl Connector {
+    /// A connector with the default network settings.
     pub fn new(scope: watch::Receiver<Arc<ScopeLayers>>, resolver: Resolver) -> Self {
-        Self { scope, resolver }
+        let (_tx, net) = watch::channel(Arc::new(NetConfig::default()));
+        Self {
+            scope,
+            resolver,
+            net,
+        }
+    }
+
+    /// Follow these network settings (the engine's live copy).
+    pub fn with_net(mut self, net: watch::Receiver<Arc<NetConfig>>) -> Self {
+        self.net = net;
+        self
+    }
+
+    /// The network settings in force now.
+    pub fn net(&self) -> Arc<NetConfig> {
+        self.net.borrow().clone()
+    }
+
+    /// Resolve `host`: an IP literal as is, then a hostname resolution
+    /// override, then the resolver. `true` when an override answered.
+    async fn resolve(&self, host: &str, port: u16) -> Result<(Vec<IpAddr>, bool), Error> {
+        let name = normalize_host(host);
+        if name.parse::<IpAddr>().is_err() {
+            let fixed = self.net.borrow().hosts.get(&name).cloned();
+            if let Some(ips) = fixed.filter(|ips| !ips.is_empty()) {
+                return Ok((ips, true));
+            }
+        }
+        Ok((self.resolver.resolve(host, port).await?, false))
     }
 
     /// Resolve and check without connecting. `path` adds the request-level check.
@@ -120,7 +166,7 @@ impl Connector {
         port: u16,
         path: Option<&str>,
     ) -> Result<Resolution, Error> {
-        let ips = self.resolver.resolve(host, port).await?;
+        let (ips, overridden) = self.resolve(host, port).await?;
         let layers = self.scope.borrow().clone();
         let host = normalize_host(host);
         let addresses = ips
@@ -139,6 +185,7 @@ impl Connector {
             host,
             port,
             addresses,
+            overridden,
         })
     }
 
@@ -204,6 +251,82 @@ mod tests {
             })
             .collect();
         Connector::new(rx, Resolver::Static(map))
+    }
+
+    fn net(hosts: &[(&str, &[&str])]) -> watch::Receiver<Arc<NetConfig>> {
+        let hosts = hosts
+            .iter()
+            .map(|(h, ips)| {
+                (
+                    h.to_string(),
+                    ips.iter().map(|i| i.parse().unwrap()).collect(),
+                )
+            })
+            .collect();
+        watch::channel(Arc::new(NetConfig { hosts })).1
+    }
+
+    #[tokio::test]
+    async fn host_overrides_answer_before_dns() {
+        let c = connector(
+            r#"{"allow":[{"host":"*.example.com"}]}"#,
+            &[("app.example.com", &["93.184.216.34"])],
+        )
+        .with_net(net(&[("app.example.com", &["93.184.216.35"])]));
+        let r = c.check("APP.example.com.", 443, None).await.unwrap();
+        assert!(r.overridden);
+        let allowed: Vec<IpAddr> = r.allowed().collect();
+        assert_eq!(allowed, vec!["93.184.216.35".parse::<IpAddr>().unwrap()]);
+        // A name without an override still goes to the resolver.
+        let c = c.with_net(net(&[]));
+        let r = c.check("app.example.com", 443, None).await.unwrap();
+        assert!(!r.overridden);
+        assert_eq!(
+            r.allowed().collect::<Vec<_>>(),
+            vec!["93.184.216.34".parse::<IpAddr>().unwrap()]
+        );
+    }
+
+    #[tokio::test]
+    async fn host_overrides_cannot_widen_scope() {
+        // An override pointing an in-scope name at loopback or the metadata
+        // address is refused like a rebinding DNS answer.
+        let c = connector(r#"{"allow":[{"host":"*.example.com"}]}"#, &[]).with_net(net(&[(
+            "app.example.com",
+            &["127.0.0.1", "169.254.169.254"],
+        )]));
+        let err = c.connect("app.example.com", 80).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::OutOfScope);
+        let r = c.check("app.example.com", 80, None).await.unwrap();
+        assert!(r.overridden && !r.any_allowed());
+        // An override for an out-of-scope name does not bring it in.
+        let c = connector(r#"{"allow":[{"host":"*.example.com"}]}"#, &[])
+            .with_net(net(&[("other.test", &["93.184.216.34"])]));
+        let err = c.connect("other.test", 80).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::OutOfScope);
+    }
+
+    #[tokio::test]
+    async fn host_overrides_follow_live_changes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = watch::channel(Arc::new(NetConfig::default()));
+        let c = connector(
+            &format!(
+                r#"{{"allow":[{{"host":"lab.test","ports":["{port}"]}},{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+            ),
+            &[],
+        )
+        .with_net(rx);
+        assert_eq!(
+            c.connect("lab.test", port).await.unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        tx.send_replace(Arc::new(NetConfig {
+            hosts: [("lab.test".to_string(), vec!["127.0.0.1".parse().unwrap()])].into(),
+        }));
+        let (_s, addr) = c.connect("lab.test", port).await.unwrap();
+        assert_eq!(addr.ip(), "127.0.0.1".parse::<IpAddr>().unwrap());
     }
 
     #[tokio::test]

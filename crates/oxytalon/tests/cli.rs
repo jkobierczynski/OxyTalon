@@ -271,6 +271,53 @@ fn spine_end_to_end() {
     assert_eq!(code, 2);
 }
 
+/// `oxytalon network hosts`: set, list, used by scope checks, removed;
+/// bad input refused with exit 2.
+#[test]
+fn network_host_overrides_from_the_cli() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    let (code, v) = oxy(&p, &["network", "show"]);
+    assert_eq!(
+        (code, v["data"]["hosts"].as_array().map(Vec::len)),
+        (0, Some(0)),
+        "{v}"
+    );
+    let (code, v) = oxy(
+        &p,
+        &[
+            "network",
+            "hosts",
+            "set",
+            "App.Lab.test",
+            "10.20.0.15",
+            "fd00::15",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"][0]["host"], "app.lab.test", "{v}");
+    assert_eq!(v["data"][0]["addresses"][1], "fd00::15", "{v}");
+    let (_, v) = oxy(&p, &["scope", "check", "http://app.lab.test/"]);
+    assert_eq!(v["data"]["overridden"], true, "{v}");
+    assert_eq!(v["data"]["addresses"][0]["ip"], "10.20.0.15", "{v}");
+    let (code, _) = oxy(&p, &["network", "hosts", "set", "*.lab.test", "10.0.0.1"]);
+    assert_eq!(code, 2, "a wildcard is refused");
+    let (code, _) = oxy(&p, &["network", "hosts", "set", "b.lab.test", "not-an-ip"]);
+    assert_eq!(code, 2, "a bad address is refused");
+    let (code, v) = oxy(&p, &["network", "hosts", "rm", "app.lab.test"]);
+    assert_eq!(
+        (code, v["data"].as_array().map(Vec::len)),
+        (0, Some(0)),
+        "{v}"
+    );
+    assert_eq!(oxy(&p, &["network", "hosts", "rm", "app.lab.test"]).0, 3);
+    let (code, v) = oxy(&p, &["audit", "--limit", "20"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v.to_string().contains("network.hosts.set"), "{v}");
+}
+
 fn oxytalon_not_running(p: &Path) -> bool {
     oxy(p, &["stop"]).1["data"]["stopped"] == false
 }

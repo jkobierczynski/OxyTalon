@@ -80,7 +80,16 @@ curl -x http://127.0.0.1:8080 --cacert ca.pem https://www.example.test/
 oxytalon proxy stop</pre>
 <p>A client that trusts the exported CA accepts every certificate the proxy mints for it, so trust it only in a client or profile you use for testing. The proxy listens on loopback; for a daemon on another machine use <code>oxytalon --remote ... proxy forward</code> (<a href="agents.html#remote">chapter 26</a>).</p>
 
-<h3 id="lab-walk">5.3 Lab walkthrough: fill the History</h3>
+<h3 id="network">5.3 Network settings</h3>
+<p>Network settings change how every tool reaches targets (proxy, replay, fuzzer, scanners, extensions), like Burp's <em>Network &rarr; Connections</em>. Only a person changes them, every change is audited, and none of them widens scope: every address is still checked against scope.</p>
+<p><strong>Hostname resolution overrides</strong> are a hosts file for the project. A name resolves to the addresses you give instead of asking DNS, for example a staging host that has no public DNS record, or a virtual host you want to reach on one particular backend.</p>
+<pre>oxytalon network hosts set app.lab.test 192.168.56.101   <span class="c"># one or more IPv4/IPv6 addresses</span>
+oxytalon network hosts list
+oxytalon scope check http://app.lab.test/                 <span class="c"># shows "(hostname resolution override)"</span>
+oxytalon network hosts rm app.lab.test                    <span class="c"># or: network hosts clear</span></pre>
+<p>The addresses are checked like a DNS answer. Loopback, private and cloud-metadata addresses need a <code>cidr</code> rule in scope, the same as when DNS returns them, so an override cannot open a way to them. Names are exact (no wildcards). A change applies to the next connection; connections that are already open keep their address. In the desktop app the overrides are in <strong>Project &rarr; Network</strong>, one host per line. Agents can read them with the MCP tool <code>network_settings</code> but cannot change them.</p>
+
+<h3 id="lab-walk">5.4 Lab walkthrough: fill the History</h3>
 <ol>
 <li><code>oxytalon browser --url http://192.168.56.101/dvwa/</code>, log in as <code>admin:password</code>, and set <strong>DVWA Security</strong> to <em>low</em>.</li>
 <li>Visit <em>SQL Injection</em>, submit <code>1</code>; visit <em>XSS reflected</em>, submit a name; visit <em>Command Execution</em>, submit <code>127.0.0.1</code>.</li>

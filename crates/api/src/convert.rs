@@ -1982,6 +1982,48 @@ pub fn template_settings_to_pb(s: TemplateSettings) -> pb::TemplateSettings {
     }
 }
 
+// --- Network settings ---
+
+pub fn network_settings_to_pb(s: oxytalon_core::network::NetworkSettings) -> pb::NetworkSettings {
+    pb::NetworkSettings {
+        hosts: s
+            .hosts
+            .into_iter()
+            .map(|h| pb::HostOverride {
+                host: h.host,
+                addresses: h.addresses.iter().map(|ip| ip.to_string()).collect(),
+            })
+            .collect(),
+    }
+}
+
+pub fn host_overrides_from_pb(
+    hosts: Vec<pb::HostOverride>,
+) -> Result<Vec<oxytalon_core::network::HostOverride>, Error> {
+    hosts
+        .into_iter()
+        .map(|h| {
+            let addresses = h
+                .addresses
+                .iter()
+                .map(|a| {
+                    a.trim()
+                        .trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .parse()
+                        .map_err(|_| {
+                            Error::invalid(format!("{}: {a:?} is not an IP address", h.host))
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(oxytalon_core::network::HostOverride {
+                host: h.host,
+                addresses,
+            })
+        })
+        .collect()
+}
+
 // --- OAST ---
 
 pub fn oast_config_from_pb(

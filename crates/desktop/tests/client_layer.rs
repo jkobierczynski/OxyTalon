@@ -1405,6 +1405,54 @@ fn modules_through_the_client_layer() {
 }
 
 #[test]
+fn network_settings_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    h.backend.get_network_settings();
+    let s = h.reply("network settings", |r| match r {
+        Reply::Network(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert!(s.hosts.is_empty());
+    h.backend.set_host_overrides(vec![pb::HostOverride {
+        host: "App.Lab.test".into(),
+        addresses: vec!["10.0.0.7".into()],
+    }]);
+    let s = h.reply("overrides set", |r| match r {
+        Reply::Network(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert_eq!(s.hosts.len(), 1);
+    assert_eq!(s.hosts[0].host, "app.lab.test");
+    // A refusal comes back as an error with its code.
+    h.backend.set_host_overrides(vec![pb::HostOverride {
+        host: "*.lab.test".into(),
+        addresses: vec!["10.0.0.7".into()],
+    }]);
+    let code = h.wait("refused with an error", |_, m| match m {
+        Msg::Error { op, err } if *op == "SetHostOverrides" => Some(err.code.clone()),
+        _ => None,
+    });
+    assert_eq!(code, "invalid_argument");
+}
+
+#[test]
 fn extensions_through_the_client_layer() {
     let dir = tempfile::tempdir().unwrap();
     let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();

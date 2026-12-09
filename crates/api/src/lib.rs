@@ -323,6 +323,7 @@ impl OxyTalon for Service {
         Ok(Response::new(pb::CheckScopeReply {
             allowed: res.any_allowed(),
             addresses: res.addresses.iter().map(convert::address_to_pb).collect(),
+            overridden: res.overridden,
         }))
     }
 
@@ -1234,6 +1235,24 @@ impl OxyTalon for Service {
             Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
             o => Err(unexpected(o)),
         }
+    }
+
+    async fn get_network_settings(
+        &self,
+        _req: Request<pb::GetNetworkSettingsRequest>,
+    ) -> Result<Response<pb::NetworkSettings>, Status> {
+        let s = blocking(&self.engine, |e| e.network_settings()).await?;
+        Ok(Response::new(convert::network_settings_to_pb(s)))
+    }
+
+    async fn set_host_overrides(
+        &self,
+        req: Request<pb::SetHostOverridesRequest>,
+    ) -> Result<Response<pb::NetworkSettings>, Status> {
+        let actor = self.actor(&req);
+        let hosts = convert::host_overrides_from_pb(req.into_inner().hosts).map_err(to_status)?;
+        let s = blocking(&self.engine, move |e| e.set_host_overrides(&actor, hosts)).await?;
+        Ok(Response::new(convert::network_settings_to_pb(s)))
     }
 
     async fn get_template_settings(

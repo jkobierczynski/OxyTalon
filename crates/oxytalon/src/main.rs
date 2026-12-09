@@ -29,6 +29,7 @@ mod fuzz;
 mod import;
 mod logger;
 mod modules;
+mod network;
 mod oast;
 mod organizer;
 mod sequencer;
@@ -309,6 +310,11 @@ enum Command {
     /// The modules the daemon runs with and what each registers.
     #[command(subcommand)]
     Modules(modules::ModulesCmd),
+    /// Network settings: how targets are reached (hostname resolution
+    /// overrides). Changing them is person-only and audited; none widens
+    /// scope.
+    #[command(subcommand)]
+    Network(network::NetworkCmd),
     /// WebAssembly extensions in this project: install, grant, load, log.
     #[command(subcommand)]
     Ext(ext::ExtCmd),
@@ -1422,6 +1428,9 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 .into_inner();
             out.ok(&r, || {
                 let mut s = format!("{}:{}{}", t.host, t.port, t.path.as_deref().unwrap_or(""));
+                if r.overridden {
+                    s += "  (hostname resolution override)";
+                }
                 for a in &r.addresses {
                     if a.allowed {
                         s += &format!("\n  allow  {}", a.ip);
@@ -1831,6 +1840,7 @@ waiting for the browser to exit..."
         Command::Logger(cmd) => logger::logger(cmd, &mut client().await?, out).await?,
         Command::Workflow(cmd) => workflow::workflow(cmd, &mut client().await?, out).await?,
         Command::Modules(cmd) => modules::modules(cmd, &mut client().await?, out).await?,
+        Command::Network(cmd) => network::network(cmd, &mut client().await?, out).await?,
         Command::Ext(cmd) => ext::ext(cmd, &mut client().await?, out).await?,
         Command::Session(cmd) => session::session(cmd, &mut client().await?, out).await?,
         Command::Diff { a, b, request, raw } => {
