@@ -1955,6 +1955,7 @@ impl OxyTalon for Service {
             "name": def.name,
             "steps": def.steps.len(),
             "sends": def.sends(),
+            "commands": def.commands(),
             "max_sends": def.max_sends,
         })))
     }
@@ -2026,7 +2027,7 @@ impl OxyTalon for Service {
         let probe = spec.clone();
         let sends = blocking(&self.engine, move |e| e.resolve_workflow(&probe))
             .await?
-            .sends();
+            .acts();
         if !sends {
             let run = engine.run_workflow(&actor, spec).await.map_err(to_status)?;
             return Ok(json_reply(&run));

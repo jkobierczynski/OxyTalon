@@ -45,6 +45,28 @@ pub struct Sent {
     pub error: Option<String>,
 }
 
+/// An extension command a step wants to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandRequest {
+    pub step: String,
+    pub extension: String,
+    pub command: String,
+    /// JSON text.
+    pub params: String,
+    /// Sends the workflow has left; a command that may send more is refused.
+    pub sends_left: u32,
+}
+
+/// What a command returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandDone {
+    /// Its output (JSON text), or the error it reported.
+    pub output: Result<String, String>,
+    /// Requests it sent, with their recorded flows.
+    pub sends: u32,
+    pub flow_ids: Vec<i64>,
+}
+
 /// Why a send did not happen at all. Every one of these ends the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostError {
@@ -59,6 +81,12 @@ pub enum HostError {
 /// The only way out of a run.
 pub trait Host {
     fn send(&mut self, req: SendRequest) -> impl Future<Output = Result<Sent, HostError>> + Send;
+
+    /// Run an extension's command. A host without extensions refuses.
+    fn command(
+        &mut self,
+        req: CommandRequest,
+    ) -> impl Future<Output = Result<CommandDone, HostError>> + Send;
 
     /// Whether the run should stop (cancel, kill switch), checked before
     /// every step.
@@ -194,6 +222,13 @@ pub(crate) enum COp {
         target: Option<Template>,
         into: String,
         update_content_length: bool,
+    },
+    Command {
+        extension: String,
+        command: String,
+        params: Option<Template>,
+        into: String,
+        error: Option<String>,
     },
     Finding {
         check: String,
@@ -500,6 +535,92 @@ pub async fn run<H: Host>(wf: &Compiled, input: RunInput, host: &mut H) -> Repor
                     }
                 }
             }
+            COp::Command {
+                extension,
+                command,
+                params,
+                into,
+                error,
+            } => {
+                let params = match params {
+                    Some(t) => match t.render(&get) {
+                        Ok(v) => lossy(&v),
+                        Err(e) => {
+                            r.status = fail(e);
+                            break;
+                        }
+                    },
+                    None => "{}".to_string(),
+                };
+                let req = CommandRequest {
+                    step: step.label.clone(),
+                    extension: extension.clone(),
+                    command: command.clone(),
+                    params,
+                    sends_left: wf.def.max_sends.saturating_sub(sends),
+                };
+                match host.command(req).await {
+                    Ok(done) => {
+                        sends = sends.saturating_add(done.sends);
+                        for id in &done.flow_ids {
+                            r.sends.push(SendRecord {
+                                step: step.label.clone(),
+                                target: format!("ext:{extension} {command}"),
+                                flow_id: Some(*id),
+                                status: None,
+                                error: None,
+                            });
+                        }
+                        if let Some(id) = done.flow_ids.last() {
+                            last_sent_flow = Some(*id);
+                        }
+                        match done.output {
+                            Ok(out) => {
+                                if let Some(e) = error {
+                                    vars.map.remove(e.as_str());
+                                }
+                                if let Err(e) = vars.set(into, out.into_bytes(), None) {
+                                    r.status = fail(e);
+                                    break;
+                                }
+                            }
+                            Err(msg) => match error {
+                                Some(e) => {
+                                    vars.map.remove(into.as_str());
+                                    if let Err(e) = vars.set(e, msg.into_bytes(), None) {
+                                        r.status = fail(e);
+                                        break;
+                                    }
+                                }
+                                None => {
+                                    r.status = fail(format!(
+                                        "command {extension}/{command} failed: {msg}"
+                                    ));
+                                    break;
+                                }
+                            },
+                        }
+                    }
+                    Err(HostError::OutOfScope(reason)) => {
+                        r.status = RunStatus::OutOfScope {
+                            step: step.label.clone(),
+                            reason,
+                        };
+                        break;
+                    }
+                    Err(HostError::Stopped(reason)) => {
+                        r.status = RunStatus::Stopped {
+                            step: step.label.clone(),
+                            reason,
+                        };
+                        break;
+                    }
+                    Err(HostError::Failed(e)) => {
+                        r.status = fail(e);
+                        break;
+                    }
+                }
+            }
             COp::Finding {
                 check,
                 title,
@@ -688,6 +809,13 @@ impl Host for Offline {
     async fn send(&mut self, _req: SendRequest) -> Result<Sent, HostError> {
         Err(HostError::Failed(
             "this workflow runs without network access (passive hook or payload processor)".into(),
+        ))
+    }
+
+    async fn command(&mut self, _req: CommandRequest) -> Result<CommandDone, HostError> {
+        Err(HostError::Failed(
+            "this workflow runs offline (passive hook or payload processor): no extension commands"
+                .into(),
         ))
     }
 }

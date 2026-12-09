@@ -10,6 +10,8 @@ struct FakeHost {
     answers: Vec<Result<Sent, HostError>>,
     sent: Vec<SendRequest>,
     stop_after: Option<usize>,
+    commands: Vec<CommandRequest>,
+    command_answers: Vec<Result<CommandDone, HostError>>,
 }
 
 impl Host for FakeHost {
@@ -22,6 +24,19 @@ impl Host for FakeHost {
             Err(HostError::Failed("no answer".into()))
         } else {
             self.answers.remove(0)
+        };
+        async move { a }
+    }
+
+    fn command(
+        &mut self,
+        req: CommandRequest,
+    ) -> impl std::future::Future<Output = Result<CommandDone, HostError>> + Send {
+        self.commands.push(req);
+        let a = if self.command_answers.is_empty() {
+            Err(HostError::Failed("no answer".into()))
+        } else {
+            self.command_answers.remove(0)
         };
         async move { a }
     }
@@ -452,4 +467,71 @@ fn offline_runs_transform_a_payload_and_refuse_sends() {
         "{:?}",
         r.status
     );
+}
+
+fn done(output: Result<&str, &str>, flows: &[i64]) -> Result<CommandDone, HostError> {
+    Ok(CommandDone {
+        output: output.map(str::to_string).map_err(str::to_string),
+        sends: flows.len() as u32,
+        flow_ids: flows.to_vec(),
+    })
+}
+
+#[test]
+fn command_steps_pass_params_and_keep_output_and_errors() {
+    let c = wf(r#"{"name":"cmds","max_sends":5,"steps":[
+        {"op":"set","var":"tok","value":"abc"},
+        {"op":"command","extension":"jwt-tools","command":"forge","params":"{\"token\":\"{{tok}}\"}","into":"forged"},
+        {"op":"command","extension":"jwt-tools","command":"check","into":"checked","error":"why"},
+        {"op":"output","value":"{{forged}}|{{why}}"}
+    ]}"#);
+    let def = &c.def;
+    assert!(def.acts() && !def.sends());
+    assert_eq!(def.commands(), ["jwt-tools/check", "jwt-tools/forge"]);
+    let mut host = FakeHost {
+        command_answers: vec![done(Ok("\"x.y.z\""), &[7, 8]), done(Err("bad token"), &[])],
+        ..Default::default()
+    };
+    let r = block_on(run(&c, RunInput::default(), &mut host));
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(host.commands[0].params, "{\"token\":\"abc\"}");
+    assert_eq!(host.commands[0].sends_left, 5);
+    // The first command's two sends count against max_sends.
+    assert_eq!(host.commands[1].sends_left, 3);
+    assert_eq!(host.commands[1].params, "{}");
+    assert_eq!(r.output.as_deref(), Some(&b"\"x.y.z\"|bad token"[..]));
+    assert_eq!(
+        r.sends.iter().filter_map(|s| s.flow_id).collect::<Vec<_>>(),
+        [7, 8]
+    );
+
+    // Without an error variable, a command error fails the run.
+    let c = wf(r#"{"name":"strict","steps":[
+        {"op":"command","extension":"jwt-tools","command":"check","into":"out"}]}"#);
+    let mut host = FakeHost {
+        command_answers: vec![done(Err("nope"), &[])],
+        ..Default::default()
+    };
+    let r = block_on(run(&c, RunInput::default(), &mut host));
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("nope")),
+        "{r:?}"
+    );
+    // Offline runs refuse commands.
+    let r = run_offline(&c, RunInput::default());
+    assert!(matches!(r.status, RunStatus::Failed { .. }), "{r:?}");
+}
+
+#[test]
+fn command_steps_are_checked() {
+    for bad in [
+        r#"{"op":"command","extension":"Bad_Ext","command":"x","into":"a"}"#,
+        r#"{"op":"command","extension":"ok-ext","command":"no spaces","into":"a"}"#,
+        r#"{"op":"command","extension":"ok-ext","command":"x","into":"a","error":"a"}"#,
+        r#"{"op":"command","extension":"ok-ext","command":"x","into":"a","params":"{{nope}}"}"#,
+        r#"{"op":"command","extension":"ok-ext","command":"x","into":"a","extra":1}"#,
+    ] {
+        let text = format!(r#"{{"name":"bad","steps":[{bad}]}}"#);
+        assert!(Workflow::from_json(text.as_bytes()).is_err(), "{bad}");
+    }
 }

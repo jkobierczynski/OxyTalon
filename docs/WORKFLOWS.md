@@ -61,6 +61,7 @@ Steps run in order. Every step may have:
 | `replace` | `input`, `regex`, `with`, `into` | Replaces every match; `$1` names a group, and `with` is a template. |
 | `branch` | `when`, `then`, `else` | Jumps to `then` when the condition holds, else to `else` (or on). |
 | `send` | `request`, `into`, `target`, `update_content_length` | Sends a request (a template) to `target` (default: the input target) and keeps the response, with its body decoded, in `into`. A send without a response leaves `into` unset. `Content-Length` is updated unless `update_content_length` is false. |
+| `command` | `extension`, `command`, `params`, `into`, `error` | Runs a command of a loaded extension (`oxytalon ext show` lists its commands). `params` is a template that must give JSON (default `{}`); the command's text output goes to `into`. When the command reports an error, the message goes to `error` and `into` is unset; without `error` the run fails. The command's own sends count against the workflow's `max_sends`: a send command whose `max_sends` is more than what is left is refused before it runs. Its flows count as the workflow's sends (`flow` of a later `finding` defaults to the last). |
 | `finding` | `check`, `title`, `severity`, `confidence`, `detail`, `evidence`, `flow`, `param` | Raises a finding on the flow held in `flow` (default: the last response sent, else the input flow). Evidence is redacted like every other source. |
 | `log` | `message` | Adds a line to the run's log. |
 | `output` | `value` | Sets the run's output. |
@@ -102,7 +103,7 @@ A test names `var` and exactly one of `exists`, `equals`, `contains`, `starts_wi
 
 ## Offline runs: passive hooks and payload processors
 
-A workflow with no `send` step can also run offline, without network access, in two places. A `send` step makes it ineligible (saving one that is in use is refused).
+A workflow with no `send` and no `command` step can also run offline, without network access, in two places. Either step makes it ineligible (saving one that is in use is refused).
 
 **Passive hooks.** Hooks run on every flow the passive scanner scans, and on rescans, after the built-in checks. They see the same exchange as the checks: `request` and `response` with decoded bodies, `target`, and the flow as evidence. A hook can have a filter, a flow query in the History language, such as `host:api.example.com and status:200`. Its findings are stored with source `workflow` and raised by `system`. A hook that fails is logged and skipped. Only a person can change the hooks (`oxytalon workflow hooks add|rm|clear|list`, audited `workflow.hooks.set`). A hooked workflow cannot be deleted. There are at most 32 hooks.
 
@@ -121,7 +122,7 @@ oxytalon workflow hooks add debug-leak --filter 'path:/api/*'
 
 ## Agents
 
-Saving and deleting a workflow are changes: an agent's call waits for approval under policy `ask`. Running a workflow that sends is one approval whose cost is its `max_sends`. The definition is fixed when the run is held, so the run that is approved is the one the person saw. A workflow that never sends only reads and raises findings, so it runs at once.
+Saving and deleting a workflow are changes: an agent's call waits for approval under policy `ask`. Running a workflow that sends is one approval whose cost is its `max_sends`. The definition is fixed when the run is held, so the run that is approved is the one the person saw. A workflow that never sends only reads and raises findings, so it runs at once. A workflow with a `command` step always needs approval under `ask`, whatever the commands' risk, and the approval lists the commands (`ext/command`); `workflow_check` lists them too. The approval fixes the workflow, not the extension: the commands run as the extension is loaded when the run starts, and their sends still count against `max_sends`.
 
 ## Interfaces
 
