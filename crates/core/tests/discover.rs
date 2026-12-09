@@ -265,8 +265,9 @@ async fn finds_what_exists_and_not_the_catch_all() {
     // Never the excluded path, never off-site.
     assert!(!hits.iter().any(|t| t.starts_with("/logout")), "{hits:?}");
     assert!(!hits.iter().any(|t| t.contains("elsewhere")), "{hits:?}");
-    // The throttled path was tried again after its 429.
-    assert_eq!(hits.iter().filter(|t| *t == "/slow").count(), 2, "{hits:?}");
+    // The throttled path was tried again after its 429, and asked once
+    // more, unchanged, as the baseline of its parameter search.
+    assert_eq!(hits.iter().filter(|t| *t == "/slow").count(), 3, "{hits:?}");
 
     // Every request is a flow tagged `discover`.
     let mut recorded = 0;

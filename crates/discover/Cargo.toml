@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 oxytalon-compare.workspace = true
 oxytalon-crawl.workspace = true
+oxytalon-miner.workspace = true
 oxytalon-model.workspace = true
 serde.workspace = true
 

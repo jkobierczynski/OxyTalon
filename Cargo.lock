@@ -3742,6 +3742,7 @@ version = "0.3.0"
 dependencies = [
  "oxytalon-compare",
  "oxytalon-crawl",
+ "oxytalon-miner",
  "oxytalon-model",
  "serde",
 ]
@@ -3805,6 +3806,15 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tracing",
+]
+
+[[package]]
+name = "oxytalon-miner"
+version = "0.3.0"
+dependencies = [
+ "oxytalon-compare",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

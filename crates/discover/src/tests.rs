@@ -308,7 +308,8 @@ fn unstable_endpoints_are_not_probed_for_parameters() {
         page(200, "text/html", &story)
     };
     let sent = run(&mut d, site);
-    assert_eq!(sent.iter().filter(|r| r.kind == Kind::Param).count(), 2);
+    // The unchanged request and two controls, then nothing.
+    assert_eq!(sent.iter().filter(|r| r.kind == Kind::Param).count(), 3);
     assert!(d.hits().iter().all(|h| h.kind != Kind::Param));
 }
 

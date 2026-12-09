@@ -1,4 +1,4 @@
-# Parameter names for parameter discovery.
+# Parameter names (query, form and JSON) for parameter mining and discovery.
 id
 ids
 uid
