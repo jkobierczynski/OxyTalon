@@ -113,6 +113,9 @@ pub struct PreparedActive {
 /// How many requests one rule unit is expected to send, by scope — a rough
 /// estimate for the plan and the agent approval.
 fn est_requests(rule: &dyn ActiveRule, strength: av::Strength) -> u64 {
+    if let Some(n) = rule.max_requests() {
+        return n;
+    }
     let base = strength.pick([6u64, 12, 24, 48]);
     // Injection and traversal rules send more variants than a single probe.
     match rule.category() {
@@ -665,7 +668,8 @@ impl Engine {
         validate_active_limits(&spec.limits)?;
         let targets = self.resolve_active_targets(&spec.targets)?;
         let policy = spec.policy.clone();
-        let rules: Vec<Box<dyn ActiveRule>> = av::all_rules()
+        let rules: Vec<Box<dyn ActiveRule>> = self
+            .all_active_rules()
             .into_iter()
             .filter(|r| policy.effective(r.as_ref()).enabled)
             .collect();
@@ -904,7 +908,8 @@ impl Engine {
     /// Every active rule, with how the project's default policy runs it.
     pub fn active_rules(&self) -> Result<Vec<ActiveRuleInfo>, Error> {
         let policy = self.active_policy()?;
-        Ok(av::all_rules()
+        Ok(self
+            .all_active_rules()
             .into_iter()
             .map(|r| {
                 let scope = match r.scope() {
@@ -944,7 +949,9 @@ impl Engine {
     pub fn set_active_policy(&self, actor: &Origin, policy: Policy) -> Result<Policy, Error> {
         self.require_module("scanner.active")?;
         crate::agent::human_only(actor, "change the active-scan policy")?;
-        let policy = policy.validate(&av::all_rules()).map_err(Error::invalid)?;
+        let policy = policy
+            .validate(&self.all_active_rules())
+            .map_err(Error::invalid)?;
         let value = serde_json::to_value(&policy).map_err(|e| Error::internal(e.to_string()))?;
         self.store().set_setting(
             actor,

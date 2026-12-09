@@ -177,6 +177,11 @@ pub trait ActiveRule: Send + Sync {
     fn needs_oast(&self) -> bool {
         false
     }
+    /// The most requests one unit of this rule sends, when the rule knows
+    /// (extension rules declare it); the estimate then uses it.
+    fn max_requests(&self) -> Option<u64> {
+        None
+    }
     /// Run the rule for one unit of work (one insertion point, for `Param`).
     fn scan<'a>(&'a self, cx: &'a Cx<'a>) -> BoxFuture<'a, ()>;
 }
@@ -280,6 +285,11 @@ impl<'a> Cx<'a> {
         self.point
             .as_ref()
             .expect("point() is only for Param-scoped rules")
+    }
+
+    /// The insertion point, when the unit has one (rules of scope param).
+    pub fn point_opt(&self) -> Option<&InsertionPoint> {
+        self.point.as_ref()
     }
 
     pub fn strength(&self) -> Strength {

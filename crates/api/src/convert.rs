@@ -2369,7 +2369,7 @@ pub fn import_detail_to_pb(d: oxytalon_core::import::ImportDetail) -> pb::GetImp
 
 pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::ExtensionInfo {
     pb::ExtensionInfo {
-        id: x.stored.id,
+        id: x.stored.id.clone(),
         name: x.stored.name,
         version: x.stored.version,
         description: x.stored.description,
@@ -2401,6 +2401,21 @@ pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::Exten
             when: h.when.unwrap_or_default(),
             suspended: x.hook_suspended.unwrap_or_default(),
         }),
+        rules: x
+            .rules
+            .into_iter()
+            .map(|r| pb::ExtensionRuleInfo {
+                rule_id: oxytalon_core::ext_rules::rule_id(&x.stored.id, &r.name),
+                name: r.name,
+                title: r.title,
+                severity: r.severity,
+                category: r.category,
+                scope: r.scope,
+                intrusive: r.intrusive,
+                max_requests: r.max_requests,
+                cwe: r.cwe,
+            })
+            .collect(),
     }
 }
 

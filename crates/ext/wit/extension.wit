@@ -3,8 +3,8 @@
 // 0.1 keeps loading on a 0.2 host through an adapter until 1.0.
 //
 // A component imports only the interfaces it needs and the project grants;
-// it exports whichever of passive-check, payload-generator, command and
-// traffic-hook it implements (active rules and views come later).
+// it exports whichever of passive-check, payload-generator, command,
+// traffic-hook and active-rule it implements (views come later).
 package oxytalon:extension@0.1.0;
 
 interface types {
@@ -118,6 +118,69 @@ interface traffic-hook {
   on-message: func(msg: message) -> verdict;
 }
 
+/// Probes for active rules (capability "probe"): requests to the target an
+/// active scan is working on, through the scanner (scope, the scan's request
+/// budget, rate limit, kill switch). Only inside an `active-rule.scan` call;
+/// anywhere else every call is refused.
+interface probe {
+  record probe-response {
+    /// This probe's number in the scan call; a report names it.
+    id: u32,
+    status: u16,
+    /// The status line and headers.
+    head: list<u8>,
+    /// The body, decoded (chunked and content codings undone).
+    body: list<u8>,
+  }
+  /// Send a raw request to the scan's target. Redirects are not followed.
+  send: func(raw: list<u8>) -> result<probe-response, string>;
+  /// The base request with `payload` in the unit's insertion point,
+  /// encoded for its location (an error for page and host rules).
+  inject: func(payload: string) -> result<list<u8>, string>;
+  /// Whether the scan is stopping (cancel, kill switch, budget, time
+  /// limit): return soon.
+  stopped: func() -> bool;
+}
+
+/// Active-scanner rules (`[[rule]]` in the manifest). The scanner calls
+/// `scan` once per unit: per insertion point for a rule of scope param,
+/// once per target for page and host rules.
+interface active-rule {
+  record point {
+    /// Kind and name, as findings show it (`query:id`).
+    label: string,
+    /// The original value.
+    value: string,
+  }
+  record target {
+    /// The rule's name in the manifest.
+    rule: string,
+    /// The request being scanned, as sent for the baseline.
+    base-request: list<u8>,
+    base-status: u16,
+    base-body: list<u8>,
+    /// The insertion point, for rules of scope param.
+    point: option<point>,
+    /// low, medium, high or insane: how hard to try.
+    strength: string,
+  }
+  enum confidence { low, medium, high }
+  /// One finding. Its title, severity, CWE and texts come from the
+  /// manifest's [[rule]] table.
+  record report {
+    /// The probe that shows it (`probe-response.id`); the baseline when
+    /// no probe has that number.
+    probe: u32,
+    param: option<string>,
+    payload: string,
+    /// Redacted by the host when it looks secret.
+    evidence: string,
+    detail: string,
+    confidence: confidence,
+  }
+  scan: func(target: target) -> list<report>;
+}
+
 /// Commands: small tools the manifest names (`[[command]]`), each with a
 /// risk class (read, change, send). Parameters and output are JSON text.
 interface command {
@@ -131,8 +194,10 @@ world extension {
   import log;
   import storage;
   import http-send;
+  import probe;
   export passive-check;
   export payload-generator;
   export command;
   export traffic-hook;
+  export active-rule;
 }

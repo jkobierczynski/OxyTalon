@@ -39,6 +39,66 @@ pub struct Manifest {
     /// provides `traffic-hook`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<HookDef>,
+    /// Its active-scanner rules (`[[rule]]` tables), when it provides
+    /// `active-rule`.
+    #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<RuleDef>,
+}
+
+/// Most active rules one extension may declare.
+pub const MAX_RULES: usize = 32;
+/// Most probes one scan call of a rule may send.
+pub const MAX_RULE_REQUESTS: u32 = 1000;
+
+/// The active-scanner categories a rule may name.
+pub const RULE_CATEGORIES: [&str; 6] = [
+    "xss",
+    "injection",
+    "traversal",
+    "disclosure",
+    "misconfiguration",
+    "other",
+];
+
+/// One active-scanner rule (`[[rule]]`). Its findings carry the check id
+/// `ext:<extension>/<name>` and this table's title, severity and texts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleDef {
+    /// Lowercase letters, digits and `-`, 1 to 40 characters.
+    pub name: String,
+    /// The finding's title.
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub solution: String,
+    /// `info`, `low`, `medium`, `high` or `critical`.
+    pub severity: String,
+    /// One of [`RULE_CATEGORIES`] (policies switch rules by category).
+    #[serde(default = "other_category")]
+    pub category: String,
+    /// `param` (once per insertion point, the default), `page` or `host`.
+    #[serde(default = "param_scope")]
+    pub scope: String,
+    /// Whether it may change state or load the target (off unless a scan
+    /// opts in to intrusive rules).
+    #[serde(default)]
+    pub intrusive: bool,
+    #[serde(default)]
+    pub cwe: u32,
+    #[serde(default)]
+    pub wasc: u32,
+    /// The most probes one scan call sends (1 to 1000); the estimate uses it.
+    pub max_requests: u32,
+}
+
+fn other_category() -> String {
+    "other".into()
+}
+
+fn param_scope() -> String {
+    "param".into()
 }
 
 /// The `[hook]` table: which messages a traffic hook is called for.
@@ -184,7 +244,92 @@ impl Manifest {
             }
         }
         self.validate_hook()?;
+        self.validate_rules()?;
         self.validate_commands()
+    }
+
+    fn validate_rules(&self) -> Result<(), Error> {
+        let provides = self.provides().contains(&Export::ActiveRule);
+        if provides != !self.rules.is_empty() {
+            return Err(Error::invalid(
+                "a manifest that provides active-rule names its rules in [[rule]] tables, and only then",
+            ));
+        }
+        let probe = self.capabilities().contains(&Capability::Probe);
+        if provides != probe {
+            return Err(Error::invalid(
+                "active rules need the probe capability, and only they may ask for it",
+            ));
+        }
+        if self.rules.len() > MAX_RULES {
+            return Err(Error::invalid(format!("at most {MAX_RULES} rules")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for r in &self.rules {
+            let ok = (1..=40).contains(&r.name.len())
+                && r.name.starts_with(|c: char| c.is_ascii_lowercase())
+                && r.name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            if !ok {
+                return Err(Error::invalid(format!(
+                    "rule name {:?}: 1 to 40 lowercase letters, digits and '-', starting with a letter",
+                    r.name
+                )));
+            }
+            if !seen.insert(&r.name) {
+                return Err(Error::invalid(format!("rule {:?} is named twice", r.name)));
+            }
+            for (what, v, max) in [
+                ("title", &r.title, 200),
+                ("description", &r.description, 4000),
+                ("solution", &r.solution, 4000),
+            ] {
+                if v.chars().count() > max || v.chars().any(|c| c.is_control() && c != '\n') {
+                    return Err(Error::invalid(format!(
+                        "rule {}: {what} at most {max} characters, no control characters",
+                        r.name
+                    )));
+                }
+            }
+            if r.title.trim().is_empty() {
+                return Err(Error::invalid(format!(
+                    "rule {}: a title is required",
+                    r.name
+                )));
+            }
+            if !["info", "low", "medium", "high", "critical"].contains(&r.severity.as_str()) {
+                return Err(Error::invalid(format!(
+                    "rule {}: severity is info, low, medium, high or critical",
+                    r.name
+                )));
+            }
+            if !RULE_CATEGORIES.contains(&r.category.as_str()) {
+                return Err(Error::invalid(format!(
+                    "rule {}: category is one of {}",
+                    r.name,
+                    RULE_CATEGORIES.join(", ")
+                )));
+            }
+            if !["param", "page", "host"].contains(&r.scope.as_str()) {
+                return Err(Error::invalid(format!(
+                    "rule {}: scope is param, page or host",
+                    r.name
+                )));
+            }
+            if !(1..=MAX_RULE_REQUESTS).contains(&r.max_requests) {
+                return Err(Error::invalid(format!(
+                    "rule {}: max_requests from 1 to {MAX_RULE_REQUESTS}",
+                    r.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The rule named `name`.
+    pub fn rule(&self, name: &str) -> Option<&RuleDef> {
+        self.rules.iter().find(|r| r.name == name)
     }
 
     fn validate_hook(&self) -> Result<(), Error> {
@@ -422,5 +567,45 @@ provides = ["passive-check"]
         }
         // A hook table without the export.
         assert!(Manifest::parse(&format!("{BASE}\n[hook]")).is_err());
+    }
+
+    #[test]
+    fn rule_tables_are_checked() {
+        let rules = |caps: &str, table: &str| {
+            format!(
+                "{}\n{table}",
+                with("provides", r#"["active-rule"]"#).replace(
+                    "capabilities = [\"log\"]",
+                    &format!("capabilities = {caps}")
+                )
+            )
+        };
+        let good = "[[rule]]\nname = \"probe-500\"\ntitle = \"Server error on input\"\nseverity = \"medium\"\nmax_requests = 3";
+        let m = Manifest::parse(&rules(r#"["probe"]"#, good)).unwrap();
+        let r = m.rule("probe-500").unwrap();
+        assert_eq!(
+            (r.scope.as_str(), r.category.as_str(), r.intrusive),
+            ("param", "other", false)
+        );
+        for (caps, table) in [
+            (r#"["log"]"#, good.to_string()),
+            (r#"["probe"]"#, String::new()),
+            (r#"["probe"]"#, good.replace("medium", "severe")),
+            (
+                r#"["probe"]"#,
+                good.replace("max_requests = 3", "max_requests = 0"),
+            ),
+            (r#"["probe"]"#, good.replace("probe-500", "Probe_500")),
+            (r#"["probe"]"#, format!("{good}\nscope = \"site\"")),
+            (r#"["probe"]"#, format!("{good}\ncategory = \"dos\"")),
+            (r#"["probe"]"#, format!("{good}\n{good}")),
+        ] {
+            assert!(
+                Manifest::parse(&rules(caps, &table)).is_err(),
+                "{caps} {table}"
+            );
+        }
+        // The probe capability without active rules.
+        assert!(Manifest::parse(&with("capabilities", r#"["probe"]"#)).is_err());
     }
 }

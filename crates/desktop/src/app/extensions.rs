@@ -78,6 +78,25 @@ pub fn hook_label(h: &pb::ExtensionHookInfo) -> String {
     s
 }
 
+/// The Provides column's tooltip: the hook and the active rules.
+pub fn provides_tip(e: &pb::ExtensionInfo) -> String {
+    let mut lines = Vec::new();
+    if let Some(h) = &e.hook {
+        lines.push(hook_label(h));
+    }
+    for r in &e.rules {
+        lines.push(format!(
+            "active rule {}: {} ({}, {}{})",
+            r.rule_id,
+            r.title,
+            r.severity,
+            r.scope,
+            if r.intrusive { ", intrusive" } else { "" }
+        ));
+    }
+    lines.join("\n")
+}
+
 /// How a command's risk reads in the list.
 pub fn risk_label(c: &pb::ExtensionCommandInfo) -> String {
     match c.risk.as_str() {
@@ -147,8 +166,9 @@ impl App {
                             r.on_hover_text(&h.suspended);
                         }
                         let r = ui.label(e.provides.join(", "));
-                        if let Some(h) = &e.hook {
-                            r.on_hover_text(hook_label(h));
+                        let tip = provides_tip(e);
+                        if !tip.is_empty() {
+                            r.on_hover_text(tip);
                         }
                         ui.horizontal(|ui| {
                             ui.label(if e.requested.is_empty() {
@@ -320,6 +340,14 @@ mod tests {
         });
         assert_eq!(state_label(&e).0, "hook suspended");
         assert!(hook_label(e.hook.as_ref().unwrap()).contains("SUSPENDED"));
+        e.rules = vec![pb::ExtensionRuleInfo {
+            rule_id: "ext:x/r".into(),
+            title: "T".into(),
+            severity: "low".into(),
+            scope: "param".into(),
+            ..Default::default()
+        }];
+        assert!(provides_tip(&e).contains("active rule ext:x/r: T (low, param)"));
     }
 
     #[test]
