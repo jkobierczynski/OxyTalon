@@ -121,8 +121,9 @@ SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
         .expect("editor view ok");
     ui::check(&tree, &["decode", "sign-hs256", "forge-none"]).expect("valid editor tree");
 
-    // After a decode, the clients parse the command's JSON and pass it back
-    // as the `result` object; the view then shows the decoded claims.
+    // After a decode, the clients wrap the command's JSON result as
+    // `{"command", "ok": true, "output": <command JSON>}` and pass it back as
+    // the `result` object; the view unwraps `output` and shows the claims.
     let out = ext
         .run_command(
             "decode",
@@ -131,7 +132,9 @@ SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
         )
         .unwrap();
     let decoded = out.result.unwrap();
-    let ctx = format!(r#"{{"form":{{"token":"{JWT}"}},"result":{decoded}}}"#);
+    let ctx = format!(
+        r#"{{"form":{{"token":"{JWT}"}},"result":{{"command":"decode","ok":true,"output":{decoded}}}}}"#
+    );
     let tree = ext.render("editor", &ctx).unwrap().expect("editor view ok");
     let node = ui::check(&tree, &["decode", "sign-hs256", "forge-none"]).expect("valid tree");
     let text = ui::to_text(&node);

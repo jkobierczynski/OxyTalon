@@ -155,19 +155,36 @@ impl exports::oxytalon::extension::ui::Guest for Ext {
 /// The editor tab: decode, edit, re-issue.
 fn render_editor(ctx: &Json) -> Json {
     let form = ctx.get("form").cloned().unwrap_or(Json::Null);
-    // The clients parse the command's JSON result and pass it as an object.
+    // After a button, the clients wrap the command's JSON result as
+    // `{"command", "ok", "output": {..}}` on success, or
+    // `{"command", "ok": false, "error": ".."}` on failure. Unwrap `output`
+    // so the command's own fields (source, header, payload, ..) are reachable.
     let result = match ctx.get("result") {
         Some(Json::Null) | None => None,
         Some(v) => Some(v.clone()),
     };
+    let result_ok = result
+        .as_ref()
+        .map(|r| r.get("ok") == Some(&Json::Bool(true)))
+        .unwrap_or(false);
+    let output = result
+        .as_ref()
+        .filter(|_| result_ok)
+        .and_then(|r| r.get("output"))
+        .cloned();
+    let error = result
+        .as_ref()
+        .filter(|_| !result_ok)
+        .and_then(|r| r.get_str("error"))
+        .map(|e| e.to_string());
 
     let fv = |name: &str| form.get_str(name).unwrap_or("").to_string();
 
     // Seed the header/claims editors from the last decode, unless the user
     // has already typed something into them.
-    let decoded = result
+    let decoded = output
         .as_ref()
-        .filter(|r| r.get_str("source") == Some("decode"));
+        .filter(|o| o.get_str("source") == Some("decode"));
     let header_seed = pick(&fv("header"), decoded.and_then(|d| d.get_str("header")));
     let claims_seed = pick(&fv("payload"), decoded.and_then(|d| d.get_str("payload")));
 
@@ -177,38 +194,47 @@ fn render_editor(ctx: &Json) -> Json {
         ui::button("Decode", "decode", None),
     ];
 
-    if let Some(r) = result.as_ref() {
-        match r.get_str("source") {
-            Some("decode") if r.get("ok") == Some(&Json::Bool(true)) => {
-                let alg = r.get_str("alg").unwrap_or("?");
-                let siglen = r.get("signature_len").and_then(Json::as_f64).unwrap_or(0.0) as i64;
-                nodes.push(ui::text_styled(
-                    alloc::format!("Decoded — alg: {alg}, signature: {siglen} chars"),
-                    "muted",
-                ));
-                if let Some(h) = r.get_str("header") {
-                    nodes.push(ui::group("Header", vec![ui::code(h.to_string())]));
-                }
-                if let Some(p) = r.get_str("payload") {
-                    nodes.push(ui::group("Claims", vec![ui::code(p.to_string())]));
-                }
+    if let Some(o) = output.as_ref() {
+        // The command ran, but it may still report its own failure (e.g. a
+        // malformed token) with `ok: false` and an `error` in the output.
+        let output_ok = o.get("ok") == Some(&Json::Bool(true));
+        if !output_ok {
+            if let Some(e) = o.get_str("error") {
+                nodes.push(ui::text_styled(alloc::format!("Error: {e}"), "error"));
             }
-            Some("sign") | Some("forge") if r.get("ok") == Some(&Json::Bool(true)) => {
-                if let Some(token) = r.get_str("token") {
-                    let title = if r.get_str("source") == Some("forge") {
-                        "Forged token (alg: none)"
-                    } else {
-                        "Re-signed token (HS256)"
-                    };
-                    nodes.push(ui::group(title, vec![ui::code(token.to_string())]));
+        } else {
+            match o.get_str("source") {
+                Some("decode") => {
+                    let alg = o.get_str("alg").unwrap_or("?");
+                    let siglen =
+                        o.get("signature_len").and_then(Json::as_f64).unwrap_or(0.0) as i64;
+                    nodes.push(ui::text_styled(
+                        alloc::format!("Decoded — alg: {alg}, signature: {siglen} chars"),
+                        "muted",
+                    ));
+                    if let Some(h) = o.get_str("header") {
+                        nodes.push(ui::group("Header", vec![ui::code(h.to_string())]));
+                    }
+                    if let Some(p) = o.get_str("payload") {
+                        nodes.push(ui::group("Claims", vec![ui::code(p.to_string())]));
+                    }
                 }
-            }
-            _ => {
-                if let Some(e) = r.get_str("error") {
-                    nodes.push(ui::text_styled(alloc::format!("Error: {e}"), "error"));
+                Some("sign") | Some("forge") => {
+                    if let Some(token) = o.get_str("token") {
+                        let title = if o.get_str("source") == Some("forge") {
+                            "Forged token (alg: none)"
+                        } else {
+                            "Re-signed token (HS256)"
+                        };
+                        nodes.push(ui::group(title, vec![ui::code(token.to_string())]));
+                    }
                 }
+                _ => {}
             }
         }
+    } else if let Some(e) = error.as_ref() {
+        // The command call itself failed (host-level error).
+        nodes.push(ui::text_styled(alloc::format!("Error: {e}"), "error"));
     }
 
     nodes.push(ui::separator());
