@@ -14,12 +14,16 @@
 //! STRING   = '"' { any character except '"' and '\', or '\' any character } '"'
 //! ```
 //!
+//! An integer field also takes a list of values and inclusive ranges with
+//! `:`, `=` or `!=`: `id=4161-4164,4170,4200..4300` matches those ids, and
+//! `status!=300-399` excludes redirects. At most 1000 items per list.
+//!
 //! `AND` binds tighter than `OR`. Keywords are upper case; a lower-case `and`
 //! is a search word. Fields:
 //!
 //! | Field | Type | Operators |
 //! | --- | --- | --- |
-//! | `id`, `port`, `status` | integer | `:` `=` `!=` `>` `>=` `<` `<=` |
+//! | `id`, `port`, `status` | integer, or a list of values and ranges | `:` `=` `!=` `>` `>=` `<` `<=` |
 //! | `host`, `scheme`, `content_type` | text, case-insensitive | `:` `=` `!=` `~` `!~` `~~` `!~~` |
 //! | `method`, `path`, `target`, `origin`, `ip`, `error` | text | `:` `=` `!=` `~` `!~` `~~` `!~~` |
 //! | `req.head`, `resp.head`, `req.body`, `resp.body` | bytes | `~` `!~` `~~` `!~~` |
@@ -71,6 +75,8 @@ const MAX_DEPTH: usize = 64;
 const MAX_ATOMS: usize = 512;
 /// FTS5 trigram search needs at least three characters.
 const TRIGRAM: usize = 3;
+/// Limit on items in one list of integers and ranges (`id=1-5,9`).
+const MAX_SET: usize = 1000;
 
 /// A syntax or type error, with the character position it refers to (0-based).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +325,57 @@ impl Op {
 pub enum Value {
     Int(i64),
     Text(String),
+    /// Inclusive ranges of an integer field (`id=4161-4164,4170`), sorted and
+    /// merged, never empty. Only with `:`, `=` and `!=`.
+    Set(Vec<(i64, i64)>),
+}
+
+/// Parse a list of integers and inclusive ranges: `4161-4164,4170,4200..4300`.
+/// `None` when `raw` is not such a list (a plain integer included).
+fn int_set(raw: &str) -> Option<Result<Vec<(i64, i64)>, String>> {
+    // A `-` after the first character separates a range; a leading one is a sign.
+    let dash = |s: &str| {
+        s.char_indices()
+            .skip(1)
+            .find(|&(_, c)| c == '-')
+            .map(|(i, _)| i)
+    };
+    if raw.parse::<i64>().is_ok()
+        || !(raw.contains(',') || raw.contains("..") || dash(raw).is_some())
+    {
+        return None;
+    }
+    let mut out = Vec::new();
+    for item in raw.split(',') {
+        let (lo, hi) = if let Some((a, b)) = item.split_once("..") {
+            (a, b)
+        } else if let Some(i) = dash(item) {
+            (&item[..i], &item[i + 1..])
+        } else {
+            (item, item)
+        };
+        let (Ok(lo), Ok(hi)) = (lo.parse::<i64>(), hi.parse::<i64>()) else {
+            return Some(Err(format!(
+                "{item:?} is not an integer or a range like 10-20"
+            )));
+        };
+        if lo > hi {
+            return Some(Err(format!("range {item:?} runs backwards")));
+        }
+        out.push((lo, hi));
+        if out.len() > MAX_SET {
+            return Some(Err(format!("more than {MAX_SET} items in a list")));
+        }
+    }
+    out.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(out.len());
+    for (lo, hi) in out {
+        match merged.last_mut() {
+            Some(last) if lo <= last.1.saturating_add(1) => last.1 = last.1.max(hi),
+            _ => merged.push((lo, hi)),
+        }
+    }
+    Some(Ok(merged))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -608,6 +665,19 @@ fn typed(field: Field, op: Op, raw: String, fpos: usize, vpos: usize) -> Result<
                 Op::Contains | Op::NotContains | Op::Regex | Op::NotRegex
             ) {
                 return ops_err(": = != > >= < <=");
+            }
+            if let Some(set) = int_set(&raw) {
+                if !matches!(op, Op::Glob | Op::Eq | Op::Ne) {
+                    return err(
+                        vpos,
+                        format!(
+                            "a list or range of `{}` needs `:`, `=` or `!=`, not `{}`",
+                            field.name,
+                            op.as_str()
+                        ),
+                    );
+                }
+                return set.map(Value::Set).or_else(|m| err(vpos, m));
             }
             raw.parse::<i64>().map(Value::Int).or_else(|_| {
                 err(
@@ -1011,6 +1081,24 @@ impl Compiled {
                     plan
                 })
             }
+            (Kind::Int, Value::Set(ranges)) => {
+                let mut parts = Vec::with_capacity(ranges.len());
+                for &(lo, hi) in ranges {
+                    let a = self.param(SqlValue::Integer(lo));
+                    if lo == hi {
+                        parts.push(format!("{col} = {a}"));
+                    } else {
+                        let b = self.param(SqlValue::Integer(hi));
+                        parts.push(format!("{col} BETWEEN {a} AND {b}"));
+                    }
+                }
+                let plan = self.atom(Atom::Sql(format!("COALESCE({}, 0)", parts.join(" OR "))))?;
+                Ok(if op == Op::Ne {
+                    Plan::Not(Box::new(plan))
+                } else {
+                    plan
+                })
+            }
             (Kind::Text(_), Value::Text(t)) if matches!(op, Op::Regex | Op::NotRegex) => {
                 // Case-sensitive regex over the raw column; `(?i)` folds case.
                 let plan = self.atom(Atom::Regex {
@@ -1266,6 +1354,12 @@ fn eval_cond(v: &View<'_>, field: Field, op: Op, value: &Value) -> bool {
             });
             if op == Op::Ne { !hit } else { hit }
         }
+        (Kind::Int, Value::Set(ranges)) => {
+            let hit = v
+                .int(field.name)
+                .is_some_and(|x| ranges.iter().any(|&(lo, hi)| lo <= x && x <= hi));
+            if op == Op::Ne { !hit } else { hit }
+        }
         (Kind::Text(_), Value::Text(t)) if matches!(op, Op::Regex | Op::NotRegex) => {
             let hit = v
                 .text(field.name)
@@ -1440,6 +1534,24 @@ mod tests {
                 "resp.content_type:application/json",
                 c("content_type", Op::Glob, t("application/json")),
             ),
+            // Lists and ranges of an integer field, sorted and merged.
+            (
+                "id=4164,4161-4163,4170,4200..4300",
+                c(
+                    "id",
+                    Op::Eq,
+                    Value::Set(vec![(4161, 4164), (4170, 4170), (4200, 4300)]),
+                ),
+            ),
+            (
+                "status!=300-399",
+                c("status", Op::Ne, Value::Set(vec![(300, 399)])),
+            ),
+            (
+                "id:-5--3,7",
+                c("id", Op::Glob, Value::Set(vec![(-5, -3), (7, 7)])),
+            ),
+            ("id=5,5,6", c("id", Op::Eq, Value::Set(vec![(5, 6)]))),
             ("password", Expr::Search("password".into())),
             (r#""stack trace""#, Expr::Search("stack trace".into())),
             ("and", Expr::Search("and".into())),
@@ -1490,7 +1602,26 @@ mod tests {
             ("()", 1, "unexpected `)`"),
             ("é é hots:a", 4, "unknown field"),
             ("http://x", 0, "quote text"),
+            ("id>1-5", 3, "needs `:`, `=` or `!=`"),
+            ("id=1,,2", 3, "not an integer"),
+            ("id=1-x", 3, "not an integer"),
+            ("id=9-2", 3, "runs backwards"),
         ];
+        let full = (0..MAX_SET)
+            .map(|n| (n * 2).to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(Query::parse(&format!("id={full}")).is_ok());
+        let long = (0..=MAX_SET)
+            .map(|n| (n * 2).to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            Query::parse(&format!("id={long}"))
+                .unwrap_err()
+                .message
+                .contains("more than")
+        );
         for (input, pos, msg) in cases {
             let e = Query::parse(input).expect_err(input);
             assert_eq!(e.pos, pos, "{input}: {e}");

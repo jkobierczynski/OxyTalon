@@ -22,8 +22,6 @@ const ROW_HEIGHT: f32 = 20.0;
 const POLL: Duration = Duration::from_millis(1000);
 /// Pages read per crawl (the daemon's page limit).
 const MAX_ROWS: u32 = 1000;
-/// Flow ids in an `OR` filter for "Show in History".
-const FILTER_IDS: usize = 300;
 
 pub struct CrawlUi {
     // The form.
@@ -50,6 +48,9 @@ pub struct CrawlUi {
     selected: Option<i64>,
     job: Option<pb::Job>,
     pages: Vec<pb::JobResult>,
+    /// Search over the selected crawl's pages: every word must occur in the
+    /// URL, status, "found by" or error (case-insensitive).
+    search: String,
     /// Pages fetched once the crawl was seen finished (so the last ones are read once).
     final_read: Option<i64>,
     last_poll: Option<Instant>,
@@ -77,6 +78,7 @@ impl Default for CrawlUi {
             selected: None,
             job: None,
             pages: Vec::new(),
+            search: String::new(),
             final_read: None,
             last_poll: None,
         }
@@ -178,23 +180,31 @@ fn page_of(r: &pb::JobResult) -> Page<'_> {
     }
 }
 
-/// A History filter that matches these flows.
-fn history_filter(ids: &[i64]) -> String {
-    let (Some(min), Some(max)) = (ids.iter().min(), ids.iter().max()) else {
-        return String::new();
-    };
-    if (max - min + 1) as usize == ids.len() {
-        return if min == max {
-            format!("id={min}")
-        } else {
-            format!("id>={min} AND id<={max}")
-        };
+/// Whether a page row matches a search: every word (lower case) occurs in its
+/// URL, status (`refused` for refused requests), "found by" or error.
+fn page_matches(r: &pb::JobResult, words: &[String]) -> bool {
+    if words.is_empty() {
+        return true;
     }
-    ids.iter()
-        .take(FILTER_IDS)
-        .map(|id| format!("id={id}"))
-        .collect::<Vec<_>>()
-        .join(" OR ")
+    let p = page_of(r);
+    let status = if r.refused {
+        "refused".to_string()
+    } else {
+        r.status.map_or(String::new(), |s| s.to_string())
+    };
+    let hay = format!(
+        "{}\n{status}\n{}\n{}",
+        p.url,
+        p.via,
+        r.error.as_deref().unwrap_or("")
+    )
+    .to_lowercase();
+    words.iter().all(|w| hay.contains(w.as_str()))
+}
+
+/// The search box's words, lower-cased.
+fn search_words(search: &str) -> Vec<String> {
+    search.split_whitespace().map(str::to_lowercase).collect()
 }
 
 /// Monospace text in parts, each in its colour (`None`: the theme's text colour).
@@ -551,7 +561,14 @@ impl App {
         if let Some(m) = &j.message {
             ui.label(RichText::new(m).color(AMBER));
         }
-        let ids: Vec<i64> = self.crawl.pages.iter().filter_map(|p| p.flow_id).collect();
+        let words = search_words(&self.crawl.search);
+        let shown: Vec<usize> = (0..self.crawl.pages.len())
+            .filter(|&i| page_matches(&self.crawl.pages[i], &words))
+            .collect();
+        let ids: Vec<i64> = shown
+            .iter()
+            .filter_map(|&i| self.crawl.pages[i].flow_id)
+            .collect();
         ui.horizontal(|ui| {
             let toggle = match j.state.as_str() {
                 "running" | "queued" => Some(("Pause", "pause")),
@@ -569,7 +586,10 @@ impl App {
             if self.modules.has_action("active.scan_flows")
                 && ui
                     .add_enabled(!ids.is_empty(), egui::Button::new("Active scan…"))
-                    .on_hover_text("Scan every page of this crawl (you review the plan first)")
+                    .on_hover_text(
+                        "Scan the pages listed below (all of them, or those the search keeps); \
+                         you review the plan first",
+                    )
                     .clicked()
             {
                 self.open_active_flows(
@@ -579,10 +599,10 @@ impl App {
             }
             if ui
                 .add_enabled(!ids.is_empty(), egui::Button::new("Show in History"))
-                .on_hover_text("Filter History to these pages")
+                .on_hover_text("Filter History to the pages listed below")
                 .clicked()
             {
-                self.filter_input = history_filter(&ids);
+                self.filter_input = super::ids_filter(&ids);
                 self.apply_filter();
                 self.view = View::History;
             }
@@ -596,14 +616,43 @@ impl App {
             }
         });
         ui.separator();
-        self.crawl_rows(ui);
+        ui.horizontal(|ui| {
+            ui.label("Search");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.crawl.search)
+                    .id_salt("crawl-search")
+                    .hint_text("words in the URL, status, found by or error")
+                    .desired_width(320.0),
+            )
+            .on_hover_text(
+                "Every word must match (case-insensitive), e.g. `404`, `refused`, `/admin form`",
+            );
+            if !self.crawl.search.is_empty() && ui.small_button("✖").clicked() {
+                self.crawl.search.clear();
+            }
+            if !words.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "{} of {} page(s)",
+                        shown.len(),
+                        self.crawl.pages.len()
+                    ))
+                    .weak(),
+                );
+            }
+        });
+        self.crawl_rows(ui, &shown);
     }
 
     /// The pages, one per line; a click opens the flow in History.
-    fn crawl_rows(&mut self, ui: &mut egui::Ui) {
+    fn crawl_rows(&mut self, ui: &mut egui::Ui, shown: &[usize]) {
         let pages = &self.crawl.pages;
         if pages.is_empty() {
             ui.label(RichText::new("No pages yet.").weak());
+            return;
+        }
+        if shown.is_empty() {
+            ui.label(RichText::new("No page matches the search.").weak());
             return;
         }
         ui.label(
@@ -619,8 +668,8 @@ impl App {
         egui::ScrollArea::both()
             .id_salt("crawl-rows")
             .auto_shrink([false, false])
-            .show_rows(ui, ROW_HEIGHT, pages.len(), |ui, range| {
-                for r in &pages[range] {
+            .show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
+                for r in shown[range].iter().map(|&i| &pages[i]) {
                     let p = page_of(r);
                     let status = if r.refused {
                         "refused".to_string()
@@ -649,7 +698,9 @@ impl App {
                             ),
                         ],
                     );
-                    let resp = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+                    let resp = super::fixed_row(ui, ROW_HEIGHT, |ui| {
+                        ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+                    });
                     if let Some(id) = r.flow_id {
                         if resp.clicked() {
                             open = Some(id);
@@ -673,6 +724,40 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_keeps_matching_pages() {
+        let page = |seq, status: Option<u32>, refused, url: &str, via: &str| pb::JobResult {
+            seq,
+            status,
+            refused,
+            extra_json: Some(serde_json::json!({ "url": url, "depth": 1 }).to_string()),
+            payloads: vec![pb::OptionalText {
+                value: Some(via.into()),
+            }],
+            ..Default::default()
+        };
+        let pages = [
+            page(1, Some(200), false, "https://a.test/Admin/login", "link"),
+            page(2, Some(404), false, "https://a.test/missing", "robots"),
+            page(3, None, true, "https://other.test/", "link"),
+        ];
+        let hits = |q: &str| -> Vec<u64> {
+            let w = search_words(q);
+            pages
+                .iter()
+                .filter(|p| page_matches(p, &w))
+                .map(|p| p.seq)
+                .collect()
+        };
+        assert_eq!(hits(""), [1, 2, 3]);
+        assert_eq!(hits("admin"), [1]);
+        assert_eq!(hits("404"), [2]);
+        assert_eq!(hits("REFUSED"), [3]);
+        assert_eq!(hits("a.test link"), [1]);
+        assert_eq!(hits("robots missing"), [2]);
+        assert_eq!(hits("nothing"), Vec::<u64>::new());
+    }
 
     #[test]
     fn request_from_the_form() {
@@ -731,11 +816,5 @@ mod tests {
         let r = c.request(false);
         assert_eq!(r.seeds.len(), 2);
         assert_eq!(r.session_profile.as_deref(), Some("lab"));
-    }
-
-    #[test]
-    fn history_filter_for_pages() {
-        assert_eq!(history_filter(&[4, 5, 6]), "id>=4 AND id<=6");
-        assert_eq!(history_filter(&[2, 9]), "id=2 OR id=9");
     }
 }

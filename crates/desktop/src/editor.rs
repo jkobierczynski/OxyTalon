@@ -459,6 +459,9 @@ impl ByteEditor {
         let font = FontId::monospace(FONT);
         let rows = self.buf.len().div_ceil(16).max(1);
         let mut changed = false;
+        // The rows are one block with no gaps: `show_rows` must not count item spacing.
+        let spacing = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::both()
             .id_salt(("hex-scroll", self.salt))
             .auto_shrink(false)
@@ -585,6 +588,7 @@ impl ByteEditor {
                     );
                 }
             });
+        ui.spacing_mut().item_spacing.y = spacing;
         changed
     }
 

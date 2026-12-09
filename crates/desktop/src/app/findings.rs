@@ -399,6 +399,10 @@ impl App {
             .id_salt("findings-scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
+                // Cut long titles and paths at the pane's edge: extended text
+                // would hold the pane at its widest row and the divider could
+                // not be dragged narrower.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                 if self.findings.list.is_empty() {
                     ui.label(
                         RichText::new(

@@ -173,6 +173,7 @@ The same filter language is used by the CLI, the API (`QueryFlows`, `Subscribe`)
 
 - `:` is equality where `*` matches anything (`host:*.acme.test`); `=` is exact equality.
 - `~` is "contains", case-insensitive (`path~admin`); `!~` and `!=` are the negations of `~` and `=`.
+- Integer fields (`id`, `port`, `status`, `job`) take a list of values and inclusive ranges with `:`, `=` or `!=`: `id=4161-4164,4170,4200..4300` instead of a long chain of `id=… OR id=…`, `status!=300-399`. At most 1000 items in one list. The desktop's **Show in History** buttons write their filters this way.
 - A missing value (no status, no response, no error) fails every comparison, so `status!=200` includes flows with no response.
 - Combine with `AND`, `OR`, `NOT` and parentheses. `AND` binds tighter than `OR`; terms next to each other are ANDed. Keywords are upper case.
 - Quote values with spaces or special characters: `resp.body~"stack trace"`, `target~"a \"quoted\" word"`.
