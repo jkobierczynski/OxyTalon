@@ -2445,6 +2445,15 @@ pub fn rendered_view_to_pb(
     }
 }
 
+pub fn flow_ext_view_to_pb(v: oxytalon_core::ext_views::FlowView) -> pb::FlowExtensionView {
+    pb::FlowExtensionView {
+        extension: v.extension,
+        view: v.view,
+        title: v.title,
+        description: v.description,
+    }
+}
+
 pub fn command_run_to_pb(r: oxytalon_core::extensions::CommandRun) -> pb::ExtensionCommandReply {
     pb::ExtensionCommandReply {
         extension: r.extension,

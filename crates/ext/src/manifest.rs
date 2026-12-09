@@ -60,6 +60,10 @@ pub enum ViewKind {
     /// A tab next to Raw and Hex on a flow (History, Replay), shown when
     /// the view's `when` matches the flow.
     Message,
+    /// A tab on the Findings detail, shown when the view's `when` (a glob
+    /// over the finding's check id) matches the finding; without one, on
+    /// every finding.
+    Finding,
 }
 
 impl ViewKind {
@@ -67,6 +71,7 @@ impl ViewKind {
         match self {
             ViewKind::Tool => "tool",
             ViewKind::Message => "message",
+            ViewKind::Finding => "finding",
         }
     }
 }
@@ -83,7 +88,9 @@ pub struct ViewDef {
     #[serde(default)]
     pub description: String,
     /// For a message view: a flow query the flow must match (the engine
-    /// checks it); without one the tab shows on every flow.
+    /// checks it). For a finding view: a glob over the finding's check id
+    /// (e.g. `ext:jwt`, `active/*`). Without one the tab shows on every
+    /// flow or finding. Not allowed on a tool view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
 }
@@ -458,9 +465,9 @@ impl Manifest {
                     v.name
                 )));
             }
-            if v.when.is_some() && v.kind != ViewKind::Message {
+            if v.when.is_some() && matches!(v.kind, ViewKind::Tool) {
                 return Err(Error::invalid(format!(
-                    "view {}: when is only for views of kind message",
+                    "view {}: when is only for views of kind message or finding",
                     v.name
                 )));
             }

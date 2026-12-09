@@ -162,6 +162,12 @@ impl App {
             }
             Reply::Finding(d) => {
                 if d.finding.as_ref().map(|f| f.id) == self.findings.selected {
+                    if let Some(f) = &d.finding
+                        && self.ext_may_have_flow_views()
+                        && self.ext_views.finding_views.as_ref().map(|(i, _)| *i) != Some(f.id)
+                    {
+                        self.backend.ext_finding_views(f.id);
+                    }
                     self.findings.detail = Some(*d);
                 }
             }
@@ -193,6 +199,7 @@ impl App {
             self.findings.selected = Some(id);
             self.findings.detail = None;
             self.findings.note.clear();
+            self.ext_views.finding_tab = None;
         }
         self.backend.get_finding(id);
     }
@@ -538,6 +545,11 @@ impl App {
             );
         });
         ui.separator();
+        // An extension may add finding views as tabs here; a selected one
+        // replaces the built-in detail below (the header above stays).
+        if self.ext_finding_tabs(ui, id) {
+            return;
+        }
         ui.label(&f.description);
         ui.add_space(6.0);
         if let Some(e) = &f.evidence {

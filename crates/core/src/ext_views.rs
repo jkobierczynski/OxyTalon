@@ -1,9 +1,10 @@
 //! Extension views (phase 7, M5): the declarative UI of extensions.
 //!
-//! A view is named in the manifest (`[[view]]`, kind `tool` or `message`)
-//! and drawn from a tree its `render` returns ([`oxytalon_ext::ui`]). The
-//! engine builds the render context (form values, the last command's
-//! result, and for a message view the flow with decoded bodies), runs the
+//! A view is named in the manifest (`[[view]]`, kind `tool`, `message` or
+//! `finding`) and drawn from a tree its `render` returns
+//! ([`oxytalon_ext::ui`]). The engine builds the render context (form
+//! values, the last command's result, for a message view the flow with
+//! decoded bodies, for a finding view the finding), runs the
 //! render on the extension's instance, checks the tree against the fixed
 //! vocabulary and the manifest's commands, and hands it to the clients,
 //! which draw it (desktop) or print it as text (CLI, MCP). Rendering is a
@@ -47,6 +48,9 @@ pub struct ViewRequest {
     /// For a message view: the flow it is shown on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<i64>,
+    /// For a finding view: the finding it is shown on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<i64>,
     /// The current form values (input id to value).
     #[serde(default)]
     pub form: Map<String, Value>,
@@ -79,6 +83,45 @@ pub struct FlowView {
     pub description: String,
 }
 
+/// Whether finding view `v` applies to a finding with check id `check`.
+/// `when` is a glob over the check id, where `*` matches any run of
+/// characters; without one the view applies to every finding.
+fn finding_applies(v: &ViewDef, check: &str) -> bool {
+    match &v.when {
+        None => true,
+        Some(w) => glob_match(w, check),
+    }
+}
+
+/// A minimal glob: `*` matches any sequence (including empty); every other
+/// character matches itself. No other metacharacters.
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    // Classic two-pointer backtracking match.
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut mark): (Option<usize>, usize) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
 fn lossy_cut(b: &[u8]) -> (String, bool) {
     let cut = b.len() > MAX_CONTEXT_BODY;
     let b = &b[..b.len().min(MAX_CONTEXT_BODY)];
@@ -108,6 +151,36 @@ impl Engine {
             None => Ok(true),
             Some(w) => self.reader().matches(&Query::parse(w)?, id),
         }
+    }
+
+    /// The finding views of loaded extensions that apply to finding `id`.
+    pub fn extension_views_for_finding(&self, id: i64) -> Result<Vec<FlowView>, Error> {
+        let check = self.finding(id)?.finding.check_id;
+        let mut out = Vec::new();
+        for x in self.extensions()? {
+            if !x.loaded {
+                continue;
+            }
+            for v in x.views.iter().filter(|v| v.kind == ViewKind::Finding) {
+                if finding_applies(v, &check) {
+                    out.push(FlowView {
+                        extension: x.stored.id.clone(),
+                        view: v.name.clone(),
+                        title: v.title.clone(),
+                        description: v.description.clone(),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The finding as a finding view's context gets it: the whole stored
+    /// finding (evidence and payload are already redacted in the store).
+    fn view_finding(&self, id: i64) -> Result<Value, Error> {
+        let d = self.finding(id)?;
+        serde_json::to_value(&d.finding)
+            .map_err(|e| Error::new(oxytalon_model::ErrorCode::Internal, e.to_string()))
     }
 
     /// The message views of loaded extensions that apply to flow `id`.
@@ -173,29 +246,60 @@ impl Engine {
                 "form and result are {input} bytes; at most {MAX_CONTEXT_INPUT}"
             )));
         }
-        let flow = match (v.kind, req.flow) {
-            (ViewKind::Message, Some(id)) => {
-                if !self.view_applies(&v, id)? {
+        // Each view kind takes exactly its own context object: a message
+        // view a flow, a finding view a finding, a tool view neither.
+        if v.kind != ViewKind::Message && req.flow.is_some() {
+            return Err(Error::invalid(format!(
+                "view {} of {} is not a message view: it takes no flow",
+                v.name, m.id
+            )));
+        }
+        if v.kind != ViewKind::Finding && req.finding.is_some() {
+            return Err(Error::invalid(format!(
+                "view {} of {} is not a finding view: it takes no finding",
+                v.name, m.id
+            )));
+        }
+        let flow = match v.kind {
+            ViewKind::Message => match req.flow {
+                Some(id) => {
+                    if !self.view_applies(&v, id)? {
+                        return Err(Error::invalid(format!(
+                            "view {} of {} does not apply to flow {id}",
+                            v.name, m.id
+                        )));
+                    }
+                    Some(self.view_flow(id)?)
+                }
+                None => {
                     return Err(Error::invalid(format!(
-                        "view {} of {} does not apply to flow {id}",
+                        "view {} of {} is a message view: name a flow",
                         v.name, m.id
                     )));
                 }
-                Some(self.view_flow(id)?)
-            }
-            (ViewKind::Message, None) => {
-                return Err(Error::invalid(format!(
-                    "view {} of {} is a message view: name a flow",
-                    v.name, m.id
-                )));
-            }
-            (ViewKind::Tool, Some(_)) => {
-                return Err(Error::invalid(format!(
-                    "view {} of {} is a tool view: it takes no flow",
-                    v.name, m.id
-                )));
-            }
-            (ViewKind::Tool, None) => None,
+            },
+            _ => None,
+        };
+        let finding = match v.kind {
+            ViewKind::Finding => match req.finding {
+                Some(id) => {
+                    let check = self.finding(id)?.finding.check_id;
+                    if !finding_applies(&v, &check) {
+                        return Err(Error::invalid(format!(
+                            "view {} of {} does not apply to finding {id}",
+                            v.name, m.id
+                        )));
+                    }
+                    Some(self.view_finding(id)?)
+                }
+                None => {
+                    return Err(Error::invalid(format!(
+                        "view {} of {} is a finding view: name a finding",
+                        v.name, m.id
+                    )));
+                }
+            },
+            _ => None,
         };
         let mut ctx = json!({
             "ui": ui::UI_VERSION,
@@ -207,6 +311,9 @@ impl Engine {
         }
         if let Some(f) = flow {
             ctx["flow"] = f;
+        }
+        if let Some(f) = finding {
+            ctx["finding"] = f;
         }
         let live = self.ext_live(&m.id)?;
         let out = {
@@ -239,5 +346,28 @@ impl Engine {
             form: ui::form_values(&tree),
             tree,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glob_match;
+
+    #[test]
+    fn glob_matches() {
+        assert!(glob_match("ext:jwt", "ext:jwt"));
+        assert!(!glob_match("ext:jwt", "ext:saml"));
+        assert!(glob_match("*", "anything"));
+        assert!(glob_match("", ""));
+        assert!(!glob_match("", "x"));
+        assert!(glob_match("active/*", "active/sqli"));
+        assert!(!glob_match("active/*", "passive/foo"));
+        assert!(glob_match("*jwt*", "ext:jwt/decode"));
+        assert!(glob_match("ext:*/token", "ext:jwt/token"));
+        assert!(!glob_match("ext:*/token", "ext:jwt/editor"));
+        assert!(glob_match("a*b*c", "axxbxxc"));
+        assert!(!glob_match("a*b*c", "axxbxx"));
+        // A trailing run of stars matches the rest.
+        assert!(glob_match("ext:jwt**", "ext:jwt"));
     }
 }

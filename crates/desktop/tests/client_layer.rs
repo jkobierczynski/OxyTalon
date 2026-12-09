@@ -1509,7 +1509,7 @@ fn extensions_through_the_client_layer() {
 
     // A view (M5): rendered, then a button's command and the render
     // again with its result, as the app does.
-    use oxytalon_desktop::app::ext_views::{ExtViews, key};
+    use oxytalon_desktop::app::ext_views::{ExtViews, ViewTarget, key};
     let view_bundle = dir.path().join("views");
     std::fs::create_dir(&view_bundle).unwrap();
     std::fs::write(
@@ -1525,7 +1525,7 @@ fn extensions_through_the_client_layer() {
     h.backend.install_extension(view_bundle, true);
     let l = list(&mut h, "view extension installed");
     let x = l.iter().find(|x| x.id == "echo").unwrap();
-    assert_eq!(x.views.len(), 3);
+    assert_eq!(x.views.len(), 4);
     assert_eq!(x.views[0].view_id, "ext:echo/main");
     h.backend.set_extension_enabled("echo".into(), true);
     list(&mut h, "view extension enabled");
@@ -1534,7 +1534,7 @@ fn extensions_through_the_client_layer() {
         view: "main".into(),
         ..Default::default()
     };
-    let k = key("echo", "main", None);
+    let k = key("echo", "main", ViewTarget::None);
     let mut views = ExtViews::default();
     h.backend.render_ext_view(k.clone(), req.clone(), None);
     let r = h.wait("view rendered", |_, m| match m {
@@ -1561,7 +1561,7 @@ fn extensions_through_the_client_layer() {
     assert_eq!(views.states[&k].last_run, Some((true, "echo ran".into())));
 
     // A view outside the vocabulary shows its error in place.
-    let broken = key("echo", "broken", None);
+    let broken = key("echo", "broken", ViewTarget::None);
     h.backend.render_ext_view(
         broken.clone(),
         pb::RenderExtensionViewRequest {

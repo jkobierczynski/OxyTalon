@@ -31,10 +31,19 @@ pub struct ExtViewState {
     pub last_run: Option<(bool, String)>,
 }
 
+/// What a view is shown on: nothing (tool), a flow (message) or a finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewTarget {
+    #[default]
+    None,
+    Flow(i64),
+    Finding(i64),
+}
+
 /// Extension views across the app.
 #[derive(Debug, Default)]
 pub struct ExtViews {
-    /// By key: `ext/view` (tool views) or `ext/view@flow` (message views).
+    /// By key: `ext/view` (tool), `ext/view@flow` or `ext/view#finding`.
     pub states: BTreeMap<String, ExtViewState>,
     /// The tool view shown while the Extension tab is selected (its
     /// registry id, `ext:<id>/<view>`).
@@ -44,13 +53,19 @@ pub struct ExtViews {
     /// The message view picked on the flow detail (`ext/view`), or none for
     /// the request and response.
     pub flow_tab: Option<String>,
+    /// The finding views that apply to a finding, once asked.
+    pub finding_views: Option<(i64, Vec<pb::FlowExtensionView>)>,
+    /// The finding view picked on the finding detail (`ext/view`), or none
+    /// for the built-in detail.
+    pub finding_tab: Option<String>,
 }
 
-/// The state key of a view.
-pub fn key(ext: &str, view: &str, flow: Option<i64>) -> String {
-    match flow {
-        Some(f) => format!("{ext}/{view}@{f}"),
-        None => format!("{ext}/{view}"),
+/// The state key of a view on a target.
+pub fn key(ext: &str, view: &str, target: ViewTarget) -> String {
+    match target {
+        ViewTarget::None => format!("{ext}/{view}"),
+        ViewTarget::Flow(f) => format!("{ext}/{view}@{f}"),
+        ViewTarget::Finding(f) => format!("{ext}/{view}#{f}"),
     }
 }
 
@@ -330,16 +345,23 @@ impl App {
         &mut self,
         ext: &str,
         view: &str,
-        flow: Option<i64>,
+        target: ViewTarget,
         run: Option<(String, String)>,
     ) {
-        let k = key(ext, view, flow);
+        let k = key(ext, view, target);
         let st = self.ext_views.states.entry(k.clone()).or_default();
         st.busy = true;
         let req = pb::RenderExtensionViewRequest {
             id: ext.to_string(),
             view: view.to_string(),
-            flow_id: flow.unwrap_or(0),
+            flow_id: match target {
+                ViewTarget::Flow(f) => f,
+                _ => 0,
+            },
+            finding_id: match target {
+                ViewTarget::Finding(f) => f,
+                _ => 0,
+            },
             form_json: Value::Object(st.form.clone()).to_string(),
             result_json: String::new(),
         };
@@ -347,10 +369,10 @@ impl App {
     }
 
     /// Draw one view's state: its tree, or what is in the way.
-    fn ext_view_body(&mut self, ui: &mut egui::Ui, ext: &str, view: &str, flow: Option<i64>) {
-        let k = key(ext, view, flow);
+    fn ext_view_body(&mut self, ui: &mut egui::Ui, ext: &str, view: &str, target: ViewTarget) {
+        let k = key(ext, view, target);
         if !self.ext_views.states.contains_key(&k) {
-            self.ext_render(ext, view, flow, None);
+            self.ext_render(ext, view, target, None);
         }
         let mut refresh = false;
         let mut press = None;
@@ -393,11 +415,11 @@ impl App {
             self.ext_render(
                 ext,
                 view,
-                flow,
+                target,
                 Some((p.command, Value::Object(params).to_string())),
             );
         } else if refresh {
-            self.ext_render(ext, view, flow, None);
+            self.ext_render(ext, view, target, None);
         }
     }
 
@@ -413,11 +435,11 @@ impl App {
             ui.label(RichText::new("Pick an extension tab.").weak());
             return;
         };
-        self.ext_view_body(ui, &ext, &view, None);
+        self.ext_view_body(ui, &ext, &view, ViewTarget::None);
     }
 
-    /// Whether any loaded extension could have message views (so asking
-    /// for a flow's is worth a call).
+    /// Whether any loaded extension could have message or finding views (so
+    /// asking for a flow's or finding's is worth a call).
     pub(super) fn ext_may_have_flow_views(&self) -> bool {
         self.modules
             .list()
@@ -457,7 +479,43 @@ impl App {
         };
         let (e, n) = (v.extension.clone(), v.view.clone());
         ui.separator();
-        self.ext_view_body(ui, &e, &n, Some(flow));
+        self.ext_view_body(ui, &e, &n, ViewTarget::Flow(flow));
+        true
+    }
+
+    /// The tab row on the finding detail: the built-in detail, then each
+    /// finding view that applies. Returns true when a finding view was drawn
+    /// (in place of the built-in detail).
+    pub(super) fn ext_finding_tabs(&mut self, ui: &mut egui::Ui, finding: i64) -> bool {
+        let views = match &self.ext_views.finding_views {
+            Some((id, v)) if *id == finding => v.clone(),
+            _ => return false,
+        };
+        if views.is_empty() {
+            return false;
+        }
+        let mut pick = self.ext_views.finding_tab.clone();
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut pick, None, "Detail");
+            for v in &views {
+                let k = format!("{}/{}", v.extension, v.view);
+                ui.selectable_value(&mut pick, Some(k), &v.title)
+                    .on_hover_text(format!("{} (extension {})", v.description, v.extension));
+            }
+        });
+        self.ext_views.finding_tab = pick.clone();
+        let Some(k) = pick else {
+            return false;
+        };
+        let Some(v) = views
+            .iter()
+            .find(|v| format!("{}/{}", v.extension, v.view) == k)
+        else {
+            return false;
+        };
+        let (e, n) = (v.extension.clone(), v.view.clone());
+        ui.separator();
+        self.ext_view_body(ui, &e, &n, ViewTarget::Finding(finding));
         true
     }
 }

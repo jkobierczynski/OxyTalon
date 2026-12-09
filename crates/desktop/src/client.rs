@@ -698,6 +698,7 @@ pub enum Reply {
     ExtView(Box<ExtViewReply>),
     /// The extension message views that apply to a flow.
     ExtFlowViews(i64, Vec<pb::FlowExtensionView>),
+    ExtFindingViews(i64, Vec<pb::FlowExtensionView>),
     /// A workflow call's JSON reply (Workflows view).
     Workflow(WorkflowReply),
     /// Organizer items (request number, OrganizerItem list as JSON).
@@ -2291,6 +2292,17 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::ExtFlowViews(id, r.views))
+        });
+    }
+
+    /// The extension finding views that apply to finding `id`.
+    pub fn ext_finding_views(&self, id: i64) {
+        self.call("ExtensionViewsForFinding", move |mut c| async move {
+            let r = c
+                .extension_views_for_finding(pb::ExtensionViewsForFindingRequest { finding_id: id })
+                .await?
+                .into_inner();
+            Ok(Reply::ExtFindingViews(id, r.views))
         });
     }
 

@@ -327,9 +327,13 @@ fn extension_views_from_the_cli() {
     assert!(text.contains("\"typed\""), "{text}");
     assert_eq!(v["data"]["tree"]["type"], "column", "{v}");
 
-    // A message view needs a flow; the broken view is refused.
+    // A message view needs a flow, a finding view a finding; the broken
+    // view is refused.
     let (code, v) = oxy(&p, &["ext", "view", "echo", "flowtab"]);
     assert_ne!(code, 0, "{v}");
+    let (code, v) = oxy(&p, &["ext", "view", "echo", "findingtab"]);
+    assert_ne!(code, 0, "{v}");
+    assert!(v.to_string().contains("name a finding"), "{v}");
     let (code, v) = oxy(&p, &["ext", "view", "echo", "broken"]);
     assert_ne!(code, 0, "{v}");
     assert!(v.to_string().contains("does not declare"), "{v}");
