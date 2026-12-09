@@ -56,6 +56,16 @@ pub struct Manifest {
     /// `command` in `provides`.
     #[serde(default, rename = "transform", skip_serializing_if = "Vec::is_empty")]
     pub transforms: Vec<TransformDef>,
+    /// Its History columns (`[[column]]` tables): an extra column in the
+    /// flow table, filled per row by one of its (read) commands. Needs
+    /// `command` in `provides`.
+    #[serde(default, rename = "column", skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<ColumnDef>,
+    /// Its status-bar items (`[[status]]` tables): a small readout in the
+    /// status bar, filled by one of its (read) commands. Needs `command`
+    /// in `provides`.
+    #[serde(default, rename = "status", skip_serializing_if = "Vec::is_empty")]
+    pub statuses: Vec<StatusDef>,
 }
 
 /// Most views one extension may declare.
@@ -172,6 +182,48 @@ pub struct TransformDef {
     /// The step's label in the Decoder menu.
     pub title: String,
     /// The command (a `[[command]]` name) this transform runs.
+    pub command: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Most History columns one extension may declare.
+pub const MAX_COLUMNS: usize = 8;
+
+/// One History column (`[[column]]`). Its id is `ext:<extension>/<name>`.
+/// Clients fill each visible flow by running the named command with the
+/// flow in its params (`{"flow": {id, method, url, status, request,
+/// response}}`, bodies decoded and cut); the command returns
+/// `{"text": "<cell text>"}`. The command must be risk `read`: a column
+/// is filled without approval as the table scrolls, so it never sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnDef {
+    /// Lowercase letters, digits and `-`, 1 to 40 characters.
+    pub name: String,
+    /// The column header.
+    pub title: String,
+    /// The command (a `[[command]]` name, risk `read`) that fills a cell.
+    pub command: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Most status-bar items one extension may declare.
+pub const MAX_STATUS: usize = 8;
+
+/// One status-bar item (`[[status]]`). Its id is `ext:<extension>/<name>`.
+/// Clients fill it by running the named command with no arguments (`{}`);
+/// the command returns `{"text": "<readout>"}`. The command must be risk
+/// `read`: a status item is refreshed without approval, so it never sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusDef {
+    /// Lowercase letters, digits and `-`, 1 to 40 characters.
+    pub name: String,
+    /// A short label shown with the readout.
+    pub title: String,
+    /// The command (a `[[command]]` name, risk `read`) that fills it.
     pub command: String,
     #[serde(default)]
     pub description: String,
@@ -380,7 +432,120 @@ impl Manifest {
         self.validate_views()?;
         self.validate_commands()?;
         self.validate_actions()?;
-        self.validate_transforms()
+        self.validate_transforms()?;
+        self.validate_columns()?;
+        self.validate_statuses()
+    }
+
+    fn validate_columns(&self) -> Result<(), Error> {
+        if self.columns.is_empty() {
+            return Ok(());
+        }
+        if !self.provides().contains(&Export::Command) {
+            return Err(Error::invalid(
+                "History columns ([[column]]) run commands, so the manifest must provide command",
+            ));
+        }
+        if self.columns.len() > MAX_COLUMNS {
+            return Err(Error::invalid(format!("at most {MAX_COLUMNS} columns")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for c in &self.columns {
+            Self::check_ui_name("column", &c.name)?;
+            if !seen.insert(c.name.as_str()) {
+                return Err(Error::invalid(format!(
+                    "column {:?} is named twice",
+                    c.name
+                )));
+            }
+            Self::check_ui_text("column", &c.name, &c.title, &c.description)?;
+            self.check_read_command("column", &c.name, &c.command)?;
+        }
+        Ok(())
+    }
+
+    /// The History column named `name`.
+    pub fn column(&self, name: &str) -> Option<&ColumnDef> {
+        self.columns.iter().find(|c| c.name == name)
+    }
+
+    fn validate_statuses(&self) -> Result<(), Error> {
+        if self.statuses.is_empty() {
+            return Ok(());
+        }
+        if !self.provides().contains(&Export::Command) {
+            return Err(Error::invalid(
+                "status items ([[status]]) run commands, so the manifest must provide command",
+            ));
+        }
+        if self.statuses.len() > MAX_STATUS {
+            return Err(Error::invalid(format!("at most {MAX_STATUS} status items")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for s in &self.statuses {
+            Self::check_ui_name("status", &s.name)?;
+            if !seen.insert(s.name.as_str()) {
+                return Err(Error::invalid(format!(
+                    "status {:?} is named twice",
+                    s.name
+                )));
+            }
+            Self::check_ui_text("status", &s.name, &s.title, &s.description)?;
+            self.check_read_command("status", &s.name, &s.command)?;
+        }
+        Ok(())
+    }
+
+    /// The status item named `name`.
+    pub fn status_item(&self, name: &str) -> Option<&StatusDef> {
+        self.statuses.iter().find(|s| s.name == name)
+    }
+
+    /// A UI element name: 1 to 40 lowercase letters, digits and `-`,
+    /// starting with a letter.
+    fn check_ui_name(what: &str, name: &str) -> Result<(), Error> {
+        let ok = (1..=40).contains(&name.len())
+            && name.starts_with(|ch: char| ch.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-');
+        if ok {
+            Ok(())
+        } else {
+            Err(Error::invalid(format!(
+                "{what} name {name:?}: 1 to 40 lowercase letters, digits and '-', starting with a letter"
+            )))
+        }
+    }
+
+    /// A required title and an optional description for a UI element.
+    fn check_ui_text(what: &str, name: &str, title: &str, description: &str) -> Result<(), Error> {
+        for (field, text, max) in [("title", title, 60), ("description", description, 1000)] {
+            if text.chars().count() > max || text.chars().any(char::is_control) {
+                return Err(Error::invalid(format!(
+                    "{what} {name}: {field} at most {max} characters, no control characters"
+                )));
+            }
+        }
+        if title.trim().is_empty() {
+            return Err(Error::invalid(format!("{what} {name}: title is required")));
+        }
+        Ok(())
+    }
+
+    /// A UI element that fills itself from a command must name a declared
+    /// command of risk `read` (it runs without approval).
+    fn check_read_command(&self, what: &str, name: &str, command: &str) -> Result<(), Error> {
+        match self.command(command) {
+            None => Err(Error::invalid(format!(
+                "{what} {name}: names command {command:?}, which the manifest does not declare"
+            ))),
+            Some(c) if c.risk != Risk::Read => Err(Error::invalid(format!(
+                "{what} {name}: command {command:?} is risk {}; a {what} is filled automatically, so it must name a read command",
+                c.risk.as_str()
+            ))),
+            Some(_) => Ok(()),
+        }
     }
 
     fn validate_transforms(&self) -> Result<(), Error> {
@@ -928,5 +1093,54 @@ provides = ["passive-check"]
         }
         // The probe capability without active rules.
         assert!(Manifest::parse(&with("capabilities", r#"["probe"]"#)).is_err());
+    }
+
+    #[test]
+    fn column_and_status_tables_are_checked() {
+        // A command-providing base with a read and a send command.
+        let base = with("provides", r#"["command", "ui"]"#).replace(
+            "capabilities = [\"log\"]",
+            "capabilities = [\"log\", \"http-send\"]",
+        );
+        let cmds = "\n[[command]]\nname = \"peek\"\nrisk = \"read\"\n\
+                    [[command]]\nname = \"fetch\"\nrisk = \"send\"\nmax_sends = 1";
+        // ui provides needs a view too.
+        let view = "\n[[view]]\nname = \"v\"\ntitle = \"V\"\nkind = \"tool\"";
+        let make = |table: &str| format!("{base}{cmds}{view}{table}");
+
+        let m = Manifest::parse(&make(
+            "\n[[column]]\nname = \"alg\"\ntitle = \"Alg\"\ncommand = \"peek\"\n\
+             [[status]]\nname = \"count\"\ntitle = \"Tokens\"\ncommand = \"peek\"",
+        ))
+        .unwrap();
+        assert_eq!(m.column("alg").unwrap().title, "Alg");
+        assert_eq!(m.status_item("count").unwrap().command, "peek");
+
+        for table in [
+            // Unknown command.
+            "\n[[column]]\nname = \"alg\"\ntitle = \"Alg\"\ncommand = \"nope\"",
+            // A send command: a column must be read.
+            "\n[[column]]\nname = \"alg\"\ntitle = \"Alg\"\ncommand = \"fetch\"",
+            "\n[[status]]\nname = \"c\"\ntitle = \"C\"\ncommand = \"fetch\"",
+            // Bad name.
+            "\n[[column]]\nname = \"Alg\"\ntitle = \"Alg\"\ncommand = \"peek\"",
+            // Missing title.
+            "\n[[column]]\nname = \"alg\"\ntitle = \"\"\ncommand = \"peek\"",
+            // Named twice.
+            "\n[[column]]\nname = \"alg\"\ntitle = \"A\"\ncommand = \"peek\"\n\
+             [[column]]\nname = \"alg\"\ntitle = \"B\"\ncommand = \"peek\"",
+            // Unknown key.
+            "\n[[column]]\nname = \"alg\"\ntitle = \"A\"\ncommand = \"peek\"\nextra = 1",
+        ] {
+            assert!(Manifest::parse(&make(table)).is_err(), "{table}");
+        }
+
+        // A column without a command provider.
+        assert!(
+            Manifest::parse(&format!(
+                "{BASE}\n[[column]]\nname = \"alg\"\ntitle = \"A\"\ncommand = \"peek\""
+            ))
+            .is_err()
+        );
     }
 }

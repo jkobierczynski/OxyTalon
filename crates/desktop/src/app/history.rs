@@ -397,13 +397,35 @@ struct CommentForm {
     text: String,
 }
 
-/// A History column: one of [`COLS`], or a header column (its index in
-/// [`HistoryUi::header_cols`]).
+/// A History column: one of [`COLS`], a header column (its index in
+/// [`HistoryUi::header_cols`]), or an extension column (its index in
+/// [`HistoryUi::ext_cols`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ColRef {
     Builtin(usize),
     Header(usize),
+    Ext(usize),
 }
+
+/// An extension History column: the extension and column it fills from,
+/// with the column's title. Shown as `ext/column` in the config.
+#[derive(Debug, Clone)]
+pub(super) struct ExtCol {
+    pub ext: String,
+    pub col: String,
+    pub title: String,
+}
+
+impl ExtCol {
+    /// Its `ext/column` key for the config.
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.ext, self.col)
+    }
+}
+
+/// Most extension columns.
+const MAX_EXT_COLUMNS: usize = 8;
+const EXT_WIDTH: f32 = 140.0;
 
 /// Most header columns (`oxytalon_core::MAX_HEADER_COLUMNS`).
 const MAX_HEADER_COLUMNS: usize = 8;
@@ -469,6 +491,11 @@ pub(super) struct HistoryUi {
     /// is drawn while the table walks its columns, so removing one there
     /// would leave the table indexing a column that is gone.
     remove_header: Option<usize>,
+    /// Extension columns (`ext/column`) and their widths.
+    pub ext_cols: Vec<ExtCol>,
+    pub ext_widths: Vec<f32>,
+    /// An extension column to remove before the next frame (as `remove_header`).
+    remove_ext: Option<usize>,
     /// Rows selected together (Ctrl+click, Shift+click); the bulk menu
     /// acts on them when there are several.
     pub selection: BTreeSet<i64>,
@@ -487,11 +514,23 @@ pub(super) struct HistoryUi {
 }
 
 impl HistoryUi {
-    pub fn new(columns: &[String], headers: &[String]) -> Self {
+    pub fn new(columns: &[String], headers: &[String], ext_columns: &[String]) -> Self {
         let header_cols: Vec<String> = headers
             .iter()
             .filter_map(|h| check_header_column(h).ok())
             .take(MAX_HEADER_COLUMNS)
+            .collect();
+        let ext_cols: Vec<ExtCol> = ext_columns
+            .iter()
+            .filter_map(|k| {
+                let (ext, col) = k.split_once('/')?;
+                Some(ExtCol {
+                    ext: ext.to_string(),
+                    col: col.to_string(),
+                    title: col.to_string(),
+                })
+            })
+            .take(MAX_EXT_COLUMNS)
             .collect();
         HistoryUi {
             widths: COLS.iter().map(|c| c.width).collect(),
@@ -502,6 +541,9 @@ impl HistoryUi {
             header_input: String::new(),
             header_error: None,
             remove_header: None,
+            ext_widths: vec![EXT_WIDTH; ext_cols.len()],
+            ext_cols,
+            remove_ext: None,
             selection: BTreeSet::new(),
             anchor: None,
             custom: Color32::from_rgb(120, 90, 200),
@@ -513,12 +555,14 @@ impl HistoryUi {
         }
     }
 
-    /// The columns shown, in order: the chosen ones, then header columns.
+    /// The columns shown, in order: the chosen ones, then header columns,
+    /// then extension columns.
     pub fn visible(&self) -> Vec<ColRef> {
         (0..COLS.len())
             .filter(|i| self.shown[*i])
             .map(ColRef::Builtin)
             .chain((0..self.header_cols.len()).map(ColRef::Header))
+            .chain((0..self.ext_cols.len()).map(ColRef::Ext))
             .collect()
     }
 
@@ -526,6 +570,7 @@ impl HistoryUi {
         match c {
             ColRef::Builtin(i) => self.widths[i],
             ColRef::Header(i) => self.header_widths[i],
+            ColRef::Ext(i) => self.ext_widths[i],
         }
     }
 
@@ -533,6 +578,7 @@ impl HistoryUi {
         match c {
             ColRef::Builtin(i) => &mut self.widths[i],
             ColRef::Header(i) => &mut self.header_widths[i],
+            ColRef::Ext(i) => &mut self.ext_widths[i],
         }
     }
 
@@ -540,6 +586,38 @@ impl HistoryUi {
         match c {
             ColRef::Builtin(i) => COLS[i].title.to_string(),
             ColRef::Header(i) => self.header_cols[i].clone(),
+            ColRef::Ext(i) => self.ext_cols[i].title.clone(),
+        }
+    }
+
+    /// The extension and column an [`ColRef::Ext`] points at.
+    pub fn ext_col(&self, i: usize) -> (String, String) {
+        let c = &self.ext_cols[i];
+        (c.ext.clone(), c.col.clone())
+    }
+
+    /// Fill each extension column's title from a loaded extension list (the
+    /// config stores only `ext/column`). Unknown columns keep the column
+    /// name as their title.
+    pub fn set_ext_titles(&mut self, exts: &[pb::ExtensionInfo]) {
+        for e in &mut self.ext_cols {
+            if let Some(x) = exts.iter().find(|x| x.id == e.ext)
+                && let Some(c) = x.columns.iter().find(|c| c.name == e.col)
+            {
+                e.title = c.title.clone();
+            }
+        }
+    }
+
+    /// Remove the extension column the menu asked to remove, if any.
+    pub fn take_ext_removal(&mut self) -> bool {
+        match self.remove_ext.take() {
+            Some(i) if i < self.ext_cols.len() => {
+                self.ext_cols.remove(i);
+                self.ext_widths.remove(i);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -560,9 +638,16 @@ impl HistoryUi {
         match c {
             ColRef::Builtin(i) => COLS[i].help.to_string(),
             ColRef::Header(i) => format!("Header column: {}", self.header_cols[i]),
+            ColRef::Ext(i) => {
+                let e = &self.ext_cols[i];
+                format!("Extension column: {}/{}", e.ext, e.col)
+            }
         }
     }
 
+    /// The text for a built-in or header cell. An extension cell is drawn
+    /// from the [`ExtCells`](crate::app::ext_cells::ExtCells) cache, not
+    /// here, since filling it is an asynchronous call.
     pub fn cell(&self, row: &pb::FlowSummary, c: ColRef) -> String {
         match c {
             ColRef::Builtin(i) => cell(row, COLS[i].col),
@@ -571,6 +656,7 @@ impl HistoryUi {
                 .get(&self.header_cols[i])
                 .cloned()
                 .unwrap_or_default(),
+            ColRef::Ext(_) => String::new(),
         }
     }
 }
@@ -669,6 +755,54 @@ impl App {
         if headers_changed {
             self.header_columns_changed();
         }
+        self.extension_columns_menu(ui);
+    }
+
+    /// The "Extension columns" part of the column menu: the columns the
+    /// loaded extensions offer, each toggled on or off.
+    fn extension_columns_menu(&mut self, ui: &mut egui::Ui) {
+        let offered = self.extensions.columns();
+        if offered.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label(RichText::new("Extension columns").strong())
+            .on_hover_text(
+                "A column an extension fills, by running one of its read commands per row",
+            );
+        let mut changed = false;
+        for (ext, col, title) in offered {
+            let shown = self
+                .hist
+                .ext_cols
+                .iter()
+                .position(|e| e.ext == ext && e.col == col);
+            let mut on = shown.is_some();
+            let full = self.hist.ext_cols.len() >= MAX_EXT_COLUMNS;
+            let r = ui
+                .add_enabled(on || !full, egui::Checkbox::new(&mut on, &title))
+                .on_hover_text(format!("{ext}/{col}"));
+            if r.changed() {
+                match (on, shown) {
+                    (true, None) => {
+                        self.hist.ext_cols.push(ExtCol {
+                            ext: ext.clone(),
+                            col: col.clone(),
+                            title: title.clone(),
+                        });
+                        self.hist.ext_widths.push(EXT_WIDTH);
+                        changed = true;
+                    }
+                    // Removal is applied before the next frame's table (as a
+                    // header column's), which then saves the config.
+                    (false, Some(i)) => self.hist.remove_ext = Some(i),
+                    _ => {}
+                }
+            }
+        }
+        if changed {
+            self.ext_columns_changed();
+        }
     }
 
     /// Apply a header column removal asked for in the column menu. Called
@@ -679,11 +813,23 @@ impl App {
         }
     }
 
+    /// Apply an extension column removal asked for in the column menu.
+    pub(super) fn history_ext_removal(&mut self) {
+        if self.hist.take_ext_removal() {
+            self.ext_columns_changed();
+        }
+    }
+
     fn header_columns_changed(&mut self) {
         self.config.history_header_columns = self.hist.header_cols.clone();
         self.save_config();
         self.history.headers = self.hist.header_cols.clone();
         self.apply_filter();
+    }
+
+    fn ext_columns_changed(&mut self) {
+        self.config.history_ext_columns = self.hist.ext_cols.iter().map(ExtCol::key).collect();
+        self.save_config();
     }
 
     /// A row click: plain selects one flow, Ctrl (Cmd) adds or removes it,
@@ -1257,7 +1403,7 @@ mod tests {
 
     #[test]
     fn a_header_column_is_removed_between_frames() {
-        let mut ui = HistoryUi::new(&[], &["Server".into(), "X-Powered-By".into()]);
+        let mut ui = HistoryUi::new(&[], &["Server".into(), "X-Powered-By".into()], &[]);
         let before = ui.visible();
         // The menu only asks; the columns are untouched while the table
         // still walks this frame's list.
@@ -1296,7 +1442,7 @@ mod tests {
         assert_eq!(path_clause(&f), r#"path="/a \"b\"""#);
         assert_eq!(and_filter(" ", "x"), "x");
         assert_eq!(and_filter("a OR b", "x"), "(a OR b) AND x");
-        let ui = HistoryUi::new(&[], &["Server".into(), "bad name".into()]);
+        let ui = HistoryUi::new(&[], &["Server".into(), "bad name".into()], &[]);
         assert_eq!(ui.header_cols, ["Server"]);
         let row = pb::FlowSummary {
             headers: [("Server".to_string(), "nginx".to_string())].into(),

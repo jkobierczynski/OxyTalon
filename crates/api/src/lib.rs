@@ -2171,6 +2171,8 @@ impl OxyTalon for Service {
                 views: Vec::new(),
                 actions: Vec::new(),
                 transforms: Vec::new(),
+                columns: Vec::new(),
+                statuses: Vec::new(),
                 loaded: false,
                 fault: None,
                 stored: x,
@@ -2287,6 +2289,20 @@ impl OxyTalon for Service {
         Ok(Response::new(pb::ExtensionViewsForFindingReply {
             views: list.into_iter().map(convert::flow_ext_view_to_pb).collect(),
         }))
+    }
+
+    async fn fill_extension_cell(
+        &self,
+        req: Request<pb::FillExtensionCellRequest>,
+    ) -> Result<Response<pb::FillExtensionCellReply>, Status> {
+        let r = req.into_inner();
+        let cr = oxytalon_core::ext_views::CellRequest {
+            extension: r.id,
+            name: r.name,
+            flow: (r.flow_id != 0).then_some(r.flow_id),
+        };
+        let text = blocking(&self.engine, move |e| e.fill_extension_cell(&cr)).await?;
+        Ok(Response::new(pb::FillExtensionCellReply { text }))
     }
 
     async fn get_module_loadable(

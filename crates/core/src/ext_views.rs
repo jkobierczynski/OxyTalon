@@ -12,7 +12,7 @@
 //! extension's commands through the normal command path
 //! ([`Engine::run_extension_command`], audited, approval for agents).
 
-use oxytalon_ext::manifest::{ViewDef, ViewKind};
+use oxytalon_ext::manifest::{Risk, ViewDef, ViewKind};
 use oxytalon_ext::ui::{self, Node};
 use oxytalon_ext::{Export, Manifest};
 use oxytalon_model::Error;
@@ -74,6 +74,21 @@ pub struct RenderedView {
     pub form: Map<String, Value>,
 }
 
+/// A cell to fill: a History column (with a flow) or a status item.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CellRequest {
+    pub extension: String,
+    /// The column or status item's name.
+    pub name: String,
+    /// For a History column, the flow it is filled for; a status item has
+    /// none (it is filled with `{}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<i64>,
+}
+
+/// Longest text a filled cell shows.
+pub const MAX_CELL_TEXT: usize = 240;
+
 /// A message view that applies to a flow.
 #[derive(Debug, Clone, Serialize)]
 pub struct FlowView {
@@ -120,6 +135,27 @@ fn glob_match(pattern: &str, text: &str) -> bool {
         pi += 1;
     }
     pi == p.len()
+}
+
+/// A filled cell's text from a command's output. The command returns
+/// `{"text": "..."}`; anything else is shown as its raw output. Control
+/// characters become spaces and the result is cut to [`MAX_CELL_TEXT`]
+/// characters, so a cell is always one short line.
+fn cell_text(output: &str) -> String {
+    let text = match serde_json::from_str::<Value>(output) {
+        Ok(Value::Object(o)) => match o.get("text") {
+            Some(Value::String(s)) => s.clone(),
+            _ => output.to_string(),
+        },
+        _ => output.to_string(),
+    };
+    let mut out: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX_CELL_TEXT)
+        .collect();
+    out.truncate(out.trim_end().len());
+    out
 }
 
 fn lossy_cut(b: &[u8]) -> (String, bool) {
@@ -234,6 +270,76 @@ impl Engine {
             "request": msg(&f.request)?,
             "response": f.response.as_ref().map(msg).transpose()?,
         }))
+    }
+
+    /// Fill a History column (with a flow) or a status item (without one).
+    /// Runs the backing read command on the extension's instance, with the
+    /// flow in `{"flow": {...}}` for a column or `{}` for a status item, and
+    /// returns the command's `{"text": "..."}` cut to [`MAX_CELL_TEXT`]. Like
+    /// a render, this is a read: not audited, no sender, no approval. Blocks
+    /// while the extension runs.
+    pub fn fill_extension_cell(&self, req: &CellRequest) -> Result<String, Error> {
+        let m = self.view_manifest(&req.extension)?;
+        let (command, params) = match req.flow {
+            Some(id) => {
+                let col = m.column(&req.name).ok_or_else(|| {
+                    Error::new(
+                        oxytalon_model::ErrorCode::NotFound,
+                        format!("extension {} has no column {:?}", req.extension, req.name),
+                    )
+                })?;
+                (col.command.clone(), json!({ "flow": self.view_flow(id)? }))
+            }
+            None => {
+                let st = m.status_item(&req.name).ok_or_else(|| {
+                    Error::new(
+                        oxytalon_model::ErrorCode::NotFound,
+                        format!(
+                            "extension {} has no status item {:?}",
+                            req.extension, req.name
+                        ),
+                    )
+                })?;
+                (st.command.clone(), json!({}))
+            }
+        };
+        // The manifest guarantees a read command, but the instance could be
+        // an older version; refuse anything that could send or change.
+        match m.command(&command) {
+            Some(c) if c.risk == Risk::Read => {}
+            _ => {
+                return Err(Error::invalid(format!(
+                    "extension {}: {:?} must be filled by a read command",
+                    req.extension, req.name
+                )));
+            }
+        }
+        let live = self.ext_live(&req.extension)?;
+        let out = {
+            let mut l = live.lock().unwrap_or_else(|p| p.into_inner());
+            if !l.provides.contains(&Export::Command) {
+                return Err(Error::invalid(format!("{} has no commands", req.extension)));
+            }
+            l.ext.run_command(&command, &params.to_string(), None)
+        };
+        let fail = |msg: String| {
+            self.ext_log_line(&req.extension, "warn", &format!("cell {}: {msg}", req.name));
+            Error::invalid(format!("extension {}: {}: {msg}", req.extension, req.name))
+        };
+        match out {
+            Ok(o) => match o.result {
+                Ok(text) => Ok(cell_text(&text)),
+                Err(e) => Err(fail(format!("the extension reported: {e}"))),
+            },
+            Err(e) => {
+                self.ext_log_line(
+                    &req.extension,
+                    "error",
+                    &format!("cell {}: {}", req.name, e.message),
+                );
+                Err(e)
+            }
+        }
     }
 
     /// Render a view. Blocks while the extension runs.
@@ -351,7 +457,21 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::glob_match;
+    use super::{MAX_CELL_TEXT, cell_text, glob_match};
+
+    #[test]
+    fn cell_text_reads_the_text_field_and_stays_one_line() {
+        assert_eq!(cell_text(r#"{"text":"HS256"}"#), "HS256");
+        // A non-text object is shown as its raw output.
+        assert_eq!(cell_text(r#"{"alg":"none"}"#), r#"{"alg":"none"}"#);
+        // A bare string output.
+        assert_eq!(cell_text("plain"), "plain");
+        // Control characters become spaces (one line), trailing trimmed.
+        assert_eq!(cell_text(r#"{"text":"a\nb "}"#), "a b");
+        // Cut to the limit.
+        let long = format!(r#"{{"text":"{}"}}"#, "x".repeat(400));
+        assert_eq!(cell_text(&long).chars().count(), MAX_CELL_TEXT);
+    }
 
     #[test]
     fn glob_matches() {

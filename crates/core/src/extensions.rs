@@ -100,6 +100,10 @@ pub struct ExtensionView {
     pub actions: Vec<oxytalon_ext::manifest::ActionDef>,
     /// Its Decoder transforms (`[[transform]]` tables).
     pub transforms: Vec<oxytalon_ext::manifest::TransformDef>,
+    /// Its History columns (`[[column]]` tables).
+    pub columns: Vec<oxytalon_ext::manifest::ColumnDef>,
+    /// Its status-bar items (`[[status]]` tables).
+    pub statuses: Vec<oxytalon_ext::manifest::StatusDef>,
 }
 
 /// Services backed by the extensions' store connection.
@@ -217,7 +221,7 @@ impl Engine {
             }
             None => (false, failed),
         };
-        let (provides, commands, hook, rules, views, actions, transforms) =
+        let (provides, commands, hook, rules, views, actions, transforms, columns, statuses) =
             Manifest::parse_value(&stored.manifest)
                 .map(|m| {
                     (
@@ -228,6 +232,8 @@ impl Engine {
                         m.views,
                         m.actions,
                         m.transforms,
+                        m.columns,
+                        m.statuses,
                     )
                 })
                 .unwrap_or_default();
@@ -244,6 +250,8 @@ impl Engine {
             views,
             actions,
             transforms,
+            columns,
+            statuses,
         }
     }
 
