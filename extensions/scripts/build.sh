@@ -16,10 +16,21 @@ declare -A EXAMPLES=(
   [oxytalon-ext-jwt]=jwt
 )
 
-# Make sure the component target is installed (idempotent). Skip the attempt
-# when rustup is not the toolchain manager.
+# Make sure the component target is installed for the toolchain cargo will
+# actually use (idempotent). The toolchain is pinned in rust-toolchain.toml;
+# we add the target to that one by name, because `rustup target add` without
+# --toolchain can resolve to a different (default) toolchain on some setups.
 if command -v rustup >/dev/null 2>&1; then
-  if ! rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
+  TOOLCHAIN=""
+  if [ -f "$ROOT/../rust-toolchain.toml" ]; then
+    TOOLCHAIN=$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/../rust-toolchain.toml" | head -1)
+  fi
+  if [ -n "$TOOLCHAIN" ]; then
+    if ! rustup target list --toolchain "$TOOLCHAIN" --installed 2>/dev/null | grep -qx "$TARGET"; then
+      echo ">> adding target $TARGET to toolchain $TOOLCHAIN"
+      rustup target add --toolchain "$TOOLCHAIN" "$TARGET"
+    fi
+  elif ! rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
     echo ">> adding target $TARGET"
     rustup target add "$TARGET"
   fi
