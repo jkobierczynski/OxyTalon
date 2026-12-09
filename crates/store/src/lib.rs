@@ -36,8 +36,8 @@ pub mod ws;
 pub use blob::BlobStore;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, Occurrence,
-    Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_EXTENSION, SOURCE_PASSIVE, SOURCE_SEQUENCER,
-    SOURCE_TEMPLATE, SOURCE_WORKFLOW,
+    Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_EXTENSION, SOURCE_MINER, SOURCE_PASSIVE,
+    SOURCE_SEQUENCER, SOURCE_TEMPLATE, SOURCE_WORKFLOW,
 };
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
@@ -56,7 +56,10 @@ pub use logger::{
 pub use marks::{
     COMMENT_MAX, FlowMark, MARK_MAX, MAX_HEADER_COLUMNS, check_header_names, flow_highlight,
 };
-pub use miner::{MINER_WORDS_MAX, MinerWord, MinerWordQuery};
+pub use miner::{
+    MINER_INPUTS_MAX, MINER_WORDS_MAX, MinerInput, MinerInputQuery, MinerWord, MinerWordQuery,
+    NewMinerInput,
+};
 pub use oast::{
     MAX_OAST_LIST, NewOastInteraction, NewOastPayload, OAST_SOURCE_ACTIVE, OAST_SOURCE_MANUAL,
     OastInteraction, OastInteractionFilter, OastPayload, OastPayloadFilter, StoredOast,
@@ -147,6 +150,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     workflows::MIGRATION,
     extensions::MIGRATION,
     miner::MIGRATION,
+    miner::INPUTS_MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

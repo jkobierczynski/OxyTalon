@@ -1278,11 +1278,11 @@ pub fn finding_filter_from_pb(
             None | Some("") => None,
             Some(
                 s @ ("passive" | "template" | "active" | "access" | "sequencer" | "workflow"
-                | "extension"),
+                | "extension" | "miner"),
             ) => Some(s.to_string()),
             Some(other) => {
                 return Err(Error::invalid(format!(
-                    "unknown finding source {other:?}; use passive, template, active, access, sequencer, workflow or extension"
+                    "unknown finding source {other:?}; use passive, template, active, access, sequencer, workflow, extension or miner"
                 )));
             }
         },
@@ -1512,6 +1512,101 @@ pub fn discover_spec_from_pb(
         session: session_sel(r.session_profile),
         seclists: seclists_size_from_pb(&r.seclists)?,
     })
+}
+
+fn raw_target(raw: pb::RawTarget) -> Result<ActiveTargetSel, Error> {
+    let http_version = if raw.http_version.is_empty() {
+        None
+    } else {
+        Some(http_version_from_str(&raw.http_version)?)
+    };
+    Ok(ActiveTargetSel::Raw {
+        url: raw.url,
+        request: raw.request,
+        sni: raw.sni,
+        http_version,
+    })
+}
+
+pub fn mine_spec_from_pb(r: pb::StartMineRequest) -> Result<oxytalon_core::mine::MineSpec, Error> {
+    use pb::start_mine_request::Targets;
+    let d = oxytalon_core::mine::MineSpec::default();
+    let targets = match r.targets {
+        Some(Targets::Flows(f)) => ActiveTargetSel::Flows(f.ids),
+        Some(Targets::Subtree(s)) => ActiveTargetSel::Subtree {
+            host: s.host,
+            path: s.path,
+        },
+        Some(Targets::Raw(raw)) => raw_target(raw)?,
+        None => {
+            return Err(Error::invalid(
+                "mining needs targets (flows, subtree or raw)",
+            ));
+        }
+    };
+    let locations = r
+        .locations
+        .iter()
+        .map(|l| {
+            oxytalon_core::mine::LocationKind::parse(l).ok_or_else(|| {
+                Error::invalid(format!(
+                    "unknown place {l:?}: query, form, json, header or cookie"
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(oxytalon_core::mine::MineSpec {
+        targets,
+        locations,
+        params: r.params,
+        headers: r.headers,
+        cookies: r.cookies,
+        builtin: r.builtin.unwrap_or(d.builtin),
+        learned: r.learned.unwrap_or(d.learned),
+        seclists: seclists_size_from_pb(&r.seclists)?,
+        values: r.values,
+        per_endpoint: usize::try_from(r.per_endpoint).unwrap_or(usize::MAX),
+        max_requests: usize::try_from(r.max_requests).unwrap_or(usize::MAX),
+        rate: if r.rate_per_s <= 0.0 {
+            d.rate
+        } else {
+            r.rate_per_s
+        },
+        max_duration_ms: r.max_duration_ms,
+        session: session_sel(r.session_profile),
+    })
+}
+
+pub fn miner_input_to_pb(i: oxytalon_core::mine::MinerInput) -> pb::MinerInput {
+    pb::MinerInput {
+        id: i.id,
+        scheme: i.scheme,
+        host: i.host,
+        port: u32::from(i.port),
+        method: i.method,
+        path: i.path,
+        location: i.location,
+        name: i.name,
+        value: i.value,
+        signal: i.signal,
+        reason: i.reason,
+        flow_id: i.flow_id,
+        job_id: i.job_id,
+        seen: i.seen,
+        first_ms: i.first_ms,
+        last_ms: i.last_ms,
+    }
+}
+
+pub fn miner_word_to_pb(w: oxytalon_core::mine::MinerWord) -> pb::MinerWord {
+    pb::MinerWord {
+        kind: w.kind,
+        name: w.name,
+        host: w.host,
+        seen: w.seen,
+        first_ms: w.first_ms,
+        last_ms: w.last_ms,
+    }
 }
 
 /// `""` is none; else small, medium or large.

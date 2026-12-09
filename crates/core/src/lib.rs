@@ -30,6 +30,7 @@ mod hooks;
 pub mod import;
 pub mod jobs;
 pub mod logger;
+pub mod mine;
 pub mod miner;
 pub mod modules;
 pub mod network;

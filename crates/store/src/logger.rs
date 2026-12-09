@@ -56,7 +56,7 @@ UPDATE flows SET component = 'proxy' WHERE component IS NULL AND origin = 'proxy
 "#;
 
 /// Components that send or record flows.
-pub const FLOW_COMPONENTS: [&str; 15] = [
+pub const FLOW_COMPONENTS: [&str; 16] = [
     "proxy",
     "replay",
     "fuzz",
@@ -72,6 +72,7 @@ pub const FLOW_COMPONENTS: [&str; 15] = [
     "macro",
     "import",
     "workflow",
+    "miner",
 ];
 
 /// What the timeline holds, in the order entries with the same time sort.
@@ -124,6 +125,7 @@ pub fn job_component(kind: &str) -> &str {
     match kind {
         "active_scan" => "active",
         "template_scan" => "template",
+        "param_mine" => "miner",
         k => k,
     }
 }

@@ -1505,6 +1505,73 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn start_mine(
+        &self,
+        req: Request<pb::StartMineRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dry_run = r.dry_run;
+        let spec = convert::mine_spec_from_pb(r).map_err(to_status)?;
+        if dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_mine(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::MineStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn list_miner_inputs(
+        &self,
+        req: Request<pb::ListMinerInputsRequest>,
+    ) -> Result<Response<pb::ListMinerInputsReply>, Status> {
+        let r = req.into_inner();
+        let inputs = blocking(&self.engine, move |e| {
+            let blank = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_string());
+            let (host, path, location) = (blank(&r.host), blank(&r.path), blank(&r.location));
+            e.miner_inputs(&oxytalon_core::mine::MinerInputQuery {
+                host: host.as_deref(),
+                path: path.as_deref(),
+                location: location.as_deref(),
+                job_id: (r.job_id != 0).then_some(r.job_id),
+                limit: if r.limit == 0 { 1000 } else { r.limit as usize },
+            })
+        })
+        .await?;
+        Ok(Response::new(pb::ListMinerInputsReply {
+            inputs: inputs.into_iter().map(convert::miner_input_to_pb).collect(),
+        }))
+    }
+
+    async fn list_miner_words(
+        &self,
+        req: Request<pb::ListMinerWordsRequest>,
+    ) -> Result<Response<pb::ListMinerWordsReply>, Status> {
+        let r = req.into_inner();
+        let words = blocking(&self.engine, move |e| {
+            let kind = r.kind.trim().to_ascii_lowercase();
+            if !kind.is_empty() && !["param", "header", "cookie"].contains(&kind.as_str()) {
+                return Err(oxytalon_model::Error::invalid(format!(
+                    "unknown kind {kind:?}: param, header or cookie"
+                )));
+            }
+            e.miner_words(&oxytalon_core::mine::MinerWordQuery {
+                kind: (!kind.is_empty()).then_some(kind.as_str()),
+                hosts: &r.hosts,
+                limit: if r.limit == 0 { 1000 } else { r.limit as usize },
+            })
+        })
+        .await?;
+        Ok(Response::new(pb::ListMinerWordsReply {
+            words: words.into_iter().map(convert::miner_word_to_pb).collect(),
+        }))
+    }
+
     async fn start_discovery(
         &self,
         req: Request<pb::StartDiscoveryRequest>,

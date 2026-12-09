@@ -368,6 +368,21 @@ service OxyTalon {
   // daemon's machine). Person-only; audited as `wordlists.dirs.set`.
   rpc SetWordlistSettings(SetWordlistSettingsRequest) returns (WordlistSettings);
 
+  // Param Miner (kind "param_mine", module "discover"): find the hidden
+  // query, form, JSON, header and cookie inputs of endpoints (recorded
+  // flows, the newest flow per route of a site-map subtree, or a raw
+  // request). Names tried: those given, names learned from the
+  // engagement's traffic on the host, SecLists (when asked for), the
+  // built-in lists. Every probe is a flow (component "miner"); each input
+  // found is a job result, a row of the inventory (ListMinerInputs) and an
+  // informational finding (source "miner"). For agents one approval; the
+  // budget counts the request cap. dry_run previews (id 0, "preview").
+  rpc StartMine(StartMineRequest) returns (Job);
+  // The inputs Param Miner found (the attack-surface inventory).
+  rpc ListMinerInputs(ListMinerInputsRequest) returns (ListMinerInputsReply);
+  // Names learned from the engagement's traffic, most often seen first.
+  rpc ListMinerWords(ListMinerWordsRequest) returns (ListMinerWordsReply);
+
   // Out-of-band callbacks (OAST), opt-in per project: provider "off" (the
   // default), "interactsh" (a public or own interactsh server) or
   // "self-hosted" (an HTTP listener the daemon runs). Traffic to an
@@ -1203,7 +1218,8 @@ message FindingFilter {
   // "example.com" or "*.example.com".
   optional string host = 4;
   optional string check_id = 5;
-  // "passive", "template" or "active".
+  // "passive", "template", "active", "access", "sequencer", "workflow",
+  // "extension" or "miner".
   optional string source = 6;
 }
 message FindingsDiffRequest {
@@ -1294,8 +1310,9 @@ message Finding {
   optional uint32 cwe = 27;
   optional uint32 wasc = 28;
   repeated string references = 29;
-  // What raised it: "passive" (the passive checks), "template" or "active"
-  // (an active-scan rule).
+  // What raised it: "passive" (the passive checks), "template", "active"
+  // (an active-scan rule), "access", "sequencer", "workflow", "extension"
+  // or "miner" (a hidden input Param Miner found).
   string source = 30;
   // Template findings: the template (id, file, tags, authors,
   // classification), the matcher names, extracted values and payloads
@@ -2807,6 +2824,96 @@ message WordlistSettings {
   string root = 4;
   repeated WordlistInfo lists = 5;
 }
+
+message StartMineRequest {
+  oneof targets {
+    // Specific recorded flows.
+    FlowIds flows = 1;
+    // The newest flow per route under a site-map subtree.
+    SubtreeTarget subtree = 2;
+    // A raw request with its URL.
+    RawTarget raw = 3;
+  }
+  // Places to mine: query, form, json, header, cookie (empty: all).
+  repeated string locations = 4;
+  // Names to try first: parameters (query, form, JSON), headers, cookies.
+  repeated string params = 5;
+  repeated string headers = 6;
+  repeated string cookies = 7;
+  // Try the built-in lists (unset: yes).
+  optional bool builtin = 8;
+  // Try names learned from the engagement's traffic (unset: yes).
+  optional bool learned = 9;
+  // Also SecLists' parameter and header lists: "small", "medium" or
+  // "large" (empty: no). NOT_FOUND when the daemon finds no SecLists.
+  string seclists = 10;
+  // Fixed values tried after random ones (empty: "1").
+  repeated string values = 11;
+  // Requests per endpoint (0: 300; at most 20000).
+  uint64 per_endpoint = 12;
+  // Requests for the whole job (0: 5000; at most 100000).
+  uint64 max_requests = 13;
+  // Requests per second (0: 10). Halved on each 429/503.
+  double rate_per_s = 14;
+  // Stop after this long (0: no limit).
+  uint64 max_duration_ms = 15;
+  optional string session_profile = 16;
+  // Check and describe it (id 0, state "preview"); send nothing.
+  bool dry_run = 17;
+}
+message ListMinerInputsRequest {
+  // Only this host (empty: all).
+  string host = 1;
+  // Only this path and below (empty: all).
+  string path = 2;
+  // Only this kind of place: query, form, json, header, cookie.
+  string location = 3;
+  // Only those this job found (0: any).
+  int64 job_id = 4;
+  // Most rows (0: 1000; at most 5000).
+  uint32 limit = 5;
+}
+message MinerInput {
+  int64 id = 1;
+  string scheme = 2;
+  string host = 3;
+  uint32 port = 4;
+  string method = 5;
+  string path = 6;
+  // query, form, json or json:a.b (an object inside the body), header, cookie.
+  string location = 7;
+  string name = 8;
+  // The value that showed it.
+  string value = 9;
+  // reflected, status, headers or body.
+  string signal = 10;
+  string reason = 11;
+  optional int64 flow_id = 12;
+  optional int64 job_id = 13;
+  // Jobs that found it.
+  int64 seen = 14;
+  int64 first_ms = 15;
+  int64 last_ms = 16;
+}
+message ListMinerInputsReply { repeated MinerInput inputs = 1; }
+message ListMinerWordsRequest {
+  // param, header or cookie (empty: all).
+  string kind = 1;
+  // Only these hosts (empty: all).
+  repeated string hosts = 2;
+  // Most rows (0: 1000; at most 50000).
+  uint32 limit = 3;
+}
+message MinerWord {
+  string kind = 1;
+  string name = 2;
+  string host = 3;
+  // Exchanges it was seen in.
+  int64 seen = 4;
+  int64 first_ms = 5;
+  int64 last_ms = 6;
+}
+message ListMinerWordsReply { repeated MinerWord words = 1; }
 
 message ConfigureOastRequest {
   // "off", "interactsh" or "self-hosted".

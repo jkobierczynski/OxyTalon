@@ -432,6 +432,28 @@ In the desktop app, the **Discovery** tab (between Collaborator and Organizer) h
 
 ![The Discovery view](docs/screenshots/desktop/discovery.png)
 
+### Param Miner (hidden inputs)
+
+Param Miner finds the inputs an endpoint reads but nothing advertises: hidden query parameters, form and JSON keys (in every object of the body), headers and cookies. Debug switches, legacy flags, internal overrides (`X-Original-URL`, `X-Forwarded-Host`) and role fields are the usual catch; they are rarely tested, so they are worth an active scan.
+
+```
+oxytalon mine start --from-flow 812 --dry-run                           # plan; nothing sent
+oxytalon mine start --from-flow 812 --from-flow 815
+oxytalon mine start --subtree acme.test/api --locations query,json,header
+oxytalon mine start --target https://acme.test --raw req.txt --params-file names.txt --seclists small
+oxytalon mine status 12 --wait
+oxytalon mine results 12                                                # place, name, signal, endpoint
+oxytalon mine inputs --host acme.test                                   # every input found so far
+oxytalon mine words --kind header                                       # names learned from traffic
+```
+
+- **How.** Per endpoint and place, a baseline and two controls (random names) tell what changes by itself; then names go in batches with random values. A value that comes back names its input at once; a batch that changes the status, the response headers or the body is halved until one name is left, then confirmed twice. Names not found with random values get a pass with fixed values (`--value`, default `1`). Endpoints that echo every name are compared with the echoes left out.
+- **Names, in order.** Those you give (`--param`, `--header`, `--cookie`, `--params-file`, `--headers-file`), names learned from the engagement's own traffic on that host (`--no-learned` to skip; see `mine words`), SecLists when you pass `--seclists small|medium|large` (found where it is installed, never downloaded; `oxytalon wordlists show`), then the built-in lists (`--no-builtin` to skip). Names the request already carries are left out.
+- **Targets.** Recorded flows (`--from-flow`), the newest flow per route under a site-map subtree (`--subtree host/path`), or a raw request (`--target URL --raw FILE`). `--session-profile` mines logged in.
+- **Limits.** `--per-endpoint` (default 300, at most 20,000), `--max-requests` for the job (default 5000, at most 100,000), `--rate` (default 10/s), `--max-duration`. Requests go one at a time through the scope-checked connector; `429` and `503` are waited out, halve the rate and are asked again, so throttling is never mistaken for a hidden input.
+
+Every probe is a flow with component `miner`. Each input found is a job result, a row of the inventory (`mine inputs`, the API's `ListMinerInputs`) and an informational finding (`findings list --source miner`). Param Miner is part of the `discover` module. Over the API: `StartMine`; for agents: the `mine_start` MCP tool (a send action: one approval under policy ask, the budget counts the planned requests), `miner_inputs_list` and `miner_words_list`.
+
 ### Sequencer (token randomness)
 
 The sequencer tests how random the tokens an application issues are: session identifiers, password-reset tokens, CSRF tokens, API keys, anything that must not be guessed. Like Burp Sequencer, it captures many samples and runs statistical tests over them:

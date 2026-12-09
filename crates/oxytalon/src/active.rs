@@ -35,7 +35,7 @@ pub(crate) struct TargetArgs {
 }
 
 impl TargetArgs {
-    fn to_pb(&self) -> Result<pb::start_active_scan_request::Targets, Error> {
+    pub(crate) fn to_pb(&self) -> Result<pb::start_active_scan_request::Targets, Error> {
         use pb::start_active_scan_request::Targets;
         if !self.from_flow.is_empty() {
             return Ok(Targets::Flows(pb::FlowIds {

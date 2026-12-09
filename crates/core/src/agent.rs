@@ -249,6 +249,9 @@ pub enum Action {
     /// Start a content discovery. The budget counts its request cap; the
     /// approval shows the URLs, lists, depth, cap and rate.
     DiscoverStart(Box<crate::discover::DiscoverSpec>),
+    /// Start Param Miner on endpoints. The budget counts its request cap;
+    /// the approval shows the endpoints, names and caps.
+    MineStart(Box<crate::mine::MineSpec>),
     /// Start a sequencer capture: send one request many times and analyse
     /// the tokens it issues. Resolved like `FuzzStart` when held.
     SequencerCapture(Box<crate::sequencer::CaptureSpec>),
@@ -345,6 +348,7 @@ impl Action {
             | Action::ActiveScanStart(_)
             | Action::CrawlStart(_)
             | Action::DiscoverStart(_)
+            | Action::MineStart(_)
             | Action::SequencerCapture(_)
             | Action::AccessScan(_)
             | Action::CompareIdentities(_)
@@ -373,6 +377,7 @@ impl Action {
             Action::ActiveScanStart(_) => "scanner.active",
             Action::CrawlStart(_) => "crawl",
             Action::DiscoverStart(_) => "discover",
+            Action::MineStart(_) => "discover",
             Action::SequencerCapture(_) => "sequencer",
             Action::CompareIdentities(_) => "compare",
             Action::TemplateScanStart(_) => "checks",
@@ -403,6 +408,7 @@ impl Action {
             Action::ActiveScanStart(_) => "active.start",
             Action::CrawlStart(_) => "crawl.start",
             Action::DiscoverStart(_) => "discover.start",
+            Action::MineStart(_) => "mine.start",
             Action::SequencerCapture(_) => "sequencer.start",
             Action::AccessScan(_) => "access.scan",
             Action::CompareIdentities(_) => "compare.identities",
@@ -944,6 +950,12 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::MineStart(spec) => {
+                let planned = self.mine_planned(spec)?;
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
             Action::SequencerCapture(spec) => {
                 let (target, request) = self.resolve_job_source(&spec.source)?;
                 spec.source = JobSource::Resolved { target, request };
@@ -1102,6 +1114,7 @@ impl Engine {
             Action::ActiveScanStart(spec) => spec.session.as_ref(),
             Action::CrawlStart(spec) => spec.session.as_ref(),
             Action::DiscoverStart(spec) => spec.session.as_ref(),
+            Action::MineStart(spec) => spec.session.as_ref(),
             Action::SequencerCapture(spec) => spec.session.as_ref(),
             Action::WsReplay(spec) => spec.session.as_ref(),
             _ => None,
@@ -1349,6 +1362,14 @@ impl Engine {
                 target = Some(spec.urls.first().cloned().unwrap_or_default());
                 (
                     preview.message.unwrap_or_else(|| "discover".into()),
+                    preview.config,
+                )
+            }
+            Action::MineStart(spec) => {
+                let preview = self.preview_mine(actor, spec)?;
+                target = Some(preview.target.clone());
+                (
+                    preview.message.unwrap_or_else(|| "param mine".into()),
                     preview.config,
                 )
             }
@@ -2157,6 +2178,9 @@ impl Engine {
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::DiscoverStart(spec) => self
                 .start_discovery(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::MineStart(spec) => self
+                .start_mine(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::SequencerCapture(spec) => self
                 .start_capture(&a, *spec)

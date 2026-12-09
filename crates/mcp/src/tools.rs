@@ -516,7 +516,7 @@ fn base_tools() -> Vec<Tool> {
                     "statuses": { "type": "array", "items": { "type": "string", "enum": ["open", "confirmed", "false_positive", "fixed"] } },
                     "host": { "type": "string", "description": "example.com or *.example.com" },
                     "check_id": { "type": "string", "description": "A passive check id, or template:<template id>." },
-                    "source": { "type": "string", "enum": ["passive", "template", "active", "access", "sequencer", "workflow"], "description": "passive checks, template scans, active scans, access-control comparisons, sequencer captures or workflows." },
+                    "source": { "type": "string", "enum": ["passive", "template", "active", "access", "sequencer", "workflow", "extension", "miner"], "description": "passive checks, template scans, active scans, access-control comparisons, sequencer captures, workflows, extensions or Param Miner (hidden inputs found)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": render::MAX_FINDINGS, "description": "Rows (default 20, max 100)." },
                     "offset": { "type": "integer", "minimum": 0 }
                 }),
@@ -1337,7 +1337,7 @@ async fn wordlists_show(ctx: &Ctx) -> R {
         "next": if r.root.is_empty() {
             "no SecLists found: ask the tester to install it or name its directory (oxytalon wordlists dirs --set DIR)"
         } else {
-            "pass seclists=small|medium|large to discover_start"
+            "pass seclists=small|medium|large to discover_start or mine_start"
         },
     }))
 }
@@ -2770,6 +2770,8 @@ mod tests {
             "modules_list",
             "network_settings",
             "wordlists_show",
+            "miner_inputs_list",
+            "miner_words_list",
             "flows_query",
             "sitemap",
             "flow_get",
@@ -2824,6 +2826,8 @@ mod tests {
             discover.input_schema["required"],
             serde_json::json!(["urls"])
         );
+        let mine = get("mine_start");
+        assert!(!mine.read_only && mine.destructive && mine.open_world);
         let compare = get("compare_identities");
         assert!(!compare.read_only && compare.destructive && compare.open_world);
         assert!(

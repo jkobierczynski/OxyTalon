@@ -28,6 +28,7 @@ mod ext;
 mod fuzz;
 mod import;
 mod logger;
+mod mine;
 mod modules;
 mod network;
 mod oast;
@@ -255,6 +256,11 @@ enum Command {
     /// cancel.
     #[command(subcommand)]
     Discover(discover::DiscoverCmd),
+    /// Param Miner: find the hidden query, form, JSON, header and cookie
+    /// inputs of endpoints; status, results, cancel, the inventory of
+    /// inputs found and the names learned from traffic.
+    #[command(subcommand)]
+    Mine(mine::MineCmd),
     /// Sequencer: capture tokens (session cookies, reset and CSRF tokens) by
     /// sending one request many times, and analyse their randomness;
     /// `analyze FILE` works without a project.
@@ -407,8 +413,9 @@ struct FindingFilterArgs {
     /// Only this check id.
     #[arg(long)]
     check: Option<String>,
-    /// Only findings from this source: passive, template, active or access.
-    #[arg(long, value_parser = ["passive", "template", "active", "access", "sequencer", "workflow"])]
+    /// Only findings from this source: passive, template, active, access,
+    /// sequencer, workflow, extension or miner.
+    #[arg(long, value_parser = ["passive", "template", "active", "access", "sequencer", "workflow", "extension", "miner"])]
     source: Option<String>,
 }
 
@@ -1838,6 +1845,7 @@ waiting for the browser to exit..."
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
         Command::Crawl(cmd) => crawl::crawl(cmd, &mut client().await?, out).await?,
         Command::Discover(cmd) => discover::discover(cmd, &mut client().await?, out).await?,
+        Command::Mine(cmd) => mine::mine(cmd, &mut client().await?, out).await?,
         Command::Sequencer(cmd) => sequencer::sequencer(cmd, &mut client().await?, out).await?,
         Command::Compare(cmd) => compare::compare(cmd, &mut client().await?, out).await?,
         Command::Access(cmd) => access::access(cmd, &mut client().await?, out).await?,

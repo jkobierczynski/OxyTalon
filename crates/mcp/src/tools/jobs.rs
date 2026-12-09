@@ -242,6 +242,68 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "mine_start",
+            title: "Mine endpoints for hidden inputs",
+            description: "Param Miner (kind param_mine): find the hidden inputs of endpoints, the query parameters, form and JSON keys (each object of the body), headers and cookies an endpoint accepts but nothing advertises. Targets: from_flows (captured flow ids), subtree (the newest flow per route under a site-map host and path prefix) or raw (url with request). Each request adds a batch of names with random values; a batch that changes the answer (status, response headers, body, or a value reflected back) is split until the name is found, then confirmed twice. Names tried, in order: params/headers/cookies given, names learned from the engagement's traffic on the host (miner_words_list), SecLists when seclists is set (wordlists_show), then the built-in lists. Every probe goes through the scope-checked connector and is a flow with component miner; 429/503 are waited out and halve the rate. Each input found is a job result (extra: endpoint, location, name, value, signal, reason), an inventory row (miner_inputs_list) and an informational finding (findings_list source=miner). Under policy ask a person approves it once; your budget must cover min(max_requests, endpoints x per_endpoint). Use dry_run first. Feed what it finds to active_scan_start.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "from_flows": { "type": "array", "items": { "type": "integer" }, "description": "Captured flow ids to mine." },
+                        "subtree": { "type": "object", "properties": { "host": { "type": "string" }, "path": { "type": "string", "description": "Path prefix, e.g. /api (empty: the whole host)." } }, "required": ["host"], "additionalProperties": false, "description": "Mine the newest flow per route under a site-map subtree." },
+                        "raw": { "type": "object", "properties": { "url": { "type": "string" }, "request": { "type": "string" }, "encoding": { "type": "string", "enum": ["utf8", "escaped"] }, "http_version": { "type": "string", "enum": ["1.1", "1.0", "2"] } }, "required": ["url", "request"], "additionalProperties": false, "description": "Mine one raw request." },
+                        "locations": { "type": "array", "items": { "type": "string", "enum": ["query", "form", "json", "header", "cookie"] }, "description": "Places to mine (default all; form and json only where the body is one)." },
+                        "params": { "type": "array", "items": { "type": "string" }, "maxItems": 50000, "description": "Parameter names to try first (query, form, JSON)." },
+                        "headers": { "type": "array", "items": { "type": "string" }, "maxItems": 50000, "description": "Header names to try first." },
+                        "cookies": { "type": "array", "items": { "type": "string" }, "maxItems": 50000, "description": "Cookie names to try first." },
+                        "builtin": { "type": "boolean", "description": "Try the built-in lists (default true)." },
+                        "learned": { "type": "boolean", "description": "Try names learned from the engagement's traffic (default true)." },
+                        "seclists": { "type": "string", "enum": ["small", "medium", "large"], "description": "Also SecLists' parameter and header lists of this size (refused when the daemon finds none; see wordlists_show)." },
+                        "values": { "type": "array", "items": { "type": "string" }, "maxItems": 20, "description": "Fixed values tried after random ones for names not yet found (default [\"1\"]); e.g. true, admin." },
+                        "per_endpoint": { "type": "integer", "minimum": 1, "maximum": 20000, "description": "Requests per endpoint (default 300)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Requests for the whole job (default 5000)." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 10)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "dry_run": { "type": "boolean", "description": "Describe it (endpoints, names, caps); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &[],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        ro(
+            "miner_inputs_list",
+            "List hidden inputs found",
+            "The attack-surface inventory: every input Param Miner found, one row per endpoint and input (scheme, host, port, method, path, location, name, the value that showed it, signal reflected/status/headers/body, reason, the flow that shows it, the job, how many jobs found it). Filter by host, path (and below), location (query, form, json, header, cookie) or job_id. Sends nothing.",
+            obj(
+                json!({
+                    "host": { "type": "string" },
+                    "path": { "type": "string", "description": "This path and below." },
+                    "location": { "type": "string", "enum": ["query", "form", "json", "header", "cookie"] },
+                    "job_id": { "type": "integer" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Default 1000." }
+                }),
+                &[],
+            ),
+        ),
+        ro(
+            "miner_words_list",
+            "List names learned from traffic",
+            "Parameter, header and cookie names (never values) learned from the engagement's proxied traffic while the discover module is on, per host, most often seen first. Param Miner and discovery try them. Sends nothing.",
+            obj(
+                json!({
+                    "kind": { "type": "string", "enum": ["param", "header", "cookie"] },
+                    "hosts": { "type": "array", "items": { "type": "string" } },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50000, "description": "Default 1000." }
+                }),
+                &[],
+            ),
+        ),
+        Tool {
             name: "sequencer_capture",
             title: "Capture tokens for randomness analysis",
             description: "Sequencer: send one request many times (samples, default 200) and collect the token each response issues, to test how random session ids, password-reset tokens, CSRF tokens and the like are. Say where the token is: location cookie (the value a Set-Cookie header gives cookie `name`), header (response header `name`), or body (with regex; its first group, else the whole match). By default the request's Cookie header is removed so each response issues a new session (keep_cookies keeps it). When the capture ends the tokens are analysed (effective entropy in bits and a rating); a weak result raises a finding (source sequencer, CWE-330). Under policy ask a person approves it once; the budget counts every sample. Use dry_run first. Follow it with job_status, then sequencer_analyze job_id for the full report.",
@@ -304,6 +366,9 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "active_rules_list" => active_rules_list(ctx, a).await,
         "sequencer_capture" => sequencer_capture(ctx, a).await,
         "discover_start" => discover_start(ctx, a).await,
+        "mine_start" => mine_start(ctx, a).await,
+        "miner_inputs_list" => miner_inputs_list(ctx, a).await,
+        "miner_words_list" => miner_words_list(ctx, a).await,
         "sequencer_analyze" => sequencer_analyze(ctx, a).await,
         _ => return None,
     })
@@ -1080,6 +1145,100 @@ async fn discover_start(ctx: &Ctx, a: &Args<'_>) -> R {
         ));
     }
     Ok(v)
+}
+
+async fn mine_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    use pb::start_active_scan_request::Targets as A;
+    use pb::start_mine_request::Targets;
+    let dry_run = a.flag("dry_run")?;
+    let targets = match active_targets(a)? {
+        A::Flows(f) => Targets::Flows(f),
+        A::Subtree(s) => Targets::Subtree(s),
+        A::Raw(r) => Targets::Raw(r),
+    };
+    let req = pb::StartMineRequest {
+        targets: Some(targets),
+        locations: a.strs("locations")?,
+        params: a.strs("params")?,
+        headers: a.strs("headers")?,
+        cookies: a.strs("cookies")?,
+        builtin: a.bool("builtin")?,
+        learned: a.bool("learned")?,
+        seclists: a.str("seclists")?.unwrap_or_default(),
+        values: a.strs("values")?,
+        per_endpoint: a.uint("per_endpoint")?.unwrap_or(0),
+        max_requests: a.uint("max_requests")?.unwrap_or(0),
+        rate_per_s: a.num("rate_per_s")?.unwrap_or(0.0),
+        max_duration_ms: match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        session_profile: a.str("session_profile")?,
+        dry_run,
+    };
+    let r = ctx.client().start_mine(ctx.req(req)).await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call mine_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); read what it found with job_results id={id} or miner_inputs_list job_id={id}; job_cancel id={id} stops it"
+        ));
+    }
+    Ok(v)
+}
+
+async fn miner_inputs_list(ctx: &Ctx, a: &Args<'_>) -> R {
+    let r = ctx
+        .client()
+        .list_miner_inputs(ctx.req(pb::ListMinerInputsRequest {
+            host: a.str("host")?.unwrap_or_default(),
+            path: a.str("path")?.unwrap_or_default(),
+            location: a.str("location")?.unwrap_or_default(),
+            job_id: a.int("job_id")?.unwrap_or(0),
+            limit: a.uint("limit")?.unwrap_or(0).min(5000) as u32,
+        }))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "inputs": r.inputs.iter().map(|i| json!({
+            "endpoint": format!("{} {}://{}:{}{}", i.method, i.scheme, i.host, i.port, i.path),
+            "location": i.location,
+            "name": i.name,
+            "value": i.value,
+            "signal": i.signal,
+            "reason": i.reason,
+            "flow_id": i.flow_id,
+            "job_id": i.job_id,
+            "seen": i.seen,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+async fn miner_words_list(ctx: &Ctx, a: &Args<'_>) -> R {
+    let r = ctx
+        .client()
+        .list_miner_words(ctx.req(pb::ListMinerWordsRequest {
+            kind: a.str("kind")?.unwrap_or_default(),
+            hosts: a.strs("hosts")?,
+            limit: a.uint("limit")?.unwrap_or(0).min(50_000) as u32,
+        }))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "words": r.words.iter().map(|w| json!({
+            "kind": w.kind,
+            "name": w.name,
+            "host": w.host,
+            "seen": w.seen,
+        })).collect::<Vec<_>>(),
+    }))
 }
 
 async fn sequencer_analyze(ctx: &Ctx, a: &Args<'_>) -> R {
