@@ -8,7 +8,7 @@ use egui::{Color32, RichText};
 use oxytalon_api::pb;
 use pb::update_session_profile_request::Change;
 
-use super::{AMBER, App, GREEN, RED, View};
+use super::{AMBER, App, GREEN, RED};
 use crate::client::Reply;
 use crate::state;
 
@@ -651,9 +651,7 @@ impl App {
                 });
         });
         if let Some(f) = open {
-            self.view = View::History;
-            self.select_flow(f);
-            self.scroll_to_selected = true;
+            self.open_in_history(f);
         }
     }
 

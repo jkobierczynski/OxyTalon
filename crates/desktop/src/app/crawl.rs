@@ -18,6 +18,9 @@ use crate::client::{ApiError, Reply};
 
 /// Height of one page row.
 const ROW_HEIGHT: f32 = 20.0;
+/// Hover hint of a job result row (Crawler, Discovery).
+pub(super) const MENU_HINT: &str =
+    "Right-click: open in History, send to Replay, save to Organizer";
 /// How often a running crawl is polled.
 const POLL: Duration = Duration::from_millis(1000);
 /// Pages read per crawl (the daemon's page limit).
@@ -644,7 +647,8 @@ impl App {
         self.crawl_rows(ui, &shown);
     }
 
-    /// The pages, one per line; a click opens the flow in History.
+    /// The pages, one per line; a right-click opens the flow in History or
+    /// files the page in the Organizer.
     fn crawl_rows(&mut self, ui: &mut egui::Ui, shown: &[usize]) {
         let pages = &self.crawl.pages;
         if pages.is_empty() {
@@ -664,7 +668,8 @@ impl App {
             .strong(),
         );
         let default = ui.visuals().text_color();
-        let mut open = None;
+        let job = self.crawl.selected;
+        let mut act = None;
         egui::ScrollArea::both()
             .id_salt("crawl-rows")
             .auto_shrink([false, false])
@@ -701,22 +706,18 @@ impl App {
                     let resp = super::fixed_row(ui, ROW_HEIGHT, |ui| {
                         ui.add(egui::Label::new(text).sense(egui::Sense::click()))
                     });
-                    if let Some(id) = r.flow_id {
-                        if resp.clicked() {
-                            open = Some(id);
-                        }
-                        let hover = match &r.error {
-                            Some(e) => format!("Open in History\n{e}"),
-                            None => "Open in History".into(),
-                        };
-                        resp.on_hover_text(hover);
+                    let hover = match &r.error {
+                        Some(e) => format!("{e}\n{MENU_HINT}"),
+                        None => MENU_HINT.into(),
+                    };
+                    let resp = resp.on_hover_text(hover);
+                    if let Some(a) = super::history::result_menu(&resp, job, r.seq, r.flow_id) {
+                        act = Some(a);
                     }
                 }
             });
-        if let Some(id) = open {
-            self.view = View::History;
-            self.select_flow(id);
-            self.scroll_to_selected = true;
+        if let Some(a) = act {
+            self.result_menu_act(a);
         }
     }
 }

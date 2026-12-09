@@ -784,7 +784,8 @@ impl App {
             .strong(),
         );
         let default = ui.visuals().text_color();
-        let mut open = None;
+        let job = d.selected;
+        let mut act = None;
         egui::ScrollArea::both()
             .id_salt("discover-rows")
             .auto_shrink([false, false])
@@ -814,19 +815,15 @@ impl App {
                     let resp = super::fixed_row(ui, ROW_HEIGHT, |ui| {
                         ui.add(egui::Label::new(text).sense(egui::Sense::click()))
                     });
-                    let hover = format!("{}\nOpen in History", h.reason);
-                    if let Some(id) = r.flow_id
-                        && resp.clicked()
-                    {
-                        open = Some(id);
+                    let resp =
+                        resp.on_hover_text(format!("{}\n{}", h.reason, super::crawl::MENU_HINT));
+                    if let Some(a) = super::history::result_menu(&resp, job, r.seq, r.flow_id) {
+                        act = Some(a);
                     }
-                    resp.on_hover_text(hover);
                 }
             });
-        if let Some(id) = open {
-            self.view = View::History;
-            self.select_flow(id);
-            self.scroll_to_selected = true;
+        if let Some(a) = act {
+            self.result_menu_act(a);
         }
     }
 }

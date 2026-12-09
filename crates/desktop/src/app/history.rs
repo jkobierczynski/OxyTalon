@@ -713,6 +713,29 @@ impl App {
         self.select_flow(id);
     }
 
+    /// Show a flow from another view in History: select it alone, load its
+    /// detail and scroll the table to its row, paging back until the row
+    /// is loaded ([`reveal_step`]).
+    pub(super) fn open_in_history(&mut self, id: i64) {
+        self.view = super::View::History;
+        self.hist.selection = BTreeSet::from([id]);
+        self.hist.anchor = Some(id);
+        self.select_flow(id);
+        self.reveal_flow = Some(id);
+        self.scroll_to_selected = true;
+    }
+
+    /// Carry out what a job result's row menu chose.
+    pub(super) fn result_menu_act(&mut self, act: ResultAct) {
+        match act {
+            ResultAct::Open(id) => self.open_in_history(id),
+            ResultAct::Replay(id) => self.backend.create_replay(id),
+            ResultAct::Save { job, seq } => {
+                self.organizer_save_form(super::organizer::SaveTarget::Result { job, seq })
+            }
+        }
+    }
+
     /// Whether a row shows as selected.
     pub(super) fn history_is_selected(&self, id: i64) -> bool {
         if self.hist.selection.len() > 1 {
@@ -1067,6 +1090,92 @@ impl App {
 /// Longest comment the daemon takes (`oxytalon_core::COMMENT_MAX`).
 const COMMENT_MAX: usize = 4096;
 
+/// What a job result's right-click menu (Crawler, Discovery) chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResultAct {
+    Open(i64),
+    Replay(i64),
+    Save { job: i64, seq: u64 },
+}
+
+/// The right-click menu of a job result row: open its flow in History,
+/// send it to Replay, or file the result in the Organizer.
+pub(super) fn result_menu(
+    resp: &egui::Response,
+    job: Option<i64>,
+    seq: u64,
+    flow: Option<i64>,
+) -> Option<ResultAct> {
+    let mut act = None;
+    resp.context_menu(|ui| {
+        match flow {
+            Some(id) => {
+                if ui.button(format!("Open flow #{id} in History")).clicked() {
+                    act = Some(ResultAct::Open(id));
+                }
+                if ui.button("Send to Replay").clicked() {
+                    act = Some(ResultAct::Replay(id));
+                }
+            }
+            None => {
+                ui.label(RichText::new("No flow recorded").weak());
+            }
+        }
+        if let Some(job) = job
+            && ui
+                .button("Save to Organizer…")
+                .on_hover_text("File this result as evidence: a collection, tags, a note")
+                .clicked()
+        {
+            act = Some(ResultAct::Save { job, seq });
+        }
+        if act.is_some() {
+            ui.close();
+        }
+    });
+    act
+}
+
+/// Rows History loads at most while looking for a flow to reveal.
+pub(super) const REVEAL_MAX_ROWS: usize = 20_000;
+
+/// What to do for a flow to reveal whose row is not loaded.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Reveal {
+    /// Load the next page.
+    Page,
+    /// A page is on its way.
+    Wait,
+    /// It will not show up; why.
+    Missing(&'static str),
+}
+
+/// The next step towards showing flow `id` in `history` (its row is not
+/// loaded yet). The listing is ordered by id, so a flow beyond the newest
+/// row (or, oldest first, before the first) is not in it.
+pub(super) fn reveal_step(history: &state::History, id: i64) -> Reveal {
+    if history.filter_error.is_some() {
+        return Reveal::Missing("the filter is invalid");
+    }
+    if history.is_loading() {
+        return Reveal::Wait;
+    }
+    let beyond = history.rows.front().is_some_and(|first| {
+        if history.oldest_first {
+            id < first.id
+        } else {
+            id > first.id
+        }
+    });
+    if beyond || history.at_end() {
+        return Reveal::Missing("the filter hides it");
+    }
+    if history.len() >= REVEAL_MAX_ROWS {
+        return Reveal::Missing("it is too far back; filter by its id");
+    }
+    Reveal::Page
+}
+
 fn save_path(id: i64, part: SavePart) -> String {
     crate::config::default_export_path(&format!("flow-{id}-{}.raw", part.file_suffix()))
         .display()
@@ -1076,6 +1185,50 @@ fn save_path(id: i64, part: SavePart) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revealing_a_flow_pages_until_its_row_is_loaded() {
+        let page = |h: &mut state::History, ids: &[i64], next: Option<i64>| {
+            let req = h.poll().expect("a page request");
+            let reply = pb::QueryFlowsReply {
+                flows: ids
+                    .iter()
+                    .map(|&id| pb::FlowSummary {
+                        id,
+                        ..Default::default()
+                    })
+                    .collect(),
+                next_after_id: next,
+            };
+            h.on_page(&req, reply);
+        };
+        let mut h = state::History::default();
+        h.reset("", false);
+        assert_eq!(reveal_step(&h, 5), Reveal::Wait);
+        page(&mut h, &[30, 29, 28], Some(28));
+        assert_eq!(reveal_step(&h, 5), Reveal::Page);
+        assert_eq!(reveal_step(&h, 31), Reveal::Missing("the filter hides it"));
+        h.want_more = true;
+        let req = h.poll().expect("the next page");
+        assert_eq!(reveal_step(&h, 5), Reveal::Wait);
+        h.on_page(
+            &req,
+            pb::QueryFlowsReply {
+                flows: vec![pb::FlowSummary {
+                    id: 7,
+                    ..Default::default()
+                }],
+                next_after_id: None,
+            },
+        );
+        assert_eq!(reveal_step(&h, 5), Reveal::Missing("the filter hides it"));
+
+        let mut old = state::History::default();
+        old.reset("", true);
+        page(&mut old, &[10, 11], Some(11));
+        assert_eq!(reveal_step(&old, 9), Reveal::Missing("the filter hides it"));
+        assert_eq!(reveal_step(&old, 50), Reveal::Page);
+    }
 
     #[test]
     fn the_comment_limit_is_the_daemons() {

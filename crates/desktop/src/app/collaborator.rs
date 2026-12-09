@@ -880,9 +880,7 @@ impl App {
             self.collab.selected = None;
         }
         if let Some(f) = open_flow {
-            self.view = View::History;
-            self.select_flow(f);
-            self.scroll_to_selected = true;
+            self.open_in_history(f);
         }
     }
 }

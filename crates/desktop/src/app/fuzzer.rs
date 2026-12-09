@@ -1429,7 +1429,13 @@ impl App {
             egui::Panel::bottom("fuzz-flow")
                 .resizable(true)
                 .default_size(ui.available_height() * 0.45)
-                .show(ui, |ui| self.result_flow(ui));
+                .show(ui, |ui| {
+                    // Fill the panel, so it keeps its size while the next
+                    // result's flow loads (a smaller panel is stored as
+                    // its new size).
+                    ui.set_min_size(ui.available_size());
+                    self.result_flow(ui)
+                });
         }
         self.results_table(ui, if race { RACE_COLS } else { FUZZ_COLS });
     }
@@ -2004,8 +2010,7 @@ impl App {
             self.organizer_save_form(t);
         }
         if let Some(id) = open {
-            self.view = View::History;
-            self.select_flow(id);
+            self.open_in_history(id);
         }
     }
 }
