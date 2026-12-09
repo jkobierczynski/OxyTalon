@@ -18,9 +18,10 @@ extensions/
 ## Build the examples
 
 ```sh
-rustup target add wasm32-wasip2
 bash scripts/build.sh
 ```
+
+The script adds the `wasm32-wasip2` target if it is missing (via `rustup`).
 
 Each example ends up as a bundle in `dist/<name>/` holding its manifest and
 component, ready to install:

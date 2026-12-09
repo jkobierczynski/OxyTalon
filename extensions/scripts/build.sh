@@ -16,6 +16,15 @@ declare -A EXAMPLES=(
   [oxytalon-ext-jwt]=jwt
 )
 
+# Make sure the component target is installed (idempotent). Skip the attempt
+# when rustup is not the toolchain manager.
+if command -v rustup >/dev/null 2>&1; then
+  if ! rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
+    echo ">> adding target $TARGET"
+    rustup target add "$TARGET"
+  fi
+fi
+
 rm -rf "$DIST"
 for crate in "${!EXAMPLES[@]}"; do
   name="${EXAMPLES[$crate]}"
