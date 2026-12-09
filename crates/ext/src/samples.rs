@@ -482,8 +482,8 @@ pub fn view_sample() -> String {
 
 /// A manifest for [`view_sample`]: the read command `echo`, a tool view
 /// `main`, a message view `flowtab` shown on flows matching `when` (none:
-/// every flow), a finding view `findingtab` shown on every finding, and a
-/// tool view `broken`.
+/// every flow), a finding view `findingtab` shown on every finding, a
+/// settings view `settings`, and a tool view `broken`.
 pub fn view_manifest(id: &str, when: Option<&str>) -> String {
     let when = when.map(|w| format!("when = {w:?}\n")).unwrap_or_default();
     format!(
@@ -491,6 +491,7 @@ pub fn view_manifest(id: &str, when: Option<&str>) -> String {
          \n[[view]]\nname = \"main\"\ntitle = \"Echo\"\nkind = \"tool\"\ndescription = \"Echoes\"\n\
          \n[[view]]\nname = \"flowtab\"\ntitle = \"Echo flow\"\nkind = \"message\"\n{when}\
          \n[[view]]\nname = \"findingtab\"\ntitle = \"Echo finding\"\nkind = \"finding\"\n\
+         \n[[view]]\nname = \"settings\"\ntitle = \"Echo settings\"\nkind = \"settings\"\n\
          \n[[view]]\nname = \"broken\"\ntitle = \"Broken\"\nkind = \"tool\"\n",
         manifest(id, &["command", "ui"], &[])
     )

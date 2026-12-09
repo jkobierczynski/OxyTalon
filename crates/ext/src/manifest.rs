@@ -64,6 +64,11 @@ pub enum ViewKind {
     /// over the finding's check id) matches the finding; without one, on
     /// every finding.
     Finding,
+    /// A configuration page for the extension itself, shown in the
+    /// extension's row of the Project view (not the main tab bar). Takes no
+    /// flow or finding and no `when`; the extension persists its settings
+    /// through its own `storage` and a command run from a button.
+    Settings,
 }
 
 impl ViewKind {
@@ -72,6 +77,7 @@ impl ViewKind {
             ViewKind::Tool => "tool",
             ViewKind::Message => "message",
             ViewKind::Finding => "finding",
+            ViewKind::Settings => "settings",
         }
     }
 }
@@ -90,7 +96,7 @@ pub struct ViewDef {
     /// For a message view: a flow query the flow must match (the engine
     /// checks it). For a finding view: a glob over the finding's check id
     /// (e.g. `ext:jwt`, `active/*`). Without one the tab shows on every
-    /// flow or finding. Not allowed on a tool view.
+    /// flow or finding. Not allowed on a tool or settings view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
 }
@@ -465,7 +471,7 @@ impl Manifest {
                     v.name
                 )));
             }
-            if v.when.is_some() && matches!(v.kind, ViewKind::Tool) {
+            if v.when.is_some() && matches!(v.kind, ViewKind::Tool | ViewKind::Settings) {
                 return Err(Error::invalid(format!(
                     "view {}: when is only for views of kind message or finding",
                     v.name
