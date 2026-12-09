@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::agent::human_only;
+use crate::ext_hooks::{HookCfg, HookSlot, ServicesFn};
 use crate::replay::{ReplaySource, target_of};
 use crate::{Engine, EventKind};
 
@@ -59,6 +60,8 @@ pub struct ExtRuntime {
     failed: BTreeMap<String, String>,
     /// Loaded extensions with a passive check.
     passive: std::collections::BTreeSet<String>,
+    /// Loaded traffic hooks, in the order they run.
+    hooks: BTreeMap<String, Arc<HookSlot>>,
 }
 
 pub struct Live {
@@ -79,6 +82,12 @@ pub struct ExtensionView {
     pub missing_grants: Vec<String>,
     pub provides: Vec<String>,
     pub commands: Vec<oxytalon_ext::manifest::CommandDef>,
+    /// Its `[hook]` table, when it provides a traffic hook.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook: Option<oxytalon_ext::manifest::HookDef>,
+    /// Why its traffic hook is suspended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook_suspended: Option<String>,
 }
 
 /// Services backed by the extensions' store connection.
@@ -184,6 +193,7 @@ impl Engine {
         let rt = self.ext_rt();
         let live = rt.loaded.get(&stored.id).cloned();
         let failed = rt.failed.get(&stored.id).cloned();
+        let hook_suspended = rt.hooks.get(&stored.id).and_then(|h| h.suspended());
         drop(rt);
         let (loaded, fault) = match live {
             Some(l) => {
@@ -195,8 +205,8 @@ impl Engine {
             }
             None => (false, failed),
         };
-        let (provides, commands) = Manifest::parse_value(&stored.manifest)
-            .map(|m| (m.provides, m.commands))
+        let (provides, commands, hook) = Manifest::parse_value(&stored.manifest)
+            .map(|m| (m.provides, m.commands, m.hook))
             .unwrap_or_default();
         ExtensionView {
             missing_grants: stored.missing_grants(),
@@ -205,6 +215,8 @@ impl Engine {
             fault,
             provides,
             commands,
+            hook,
+            hook_suspended,
         }
     }
 
@@ -233,6 +245,9 @@ impl Engine {
         let compiled = host.compile(&component)?;
         let shape = host.shape(&compiled)?;
         m.check_shape(&shape)?;
+        if let Some(h) = &m.hook {
+            HookCfg::new(h)?;
+        }
         let requested: Vec<String> = m.capabilities().iter().map(|c| c.as_str().into()).collect();
         let x = NewExtension {
             id: m.id.clone(),
@@ -267,7 +282,7 @@ impl Engine {
         for g in &granted {
             if Capability::parse(g).is_none() {
                 return Err(Error::invalid(format!(
-                    "unknown capability {g:?}; this host offers log, storage and http-send"
+                    "unknown capability {g:?}; this host offers log, storage, http-send and traffic"
                 )));
             }
         }
@@ -353,7 +368,7 @@ impl Engine {
         r
     }
 
-    fn ext_log_line(&self, id: &str, level: &str, msg: &str) {
+    pub(crate) fn ext_log_line(&self, id: &str, level: &str, msg: &str) {
         if let Ok(d) = self.ext_data() {
             let _ = d
                 .lock()
@@ -367,6 +382,12 @@ impl Engine {
         rt.loaded.remove(id);
         rt.failed.remove(id);
         rt.passive.remove(id);
+        rt.hooks.remove(id);
+    }
+
+    /// The loaded traffic hooks, in the order they run.
+    pub(crate) fn hook_slots(&self) -> Vec<Arc<HookSlot>> {
+        self.ext_rt().hooks.values().cloned().collect()
     }
 
     /// Compile and instantiate `stored` with its grants.
@@ -386,17 +407,43 @@ impl Engine {
             .iter()
             .filter_map(|g| Capability::parse(g))
             .collect();
+        let data = self.ext_data()?;
         let services = StoreServices {
             ext: stored.id.clone(),
-            data: self.ext_data()?,
+            data: data.clone(),
         };
         let ext = host.load(&compiled, &grants, Limits::default(), Box::new(services))?;
         let live = Live {
             ext,
             provides: m.provides(),
         };
+        // The traffic hook gets an instance of its own, so a slow check or
+        // command never holds proxied traffic.
+        let hook = match (&m.hook, live.provides.contains(&Export::TrafficHook)) {
+            (Some(def), true) => {
+                let ext_id = stored.id.clone();
+                let services: ServicesFn = Box::new(move || {
+                    Box::new(StoreServices {
+                        ext: ext_id.clone(),
+                        data: data.clone(),
+                    })
+                });
+                Some(HookSlot::load(
+                    &stored.id,
+                    HookCfg::new(def)?,
+                    host.clone(),
+                    compiled.clone(),
+                    grants.clone(),
+                    services,
+                )?)
+            }
+            _ => None,
+        };
         let mut rt = self.ext_rt();
         rt.failed.remove(&stored.id);
+        if let Some(h) = hook {
+            rt.hooks.insert(stored.id.clone(), Arc::new(h));
+        }
         if live.provides.contains(&Export::PassiveCheck) {
             rt.passive.insert(stored.id.clone());
         }
@@ -428,6 +475,7 @@ impl Engine {
             rt.loaded.clear();
             rt.failed.clear();
             rt.passive.clear();
+            rt.hooks.clear();
             return;
         }
         let stored = match self.store().extensions() {

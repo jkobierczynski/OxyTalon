@@ -334,3 +334,129 @@ fn command_manifests_are_checked() {
     let no_cmds = samples::manifest("p", &["command"], &[]);
     assert!(crate::Manifest::parse(&no_cmds).is_err());
 }
+
+fn hook_message(direction: traffic_hook::Direction, status: u16) -> traffic_hook::Message {
+    traffic_hook::Message {
+        direction,
+        method: "GET".into(),
+        url: "http://example.test:80/".into(),
+        status,
+        head: b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec(),
+        body: Some(b"hi".to_vec()),
+    }
+}
+
+#[test]
+fn a_traffic_hook_replaces_drops_and_passes() {
+    use traffic_hook::{Direction, Verdict};
+    let h = host();
+    let wat = crate::samples::tagging_hook();
+    // The hook needs the traffic grant.
+    let err = load(&h, &wat, &[]).unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert!(err.message.contains("traffic"), "{}", err.message);
+    let c = h.compile(wat.as_bytes()).unwrap();
+    let mut x = h
+        .load(
+            &c,
+            &[Capability::Traffic].into_iter().collect(),
+            Limits::hook(),
+            Box::new(NoServices::default()),
+        )
+        .unwrap();
+    assert_eq!(
+        x.shape().exports,
+        [Export::TrafficHook].into_iter().collect()
+    );
+    assert!(x.shape().imports.is_empty(), "traffic is not an import");
+    match x.on_message(&hook_message(Direction::Request, 0)).unwrap() {
+        Verdict::Replace(r) => {
+            assert_eq!(
+                r.head,
+                b"GET / HTTP/1.1\r\nHost: example.test\r\nX-Ext: 1\r\n\r\n".to_vec()
+            );
+            assert_eq!(r.body.as_deref(), Some(&b"hi"[..]));
+        }
+        v => panic!("{v:?}"),
+    }
+    match x
+        .on_message(&hook_message(Direction::Response, 418))
+        .unwrap()
+    {
+        Verdict::Drop(why) => assert_eq!(why, "teapot"),
+        v => panic!("{v:?}"),
+    }
+    assert!(matches!(
+        x.on_message(&hook_message(Direction::Response, 200))
+            .unwrap(),
+        Verdict::Pass
+    ));
+    assert!(x.generate("{}").is_err(), "no generator here");
+}
+
+#[test]
+fn a_spinning_hook_runs_out_of_fuel_and_faults() {
+    let h = host();
+    let c = h
+        .compile(crate::samples::spinning_hook().as_bytes())
+        .unwrap();
+    let mut x = h
+        .load(
+            &c,
+            &[Capability::Traffic].into_iter().collect(),
+            Limits::hook(),
+            Box::new(NoServices::default()),
+        )
+        .unwrap();
+    let t = std::time::Instant::now();
+    let err = x
+        .on_message(&hook_message(traffic_hook::Direction::Request, 0))
+        .unwrap_err();
+    assert!(err.message.contains("fuel"), "{}", err.message);
+    assert!(x.faulted().is_some());
+    eprintln!("hook out of fuel after {:?}", t.elapsed());
+    // Faulted: refused until loaded again.
+    let err = x
+        .on_message(&hook_message(traffic_hook::Direction::Request, 0))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+}
+
+#[test]
+fn hook_manifests_match_the_sample() {
+    let h = host();
+    let m = Manifest::parse(&crate::samples::hook_manifest("tagger", "body = true")).unwrap();
+    let shape = h
+        .shape(
+            &h.compile(crate::samples::tagging_hook().as_bytes())
+                .unwrap(),
+        )
+        .unwrap();
+    m.check_shape(&shape).unwrap();
+}
+
+#[test]
+fn the_redirecting_sample_returns_its_head() {
+    let h = host();
+    let c = h
+        .compile(crate::samples::redirecting_hook().as_bytes())
+        .unwrap();
+    let mut x = h
+        .load(
+            &c,
+            &[Capability::Traffic].into_iter().collect(),
+            Limits::hook(),
+            Box::new(NoServices::default()),
+        )
+        .unwrap();
+    match x
+        .on_message(&hook_message(traffic_hook::Direction::Request, 0))
+        .unwrap()
+    {
+        traffic_hook::Verdict::Replace(r) => {
+            assert_eq!(r.head, crate::samples::REDIRECT_HEAD);
+            assert_eq!(r.body, None);
+        }
+        v => panic!("{v:?}"),
+    }
+}

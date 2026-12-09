@@ -2164,6 +2164,8 @@ impl OxyTalon for Service {
                 missing_grants: x.missing_grants(),
                 provides: Vec::new(),
                 commands: Vec::new(),
+                hook: None,
+                hook_suspended: None,
                 loaded: false,
                 fault: None,
                 stored: x,

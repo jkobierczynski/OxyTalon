@@ -22,6 +22,7 @@ pub mod collaborator;
 pub mod compare;
 pub mod crawl;
 pub mod discover;
+pub mod ext_hooks;
 pub mod extensions;
 mod hooks;
 pub mod import;

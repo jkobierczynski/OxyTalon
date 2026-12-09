@@ -208,3 +208,110 @@ pub fn sender_manifest(id: &str, risk: &str) -> String {
         manifest(id, &["command"], &["http-send"])
     )
 }
+
+/// The types of the `traffic-hook` interface, as a component spells them.
+const HOOK_TYPES: &str = r#"
+  (type $direction_t (enum "request" "response"))
+  (export $direction "direction" (type $direction_t))
+  (type $message_t (record
+    (field "direction" $direction) (field "method" string) (field "url" string)
+    (field "status" u16) (field "head" (list u8)) (field "body" (option (list u8)))))
+  (export $message "message" (type $message_t))
+  (type $replacement_t (record (field "head" (list u8)) (field "body" (option (list u8)))))
+  (export $replacement "replacement" (type $replacement_t))
+  (type $verdict_t (variant (case "pass") (case "replace" $replacement) (case "drop" string)))
+  (export $verdict "verdict" (type $verdict_t))
+"#;
+
+/// What [`tagging_hook`] adds to each request head.
+pub const HOOK_HEADER: &str = "X-Ext: 1";
+
+/// The function body of [`traffic_hook`] that [`tagging_hook`] uses.
+/// Flat params: direction (0), method (1, 2), url (3, 4), status (5),
+/// head (6, 7), body (8 = some, 9, 10).
+const TAGGING: &str = r#"
+      (if (i32.eqz (local.get 0))
+        (then
+          ;; The head without its final CRLF, then "X-Ext: 1\r\n\r\n".
+          (memory.copy (i32.const 0x100000) (local.get 6) (i32.sub (local.get 7) (i32.const 2)))
+          (memory.copy
+            (i32.add (i32.const 0x100000) (i32.sub (local.get 7) (i32.const 2)))
+            (i32.const 0) (i32.const 12))
+          (i32.store8 (i32.const 64) (i32.const 1))
+          (i32.store (i32.const 68) (i32.const 0x100000))
+          (i32.store (i32.const 72) (i32.add (local.get 7) (i32.const 10)))
+          ;; The body: the one it was given, when it was given one.
+          (i32.store8 (i32.const 76) (local.get 8))
+          (i32.store (i32.const 80) (local.get 9))
+          (i32.store (i32.const 84) (local.get 10))
+          (return (i32.const 64))))
+      (if (i32.eq (local.get 5) (i32.const 418))
+        (then (return (i32.const 96))))
+      (i32.const 128)"#;
+
+/// A traffic hook whose core function `on-message` has `body` (eleven i32
+/// params, returns a pointer to the verdict). Data: "X-Ext: 1\r\n\r\n" at
+/// 0, "teapot" at 32, a drop("teapot") verdict at 96, pass at 128, a
+/// replace verdict with [`REDIRECT_HEAD`] (at 256) at 192; heads it builds
+/// go at 1 MiB.
+pub fn traffic_hook(body: &str) -> String {
+    let alloc = ALLOC.replace(
+        r#"(memory (export "memory") 1)"#,
+        r#"(memory (export "memory") 32)"#,
+    );
+    format!(
+        r#"(component
+  {HOOK_TYPES}
+  (core module $m
+    {alloc}
+    (data (i32.const 0) "X-Ext: 1\0d\0a\0d\0a")
+    (data (i32.const 32) "teapot")
+    (data (i32.const 96) "\02\00\00\00\20\00\00\00\06\00\00\00")
+    (data (i32.const 128) "\00\00\00\00")
+    (data (i32.const 192) "\01\00\00\00\00\01\00\00\29\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00")
+    (data (i32.const 256) "GET /x HTTP/1.1\0d\0aHost: internal-admin\0d\0a\0d\0a")
+    (func (export "on-message")
+      (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32) {body})
+  )
+  (core instance $i (instantiate $m))
+  (func $on (param "msg" $message) (result $verdict)
+    (canon lift (core func $i "on-message") (memory (core memory $i "memory")) (realloc (core func $i "cabi_realloc"))))
+  (instance $th
+    (export "direction" (type $direction))
+    (export "message" (type $message))
+    (export "replacement" (type $replacement))
+    (export "verdict" (type $verdict))
+    (export "on-message" (func $on)))
+  (export "oxytalon:extension/traffic-hook@0.1.0" (instance $th))
+)"#
+    )
+}
+
+/// A hook that adds [`HOOK_HEADER`] to every request (an HTTP/1.x head)
+/// and drops responses with status 418, passing everything else.
+pub fn tagging_hook() -> String {
+    traffic_hook(TAGGING)
+}
+
+/// A hook that replaces every request with [`REDIRECT_HEAD`] (a request
+/// to `internal-admin`), passing responses.
+pub fn redirecting_hook() -> String {
+    traffic_hook("(if (i32.eqz (local.get 0)) (then (return (i32.const 192)))) (i32.const 128)")
+}
+
+/// The head [`redirecting_hook`] puts in place of every request's.
+pub const REDIRECT_HEAD: &[u8] = b"GET /x HTTP/1.1\r\nHost: internal-admin\r\n\r\n";
+
+/// A hook that never returns (it runs out of fuel every time).
+pub fn spinning_hook() -> String {
+    traffic_hook("(loop $l (br $l)) (unreachable)")
+}
+
+/// A manifest for a traffic hook with a `[hook]` table of `table` (TOML
+/// lines; empty for the defaults).
+pub fn hook_manifest(id: &str, table: &str) -> String {
+    format!(
+        "{}\n[hook]\n{table}\n",
+        manifest(id, &["traffic-hook"], &["traffic"])
+    )
+}

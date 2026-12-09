@@ -83,7 +83,19 @@ pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
         "fault": if x.fault.is_empty() { Value::Null } else { json!(x.fault) },
         "installed_ms": x.installed_ms, "updated_ms": x.updated_ms,
         "commands": x.commands.iter().map(command_json).collect::<Vec<_>>(),
+        "hook": hook_json(x),
     })
+}
+
+pub(crate) fn hook_json(x: &pb::ExtensionInfo) -> Value {
+    match &x.hook {
+        None => Value::Null,
+        Some(h) => json!({
+            "directions": h.directions, "body": h.body,
+            "when": if h.when.is_empty() { Value::Null } else { json!(h.when) },
+            "suspended": if h.suspended.is_empty() { Value::Null } else { json!(h.suspended) },
+        }),
+    }
 }
 
 fn line(x: &pb::ExtensionInfo) -> String {
@@ -106,6 +118,24 @@ fn line(x: &pb::ExtensionInfo) -> String {
         x.provides.join(", "),
         state
     ) + &commands_line(x)
+        + &hook_line(x)
+}
+
+fn hook_line(x: &pb::ExtensionInfo) -> String {
+    let Some(h) = &x.hook else {
+        return String::new();
+    };
+    let mut s = format!("; hook: {}", h.directions.join(", "));
+    if h.body {
+        s.push_str(" with bodies");
+    }
+    if !h.when.is_empty() {
+        s.push_str(&format!(" when {}", h.when));
+    }
+    if !h.suspended.is_empty() {
+        s.push_str(&format!(" (SUSPENDED: {})", h.suspended));
+    }
+    s
 }
 
 fn commands_line(x: &pb::ExtensionInfo) -> String {

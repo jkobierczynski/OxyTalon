@@ -35,6 +35,38 @@ pub struct Manifest {
     /// Its commands (`[[command]]` tables), when it provides `command`.
     #[serde(default, rename = "command", skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<CommandDef>,
+    /// Which proxied messages its traffic hook sees (`[hook]`), when it
+    /// provides `traffic-hook`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<HookDef>,
+}
+
+/// The `[hook]` table: which messages a traffic hook is called for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookDef {
+    /// `request`, `response` or both (the default).
+    #[serde(default = "both_directions")]
+    pub directions: Vec<String>,
+    /// Whether it needs bodies (they are then buffered, up to 10 MiB).
+    #[serde(default)]
+    pub body: bool,
+    /// A flow query the message must match (the engine checks it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+}
+
+fn both_directions() -> Vec<String> {
+    vec!["request".into(), "response".into()]
+}
+
+impl HookDef {
+    pub fn requests(&self) -> bool {
+        self.directions.iter().any(|d| d == "request")
+    }
+    pub fn responses(&self) -> bool {
+        self.directions.iter().any(|d| d == "response")
+    }
 }
 
 /// What a command may do, which decides how an agent's call is treated.
@@ -135,23 +167,63 @@ impl Manifest {
         for c in &self.capabilities {
             if Capability::parse(c).is_none() {
                 return Err(Error::invalid(format!(
-                    "unknown capability {c:?}; this host offers log, storage and http-send"
+                    "unknown capability {c:?}; this host offers log, storage, http-send and traffic"
                 )));
             }
         }
         if self.provides.is_empty() {
             return Err(Error::invalid(
-                "provides: name at least one of passive-check, payload-generator, command",
+                "provides: name at least one of passive-check, payload-generator, command, traffic-hook",
             ));
         }
         for p in &self.provides {
             if Export::parse(p).is_none() {
                 return Err(Error::invalid(format!(
-                    "provides {p:?}: use passive-check, payload-generator or command"
+                    "provides {p:?}: use passive-check, payload-generator, command or traffic-hook"
                 )));
             }
         }
+        self.validate_hook()?;
         self.validate_commands()
+    }
+
+    fn validate_hook(&self) -> Result<(), Error> {
+        let provides = self.provides().contains(&Export::TrafficHook);
+        if provides != self.hook.is_some() {
+            return Err(Error::invalid(
+                "a manifest that provides traffic-hook has a [hook] table, and only then",
+            ));
+        }
+        if provides && !self.capabilities().contains(&Capability::Traffic) {
+            return Err(Error::invalid(
+                "a traffic hook needs the traffic capability",
+            ));
+        }
+        if self.capabilities().contains(&Capability::Traffic) && !provides {
+            return Err(Error::invalid(
+                "the traffic capability is only for an extension that provides traffic-hook",
+            ));
+        }
+        let Some(h) = &self.hook else {
+            return Ok(());
+        };
+        if h.directions.is_empty()
+            || h.directions
+                .iter()
+                .any(|d| d != "request" && d != "response")
+        {
+            return Err(Error::invalid(
+                "[hook] directions: \"request\", \"response\" or both",
+            ));
+        }
+        if let Some(w) = &h.when
+            && (w.trim().is_empty() || w.len() > 4096 || w.chars().any(char::is_control))
+        {
+            return Err(Error::invalid(
+                "[hook] when: a flow query of at most 4096 characters",
+            ));
+        }
+        Ok(())
     }
 
     fn validate_commands(&self) -> Result<(), Error> {
@@ -303,6 +375,7 @@ provides = ["passive-check"]
             ("capabilities", r#"["net"]"#),
             ("provides", "[]"),
             ("provides", r#"["traffic-hook"]"#),
+            ("capabilities", r#"["traffic"]"#),
             ("name", r#""a\u0007b""#),
         ] {
             assert!(Manifest::parse(&with(k, v)).is_err(), "{k} = {v}");
@@ -312,5 +385,42 @@ provides = ["passive-check"]
             "unknown keys"
         );
         assert!(Manifest::parse("id = ").is_err(), "not TOML");
+    }
+
+    #[test]
+    fn hook_tables_are_checked() {
+        let hook = |caps: &str, table: &str| {
+            format!(
+                "{}\n{table}",
+                with("provides", r#"["traffic-hook"]"#).replace(
+                    "capabilities = [\"log\"]",
+                    &format!("capabilities = {caps}")
+                )
+            )
+        };
+        let m = Manifest::parse(&hook(r#"["traffic"]"#, "[hook]\nbody = true")).unwrap();
+        let h = m.hook.unwrap();
+        assert!(h.requests() && h.responses() && h.body && h.when.is_none());
+        let m = Manifest::parse(&hook(
+            r#"["traffic"]"#,
+            "[hook]\ndirections = [\"response\"]\nwhen = \"host = example.test\"",
+        ))
+        .unwrap();
+        assert!(!m.hook.as_ref().unwrap().requests());
+        for (caps, table) in [
+            (r#"["log"]"#, "[hook]"),
+            (r#"["traffic"]"#, ""),
+            (r#"["traffic"]"#, "[hook]\ndirections = []"),
+            (r#"["traffic"]"#, "[hook]\ndirections = [\"sideways\"]"),
+            (r#"["traffic"]"#, "[hook]\nwhen = \"\""),
+            (r#"["traffic"]"#, "[hook]\nextra = 1"),
+        ] {
+            assert!(
+                Manifest::parse(&hook(caps, table)).is_err(),
+                "{caps} {table}"
+            );
+        }
+        // A hook table without the export.
+        assert!(Manifest::parse(&format!("{BASE}\n[hook]")).is_err());
     }
 }
