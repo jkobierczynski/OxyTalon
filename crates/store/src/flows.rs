@@ -739,6 +739,7 @@ fn parse_origin(s: &str) -> Origin {
         Some(("user", n)) => Origin::User(n.into()),
         Some(("agent", n)) => Origin::Agent(n.into()),
         _ if s == "system" => Origin::System,
+        _ if s == "proxy" => Origin::Proxy,
         _ => Origin::User(s.into()),
     }
 }
