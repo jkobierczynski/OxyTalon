@@ -996,9 +996,7 @@ impl App {
             if let Some(f) = flow {
                 if ui.small_button(format!("Open flow #{f}")).clicked() {
                     act = Some(Box::new(move |a| {
-                        a.view = View::History;
-                        a.select_flow(f);
-                        a.scroll_to_selected = true;
+                        a.open_in_history(f);
                     }));
                 }
                 if ui.small_button("Trace in Logger").clicked() {

@@ -474,6 +474,9 @@ pub struct App {
     /// What the detail view currently shows, to reload it when this changes.
     detail_key: Option<(i64, u64)>,
     scroll_to_selected: bool,
+    /// A flow opened from another view: page History until its row is
+    /// loaded, then scroll to it.
+    reveal_flow: Option<i64>,
     /// Widths of the top bar's tabs and status, from the last one-row frame.
     top_widths: (f32, f32),
     // Intercept.
@@ -603,6 +606,7 @@ impl App {
             detail_offset: 0,
             detail_key: None,
             scroll_to_selected: false,
+            reveal_flow: None,
             top_widths: (0.0, 0.0),
             queue: InterceptQueue::default(),
             icpt_filter_input: String::new(),
@@ -2604,6 +2608,14 @@ impl App {
         let total = self.history.len();
         if total == 0 {
             self.hist.unseen = 0;
+            if self.history.at_end()
+                && let Some(id) = self.reveal_flow.take()
+            {
+                self.scroll_to_selected = false;
+                self.log.info(format!(
+                    "flow #{id} is not in the History list: the filter hides it"
+                ));
+            }
             ui.add_space(12.0);
             ui.label(
                 RichText::new(if self.history.is_loading() {
@@ -2664,16 +2676,31 @@ impl App {
                 area = area.vertical_scroll_offset(cur + added as f32 * row_total);
             }
         }
+        let mut page_for_reveal = false;
         if self.scroll_to_selected {
             self.scroll_to_selected = false;
             if let Some(pos) = self
                 .selected_flow
                 .and_then(|id| self.history.rows.iter().position(|r| r.id == id))
             {
+                self.reveal_flow = None;
                 let h = ui.available_height();
                 let top = pos as f32 * row_total;
                 if top < cur || top + row_total > cur + h {
                     area = area.vertical_scroll_offset((top - h / 2.0).max(0.0));
+                }
+            } else if let Some(id) = self.reveal_flow {
+                match history::reveal_step(&self.history, id) {
+                    history::Reveal::Page => {
+                        page_for_reveal = true;
+                        self.scroll_to_selected = true;
+                    }
+                    history::Reveal::Wait => self.scroll_to_selected = true,
+                    history::Reveal::Missing(why) => {
+                        self.reveal_flow = None;
+                        self.log
+                            .info(format!("flow #{id} is not in the History list: {why}"));
+                    }
                 }
             }
         }
@@ -2812,6 +2839,9 @@ impl App {
                 });
             }
         });
+        if page_for_reveal {
+            self.history.want_more = true;
+        }
         let max_offset = (out.content_size.y - out.inner_rect.height()).max(0.0);
         ui.ctx().data_mut(|d| {
             d.insert_temp(offset_key, out.state.clamped_offset().y);

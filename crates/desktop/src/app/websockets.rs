@@ -572,9 +572,7 @@ impl App {
             self.fuzz_ws_connection(flow_id);
         }
         if open {
-            self.view = View::History;
-            self.select_flow(flow_id);
-            self.scroll_to_selected = true;
+            self.open_in_history(flow_id);
         }
     }
 

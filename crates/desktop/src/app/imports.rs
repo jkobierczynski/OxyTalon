@@ -432,9 +432,7 @@ impl App {
                 }
             });
         if let Some(id) = open {
-            self.view = View::History;
-            self.select_flow(id);
-            self.scroll_to_selected = true;
+            self.open_in_history(id);
         }
     }
 }

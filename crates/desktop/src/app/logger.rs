@@ -900,9 +900,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Open in History").clicked() {
                 act = Some(Box::new(move |a| {
-                    a.view = View::History;
-                    a.select_flow(flow);
-                    a.scroll_to_selected = true;
+                    a.open_in_history(flow);
                 }));
             }
             if ui.button("Send to Replay").clicked() {

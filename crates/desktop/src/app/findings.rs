@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use egui::{Color32, Key, RichText};
 use oxytalon_api::pb;
 
-use super::{AMBER, App, BLUE, GREEN, RED, View};
+use super::{AMBER, App, BLUE, GREEN, RED};
 use crate::client::Reply;
 use crate::state;
 
@@ -636,8 +636,6 @@ impl App {
     }
 
     fn open_flow(&mut self, id: i64) {
-        self.view = View::History;
-        self.select_flow(id);
-        self.scroll_to_selected = true;
+        self.open_in_history(id);
     }
 }

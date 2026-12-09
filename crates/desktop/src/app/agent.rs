@@ -555,8 +555,7 @@ impl App {
                 }
             });
         if let Some(id) = open {
-            self.view = super::View::History;
-            self.select_flow(id);
+            self.open_in_history(id);
         }
     }
 }

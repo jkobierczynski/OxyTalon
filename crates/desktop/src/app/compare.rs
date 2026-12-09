@@ -607,8 +607,7 @@ impl App {
             self.cmp.selected = i;
         }
         if let Some(id) = open {
-            self.view = View::History;
-            self.select_flow(id);
+            self.open_in_history(id);
         }
         ui.separator();
         let Some(row) = r.rows.get(self.cmp.selected) else {
