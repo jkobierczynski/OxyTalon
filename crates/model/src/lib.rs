@@ -6,6 +6,7 @@ pub mod flow;
 pub mod replay;
 pub mod scope;
 pub mod target;
+pub mod ui;
 pub mod ws;
 
 pub use error::{Error, ErrorCode};

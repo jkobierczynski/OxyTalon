@@ -289,3 +289,48 @@ fn an_active_rule_from_the_cli() {
         "{v}"
     );
 }
+
+#[test]
+fn extension_views_from_the_cli() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    assert_eq!(oxy(&p, &["modules", "loadable", "--allow-unsigned"]).0, 0);
+    let bundle = dir.path().join("bundle");
+    std::fs::create_dir(&bundle).unwrap();
+    std::fs::write(
+        bundle.join("oxytalon-extension.toml"),
+        samples::view_manifest("echo", Some("path:/api*")),
+    )
+    .unwrap();
+    std::fs::write(bundle.join("echo.wat"), samples::view_sample()).unwrap();
+    let (code, v) = oxy(&p, &["ext", "install", bundle.to_str().unwrap(), "--grant"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["views"][0]["view_id"], "ext:echo/main", "{v}");
+    assert_eq!(v["data"]["views"][1]["when"], "path:/api*", "{v}");
+    assert_eq!(oxy(&p, &["ext", "enable", "echo"]).0, 0);
+
+    // The registry lists the tool views.
+    let (_, v) = oxy(&p, &["modules", "show", "ext:echo"]);
+    assert!(v.to_string().contains("ext:echo/main"), "{v}");
+
+    let (code, v) = oxy(
+        &p,
+        &["ext", "view", "echo", "main", "--form", r#"{"q":"typed"}"#],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["title"], "Echo", "{v}");
+    assert_eq!(v["data"]["form"]["q"], "hi", "{v}");
+    let text = v["data"]["text"].as_str().unwrap();
+    assert!(text.contains("== Echo =="), "{text}");
+    assert!(text.contains("\"typed\""), "{text}");
+    assert_eq!(v["data"]["tree"]["type"], "column", "{v}");
+
+    // A message view needs a flow; the broken view is refused.
+    let (code, v) = oxy(&p, &["ext", "view", "echo", "flowtab"]);
+    assert_ne!(code, 0, "{v}");
+    let (code, v) = oxy(&p, &["ext", "view", "echo", "broken"]);
+    assert_ne!(code, 0, "{v}");
+    assert!(v.to_string().contains("does not declare"), "{v}");
+}

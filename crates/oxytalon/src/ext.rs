@@ -64,6 +64,24 @@ pub(crate) enum ExtCmd {
         #[arg(long, default_value = "{}")]
         params: String,
     },
+    /// Render one of its views as text (`ext show ID` lists them). A
+    /// message view needs --flow. Buttons show the command they run: run it
+    /// with `ext run`, then render again with its result.
+    View {
+        id: String,
+        view: String,
+        /// The flow a message view is shown on.
+        #[arg(long)]
+        flow: Option<i64>,
+        /// Form values as a JSON object.
+        #[arg(long, default_value = "{}")]
+        form: String,
+        /// A command result as JSON (`{"command", "ok", "output"}`).
+        #[arg(long)]
+        result: Option<String>,
+    },
+    /// The message views of loaded extensions that apply to a flow.
+    FlowViews { flow: i64 },
 }
 
 pub(crate) fn command_json(c: &pb::ExtensionCommandInfo) -> Value {
@@ -88,6 +106,11 @@ pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
             "name": r.name, "rule_id": r.rule_id, "title": r.title, "severity": r.severity,
             "category": r.category, "scope": r.scope, "intrusive": r.intrusive,
             "max_requests": r.max_requests, "cwe": r.cwe,
+        })).collect::<Vec<_>>(),
+        "views": x.views.iter().map(|v| json!({
+            "name": v.name, "view_id": v.view_id, "title": v.title, "kind": v.kind,
+            "description": v.description,
+            "when": if v.when.is_empty() { Value::Null } else { json!(v.when) },
         })).collect::<Vec<_>>(),
     })
 }
@@ -125,6 +148,19 @@ fn line(x: &pb::ExtensionInfo) -> String {
     ) + &commands_line(x)
         + &hook_line(x)
         + &rules_line(x)
+        + &views_line(x)
+}
+
+fn views_line(x: &pb::ExtensionInfo) -> String {
+    if x.views.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = x
+        .views
+        .iter()
+        .map(|v| format!("{} ({})", v.name, v.kind))
+        .collect();
+    format!("; views: {}", list.join(", "))
 }
 
 fn rules_line(x: &pb::ExtensionInfo) -> String {
@@ -366,6 +402,56 @@ pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(),
                     s.push_str(&format!("\n(flows {:?})", r.flow_ids));
                 }
                 s
+            });
+        }
+        ExtCmd::View {
+            id,
+            view,
+            flow,
+            form,
+            result,
+        } => {
+            let r = c
+                .render_extension_view(pb::RenderExtensionViewRequest {
+                    id,
+                    view,
+                    flow_id: flow.unwrap_or(0),
+                    form_json: form,
+                    result_json: result.unwrap_or_default(),
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let v = json!({
+                "extension": r.extension, "view": r.view, "title": r.title, "kind": r.kind,
+                "tree": serde_json::from_str::<Value>(&r.tree_json).unwrap_or(Value::Null),
+                "form": serde_json::from_str::<Value>(&r.form_json).unwrap_or(Value::Null),
+                "text": r.text,
+            });
+            out.ok(&v, || {
+                format!("# {} ({})\n{}", r.title, r.extension, r.text.trim_end())
+            });
+        }
+        ExtCmd::FlowViews { flow } => {
+            let r = c
+                .extension_views_for_flow(pb::ExtensionViewsForFlowRequest { flow_id: flow })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let v: Vec<Value> = r
+                .views
+                .iter()
+                .map(|v| {
+                    json!({"extension": v.extension, "view": v.view, "title": v.title,
+                           "description": v.description})
+                })
+                .collect();
+            out.ok(&json!(v), || {
+                r.views
+                    .iter()
+                    .map(|v| format!("{} {}  {}", v.extension, v.view, v.title))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             });
         }
     }

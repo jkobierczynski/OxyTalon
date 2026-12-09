@@ -29,6 +29,7 @@ use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 pub mod manifest;
 pub mod samples;
 pub use manifest::{MANIFEST_FILE, Manifest};
+pub use oxytalon_model::ui;
 /// A compiled component, as [`Host::compile`] returns it (cheap to clone).
 pub use wasmtime::component::Component;
 
@@ -44,6 +45,7 @@ pub use bindings::exports::oxytalon::extension::command;
 pub use bindings::exports::oxytalon::extension::passive_check;
 pub use bindings::exports::oxytalon::extension::payload_generator;
 pub use bindings::exports::oxytalon::extension::traffic_hook;
+pub use bindings::exports::oxytalon::extension::ui as ui_export;
 pub use bindings::oxytalon::extension::http_send::HttpResponse;
 pub use bindings::oxytalon::extension::log::Level;
 pub use bindings::oxytalon::extension::probe::ProbeResponse;
@@ -116,15 +118,17 @@ pub enum Export {
     Command,
     TrafficHook,
     ActiveRule,
+    Ui,
 }
 
 impl Export {
-    pub const ALL: [Export; 5] = [
+    pub const ALL: [Export; 6] = [
         Export::PassiveCheck,
         Export::PayloadGenerator,
         Export::Command,
         Export::TrafficHook,
         Export::ActiveRule,
+        Export::Ui,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -134,6 +138,7 @@ impl Export {
             Export::Command => "command",
             Export::TrafficHook => "traffic-hook",
             Export::ActiveRule => "active-rule",
+            Export::Ui => "ui",
         }
     }
 
@@ -529,6 +534,12 @@ impl Host {
             .then(|| active_rule::GuestIndices::new(&pre))
             .transpose()
             .map_err(bad_exports)?;
+        let ui_idx = shape
+            .exports
+            .contains(&Export::Ui)
+            .then(|| ui_export::GuestIndices::new(&pre))
+            .transpose()
+            .map_err(bad_exports)?;
         let instance = pre.instantiate(&mut store).map_err(|e| {
             ext_err(
                 ErrorCode::InvalidArgument,
@@ -555,8 +566,13 @@ impl Host {
             .map(|i| i.load(&mut store, &instance))
             .transpose()
             .map_err(bad_exports)?;
+        let ui = ui_idx
+            .map(|i| i.load(&mut store, &instance))
+            .transpose()
+            .map_err(bad_exports)?;
         Ok(Loaded {
             store,
+            ui,
             passive,
             payloads,
             commands,
@@ -577,6 +593,7 @@ pub struct Loaded {
     commands: Option<command::Guest>,
     hook: Option<traffic_hook::Guest>,
     rules: Option<active_rule::Guest>,
+    ui: Option<ui_export::Guest>,
     limits: Limits,
     /// Why the instance stopped being callable.
     faulted: Option<String>,
@@ -690,6 +707,26 @@ impl Loaded {
                 sends,
             }),
             Ok(result) => Ok(CommandOutput { result, sends }),
+            Err(e) => Err(self.fault(e)),
+        }
+    }
+
+    /// Render view `view` with `context` (JSON text). The outer error is
+    /// the host's (a fault, no `ui` export); the inner one is what the
+    /// extension reported. The tree is returned unchecked: see
+    /// [`ui::check`].
+    pub fn render(&mut self, view: &str, context: &str) -> Result<Result<String, String>, Error> {
+        let Some(g) = self.ui.clone() else {
+            return Err(Error::invalid("the extension has no views"));
+        };
+        self.prepare()?;
+        match g.call_render(&mut self.store, view, context) {
+            Ok(Ok(out)) if out.len() > self.limits.max_output => Ok(Err(format!(
+                "the view returned {} bytes; at most {} are taken",
+                out.len(),
+                self.limits.max_output
+            ))),
+            Ok(r) => Ok(r),
             Err(e) => Err(self.fault(e)),
         }
     }

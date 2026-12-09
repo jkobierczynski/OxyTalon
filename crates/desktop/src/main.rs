@@ -1,4 +1,4 @@
-//! `oxytalon-desktop [--project DIR | --remote URL [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder|sessions|websockets|imports|crawler|sequencer|comparer|collaborator|logger|organizer|workflows]`
+//! `oxytalon-desktop [--project DIR | --remote URL [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder|sessions|websockets|imports|crawler|sequencer|comparer|collaborator|logger|organizer|workflows|ext:ID/VIEW]`
 //!
 //! Opens DIR, or the remote project `ssh://[user@]host[:port]/path` (or
 //! `$OXYTALON_REMOTE`, `$OXYTALON_PROJECT`, or the most recent project),
@@ -18,24 +18,30 @@ fn main() -> eframe::Result {
         .or_else(|| env("OXYTALON_PROJECT").map(|p| Open::Local(PathBuf::from(p))));
     let mut remote_bin = None;
     let mut view = View::History;
+    let mut ext_view = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--project" | "-p" => open = args.next().map(|p| Open::Local(PathBuf::from(p))),
             "--remote" => open = args.next().map(|u| Open::Remote(u, None)),
             "--remote-bin" => remote_bin = args.next(),
-            "--view" => {
-                if let Some(v) = args.next().as_deref().and_then(View::parse) {
-                    view = v;
+            "--view" => match args.next() {
+                // An extension's tool view, by its registry id.
+                Some(v) if v.starts_with("ext:") => ext_view = Some(v),
+                Some(v) => {
+                    if let Some(v) = View::parse(&v) {
+                        view = v;
+                    }
                 }
-            }
+                None => {}
+            },
             "--version" | "-V" => {
                 println!("oxytalon-desktop {}", env!("OXYTALON_VERSION"));
                 return Ok(());
             }
             "--help" | "-h" => {
                 println!(
-                    "oxytalon-desktop [--version] [--project DIR | --remote ssh://[user@]host[:port]/path [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder|sessions|websockets|imports|crawler|sequencer|comparer|collaborator|logger|organizer|workflows]"
+                    "oxytalon-desktop [--version] [--project DIR | --remote ssh://[user@]host[:port]/path [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder|sessions|websockets|imports|crawler|sequencer|comparer|collaborator|logger|organizer|workflows|ext:ID/VIEW]"
                 );
                 return Ok(());
             }
@@ -59,7 +65,10 @@ fn main() -> eframe::Result {
                 (Some(Open::Remote(u, _)), Some(b)) => Some(Open::Remote(u, Some(b))),
                 (o, _) => o,
             };
-            let app = App::new(&cc.egui_ctx, open, view)?;
+            let mut app = App::new(&cc.egui_ctx, open, view)?;
+            if let Some(id) = ext_view {
+                app.show_extension_view(id);
+            }
             Ok(Box::new(app))
         }),
     )

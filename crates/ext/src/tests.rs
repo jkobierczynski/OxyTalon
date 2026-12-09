@@ -555,3 +555,90 @@ fn an_active_rule_probes_only_through_its_prober() {
     let m = Manifest::parse(&crate::samples::rule_manifest("errs")).unwrap();
     m.check_shape(x.shape()).unwrap();
 }
+
+#[test]
+fn a_view_renders_a_tree_the_host_checks() {
+    let h = host();
+    let mut x = load(&h, &crate::samples::view_sample(), &[]).unwrap();
+    let m = Manifest::parse(&crate::samples::view_manifest("echo", None)).unwrap();
+    m.check_shape(x.shape()).unwrap();
+    assert!(x.shape().exports.contains(&Export::Ui));
+    let ctx = r#"{"view":"main","form":{"q":"hello"}}"#;
+    let tree = x.render("main", ctx).unwrap().unwrap();
+    let node = crate::ui::check(&tree, &["echo"]).unwrap();
+    let mut seen = None;
+    crate::ui::walk(&node, &mut |n| {
+        if let crate::ui::Node::Button { params, .. } = n {
+            seen = params.clone();
+        }
+    });
+    assert_eq!(seen.unwrap()["ctx"]["form"]["q"], "hello");
+    assert_eq!(crate::ui::form_values(&node)["q"], "hi");
+    // The command the button names answers with its params.
+    let out = x.run_command("echo", r#"{"a":1}"#, None).unwrap();
+    assert_eq!(out.result.unwrap(), r#"{"a":1}"#);
+    // A tree naming an undeclared command is refused by the check.
+    let bad = x.render("broken", "{}").unwrap().unwrap();
+    assert!(
+        crate::ui::check(&bad, &["echo"])
+            .unwrap_err()
+            .message
+            .contains("does not declare")
+    );
+    // Without a ui export there is nothing to render.
+    let mut g = load(&h, &generator("(i32.const 32)"), &[]).unwrap();
+    assert!(g.render("main", "{}").is_err());
+}
+
+#[test]
+fn view_manifests_are_checked() {
+    let ok = crate::samples::view_manifest("echo", Some("path:/api*"));
+    let m = Manifest::parse(&ok).unwrap();
+    assert_eq!(m.views.len(), 3);
+    assert_eq!(m.view("flowtab").unwrap().kind, manifest::ViewKind::Message);
+    assert_eq!(
+        m.view("flowtab").unwrap().when.as_deref(),
+        Some("path:/api*")
+    );
+    let bad = [
+        // ui without views, views without ui.
+        ok.split("\n[[view]]").next().unwrap().to_string(),
+        ok.replace("\"command\", \"ui\"", "\"command\""),
+        ok.replace("name = \"main\"", "name = \"Main\""),
+        ok.replace("name = \"broken\"", "name = \"main\""),
+        ok.replace(
+            "kind = \"tool\"\ndescription",
+            "kind = \"window\"\ndescription",
+        ),
+        ok.replace("title = \"Echo\"", "title = \"\""),
+        ok.replace(
+            "kind = \"tool\"\ndescription = \"Echoes\"",
+            "kind = \"tool\"\nwhen = \"host:x\"",
+        ),
+        ok.replace("title = \"Broken\"", "title = \"B\"\nicon = \"x\""),
+    ];
+    for b in bad {
+        assert!(Manifest::parse(&b).is_err(), "{b}");
+    }
+}
+
+#[test]
+fn a_static_view_returns_its_tree() {
+    let tree = r#"{"type":"heading","text":"Fixed"}"#;
+    let mut x = load(&host(), &crate::samples::static_view(tree), &[]).unwrap();
+    assert_eq!(x.render("main", "{}").unwrap().unwrap(), tree);
+    if let Ok(dir) = std::env::var("OXYTALON_DUMP_VIEW") {
+        // Writes a demo bundle (for screenshots).
+        let demo = include_str!("demo_view.json");
+        std::fs::write(
+            format!("{dir}/demo.wat"),
+            crate::samples::static_view(demo.trim()),
+        )
+        .unwrap();
+        std::fs::write(
+            format!("{dir}/oxytalon-extension.toml"),
+            crate::samples::view_manifest("demo", None),
+        )
+        .unwrap();
+    }
+}

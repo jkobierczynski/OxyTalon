@@ -55,6 +55,17 @@ impl ApiError {
     }
 }
 
+/// A rendered extension view (or why it could not be), with the request
+/// it answers and the command run before it, if any.
+#[derive(Debug, Clone)]
+pub struct ExtViewReply {
+    /// The view's place in the app: `ext/view`, or `ext/view@flow`.
+    pub key: String,
+    pub request: pb::RenderExtensionViewRequest,
+    pub rendered: Result<pb::RenderExtensionViewReply, ApiError>,
+    pub ran: Option<pb::ExtensionCommandReply>,
+}
+
 impl From<Status> for ApiError {
     fn from(s: Status) -> Self {
         ApiError::from_status(&s)
@@ -683,6 +694,10 @@ pub enum Reply {
     ExtensionCommand(pb::ExtensionCommandReply),
     /// An extension's newest log lines.
     ExtensionLog(String, Vec<pb::ExtensionLogLine>),
+    /// An extension view rendered (after a button's command, when one ran).
+    ExtView(Box<ExtViewReply>),
+    /// The extension message views that apply to a flow.
+    ExtFlowViews(i64, Vec<pb::FlowExtensionView>),
     /// A workflow call's JSON reply (Workflows view).
     Workflow(WorkflowReply),
     /// Organizer items (request number, OrganizerItem list as JSON).
@@ -2210,6 +2225,72 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::ExtensionCommand(r))
+        });
+    }
+
+    /// Render an extension view, after running a button's command when
+    /// `run` names one (extension id, command, params). The command's
+    /// result goes into the render's context. Errors come back in the
+    /// reply, so the view shows them in place.
+    pub fn render_ext_view(
+        &self,
+        key: String,
+        mut req: pb::RenderExtensionViewRequest,
+        run: Option<(String, String)>,
+    ) {
+        self.call("RenderExtensionView", move |mut c| async move {
+            let mut ran = None;
+            if let Some((command, params)) = run {
+                let r = c
+                    .run_extension_command(pb::RunExtensionCommandRequest {
+                        id: req.id.clone(),
+                        command: command.clone(),
+                        params,
+                    })
+                    .await;
+                let result = match r {
+                    Ok(r) => {
+                        let r = r.into_inner();
+                        let output = serde_json::from_str::<serde_json::Value>(&r.output)
+                            .unwrap_or(serde_json::Value::String(r.output.clone()));
+                        let v = if r.error.is_empty() {
+                            serde_json::json!({"command": command, "ok": true, "output": output})
+                        } else {
+                            serde_json::json!({"command": command, "ok": false, "error": r.error})
+                        };
+                        ran = Some(r);
+                        v
+                    }
+                    Err(e) => {
+                        let e = ApiError::from_status(&e);
+                        serde_json::json!({"command": command, "ok": false,
+                                           "error": e.to_string(), "code": e.code})
+                    }
+                };
+                req.result_json = result.to_string();
+            }
+            let rendered = c
+                .render_extension_view(req.clone())
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| ApiError::from_status(&e));
+            Ok(Reply::ExtView(Box::new(ExtViewReply {
+                key,
+                request: req,
+                rendered,
+                ran,
+            })))
+        });
+    }
+
+    /// The extension message views that apply to flow `id`.
+    pub fn ext_flow_views(&self, id: i64) {
+        self.call("ExtensionViewsForFlow", move |mut c| async move {
+            let r = c
+                .extension_views_for_flow(pb::ExtensionViewsForFlowRequest { flow_id: id })
+                .await?
+                .into_inner();
+            Ok(Reply::ExtFlowViews(id, r.views))
         });
     }
 

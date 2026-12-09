@@ -1963,6 +1963,15 @@ async fn an_agent_calls_extension_commands_as_tools() {
             .unwrap();
         engine.set_extension_enabled(&person, id, true).unwrap();
     }
+    engine
+        .install_extension(
+            &person,
+            &oxytalon_ext::samples::view_manifest("echo", None),
+            oxytalon_ext::samples::view_sample().into_bytes(),
+            true,
+        )
+        .unwrap();
+    engine.set_extension_enabled(&person, "echo", true).unwrap();
     serve(engine.clone(), &p).await;
     let d = dir.path().to_path_buf();
     let url = format!("http://127.0.0.1:{port}");
@@ -1992,7 +2001,17 @@ async fn an_agent_calls_extension_commands_as_tools() {
             assert_eq!(r["ok"], false, "{r}");
             assert_eq!(r["error"], "send refused", "{r}");
             let x = m.ok("extensions_list", json!({}));
-            assert_eq!(x["extensions"][0]["commands"][0]["risk"], "send", "{x}");
+            assert_eq!(x["extensions"][1]["commands"][0]["risk"], "send", "{x}");
+            assert_eq!(x["extensions"][0]["views"][0]["name"], "main", "{x}");
+
+            // Views render as text, a read an agent may do.
+            let v = m.ok(
+                "extension_view",
+                json!({ "id": "echo", "view": "main", "form": { "q": "typed" } }),
+            );
+            assert_eq!(v["title"], "Echo", "{v}");
+            let text = v["text"].as_str().unwrap();
+            assert!(text.contains("<Run> runs echo") && text.contains("typed"), "{text}");
 
             let id = m.request(
                 "tools/call",
