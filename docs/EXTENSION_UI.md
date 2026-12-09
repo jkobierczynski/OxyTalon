@@ -119,12 +119,26 @@ The action id is `ext:<extension>/<name>`. Triggering it runs the command throug
 
 The command reads what it needs from those params (it can fetch a flow's bytes by sending nothing, or raise nothing and just return a report). The command's output is shown to the person; it is text, since a command raises no findings of its own.
 
+## Decoder transforms
+
+An extension can add a transform step to the Decoder, alongside the built-in base64/url/jwt/… ops, backed by one of its commands. Declare each in a `[[transform]]` table (the manifest must provide `command`):
+
+```toml
+[[transform]]
+name = "jwt-decode"        # lowercase letters, digits, '-'
+title = "JWT decode"       # the step's label in the Decoder menu
+command = "decode"         # a [[command]] name
+description = "Decode the JWT in this step's input"
+```
+
+The transform id is `ext:<extension>/<name>`. In the desktop Decoder it shows under a **Transform ▾** menu; adding it inserts a step that runs the command through the daemon on the step's input, so its output feeds the next step like any built-in op. Bytes cross as base64: the command receives `{"input": "<base64 of the step's input bytes>"}` and returns `{"output": "<base64>"}` (bytes) or `{"text": "<utf-8>"}`. The run is audited as `extension.command` like any command. The pure `oxytalon-codec` crate and the `oxytalon decode` CLI stay fully offline — only the daemon-connected Decoder view offers extension transforms.
+
 ## Clients
 
-- Desktop: tool views are tabs, message views are tabs on the History flow detail, finding views are tabs on the Findings detail, and settings views are collapsing panels in the extension's row of the Project → Extensions section, each with **Refresh** and the last command's outcome above the tree. Start on a tool view with `oxytalon-desktop --view ext:<id>/<view>`. Context actions appear on the right-click menu of a flow (History) or a site-map node, and as buttons on the Findings detail; the command's result shows in a modal.
-- CLI: `oxytalon ext view ID VIEW [--flow N | --finding N] [--form JSON] [--result JSON]` prints the tree as text, or the tree, form and text as JSON when stdout is not a terminal. `oxytalon ext flow-views FLOW` and `oxytalon ext finding-views FINDING` list the message and finding views that apply. `oxytalon ext show ID` lists the extension's actions; trigger one with `oxytalon ext run ID COMMAND --params '{"flows": [N]}'`.
-- MCP: `extension_view` (read-only, `flow` or `finding`) returns the text and the form values. `extensions_list` lists each extension's views and actions; run an action with `extension_command` (or the per-command `ext_<id>_<command>` tool) passing the target in the params.
-- API: `RenderExtensionView`, `ExtensionViewsForFlow` and `ExtensionViewsForFinding`. `ExtensionInfo.views` and `ExtensionInfo.actions` list the views and actions; the extension module's `ModuleInfo.actions` carry each action's command for the menus.
+- Desktop: tool views are tabs, message views are tabs on the History flow detail, finding views are tabs on the Findings detail, and settings views are collapsing panels in the extension's row of the Project → Extensions section, each with **Refresh** and the last command's outcome above the tree. Start on a tool view with `oxytalon-desktop --view ext:<id>/<view>`. Context actions appear on the right-click menu of a flow (History) or a site-map node, and as buttons on the Findings detail; the command's result shows in a modal. Decoder transforms appear under the Decoder's **Transform ▾** menu.
+- CLI: `oxytalon ext view ID VIEW [--flow N | --finding N] [--form JSON] [--result JSON]` prints the tree as text, or the tree, form and text as JSON when stdout is not a terminal. `oxytalon ext flow-views FLOW` and `oxytalon ext finding-views FINDING` list the message and finding views that apply. `oxytalon ext show ID` lists the extension's actions and transforms; trigger one with `oxytalon ext run ID COMMAND --params '{"flows": [N]}'`.
+- MCP: `extension_view` (read-only, `flow` or `finding`) returns the text and the form values. `extensions_list` lists each extension's views, actions and transforms; run an action or transform with `extension_command` (or the per-command `ext_<id>_<command>` tool) passing the target or `{"input": "<base64>"}` in the params.
+- API: `RenderExtensionView`, `ExtensionViewsForFlow` and `ExtensionViewsForFinding`. `ExtensionInfo.views`, `ExtensionInfo.actions` and `ExtensionInfo.transforms` list the views, actions and transforms; the extension module's `ModuleInfo.actions` carry each action's command for the menus.
 
 ## Not offered
 

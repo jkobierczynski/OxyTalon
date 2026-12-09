@@ -1240,6 +1240,7 @@ impl App {
             Reply::Extensions(l) => self.extensions.set(l),
             Reply::ExtensionCommand(r) => self.extensions.set_run(r),
             Reply::ExtAction(r) => self.ext_action = Some(r),
+            Reply::DecoderTransform(seq, result) => self.decoder.on_transform(seq, result),
             Reply::ExtView(r) => self.ext_views.on_reply(*r),
             Reply::ExtFlowViews(id, v) => self.ext_views.flow_views = Some((id, v)),
             Reply::ExtFindingViews(id, v) => self.ext_views.finding_views = Some((id, v)),

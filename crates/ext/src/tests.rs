@@ -689,6 +689,36 @@ fn action_tables_are_checked() {
 }
 
 #[test]
+fn transform_tables_are_checked() {
+    let ok = crate::samples::view_manifest("echo", None);
+    let m = Manifest::parse(&ok).unwrap();
+    assert_eq!(m.transforms.len(), 1);
+    let t = m.transform("echo-bytes").unwrap();
+    assert_eq!(t.command, "echo");
+    assert_eq!(t.title, "Echo bytes");
+    let bad = [
+        // Names a command the manifest does not declare.
+        ok.replace(
+            "name = \"echo-bytes\"\ntitle = \"Echo bytes\"\ncommand = \"echo\"",
+            "name = \"echo-bytes\"\ntitle = \"Echo bytes\"\ncommand = \"nope\"",
+        ),
+        // A name that is not a slug.
+        ok.replace("name = \"echo-bytes\"", "name = \"Echo\""),
+        // A missing title.
+        ok.replace("title = \"Echo bytes\"", "title = \"\""),
+    ];
+    for b in &bad {
+        assert!(Manifest::parse(b).is_err(), "{b}");
+    }
+    // Transforms without `command` in provides are refused.
+    let no_cmd = "id = \"xx\"\nname = \"X\"\nversion = \"1\"\napi = \"0.1\"\ncomponent = \"x.wasm\"\n\
+         provides = [\"passive-check\"]\n\
+         \n[[transform]]\nname = \"t\"\ntitle = \"T\"\ncommand = \"c\"\n";
+    let e = Manifest::parse(no_cmd).unwrap_err();
+    assert!(e.message.contains("provide command"), "{}", e.message);
+}
+
+#[test]
 fn a_static_view_returns_its_tree() {
     let tree = r#"{"type":"heading","text":"Fixed"}"#;
     let mut x = load(&host(), &crate::samples::static_view(tree), &[]).unwrap();

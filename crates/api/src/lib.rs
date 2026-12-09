@@ -2170,6 +2170,7 @@ impl OxyTalon for Service {
                 hook_suspended: None,
                 views: Vec::new(),
                 actions: Vec::new(),
+                transforms: Vec::new(),
                 loaded: false,
                 fault: None,
                 stored: x,
