@@ -1433,6 +1433,19 @@ message ExtensionInfo {
   repeated ExtensionViewInfo views = 19;
   // Its context actions ([[action]] tables).
   repeated ExtensionActionInfo actions = 20;
+  // Its Decoder transforms ([[transform]] tables).
+  repeated ExtensionTransformInfo transforms = 21;
+}
+// An extension's Decoder transform: a byte-to-byte step the Decoder can
+// offer, backed by one of the extension's commands.
+message ExtensionTransformInfo {
+  string name = 1;
+  // ext:<extension>/<name>.
+  string transform_id = 2;
+  string title = 3;
+  string description = 4;
+  // The command ([[command]] name) it runs.
+  string command = 5;
 }
 // An extension's context action: a menu entry on a flow, a finding or a
 // site-map node that runs one of the extension's commands.

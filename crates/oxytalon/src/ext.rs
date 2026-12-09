@@ -122,6 +122,10 @@ pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
             "name": a.name, "action_id": a.action_id, "title": a.title,
             "description": a.description, "command": a.command, "target": a.target,
         })).collect::<Vec<_>>(),
+        "transforms": x.transforms.iter().map(|t| json!({
+            "name": t.name, "transform_id": t.transform_id, "title": t.title,
+            "description": t.description, "command": t.command,
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -160,6 +164,19 @@ fn line(x: &pb::ExtensionInfo) -> String {
         + &rules_line(x)
         + &views_line(x)
         + &actions_line(x)
+        + &transforms_line(x)
+}
+
+fn transforms_line(x: &pb::ExtensionInfo) -> String {
+    if x.transforms.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = x
+        .transforms
+        .iter()
+        .map(|t| format!("{} (-> {})", t.name, t.command))
+        .collect();
+    format!("; transforms: {}", list.join(", "))
 }
 
 fn views_line(x: &pb::ExtensionInfo) -> String {

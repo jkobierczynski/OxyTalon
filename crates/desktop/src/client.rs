@@ -79,6 +79,29 @@ impl std::fmt::Display for ApiError {
 }
 
 /// `FailedPrecondition` -> `failed_precondition`.
+/// Read a Decoder transform's output from its command reply: the error if
+/// it failed, else the bytes from `{"output": "<base64>"}` or
+/// `{"text": "<utf-8>"}` in the command's JSON output.
+fn decoder_transform_output(r: &pb::ExtensionCommandReply) -> Result<Vec<u8>, String> {
+    if !r.error.is_empty() {
+        return Err(r.error.clone());
+    }
+    let v: serde_json::Value = serde_json::from_str(&r.output)
+        .map_err(|e| format!("the command's output is not JSON: {e}"))?;
+    if let Some(b64) = v.get("output").and_then(|x| x.as_str()) {
+        return oxytalon_codec::run(
+            oxytalon_codec::Op::decode(oxytalon_codec::Codec::Base64),
+            b64.as_bytes(),
+        )
+        .map(|o| o.bytes)
+        .map_err(|e| format!("the command's \"output\" is not valid base64: {e}"));
+    }
+    if let Some(text) = v.get("text").and_then(|x| x.as_str()) {
+        return Ok(text.as_bytes().to_vec());
+    }
+    Err("the command returned neither \"output\" (base64) nor \"text\"".into())
+}
+
 fn snake(s: &str) -> String {
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -694,6 +717,9 @@ pub enum Reply {
     ExtensionCommand(pb::ExtensionCommandReply),
     /// A context action's command run (shown in a modal).
     ExtAction(pb::ExtensionCommandReply),
+    /// A Decoder transform step's result: its run seq and the output bytes
+    /// (or an error), for `DecoderUi::on_transform`.
+    DecoderTransform(u64, Result<Vec<u8>, String>),
     /// An extension's newest log lines.
     ExtensionLog(String, Vec<pb::ExtensionLogLine>),
     /// An extension view rendered (after a button's command, when one ran).
@@ -2231,6 +2257,25 @@ impl Backend {
         });
     }
 
+    /// Run a Decoder transform step: the extension command `command` with
+    /// `params` ({"input": "<base64>"}). The reply carries the step's `seq`
+    /// and the decoded output bytes, or the error. Output is read from the
+    /// command's JSON: `{"output": "<base64>"}` or `{"text": "<utf-8>"}`.
+    pub fn run_decoder_transform(&self, seq: u64, id: String, command: String, params: String) {
+        self.call("RunExtensionCommand", move |mut c| async move {
+            let r = c
+                .run_extension_command(pb::RunExtensionCommandRequest {
+                    id,
+                    command,
+                    params,
+                })
+                .await?
+                .into_inner();
+            let result = decoder_transform_output(&r);
+            Ok(Reply::DecoderTransform(seq, result))
+        });
+    }
+
     /// Run an extension's context action (a command on a target), its result
     /// shown in a modal rather than the Extensions section.
     pub fn run_ext_action(&self, id: String, command: String, params: String) {
@@ -3151,6 +3196,34 @@ pub fn read_bundle(dir: &std::path::Path) -> Result<(String, Vec<u8>), ApiError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoder_transform_output_reads_base64_text_and_errors() {
+        let reply = |output: &str, error: &str| pb::ExtensionCommandReply {
+            output: output.into(),
+            error: error.into(),
+            ..Default::default()
+        };
+        // base64 "output" is decoded to bytes.
+        assert_eq!(
+            decoder_transform_output(&reply(r#"{"output":"aGVsbG8="}"#, "")).unwrap(),
+            b"hello"
+        );
+        // "text" is taken as UTF-8 bytes.
+        assert_eq!(
+            decoder_transform_output(&reply(r#"{"text":"hi"}"#, "")).unwrap(),
+            b"hi"
+        );
+        // A reported error wins.
+        assert_eq!(
+            decoder_transform_output(&reply(r#"{"output":"aGk="}"#, "boom")),
+            Err("boom".into())
+        );
+        // Neither key, bad base64, and non-JSON are errors.
+        assert!(decoder_transform_output(&reply(r#"{"other":1}"#, "")).is_err());
+        assert!(decoder_transform_output(&reply(r#"{"output":"!!!"}"#, "")).is_err());
+        assert!(decoder_transform_output(&reply("not json", "")).is_err());
+    }
 
     #[test]
     fn error_codes() {

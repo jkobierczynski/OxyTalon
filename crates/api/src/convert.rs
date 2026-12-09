@@ -2440,6 +2440,17 @@ pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::Exten
                 target: a.target.as_str().into(),
             })
             .collect(),
+        transforms: x
+            .transforms
+            .into_iter()
+            .map(|t| pb::ExtensionTransformInfo {
+                transform_id: oxytalon_core::ext_views::view_id(&x.stored.id, &t.name),
+                name: t.name,
+                title: t.title,
+                description: t.description,
+                command: t.command,
+            })
+            .collect(),
     }
 }
 

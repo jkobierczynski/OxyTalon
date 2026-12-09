@@ -98,6 +98,8 @@ pub struct ExtensionView {
     pub views: Vec<oxytalon_ext::manifest::ViewDef>,
     /// Its context actions (`[[action]]` tables).
     pub actions: Vec<oxytalon_ext::manifest::ActionDef>,
+    /// Its Decoder transforms (`[[transform]]` tables).
+    pub transforms: Vec<oxytalon_ext::manifest::TransformDef>,
 }
 
 /// Services backed by the extensions' store connection.
@@ -215,9 +217,19 @@ impl Engine {
             }
             None => (false, failed),
         };
-        let (provides, commands, hook, rules, views, actions) =
+        let (provides, commands, hook, rules, views, actions, transforms) =
             Manifest::parse_value(&stored.manifest)
-                .map(|m| (m.provides, m.commands, m.hook, m.rules, m.views, m.actions))
+                .map(|m| {
+                    (
+                        m.provides,
+                        m.commands,
+                        m.hook,
+                        m.rules,
+                        m.views,
+                        m.actions,
+                        m.transforms,
+                    )
+                })
                 .unwrap_or_default();
         ExtensionView {
             missing_grants: stored.missing_grants(),
@@ -231,6 +243,7 @@ impl Engine {
             hook_suspended,
             views,
             actions,
+            transforms,
         }
     }
 

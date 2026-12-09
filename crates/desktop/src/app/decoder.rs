@@ -49,13 +49,47 @@ impl Source {
     }
 }
 
+/// What a step does: a built-in codec op (run locally, synchronously) or an
+/// extension transform (run by the daemon through the extension's command).
+enum StepKind {
+    Op(Op),
+    /// `ext` is the extension id, `command` the command it runs, `title`
+    /// the Decoder menu label.
+    Ext {
+        ext: String,
+        command: String,
+        title: String,
+    },
+}
+
+/// One byte-to-byte transform a loaded extension offers the Decoder.
+#[derive(Clone)]
+pub struct ExtTransform {
+    pub ext: String,
+    pub command: String,
+    pub title: String,
+}
+
+/// An extension transform step waiting for the daemon to run it.
+pub struct Pending {
+    pub seq: u64,
+    pub ext: String,
+    pub command: String,
+    pub input: Vec<u8>,
+}
+
 struct Step {
-    op: Op,
+    kind: StepKind,
     /// Why Smart decode chose this step.
     guessed: Option<String>,
     /// Notes, or why the step failed.
     result: Result<Vec<String>, String>,
     view: ByteEditor,
+    /// An extension step waiting on the daemon.
+    busy: bool,
+    /// The run this step's output belongs to (an extension step); a later
+    /// reply with a different seq is stale and ignored.
+    seq: u64,
 }
 
 pub struct DecoderUi {
@@ -65,6 +99,10 @@ pub struct DecoderUi {
     message: Option<String>,
     /// Bytes to write back into the source, for the app to apply.
     write_back: Option<(Source, Range<usize>, Vec<u8>)>,
+    /// Monotonic run counter for extension steps.
+    next_seq: u64,
+    /// Extension steps to fire, drained by the app each frame.
+    pending: Vec<Pending>,
 }
 
 impl Default for DecoderUi {
@@ -77,6 +115,8 @@ impl Default for DecoderUi {
             source: None,
             message: None,
             write_back: None,
+            next_seq: 0,
+            pending: Vec::new(),
         }
     }
 }
@@ -105,8 +145,16 @@ impl DecoderUi {
             .map_or(self.input.bytes(), |s| s.view.bytes())
     }
 
+    /// The built-in codec ops among the steps (extension steps are left
+    /// out).
     pub fn ops(&self) -> Vec<Op> {
-        self.steps.iter().map(|s| s.op).collect()
+        self.steps
+            .iter()
+            .filter_map(|s| match &s.kind {
+                StepKind::Op(op) => Some(*op),
+                StepKind::Ext { .. } => None,
+            })
+            .collect()
     }
 
     /// The first failing step and why.
@@ -118,16 +166,34 @@ impl DecoderUi {
     }
 
     pub fn push(&mut self, op: Op, guessed: Option<String>) -> bool {
+        self.push_kind(StepKind::Op(op), guessed)
+    }
+
+    /// Add an extension transform step.
+    pub fn push_ext(&mut self, ext: String, command: String, title: String) -> bool {
+        self.push_kind(
+            StepKind::Ext {
+                ext,
+                command,
+                title,
+            },
+            None,
+        )
+    }
+
+    fn push_kind(&mut self, kind: StepKind, guessed: Option<String>) -> bool {
         if self.steps.len() >= MAX_STEPS {
             self.message = Some(format!("at most {MAX_STEPS} steps"));
             return false;
         }
         let i = self.steps.len();
         self.steps.push(Step {
-            op,
+            kind,
             guessed,
             result: Ok(Vec::new()),
             view: ByteEditor::new(SALTS[i], true),
+            busy: false,
+            seq: 0,
         });
         self.recompute(i);
         true
@@ -171,29 +237,84 @@ impl DecoderUi {
         self.message = None;
     }
 
-    /// Run steps `from..` again on their inputs.
+    /// Run steps `from..` again on their inputs. Built-in ops run here and
+    /// now; an extension step is queued in `pending` (the app fires it
+    /// against the daemon) and the steps after it wait for its reply, so
+    /// the chain stops at the first extension step and resumes in
+    /// [`DecoderUi::on_transform`].
     fn recompute(&mut self, from: usize) {
+        let mut fire: Option<Pending> = None;
         for i in from..self.steps.len() {
             let (before, rest) = self.steps.split_at_mut(i);
             let step = &mut rest[0];
-            let failed_before = before.last().is_some_and(|p| p.result.is_err());
+            let failed_before = before.last().is_some_and(|p| p.result.is_err() || p.busy);
             if failed_before {
+                step.busy = false;
                 step.result = Err("an earlier step failed".into());
                 step.view.set(Vec::new());
                 continue;
             }
             let src = before.last().map_or(self.input.bytes(), |p| p.view.bytes());
-            match oxytalon_codec::run(step.op, src) {
-                Ok(o) => {
-                    step.result = Ok(o.notes);
-                    step.view.set(o.bytes);
-                }
-                Err(e) => {
-                    step.result = Err(error_text(&e));
-                    step.view.set(Vec::new());
+            match &step.kind {
+                StepKind::Op(op) => match oxytalon_codec::run(*op, src) {
+                    Ok(o) => {
+                        step.busy = false;
+                        step.result = Ok(o.notes);
+                        step.view.set(o.bytes);
+                    }
+                    Err(e) => {
+                        step.busy = false;
+                        step.result = Err(error_text(&e));
+                        step.view.set(Vec::new());
+                    }
+                },
+                StepKind::Ext { ext, command, .. } => {
+                    self.next_seq += 1;
+                    let seq = self.next_seq;
+                    step.seq = seq;
+                    step.busy = true;
+                    step.result = Ok(vec!["running…".into()]);
+                    fire = Some(Pending {
+                        seq,
+                        ext: ext.clone(),
+                        command: command.clone(),
+                        input: src.to_vec(),
+                    });
+                    // The steps after it wait for the reply.
+                    break;
                 }
             }
         }
+        if let Some(p) = fire {
+            self.pending.push(p);
+        }
+    }
+
+    /// Drain the extension steps the app should run against the daemon.
+    pub fn take_pending(&mut self) -> Vec<Pending> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Apply an extension transform's result (or error) to the step with
+    /// this run `seq`, then recompute the steps after it. A stale reply
+    /// (the step changed since) is ignored.
+    pub fn on_transform(&mut self, seq: u64, result: Result<Vec<u8>, String>) {
+        let Some(i) = self.steps.iter().position(|s| s.busy && s.seq == seq) else {
+            return;
+        };
+        let step = &mut self.steps[i];
+        step.busy = false;
+        match result {
+            Ok(bytes) => {
+                step.result = Ok(Vec::new());
+                step.view.set(bytes);
+            }
+            Err(e) => {
+                step.result = Err(e);
+                step.view.set(Vec::new());
+            }
+        }
+        self.recompute(i + 1);
     }
 
     fn remove(&mut self, i: usize) {
@@ -305,15 +426,41 @@ impl App {
     }
 
     pub(super) fn decoder_view(&mut self, ui: &mut egui::Ui) {
+        // The transforms loaded extensions offer; read before borrowing the
+        // decoder. Fetch the extension list once if the Project view hasn't.
+        if self.extensions.list().is_none() && self.conn == crate::client::ConnState::Connected {
+            self.extensions.mark_listing();
+            self.backend.list_extensions();
+        }
+        let transforms = self.extensions.transforms();
         let d = &mut self.decoder;
         ui.horizontal_wrapped(|ui| {
             let mut add = None;
+            let mut add_ext: Option<ExtTransform> = None;
             ui.menu_button("Decode ▾", |ui| add = op_menu(ui, Dir::Decode, false));
             ui.menu_button("Encode ▾", |ui| add = op_menu(ui, Dir::Encode, false));
             ui.menu_button("Hash ▾", |ui| add = op_menu(ui, Dir::Encode, true));
+            if !transforms.is_empty() {
+                ui.menu_button("Transform ▾", |ui| {
+                    for t in &transforms {
+                        if ui
+                            .button(&t.title)
+                            .on_hover_text(format!("extension {}", t.ext))
+                            .clicked()
+                        {
+                            add_ext = Some(t.clone());
+                            ui.close();
+                        }
+                    }
+                });
+            }
             if let Some(op) = add {
                 d.message = None;
                 d.push(op, None);
+            }
+            if let Some(t) = add_ext {
+                d.message = None;
+                d.push_ext(t.ext, t.command, t.title);
             }
             ui.separator();
             if ui
@@ -387,22 +534,34 @@ impl App {
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
                         ui.strong(format!("{}.", i + 1));
-                        egui::ComboBox::from_id_salt(("decoder-op", i))
-                            .selected_text(step.op.label())
-                            .show_ui(ui, |ui| {
-                                for dir in [Dir::Decode, Dir::Encode] {
-                                    for c in Codec::for_dir(dir) {
-                                        let op = Op { dir, codec: c };
-                                        if ui
-                                            .selectable_label(step.op == op, op.label())
-                                            .on_hover_text(c.describe())
-                                            .clicked()
-                                        {
-                                            set_op = Some((i, op));
+                        match &step.kind {
+                            StepKind::Op(op) => {
+                                let cur = *op;
+                                egui::ComboBox::from_id_salt(("decoder-op", i))
+                                    .selected_text(cur.label())
+                                    .show_ui(ui, |ui| {
+                                        for dir in [Dir::Decode, Dir::Encode] {
+                                            for c in Codec::for_dir(dir) {
+                                                let op = Op { dir, codec: c };
+                                                if ui
+                                                    .selectable_label(cur == op, op.label())
+                                                    .on_hover_text(c.describe())
+                                                    .clicked()
+                                                {
+                                                    set_op = Some((i, op));
+                                                }
+                                            }
                                         }
-                                    }
-                                }
-                            });
+                                    });
+                            }
+                            StepKind::Ext { title, ext, .. } => {
+                                ui.label(RichText::new(title).strong())
+                                    .on_hover_text(format!("extension {ext}"));
+                            }
+                        }
+                        if step.busy {
+                            ui.spinner();
+                        }
                         if let Some(g) = &step.guessed {
                             ui.label(RichText::new(format!("guessed: {g}")).weak());
                         }
@@ -458,7 +617,7 @@ impl App {
                     }
                 }
                 if let Some((i, op)) = set_op {
-                    d.steps[i].op = op;
+                    d.steps[i].kind = StepKind::Op(op);
                     d.steps[i].guessed = None;
                     d.recompute(i);
                 }
@@ -485,6 +644,16 @@ impl App {
             });
         if changed {
             d.recompute(0);
+        }
+        // Fire any extension transform steps whose input is ready. Bytes go
+        // to the command as base64 under "input".
+        for p in self.decoder.take_pending() {
+            let input_b64 = oxytalon_codec::run(Op::encode(Codec::Base64), &p.input)
+                .map(|o| String::from_utf8_lossy(&o.bytes).into_owned())
+                .unwrap_or_default();
+            let params = serde_json::json!({ "input": input_b64 }).to_string();
+            self.backend
+                .run_decoder_transform(p.seq, p.ext, p.command, params);
         }
     }
 }
@@ -518,5 +687,42 @@ mod tests {
         assert_eq!(d.output(), b"000102ff");
         // Hex of binary bytes is not guessed as anything more readable.
         assert!(!d.smart());
+    }
+
+    #[test]
+    fn an_extension_step_queues_runs_async_and_feeds_the_chain() {
+        let mut d = DecoderUi::default();
+        d.load(b"hello".to_vec(), None);
+        // Adding an extension step queues a run with the step's input; its
+        // output is not known yet (the daemon hasn't answered).
+        assert!(d.push_ext("x".into(), "up".into(), "Upper".into()));
+        let p = d.take_pending();
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].input, b"hello");
+        assert!(d.take_pending().is_empty());
+        let seq = p[0].seq;
+
+        // A downstream op added while the step is still busy does not run.
+        assert!(d.push(Op::encode(Codec::Hex), None));
+        assert!(d.error().is_some());
+
+        // The reply fills the step and the chain resumes through the op.
+        d.on_transform(seq, Ok(b"HELLO".to_vec()));
+        assert_eq!(d.output(), b"48454c4c4f");
+        assert!(d.error().is_none());
+
+        // A stale reply (old seq) is ignored.
+        d.on_transform(seq, Ok(b"nope".to_vec()));
+        assert_eq!(d.output(), b"48454c4c4f");
+
+        // An error from the command is shown on its step; downstream waits.
+        d.load(b"again".to_vec(), None);
+        let p = d.take_pending();
+        assert_eq!(p.len(), 1);
+        d.on_transform(p[0].seq, Err("boom".into()));
+        assert_eq!(
+            d.error().map(|e| (e.0, e.1.to_string())),
+            Some((0, "boom".into()))
+        );
     }
 }

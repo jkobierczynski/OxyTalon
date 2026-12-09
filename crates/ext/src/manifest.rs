@@ -51,6 +51,11 @@ pub struct Manifest {
     /// `command` in `provides`.
     #[serde(default, rename = "action", skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionDef>,
+    /// Its Decoder transforms (`[[transform]]` tables): a byte-to-byte step
+    /// the Decoder can offer, backed by one of its commands. Needs
+    /// `command` in `provides`.
+    #[serde(default, rename = "transform", skip_serializing_if = "Vec::is_empty")]
+    pub transforms: Vec<TransformDef>,
 }
 
 /// Most views one extension may declare.
@@ -148,6 +153,26 @@ pub struct ActionDef {
     /// The command (a `[[command]]` name) this action runs.
     pub command: String,
     pub target: ActionTarget,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Most Decoder transforms one extension may declare.
+pub const MAX_TRANSFORMS: usize = 16;
+
+/// One Decoder transform (`[[transform]]`). Its id is
+/// `ext:<extension>/<name>`. The Decoder runs it by calling the named
+/// command with `{"input": "<base64 of the step's input bytes>"}`; the
+/// command returns `{"output": "<base64>"}` (bytes) or `{"text": "<utf-8>"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransformDef {
+    /// Lowercase letters, digits and `-`, 1 to 40 characters.
+    pub name: String,
+    /// The step's label in the Decoder menu.
+    pub title: String,
+    /// The command (a `[[command]]` name) this transform runs.
+    pub command: String,
     #[serde(default)]
     pub description: String,
 }
@@ -354,7 +379,73 @@ impl Manifest {
         self.validate_rules()?;
         self.validate_views()?;
         self.validate_commands()?;
-        self.validate_actions()
+        self.validate_actions()?;
+        self.validate_transforms()
+    }
+
+    fn validate_transforms(&self) -> Result<(), Error> {
+        if self.transforms.is_empty() {
+            return Ok(());
+        }
+        if !self.provides().contains(&Export::Command) {
+            return Err(Error::invalid(
+                "Decoder transforms ([[transform]]) run commands, so the manifest must provide command",
+            ));
+        }
+        if self.transforms.len() > MAX_TRANSFORMS {
+            return Err(Error::invalid(format!(
+                "at most {MAX_TRANSFORMS} transforms"
+            )));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for t in &self.transforms {
+            let ok = (1..=40).contains(&t.name.len())
+                && t.name.starts_with(|ch: char| ch.is_ascii_lowercase())
+                && t.name
+                    .chars()
+                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-');
+            if !ok {
+                return Err(Error::invalid(format!(
+                    "transform name {:?}: 1 to 40 lowercase letters, digits and '-', starting with a letter",
+                    t.name
+                )));
+            }
+            if !seen.insert(t.name.as_str()) {
+                return Err(Error::invalid(format!(
+                    "transform {:?} is named twice",
+                    t.name
+                )));
+            }
+            for (what, text, max) in [
+                ("title", &t.title, 60),
+                ("description", &t.description, 1000),
+            ] {
+                if text.chars().count() > max || text.chars().any(char::is_control) {
+                    return Err(Error::invalid(format!(
+                        "transform {}: {what} at most {max} characters, no control characters",
+                        t.name
+                    )));
+                }
+            }
+            if t.title.trim().is_empty() {
+                return Err(Error::invalid(format!(
+                    "transform {}: title is required",
+                    t.name
+                )));
+            }
+            if self.command(&t.command).is_none() {
+                return Err(Error::invalid(format!(
+                    "transform {}: names command {:?}, which the manifest does not declare",
+                    t.name, t.command
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The Decoder transform named `name`.
+    pub fn transform(&self, name: &str) -> Option<&TransformDef> {
+        self.transforms.iter().find(|t| t.name == name)
     }
 
     fn validate_actions(&self) -> Result<(), Error> {

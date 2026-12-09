@@ -37,6 +37,33 @@ impl ExtensionsUi {
         self.list = Some(list);
     }
 
+    /// The installed extensions, once listed.
+    pub fn list(&self) -> Option<&[pb::ExtensionInfo]> {
+        self.list.as_deref()
+    }
+
+    /// Mark the list as being fetched (so it is fetched once per connection).
+    pub fn mark_listing(&mut self) {
+        self.list = Some(Vec::new());
+    }
+
+    /// The Decoder transforms the loaded extensions offer.
+    pub fn transforms(&self) -> Vec<super::decoder::ExtTransform> {
+        self.list
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| e.loaded)
+            .flat_map(|e| {
+                e.transforms.iter().map(|t| super::decoder::ExtTransform {
+                    ext: e.id.clone(),
+                    command: t.command.clone(),
+                    title: t.title.clone(),
+                })
+            })
+            .collect()
+    }
+
     pub fn set_run(&mut self, r: pb::ExtensionCommandReply) {
         self.run = Some(r);
     }

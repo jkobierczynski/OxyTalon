@@ -1542,6 +1542,13 @@ fn extensions_through_the_client_layer() {
         (flow.command.as_str(), flow.target.as_str()),
         ("echo", "flows")
     );
+    // Its Decoder transforms surface with their command.
+    assert_eq!(x.transforms.len(), 1);
+    let t = &x.transforms[0];
+    assert_eq!(
+        (t.name.as_str(), t.transform_id.as_str(), t.command.as_str()),
+        ("echo-bytes", "ext:echo/echo-bytes", "echo")
+    );
     h.backend.set_extension_enabled("echo".into(), true);
     list(&mut h, "view extension enabled");
     // The module list carries the action so menus can offer it.

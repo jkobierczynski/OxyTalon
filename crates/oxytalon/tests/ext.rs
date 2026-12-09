@@ -316,6 +316,11 @@ fn extension_views_from_the_cli() {
     assert_eq!(flow["action_id"], "ext:echo/on-flow", "{v}");
     assert_eq!(flow["command"], "echo", "{v}");
     assert_eq!(flow["target"], "flows", "{v}");
+    // Its Decoder transforms are listed too.
+    let transforms = v["data"]["transforms"].as_array().unwrap();
+    assert_eq!(transforms.len(), 1, "{v}");
+    assert_eq!(transforms[0]["transform_id"], "ext:echo/echo-bytes", "{v}");
+    assert_eq!(transforms[0]["command"], "echo", "{v}");
     assert_eq!(oxy(&p, &["ext", "enable", "echo"]).0, 0);
 
     // The registry lists the tool views.

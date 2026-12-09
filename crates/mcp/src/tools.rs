@@ -2472,6 +2472,10 @@ fn extension_row(x: &pb::ExtensionInfo) -> Value {
             "name": a.name, "action_id": a.action_id, "title": a.title,
             "description": a.description, "command": a.command, "target": a.target,
         })).collect::<Vec<_>>(),
+        "transforms": x.transforms.iter().map(|t| json!({
+            "name": t.name, "transform_id": t.transform_id, "title": t.title,
+            "description": t.description, "command": t.command,
+        })).collect::<Vec<_>>(),
     })
 }
 
