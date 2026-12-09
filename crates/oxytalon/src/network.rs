@@ -1,6 +1,6 @@
 //! `oxytalon network`: the project's network settings, Burp's "Network >
-//! Connections" (hostname resolution overrides, upstream proxies, TLS
-//! pass-through, ...).
+//! Connections" and TLS settings (hostname resolution overrides, upstream
+//! proxies, TLS pass-through, client certificates).
 //! Changing them is person-only and audited; none of them widens scope.
 
 use clap::Subcommand;
@@ -31,6 +31,31 @@ pub(crate) enum NetworkCmd {
     /// applies.
     #[command(subcommand)]
     Passthrough(PassthroughCmd),
+    /// Client TLS certificates: presented in TLS handshakes with matching
+    /// targets (the most specific pattern wins). PEM files; the key is
+    /// stored in the project, never shown.
+    #[command(subcommand)]
+    Certs(CertsCmd),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum CertsCmd {
+    /// The certificates (pattern, leaf SHA-256, chain length).
+    List,
+    /// Add or replace the certificate for a destination pattern.
+    Add {
+        /// `host`, `*.suffix` or `*`, optionally `:port`.
+        host: String,
+        /// PEM file with the certificate chain, leaf first (it may hold the
+        /// key too). Convert a .p12 with `openssl pkcs12 -in c.p12 -out c.pem -nodes`.
+        #[arg(long)]
+        cert: std::path::PathBuf,
+        /// PEM file with the private key (default: the --cert file).
+        #[arg(long)]
+        key: Option<std::path::PathBuf>,
+    },
+    /// Remove the certificate of a pattern.
+    Rm { host: String },
 }
 
 #[derive(Subcommand)]
@@ -152,12 +177,50 @@ fn passthrough_text(s: &pb::NetworkSettings) -> String {
     s.passthrough.join("\n")
 }
 
+fn certs_json(s: &pb::NetworkSettings) -> Value {
+    json!(
+        s.client_certs
+            .iter()
+            .map(|c| json!({ "host": c.host, "sha256": c.sha256, "chain_len": c.chain_len }))
+            .collect::<Vec<_>>()
+    )
+}
+
+fn certs_text(s: &pb::NetworkSettings) -> String {
+    if s.client_certs.is_empty() {
+        return "no client certificates".into();
+    }
+    s.client_certs
+        .iter()
+        .map(|c| {
+            format!(
+                "{}  sha256:{}  ({} in chain)",
+                c.host, c.sha256, c.chain_len
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn settings_json(s: &pb::NetworkSettings) -> Value {
     json!({
         "hosts": hosts_json(s),
         "upstream": upstream_json(s),
         "passthrough": s.passthrough,
+        "client_certs": certs_json(s),
     })
+}
+
+fn read_pem(path: &std::path::Path) -> Result<String, Error> {
+    let meta =
+        std::fs::metadata(path).map_err(|e| Error::invalid(format!("{}: {e}", path.display())))?;
+    if meta.len() > 64 * 1024 {
+        return Err(Error::invalid(format!(
+            "{}: larger than 64 KiB, not a PEM certificate or key",
+            path.display()
+        )));
+    }
+    std::fs::read_to_string(path).map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
 }
 
 /// Put the password into a proxy URL that has a user and none.
@@ -193,12 +256,39 @@ pub(crate) async fn network(cmd: NetworkCmd, c: &mut Client, out: &Output) -> Re
     match cmd {
         NetworkCmd::Show => out.ok(&settings_json(&current), || {
             format!(
-                "hostname resolution overrides:\n{}\n\nupstream proxies:\n{}\n\nTLS pass-through:\n{}",
+                "hostname resolution overrides:\n{}\n\nupstream proxies:\n{}\n\nTLS pass-through:\n{}\n\nclient certificates:\n{}",
                 hosts_text(&current),
                 upstream_text(&current),
-                passthrough_text(&current)
+                passthrough_text(&current),
+                certs_text(&current)
             )
         }),
+        NetworkCmd::Certs(CertsCmd::List) => out.ok(&certs_json(&current), || certs_text(&current)),
+        NetworkCmd::Certs(CertsCmd::Add { host, cert, key }) => {
+            let cert_pem = read_pem(&cert)?;
+            let key_pem = match key {
+                Some(k) => read_pem(&k)?,
+                None => cert_pem.clone(),
+            };
+            let s = c
+                .add_client_certificate(pb::AddClientCertificateRequest {
+                    host,
+                    cert_pem,
+                    key_pem,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&certs_json(&s), || certs_text(&s));
+        }
+        NetworkCmd::Certs(CertsCmd::Rm { host }) => {
+            let s = c
+                .remove_client_certificate(pb::RemoveClientCertificateRequest { host })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&certs_json(&s), || certs_text(&s));
+        }
         NetworkCmd::Passthrough(PassthroughCmd::List) => {
             out.ok(&json!(current.passthrough), || passthrough_text(&current))
         }

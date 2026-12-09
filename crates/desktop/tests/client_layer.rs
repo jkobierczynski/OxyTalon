@@ -1459,6 +1459,26 @@ fn network_settings_through_the_client_layer() {
         _ => None,
     });
     assert_eq!(s.passthrough, vec!["*.pinned.test:443".to_string()]);
+    // A client certificate from PEM files on this machine.
+    let ca = tempfile::tempdir().unwrap();
+    oxytalon_proxy::CertificateAuthority::load_or_create(ca.path()).unwrap();
+    h.backend.add_client_certificate(
+        "mtls.test".into(),
+        ca.path().join("ca/ca.pem"),
+        Some(ca.path().join("ca/ca.key.pem")),
+    );
+    let s = h.reply("certificate added", |r| match r {
+        Reply::Network(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert_eq!(s.client_certs.len(), 1);
+    assert_eq!(s.client_certs[0].host, "mtls.test");
+    h.backend.remove_client_certificate("mtls.test".into());
+    let s = h.reply("certificate removed", |r| match r {
+        Reply::Network(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert!(s.client_certs.is_empty());
     // A refusal comes back as an error with its code.
     h.backend.set_host_overrides(vec![pb::HostOverride {
         host: "*.lab.test".into(),

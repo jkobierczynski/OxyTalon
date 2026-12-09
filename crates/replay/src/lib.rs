@@ -493,7 +493,13 @@ async fn connect(
         Scheme::Http => Ok(Box::new(tcp)),
         Scheme::Https => {
             let sni = target.sni.as_deref().unwrap_or(&target.host);
-            let (stream, info) = tls::connect(tls::upstream_config(alpn)?, tcp, sni).await?;
+            let config = tls::for_target(
+                &tls::upstream_config(alpn)?,
+                connector,
+                &target.host,
+                target.port,
+            )?;
+            let (stream, info) = tls::connect(config, tcp, sni).await?;
             p.tls = Some(info);
             Ok(Box::new(stream))
         }

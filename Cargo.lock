@@ -3725,6 +3725,7 @@ dependencies = [
  "oxytalon-ext",
  "oxytalon-http",
  "oxytalon-model",
+ "oxytalon-proxy",
  "oxytalon-sequencer",
  "serde",
  "serde_json",

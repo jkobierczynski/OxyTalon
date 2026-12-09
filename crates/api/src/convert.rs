@@ -2005,6 +2005,15 @@ pub fn network_settings_to_pb(s: oxytalon_core::network::NetworkSettings) -> pb:
             })
             .collect(),
         passthrough: s.passthrough,
+        client_certs: s
+            .client_certs
+            .into_iter()
+            .map(|c| pb::ClientCertificateInfo {
+                host: c.host,
+                sha256: c.sha256,
+                chain_len: c.chain_len as u32,
+            })
+            .collect(),
     }
 }
 

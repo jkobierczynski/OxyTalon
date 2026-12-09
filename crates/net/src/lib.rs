@@ -19,24 +19,57 @@ pub mod upstream;
 
 pub use upstream::{HostMatch, ProxyKind, UpstreamProxy, UpstreamRule};
 
-/// A TLS pass-through rule: CONNECT and SOCKS tunnels to a matching
-/// destination are relayed without TLS interception (Burp's "TLS pass
-/// through"), for clients that pin certificates or traffic not worth
-/// recording. Scope still applies: the tunnel is opened by the connector.
+/// A destination pattern: `host`, `*.suffix` or `*`, optionally `:port`.
+/// Used by TLS pass-through and client certificates. Matching a pattern
+/// never brings a destination into scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PassthroughRule {
+pub struct DestPattern {
     pub host: HostMatch,
     /// `None` matches every port.
     pub port: Option<u16>,
 }
 
-impl PassthroughRule {
+impl DestPattern {
     pub fn matches(&self, host: &str, port: u16) -> bool {
         self.port.is_none_or(|p| p == port) && self.host.matches(host)
     }
+
+    /// Higher is more specific: an exact name over a longer suffix over a
+    /// shorter one over `*`, and a port over none.
+    pub fn specificity(&self) -> (u8, usize, bool) {
+        let (kind, len) = match &self.host {
+            HostMatch::Any => (0, 0),
+            HostMatch::Pattern(p) => {
+                let text = p.to_string();
+                match text.strip_prefix("*.") {
+                    Some(suffix) => (1, suffix.len()),
+                    None => (2, text.len()),
+                }
+            }
+        };
+        (kind, len, self.port.is_some())
+    }
 }
 
-impl std::str::FromStr for PassthroughRule {
+/// A client certificate (Burp's "Client TLS certificates"): presented in
+/// TLS handshakes with matching targets. PEM: the chain (leaf first) and
+/// its private key. Never shown or logged.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClientCert {
+    pub dest: DestPattern,
+    pub chain_pem: Arc<[u8]>,
+    pub key_pem: Arc<[u8]>,
+}
+
+impl std::fmt::Debug for ClientCert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientCert")
+            .field("dest", &self.dest.to_string())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::str::FromStr for DestPattern {
     type Err = Error;
     /// `host`, `*.suffix`, `*`, optionally with `:port`.
     fn from_str(s: &str) -> Result<Self, Error> {
@@ -58,7 +91,7 @@ impl std::str::FromStr for PassthroughRule {
     }
 }
 
-impl std::fmt::Display for PassthroughRule {
+impl std::fmt::Display for DestPattern {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.port {
             Some(p) => write!(f, "{}:{p}", self.host),
@@ -124,10 +157,20 @@ pub struct NetConfig {
     /// The tunnel is always opened to an address that passed scope.
     pub upstream: Vec<UpstreamRule>,
     /// Destinations whose TLS is relayed, not intercepted, by the proxy.
-    pub passthrough: Vec<PassthroughRule>,
+    pub passthrough: Vec<DestPattern>,
+    /// Client certificates; the most specific matching one is used.
+    pub client_certs: Vec<ClientCert>,
 }
 
 impl NetConfig {
+    /// The client certificate for a TLS connection to `host:port`.
+    pub fn client_cert_for(&self, host: &str, port: u16) -> Option<&ClientCert> {
+        self.client_certs
+            .iter()
+            .filter(|c| c.dest.matches(host, port))
+            .max_by_key(|c| c.dest.specificity())
+    }
+
     /// Whether the proxy relays TLS to `host:port` without interception.
     pub fn passes_through(&self, host: &str, port: u16) -> bool {
         self.passthrough.iter().any(|r| r.matches(host, port))
@@ -479,16 +522,50 @@ mod tests {
     }
 
     #[test]
+    fn the_most_specific_client_certificate_wins() {
+        let cert = |d: &str| ClientCert {
+            dest: d.parse().unwrap(),
+            chain_pem: Arc::from(d.as_bytes()),
+            key_pem: Arc::from(&b""[..]),
+        };
+        let net = NetConfig {
+            client_certs: vec![
+                cert("*"),
+                cert("*.acme.test"),
+                cert("*.api.acme.test"),
+                cert("pay.api.acme.test"),
+                cert("pay.api.acme.test:8443"),
+            ],
+            ..Default::default()
+        };
+        let pick = |h: &str, p: u16| net.client_cert_for(h, p).map(|c| c.dest.to_string());
+        assert_eq!(
+            pick("pay.api.acme.test", 8443).unwrap(),
+            "pay.api.acme.test:8443"
+        );
+        assert_eq!(pick("pay.api.acme.test", 443).unwrap(), "pay.api.acme.test");
+        assert_eq!(pick("x.api.acme.test", 443).unwrap(), "*.api.acme.test");
+        assert_eq!(pick("www.acme.test", 443).unwrap(), "*.acme.test");
+        assert_eq!(pick("other.test", 443).unwrap(), "*");
+        assert!(
+            NetConfig::default()
+                .client_cert_for("a.test", 443)
+                .is_none()
+        );
+        assert!(!format!("{:?}", net.client_certs[0]).contains("chain_pem"));
+    }
+
+    #[test]
     fn passthrough_rules_parse_and_match() {
-        let r: PassthroughRule = "*.pinned.test:443".parse().unwrap();
+        let r: DestPattern = "*.pinned.test:443".parse().unwrap();
         assert!(r.matches("API.pinned.test", 443));
         assert!(!r.matches("api.pinned.test", 8443));
         assert!(!r.matches("pinned.test", 443));
         assert_eq!(r.to_string(), "*.pinned.test:443");
-        let any: PassthroughRule = "telemetry.vendor.test".parse().unwrap();
+        let any: DestPattern = "telemetry.vendor.test".parse().unwrap();
         assert!(any.matches("telemetry.vendor.test", 8443));
         for bad in ["a.test:0", "a.test:x", "http://a.test", "a b"] {
-            assert!(bad.parse::<PassthroughRule>().is_err(), "{bad}");
+            assert!(bad.parse::<DestPattern>().is_err(), "{bad}");
         }
     }
 

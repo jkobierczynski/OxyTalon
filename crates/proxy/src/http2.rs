@@ -542,6 +542,7 @@ impl Connection {
     async fn connect(&self, config: Arc<rustls::ClientConfig>) -> Result<(H1Conn, bool), Error> {
         let (tcp, addr) = self.inner.connector.connect(&self.host, self.port).await?;
         let _ = tcp.set_nodelay(true);
+        let config = tls::for_target(&config, &self.inner.connector, &self.host, self.port)?;
         let (stream, info) = tls::connect(config, tcp, &self.sni).await?;
         let h2 = stream.get_ref().1.alpn_protocol() == Some(ALPN_H2);
         Ok((

@@ -892,8 +892,13 @@ impl Session {
                     Mode::Fixed { sni: Some(s), .. } => s.clone(),
                     _ => dest.host.clone(),
                 };
-                let (stream, info) =
-                    tls::connect(self.inner.upstream_tls.clone(), tcp, &sni).await?;
+                let config = tls::for_target(
+                    &self.inner.upstream_tls,
+                    &self.inner.connector,
+                    &dest.host,
+                    dest.port,
+                )?;
+                let (stream, info) = tls::connect(config, tcp, &sni).await?;
                 (Box::new(stream), Some(info))
             }
         };

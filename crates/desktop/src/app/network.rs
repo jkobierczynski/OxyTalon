@@ -25,6 +25,10 @@ pub(super) struct NetworkUi {
     /// The TLS pass-through rules being edited, one per line.
     passthrough_text: String,
     passthrough_dirty: bool,
+    /// The client certificate being added: pattern and local PEM files.
+    cert_host: String,
+    cert_path: String,
+    key_path: String,
     /// A parse error or the daemon's refusal.
     error: Option<String>,
 }
@@ -147,7 +151,12 @@ impl App {
     pub(super) fn network_error(&mut self, op: &str, err: &ApiError) -> bool {
         if !matches!(
             op,
-            "GetNetworkSettings" | "SetHostOverrides" | "SetUpstreamProxies" | "SetTlsPassthrough"
+            "GetNetworkSettings"
+                | "SetHostOverrides"
+                | "SetUpstreamProxies"
+                | "SetTlsPassthrough"
+                | "AddClientCertificate"
+                | "RemoveClientCertificate"
         ) {
             return false;
         }
@@ -305,9 +314,80 @@ impl App {
                 self.network_reply(s);
             }
         });
+        ui.add_space(6.0);
+        self.client_certs_section(ui);
         if let Some(e) = &self.network.error {
             ui.label(RichText::new(e).color(RED));
         }
+    }
+
+    fn client_certs_section(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Client TLS certificates").strong())
+            .on_hover_text(
+                "Presented in TLS handshakes with matching targets; the most specific pattern \
+             wins. PEM files on this machine: the chain (leaf first) and the unencrypted key \
+             (the key may be in the same file). The key is stored in the project and never \
+             shown. Convert a .p12 with: openssl pkcs12 -in c.p12 -out c.pem -nodes",
+            );
+        let mut remove = None;
+        if let Some(s) = &self.network.settings {
+            if s.client_certs.is_empty() {
+                ui.label(RichText::new("None.").weak());
+            }
+            egui::Grid::new("client_certs")
+                .striped(true)
+                .show(ui, |ui| {
+                    for c in &s.client_certs {
+                        ui.monospace(&c.host);
+                        ui.label(
+                            RichText::new(format!(
+                                "sha256 {}…",
+                                c.sha256.get(..16).unwrap_or(&c.sha256)
+                            ))
+                            .weak(),
+                        )
+                        .on_hover_text(&c.sha256);
+                        ui.label(format!("{} in chain", c.chain_len));
+                        if ui.button("Remove").clicked() {
+                            remove = Some(c.host.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
+        if let Some(host) = remove {
+            self.network.error = None;
+            self.backend.remove_client_certificate(host);
+        }
+        ui.horizontal(|ui| {
+            let n = &mut self.network;
+            ui.add(
+                egui::TextEdit::singleline(&mut n.cert_host)
+                    .desired_width(160.0)
+                    .hint_text("api.acme.test:443"),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut n.cert_path)
+                    .desired_width(200.0)
+                    .hint_text("certificate PEM file"),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut n.key_path)
+                    .desired_width(200.0)
+                    .hint_text("key PEM file (default: same)"),
+            );
+            let ready = !n.cert_host.trim().is_empty() && !n.cert_path.trim().is_empty();
+            if ui.add_enabled(ready, egui::Button::new("Add")).clicked() {
+                let key = n.key_path.trim();
+                let key = (!key.is_empty()).then(|| std::path::PathBuf::from(key));
+                n.error = None;
+                self.backend.add_client_certificate(
+                    n.cert_host.trim().to_string(),
+                    std::path::PathBuf::from(n.cert_path.trim()),
+                    key,
+                );
+            }
+        });
     }
 }
 

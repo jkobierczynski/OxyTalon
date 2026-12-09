@@ -10,6 +10,10 @@
 //! TLS pass-through: CONNECT and SOCKS tunnels to matching destinations
 //! are relayed by the proxy without interception (still scope-checked).
 //!
+//! Client TLS certificates: a PEM chain and key presented to matching
+//! targets (most specific pattern wins). Keys are stored in the project's
+//! settings, never returned or audited (only the leaf's SHA-256).
+//!
 //! Upstream proxies: rules (first match wins) send target connections
 //! through an HTTP (`CONNECT`) or SOCKS5 proxy, or directly. The tunnel is
 //! opened to the address that passed scope, never a name. Proxy passwords
@@ -21,7 +25,9 @@ use std::sync::Arc;
 
 use oxytalon_model::scope::normalize_host;
 use oxytalon_model::{Error, Origin};
-use oxytalon_net::{HostMatch, NetConfig, PassthroughRule, ProxyKind, UpstreamProxy, UpstreamRule};
+use oxytalon_net::{
+    ClientCert, DestPattern, HostMatch, NetConfig, ProxyKind, UpstreamProxy, UpstreamRule,
+};
 use oxytalon_store::Store;
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +43,31 @@ pub const MAX_UPSTREAM_RULES: usize = 100;
 pub const SETTING_PASSTHROUGH: &str = "network.passthrough";
 /// At most this many TLS pass-through rules.
 pub const MAX_PASSTHROUGH: usize = 1000;
+/// Setting key of the client certificates.
+pub const SETTING_CLIENT_CERTS: &str = "network.client_certs";
+/// At most this many client certificates.
+pub const MAX_CLIENT_CERTS: usize = 100;
+/// At most this many bytes of PEM per chain or key.
+pub const MAX_PEM: usize = 64 * 1024;
+
+/// A client certificate as stored.
+#[derive(Clone, Serialize, Deserialize)]
+struct StoredCert {
+    dest: String,
+    chain_pem: String,
+    key_pem: String,
+}
+
+/// A client certificate as shown: never the key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClientCertView {
+    /// The destination pattern it is presented to.
+    pub host: String,
+    /// SHA-256 of the leaf certificate (DER), hex.
+    pub sha256: String,
+    /// Certificates in the chain, leaf included.
+    pub chain_len: usize,
+}
 /// At most this many overrides per project.
 pub const MAX_HOST_OVERRIDES: usize = 1000;
 /// At most this many addresses per override.
@@ -142,10 +173,14 @@ pub struct NetworkSettings {
     /// TLS pass-through rules (`host`, `*.suffix` or `*`, optionally
     /// `:port`), normalized.
     pub passthrough: Vec<String>,
+    /// Client certificates, sorted by pattern.
+    pub client_certs: Vec<ClientCertView>,
     #[serde(skip)]
     upstream_rules: Vec<UpstreamRule>,
     #[serde(skip)]
-    passthrough_rules: Vec<PassthroughRule>,
+    certs: Vec<ClientCert>,
+    #[serde(skip)]
+    passthrough_rules: Vec<DestPattern>,
 }
 
 impl NetworkSettings {
@@ -164,7 +199,7 @@ impl NetworkSettings {
             .iter()
             .map(StoredRule::to_rule)
             .collect::<Result<Vec<_>, _>>()?;
-        let passthrough_rules: Vec<PassthroughRule> = match store.setting(SETTING_PASSTHROUGH)? {
+        let passthrough_rules: Vec<DestPattern> = match store.setting(SETTING_PASSTHROUGH)? {
             Some(v) => serde_json::from_value::<Vec<String>>(v)
                 .map_err(|e| Error::internal(format!("setting {SETTING_PASSTHROUGH}: {e}")))?
                 .iter()
@@ -172,12 +207,41 @@ impl NetworkSettings {
                 .collect::<Result<_, _>>()?,
             None => Vec::new(),
         };
+        let stored: Vec<StoredCert> = match store.setting(SETTING_CLIENT_CERTS)? {
+            Some(v) => serde_json::from_value(v)
+                .map_err(|e| Error::internal(format!("setting {SETTING_CLIENT_CERTS}: {e}")))?,
+            None => Vec::new(),
+        };
+        let mut certs = Vec::with_capacity(stored.len());
+        let mut client_certs = Vec::with_capacity(stored.len());
+        for c in &stored {
+            let cert = ClientCert {
+                dest: c.dest.parse()?,
+                chain_pem: Arc::from(c.chain_pem.as_bytes()),
+                key_pem: Arc::from(c.key_pem.as_bytes()),
+            };
+            // Shown even if it no longer loads (the TLS handshake will say).
+            let summary = oxytalon_proxy::tls::load_client_cert(&cert.chain_pem, &cert.key_pem)
+                .map(|(_, s)| s)
+                .unwrap_or(oxytalon_proxy::tls::ClientCertSummary {
+                    sha256: "invalid".into(),
+                    chain_len: 0,
+                });
+            client_certs.push(ClientCertView {
+                host: c.dest.clone(),
+                sha256: summary.sha256,
+                chain_len: summary.chain_len,
+            });
+            certs.push(cert);
+        }
         Ok(Self {
             hosts,
             upstream: upstream_rules.iter().map(view).collect(),
             passthrough: passthrough_rules.iter().map(|r| r.to_string()).collect(),
+            client_certs,
             upstream_rules,
             passthrough_rules,
+            certs,
         })
     }
 
@@ -191,6 +255,7 @@ impl NetworkSettings {
                 .collect(),
             upstream: self.upstream_rules.clone(),
             passthrough: self.passthrough_rules.clone(),
+            client_certs: self.certs.clone(),
         }
     }
 }
@@ -212,7 +277,7 @@ pub fn check_passthrough(list: Vec<String>) -> Result<Vec<String>, Error> {
     }
     let mut out: Vec<String> = Vec::with_capacity(list.len());
     for r in list {
-        let rule: PassthroughRule = r.parse()?;
+        let rule: DestPattern = r.parse()?;
         let text = rule.to_string();
         if !out.contains(&text) {
             out.push(text);
@@ -366,6 +431,98 @@ impl Engine {
             NetworkSettings::load(&store)?
         };
         self.net_tx.send_replace(Arc::new(settings.net_config()));
+        Ok(settings)
+    }
+
+    /// Add a client certificate for a destination pattern, replacing the
+    /// one it had (person-only, audited `network.client_cert.add` with the
+    /// leaf's SHA-256, never the key). The chain and key are checked first.
+    pub fn add_client_cert(
+        &self,
+        actor: &Origin,
+        host: &str,
+        chain_pem: &str,
+        key_pem: &str,
+    ) -> Result<NetworkSettings, Error> {
+        crate::agent::human_only(actor, "change client certificates")?;
+        let dest: DestPattern = host.parse()?;
+        if chain_pem.len() > MAX_PEM || key_pem.len() > MAX_PEM {
+            return Err(Error::invalid(format!(
+                "client certificate: at most {MAX_PEM} bytes of PEM each"
+            )));
+        }
+        let (_, summary) =
+            oxytalon_proxy::tls::load_client_cert(chain_pem.as_bytes(), key_pem.as_bytes())?;
+        let dest = dest.to_string();
+        self.write_certs(
+            actor,
+            "network.client_cert.add",
+            &dest,
+            Some(&summary.sha256),
+            |list| {
+                list.retain(|c| c.dest != dest);
+                if list.len() >= MAX_CLIENT_CERTS {
+                    return Err(Error::invalid(format!(
+                        "at most {MAX_CLIENT_CERTS} client certificates"
+                    )));
+                }
+                list.push(StoredCert {
+                    dest: dest.clone(),
+                    chain_pem: chain_pem.to_string(),
+                    key_pem: key_pem.to_string(),
+                });
+                list.sort_by(|a, b| a.dest.cmp(&b.dest));
+                Ok(())
+            },
+        )
+    }
+
+    /// Remove the client certificate of a destination pattern (person-only,
+    /// audited `network.client_cert.remove`).
+    pub fn remove_client_cert(&self, actor: &Origin, host: &str) -> Result<NetworkSettings, Error> {
+        crate::agent::human_only(actor, "change client certificates")?;
+        let dest = host.parse::<DestPattern>()?.to_string();
+        self.write_certs(actor, "network.client_cert.remove", &dest, None, |list| {
+            let before = list.len();
+            list.retain(|c| c.dest != dest);
+            if list.len() == before {
+                return Err(Error::new(
+                    oxytalon_model::ErrorCode::NotFound,
+                    format!("no client certificate for {dest}"),
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn write_certs(
+        &self,
+        actor: &Origin,
+        action: &str,
+        dest: &str,
+        sha256: Option<&str>,
+        change: impl FnOnce(&mut Vec<StoredCert>) -> Result<(), Error>,
+    ) -> Result<NetworkSettings, Error> {
+        let settings = {
+            let mut store = self.store();
+            let mut list: Vec<StoredCert> = match store.setting(SETTING_CLIENT_CERTS)? {
+                Some(v) => serde_json::from_value(v)
+                    .map_err(|e| Error::internal(format!("setting {SETTING_CLIENT_CERTS}: {e}")))?,
+                None => Vec::new(),
+            };
+            change(&mut list)?;
+            let v = serde_json::to_value(&list).map_err(|e| Error::internal(e.to_string()))?;
+            store.set_setting(
+                actor,
+                SETTING_CLIENT_CERTS,
+                &v,
+                action,
+                &serde_json::json!({ "host": dest, "sha256": sha256 }),
+            )?;
+            NetworkSettings::load(&store)?
+        };
+        self.net_tx.send_replace(Arc::new(settings.net_config()));
+        self.replay_pool.clear();
         Ok(settings)
     }
 

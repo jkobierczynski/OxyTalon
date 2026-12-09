@@ -2220,6 +2220,46 @@ impl Backend {
         });
     }
 
+    /// Read the PEM files on this machine and add the certificate.
+    pub fn add_client_certificate(&self, host: String, cert: PathBuf, key: Option<PathBuf>) {
+        self.call("AddClientCertificate", move |mut c| async move {
+            let read = |p: &PathBuf| -> Result<String, ApiError> {
+                if std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) > 64 * 1024 {
+                    return Err(ApiError::local(format!(
+                        "{}: larger than 64 KiB, not a PEM certificate or key",
+                        p.display()
+                    )));
+                }
+                std::fs::read_to_string(p)
+                    .map_err(|e| ApiError::local(format!("{}: {e}", p.display())))
+            };
+            let cert_pem = read(&cert)?;
+            let key_pem = match &key {
+                Some(k) => read(k)?,
+                None => cert_pem.clone(),
+            };
+            let r = c
+                .add_client_certificate(pb::AddClientCertificateRequest {
+                    host,
+                    cert_pem,
+                    key_pem,
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::Network(r))
+        });
+    }
+
+    pub fn remove_client_certificate(&self, host: String) {
+        self.call("RemoveClientCertificate", move |mut c| async move {
+            let r = c
+                .remove_client_certificate(pb::RemoveClientCertificateRequest { host })
+                .await?
+                .into_inner();
+            Ok(Reply::Network(r))
+        });
+    }
+
     pub fn list_extensions(&self) {
         self.call("ListExtensions", move |mut c| async move {
             let r = c

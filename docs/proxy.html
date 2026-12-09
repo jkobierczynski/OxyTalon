@@ -101,6 +101,12 @@ oxytalon network upstream rm 2</pre>
 oxytalon network passthrough list
 oxytalon network passthrough rm telemetry.vendor.test</pre>
 <p>A rule is a host, <code>*.suffix</code> or <code>*</code>, optionally with <code>:port</code>, matched against the CONNECT (or SOCKS) destination. Pass-through does not open scope: the tunnel is refused at CONNECT when the destination is out of scope, and the relayed connection goes through the connector (and an upstream proxy, when a rule picks one).</p>
+<p><strong>Client TLS certificates</strong> are presented to targets that require them (mutual TLS). They are used by the proxy, replay, the fuzzer, the scanners and everything else that opens TLS to a target. Each certificate belongs to a destination pattern, and the most specific match wins: an exact host with a port over an exact host over a longer <code>*.suffix</code> over <code>*</code>.</p>
+<pre>oxytalon network certs add api.partner.test:443 --cert client.pem --key client.key
+oxytalon network certs add '*.partner.test' --cert bundle.pem          <span class="c"># chain and key in one file</span>
+oxytalon network certs list                                             <span class="c"># pattern, leaf SHA-256, chain length</span>
+oxytalon network certs rm api.partner.test:443</pre>
+<p>Files are PEM: the chain with the leaf first, and an unencrypted PKCS#8, RSA or EC key. Convert a <code>.p12</code>/<code>.pfx</code> with <code>openssl pkcs12 -in client.p12 -out client.pem -nodes</code>. The key is checked against the leaf when you add it, stored in the project, and never shown or written to the audit log (the audit entry carries the leaf's SHA-256). In the desktop app, add them in <strong>Project &rarr; Network</strong> from files on your machine.</p>
 
 <h3 id="lab-walk">5.4 Lab walkthrough: fill the History</h3>
 <ol>

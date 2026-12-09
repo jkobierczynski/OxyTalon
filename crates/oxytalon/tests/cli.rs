@@ -367,6 +367,55 @@ fn network_host_overrides_from_the_cli() {
         (0, Some(1)),
         "{v}"
     );
+    // Client certificates from PEM files (a throwaway CA's own pair).
+    let ca = tempdir();
+    oxytalon_proxy::CertificateAuthority::load_or_create(ca.path()).unwrap();
+    let cert = ca.path().join("ca").join("ca.pem");
+    let key = ca.path().join("ca").join("ca.key.pem");
+    let (code, v) = oxy(
+        &p,
+        &[
+            "network",
+            "certs",
+            "add",
+            "*.mtls.test",
+            "--cert",
+            cert.to_str().unwrap(),
+            "--key",
+            key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"][0]["host"], "*.mtls.test", "{v}");
+    assert_eq!(
+        v["data"][0]["sha256"].as_str().map(str::len),
+        Some(64),
+        "{v}"
+    );
+    let key_text = std::fs::read_to_string(&key).unwrap();
+    let (_, v) = oxy(&p, &["network", "show"]);
+    assert!(
+        !v.to_string().contains(key_text.lines().nth(1).unwrap()),
+        "{v}"
+    );
+    let (code, _) = oxy(
+        &p,
+        &[
+            "network",
+            "certs",
+            "add",
+            "a.test",
+            "--cert",
+            key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 2, "a key alone is not a certificate");
+    let (code, v) = oxy(&p, &["network", "certs", "rm", "*.mtls.test"]);
+    assert_eq!(
+        (code, v["data"].as_array().map(Vec::len)),
+        (0, Some(0)),
+        "{v}"
+    );
     let (code, v) = oxy(&p, &["network", "upstream", "rm", "2"]);
     assert_eq!(
         (code, v["data"].as_array().map(Vec::len)),

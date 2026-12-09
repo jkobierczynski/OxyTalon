@@ -429,3 +429,62 @@ async fn tls_passthrough_relays_matching_tunnels_untouched_and_unrecorded() {
     assert_eq!(err.code, ErrorCode::PermissionDenied);
     e.stop_proxy(&me()).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn client_certificates_are_stored_without_showing_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    // Any certificate and its key will do: a second CA's own pair.
+    let other = tempfile::tempdir().unwrap();
+    oxytalon_proxy::CertificateAuthority::load_or_create(other.path()).unwrap();
+    let cert = std::fs::read_to_string(other.path().join("ca/ca.pem")).unwrap();
+    let key = std::fs::read_to_string(other.path().join("ca/ca.key.pem")).unwrap();
+    let key_body: String = key.lines().nth(1).unwrap().to_string();
+    {
+        let e = open(&p);
+        let s = e
+            .add_client_cert(&me(), "API.acme.test:443", &cert, &key)
+            .unwrap();
+        assert_eq!(s.client_certs.len(), 1);
+        assert_eq!(s.client_certs[0].host, "api.acme.test:443");
+        assert_eq!(s.client_certs[0].sha256.len(), 64);
+        let shown = serde_json::to_string(&s).unwrap();
+        assert!(!shown.contains(&key_body), "key shown: {shown}");
+        let audit = serde_json::to_string(&e.audit(50).unwrap()).unwrap();
+        assert!(audit.contains("network.client_cert.add"));
+        assert!(!audit.contains(&key_body), "key audited");
+        // The connector picks it for that destination only.
+        let net = e.connector().net();
+        assert!(net.client_cert_for("api.acme.test", 443).is_some());
+        assert!(net.client_cert_for("api.acme.test", 8443).is_none());
+
+        // Refused: a key that does not belong to the certificate, garbage,
+        // a bad pattern, and agents.
+        let third = tempfile::tempdir().unwrap();
+        oxytalon_proxy::CertificateAuthority::load_or_create(third.path()).unwrap();
+        let wrong = std::fs::read_to_string(third.path().join("ca/ca.key.pem")).unwrap();
+        for (host, c, k) in [
+            ("a.test", cert.as_str(), wrong.as_str()),
+            ("a.test", "nope", key.as_str()),
+            ("https://a.test", cert.as_str(), key.as_str()),
+        ] {
+            let err = e.add_client_cert(&me(), host, c, k).unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidArgument, "{host}");
+        }
+        let err = e
+            .add_client_cert(&Origin::Agent("bot".into()), "a.test", &cert, &key)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::PermissionDenied);
+        assert_eq!(e.network_settings().unwrap().client_certs.len(), 1);
+    }
+    // It persists, and is removed by pattern.
+    let e = open(&p);
+    assert_eq!(e.network_settings().unwrap().client_certs.len(), 1);
+    let s = e.remove_client_cert(&me(), "api.acme.test:443").unwrap();
+    assert!(s.client_certs.is_empty());
+    assert!(e.connector().net().client_certs.is_empty());
+    let err = e
+        .remove_client_cert(&me(), "api.acme.test:443")
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}

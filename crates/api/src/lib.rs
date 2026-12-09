@@ -1281,6 +1281,29 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::network_settings_to_pb(s)))
     }
 
+    async fn add_client_certificate(
+        &self,
+        req: Request<pb::AddClientCertificateRequest>,
+    ) -> Result<Response<pb::NetworkSettings>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let s = blocking(&self.engine, move |e| {
+            e.add_client_cert(&actor, &r.host, &r.cert_pem, &r.key_pem)
+        })
+        .await?;
+        Ok(Response::new(convert::network_settings_to_pb(s)))
+    }
+
+    async fn remove_client_certificate(
+        &self,
+        req: Request<pb::RemoveClientCertificateRequest>,
+    ) -> Result<Response<pb::NetworkSettings>, Status> {
+        let actor = self.actor(&req);
+        let host = req.into_inner().host;
+        let s = blocking(&self.engine, move |e| e.remove_client_cert(&actor, &host)).await?;
+        Ok(Response::new(convert::network_settings_to_pb(s)))
+    }
+
     async fn get_template_settings(
         &self,
         _req: Request<pb::GetTemplateSettingsRequest>,
