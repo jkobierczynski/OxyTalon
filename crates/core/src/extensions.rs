@@ -40,6 +40,7 @@ use sha2::{Digest, Sha256};
 
 use crate::agent::human_only;
 use crate::ext_hooks::{HookCfg, HookSlot, ServicesFn};
+use crate::ext_rules::{ExtActiveRule, RuleSlot};
 use crate::replay::{ReplaySource, target_of};
 use crate::{Engine, EventKind};
 
@@ -62,6 +63,9 @@ pub struct ExtRuntime {
     passive: std::collections::BTreeSet<String>,
     /// Loaded traffic hooks, in the order they run.
     hooks: BTreeMap<String, Arc<HookSlot>>,
+    /// Loaded active rules: the instance, the component's SHA-256 and the
+    /// rule tables.
+    rules: BTreeMap<String, (Arc<RuleSlot>, String, Vec<oxytalon_ext::manifest::RuleDef>)>,
 }
 
 pub struct Live {
@@ -85,6 +89,8 @@ pub struct ExtensionView {
     /// Its `[hook]` table, when it provides a traffic hook.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hook: Option<oxytalon_ext::manifest::HookDef>,
+    /// Its active rules (`[[rule]]` tables).
+    pub rules: Vec<oxytalon_ext::manifest::RuleDef>,
     /// Why its traffic hook is suspended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hook_suspended: Option<String>,
@@ -205,8 +211,8 @@ impl Engine {
             }
             None => (false, failed),
         };
-        let (provides, commands, hook) = Manifest::parse_value(&stored.manifest)
-            .map(|m| (m.provides, m.commands, m.hook))
+        let (provides, commands, hook, rules) = Manifest::parse_value(&stored.manifest)
+            .map(|m| (m.provides, m.commands, m.hook, m.rules))
             .unwrap_or_default();
         ExtensionView {
             missing_grants: stored.missing_grants(),
@@ -216,6 +222,7 @@ impl Engine {
             provides,
             commands,
             hook,
+            rules,
             hook_suspended,
         }
     }
@@ -383,6 +390,19 @@ impl Engine {
         rt.failed.remove(id);
         rt.passive.remove(id);
         rt.hooks.remove(id);
+        rt.rules.remove(id);
+    }
+
+    /// The built-in active rules, then those of loaded extensions.
+    pub(crate) fn all_active_rules(&self) -> Vec<Box<dyn oxytalon_active::ActiveRule>> {
+        let mut all = oxytalon_active::all_rules();
+        let rt = self.ext_rt();
+        for (slot, sha, defs) in rt.rules.values() {
+            for d in defs {
+                all.push(Box::new(ExtActiveRule::new(slot.clone(), sha, d)));
+            }
+        }
+        all
     }
 
     /// The loaded traffic hooks, in the order they run.
@@ -439,8 +459,36 @@ impl Engine {
             }
             _ => None,
         };
+        // Active rules get an instance of their own too: a scan's units take
+        // turns on it, and checks and commands do not wait for them.
+        let rules = if live.provides.contains(&Export::ActiveRule) && !m.rules.is_empty() {
+            let ext_id = stored.id.clone();
+            let data = self.ext_data()?;
+            let services: ServicesFn = Box::new(move || {
+                Box::new(StoreServices {
+                    ext: ext_id.clone(),
+                    data: data.clone(),
+                })
+            });
+            Some((
+                Arc::new(RuleSlot::load(
+                    &stored.id,
+                    host.clone(),
+                    compiled.clone(),
+                    grants.clone(),
+                    services,
+                )?),
+                stored.sha256.clone(),
+                m.rules.clone(),
+            ))
+        } else {
+            None
+        };
         let mut rt = self.ext_rt();
         rt.failed.remove(&stored.id);
+        if let Some(r) = rules {
+            rt.rules.insert(stored.id.clone(), r);
+        }
         if let Some(h) = hook {
             rt.hooks.insert(stored.id.clone(), Arc::new(h));
         }
@@ -476,6 +524,7 @@ impl Engine {
             rt.failed.clear();
             rt.passive.clear();
             rt.hooks.clear();
+            rt.rules.clear();
             return;
         }
         let stored = match self.store().extensions() {

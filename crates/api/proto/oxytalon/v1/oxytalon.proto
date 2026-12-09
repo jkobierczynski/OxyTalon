@@ -1418,6 +1418,24 @@ message ExtensionInfo {
   repeated ExtensionCommandInfo commands = 16;
   // Its traffic hook ([hook] table), when it provides one.
   ExtensionHookInfo hook = 17;
+  // Its active-scanner rules ([[rule]] tables).
+  repeated ExtensionRuleInfo rules = 18;
+}
+// An extension's active rule. It runs in active scans like a built-in rule,
+// switched by the policy under `rule_id`.
+message ExtensionRuleInfo {
+  string name = 1;
+  // ext:<extension>/<name>: the check id of its findings.
+  string rule_id = 2;
+  string title = 3;
+  string severity = 4;
+  string category = 5;
+  // param, page or host.
+  string scope = 6;
+  bool intrusive = 7;
+  // Most probes per unit.
+  uint32 max_requests = 8;
+  uint32 cwe = 9;
 }
 // What a traffic hook sees: proxied messages after match-and-replace and
 // before intercept.

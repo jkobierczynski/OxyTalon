@@ -253,3 +253,39 @@ fn a_traffic_hook_from_the_cli() {
         "{v}"
     );
 }
+
+#[test]
+fn an_active_rule_from_the_cli() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init", "--all-modules"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    assert_eq!(oxy(&p, &["modules", "loadable", "--allow-unsigned"]).0, 0);
+
+    let bundle = dir.path().join("bundle");
+    std::fs::create_dir(&bundle).unwrap();
+    std::fs::write(
+        bundle.join("oxytalon-extension.toml"),
+        samples::rule_manifest("errs"),
+    )
+    .unwrap();
+    std::fs::write(bundle.join("errs.wat"), samples::error_rule()).unwrap();
+    let (code, v) = oxy(&p, &["ext", "install", bundle.to_str().unwrap(), "--grant"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        v["data"]["rules"][0]["rule_id"], "ext:errs/server-error",
+        "{v}"
+    );
+    assert_eq!(v["data"]["rules"][0]["max_requests"], 2, "{v}");
+    assert_eq!(oxy(&p, &["ext", "enable", "errs"]).0, 0);
+    let (code, v) = oxy(&p, &["active", "rules"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        v["data"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "ext:errs/server-error"),
+        "{v}"
+    );
+}

@@ -533,7 +533,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "extensions_list",
             "List extensions",
-            "WebAssembly extensions installed in this project: id, version, pinned SHA-256, capabilities asked for and granted, what each provides (passive-check, payload-generator, command, traffic-hook), its traffic hook (directions, bodies, when, suspended), its commands (risk, params schema), whether it is loaded and why not. Installing and granting are for people only.",
+            "WebAssembly extensions installed in this project: id, version, pinned SHA-256, capabilities asked for and granted, what each provides (passive-check, payload-generator, command, traffic-hook, active-rule), its active rules (rule ids for the active-scan policy), its traffic hook (directions, bodies, when, suspended), its commands (risk, params schema), whether it is loaded and why not. Installing and granting are for people only.",
             obj(json!({}), &[]),
         ),
         Tool {
@@ -2438,6 +2438,11 @@ fn extension_row(x: &pb::ExtensionInfo) -> Value {
             "directions": h.directions, "body": h.body, "when": h.when,
             "suspended": if h.suspended.is_empty() { Value::Null } else { json!(h.suspended) },
         })),
+        "rules": x.rules.iter().map(|r| json!({
+            "name": r.name, "rule_id": r.rule_id, "title": r.title, "severity": r.severity,
+            "category": r.category, "scope": r.scope, "intrusive": r.intrusive,
+            "max_requests": r.max_requests, "cwe": r.cwe,
+        })).collect::<Vec<_>>(),
     })
 }
 

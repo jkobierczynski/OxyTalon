@@ -315,3 +315,101 @@ pub fn hook_manifest(id: &str, table: &str) -> String {
         manifest(id, &["traffic-hook"], &["traffic"])
     )
 }
+
+/// What [`error_rule`] puts in the insertion point.
+pub const RULE_PAYLOAD: &str = "zzext";
+
+/// An active rule (any rule name, scope param): it injects
+/// [`RULE_PAYLOAD`] into the unit's insertion point, sends that, and
+/// reports one finding (confidence medium, on that probe, param = the
+/// point's label, evidence `500`) when the response status is 500. Without
+/// a point, or when a probe is refused, it reports nothing.
+/// Flat params: rule (0, 1), base-request (2, 3), base-status (4),
+/// base-body (5, 6), point (7 = some, label 8, 9, value 10, 11), strength
+/// (12, 13).
+pub fn error_rule() -> String {
+    let alloc = ALLOC.replace(
+        r#"(memory (export "memory") 1)"#,
+        r#"(memory (export "memory") 32)"#,
+    );
+    format!(
+        r#"(component
+  (import "oxytalon:extension/probe@0.1.0" (instance $pr
+    (type $resp_t (record (field "id" u32) (field "status" u16) (field "head" (list u8)) (field "body" (list u8))))
+    (export "probe-response" (type $resp (eq $resp_t)))
+    (export "send" (func (param "raw" (list u8)) (result (result $resp (error string)))))
+    (export "inject" (func (param "payload" string) (result (result (list u8) (error string)))))))
+  (type $point_t (record (field "label" string) (field "value" string)))
+  (export $point "point" (type $point_t))
+  (type $target_t (record
+    (field "rule" string) (field "base-request" (list u8)) (field "base-status" u16)
+    (field "base-body" (list u8)) (field "point" (option $point)) (field "strength" string)))
+  (export $target "target" (type $target_t))
+  (type $confidence_t (enum "low" "medium" "high"))
+  (export $confidence "confidence" (type $confidence_t))
+  (type $report_t (record
+    (field "probe" u32) (field "param" (option string)) (field "payload" string)
+    (field "evidence" string) (field "detail" string) (field "confidence" $confidence)))
+  (export $report "report" (type $report_t))
+  (core module $mem
+    {alloc}
+    (data (i32.const 0) "{RULE_PAYLOAD}")
+    (data (i32.const 16) "500")
+    (data (i32.const 32) "the server failed on the payload")
+    ;; the report at 600: probe (set at run time), param some(label, set at
+    ;; run time), payload (0, 5), evidence (16, 3), detail (32, 32), medium.
+    (data (i32.const 616) "\00\00\00\00\05\00\00\00\10\00\00\00\03\00\00\00\20\00\00\00\20\00\00\00\01")
+    ;; result lists: one report at 680, none at 688.
+    (data (i32.const 680) "\58\02\00\00\01\00\00\00\00\00\00\00\00\00\00\00")
+  )
+  (core instance $mi (instantiate $mem))
+  (alias export $pr "send" (func $send_f))
+  (alias export $pr "inject" (func $inject_f))
+  (core func $send_c (canon lower (func $send_f) (memory (core memory $mi "memory")) (realloc (core func $mi "cabi_realloc"))))
+  (core func $inject_c (canon lower (func $inject_f) (memory (core memory $mi "memory")) (realloc (core func $mi "cabi_realloc"))))
+  (core module $m
+    (import "host" "send" (func $send (param i32 i32 i32)))
+    (import "host" "inject" (func $inject (param i32 i32 i32)))
+    (import "mem" "memory" (memory 1))
+    (func (export "scan")
+      (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)
+      (if (i32.eqz (local.get 7)) (then (return (i32.const 688))))
+      (call $inject (i32.const 0) (i32.const {len}) (i32.const 512))
+      (if (i32.load8_u (i32.const 512)) (then (return (i32.const 688))))
+      (call $send (i32.load (i32.const 516)) (i32.load (i32.const 520)) (i32.const 544))
+      (if (i32.load8_u (i32.const 544)) (then (return (i32.const 688))))
+      (if (i32.ne (i32.load16_u (i32.const 552)) (i32.const 500)) (then (return (i32.const 688))))
+      (i32.store (i32.const 600) (i32.load (i32.const 548)))
+      (i32.store8 (i32.const 604) (i32.const 1))
+      (i32.store (i32.const 608) (local.get 8))
+      (i32.store (i32.const 612) (local.get 9))
+      (i32.const 680))
+  )
+  (core instance $i (instantiate $m
+    (with "host" (instance (export "send" (func $send_c)) (export "inject" (func $inject_c))))
+    (with "mem" (instance $mi))))
+  (func $scan (param "target" $target) (result (list $report))
+    (canon lift (core func $i "scan") (memory (core memory $mi "memory")) (realloc (core func $mi "cabi_realloc"))))
+  (instance $ar
+    (export "point" (type $point))
+    (export "target" (type $target))
+    (export "confidence" (type $confidence))
+    (export "report" (type $report))
+    (export "scan" (func $scan)))
+  (export "oxytalon:extension/active-rule@0.1.0" (instance $ar))
+)"#,
+        len = RULE_PAYLOAD.len()
+    )
+}
+
+/// A manifest for [`error_rule`] with one rule `server-error` (scope
+/// param, severity medium, CWE 20, at most 2 probes per call).
+pub fn rule_manifest(id: &str) -> String {
+    format!(
+        "{}\n[[rule]]\nname = \"server-error\"\ntitle = \"Server error on unexpected input\"\n\
+         description = \"The server answered 500 to a short marker string.\"\n\
+         solution = \"Validate input and handle errors.\"\nseverity = \"medium\"\n\
+         category = \"injection\"\ncwe = 20\nwasc = 20\nmax_requests = 2\n",
+        manifest(id, &["active-rule"], &["probe"])
+    )
+}

@@ -2165,6 +2165,7 @@ impl OxyTalon for Service {
                 provides: Vec::new(),
                 commands: Vec::new(),
                 hook: None,
+                rules: Vec::new(),
                 hook_suspended: None,
                 loaded: false,
                 fault: None,

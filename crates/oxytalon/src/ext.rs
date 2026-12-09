@@ -84,6 +84,11 @@ pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
         "installed_ms": x.installed_ms, "updated_ms": x.updated_ms,
         "commands": x.commands.iter().map(command_json).collect::<Vec<_>>(),
         "hook": hook_json(x),
+        "rules": x.rules.iter().map(|r| json!({
+            "name": r.name, "rule_id": r.rule_id, "title": r.title, "severity": r.severity,
+            "category": r.category, "scope": r.scope, "intrusive": r.intrusive,
+            "max_requests": r.max_requests, "cwe": r.cwe,
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -119,6 +124,19 @@ fn line(x: &pb::ExtensionInfo) -> String {
         state
     ) + &commands_line(x)
         + &hook_line(x)
+        + &rules_line(x)
+}
+
+fn rules_line(x: &pb::ExtensionInfo) -> String {
+    if x.rules.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = x
+        .rules
+        .iter()
+        .map(|r| format!("{} ({}, {})", r.rule_id, r.severity, r.scope))
+        .collect();
+    format!("; active rules: {}", list.join(", "))
 }
 
 fn hook_line(x: &pb::ExtensionInfo) -> String {

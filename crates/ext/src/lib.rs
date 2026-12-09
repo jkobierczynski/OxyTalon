@@ -39,14 +39,16 @@ mod bindings {
     });
 }
 
+pub use bindings::exports::oxytalon::extension::active_rule;
 pub use bindings::exports::oxytalon::extension::command;
 pub use bindings::exports::oxytalon::extension::passive_check;
 pub use bindings::exports::oxytalon::extension::payload_generator;
 pub use bindings::exports::oxytalon::extension::traffic_hook;
 pub use bindings::oxytalon::extension::http_send::HttpResponse;
 pub use bindings::oxytalon::extension::log::Level;
+pub use bindings::oxytalon::extension::probe::ProbeResponse;
 pub use bindings::oxytalon::extension::types::{Exchange, Issue, Severity};
-use bindings::oxytalon::extension::{http_send, log, storage};
+use bindings::oxytalon::extension::{http_send, log, probe, storage};
 
 /// The interface version this host implements.
 pub const API_VERSION: &str = "0.1.0";
@@ -66,14 +68,18 @@ pub enum Capability {
     /// Not an import: the right to see and change proxied traffic through
     /// the `traffic-hook` export.
     Traffic,
+    /// `oxytalon:extension/probe`: requests to an active scan's target,
+    /// inside an active rule's scan only.
+    Probe,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 4] = [
+    pub const ALL: [Capability; 5] = [
         Capability::Log,
         Capability::Storage,
         Capability::HttpSend,
         Capability::Traffic,
+        Capability::Probe,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -82,6 +88,7 @@ impl Capability {
             Capability::Storage => "storage",
             Capability::HttpSend => "http-send",
             Capability::Traffic => "traffic",
+            Capability::Probe => "probe",
         }
     }
 
@@ -108,14 +115,16 @@ pub enum Export {
     PayloadGenerator,
     Command,
     TrafficHook,
+    ActiveRule,
 }
 
 impl Export {
-    pub const ALL: [Export; 4] = [
+    pub const ALL: [Export; 5] = [
         Export::PassiveCheck,
         Export::PayloadGenerator,
         Export::Command,
         Export::TrafficHook,
+        Export::ActiveRule,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -124,6 +133,7 @@ impl Export {
             Export::PayloadGenerator => "payload-generator",
             Export::Command => "command",
             Export::TrafficHook => "traffic-hook",
+            Export::ActiveRule => "active-rule",
         }
     }
 
@@ -199,6 +209,14 @@ pub trait Sender: Send {
     fn send(&mut self, url: &str, raw: &[u8]) -> Result<HttpResponse, String>;
 }
 
+/// Where an active rule's probes go: the active scanner's probe for one
+/// unit (scope, budget, rate limit). Calls block until answered.
+pub trait Prober: Send {
+    fn send(&mut self, raw: &[u8]) -> Result<ProbeResponse, String>;
+    fn inject(&mut self, payload: &str) -> Result<Vec<u8>, String>;
+    fn stopped(&mut self) -> bool;
+}
+
 /// Services that keep nothing (tests, offline checks of a bundle).
 #[derive(Debug, Default)]
 pub struct NoServices {
@@ -230,6 +248,29 @@ struct State {
     sender: Option<(Box<dyn Sender>, u32)>,
     /// Sends made in the current call (refused ones included).
     sends: u32,
+    /// Set for an active rule's scan call.
+    prober: Option<Box<dyn Prober>>,
+}
+
+const NO_PROBER: &str = "probes are only allowed inside an active rule's scan";
+
+impl probe::Host for State {
+    fn send(&mut self, raw: Vec<u8>) -> Result<ProbeResponse, String> {
+        self.sends += 1;
+        match self.prober.as_mut() {
+            Some(p) => p.send(&raw),
+            None => Err(NO_PROBER.into()),
+        }
+    }
+    fn inject(&mut self, payload: String) -> Result<Vec<u8>, String> {
+        match self.prober.as_mut() {
+            Some(p) => p.inject(&payload),
+            None => Err(NO_PROBER.into()),
+        }
+    }
+    fn stopped(&mut self) -> bool {
+        self.prober.as_mut().is_none_or(|p| p.stopped())
+    }
 }
 
 impl http_send::Host for State {
@@ -368,7 +409,7 @@ impl Host {
                         ErrorCode::PermissionDenied,
                         format!(
                             "the component imports {name:?}, which this host does not offer \
-                             (only {PACKAGE}/{{log,storage,http-send}}@{API_VERSION}; no WASI, files or sockets)"
+                             (only {PACKAGE}/{{log,storage,http-send,probe}}@{API_VERSION}; no WASI, files or sockets)"
                         ),
                     ));
                 }
@@ -423,6 +464,9 @@ impl Host {
                 Capability::HttpSend => {
                     http_send::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
                 }
+                Capability::Probe => {
+                    probe::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
+                }
                 Capability::Traffic => continue,
             };
             r.map_err(|e| Error::internal(describe(&e)))?;
@@ -438,6 +482,7 @@ impl Host {
                 .build(),
             sender: None,
             sends: 0,
+            prober: None,
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);
@@ -478,6 +523,12 @@ impl Host {
             .then(|| traffic_hook::GuestIndices::new(&pre))
             .transpose()
             .map_err(bad_exports)?;
+        let rule_idx = shape
+            .exports
+            .contains(&Export::ActiveRule)
+            .then(|| active_rule::GuestIndices::new(&pre))
+            .transpose()
+            .map_err(bad_exports)?;
         let instance = pre.instantiate(&mut store).map_err(|e| {
             ext_err(
                 ErrorCode::InvalidArgument,
@@ -500,12 +551,17 @@ impl Host {
             .map(|i| i.load(&mut store, &instance))
             .transpose()
             .map_err(bad_exports)?;
+        let rules = rule_idx
+            .map(|i| i.load(&mut store, &instance))
+            .transpose()
+            .map_err(bad_exports)?;
         Ok(Loaded {
             store,
             passive,
             payloads,
             commands,
             hook,
+            rules,
             limits,
             faulted: None,
             shape,
@@ -520,6 +576,7 @@ pub struct Loaded {
     payloads: Option<payload_generator::Guest>,
     commands: Option<command::Guest>,
     hook: Option<traffic_hook::Guest>,
+    rules: Option<active_rule::Guest>,
     limits: Limits,
     /// Why the instance stopped being callable.
     faulted: Option<String>,
@@ -663,6 +720,38 @@ impl Loaded {
         }
     }
 
+    /// Run an active rule on one unit. Its probes go to `prober`, for this
+    /// call only; reports over [`Limits::max_issues`] are dropped.
+    pub fn scan(
+        &mut self,
+        target: &active_rule::Target,
+        prober: Box<dyn Prober>,
+    ) -> Result<Scanned, Error> {
+        let Some(g) = self.rules.clone() else {
+            return Err(Error::invalid("the extension has no active rules"));
+        };
+        self.prepare()?;
+        let st = self.store.data_mut();
+        st.prober = Some(prober);
+        st.sends = 0;
+        let r = g.call_scan(&mut self.store, target);
+        let st = self.store.data_mut();
+        st.prober = None;
+        let probes = std::mem::take(&mut st.sends);
+        match r {
+            Ok(mut reports) => {
+                let dropped = reports.len().saturating_sub(self.limits.max_issues);
+                reports.truncate(self.limits.max_issues);
+                Ok(Scanned {
+                    reports,
+                    dropped,
+                    probes,
+                })
+            }
+            Err(e) => Err(self.fault(e)),
+        }
+    }
+
     /// Fuel the last call left over.
     pub fn fuel_left(&self) -> u64 {
         self.store.get_fuel().unwrap_or(0)
@@ -676,6 +765,16 @@ pub struct CommandOutput {
     pub result: Result<String, String>,
     /// Sends it tried (refused ones included).
     pub sends: u32,
+}
+
+/// What an active rule's scan returned.
+#[derive(Debug, Clone)]
+pub struct Scanned {
+    pub reports: Vec<active_rule::Report>,
+    /// Reports over [`Limits::max_issues`], dropped.
+    pub dropped: usize,
+    /// Probes it tried (refused ones included).
+    pub probes: u32,
 }
 
 /// What a check returned.

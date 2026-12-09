@@ -460,3 +460,98 @@ fn the_redirecting_sample_returns_its_head() {
         v => panic!("{v:?}"),
     }
 }
+
+/// A prober that answers every send with `status`, records what it got
+/// and injects by appending the payload.
+struct FakeProber {
+    status: u16,
+    sent: Calls,
+}
+
+impl Prober for FakeProber {
+    fn send(&mut self, raw: &[u8]) -> Result<ProbeResponse, String> {
+        let mut s = self.sent.lock().unwrap();
+        s.push((String::new(), raw.to_vec()));
+        Ok(ProbeResponse {
+            id: s.len() as u32,
+            status: self.status,
+            head: b"HTTP/1.1 500 Oops\r\n\r\n".to_vec(),
+            body: Vec::new(),
+        })
+    }
+    fn inject(&mut self, payload: &str) -> Result<Vec<u8>, String> {
+        Ok(format!("GET /?q={payload} HTTP/1.1\r\n\r\n").into_bytes())
+    }
+    fn stopped(&mut self) -> bool {
+        false
+    }
+}
+
+fn rule_target(point: bool) -> active_rule::Target {
+    active_rule::Target {
+        rule: "server-error".into(),
+        base_request: b"GET /?q=1 HTTP/1.1\r\n\r\n".to_vec(),
+        base_status: 200,
+        base_body: b"ok".to_vec(),
+        point: point.then(|| active_rule::Point {
+            label: "query:q".into(),
+            value: "1".into(),
+        }),
+        strength: "medium".into(),
+    }
+}
+
+#[test]
+fn an_active_rule_probes_only_through_its_prober() {
+    let h = host();
+    let wat = crate::samples::error_rule();
+    // The probe import needs the grant.
+    assert_eq!(
+        load(&h, &wat, &[]).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    let mut x = load(&h, &wat, &[Capability::Probe]).unwrap();
+    assert_eq!(x.shape().imports, [Capability::Probe].into_iter().collect());
+    assert_eq!(
+        x.shape().exports,
+        [Export::ActiveRule].into_iter().collect()
+    );
+    let sent: Calls = Default::default();
+    let prober = |status| {
+        Box::new(FakeProber {
+            status,
+            sent: sent.clone(),
+        })
+    };
+    let s = x.scan(&rule_target(true), prober(500)).unwrap();
+    assert_eq!(s.probes, 1);
+    assert_eq!(s.reports.len(), 1);
+    let r = &s.reports[0];
+    assert_eq!(r.probe, 1);
+    assert_eq!(r.param.as_deref(), Some("query:q"));
+    assert_eq!(
+        (r.payload.as_str(), r.evidence.as_str()),
+        (crate::samples::RULE_PAYLOAD, "500")
+    );
+    assert_eq!(r.confidence, active_rule::Confidence::Medium);
+    assert_eq!(
+        sent.lock().unwrap()[0].1,
+        b"GET /?q=zzext HTTP/1.1\r\n\r\n".to_vec()
+    );
+    // A healthy answer, or no point: nothing.
+    assert!(
+        x.scan(&rule_target(true), prober(200))
+            .unwrap()
+            .reports
+            .is_empty()
+    );
+    assert!(
+        x.scan(&rule_target(false), prober(500))
+            .unwrap()
+            .reports
+            .is_empty()
+    );
+    assert_eq!(sent.lock().unwrap().len(), 2, "no probe without a point");
+    let m = Manifest::parse(&crate::samples::rule_manifest("errs")).unwrap();
+    m.check_shape(x.shape()).unwrap();
+}
