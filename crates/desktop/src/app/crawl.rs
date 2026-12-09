@@ -349,7 +349,7 @@ impl App {
     }
 
     pub(super) fn crawl_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("crawl-form")
+        crate::panes::Pane::left("crawl-form")
             .resizable(true)
             .default_size(360.0)
             .show(ui, |ui| {

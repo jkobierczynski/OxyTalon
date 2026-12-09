@@ -449,7 +449,7 @@ impl App {
     }
 
     pub(super) fn organizer_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("org-nav")
+        crate::panes::Pane::left("org-nav")
             .resizable(true)
             .default_size(250.0)
             .show(ui, |ui| {
@@ -458,7 +458,7 @@ impl App {
                     .auto_shrink(false)
                     .show(ui, |ui| self.organizer_nav(ui));
             });
-        egui::Panel::right("org-detail")
+        crate::panes::Pane::right("org-detail")
             .resizable(true)
             .default_size(520.0)
             .min_size(300.0)
@@ -468,7 +468,7 @@ impl App {
                     .auto_shrink(false)
                     .show(ui, |ui| self.organizer_detail(ui));
             });
-        egui::Panel::top("org-bar").show(ui, |ui| self.organizer_bar(ui));
+        crate::panes::Pane::top("org-bar").show(ui, |ui| self.organizer_bar(ui));
         self.organizer_rows(ui);
     }
 

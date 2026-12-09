@@ -132,7 +132,7 @@ impl App {
     }
 
     pub(super) fn imports_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("imports-list")
+        crate::panes::Pane::left("imports-list")
             .resizable(true)
             .default_size(340.0)
             .show(ui, |ui| {

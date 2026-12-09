@@ -226,14 +226,14 @@ impl App {
     pub(super) fn agent_view(&mut self, ui: &mut egui::Ui) {
         self.policy_bar(ui);
         ui.separator();
-        egui::Panel::left("approvals")
+        crate::panes::Pane::left("approvals")
             .resizable(true)
             .default_size(380.0)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 self.approval_list(ui);
             });
-        egui::Panel::bottom("agent-feed")
+        crate::panes::Pane::bottom("agent-feed")
             .resizable(true)
             .default_size(220.0)
             .show(ui, |ui| self.feed(ui));

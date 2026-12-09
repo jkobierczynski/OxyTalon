@@ -385,7 +385,7 @@ impl App {
     }
 
     pub(super) fn websockets_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("ws-connections")
+        crate::panes::Pane::left("ws-connections")
             .resizable(true)
             .default_size(320.0)
             .show(ui, |ui| {
@@ -402,7 +402,7 @@ impl App {
             return;
         }
         if self.ws.compose.is_some() {
-            egui::Panel::right("ws-compose")
+            crate::panes::Pane::right("ws-compose")
                 .resizable(true)
                 .default_size(380.0)
                 .show(ui, |ui| {
@@ -410,7 +410,7 @@ impl App {
                     self.ws_compose(ui);
                 });
         }
-        egui::Panel::bottom("ws-detail")
+        crate::panes::Pane::bottom("ws-detail")
             .resizable(true)
             .default_size(260.0)
             .show(ui, |ui| {

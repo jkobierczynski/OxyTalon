@@ -258,7 +258,7 @@ impl App {
     pub(super) fn findings_view(&mut self, ui: &mut egui::Ui) {
         self.findings_bar(ui);
         ui.separator();
-        egui::Panel::left("findings-list")
+        crate::panes::Pane::left("findings-list")
             .resizable(true)
             .default_size(560.0)
             .show(ui, |ui| {

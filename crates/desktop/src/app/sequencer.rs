@@ -407,7 +407,7 @@ impl App {
     }
 
     pub(super) fn sequencer_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("seq-form")
+        crate::panes::Pane::left("seq-form")
             .resizable(true)
             .default_size(370.0)
             .show(ui, |ui| {

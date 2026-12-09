@@ -412,7 +412,7 @@ impl App {
     }
 
     pub(super) fn discover_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("discover-form")
+        crate::panes::Pane::left("discover-form")
             .resizable(true)
             .default_size(380.0)
             .show(ui, |ui| {

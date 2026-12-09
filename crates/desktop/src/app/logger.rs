@@ -480,8 +480,8 @@ impl App {
     }
 
     pub(super) fn logger_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("logger-filters").show(ui, |ui| self.logger_filters(ui));
-        egui::Panel::right("logger-trace")
+        crate::panes::Pane::top("logger-filters").show(ui, |ui| self.logger_filters(ui));
+        crate::panes::Pane::right("logger-trace")
             .resizable(true)
             .default_size(560.0)
             .min_size(260.0)

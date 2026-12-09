@@ -714,7 +714,7 @@ impl App {
         if let Some(e) = &self.sitemap.error {
             ui.label(RichText::new(e.to_string()).color(RED));
         }
-        egui::Panel::left("sitemap-tree")
+        crate::panes::Pane::left("sitemap-tree")
             .resizable(true)
             .default_size(520.0)
             .min_size(240.0)
@@ -818,7 +818,7 @@ impl App {
         } else {
             ui.label(RichText::new("Select a node to see its flows.").weak());
         }
-        egui::Panel::bottom("flow-detail")
+        crate::panes::Pane::bottom("flow-detail")
             .resizable(true)
             .default_size(330.0)
             .min_size(120.0)

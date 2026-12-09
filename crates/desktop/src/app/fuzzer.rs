@@ -528,7 +528,35 @@ pub struct FuzzerUi {
     cluster_error: Option<String>,
     /// A result opened from the panel that the table has not loaded.
     cluster_pick: Option<pb::JobResult>,
+    /// Result columns the user resized, with their width.
+    col_widths: Vec<(Col, f32)>,
+    /// Width of the column being resized when the drag started.
+    resize_from: f32,
 }
+
+impl FuzzerUi {
+    fn col_width(&self, c: Col) -> f32 {
+        self.col_widths
+            .iter()
+            .find(|(k, _)| *k == c)
+            .map_or_else(|| c.width(), |(_, w)| *w)
+    }
+
+    fn set_col_width(&mut self, c: Col, w: f32) {
+        let w = w.max(MIN_COL_WIDTH);
+        match self.col_widths.iter_mut().find(|(k, _)| *k == c) {
+            Some(slot) => slot.1 = w,
+            None => self.col_widths.push((c, w)),
+        }
+    }
+
+    fn reset_col_width(&mut self, c: Col) {
+        self.col_widths.retain(|(k, _)| *k != c);
+    }
+}
+
+/// Narrowest a result column can be dragged to.
+const MIN_COL_WIDTH: f32 = 30.0;
 
 impl Default for FuzzerUi {
     fn default() -> Self {
@@ -561,6 +589,8 @@ impl Default for FuzzerUi {
             clustering: false,
             cluster_error: None,
             cluster_pick: None,
+            col_widths: Vec::new(),
+            resize_from: 0.0,
         }
     }
 }
@@ -936,7 +966,7 @@ impl App {
     }
 
     pub(super) fn fuzzer_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("fuzz-jobs")
+        crate::panes::Pane::left("fuzz-jobs")
             .resizable(true)
             .default_size(260.0)
             .show(ui, |ui| {
@@ -1021,7 +1051,7 @@ impl App {
 
     fn setup(&mut self, ui: &mut egui::Ui) {
         self.base_bar(ui);
-        egui::Panel::right("fuzz-config")
+        crate::panes::Pane::right("fuzz-config")
             .resizable(true)
             .default_size(400.0)
             .show(ui, |ui| {
@@ -1426,7 +1456,7 @@ impl App {
         }
         let has_flow = self.fuzzer.selected_row.is_some();
         if has_flow {
-            egui::Panel::bottom("fuzz-flow")
+            crate::panes::Pane::bottom("fuzz-flow")
                 .resizable(true)
                 .default_size(ui.available_height() * 0.45)
                 .show(ui, |ui| {
@@ -1808,10 +1838,24 @@ impl App {
         // Header: sortable columns re-query the daemon.
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
-        let mut x = rect.left();
+        let widths: Vec<f32> = cols.iter().map(|c| self.fuzzer.col_width(*c)).collect();
+        // The rows scroll sideways under the header: follow them (last
+        // frame's offset).
+        let offset_key = ui.scope_id().with("fuzz-results-x");
+        let offset_x = ui
+            .ctx()
+            .data(|d| d.get_temp::<f32>(offset_key))
+            .unwrap_or(0.0);
+        let mut x = rect.left() - offset_x;
         let mut sort = None;
-        for c in cols {
-            let cellr = Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(c.width(), ROW_H));
+        for (n, c) in cols.iter().enumerate() {
+            let full = Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(widths[n], ROW_H));
+            x += widths[n];
+            // The part of the cell in view.
+            let cellr = full.intersect(rect);
+            if full.right() + 3.0 < rect.left() || full.left() > rect.right() {
+                continue;
+            }
             let r = &self.fuzzer.results;
             let arrow = match c.sort() {
                 Some(k) if k == r.sort => {
@@ -1829,7 +1873,7 @@ impl App {
                 Sense::click(),
             );
             ui.painter().with_clip_rect(cellr).text(
-                cellr.left_center() + Vec2::new(6.0, 0.0),
+                full.left_center() + Vec2::new(6.0, 0.0),
                 Align2::LEFT_CENTER,
                 format!("{}{arrow}", c.title()),
                 crate::fonts::body(13.0),
@@ -1842,7 +1886,41 @@ impl App {
             {
                 sort = Some(k);
             }
-            x += c.width();
+            // Drag the right edge to resize; double-click it for the default.
+            let handle =
+                Rect::from_x_y_ranges(full.right() - 3.0..=full.right() + 3.0, full.y_range())
+                    .intersect(rect);
+            if !handle.is_positive() {
+                continue;
+            }
+            let h = ui
+                .interact(
+                    handle,
+                    ui.scope_id().with(("fuzz-col-resize", c.title())),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_cursor(egui::CursorIcon::ResizeColumn)
+                .on_hover_text("Drag to resize, double-click for the default width");
+            if h.drag_started() {
+                self.fuzzer.resize_from = widths[n];
+            }
+            if h.dragged()
+                && let (Some(origin), Some(pos)) = (
+                    ui.input(|inp| inp.pointer.press_origin()),
+                    h.interact_pointer_pos(),
+                )
+            {
+                let from = self.fuzzer.resize_from;
+                self.fuzzer.set_col_width(*c, from + pos.x - origin.x);
+            }
+            if h.double_clicked() {
+                self.fuzzer.reset_col_width(*c);
+            }
+            ui.painter().with_clip_rect(rect).vline(
+                full.right(),
+                full.y_range(),
+                ui.visuals().widgets.noninteractive.bg_stroke,
+            );
         }
         if let Some(k) = sort {
             let r = &mut self.fuzzer.results;
@@ -1869,13 +1947,13 @@ impl App {
         }
         let mut clicked = None;
         let mut want_more = false;
-        egui::ScrollArea::both()
+        let out = egui::ScrollArea::both()
             .id_salt("fuzz-results")
             .auto_shrink(false)
             .show_rows(ui, ROW_H, total, |ui, range| {
                 want_more = range.end + 50 >= total;
                 let text_color = ui.visuals().text_color();
-                let width: f32 = cols.iter().map(|c| c.width()).sum();
+                let width: f32 = widths.iter().sum();
                 for i in range {
                     let row = &self.fuzzer.results.rows[i];
                     let (rect, resp) = ui.allocate_exact_size(
@@ -1901,10 +1979,10 @@ impl App {
                     }
                     let t = timing(row);
                     let mut x = rect.left();
-                    for c in cols {
+                    for (c, w) in cols.iter().zip(&widths) {
                         let cellr = Rect::from_min_size(
                             egui::pos2(x, rect.top()),
-                            Vec2::new(c.width() - 4.0, ROW_H),
+                            Vec2::new(w - 4.0, ROW_H),
                         );
                         let color = match c {
                             Col::Status if row.refused => RED,
@@ -1923,10 +2001,15 @@ impl App {
                             crate::fonts::code(12.5),
                             color,
                         );
-                        x += c.width();
+                        x += w;
                     }
                 }
             });
+        let scrolled = out.state.clamped_offset().x;
+        if (scrolled - offset_x).abs() > 0.1 {
+            ui.ctx().data_mut(|d| d.insert_temp(offset_key, scrolled));
+            ui.ctx().request_repaint();
+        }
         if want_more && let Some((at, req)) = self.fuzzer.results.more() {
             self.ask_results(at, req);
         }

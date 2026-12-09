@@ -366,11 +366,11 @@ impl App {
     }
 
     pub(super) fn workflows_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("workflows-list")
+        crate::panes::Pane::left("workflows-list")
             .resizable(true)
             .default_size(230.0)
             .show(ui, |ui| self.workflows_list(ui));
-        egui::Panel::right("workflows-run")
+        crate::panes::Pane::right("workflows-run")
             .resizable(true)
             .default_size(420.0)
             .min_size(260.0)
@@ -554,7 +554,7 @@ impl App {
         }
         ui.separator();
         let outline = outline(&self.workflows.text);
-        egui::Panel::bottom("workflows-outline")
+        crate::panes::Pane::bottom("workflows-outline")
             .resizable(true)
             .default_size(140.0)
             .show(ui, |ui| {

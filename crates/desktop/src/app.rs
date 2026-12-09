@@ -2607,7 +2607,7 @@ impl App {
                 });
             });
         }
-        egui::Panel::bottom("flow-detail")
+        crate::panes::Pane::bottom("flow-detail")
             .resizable(true)
             .default_size(430.0)
             .min_size(120.0)
@@ -3154,7 +3154,7 @@ impl App {
             ui.label(format!("{} held", self.queue.items.len()));
         });
         ui.separator();
-        egui::Panel::left("held-queue")
+        crate::panes::Pane::left("held-queue")
             .resizable(true)
             .default_size(330.0)
             .show(ui, |ui| {
@@ -3800,7 +3800,7 @@ impl App {
     // ---- Replay view ----------------------------------------------------
 
     fn replay_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("replay-sessions")
+        crate::panes::Pane::left("replay-sessions")
             .resizable(true)
             .default_size(300.0)
             .show(ui, |ui| {
@@ -4063,7 +4063,7 @@ impl App {
             }
         });
         let h = ui.available_height();
-        egui::Panel::bottom("replay-bottom")
+        crate::panes::Pane::bottom("replay-bottom")
             .resizable(true)
             .default_size((h * 0.5).max(300.0))
             .min_size(120.0)
@@ -4735,6 +4735,8 @@ impl eframe::App for App {
         if self.show_log {
             self.log_window(&ctx);
         }
+        // After every pane of this frame is shown.
+        crate::panes::apply_wheel(&ctx);
         if self.backend.is_connected() {
             while let Some(req) = self.history.poll() {
                 self.backend.query(req);

@@ -233,7 +233,7 @@ impl App {
     }
 
     pub(super) fn sessions_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("sessions-list")
+        crate::panes::Pane::left("sessions-list")
             .resizable(true)
             .default_size(240.0)
             .show(ui, |ui| {

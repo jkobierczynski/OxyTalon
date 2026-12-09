@@ -269,7 +269,7 @@ impl App {
     }
 
     pub(super) fn compare_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("cmp-form")
+        crate::panes::Pane::left("cmp-form")
             .resizable(true)
             .default_size(360.0)
             .show(ui, |ui| {
