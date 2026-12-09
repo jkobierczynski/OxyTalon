@@ -4,9 +4,7 @@
 
 use std::path::PathBuf;
 
-use egui::{
-    Align2, Color32, FontId, Key, KeyboardShortcut, Modifiers, Rect, RichText, Sense, Vec2,
-};
+use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, Rect, RichText, Sense, Vec2};
 use oxytalon_api::pb;
 
 use crate::client::{
@@ -18,11 +16,11 @@ use crate::editor::ByteEditor;
 use crate::state::{
     self, History, InterceptQueue, Log, VIEW_BYTES, decoded_message, decoding_label, held_bytes,
 };
-use crate::theme::Theme;
 
 mod access;
 mod active;
 mod agent;
+mod appearance;
 mod collaborator;
 mod compare;
 mod crawl;
@@ -433,7 +431,7 @@ pub enum Open {
 }
 
 pub struct App {
-    theme: Theme,
+    appearance: appearance::AppearanceUi,
     backend: Backend,
     config: Config,
     config_path: Option<PathBuf>,
@@ -572,7 +570,7 @@ impl App {
         let hist = history::HistoryUi::new(&config.history_columns, &config.history_header_columns);
         let mut history = History::default();
         history.headers = hist.header_cols.clone();
-        let theme = Theme::from_config(&config.theme);
+        let look = appearance::Look::from_config(&config);
         let mut app = App {
             backend,
             config,
@@ -583,7 +581,7 @@ impl App {
             remote_bin_input: String::new(),
             conn: ConnState::Idle,
             view,
-            theme,
+            appearance: appearance::AppearanceUi::new(look),
             log: Log::default(),
             show_log: false,
             status: None,
@@ -689,8 +687,7 @@ impl App {
             Some(Open::Remote(url, bin)) => app.open_remote(&url, bin.as_deref()),
             None => app.view = View::Project,
         }
-        app.theme.apply(ctx);
-        crate::theme::apply_font_scale(ctx, app.config.font_scale_pct);
+        app.apply_look(ctx);
         Ok(app)
     }
 
@@ -1635,6 +1632,9 @@ impl App {
                 self.view = v;
             }
         }
+        if pressed(cmd(Key::Comma)) {
+            self.toggle_appearance();
+        }
         if pressed(cmd(Key::F)) {
             match self.view {
                 View::Proxy => self.focus_icpt_filter = true,
@@ -1823,64 +1823,18 @@ impl App {
             ui.selectable_value(&mut self.view, view, label)
                 .on_hover_text(tab.hint);
         }
-        ui.separator();
-        ui.menu_button("Theme", |ui| {
-            // Grouped light to dark: the built-ins, the neutral greys, the
-            // tinted neutrals, then the accented looks.
-            use crate::theme::Theme::*;
-            let groups: [(&str, &[crate::theme::Theme]); 4] = [
-                ("", &[System, Light, Dark]),
-                (
-                    "Greys",
-                    &[SoftGrey, Silver, MidGrey, Steel, Graphite, Black],
-                ),
-                (
-                    "Tinted",
-                    &[Sand, Sage, Mist, Taupe, Slate, Moss, Espresso, Heather],
-                ),
-                ("Accented", &[SolarizedLight, SolarizedDark, HighContrast]),
-            ];
-            for (heading, themes) in groups {
-                if !heading.is_empty() {
-                    ui.separator();
-                    ui.label(egui::RichText::new(heading).weak().small());
-                }
-                for t in themes {
-                    if ui.selectable_label(self.theme == *t, t.label()).clicked() {
-                        self.theme = *t;
-                        self.config.theme = t.as_str().to_string();
-                        self.theme.apply(ui.ctx());
-                        self.save_config();
-                        ui.close();
-                    }
-                }
-            }
-        })
-        .response
-        .on_hover_text("Color theme (kept in the config file)");
-        ui.menu_button("Text size", |ui| {
-            let current = if self.config.font_scale_pct == 0 {
-                100
-            } else {
-                self.config.font_scale_pct
-            };
-            for (pct, label) in crate::theme::FONT_SIZES {
-                if ui
-                    .selectable_label(current == *pct, format!("{label} ({pct}%)"))
-                    .clicked()
-                {
-                    self.config.font_scale_pct = *pct;
-                    crate::theme::apply_font_scale(ui.ctx(), *pct);
-                    self.save_config();
-                    ui.close();
-                }
-            }
-        })
-        .response
-        .on_hover_text("Scale the whole window's text and controls");
     }
 
     fn top_status(&mut self, ui: &mut egui::Ui) {
+        // Right to left: the Appearance button sits in the corner.
+        if ui
+            .selectable_label(self.appearance.open, "Aa")
+            .on_hover_text("Appearance: theme, colours, fonts and text sizes (Ctrl+,)")
+            .clicked()
+        {
+            self.toggle_appearance();
+        }
+        ui.separator();
         let (color, text) = match &self.conn {
             ConnState::Idle => (Color32::GRAY, "no project".to_string()),
             ConnState::Connecting => (AMBER, "connecting…".into()),
@@ -2408,7 +2362,7 @@ impl App {
                 egui::TextEdit::singleline(&mut self.filter_input)
                     .id_salt("history-filter")
                     .desired_width(420.0)
-                    .font(FontId::monospace(13.0))
+                    .font(crate::fonts::code(13.0))
                     .hint_text("host:example.com AND status>=500   (Enter applies)"),
             );
             if self.focus_filter {
@@ -2566,7 +2520,7 @@ impl App {
                 cellr.left_center() + Vec2::new(6.0, 0.0),
                 Align2::LEFT_CENTER,
                 title,
-                FontId::proportional(13.0),
+                crate::fonts::body(13.0),
                 ui.visuals().strong_text_color(),
             );
             let r = if sortable {
@@ -2769,7 +2723,7 @@ impl App {
                         cellr.left_center() + Vec2::new(6.0, 0.0),
                         Align2::LEFT_CENTER,
                         self.hist.cell(&row, c),
-                        FontId::monospace(12.5),
+                        crate::fonts::code(12.5),
                         color,
                     );
                     x += widths[n];
@@ -3037,7 +2991,7 @@ impl App {
                 egui::TextEdit::singleline(&mut self.icpt_filter_input)
                     .id_salt("intercept-filter")
                     .desired_width(320.0)
-                    .font(FontId::monospace(13.0))
+                    .font(crate::fonts::code(13.0))
                     .hint_text("flow query; empty holds everything"),
             );
             if self.focus_icpt_filter {
@@ -3282,7 +3236,7 @@ impl App {
                 cell.left_center() + Vec2::new(4.0, 0.0),
                 Align2::LEFT_CENTER,
                 *c,
-                FontId::proportional(14.0),
+                crate::fonts::body(14.0),
                 ui.visuals().strong_text_color(),
             );
             x += w;
@@ -3358,7 +3312,7 @@ impl App {
                             r.left_center() + Vec2::new(4.0, 0.0),
                             Align2::LEFT_CENTER,
                             cell,
-                            FontId::monospace(13.0),
+                            crate::fonts::code(13.0),
                             color,
                         );
                         x += w;
@@ -3614,7 +3568,7 @@ impl App {
                     ui.add(
                         egui::TextEdit::singleline(&mut d.pattern)
                             .desired_width(320.0)
-                            .font(FontId::monospace(13.0)),
+                            .font(crate::fonts::code(13.0)),
                     );
                 });
                 ui.horizontal(|ui| {
@@ -3622,7 +3576,7 @@ impl App {
                     ui.add(
                         egui::TextEdit::singleline(&mut d.replacement)
                             .desired_width(320.0)
-                            .font(FontId::monospace(13.0)),
+                            .font(crate::fonts::code(13.0)),
                     );
                 });
                 ui.horizontal(|ui| {
@@ -4504,7 +4458,7 @@ fn summary_title(f: &pb::FlowSummary) -> String {
 /// The side-by-side diff, as in the prototype: changed lines tinted, the
 /// changed characters inside them highlighted.
 fn diff_rows_ui(ui: &mut egui::Ui, rows: &[DiffRow]) {
-    let font = FontId::monospace(12.5);
+    let font = crate::fonts::code(12.5);
     let half = (ui.available_width() - 16.0) / 2.0;
     let visuals = ui.visuals().clone();
     let line = |text: &str, hl: &Option<std::ops::Range<usize>>| {
@@ -4636,6 +4590,7 @@ impl eframe::App for App {
         self.organizer_dialogs(&ctx);
         self.history_dialogs(&ctx);
         self.ext_action_modal(&ctx);
+        self.appearance_window(&ctx);
         if self.show_log {
             self.log_window(&ctx);
         }

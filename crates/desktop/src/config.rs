@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 const MAX_RECENT: usize = 10;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     /// Most recent first.
     #[serde(default)]
@@ -30,6 +30,15 @@ pub struct Config {
     /// Text size as a whole-UI zoom percentage (0 or unset means 100%).
     #[serde(default)]
     pub font_scale_pct: u16,
+    /// Font and size per kind of text.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::fonts::FontSettings::is_default"
+    )]
+    pub fonts: crate::fonts::FontSettings,
+    /// Colours set over the theme, by pane colour.
+    #[serde(default, skip_serializing_if = "crate::theme::Colors::is_empty")]
+    pub colors: crate::theme::Colors,
     /// History columns shown, by key; empty means the default set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history_columns: Vec<String>,

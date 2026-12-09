@@ -646,8 +646,8 @@ impl App {
             return;
         }
         // Header.
-        let font = FontId::proportional(13.0);
-        let mono = FontId::monospace(12.5);
+        let font = crate::fonts::body(13.0);
+        let mono = crate::fonts::code(12.5);
         let text = ui.visuals().text_color();
         let weak = ui.visuals().weak_text_color();
         {

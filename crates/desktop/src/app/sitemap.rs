@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use egui::{Color32, FontId, Key, RichText};
+use egui::{Color32, Key, RichText};
 use oxytalon_api::pb;
 
 use super::scope::{HostScope, layer_color};
@@ -586,7 +586,7 @@ impl App {
                 ui.label(RichText::new("●").color(c)).on_hover_text(tip);
             }
             let selected = self.sitemap.selected.as_ref() == Some(&k);
-            let mut text = RichText::new(&n.name).font(FontId::monospace(13.0));
+            let mut text = RichText::new(&n.name).font(crate::fonts::code(13.0));
             if n.path.is_empty() {
                 text = text.strong();
             }
@@ -683,7 +683,7 @@ impl App {
                 egui::TextEdit::singleline(&mut self.sitemap.filter)
                     .id_salt("sitemap-filter")
                     .desired_width(360.0)
-                    .font(FontId::monospace(13.0))
+                    .font(crate::fonts::code(13.0))
                     .hint_text("method:POST, status>=400, NOT host:*.google.com"),
             );
             if (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))

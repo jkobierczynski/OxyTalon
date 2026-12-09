@@ -1,5 +1,5 @@
-//! Color themes and text size for the desktop app. Chosen in the top bar's
-//! Theme menu and kept in the config file.
+//! Color themes, colour overrides and text size for the desktop app. Chosen
+//! in the Appearance window and kept in the config file.
 //!
 //! `System` follows the desktop's light/dark preference. `Light` and `Dark`
 //! are egui's built-ins. The rest are a palette (background, text, accent)
@@ -11,7 +11,10 @@
 //! Text size scales the whole UI (fonts, spacing, icons) through egui's zoom
 //! factor, like a browser's zoom, so layouts stay aligned at any size.
 
+use std::collections::BTreeMap;
+
 use egui::{Color32, Context, ThemePreference, Visuals};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Theme {
@@ -38,6 +41,27 @@ pub enum Theme {
     SolarizedLight,
     SolarizedDark,
     HighContrast,
+    // Popular editor themes, dark.
+    Dracula,
+    Nord,
+    GruvboxDark,
+    Monokai,
+    OneDark,
+    TokyoNight,
+    CatppuccinMocha,
+    GithubDark,
+    Everforest,
+    RosePine,
+    // Popular editor themes, light.
+    GruvboxLight,
+    OneLight,
+    CatppuccinLatte,
+    GithubLight,
+    // Coloured text.
+    GreenPhosphor,
+    AmberTerminal,
+    Ocean,
+    Matrix,
 }
 
 pub const ALL: &[(Theme, &str)] = &[
@@ -61,7 +85,256 @@ pub const ALL: &[(Theme, &str)] = &[
     (Theme::SolarizedLight, "Solarized light"),
     (Theme::SolarizedDark, "Solarized dark"),
     (Theme::HighContrast, "High contrast"),
+    (Theme::Dracula, "Dracula"),
+    (Theme::Nord, "Nord"),
+    (Theme::GruvboxDark, "Gruvbox dark"),
+    (Theme::Monokai, "Monokai"),
+    (Theme::OneDark, "One Dark"),
+    (Theme::TokyoNight, "Tokyo Night"),
+    (Theme::CatppuccinMocha, "Catppuccin Mocha"),
+    (Theme::GithubDark, "GitHub dark"),
+    (Theme::Everforest, "Everforest"),
+    (Theme::RosePine, "Rosé Pine"),
+    (Theme::GruvboxLight, "Gruvbox light"),
+    (Theme::OneLight, "One Light"),
+    (Theme::CatppuccinLatte, "Catppuccin Latte"),
+    (Theme::GithubLight, "GitHub light"),
+    (Theme::GreenPhosphor, "Green phosphor"),
+    (Theme::AmberTerminal, "Amber terminal"),
+    (Theme::Ocean, "Ocean"),
+    (Theme::Matrix, "Matrix"),
 ];
+
+/// The themes as the Appearance window groups them.
+pub const GROUPS: &[(&str, &[Theme])] = &[
+    ("Basic", &[Theme::System, Theme::Light, Theme::Dark]),
+    (
+        "Popular dark",
+        &[
+            Theme::Dracula,
+            Theme::Nord,
+            Theme::GruvboxDark,
+            Theme::Monokai,
+            Theme::OneDark,
+            Theme::TokyoNight,
+            Theme::CatppuccinMocha,
+            Theme::GithubDark,
+            Theme::Everforest,
+            Theme::RosePine,
+            Theme::SolarizedDark,
+        ],
+    ),
+    (
+        "Popular light",
+        &[
+            Theme::GruvboxLight,
+            Theme::OneLight,
+            Theme::CatppuccinLatte,
+            Theme::GithubLight,
+            Theme::SolarizedLight,
+        ],
+    ),
+    (
+        "Coloured text",
+        &[
+            Theme::GreenPhosphor,
+            Theme::AmberTerminal,
+            Theme::Ocean,
+            Theme::Matrix,
+        ],
+    ),
+    (
+        "Greys",
+        &[
+            Theme::SoftGrey,
+            Theme::Silver,
+            Theme::MidGrey,
+            Theme::Steel,
+            Theme::Graphite,
+            Theme::Black,
+        ],
+    ),
+    (
+        "Tinted",
+        &[
+            Theme::Sand,
+            Theme::Sage,
+            Theme::Mist,
+            Theme::Taupe,
+            Theme::Slate,
+            Theme::Moss,
+            Theme::Espresso,
+            Theme::Heather,
+        ],
+    ),
+    ("Accessibility", &[Theme::HighContrast]),
+];
+
+/// The pane colours a person can set on top of any theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorSlot {
+    Background,
+    Windows,
+    Text,
+    Accent,
+    EditBoxes,
+    Stripes,
+    Controls,
+    Selection,
+    Warnings,
+    Errors,
+}
+
+/// Every slot, with its label and what it colours.
+pub const SLOTS: &[(ColorSlot, &str, &str)] = &[
+    (
+        ColorSlot::Background,
+        "Background",
+        "Panels behind every view",
+    ),
+    (
+        ColorSlot::Windows,
+        "Windows and menus",
+        "Dialogs, pop-ups and menus",
+    ),
+    (ColorSlot::Text, "Text", "All ordinary text"),
+    (
+        ColorSlot::Accent,
+        "Accent and links",
+        "Links and the outline of hovered and pressed controls",
+    ),
+    (
+        ColorSlot::EditBoxes,
+        "Edit boxes",
+        "Text fields, the message editor and code blocks",
+    ),
+    (
+        ColorSlot::Stripes,
+        "Table stripes",
+        "Every other row in tables",
+    ),
+    (
+        ColorSlot::Controls,
+        "Buttons",
+        "Buttons, combo boxes and other controls at rest",
+    ),
+    (
+        ColorSlot::Selection,
+        "Selection",
+        "Selected rows, tabs and text",
+    ),
+    (ColorSlot::Warnings, "Warnings", "Warning text"),
+    (ColorSlot::Errors, "Errors", "Error text"),
+];
+
+/// Colour overrides by slot, as `#rrggbb` (kept in the config file).
+/// Unset slots keep the theme's colour; unreadable values are ignored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Colors(pub BTreeMap<ColorSlot, String>);
+
+impl Colors {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, slot: ColorSlot) -> Option<Color32> {
+        self.0.get(&slot).and_then(|s| parse_hex(s))
+    }
+
+    pub fn set(&mut self, slot: ColorSlot, color: Option<Color32>) {
+        match color {
+            Some(c) => {
+                self.0.insert(slot, to_hex(c));
+            }
+            None => {
+                self.0.remove(&slot);
+            }
+        }
+    }
+
+    /// Lay the overrides over a theme's visuals.
+    pub fn apply(&self, v: &mut Visuals) {
+        for (slot, _, _) in SLOTS {
+            if let Some(c) = self.get(*slot) {
+                set_slot(v, *slot, c);
+            }
+        }
+    }
+}
+
+/// The colour a slot has in the given visuals.
+pub fn slot_color(v: &Visuals, slot: ColorSlot) -> Color32 {
+    match slot {
+        ColorSlot::Background => v.panel_fill,
+        ColorSlot::Windows => v.window_fill,
+        ColorSlot::Text => v.text_color(),
+        ColorSlot::Accent => v.hyperlink_color,
+        ColorSlot::EditBoxes => v.text_edit_bg_color(),
+        ColorSlot::Stripes => v.faint_bg_color,
+        ColorSlot::Controls => v.widgets.inactive.weak_bg_fill,
+        ColorSlot::Selection => v.selection.bg_fill,
+        ColorSlot::Warnings => v.warn_fg_color,
+        ColorSlot::Errors => v.error_fg_color,
+    }
+}
+
+fn set_slot(v: &mut Visuals, slot: ColorSlot, c: Color32) {
+    let w = &mut v.widgets;
+    match slot {
+        ColorSlot::Background => {
+            v.panel_fill = c;
+            w.noninteractive.bg_fill = c;
+            w.noninteractive.weak_bg_fill = c;
+        }
+        ColorSlot::Windows => v.window_fill = c,
+        ColorSlot::Text => {
+            v.override_text_color = Some(c);
+            for s in [
+                &mut w.noninteractive,
+                &mut w.inactive,
+                &mut w.hovered,
+                &mut w.active,
+                &mut w.open,
+            ] {
+                s.fg_stroke.color = c;
+            }
+        }
+        ColorSlot::Accent => {
+            v.hyperlink_color = c;
+            w.hovered.bg_stroke.color = c;
+            w.active.bg_stroke.color = c;
+        }
+        ColorSlot::EditBoxes => {
+            v.extreme_bg_color = c;
+            v.text_edit_bg_color = Some(c);
+        }
+        ColorSlot::Stripes => v.faint_bg_color = c,
+        ColorSlot::Controls => {
+            for s in [&mut w.inactive, &mut w.open] {
+                s.bg_fill = c;
+                s.weak_bg_fill = c;
+            }
+        }
+        ColorSlot::Selection => v.selection.bg_fill = c,
+        ColorSlot::Warnings => v.warn_fg_color = c,
+        ColorSlot::Errors => v.error_fg_color = c,
+    }
+}
+
+pub fn parse_hex(s: &str) -> Option<Color32> {
+    let h = s.trim().strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let b = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some(Color32::from_rgb(b(0)?, b(2)?, b(4)?))
+}
+
+pub fn to_hex(c: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
 
 /// Text-size presets, as whole-UI zoom percentages. `100` is the default.
 pub const FONT_SIZES: &[(u16, &str)] = &[
@@ -120,6 +393,24 @@ impl Theme {
             Theme::SolarizedLight => "solarized_light",
             Theme::SolarizedDark => "solarized_dark",
             Theme::HighContrast => "high_contrast",
+            Theme::Dracula => "dracula",
+            Theme::Nord => "nord",
+            Theme::GruvboxDark => "gruvbox_dark",
+            Theme::Monokai => "monokai",
+            Theme::OneDark => "one_dark",
+            Theme::TokyoNight => "tokyo_night",
+            Theme::CatppuccinMocha => "catppuccin_mocha",
+            Theme::GithubDark => "github_dark",
+            Theme::Everforest => "everforest",
+            Theme::RosePine => "rose_pine",
+            Theme::GruvboxLight => "gruvbox_light",
+            Theme::OneLight => "one_light",
+            Theme::CatppuccinLatte => "catppuccin_latte",
+            Theme::GithubLight => "github_light",
+            Theme::GreenPhosphor => "green_phosphor",
+            Theme::AmberTerminal => "amber_terminal",
+            Theme::Ocean => "ocean",
+            Theme::Matrix => "matrix",
         }
     }
 
@@ -184,40 +475,134 @@ impl Theme {
                 c(0xE8, 0xE2, 0xF0),
                 c(0xB9, 0xA3, 0xDC),
             ),
+            // Popular editor themes: their background, foreground and a
+            // signature accent.
+            Theme::Dracula => (
+                c(0x28, 0x2A, 0x36),
+                c(0xF8, 0xF8, 0xF2),
+                c(0xBD, 0x93, 0xF9),
+            ),
+            Theme::Nord => (
+                c(0x2E, 0x34, 0x40),
+                c(0xD8, 0xDE, 0xE9),
+                c(0x88, 0xC0, 0xD0),
+            ),
+            Theme::GruvboxDark => (
+                c(0x28, 0x28, 0x28),
+                c(0xEB, 0xDB, 0xB2),
+                c(0xFA, 0xBD, 0x2F),
+            ),
+            Theme::Monokai => (
+                c(0x27, 0x28, 0x22),
+                c(0xF8, 0xF8, 0xF2),
+                c(0xA6, 0xE2, 0x2E),
+            ),
+            Theme::OneDark => (
+                c(0x28, 0x2C, 0x34),
+                c(0xAB, 0xB2, 0xBF),
+                c(0x61, 0xAF, 0xEF),
+            ),
+            Theme::TokyoNight => (
+                c(0x1A, 0x1B, 0x26),
+                c(0xC0, 0xCA, 0xF5),
+                c(0x7A, 0xA2, 0xF7),
+            ),
+            Theme::CatppuccinMocha => (
+                c(0x1E, 0x1E, 0x2E),
+                c(0xCD, 0xD6, 0xF4),
+                c(0xCB, 0xA6, 0xF7),
+            ),
+            Theme::GithubDark => (
+                c(0x0D, 0x11, 0x17),
+                c(0xE6, 0xED, 0xF3),
+                c(0x2F, 0x81, 0xF7),
+            ),
+            Theme::Everforest => (
+                c(0x2D, 0x35, 0x3B),
+                c(0xD3, 0xC6, 0xAA),
+                c(0xA7, 0xC0, 0x80),
+            ),
+            Theme::RosePine => (
+                c(0x19, 0x17, 0x24),
+                c(0xE0, 0xDE, 0xF4),
+                c(0xEB, 0xBC, 0xBA),
+            ),
+            Theme::GruvboxLight => (
+                c(0xFB, 0xF1, 0xC7),
+                c(0x3C, 0x38, 0x36),
+                c(0x07, 0x66, 0x78),
+            ),
+            Theme::OneLight => (
+                c(0xFA, 0xFA, 0xFA),
+                c(0x38, 0x3A, 0x42),
+                c(0x40, 0x78, 0xF2),
+            ),
+            Theme::CatppuccinLatte => (
+                c(0xEF, 0xF1, 0xF5),
+                c(0x4C, 0x4F, 0x69),
+                c(0x88, 0x39, 0xEF),
+            ),
+            Theme::GithubLight => (
+                c(0xFF, 0xFF, 0xFF),
+                c(0x1F, 0x23, 0x28),
+                c(0x09, 0x69, 0xDA),
+            ),
+            // Coloured text on a dark ground.
+            Theme::GreenPhosphor => (
+                c(0x0A, 0x14, 0x0A),
+                c(0x4A, 0xF6, 0x26),
+                c(0x2E, 0x8B, 0x57),
+            ),
+            Theme::AmberTerminal => (
+                c(0x17, 0x10, 0x05),
+                c(0xFF, 0xB0, 0x00),
+                c(0xB3, 0x5C, 0x00),
+            ),
+            Theme::Ocean => (
+                c(0x0F, 0x1C, 0x2E),
+                c(0x9C, 0xDC, 0xFE),
+                c(0xFF, 0xC6, 0x6D),
+            ),
+            Theme::Matrix => (
+                c(0x00, 0x00, 0x00),
+                c(0x00, 0xFF, 0x41),
+                c(0x00, 0x8F, 0x11),
+            ),
             // These two set their own colors in `apply`.
             Theme::SolarizedLight | Theme::SolarizedDark | Theme::HighContrast => return None,
         })
     }
 
-    /// Apply to the context. Called at start-up and on every change.
-    pub fn apply(self, ctx: &Context) {
+    /// Whether egui should follow the desktop, or which base it uses.
+    pub fn preference(self) -> ThemePreference {
         match self {
-            Theme::System => {
-                ctx.set_theme(ThemePreference::System);
-                ctx.set_visuals(Visuals::dark());
-            }
-            Theme::Light => {
-                ctx.set_theme(ThemePreference::Light);
-                ctx.set_visuals(Visuals::light());
-            }
-            Theme::Dark => {
-                ctx.set_theme(ThemePreference::Dark);
-                ctx.set_visuals(Visuals::dark());
-            }
+            Theme::System => ThemePreference::System,
+            Theme::Light | Theme::SolarizedLight => ThemePreference::Light,
+            Theme::Dark | Theme::SolarizedDark | Theme::HighContrast => ThemePreference::Dark,
+            _ => match self.palette_visuals() {
+                Some(v) if !v.dark_mode => ThemePreference::Light,
+                _ => ThemePreference::Dark,
+            },
+        }
+    }
+
+    /// The visuals of this theme; `system_dark` decides for `System`.
+    pub fn visuals(self, system_dark: bool) -> Visuals {
+        match self {
+            Theme::System if system_dark => Visuals::dark(),
+            Theme::System | Theme::Light => Visuals::light(),
+            Theme::Dark => Visuals::dark(),
             Theme::SolarizedLight => {
-                ctx.set_theme(ThemePreference::Light);
                 let mut v = Visuals::light();
                 solarize(&mut v, false);
-                ctx.set_visuals(v);
+                v
             }
             Theme::SolarizedDark => {
-                ctx.set_theme(ThemePreference::Dark);
                 let mut v = Visuals::dark();
                 solarize(&mut v, true);
-                ctx.set_visuals(v);
+                v
             }
             Theme::HighContrast => {
-                ctx.set_theme(ThemePreference::Dark);
                 let mut v = Visuals::dark();
                 v.override_text_color = Some(Color32::WHITE);
                 v.panel_fill = Color32::BLACK;
@@ -228,19 +613,20 @@ impl Theme {
                 v.widgets.hovered.fg_stroke.color = Color32::from_rgb(255, 255, 160);
                 v.selection.bg_fill = Color32::from_rgb(255, 200, 0);
                 v.selection.stroke.color = Color32::BLACK;
-                ctx.set_visuals(v);
+                v
             }
-            // The greys and tinted neutrals: a palette over the right base.
-            _ => {
-                if let Some(v) = self.palette_visuals() {
-                    ctx.set_theme(if v.dark_mode {
-                        ThemePreference::Dark
-                    } else {
-                        ThemePreference::Light
-                    });
-                    ctx.set_visuals(v);
-                }
-            }
+            _ => self.palette_visuals().unwrap_or_else(Visuals::dark),
+        }
+    }
+
+    /// Apply to the context, with the colour overrides laid on top.
+    /// Called at start-up and on every change.
+    pub fn apply(self, ctx: &Context, colors: &Colors) {
+        ctx.set_theme(self.preference());
+        for (theme, dark) in [(egui::Theme::Dark, true), (egui::Theme::Light, false)] {
+            let mut v = self.visuals(dark);
+            colors.apply(&mut v);
+            ctx.set_visuals_of(theme, v);
         }
     }
 
@@ -406,6 +792,52 @@ mod tests {
                 "{label}: selection ({sel} vs {text})"
             );
         }
+    }
+
+    #[test]
+    fn colour_overrides_apply_and_round_trip() {
+        let mut c = Colors::default();
+        c.set(ColorSlot::Background, Some(Color32::from_rgb(1, 2, 3)));
+        c.set(ColorSlot::Text, Some(Color32::from_rgb(250, 240, 230)));
+        c.0.insert(ColorSlot::Accent, "nonsense".into());
+        let mut v = Theme::Nord.visuals(true);
+        let accent = v.hyperlink_color;
+        c.apply(&mut v);
+        assert_eq!(
+            slot_color(&v, ColorSlot::Background),
+            Color32::from_rgb(1, 2, 3)
+        );
+        assert_eq!(
+            slot_color(&v, ColorSlot::Text),
+            Color32::from_rgb(250, 240, 230)
+        );
+        assert_eq!(v.strong_text_color(), Color32::from_rgb(250, 240, 230));
+        assert_eq!(v.hyperlink_color, accent, "an unreadable value is ignored");
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(json.contains(r##""background":"#010203""##), "{json}");
+        assert_eq!(serde_json::from_str::<Colors>(&json).unwrap(), c);
+        c.set(ColorSlot::Background, None);
+        assert!(c.get(ColorSlot::Background).is_none());
+        for (slot, _, _) in SLOTS {
+            let mut v = Theme::Dark.visuals(true);
+            set_slot(&mut v, *slot, Color32::from_rgb(9, 8, 7));
+            assert_eq!(
+                slot_color(&v, *slot),
+                Color32::from_rgb(9, 8, 7),
+                "{slot:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_theme_is_in_one_group() {
+        for (t, label) in ALL {
+            let n = GROUPS.iter().filter(|(_, ts)| ts.contains(t)).count();
+            assert_eq!(n, 1, "{label}");
+        }
+        assert_eq!(parse_hex("#0a0B0c"), Some(Color32::from_rgb(10, 11, 12)));
+        assert_eq!(parse_hex("0a0b0c"), None);
+        assert_eq!(to_hex(Color32::from_rgb(10, 11, 12)), "#0a0b0c");
     }
 
     #[test]

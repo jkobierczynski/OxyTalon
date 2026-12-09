@@ -269,7 +269,7 @@ impl ByteEditor {
             });
         });
         let full = ui.available_size();
-        let cw = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(FONT), '0'));
+        let cw = ui.fonts_mut(|f| f.glyph_width(&crate::fonts::editor(FONT), '0'));
         // The hex pane gets its natural width when it can; it scrolls sideways
         // when the text pane would get less than 40% of the space.
         let hex_w = (cw * 77.0 + 16.0).min(full.x * 0.6);
@@ -314,7 +314,7 @@ impl ByteEditor {
             if wrap {
                 job.wrap.max_width = wrap_width;
             }
-            let font = FontId::monospace(FONT);
+            let font = crate::fonts::editor(FONT);
             let formats = [
                 TextFormat::simple(font.clone(), ui.visuals().text_color()),
                 TextFormat::simple(font.clone(), MARKER),
@@ -399,7 +399,7 @@ impl ByteEditor {
                             p + Vec2::new(2.0, 0.0),
                             Align2::LEFT_CENTER,
                             "↵",
-                            FontId::monospace(11.0),
+                            crate::fonts::editor(11.0),
                             lf,
                         );
                     }
@@ -456,7 +456,7 @@ impl ByteEditor {
     }
 
     fn hex_pane(&mut self, ui: &mut egui::Ui, cw: f32) -> bool {
-        let font = FontId::monospace(FONT);
+        let font = crate::fonts::editor(FONT);
         let rows = self.buf.len().div_ceil(16).max(1);
         let mut changed = false;
         // The rows are one block with no gaps: `show_rows` must not count item spacing.

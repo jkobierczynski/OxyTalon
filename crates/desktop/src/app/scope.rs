@@ -84,7 +84,7 @@ fn rules_editor(ui: &mut egui::Ui, salt: &str, draft: &mut ScopeDraft) -> bool {
                             ui.add_sized(
                                 [w, 20.0],
                                 egui::TextEdit::singleline(v)
-                                    .font(egui::FontId::monospace(13.0))
+                                    .font(crate::fonts::code(13.0))
                                     .hint_text(hint),
                             )
                             .changed()
@@ -504,7 +504,7 @@ impl App {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.scope.check_url)
                     .desired_width(420.0)
-                    .font(egui::FontId::monospace(13.0))
+                    .font(crate::fonts::code(13.0))
                     .hint_text("https://0ac5….web-security-academy.net/my-account"),
             );
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
