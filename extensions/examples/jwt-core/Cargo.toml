@@ -1,0 +1,12 @@
+[package]
+name = "jwt-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+description = "Pure JWT logic for the OxyTalon JWT workbench example (host-testable)."
+repository = "https://github.com/jkobierczynski/OxyTalon"
+publish = false
+
+[dependencies]
+oxytalon-extension-sdk = { path = "../../sdk-rust" }

@@ -1,0 +1,178 @@
+# Writing an OxyTalon extension in Rust
+
+An OxyTalon extension is a WebAssembly **component**: a sandboxed module that
+the daemon loads, runs with a fuel budget and no ambient authority, and calls
+through the `oxytalon:extension@0.1.0` interface. It can add passive checks,
+payload generators, commands, traffic hooks, active-scanner rules and UI tabs.
+This page builds one end to end with the Rust SDK. The finished code is the
+[JWT workbench example](../extensions/examples/jwt); you can have your own
+first extension running in an afternoon.
+
+The interface and the host are described in [design.md](design.md) and the
+`crates/ext` section of [AGENTS.md](../AGENTS.md). The widget vocabulary for
+UI views is in [EXTENSION_UI.md](EXTENSION_UI.md).
+
+## What the SDK gives you
+
+`oxytalon-extension-sdk` is the part that is the same for every extension, so
+your crate is only its logic:
+
+* **`runtime!()`** — a `no_std` global allocator (it reclaims when every
+  allocation is freed, so a view that re-renders does not leak), the
+  `cabi_realloc` hook and `memcmp` the component ABI needs, and a panic
+  handler that traps. Because the extension is `no_std`, the component imports
+  **nothing** it was not granted — no WASI, no clock, no randomness.
+* **`wit_bindgen`** (re-exported) — you generate bindings for exactly the
+  exports you implement.
+* **`json`** — a small JSON value, parser, compact and pretty writer, for
+  reading a render context or command parameters and building a reply.
+* **`ui`** — builders for the host's widget vocabulary.
+
+## Prerequisites
+
+```sh
+rustup target add wasm32-wasip2   # the component target
+```
+
+Use the toolchain pinned in `rust-toolchain.toml` (1.97). No other tools are
+needed: the component linker that ships with the target turns the module into
+a component with no WASI imports.
+
+## 1. The crate
+
+A component is a `cdylib`:
+
+```toml
+# Cargo.toml
+[package]
+name = "my-extension"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+oxytalon-extension-sdk = { path = "../../sdk-rust" }
+```
+
+## 2. The code
+
+```rust
+#![no_std]
+extern crate alloc;
+use alloc::string::String;
+
+oxytalon_extension_sdk::runtime!();
+oxytalon_extension_sdk::wit_bindgen::generate!({
+    // The generated code finds the runtime through the SDK's re-export,
+    // so you need no direct wit-bindgen dependency.
+    runtime_path: "oxytalon_extension_sdk::wit_bindgen::rt",
+    path: "../../wit",
+    // List only the exports you implement.
+    inline: "
+        package local:mine;
+        world mine { export oxytalon:extension/command@0.1.0; }
+    ",
+    with: { "oxytalon:extension/command@0.1.0": generate },
+});
+
+use oxytalon_extension_sdk::json::{self, Json};
+
+struct Ext;
+impl exports::oxytalon::extension::command::Guest for Ext {
+    fn run(name: String, params: String) -> Result<String, String> {
+        let p = json::parse(&params).unwrap_or(Json::Null);
+        match name.as_str() {
+            "echo" => Ok(Json::obj(alloc::vec![("you_sent", p)]).to_string()),
+            other => Err(alloc::format!("unknown command: {other}")),
+        }
+    }
+}
+export!(Ext);
+```
+
+That is the whole component. Add exports to the `world` and implement their
+`Guest` traits to do more — a `passive-check`, a `ui` view, a `traffic-hook`,
+and so on. The host links only the imports your manifest's capabilities grant;
+ask for none and the component is pure compute.
+
+## 3. The manifest
+
+Beside the built `.wasm`, ship an `oxytalon-extension.toml`:
+
+```toml
+id = "mine"
+name = "My extension"
+version = "0.1.0"
+description = "..."
+api = "0.1"
+component = "mine.wasm"
+capabilities = []          # e.g. ["log", "storage", "http-send"]
+provides = ["command"]
+
+[[command]]
+name = "echo"
+description = "Echoes its parameters back."
+risk = "read"              # read | change | send
+params = { type = "object" }
+```
+
+The manifest declares every command, view, hook and rule, with the risk class
+and parameters the host shows callers. A command of risk `send` is the only
+way an extension reaches the network, and only up to its `max_sends` per run,
+through the scope-checked connector.
+
+## 4. Build and install
+
+```sh
+cargo build --release --target wasm32-wasip2
+# the artifact is target/wasm32-wasip2/release/my_extension.wasm
+```
+
+Put the `.wasm` (named as `component` says) and the manifest in one directory
+and install it:
+
+```sh
+oxytalon ext install path/to/bundle
+oxytalon ext grant mine         # if it asks for capabilities
+oxytalon ext enable mine
+oxytalon ext run mine echo --params '{"hi":1}'
+```
+
+Installing an unsigned bundle needs the project to allow unsigned modules
+(`oxytalon modules loadable --allow-unsigned`); signing is not yet available.
+
+## Views
+
+A `ui` view describes its interface as a widget tree (JSON) that the clients
+draw — egui in the desktop app, text in the CLI and MCP. Your `render(view,
+context)` gets the view name and a JSON context (the form values, the last
+command's result, and for a message tab the flow) and returns a tree built
+with the `ui` helpers:
+
+```rust
+use oxytalon_extension_sdk::ui;
+ui::column(alloc::vec![
+    ui::heading("Hello"),
+    ui::input("q", "Query", ""),
+    ui::button("Run", "echo", None),   // runs your `echo` command
+]).to_string()
+```
+
+Buttons run your own commands (audited and approved like any other call); the
+result comes back to the next `render` in the context. See
+[EXTENSION_UI.md](EXTENSION_UI.md) for the full vocabulary and the context
+shape.
+
+## The worked example
+
+[`examples/jwt`](../extensions/examples/jwt) is a JWT workbench: an **editor**
+tool tab to decode a token, edit its header and claims, and re-issue it
+(HS256 re-sign with a key you hold, or `alg: none` forge), and a **message**
+tab that appears on any proxied flow whose `Authorization: Bearer` header
+carries a JWT and shows its decoded claims. It needs no capabilities — the
+base64url, SHA-256 and HMAC are in [`jwt-core`](../extensions/examples/jwt-core),
+unit-tested on the host — so it imports nothing and sends nothing. It is about
+250 lines of logic over the SDK.
+
+![The JWT workbench tab in the desktop app](screenshots/desktop/jwt-workbench.png)

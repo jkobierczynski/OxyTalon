@@ -1,0 +1,43 @@
+id = "jwt"
+name = "JWT workbench"
+version = "0.1.0"
+description = "Decode, edit and re-issue JSON Web Tokens: HS256 re-sign and alg:none forge."
+api = "0.1"
+component = "jwt.wasm"
+# No capabilities: the extension sends nothing and keeps no state. It only
+# computes, so the host grants it nothing and it imports nothing.
+capabilities = []
+provides = ["command", "ui"]
+
+[[command]]
+name = "decode"
+description = "Split a token and base64url-decode its header and claims."
+risk = "read"
+params = { type = "object", properties = { token = { type = "string" } } }
+
+[[command]]
+name = "sign-hs256"
+description = "Re-sign a header and claims with HS256 and a shared key."
+risk = "read"
+params = { type = "object", properties = { header = { type = "string" }, payload = { type = "string" }, key = { type = "string" } } }
+
+[[command]]
+name = "forge-none"
+description = "Issue an unsigned token (alg: none) from a header and claims."
+risk = "read"
+params = { type = "object", properties = { header = { type = "string" }, payload = { type = "string" } } }
+
+[[view]]
+name = "editor"
+title = "JWT workbench"
+kind = "tool"
+description = "Decode a token, edit its claims, and re-issue it."
+
+[[view]]
+name = "token"
+title = "JWT"
+kind = "message"
+description = "Decode a bearer JWT found in a request."
+# Show the tab on flows whose request carries a bearer token (the match is
+# case-insensitive; `~` is the query language's "contains").
+when = "req.head~\"authorization: bearer \""

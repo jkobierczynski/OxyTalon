@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The extension SDK and example extensions are a separate workspace: they
+# build to wasm32-wasip2 and depend only on wit-bindgen. See extensions/.
+exclude = ["extensions"]
 
 [workspace.package]
 version = "0.3.0"

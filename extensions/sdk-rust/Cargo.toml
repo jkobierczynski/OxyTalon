@@ -1,0 +1,14 @@
+[package]
+name = "oxytalon-extension-sdk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+description = "Rust SDK for building OxyTalon extensions (WebAssembly components)."
+repository = "https://github.com/jkobierczynski/OxyTalon"
+publish = false
+
+[dependencies]
+# The only dependency: wit-bindgen generates the guest side of the
+# oxytalon:extension interface. Approved for OxyTalon 2026-12-08.
+wit-bindgen = { version = "0.64", default-features = false, features = ["macros"] }
