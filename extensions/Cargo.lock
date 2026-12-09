@@ -99,11 +99,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-ext-payloads"
+version = "0.1.0"
+dependencies = [
+ "oxytalon-extension-sdk",
+ "payloads-core",
+]
+
+[[package]]
 name = "oxytalon-extension-sdk"
 version = "0.1.0"
 dependencies = [
  "wit-bindgen",
 ]
+
+[[package]]
+name = "payloads-core"
+version = "0.1.0"
 
 [[package]]
 name = "prettyplease"

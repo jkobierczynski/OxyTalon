@@ -1,0 +1,16 @@
+[package]
+name = "oxytalon-ext-payloads"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+description = "Payload library: an example OxyTalon extension with a generator and storage."
+repository = "https://github.com/jkobierczynski/OxyTalon"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+oxytalon-extension-sdk = { path = "../../sdk-rust" }
+payloads-core = { path = "../payloads-core" }

@@ -44,13 +44,13 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy (host crates)
         working-directory: extensions
-        run: cargo clippy -p oxytalon-extension-sdk -p jwt-core --all-targets -- -D warnings
+        run: cargo clippy -p oxytalon-extension-sdk -p jwt-core -p payloads-core --all-targets -- -D warnings
       - name: Clippy (wasm components)
         working-directory: extensions
-        run: cargo clippy -p oxytalon-ext-jwt --target wasm32-wasip2 -- -D warnings
+        run: cargo clippy -p oxytalon-ext-jwt -p oxytalon-ext-payloads --target wasm32-wasip2 -- -D warnings
       - name: SDK and logic tests
         working-directory: extensions
-        run: cargo test -p oxytalon-extension-sdk -p jwt-core
+        run: cargo test -p oxytalon-extension-sdk -p jwt-core -p payloads-core
 
       # Build the example components into installable bundles.
       - name: Build example components
