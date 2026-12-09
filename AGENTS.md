@@ -251,6 +251,14 @@ Module gaps: MCP's `tools/list` is static, so tools of an off module are listed 
 
 Workflow gaps: no graphical step editor (JSON text with templates); races take no payload workflow; hooks see HTTP flows, not WebSocket messages; runs are synchronous calls, not jobs (no progress or cancel beyond the kill switch); sends use default replay options (no session profile, no redirects).
 
+Param Miner, P1 (`crates/miner`, `oxytalon-miner`, no I/O; deps `oxytalon-compare`, `serde`, `serde_json`):
+
+- `search.rs`: `Search` finds which of a list of names changes an endpoint's answer, independent of where the names go. `step()` hands out `Ask`s (pairs to add; none for the baseline), `record(id, &Observation)` judges the answer (status, response header names minus `DYNAMIC_HEADERS`, body masked with `oxytalon_compare::Masker`, canary values masked). Order: baseline, two controls with a full batch of random names (unlike each other: unstable, left; unlike the baseline: batch halved, at one name left as strict), batches with random canaries (a reflected canary names its input), bisection of a changed batch, two confirmations of a single name, then a pass per fixed value (`1` by default) after one control. An endpoint that echoes unknown names or values compares by word similarity with echoed words left out and gets no value passes. Signals: `reflected`, `status`, `headers`, `body`.
+- `request.rs`: `Request::parse` (HTTP/1.x or HTTP/2 rendered head), `locations` (query, header, cookie always; form for urlencoded bodies; JSON per object, at most 4, depth 3; chunked bodies refused with a reason), `present`, `with(location, pairs)` (only that place changes; `Content-Length` follows a grown body; HTTP/2 header names lower-cased).
+- `lib.rs`: `Miner` (one endpoint, one `Search` per location, locations take turns, `step()` gives `Send(Probe)`, `Wait` or `Done`; `record` returns `Find`s with the evidence probe; `report`). Per-location request sizes in `limits()`. Lists in `crates/miner/lists/` (`params.txt`, moved from discovery; `headers.txt`, `cookies.txt`), each name checked against its location by a test.
+- Discovery's parameter search (`crates/discover`) is a `Search` per endpoint (query only, no value pass).
+- Tests: `crates/miner/src/tests.rs` (a lab with hidden inputs of every kind, bisection cost, unstable, strict, echoing and size-limited endpoints, dynamic values, JSON per object, form, budget, lost answers, request editing).
+
 ## Workflow on GitHub
 
 `main` is protected: no force pushes, no deletion, and the CI checks (`check (ubuntu-latest)`, `check (macos-latest)`, and, once added to the branch rules, `check (windows-latest)`) must pass. All changes, from people and agents, go through a pull request: push a branch, `gh pr create`, then `gh pr merge --squash --auto`. It merges itself when CI is green. Do not use the admin bypass; it is the maintainer's escape hatch.

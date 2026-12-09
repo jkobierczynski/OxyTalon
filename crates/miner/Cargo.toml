@@ -1,0 +1,16 @@
+[package]
+name = "oxytalon-miner"
+description = "OxyTalon parameter mining: hidden query, form, JSON, header and cookie inputs found by batching, bisection and response differences (no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxytalon-compare.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

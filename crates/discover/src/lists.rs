@@ -8,7 +8,6 @@ const DIRS: &str = include_str!("../lists/dirs.txt");
 const FILES: &str = include_str!("../lists/files.txt");
 const CONFIG: &str = include_str!("../lists/config.txt");
 const API: &str = include_str!("../lists/api.txt");
-const PARAMS: &str = include_str!("../lists/params.txt");
 const BACKUPS: &str = include_str!("../lists/backups.txt");
 
 /// A built-in wordlist.
@@ -69,7 +68,7 @@ impl List {
 
 /// Parameter names tried by parameter discovery.
 pub fn param_names() -> Vec<String> {
-    lines(PARAMS)
+    oxytalon_miner::lists::params()
 }
 
 /// The entries of a wordlist: one per line, `#` comments and blank lines

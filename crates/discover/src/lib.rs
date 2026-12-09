@@ -26,6 +26,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use oxytalon_compare::{Comparer, Masker};
 use oxytalon_crawl::Url;
+use oxytalon_miner::{Limits, Next, Observation, Search, Signal};
 use serde::{Deserialize, Serialize};
 
 pub mod lists;
@@ -262,12 +263,10 @@ enum Purpose {
         class: String,
         name: String,
     },
-    ParamControl {
+    /// Ask `ask` of endpoint `job`'s parameter search.
+    Param {
         job: usize,
-    },
-    ParamBatch {
-        job: usize,
-        names: Vec<(String, String)>,
+        ask: u64,
     },
 }
 
@@ -279,17 +278,10 @@ struct Queued {
 }
 
 /// One endpoint's parameter search.
-#[derive(Debug)]
 struct ParamJob {
     url: Url,
     depth: u32,
-    controls: Vec<(Option<u16>, String)>,
-    names: Vec<String>,
-    batches: VecDeque<Vec<String>>,
-    started: bool,
-    unstable: bool,
-    spent: usize,
-    found: HashSet<String>,
+    search: Search,
 }
 
 /// A content discovery in progress.
@@ -785,12 +777,7 @@ impl Discovery {
                 Outcome::default()
             }
             Purpose::Probe { dir, class, name } => self.judge(&q.req, resp, &dir, &class, &name),
-            Purpose::ParamControl { job } => {
-                let masked = self.masked(resp.body, &[]);
-                self.params[job].controls.push((resp.status, masked));
-                Outcome::default()
-            }
-            Purpose::ParamBatch { job, names } => self.judge_params(&q.req, resp, job, names),
+            Purpose::Param { job, ask } => self.judge_params(&q.req, resp, job, ask),
         }
     }
 
@@ -1012,16 +999,16 @@ impl Discovery {
                     }
                 }
                 names.retain(|n| !present.contains(n));
+                let limits = Limits {
+                    max_names: PARAM_BATCH,
+                    max_bytes: 4_000,
+                    max_requests: PARAM_REQUESTS,
+                };
+                let seed = self.rng.wrapping_add(self.params.len() as u64);
                 self.params.push(ParamJob {
                     url: url.clone(),
                     depth: req.depth,
-                    controls: Vec::new(),
-                    names,
-                    batches: VecDeque::new(),
-                    started: false,
-                    unstable: false,
-                    spent: 0,
-                    found: HashSet::new(),
+                    search: Search::new(names, limits, Vec::new(), seed),
                 });
             }
         }
@@ -1041,56 +1028,16 @@ impl Discovery {
     /// The next parameter-discovery request, once nothing else is queued.
     fn next_param(&mut self) -> Option<Queued> {
         for job in 0..self.params.len() {
-            let j = &self.params[job];
-            if j.unstable || j.spent >= PARAM_REQUESTS {
-                continue;
-            }
-            if j.controls.len() < 2 {
-                if j.spent >= 2 {
-                    // A control was lost; give up on this endpoint.
-                    self.params[job].unstable = true;
-                    continue;
-                }
-                let (n, v) = (self.random(8), self.random(8));
-                let url = Self::with_params(&self.params[job].url, &[(n.clone(), v)]);
-                let depth = self.params[job].depth;
-                self.params[job].spent += 1;
-                return Some(self.param_request(url, n, depth, Purpose::ParamControl { job }));
-            }
-            if !j.started {
-                let alike = Self::alike(&j.controls[0].1, &j.controls[1].1)
-                    && j.controls[0].0 == j.controls[1].0;
-                let jm = &mut self.params[job];
-                jm.started = true;
-                if !alike || jm.controls[0].0.is_none() {
-                    jm.unstable = true;
-                    continue;
-                }
-                let names = std::mem::take(&mut jm.names);
-                for chunk in names.chunks(PARAM_BATCH) {
-                    jm.batches.push_back(chunk.to_vec());
-                }
-            }
-            let Some(batch) = self.params[job].batches.pop_front() else {
+            let Next::Ask(ask) = self.params[job].search.step() else {
                 continue;
             };
-            let pairs: Vec<(String, String)> = batch
-                .iter()
-                .map(|n| (n.clone(), format!("oxt{}", self.random(8))))
-                .collect();
-            let url = Self::with_params(&self.params[job].url, &pairs);
-            let label = if batch.len() == 1 {
-                batch[0].clone()
-            } else {
-                format!("{} names ({}…)", batch.len(), batch[0])
-            };
+            let url = Self::with_params(&self.params[job].url, &ask.pairs);
             let depth = self.params[job].depth;
-            self.params[job].spent += 1;
             return Some(self.param_request(
                 url,
-                label,
+                ask.label(),
                 depth,
-                Purpose::ParamBatch { job, names: pairs },
+                Purpose::Param { job, ask: ask.id },
             ));
         }
         None
@@ -1117,76 +1064,32 @@ impl Discovery {
         req: &Request,
         resp: &Response<'_>,
         job: usize,
-        names: Vec<(String, String)>,
+        ask: u64,
     ) -> Outcome {
-        let Some(status) = resp.status else {
-            return Outcome::default();
+        let obs = Observation {
+            status: resp.status,
+            headers: &[],
+            body: resp.body,
         };
-        let body = String::from_utf8_lossy(resp.body).into_owned();
+        let found = self.params[job].search.record(ask, &obs);
         let mut outcome = Outcome::default();
-        // Reflected values name their parameter directly.
-        for (n, v) in &names {
-            if body.contains(v.as_str()) && self.params[job].found.insert(n.clone()) {
-                let mut u = self.params[job].url.clone();
-                u = Self::with_params(&u, &[(n.clone(), v.clone())]);
-                let r = Request {
-                    url: u,
-                    label: n.clone(),
-                    ..req.clone()
-                };
-                self.report.params += 1;
-                if let Some(h) = self.add_hit(
-                    &r,
-                    resp,
-                    status,
-                    "reflected",
-                    format!("the value of {n} is reflected in the response"),
-                ) {
-                    outcome.hit.get_or_insert(h);
-                }
-            }
-        }
-        let values: Vec<&str> = names.iter().map(|(_, v)| v.as_str()).collect();
-        let masked = self.masked(resp.body, &values);
-        let (c_status, c_body) = self.params[job].controls[0].clone();
-        let changed = c_status != Some(status) || !Self::alike(&masked, &c_body);
-        if changed {
-            if names.len() == 1 {
-                let n = &names[0].0;
-                if self.params[job].found.insert(n.clone()) {
-                    self.report.params += 1;
-                    let why = if c_status != Some(status) {
-                        format!(
-                            "{n} changes the status from {} to {status}",
-                            c_status.unwrap_or(0)
-                        )
-                    } else {
-                        format!("{n} changes the response body")
-                    };
-                    let r = Request {
-                        label: n.clone(),
-                        ..req.clone()
-                    };
-                    if let Some(h) = self.add_hit(&r, resp, status, "changes_response", why) {
-                        outcome.hit.get_or_insert(h);
-                    }
-                }
-            } else {
-                // Bisect: try each half on its own.
-                let unresolved: Vec<String> = names
-                    .iter()
-                    .map(|(n, _)| n.clone())
-                    .filter(|n| !self.params[job].found.contains(n))
-                    .collect();
-                if !unresolved.is_empty() {
-                    let mid = unresolved.len().div_ceil(2);
-                    let (a, b) = unresolved.split_at(mid);
-                    let j = &mut self.params[job];
-                    if !b.is_empty() {
-                        j.batches.push_front(b.to_vec());
-                    }
-                    j.batches.push_front(a.to_vec());
-                }
+        let Some(status) = resp.status else {
+            return outcome;
+        };
+        for h in found {
+            let url = Self::with_params(&self.params[job].url, &[(h.name.clone(), h.value)]);
+            let r = Request {
+                url,
+                label: h.name,
+                ..req.clone()
+            };
+            let class = match h.signal {
+                Signal::Reflected { .. } => "reflected",
+                _ => "changes_response",
+            };
+            self.report.params += 1;
+            if let Some(hit) = self.add_hit(&r, resp, status, class, h.reason) {
+                outcome.hit.get_or_insert(hit);
             }
         }
         outcome
