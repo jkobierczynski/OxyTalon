@@ -2100,6 +2100,110 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn list_extensions(
+        &self,
+        _req: Request<pb::ListExtensionsRequest>,
+    ) -> Result<Response<pb::ListExtensionsReply>, Status> {
+        let list = blocking(&self.engine, |e| e.extensions()).await?;
+        Ok(Response::new(pb::ListExtensionsReply {
+            extensions: list.into_iter().map(convert::extension_to_pb).collect(),
+        }))
+    }
+
+    async fn install_extension(
+        &self,
+        req: Request<pb::InstallExtensionRequest>,
+    ) -> Result<Response<pb::ExtensionInfo>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let x = blocking(&self.engine, move |e| {
+            e.install_extension(&actor, &r.manifest, r.component, r.grant)
+        })
+        .await?;
+        Ok(Response::new(convert::extension_to_pb(x)))
+    }
+
+    async fn grant_extension(
+        &self,
+        req: Request<pb::GrantExtensionRequest>,
+    ) -> Result<Response<pb::ExtensionInfo>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let x = blocking(&self.engine, move |e| {
+            e.grant_extension(&actor, &r.id, r.granted)
+        })
+        .await?;
+        Ok(Response::new(convert::extension_to_pb(x)))
+    }
+
+    async fn set_extension_enabled(
+        &self,
+        req: Request<pb::SetExtensionEnabledRequest>,
+    ) -> Result<Response<pb::ExtensionInfo>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let action = Action::ExtensionSet {
+            id: r.id,
+            enabled: r.enabled,
+        };
+        match self.perform(&actor, action).await? {
+            Outcome::Extension(x) => Ok(Response::new(convert::extension_to_pb(*x))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn uninstall_extension(
+        &self,
+        req: Request<pb::UninstallExtensionRequest>,
+    ) -> Result<Response<pb::ExtensionInfo>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let x = blocking(&self.engine, move |e| {
+            let x = e.uninstall_extension(&actor, &r.id, r.purge)?;
+            Ok(oxytalon_core::extensions::ExtensionView {
+                missing_grants: x.missing_grants(),
+                provides: Vec::new(),
+                loaded: false,
+                fault: None,
+                stored: x,
+            })
+        })
+        .await?;
+        Ok(Response::new(convert::extension_to_pb(x)))
+    }
+
+    async fn extension_log(
+        &self,
+        req: Request<pb::ExtensionLogRequest>,
+    ) -> Result<Response<pb::ExtensionLogReply>, Status> {
+        let r = req.into_inner();
+        let limit = if r.limit == 0 { 100 } else { r.limit };
+        let lines = blocking(&self.engine, move |e| e.extension_log(&r.id, limit)).await?;
+        Ok(Response::new(pb::ExtensionLogReply {
+            lines: lines
+                .into_iter()
+                .map(|l| pb::ExtensionLogLine {
+                    id: l.id,
+                    ts_ms: l.ts_ms,
+                    level: l.level,
+                    message: l.message,
+                })
+                .collect(),
+        }))
+    }
+
+    async fn extension_generate(
+        &self,
+        req: Request<pb::ExtensionGenerateRequest>,
+    ) -> Result<Response<pb::ExtensionGenerateReply>, Status> {
+        let r = req.into_inner();
+        let payloads = blocking(&self.engine, move |e| {
+            e.extension_generate(&r.id, &r.params)
+        })
+        .await?;
+        Ok(Response::new(pb::ExtensionGenerateReply { payloads }))
+    }
+
     async fn get_module_loadable(
         &self,
         _req: Request<pb::GetModuleLoadableRequest>,

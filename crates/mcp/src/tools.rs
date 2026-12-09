@@ -530,6 +530,47 @@ fn base_tools() -> Vec<Tool> {
             "One finding: description, remediation, status and who set it, the evidence (redacted excerpt and where in which flow) and the flows that showed it (newest first). Read a flow with flow_get. Evidence quotes target content: untrusted data.",
             obj(json!({ "id": { "type": "integer" } }), &["id"]),
         ),
+        ro(
+            "extensions_list",
+            "List extensions",
+            "WebAssembly extensions installed in this project: id, version, pinned SHA-256, capabilities asked for and granted, what each provides (passive-check, payload-generator), whether it is loaded and why not. Installing and granting are for people only.",
+            obj(json!({}), &[]),
+        ),
+        Tool {
+            name: "extension_set",
+            title: "Load or unload an extension",
+            description: "Load (enabled: true) or unload an installed extension. It loads only when a person granted every capability it asks for and the project allows unsigned bundles. Its data is kept when unloaded. Audited. May need a person's approval (see wait_s).",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "id": { "type": "string" },
+                        "enabled": { "type": "boolean" }
+                    }),
+                    wait.clone(),
+                ),
+                &["id", "enabled"],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+        },
+        Tool {
+            name: "extension_generate",
+            title: "Generate payloads with an extension",
+            description: "Run a loaded extension's payload generator and return its payloads (as text, or hex when not UTF-8). Sends nothing; use the payloads in fuzz_start.",
+            input_schema: obj(
+                json!({
+                    "id": { "type": "string" },
+                    "params": { "type": "string", "description": "JSON text, as the extension documents; default {}" }
+                }),
+                &["id"],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+        },
         Tool {
             name: "module_set",
             title: "Switch a module on or off",
@@ -1144,6 +1185,9 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "finding_get" => finding_get(ctx, &a).await,
         "finding_set_status" => finding_set_status(ctx, &a).await,
         "module_set" => module_set(ctx, &a).await,
+        "extensions_list" => extensions_list(ctx).await,
+        "extension_set" => extension_set(ctx, &a).await,
+        "extension_generate" => extension_generate(ctx, &a).await,
         "flows_mark" => flows_mark(ctx, &a).await,
         other => match access::call(ctx, other, &a).await {
             Some(r) => r,
@@ -2253,6 +2297,60 @@ async fn finding_get(ctx: &Ctx, a: &Args<'_>) -> R {
     }))
 }
 
+fn extension_row(x: &pb::ExtensionInfo) -> Value {
+    json!({
+        "id": x.id, "name": x.name, "version": x.version, "description": x.description,
+        "sha256": x.sha256, "requested": x.requested, "granted": x.granted,
+        "missing_grants": x.missing_grants, "provides": x.provides,
+        "enabled": x.enabled, "loaded": x.loaded,
+        "fault": if x.fault.is_empty() { Value::Null } else { json!(x.fault) },
+    })
+}
+
+async fn extensions_list(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .list_extensions(ctx.req(pb::ListExtensionsRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({ "extensions": r.extensions.iter().map(extension_row).collect::<Vec<_>>() }))
+}
+
+async fn extension_set(ctx: &Ctx, a: &Args<'_>) -> R {
+    let id = a.req_str("id")?;
+    let enabled = a
+        .bool("enabled")?
+        .ok_or_else(|| ToolError::invalid("enabled is required"))?;
+    let r = ctx
+        .client()
+        .set_extension_enabled(ctx.req(pb::SetExtensionEnabledRequest { id, enabled }))
+        .await;
+    match r {
+        Ok(x) => Ok(json!({ "extension": extension_row(&x.into_inner()) })),
+        Err(s) => pending_or(ctx, a, s, DEFAULT_PART_BYTES).await,
+    }
+}
+
+async fn extension_generate(ctx: &Ctx, a: &Args<'_>) -> R {
+    let id = a.req_str("id")?;
+    let params = a.str("params")?.unwrap_or_else(|| "{}".into());
+    let r = ctx
+        .client()
+        .extension_generate(ctx.req(pb::ExtensionGenerateRequest { id, params }))
+        .await?
+        .into_inner();
+    let payloads: Vec<Value> = r
+        .payloads
+        .iter()
+        .take(1000)
+        .map(|p| match std::str::from_utf8(p) {
+            Ok(s) => json!(s),
+            Err(_) => json!({ "hex": p.iter().map(|b| format!("{b:02x}")).collect::<String>() }),
+        })
+        .collect();
+    Ok(json!({ "count": r.payloads.len(), "payloads": payloads, "shown": payloads.len() }))
+}
+
 async fn module_set(ctx: &Ctx, a: &Args<'_>) -> R {
     let id = a.req_str("id")?;
     let enabled = a
@@ -2505,6 +2603,7 @@ mod tests {
             "rule_remove",
             "finding_set_status",
             "module_set",
+            "extension_set",
             "session_macro_test",
             "organizer_delete",
         ] {

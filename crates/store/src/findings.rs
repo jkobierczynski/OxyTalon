@@ -88,6 +88,8 @@ pub const SOURCE_ACCESS: &str = "access";
 pub const SOURCE_SEQUENCER: &str = "sequencer";
 /// The `source` of findings workflows raise.
 pub const SOURCE_WORKFLOW: &str = "workflow";
+/// The `source` of findings WebAssembly extensions raise.
+pub const SOURCE_EXTENSION: &str = "extension";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -488,6 +490,17 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], &[], Some(SOURCE_WORKFLOW), raised_by)
+    }
+
+    /// [`Self::record_issues`] for findings an extension's passive check
+    /// raised: `source` is [`SOURCE_EXTENSION`].
+    pub fn record_extension_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], &[], Some(SOURCE_EXTENSION), raised_by)
     }
 
     fn record_issues_from(

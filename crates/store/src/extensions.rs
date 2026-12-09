@@ -1,0 +1,582 @@
+//! Extensions (migration 23): installed WebAssembly bundles, their grants
+//! and switches, and their own data (a key-value table and a bounded log).
+//!
+//! The store keeps the component bytes, so copying a project directory
+//! carries its extensions, grants and data. Installing, granting, enabling
+//! and uninstalling are audited (`extension.install`, `extension.grant`,
+//! `extension.enable`/`extension.disable`, `extension.uninstall`); an
+//! extension's own key-value writes and log lines are not (like flows).
+//! Disabling or uninstalling keeps the extension's data unless a purge is
+//! asked for.
+
+use oxytalon_model::{Error, ErrorCode, Origin};
+use rusqlite::{OptionalExtension, Row, params};
+use serde::Serialize;
+
+use crate::{Store, append_audit_tx, db_err, now_ms};
+
+pub(crate) const MIGRATION: &str = r#"
+CREATE TABLE extensions (
+    id            TEXT PRIMARY KEY,
+    name          TEXT NOT NULL,
+    version       TEXT NOT NULL,
+    description   TEXT NOT NULL,
+    manifest      TEXT NOT NULL,
+    component     BLOB NOT NULL,
+    sha256        TEXT NOT NULL,
+    requested     TEXT NOT NULL,
+    granted       TEXT NOT NULL,
+    enabled       INTEGER NOT NULL DEFAULT 0,
+    installed_ms  INTEGER NOT NULL,
+    updated_ms    INTEGER NOT NULL
+);
+CREATE TABLE extension_kv (
+    ext    TEXT NOT NULL,
+    key    TEXT NOT NULL,
+    value  BLOB NOT NULL,
+    PRIMARY KEY (ext, key)
+);
+CREATE TABLE extension_log (
+    id       INTEGER PRIMARY KEY,
+    ext      TEXT NOT NULL,
+    ts_ms    INTEGER NOT NULL,
+    level    TEXT NOT NULL,
+    message  TEXT NOT NULL
+);
+CREATE INDEX extension_log_ext ON extension_log (ext, id);
+"#;
+
+/// Log lines kept per extension; older ones are dropped.
+pub const EXTENSION_LOG_KEEP: i64 = 1000;
+/// Keys one extension may store.
+pub const EXTENSION_KV_KEYS: i64 = 10_000;
+
+/// An installed extension, without its component bytes.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StoredExtension {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    /// The manifest as installed (JSON).
+    pub manifest: serde_json::Value,
+    /// SHA-256 of the component, hex: what the project pins.
+    pub sha256: String,
+    pub size: i64,
+    /// Capabilities the manifest asks for.
+    pub requested: Vec<String>,
+    /// Capabilities a person granted.
+    pub granted: Vec<String>,
+    pub enabled: bool,
+    pub installed_ms: i64,
+    pub updated_ms: i64,
+}
+
+impl StoredExtension {
+    /// Capabilities asked for and not granted.
+    pub fn missing_grants(&self) -> Vec<String> {
+        self.requested
+            .iter()
+            .filter(|c| !self.granted.contains(c))
+            .cloned()
+            .collect()
+    }
+}
+
+/// What an install writes.
+#[derive(Debug, Clone)]
+pub struct NewExtension {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub manifest: serde_json::Value,
+    pub component: Vec<u8>,
+    pub sha256: String,
+    pub requested: Vec<String>,
+    /// Granted at install (a person may grant what the manifest asks).
+    pub granted: Vec<String>,
+}
+
+/// One extension log line.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ExtensionLogLine {
+    pub id: i64,
+    pub ts_ms: i64,
+    pub level: String,
+    pub message: String,
+}
+
+const COLS: &str = "id, name, version, description, manifest, sha256, length(component), \
+                    requested, granted, enabled, installed_ms, updated_ms";
+
+fn json_col<T: serde::de::DeserializeOwned>(r: &Row<'_>, i: usize) -> rusqlite::Result<T> {
+    let text: String = r.get(i)?;
+    serde_json::from_str(&text).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+fn extension(r: &Row<'_>) -> rusqlite::Result<StoredExtension> {
+    Ok(StoredExtension {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        version: r.get(2)?,
+        description: r.get(3)?,
+        manifest: json_col(r, 4)?,
+        sha256: r.get(5)?,
+        size: r.get(6)?,
+        requested: json_col(r, 7)?,
+        granted: json_col(r, 8)?,
+        enabled: r.get::<_, i64>(9)? != 0,
+        installed_ms: r.get(10)?,
+        updated_ms: r.get(11)?,
+    })
+}
+
+fn not_found(id: &str) -> Error {
+    Error::new(
+        ErrorCode::NotFound,
+        format!("no extension {id:?} (oxytalon ext list)"),
+    )
+}
+
+fn to_json<T: Serialize>(v: &T) -> Result<String, Error> {
+    serde_json::to_string(v).map_err(|e| Error::internal(e.to_string()))
+}
+
+impl Store {
+    /// Install an extension, or replace the one with that id (an update).
+    /// Grants carry over to an update; an update that asks for a capability
+    /// not granted yet is stored disabled until a person grants it.
+    pub fn install_extension(
+        &mut self,
+        actor: &Origin,
+        x: &NewExtension,
+    ) -> Result<StoredExtension, Error> {
+        let now = now_ms();
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let old: Option<(Vec<String>, bool, String)> = tx
+            .query_row(
+                "SELECT granted, enabled, version FROM extensions WHERE id = ?1",
+                [&x.id],
+                |r| Ok((json_col(r, 0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let mut granted: Vec<String> = match &old {
+            Some((g, _, _)) => g.clone(),
+            None => Vec::new(),
+        };
+        for g in &x.granted {
+            if !granted.contains(g) {
+                granted.push(g.clone());
+            }
+        }
+        granted.retain(|g| x.requested.contains(g));
+        let complete = x.requested.iter().all(|c| granted.contains(c));
+        let enabled = old.as_ref().is_some_and(|(_, e, _)| *e) && complete;
+        tx.execute(
+            "INSERT INTO extensions (id, name, version, description, manifest, component, sha256,
+                                     requested, granted, enabled, installed_ms, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name, version = excluded.version,
+                description = excluded.description, manifest = excluded.manifest,
+                component = excluded.component, sha256 = excluded.sha256,
+                requested = excluded.requested, granted = excluded.granted,
+                enabled = excluded.enabled, updated_ms = excluded.updated_ms",
+            params![
+                x.id,
+                x.name,
+                x.version,
+                x.description,
+                x.manifest.to_string(),
+                x.component,
+                x.sha256,
+                to_json(&x.requested)?,
+                to_json(&granted)?,
+                enabled as i64,
+                now,
+            ],
+        )
+        .map_err(db_err)?;
+        append_audit_tx(
+            &tx,
+            actor,
+            "extension.install",
+            &serde_json::json!({
+                "id": x.id,
+                "version": x.version,
+                "sha256": x.sha256,
+                "requested": x.requested,
+                "granted": granted,
+                "replaced": old.as_ref().map(|(_, _, v)| v),
+                "enabled": enabled,
+            }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        self.extension(&x.id)
+    }
+
+    pub fn extensions(&self) -> Result<Vec<StoredExtension>, Error> {
+        let mut st = self
+            .conn
+            .prepare(&format!("SELECT {COLS} FROM extensions ORDER BY id"))
+            .map_err(db_err)?;
+        st.query_map([], extension)
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)
+    }
+
+    pub fn extension(&self, id: &str) -> Result<StoredExtension, Error> {
+        self.conn
+            .query_row(
+                &format!("SELECT {COLS} FROM extensions WHERE id = ?1"),
+                [id],
+                extension,
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| not_found(id))
+    }
+
+    /// The component bytes of extension `id`.
+    pub fn extension_component(&self, id: &str) -> Result<Vec<u8>, Error> {
+        self.conn
+            .query_row(
+                "SELECT component FROM extensions WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| not_found(id))
+    }
+
+    /// Replace the granted capabilities (each must be requested). Taking a
+    /// grant away disables the extension.
+    pub fn set_extension_grants(
+        &mut self,
+        actor: &Origin,
+        id: &str,
+        granted: &[String],
+    ) -> Result<StoredExtension, Error> {
+        let x = self.extension(id)?;
+        if let Some(g) = granted.iter().find(|g| !x.requested.contains(g)) {
+            return Err(Error::invalid(format!(
+                "{id} does not ask for {g:?} (it asks for: {})",
+                if x.requested.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    x.requested.join(", ")
+                }
+            )));
+        }
+        let complete = x.requested.iter().all(|c| granted.contains(c));
+        let enabled = x.enabled && complete;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "UPDATE extensions SET granted = ?2, enabled = ?3, updated_ms = ?4 WHERE id = ?1",
+            params![id, to_json(&granted)?, enabled as i64, now_ms()],
+        )
+        .map_err(db_err)?;
+        append_audit_tx(
+            &tx,
+            actor,
+            "extension.grant",
+            &serde_json::json!({ "id": id, "granted": granted, "was": x.granted, "enabled": enabled }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        self.extension(id)
+    }
+
+    /// Switch an extension on or off. Switching on needs every requested
+    /// capability granted.
+    pub fn set_extension_enabled(
+        &mut self,
+        actor: &Origin,
+        id: &str,
+        enabled: bool,
+    ) -> Result<StoredExtension, Error> {
+        let x = self.extension(id)?;
+        let missing = x.missing_grants();
+        if enabled && !missing.is_empty() {
+            return Err(Error::permission_denied(format!(
+                "{id} asks for {} which is not granted; a person grants it first \
+                 (oxytalon ext grant {id} {})",
+                missing.join(", "),
+                missing.join(" ")
+            )));
+        }
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "UPDATE extensions SET enabled = ?2, updated_ms = ?3 WHERE id = ?1",
+            params![id, enabled as i64, now_ms()],
+        )
+        .map_err(db_err)?;
+        append_audit_tx(
+            &tx,
+            actor,
+            if enabled {
+                "extension.enable"
+            } else {
+                "extension.disable"
+            },
+            &serde_json::json!({ "id": id, "sha256": x.sha256, "was": x.enabled }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        self.extension(id)
+    }
+
+    /// Remove an extension. Its stored data and log stay unless `purge`.
+    pub fn uninstall_extension(
+        &mut self,
+        actor: &Origin,
+        id: &str,
+        purge: bool,
+    ) -> Result<StoredExtension, Error> {
+        let x = self.extension(id)?;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute("DELETE FROM extensions WHERE id = ?1", [id])
+            .map_err(db_err)?;
+        if purge {
+            tx.execute("DELETE FROM extension_kv WHERE ext = ?1", [id])
+                .map_err(db_err)?;
+            tx.execute("DELETE FROM extension_log WHERE ext = ?1", [id])
+                .map_err(db_err)?;
+        }
+        append_audit_tx(
+            &tx,
+            actor,
+            "extension.uninstall",
+            &serde_json::json!({ "id": id, "version": x.version, "sha256": x.sha256, "purge": purge }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        Ok(x)
+    }
+
+    pub fn extension_kv_get(&self, ext: &str, key: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.conn
+            .query_row(
+                "SELECT value FROM extension_kv WHERE ext = ?1 AND key = ?2",
+                params![ext, key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// Store a value; refused past [`EXTENSION_KV_KEYS`] keys.
+    pub fn extension_kv_set(&mut self, ext: &str, key: &str, value: &[u8]) -> Result<(), String> {
+        let exists: bool = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM extension_kv WHERE ext = ?1 AND key = ?2",
+                params![ext, key],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .is_some();
+        if !exists {
+            let n: i64 = self
+                .conn
+                .query_row(
+                    "SELECT count(*) FROM extension_kv WHERE ext = ?1",
+                    [ext],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if n >= EXTENSION_KV_KEYS {
+                return Err(format!("at most {EXTENSION_KV_KEYS} keys"));
+            }
+        }
+        self.conn
+            .execute(
+                "INSERT INTO extension_kv (ext, key, value) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(ext, key) DO UPDATE SET value = excluded.value",
+                params![ext, key, value],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn extension_kv_delete(&mut self, ext: &str, key: &str) -> Result<(), Error> {
+        self.conn
+            .execute(
+                "DELETE FROM extension_kv WHERE ext = ?1 AND key = ?2",
+                params![ext, key],
+            )
+            .map(|_| ())
+            .map_err(db_err)
+    }
+
+    /// Keys an extension has stored.
+    pub fn extension_kv_count(&self, ext: &str) -> Result<i64, Error> {
+        self.conn
+            .query_row(
+                "SELECT count(*) FROM extension_kv WHERE ext = ?1",
+                [ext],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
+    }
+
+    /// Append a log line, keeping the newest [`EXTENSION_LOG_KEEP`].
+    pub fn extension_log_append(
+        &mut self,
+        ext: &str,
+        level: &str,
+        message: &str,
+    ) -> Result<(), Error> {
+        let id = {
+            self.conn
+                .execute(
+                    "INSERT INTO extension_log (ext, ts_ms, level, message) VALUES (?1, ?2, ?3, ?4)",
+                    params![ext, now_ms(), level, message],
+                )
+                .map_err(db_err)?;
+            self.conn.last_insert_rowid()
+        };
+        if id % 100 == 0 {
+            self.conn
+                .execute(
+                    "DELETE FROM extension_log WHERE ext = ?1 AND id <= (
+                        SELECT id FROM extension_log WHERE ext = ?1
+                        ORDER BY id DESC LIMIT 1 OFFSET ?2)",
+                    params![ext, EXTENSION_LOG_KEEP],
+                )
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    /// The newest `limit` log lines of an extension, oldest first.
+    pub fn extension_log(&self, ext: &str, limit: u32) -> Result<Vec<ExtensionLogLine>, Error> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT id, ts_ms, level, message FROM extension_log WHERE ext = ?1
+                 ORDER BY id DESC LIMIT ?2",
+            )
+            .map_err(db_err)?;
+        let mut v: Vec<ExtensionLogLine> = st
+            .query_map(params![ext, limit.min(EXTENSION_LOG_KEEP as u32)], |r| {
+                Ok(ExtensionLogLine {
+                    id: r.get(0)?,
+                    ts_ms: r.get(1)?,
+                    level: r.get(2)?,
+                    message: r.get(3)?,
+                })
+            })
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)?;
+        v.reverse();
+        Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new(id: &str, requested: &[&str], granted: &[&str]) -> NewExtension {
+        NewExtension {
+            id: id.into(),
+            name: "Test".into(),
+            version: "0.1.0".into(),
+            description: "d".into(),
+            manifest: serde_json::json!({ "id": id }),
+            component: b"\0asm".to_vec(),
+            sha256: "ab".repeat(32),
+            requested: requested.iter().map(|s| s.to_string()).collect(),
+            granted: granted.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn install_grant_enable_update_and_uninstall() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let me = Origin::User("t".into());
+        let x = s
+            .install_extension(&me, &new("jwt", &["log", "storage"], &["log"]))
+            .unwrap();
+        assert!(!x.enabled);
+        assert_eq!(x.missing_grants(), vec!["storage".to_string()]);
+        // Enabling needs every grant.
+        let e = s.set_extension_enabled(&me, "jwt", true).unwrap_err();
+        assert_eq!(e.code, ErrorCode::PermissionDenied);
+        // A grant must be asked for.
+        assert!(s.set_extension_grants(&me, "jwt", &["net".into()]).is_err());
+        s.set_extension_grants(&me, "jwt", &["log".into(), "storage".into()])
+            .unwrap();
+        assert!(s.set_extension_enabled(&me, "jwt", true).unwrap().enabled);
+        assert_eq!(s.extension_component("jwt").unwrap(), b"\0asm");
+
+        // An update asking for the same stays on; one asking for more is
+        // stored disabled until granted.
+        let x = s
+            .install_extension(&me, &new("jwt", &["log", "storage"], &[]))
+            .unwrap();
+        assert!(x.enabled);
+        let x = s
+            .install_extension(&me, &new("jwt", &["log", "storage", "oast"], &[]))
+            .unwrap();
+        assert!(!x.enabled);
+        assert_eq!(x.missing_grants(), vec!["oast".to_string()]);
+
+        // Data stays after uninstall, unless purged.
+        s.extension_kv_set("jwt", "k", b"v").unwrap();
+        s.extension_log_append("jwt", "info", "hi").unwrap();
+        s.uninstall_extension(&me, "jwt", false).unwrap();
+        assert_eq!(s.extension("jwt").unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(s.extension_kv_get("jwt", "k").unwrap(), Some(b"v".to_vec()));
+        s.install_extension(&me, &new("jwt", &[], &[])).unwrap();
+        s.uninstall_extension(&me, "jwt", true).unwrap();
+        assert_eq!(s.extension_kv_get("jwt", "k").unwrap(), None);
+        assert!(s.extension_log("jwt", 10).unwrap().is_empty());
+
+        let actions: Vec<String> = s
+            .audit_entries(20)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.action)
+            .collect();
+        for a in [
+            "extension.install",
+            "extension.grant",
+            "extension.enable",
+            "extension.uninstall",
+        ] {
+            assert!(actions.iter().any(|x| x == a), "{a} in {actions:?}");
+        }
+    }
+
+    #[test]
+    fn the_log_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        for i in 0..(EXTENSION_LOG_KEEP + 250) {
+            s.extension_log_append("x", "info", &format!("line {i}"))
+                .unwrap();
+        }
+        let n: i64 = s
+            .conn
+            .query_row("SELECT count(*) FROM extension_log", [], |r| r.get(0))
+            .unwrap();
+        assert!(n <= EXTENSION_LOG_KEEP + 100, "{n}");
+        let last = s.extension_log("x", 5).unwrap();
+        assert_eq!(
+            last.last().unwrap().message,
+            format!("line {}", EXTENSION_LOG_KEEP + 249)
+        );
+    }
+}

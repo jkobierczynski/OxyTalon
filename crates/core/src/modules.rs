@@ -59,6 +59,9 @@ pub enum ModuleKind {
     Core,
     /// Compiled in, optional per project (from M2).
     Builtin,
+    /// A WebAssembly extension installed in the project (M3); switched
+    /// with `oxytalon ext enable|disable`, not `modules`.
+    Extension,
 }
 
 impl ModuleKind {
@@ -66,6 +69,7 @@ impl ModuleKind {
         match self {
             ModuleKind::Core => "core",
             ModuleKind::Builtin => "builtin",
+            ModuleKind::Extension => "extension",
         }
     }
 }
@@ -712,7 +716,8 @@ impl Engine {
     /// whether each is on in this project.
     pub fn modules(&self) -> Vec<ModuleInfo> {
         let state = self.module_state().clone();
-        self.registry
+        let mut out: Vec<ModuleInfo> = self
+            .registry
             .modules()
             .iter()
             .map(|m| {
@@ -721,7 +726,9 @@ impl Engine {
                 m.loadable = m.kind == ModuleKind::Core || state.is_loadable(&m.id);
                 m
             })
-            .collect()
+            .collect();
+        out.extend(self.extension_modules());
+        out
     }
 
     pub fn module_info(&self, id: &str) -> Result<ModuleInfo, Error> {
@@ -830,6 +837,8 @@ impl Engine {
             &serde_json::json!({ "denied": next.denied, "allow_unsigned": next.allow_unsigned }),
         )?;
         self.module_state().loadable = next.clone();
+        // Every bundle is unsigned for now: load or unload them to match.
+        self.sync_extensions();
         for m in self.registry.module_impls() {
             if next.denied.contains(m.id()) {
                 m.shutdown();

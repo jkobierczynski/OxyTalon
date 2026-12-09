@@ -1,0 +1,158 @@
+//! `oxytalon ext` end to end: a bundle directory (manifest and a
+//! component in the text format) installed, granted, loaded, run, logged,
+//! unloaded and removed through the daemon.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use oxytalon_ext::samples;
+
+/// Run the CLI with stdout and stderr as pipes, as a script or an agent
+/// does, failing if it does not return within a minute. A daemon the CLI
+/// starts must not inherit those pipes, or reading them would block until
+/// the daemon stops (on Windows std's `Command` passes every inheritable
+/// handle; the CLI starts the daemon with an explicit handle list).
+fn oxy(project: &Path, args: &[&str]) -> (i32, serde_json::Value) {
+    let (code, json, _) = oxy_timed(project, args, Duration::from_secs(60));
+    (code, json)
+}
+
+/// [`oxy`] with a time limit; also returns how long it took.
+fn oxy_timed(project: &Path, args: &[&str], limit: Duration) -> (i32, serde_json::Value, Duration) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxytalon"));
+    cmd.arg("--project")
+        .arg(project)
+        .args(args)
+        .env("OXYTALON_LOG", "warn")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let what = format!("{args:?}");
+    let (tx, rx) = mpsc::channel();
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        let _ = tx.send(cmd.output());
+    });
+    let out = rx
+        .recv_timeout(limit)
+        .unwrap_or_else(|_| panic!("{what} did not return within {limit:?} (stdout a pipe)"))
+        .expect("run oxytalon");
+    let took = started.elapsed();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let json = serde_json::from_str(stdout.lines().last().unwrap_or("null")).unwrap_or_else(|e| {
+        panic!(
+            "{what}: not JSON ({e}): {stdout}\nstderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    (out.status.code().unwrap_or(-1), json, took)
+}
+
+/// A short temporary directory: Unix socket paths are limited to about 100
+/// bytes, and macOS's `$TMPDIR` is long.
+fn tempdir() -> tempfile::TempDir {
+    if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap()
+}
+
+struct StopOnDrop<'a>(&'a Path);
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = oxy(self.0, &["stop"]);
+    }
+}
+
+#[test]
+fn extensions_end_to_end() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+
+    let bundle = dir.path().join("bundle");
+    std::fs::create_dir(&bundle).unwrap();
+    std::fs::write(
+        bundle.join("oxytalon-extension.toml"),
+        samples::manifest("loud", &["payload-generator"], &["log"]),
+    )
+    .unwrap();
+    std::fs::write(bundle.join("loud.wat"), samples::logging_generator()).unwrap();
+    let b = bundle.to_str().unwrap();
+
+    // Unsigned bundles are refused until the project allows them.
+    let (code, v) = oxy(&p, &["ext", "install", b]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (1, Some("permission_denied")),
+        "{v}"
+    );
+    assert_eq!(oxy(&p, &["modules", "loadable", "--allow-unsigned"]).0, 0);
+
+    let (code, v) = oxy(&p, &["ext", "install", b]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["missing_grants"][0], "log", "{v}");
+    // Not granted: it does not load.
+    assert_eq!(oxy(&p, &["ext", "enable", "loud"]).0, 1);
+    assert_eq!(oxy(&p, &["ext", "grant", "loud", "log"]).0, 0);
+    let (code, v) = oxy(&p, &["ext", "enable", "loud"]);
+    assert_eq!(
+        (code, v["data"]["loaded"].as_bool()),
+        (0, Some(true)),
+        "{v}"
+    );
+
+    let (code, v) = oxy(&p, &["ext", "generate", "loud"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["payloads"], serde_json::json!(["abc", "xy"]));
+    let (code, v) = oxy(&p, &["ext", "log", "loud"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"][0]["message"], "hello from wasm", "{v}");
+
+    // It is listed, and shows as a module.
+    let (_, v) = oxy(&p, &["ext", "list"]);
+    assert_eq!(v["data"][0]["id"], "loud");
+    assert_eq!(v["data"][0]["sha256"].as_str().map(str::len), Some(64));
+    let (_, v) = oxy(&p, &["modules", "show", "ext:loud"]);
+    assert_eq!(v["data"]["kind"], "extension", "{v}");
+
+    assert_eq!(oxy(&p, &["ext", "disable", "loud"]).0, 0);
+    assert_eq!(oxy(&p, &["ext", "generate", "loud"]).0, 1, "not loaded");
+    let (code, v) = oxy(&p, &["ext", "rm", "loud", "--purge"]);
+    assert_eq!(
+        (code, v["data"]["purged"].as_bool()),
+        (0, Some(true)),
+        "{v}"
+    );
+    assert_eq!(oxy(&p, &["ext", "show", "loud"]).0, 3);
+
+    // A component outside the bundle directory is refused.
+    std::fs::write(
+        bundle.join("oxytalon-extension.toml"),
+        samples::manifest("loud", &["payload-generator"], &[]).replace("loud.wat", "../x.wat"),
+    )
+    .unwrap();
+    assert_eq!(oxy(&p, &["ext", "install", b]).0, 2);
+
+    let (_, v) = oxy(&p, &["audit"]);
+    let actions: Vec<&str> = v["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["action"].as_str())
+        .collect();
+    for a in [
+        "extension.install",
+        "extension.grant",
+        "extension.enable",
+        "extension.disable",
+        "extension.uninstall",
+    ] {
+        assert!(actions.contains(&a), "{a} in {actions:?}");
+    }
+}

@@ -390,6 +390,30 @@ impl Engine {
             out.issues += raised;
             out.new_findings += new;
         }
+        // Extensions' passive checks see the decoded exchange too.
+        if self.has_extension_checks() {
+            let ext_flow = oxytalon_store::FindingFlow {
+                id,
+                scheme: flow.scheme,
+                host: &flow.host,
+                port: flow.port,
+                path: flow.path.split(';').next().unwrap_or("/"),
+                started_ms: flow.started_ms,
+            };
+            let exchange = oxytalon_ext::Exchange {
+                method: flow.method.clone(),
+                url: crate::workflows::origin_url(flow.scheme.as_str(), &flow.host, flow.port)
+                    + &flow.target,
+                status: flow.status.unwrap_or(0),
+                request_head: flow.request.head.clone(),
+                request_body: cap_body(&req_decoded.body),
+                response_head: resp.head.clone(),
+                response_body: cap_body(&resp_decoded.body),
+            };
+            let (raised, new) = self.run_extension_checks(&ext_flow, &exchange);
+            out.issues += raised;
+            out.new_findings += new;
+        }
         if issues.is_empty() {
             return Ok(Some(out));
         }
@@ -737,6 +761,11 @@ impl Engine {
             content,
         })
     }
+}
+
+/// Bodies an extension check sees: at most 1 MiB.
+fn cap_body(b: &[u8]) -> Vec<u8> {
+    b[..b.len().min(1 << 20)].to_vec()
 }
 
 #[cfg(test)]

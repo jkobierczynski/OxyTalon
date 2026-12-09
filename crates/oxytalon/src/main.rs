@@ -24,6 +24,7 @@ mod active;
 mod compare;
 mod crawl;
 mod discover;
+mod ext;
 mod fuzz;
 mod import;
 mod logger;
@@ -308,6 +309,9 @@ enum Command {
     /// The modules the daemon runs with and what each registers.
     #[command(subcommand)]
     Modules(modules::ModulesCmd),
+    /// WebAssembly extensions in this project: install, grant, load, log.
+    #[command(subcommand)]
+    Ext(ext::ExtCmd),
     /// The site map: hosts, then path segments, built from recorded flows,
     /// with counts, methods, status classes and scope refusals per node.
     /// Without --host it starts at the hosts.
@@ -1827,6 +1831,7 @@ waiting for the browser to exit..."
         Command::Logger(cmd) => logger::logger(cmd, &mut client().await?, out).await?,
         Command::Workflow(cmd) => workflow::workflow(cmd, &mut client().await?, out).await?,
         Command::Modules(cmd) => modules::modules(cmd, &mut client().await?, out).await?,
+        Command::Ext(cmd) => ext::ext(cmd, &mut client().await?, out).await?,
         Command::Session(cmd) => session::session(cmd, &mut client().await?, out).await?,
         Command::Diff { a, b, request, raw } => {
             let r = client()
