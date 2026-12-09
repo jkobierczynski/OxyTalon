@@ -302,15 +302,6 @@ fn sections(ui: &egui::Ui, parts: &[(String, Option<Color32>)]) -> egui::text::L
     job
 }
 
-/// A History filter that matches these flows.
-fn history_filter(ids: &[i64]) -> String {
-    ids.iter()
-        .take(300)
-        .map(|id| format!("id={id}"))
-        .collect::<Vec<_>>()
-        .join(" OR ")
-}
-
 impl App {
     pub(super) fn discover_tick(&mut self, ctx: &egui::Context) {
         if self.view != View::Discovery || !self.backend.is_connected() {
@@ -731,7 +722,7 @@ impl App {
                 .on_hover_text("Filter History to what was found")
                 .clicked()
             {
-                self.filter_input = history_filter(&ids);
+                self.filter_input = super::ids_filter(&ids);
                 self.apply_filter();
                 self.view = View::History;
             }
@@ -820,7 +811,9 @@ impl App {
                             (tail, lookalike.then_some(Color32::GRAY)),
                         ],
                     );
-                    let resp = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+                    let resp = super::fixed_row(ui, ROW_HEIGHT, |ui| {
+                        ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+                    });
                     let hover = format!("{}\nOpen in History", h.reason);
                     if let Some(id) = r.flow_id
                         && resp.clicked()

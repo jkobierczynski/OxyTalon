@@ -15,8 +15,6 @@ use crate::client::{ApiError, Reply};
 
 /// Height of one request row.
 const ROW_HEIGHT: f32 = 20.0;
-/// Flow ids in an `OR` filter for "Show in History".
-const FILTER_IDS: usize = 300;
 
 #[derive(Default)]
 pub struct ImportsUi {
@@ -34,25 +32,6 @@ pub struct ImportsUi {
     /// The last preview, or the last import with its scope warnings.
     report: Option<pb::ImportApiReply>,
     error: Option<String>,
-}
-
-/// A History filter that matches these flows.
-fn history_filter(ids: &[i64]) -> String {
-    let (Some(min), Some(max)) = (ids.iter().min(), ids.iter().max()) else {
-        return String::new();
-    };
-    if (max - min + 1) as usize == ids.len() {
-        return if min == max {
-            format!("id={min}")
-        } else {
-            format!("id>={min} AND id<={max}")
-        };
-    }
-    ids.iter()
-        .take(FILTER_IDS)
-        .map(|id| format!("id={id}"))
-        .collect::<Vec<_>>()
-        .join(" OR ")
 }
 
 impl App {
@@ -395,7 +374,7 @@ impl App {
                 .on_hover_text("Filter History to these requests")
                 .clicked()
             {
-                self.filter_input = history_filter(&ids);
+                self.filter_input = super::ids_filter(&ids);
                 self.apply_filter();
                 self.view = View::History;
             }
@@ -441,7 +420,9 @@ impl App {
                     let text =
                         RichText::new(format!("{flow} {:<7} {}{status}{label}", o.method, o.url))
                             .monospace();
-                    let r = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+                    let r = super::fixed_row(ui, ROW_HEIGHT, |ui| {
+                        ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+                    });
                     if let Some(id) = o.flow_id {
                         if r.clicked() {
                             open = Some(id);
@@ -455,18 +436,5 @@ impl App {
             self.select_flow(id);
             self.scroll_to_selected = true;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::history_filter;
-
-    #[test]
-    fn filters_for_imported_flows() {
-        assert_eq!(history_filter(&[]), "");
-        assert_eq!(history_filter(&[7]), "id=7");
-        assert_eq!(history_filter(&[3, 4, 5]), "id>=3 AND id<=5");
-        assert_eq!(history_filter(&[3, 9]), "id=3 OR id=9");
     }
 }

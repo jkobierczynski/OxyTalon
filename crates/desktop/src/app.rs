@@ -364,6 +364,55 @@ fn path_and_query(target: &str) -> Option<&str> {
     rest.find('/').map(|i| &rest[i..])
 }
 
+/// Ranges in one "Show in History" filter (the query language takes 1000 per list).
+const FILTER_RANGES: usize = 1000;
+
+/// A History filter that matches these flows, as one list of ids and ranges
+/// (`id=4161-4164,4170`). Past [`FILTER_RANGES`] ranges the rest is left out.
+fn ids_filter(ids: &[i64]) -> String {
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut ranges: Vec<(i64, i64)> = Vec::new();
+    for id in ids {
+        match ranges.last_mut() {
+            Some(last) if last.1 + 1 == id => last.1 = id,
+            _ => ranges.push((id, id)),
+        }
+    }
+    if ranges.is_empty() {
+        return String::new();
+    }
+    let items: Vec<String> = ranges
+        .iter()
+        .take(FILTER_RANGES)
+        .map(|&(lo, hi)| {
+            if lo == hi {
+                lo.to_string()
+            } else {
+                format!("{lo}-{hi}")
+            }
+        })
+        .collect();
+    format!("id={}", items.join(","))
+}
+
+/// One row of a [`egui::ScrollArea::show_rows`] list, exactly `height` tall.
+/// `show_rows` places rows by the height it is given, so a row drawn shorter
+/// leaves the list ending above the bottom of its pane.
+fn fixed_row<R>(ui: &mut egui::Ui, height: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(height);
+            ui.set_max_height(height);
+            add(ui)
+        },
+    )
+    .inner
+}
+
 fn status_color(status: Option<u32>, error: bool, default: Color32) -> Color32 {
     match status.map(|s| s / 100) {
         Some(2) => GREEN,
@@ -4452,11 +4501,13 @@ fn diff_rows_ui(ui: &mut egui::Ui, rows: &[DiffRow]) {
         .show_rows(ui, ROW_H, rows.len(), |ui, range| {
             for row in &rows[range] {
                 if row.kind == Kind::Header {
-                    ui.label(
-                        RichText::new(row.left.as_deref().unwrap_or(""))
-                            .monospace()
-                            .color(BLUE),
-                    );
+                    fixed_row(ui, ROW_H, |ui| {
+                        ui.label(
+                            RichText::new(row.left.as_deref().unwrap_or(""))
+                                .monospace()
+                                .color(BLUE),
+                        )
+                    });
                     continue;
                 }
                 let (lbg, rbg) = match row.kind {
@@ -4570,6 +4621,17 @@ fn url_host(host: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_filters_are_ranges() {
+        assert_eq!(super::ids_filter(&[]), "");
+        assert_eq!(super::ids_filter(&[7]), "id=7");
+        assert_eq!(super::ids_filter(&[5, 3, 4, 4]), "id=3-5");
+        assert_eq!(super::ids_filter(&[3, 9, 10, 11, 20]), "id=3,9-11,20");
+        let many: Vec<i64> = (0..3000).map(|n| n * 2).collect();
+        let f = super::ids_filter(&many);
+        assert_eq!(f.matches(',').count(), super::FILTER_RANGES - 1);
+    }
+
     #[test]
     fn history_can_hide_out_of_scope_flows() {
         assert_eq!(super::history_query(" host:a ", false, false), "host:a");

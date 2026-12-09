@@ -1605,6 +1605,13 @@ mod tests {
             "resp.content_type:application/json",
             "req.target~next=",
             "req.host~~^api",
+            // Lists and ranges of integers.
+            "id=1-3,7",
+            "id:2..4",
+            "id!=1-2,5",
+            "status=300-399,500",
+            "status!=200-299",
+            "NOT id=1-3",
         ];
         for q in queries {
             let parsed = Query::parse(q).unwrap_or_else(|e| panic!("{q}: {e}"));

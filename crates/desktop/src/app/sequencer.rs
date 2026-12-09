@@ -827,9 +827,11 @@ impl App {
             .auto_shrink([false, false])
             .show_rows(ui, row, self.seq.tokens.len(), |ui, range| {
                 for i in range {
-                    ui.label(
-                        RichText::new(format!("{:>5}  {}", i, self.seq.tokens[i])).monospace(),
-                    );
+                    super::fixed_row(ui, row, |ui| {
+                        ui.label(
+                            RichText::new(format!("{:>5}  {}", i, self.seq.tokens[i])).monospace(),
+                        )
+                    });
                 }
             });
     }

@@ -555,7 +555,9 @@ impl App {
                         text = text.color(RED);
                     }
                     let selected = self.ws.selected_msg == Some(m.seq);
-                    if ui.selectable_label(selected, text).clicked() {
+                    if super::fixed_row(ui, row_h, |ui| ui.selectable_label(selected, text))
+                        .clicked()
+                    {
                         pick = Some(m.seq);
                     }
                 }
