@@ -41,6 +41,7 @@ pub mod scan;
 pub mod sequencer;
 pub mod session;
 pub mod templates;
+pub mod wordlists;
 pub mod workflows;
 pub mod ws;
 

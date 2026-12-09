@@ -81,6 +81,9 @@ pub struct Options {
     pub extensions: Vec<String>,
     /// Names seen on the target, tried like the built-in ones.
     pub observed: Observed,
+    /// More parameter names to try (a SecLists list), after the built-in
+    /// and observed ones.
+    pub param_words: Vec<String>,
     /// How deep to search directories found (0: the start directories only).
     pub max_depth: u32,
     pub max_requests: usize,
@@ -101,6 +104,7 @@ impl Default for Options {
             words: Vec::new(),
             extensions: DEFAULT_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
             observed: Observed::default(),
+            param_words: Vec::new(),
             max_depth: DEFAULT_MAX_DEPTH,
             max_requests: DEFAULT_MAX_REQUESTS,
             params: true,
@@ -993,8 +997,15 @@ impl Discovery {
                     .map(str::to_string)
                     .collect();
                 let mut names = param_names();
-                for p in &self.opts.observed.params {
-                    if !names.contains(p) {
+                let mut have: HashSet<String> = names.iter().cloned().collect();
+                for p in self
+                    .opts
+                    .observed
+                    .params
+                    .iter()
+                    .chain(&self.opts.param_words)
+                {
+                    if have.insert(p.clone()) {
                         names.push(p.clone());
                     }
                 }

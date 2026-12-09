@@ -17,6 +17,7 @@ pub mod harvest;
 pub mod lists;
 pub mod request;
 pub mod search;
+pub mod wordlists;
 
 pub use request::{Location, LocationKind, Request};
 pub use search::{Ask, AskKind, Hit, Limits, Next, Observation, Search, Signal, Stats};

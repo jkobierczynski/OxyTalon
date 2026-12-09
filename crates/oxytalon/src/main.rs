@@ -35,6 +35,7 @@ mod organizer;
 mod sequencer;
 mod session;
 mod templates;
+mod wordlists;
 mod workflow;
 mod ws;
 
@@ -285,6 +286,11 @@ enum Command {
     /// them yourself (see README).
     #[command(subcommand)]
     Templates(templates::TemplatesCmd),
+    /// SecLists, found where it is usually installed (never downloaded):
+    /// where the daemon looked, the lists found, and the project's SecLists
+    /// directories.
+    #[command(subcommand)]
+    Wordlists(wordlists::WordlistsCmd),
     /// Out-of-band callbacks (OAST) for blind checks: configure the
     /// provider (off by default; interactsh or a self-hosted listener),
     /// status with a sample callback URL, and a live test.
@@ -1838,6 +1844,7 @@ waiting for the browser to exit..."
         Command::Import(cmd) => import::import(cmd, &mut client().await?, out).await?,
         Command::Ws(cmd) => ws::ws(cmd, &mut client().await?, out).await?,
         Command::Templates(cmd) => templates::templates(cmd, &mut client().await?, out).await?,
+        Command::Wordlists(cmd) => wordlists::wordlists(cmd, &mut client().await?, out).await?,
         Command::Oast(cmd) => oast::oast(cmd, &mut client().await?, out).await?,
         Command::Organizer(cmd) => organizer::organizer(cmd, &mut client().await?, out).await?,
         Command::Logger(cmd) => logger::logger(cmd, &mut client().await?, out).await?,

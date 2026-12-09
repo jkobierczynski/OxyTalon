@@ -469,3 +469,109 @@ async fn parameter_names_learned_from_traffic_are_tried() {
         "{after:?}"
     );
 }
+
+/// A fake SecLists copy: only the files the small lists read.
+fn fake_seclists(root: &Path) {
+    let web = root.join("Discovery").join("Web-Content");
+    std::fs::create_dir_all(web.join("BurpSuite-ParamMiner")).unwrap();
+    std::fs::write(web.join("common.txt"), "# comment\nadmin\nnothing-here\n").unwrap();
+    std::fs::write(web.join("burp-parameter-names.txt"), "id\nzzlearned\n").unwrap();
+    std::fs::write(
+        web.join("BurpSuite-ParamMiner").join("lowercase-headers"),
+        "x-forwarded-host\n",
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seclists_is_found_in_the_project_directories_and_used() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let sl = tempfile::tempdir().unwrap();
+    fake_seclists(sl.path());
+
+    // Only a person names directories; they must be absolute.
+    let agent = Origin::Agent("a".into());
+    assert_eq!(
+        engine
+            .set_wordlist_dirs(&agent, vec![sl.path().to_path_buf()])
+            .unwrap_err()
+            .code,
+        oxytalon_model::ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        engine
+            .set_wordlist_dirs(&me(), vec!["relative/sl".into()])
+            .unwrap_err()
+            .code,
+        oxytalon_model::ErrorCode::InvalidArgument
+    );
+    let s = engine
+        .set_wordlist_dirs(&me(), vec![sl.path().to_path_buf()])
+        .unwrap();
+    assert_eq!(s.dirs, [sl.path().to_path_buf()]);
+    let audit = engine.audit(20).unwrap();
+    assert!(
+        audit.iter().any(|a| a.action == "wordlists.dirs.set"),
+        "audited"
+    );
+    if std::env::var_os("SECLISTS").is_some() {
+        return; // $SECLISTS comes first; the rest needs our copy.
+    }
+    assert_eq!(s.root.as_deref(), Some(sl.path()));
+    let small = |k| {
+        s.lists
+            .iter()
+            .find(|l| l.kind == k && l.size == oxytalon_core::wordlists::Size::Small)
+            .unwrap()
+            .clone()
+    };
+    assert!(small(oxytalon_core::wordlists::Kind::Content).complete);
+    assert!(small(oxytalon_core::wordlists::Kind::Headers).complete);
+    // Large params needs a second file this copy lacks.
+    assert!(
+        !s.lists
+            .iter()
+            .find(|l| l.kind == oxytalon_core::wordlists::Kind::Params
+                && l.size == oxytalon_core::wordlists::Size::Large)
+            .unwrap()
+            .complete
+    );
+    assert_eq!(
+        engine
+            .seclists_words(
+                oxytalon_core::wordlists::Kind::Content,
+                oxytalon_core::wordlists::Size::Small
+            )
+            .unwrap(),
+        ["admin", "nothing-here"]
+    );
+
+    let spec = DiscoverSpec {
+        lists: Vec::new(),
+        words: vec!["search.php".into()],
+        observed: false,
+        seclists: Some(oxytalon_core::wordlists::Size::Small),
+        ..spec(port)
+    };
+    let preview = engine.preview_discovery(&me(), &spec).unwrap();
+    assert!(
+        preview.message.unwrap().contains("SecLists (small)"),
+        "the plan says so"
+    );
+    let j = engine.start_discovery(&me(), spec).unwrap();
+    assert_eq!(wait_done(&engine, j.id).await.state, "done");
+    let hits = seen.lock().unwrap().clone();
+    assert!(
+        hits.iter().any(|t| t == "/admin/" || t == "/admin"),
+        "{hits:?}"
+    );
+    let params = param_hits(&engine, j.id, port);
+    assert!(
+        params
+            .iter()
+            .any(|t| t.starts_with("/search.php?") && t.contains("zzlearned")),
+        "{params:?}"
+    );
+}

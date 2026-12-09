@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use oxytalon_crawl::Url;
 use oxytalon_discover::{Discovery, Hit, Observed, Options, Request, Response, Step};
+use oxytalon_miner::wordlists::{Kind as SecKind, Size};
 use oxytalon_model::{Error, Origin};
 use oxytalon_replay::{SendOptions, Target};
 use oxytalon_store::{FlowSource, JobRecord, JobResult, now_ms};
@@ -62,6 +63,16 @@ pub struct DiscoverSpec {
     pub exclude: Vec<String>,
     /// Send under this session profile (cookies, headers, macros).
     pub session: Option<SessionSel>,
+    /// Also use SecLists' content and parameter lists of this size, from
+    /// the copy the daemon finds (refused when there is none).
+    pub seclists: Option<Size>,
+}
+
+/// SecLists words for one discovery.
+#[derive(Debug, Default)]
+struct SecWords {
+    content: Vec<String>,
+    params: Vec<String>,
 }
 
 impl Default for DiscoverSpec {
@@ -80,6 +91,7 @@ impl Default for DiscoverSpec {
             max_duration_ms: 0,
             exclude: Vec::new(),
             session: None,
+            seclists: None,
         }
     }
 }
@@ -155,22 +167,26 @@ impl DiscoverSpec {
         }
     }
 
-    fn options(&self, observed: Observed) -> Options {
+    fn options(&self, observed: Observed, sec: SecWords) -> Options {
         let d = Options::default();
+        let mut words: Vec<String> = self
+            .words
+            .iter()
+            .map(|w| w.trim().to_string())
+            .filter(|w| !w.is_empty() && !w.starts_with('#'))
+            .collect();
+        let mut have: std::collections::HashSet<String> = words.iter().cloned().collect();
+        words.extend(sec.content.into_iter().filter(|w| have.insert(w.clone())));
         Options {
             lists: self.lists(),
-            words: self
-                .words
-                .iter()
-                .map(|w| w.trim().to_string())
-                .filter(|w| !w.is_empty() && !w.starts_with('#'))
-                .collect(),
+            words,
             extensions: if self.extensions.is_empty() {
                 d.extensions
             } else {
                 self.extensions.clone()
             },
             observed,
+            param_words: sec.params,
             max_depth: self.max_depth,
             max_requests: self.budget(),
             params: self.params,
@@ -195,6 +211,7 @@ impl DiscoverSpec {
             "max_duration_ms": self.max_duration_ms,
             "exclude": self.exclude,
             "session": self.session.as_ref().map(|s| &s.profile),
+            "seclists": self.seclists.map(Size::as_str),
         })
     }
 
@@ -203,6 +220,9 @@ impl DiscoverSpec {
         let mut what: Vec<String> = lists.iter().map(|l| l.as_str().to_string()).collect();
         if !self.words.is_empty() {
             what.push(format!("{} custom words", self.words.len()));
+        }
+        if let Some(z) = self.seclists {
+            what.push(format!("SecLists ({})", z.as_str()));
         }
         if let Some(o) = observed
             && (o.dirs.len() + o.files.len()) > 0
@@ -266,6 +286,17 @@ impl Engine {
         Ok(observed)
     }
 
+    /// The SecLists words a discovery asked for.
+    fn discovery_seclists(&self, spec: &DiscoverSpec) -> Result<SecWords, Error> {
+        let Some(size) = spec.seclists else {
+            return Ok(SecWords::default());
+        };
+        Ok(SecWords {
+            content: self.seclists_words(SecKind::Content, size)?,
+            params: self.seclists_words(SecKind::Params, size)?,
+        })
+    }
+
     /// Start a content discovery now, as `actor`.
     pub fn start_discovery(
         self: &Arc<Self>,
@@ -284,6 +315,7 @@ impl Engine {
         } else {
             Observed::default()
         };
+        let sec = self.discovery_seclists(&spec)?;
         let target = format!(
             "{}{}",
             urls[0],
@@ -310,7 +342,7 @@ impl Engine {
         let engine = self.clone();
         let id = job.id;
         tokio::spawn(async move {
-            run_discovery(engine, id, spec, urls, observed, session, live, rx).await;
+            run_discovery(engine, id, spec, urls, observed, sec, session, live, rx).await;
         });
         Ok(job)
     }
@@ -329,6 +361,8 @@ impl Engine {
         } else {
             None
         };
+        // Refuse a preview the start would refuse (no SecLists found).
+        self.discovery_seclists(spec)?;
         Ok(JobRecord {
             id: 0,
             kind: "discover".into(),
@@ -408,6 +442,7 @@ async fn run_discovery(
     spec: DiscoverSpec,
     urls: Vec<Url>,
     observed: Observed,
+    sec: SecWords,
     session: Option<Arc<SessionUse>>,
     live: Arc<LiveJob>,
     mut ctl: tokio::sync::watch::Receiver<Control>,
@@ -428,7 +463,7 @@ async fn run_discovery(
     };
     t.flush(true);
 
-    let mut d = Discovery::new(&urls, spec.options(observed));
+    let mut d = Discovery::new(&urls, spec.options(observed, sec));
     let mut send_opts = SendOptions::new(live.actor.clone());
     send_opts.timeout = Duration::from_millis(DEFAULT_TIMEOUT_MS);
     let limits = engine.decode_limits();

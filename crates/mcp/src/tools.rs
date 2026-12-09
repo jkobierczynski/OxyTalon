@@ -140,6 +140,12 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "wordlists_show",
+            "Show wordlists (SecLists)",
+            "Where the daemon looks for SecLists ($SECLISTS, the project's directories, then the usual install places such as /usr/share/seclists), the directory in use, and which lists it found: params, headers and content, each small, medium or large. SecLists is never downloaded; only a person sets the directories. Pass a size as seclists to discover_start.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "scope_check",
             "Check scope for a URL",
             "Resolve a URL's host (DNS only; nothing is sent to the target) and report, per address, whether scope allows it and which layer refuses it. Scope is enforced on every send; out-of-scope targets cannot be reached by any tool.",
@@ -1202,6 +1208,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "status" => status(ctx).await,
         "modules_list" => modules_list(ctx).await,
         "network_settings" => network_settings(ctx).await,
+        "wordlists_show" => wordlists_show(ctx).await,
         "scope_check" => scope_check(ctx, &a).await,
         "flows_query" => flows_query(ctx, &a).await,
         "flow_get" => flow_get(ctx, &a).await,
@@ -1308,6 +1315,30 @@ async fn network_settings(ctx: &Ctx) -> R {
             "host": c.host,
             "sha256": c.sha256,
         })).collect::<Vec<_>>(),
+    }))
+}
+
+async fn wordlists_show(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_wordlist_settings(ctx.req(pb::GetWordlistSettingsRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "seclists": if r.root.is_empty() { Value::Null } else { json!(r.root) },
+        "project_dirs": r.dirs,
+        "searched": r.searched,
+        "lists": r.lists.iter().map(|l| json!({
+            "kind": l.kind,
+            "size": l.size,
+            "files": l.files,
+            "complete": l.complete,
+        })).collect::<Vec<_>>(),
+        "next": if r.root.is_empty() {
+            "no SecLists found: ask the tester to install it or name its directory (oxytalon wordlists dirs --set DIR)"
+        } else {
+            "pass seclists=small|medium|large to discover_start"
+        },
     }))
 }
 
@@ -2738,6 +2769,7 @@ mod tests {
             "scope_check",
             "modules_list",
             "network_settings",
+            "wordlists_show",
             "flows_query",
             "sitemap",
             "flow_get",

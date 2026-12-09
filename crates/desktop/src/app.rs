@@ -1241,7 +1241,8 @@ impl App {
             r @ (Reply::DiscoverStarted(_)
             | Reply::DiscoverJobs(_)
             | Reply::DiscoverJob(_)
-            | Reply::DiscoverHits(..)) => self.discover_reply(r),
+            | Reply::DiscoverHits(..)
+            | Reply::Wordlists(..)) => self.discover_reply(r),
             r @ (Reply::SeqStarted(_)
             | Reply::SeqJobs(_)
             | Reply::SeqJob(_)
