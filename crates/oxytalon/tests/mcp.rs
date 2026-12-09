@@ -1424,6 +1424,120 @@ async fn an_agent_runs_an_active_scan_under_supervision() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_mines_hidden_inputs_under_supervision() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let port = origin(received.clone()).await;
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+    let url = format!("http://127.0.0.1:{port}");
+    let raw = json!({ "url": url, "request": "GET /items HTTP/1.1\nHost: 127.0.0.1\n\n" });
+    let args = json!({
+        "raw": raw,
+        "locations": ["header"],
+        "headers": ["x-debug", "x-original-url"],
+        "builtin": false,
+        "learned": false,
+        "per_endpoint": 40,
+        "rate_per_s": 200,
+    });
+
+    let (m, call) = blocking({
+        let (p, d, args) = (p.clone(), d.clone(), args.clone());
+        move || {
+            let mut m = Mcp::start(&p, &d.join("mcp.log"));
+            m.call(
+                "initialize",
+                json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+            );
+            m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            let mut dry = args.clone();
+            dry["dry_run"] = json!(true);
+            let dry = m.ok("mine_start", dry);
+            assert_eq!(dry["job"]["state"], "preview", "{dry}");
+            let bad = m.err("mine_start", json!({ "dry_run": true }));
+            assert!(bad.to_string().contains("target"), "{bad}");
+            let words = m.ok("miner_words_list", json!({ "kind": "header" }));
+            assert!(words["words"].as_array().unwrap().is_empty(), "{words}");
+            let mut go = args.clone();
+            go["wait_s"] = json!(30);
+            let id = m.request(
+                "tools/call",
+                json!({ "name": "mine_start", "arguments": go }),
+            );
+            (m, id)
+        }
+    })
+    .await;
+    let pending = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || wait_pending(&p, &d)
+    })
+    .await;
+    assert_eq!(pending["action"], "mine.start");
+    assert_eq!(pending["cost"], 40, "{pending}");
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "nothing before approval"
+    );
+    let aid = pending["id"].as_u64().unwrap();
+    let (code, v) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["approvals", "approve", &aid.to_string()])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+
+    blocking({
+        let received = received.clone();
+        move || {
+            let mut m = m;
+            let r = m.response(call);
+            let started: Value =
+                serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let job = started["job_id"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{started}"));
+            let s = m.ok("job_status", json!({ "id": job, "wait_s": 30 }));
+            assert_eq!(s["job"]["state"], "done", "{s}");
+            assert_eq!(s["job"]["kind"], "param_mine");
+            assert_eq!(s["job"]["actor"], format!("agent:{AGENT}"));
+            assert!(!received.lock().unwrap().is_empty());
+            // The origin ignores headers: nothing hidden.
+            let i = m.ok("miner_inputs_list", json!({ "job_id": job }));
+            assert!(i["inputs"].as_array().unwrap().is_empty(), "{i}");
+            m
+        }
+    })
+    .await;
+    engine.shutting_down(&Origin::System);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_compares_identities_under_supervision() {
     let dir = if cfg!(unix) {
         tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")

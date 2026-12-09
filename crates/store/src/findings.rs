@@ -90,6 +90,8 @@ pub const SOURCE_SEQUENCER: &str = "sequencer";
 pub const SOURCE_WORKFLOW: &str = "workflow";
 /// The `source` of findings WebAssembly extensions raise.
 pub const SOURCE_EXTENSION: &str = "extension";
+/// The `source` of findings Param Miner raises (hidden inputs found).
+pub const SOURCE_MINER: &str = "miner";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -501,6 +503,19 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], &[], Some(SOURCE_EXTENSION), raised_by)
+    }
+
+    /// [`Self::record_issues`] for hidden inputs Param Miner found:
+    /// `source` is [`SOURCE_MINER`] and each issue's payload is the
+    /// `name=value` that showed it (`payloads` is parallel to `issues`).
+    pub fn record_miner_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        payloads: &[Option<String>],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_MINER), raised_by)
     }
 
     fn record_issues_from(
