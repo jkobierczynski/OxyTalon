@@ -2508,6 +2508,14 @@ fn extension_row(x: &pb::ExtensionInfo) -> Value {
             "name": t.name, "transform_id": t.transform_id, "title": t.title,
             "description": t.description, "command": t.command,
         })).collect::<Vec<_>>(),
+        "columns": x.columns.iter().map(|c| json!({
+            "name": c.name, "column_id": c.column_id, "title": c.title,
+            "description": c.description, "command": c.command,
+        })).collect::<Vec<_>>(),
+        "statuses": x.statuses.iter().map(|s| json!({
+            "name": s.name, "status_id": s.status_id, "title": s.title,
+            "description": s.description, "command": s.command,
+        })).collect::<Vec<_>>(),
     })
 }
 

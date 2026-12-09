@@ -2526,6 +2526,28 @@ pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::Exten
                 command: t.command,
             })
             .collect(),
+        columns: x
+            .columns
+            .into_iter()
+            .map(|c| pb::ExtensionColumnInfo {
+                column_id: oxytalon_core::ext_views::view_id(&x.stored.id, &c.name),
+                name: c.name,
+                title: c.title,
+                description: c.description,
+                command: c.command,
+            })
+            .collect(),
+        statuses: x
+            .statuses
+            .into_iter()
+            .map(|s| pb::ExtensionStatusInfo {
+                status_id: oxytalon_core::ext_views::view_id(&x.stored.id, &s.name),
+                name: s.name,
+                title: s.title,
+                description: s.description,
+                command: s.command,
+            })
+            .collect(),
     }
 }
 

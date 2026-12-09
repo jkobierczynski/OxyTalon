@@ -217,6 +217,67 @@ impl Modules {
     }
 }
 
+/// Where a tab moves in the top bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    Left,
+    Right,
+    First,
+    Last,
+}
+
+/// `tabs` (in the daemon's order) arranged by the user's `order` (view
+/// ids, saved in `desktop.json`). The tabs it names take the places the
+/// named tabs had, in the user's order; tabs it does not name (a module
+/// switched on or an extension installed later) keep their own place.
+/// Ids of views that are gone are ignored.
+pub fn arrange(tabs: Vec<Tab>, order: &[String]) -> Vec<Tab> {
+    let rank = |id: &str| order.iter().position(|o| o == id);
+    let mut named: Vec<Tab> = tabs
+        .iter()
+        .filter(|t| rank(&t.id).is_some())
+        .cloned()
+        .collect();
+    named.sort_by_key(|t| rank(&t.id));
+    let mut named = named.into_iter();
+    tabs.into_iter()
+        .map(|t| {
+            if rank(&t.id).is_some() {
+                named.next().unwrap_or(t)
+            } else {
+                t
+            }
+        })
+        .collect()
+}
+
+/// The order to save after moving tab `id` within `shown` (the tabs as
+/// drawn): every shown id, then the saved ids that are not shown now
+/// (an off module's tab keeps its place for when it comes back), or
+/// `None` when `id` cannot move that way.
+pub fn moved(shown: &[Tab], saved: &[String], id: &str, how: Move) -> Option<Vec<String>> {
+    let mut ids: Vec<String> = shown.iter().map(|t| t.id.clone()).collect();
+    let i = ids.iter().position(|t| t == id)?;
+    let to = match how {
+        Move::Left => i.checked_sub(1)?,
+        Move::Right if i + 1 < ids.len() => i + 1,
+        Move::Right => return None,
+        Move::First => 0,
+        Move::Last => ids.len() - 1,
+    };
+    if to == i {
+        return None;
+    }
+    let t = ids.remove(i);
+    ids.insert(to, t);
+    for s in saved {
+        if !ids.contains(s) {
+            ids.push(s.clone());
+        }
+    }
+    Some(ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +342,68 @@ mod tests {
         assert!(!m.has_action("active.scan_flows"));
         m.reset();
         assert!(m.shows("crawler"));
+    }
+
+    fn tab(id: &str) -> Tab {
+        Tab {
+            id: id.into(),
+            title: id.into(),
+            hint: String::new(),
+        }
+    }
+
+    fn ids(tabs: &[Tab]) -> Vec<&str> {
+        tabs.iter().map(|t| t.id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_users_tab_order_wins_and_new_tabs_keep_their_place() {
+        let tabs = || ["history", "proxy", "replay", "comparer"].map(tab).to_vec();
+        assert_eq!(
+            ids(&arrange(tabs(), &[])),
+            ["history", "proxy", "replay", "comparer"]
+        );
+        let order: Vec<String> = ["comparer", "history", "replay", "proxy", "gone"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            ids(&arrange(tabs(), &order)),
+            ["comparer", "history", "replay", "proxy"]
+        );
+        // A tab the order does not name stays where the daemon put it.
+        let mut more = tabs();
+        more.insert(2, tab("crawler"));
+        let partial: Vec<String> = ["replay", "history"].map(String::from).to_vec();
+        assert_eq!(
+            ids(&arrange(more, &partial)),
+            ["replay", "proxy", "crawler", "history", "comparer"]
+        );
+    }
+
+    #[test]
+    fn moving_a_tab_saves_the_whole_order() {
+        let shown = ["history", "proxy", "replay"].map(tab).to_vec();
+        let saved: Vec<String> = ["crawler", "history"].map(String::from).to_vec();
+        assert_eq!(
+            moved(&shown, &saved, "replay", Move::Left).unwrap(),
+            ["history", "replay", "proxy", "crawler"]
+        );
+        assert_eq!(
+            moved(&shown, &[], "history", Move::Last).unwrap(),
+            ["proxy", "replay", "history"]
+        );
+        assert_eq!(
+            moved(&shown, &[], "replay", Move::First).unwrap(),
+            ["replay", "history", "proxy"]
+        );
+        assert_eq!(
+            moved(&shown, &[], "proxy", Move::Right).unwrap(),
+            ["history", "replay", "proxy"]
+        );
+        assert!(moved(&shown, &[], "history", Move::Left).is_none());
+        assert!(moved(&shown, &[], "replay", Move::Right).is_none());
+        assert!(moved(&shown, &[], "history", Move::First).is_none());
+        assert!(moved(&shown, &[], "nope", Move::Left).is_none());
     }
 
     #[test]

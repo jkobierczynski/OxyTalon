@@ -1636,8 +1636,32 @@ fn extensions_through_the_client_layer() {
         (t.name.as_str(), t.transform_id.as_str(), t.command.as_str()),
         ("echo-bytes", "ext:echo/echo-bytes", "echo")
     );
+    // Its History column and status item surface with their command.
+    assert_eq!(x.columns.len(), 1);
+    assert_eq!(
+        (x.columns[0].name.as_str(), x.columns[0].command.as_str()),
+        ("echo-col", "echo")
+    );
+    assert_eq!(x.statuses.len(), 1);
+    assert_eq!(x.statuses[0].status_id, "ext:echo/echo-stat");
     h.backend.set_extension_enabled("echo".into(), true);
     list(&mut h, "view extension enabled");
+
+    // Filling a status item (no flow) runs its read command: the reply
+    // carries the same key and the command's text (echo returns `{}`).
+    use oxytalon_desktop::client::ExtCellKey;
+    let stat_key = ExtCellKey {
+        ext: "echo".into(),
+        name: "echo-stat".into(),
+        flow: None,
+    };
+    h.backend.fill_ext_cell(stat_key.clone());
+    let (cell_key, result) = h.wait("status item filled", |_, m| match m {
+        Msg::Reply(Reply::ExtCell(k, r)) => Some((k.clone(), r.clone())),
+        _ => None,
+    });
+    assert_eq!(cell_key, stat_key);
+    assert_eq!(result.unwrap(), "{}");
     // The module list carries the action so menus can offer it.
     h.backend.get_modules();
     let mods = h.wait("modules with ext actions", |_, m| match m {

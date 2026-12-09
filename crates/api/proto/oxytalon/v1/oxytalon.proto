@@ -46,6 +46,10 @@ service OxyTalon {
   rpc ExtensionViewsForFlow(ExtensionViewsForFlowRequest) returns (ExtensionViewsForFlowReply);
   // The finding views of loaded extensions that apply to a finding.
   rpc ExtensionViewsForFinding(ExtensionViewsForFindingRequest) returns (ExtensionViewsForFindingReply);
+  // Fill a History column (with a flow) or a status item (without one) of a
+  // loaded extension: runs the backing read command and returns its text. A
+  // read: not audited, no approval.
+  rpc FillExtensionCell(FillExtensionCellRequest) returns (FillExtensionCellReply);
   // Ask the daemon to exit. Admin only.
   rpc Shutdown(ShutdownRequest) returns (ShutdownReply);
 
@@ -1452,6 +1456,32 @@ message ExtensionInfo {
   repeated ExtensionActionInfo actions = 20;
   // Its Decoder transforms ([[transform]] tables).
   repeated ExtensionTransformInfo transforms = 21;
+  // Its History columns ([[column]] tables).
+  repeated ExtensionColumnInfo columns = 22;
+  // Its status-bar items ([[status]] tables).
+  repeated ExtensionStatusInfo statuses = 23;
+}
+// An extension's History column: an extra column in the flow table, filled
+// per row by running one of the extension's (read) commands.
+message ExtensionColumnInfo {
+  string name = 1;
+  // ext:<extension>/<name>.
+  string column_id = 2;
+  string title = 3;
+  string description = 4;
+  // The command ([[command]] name, risk read) that fills a cell.
+  string command = 5;
+}
+// An extension's status-bar item: a small readout filled by running one of
+// the extension's (read) commands with no arguments.
+message ExtensionStatusInfo {
+  string name = 1;
+  // ext:<extension>/<name>.
+  string status_id = 2;
+  string title = 3;
+  string description = 4;
+  // The command ([[command]] name, risk read) that fills it.
+  string command = 5;
 }
 // An extension's Decoder transform: a byte-to-byte step the Decoder can
 // offer, backed by one of the extension's commands.
@@ -1515,6 +1545,17 @@ message RenderExtensionViewReply {
   string text = 6;
   // The tree's inputs with their values, a JSON object.
   string form_json = 7;
+}
+message FillExtensionCellRequest {
+  string id = 1;
+  // The column or status item's name.
+  string name = 2;
+  // For a History column, the flow to fill it for; 0 for a status item.
+  int64 flow_id = 3;
+}
+message FillExtensionCellReply {
+  // The cell's text (one line, cut to the host's limit).
+  string text = 1;
 }
 message ExtensionViewsForFlowRequest { int64 flow_id = 1; }
 message ExtensionViewsForFlowReply { repeated FlowExtensionView views = 1; }
