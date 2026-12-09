@@ -96,12 +96,35 @@ Input ids are 1 to 40 letters, digits, `-` and `_`.
 
 A button runs the named command through the normal command path (`RunExtensionCommand`). The params are the button's `params` plus the current form values under `form`, so `params` may not use the key `form`. The run is audited as `extension.command`, and an agent's run follows the approval policy for the command's risk. The view is then rendered again with the command's result in `context.result`. The tree is the view's whole state: to keep what a person typed, put the `form` values from the context back into the inputs' `value`.
 
+## Context actions
+
+An extension can add a menu entry on a flow, a finding or a site-map node that runs one of its commands. Declare each in an `[[action]]` table (the manifest must provide `command`):
+
+```toml
+[[action]]
+name = "scan-token"        # lowercase letters, digits, '-'
+title = "Check this token" # the menu entry's label
+command = "decode"         # a [[command]] name
+target = "flows"           # flows, finding or site-node
+description = "Decode and check the JWT in this request"
+```
+
+The action id is `ext:<extension>/<name>`. Triggering it runs the command through the normal command path (`RunExtensionCommand`, audited, approval for agents) with the target in its params, decided by `target`:
+
+| `target` | params |
+| --- | --- |
+| `flows` | `{"flows": [id, …]}` — the selected flows |
+| `finding` | `{"finding": id}` |
+| `site-node` | `{"node": {"host", "path", "query"}}` — `query` is the flow query that selects the node |
+
+The command reads what it needs from those params (it can fetch a flow's bytes by sending nothing, or raise nothing and just return a report). The command's output is shown to the person; it is text, since a command raises no findings of its own.
+
 ## Clients
 
-- Desktop: tool views are tabs, message views are tabs on the History flow detail, finding views are tabs on the Findings detail, and settings views are collapsing panels in the extension's row of the Project → Extensions section, each with **Refresh** and the last command's outcome above the tree. Start on a tool view with `oxytalon-desktop --view ext:<id>/<view>`.
-- CLI: `oxytalon ext view ID VIEW [--flow N | --finding N] [--form JSON] [--result JSON]` prints the tree as text, or the tree, form and text as JSON when stdout is not a terminal. `oxytalon ext flow-views FLOW` and `oxytalon ext finding-views FINDING` list the message and finding views that apply.
-- MCP: `extension_view` (read-only, `flow` or `finding`) returns the text and the form values. `extensions_list` lists each extension's views.
-- API: `RenderExtensionView`, `ExtensionViewsForFlow` and `ExtensionViewsForFinding`. `ExtensionInfo.views` lists the views.
+- Desktop: tool views are tabs, message views are tabs on the History flow detail, finding views are tabs on the Findings detail, and settings views are collapsing panels in the extension's row of the Project → Extensions section, each with **Refresh** and the last command's outcome above the tree. Start on a tool view with `oxytalon-desktop --view ext:<id>/<view>`. Context actions appear on the right-click menu of a flow (History) or a site-map node, and as buttons on the Findings detail; the command's result shows in a modal.
+- CLI: `oxytalon ext view ID VIEW [--flow N | --finding N] [--form JSON] [--result JSON]` prints the tree as text, or the tree, form and text as JSON when stdout is not a terminal. `oxytalon ext flow-views FLOW` and `oxytalon ext finding-views FINDING` list the message and finding views that apply. `oxytalon ext show ID` lists the extension's actions; trigger one with `oxytalon ext run ID COMMAND --params '{"flows": [N]}'`.
+- MCP: `extension_view` (read-only, `flow` or `finding`) returns the text and the form values. `extensions_list` lists each extension's views and actions; run an action with `extension_command` (or the per-command `ext_<id>_<command>` tool) passing the target in the params.
+- API: `RenderExtensionView`, `ExtensionViewsForFlow` and `ExtensionViewsForFinding`. `ExtensionInfo.views` and `ExtensionInfo.actions` list the views and actions; the extension module's `ModuleInfo.actions` carry each action's command for the menus.
 
 ## Not offered
 

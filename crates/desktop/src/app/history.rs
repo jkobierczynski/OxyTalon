@@ -760,6 +760,10 @@ impl App {
             }
             ui.close();
         }
+        if !self.modules.ext_actions("flows").is_empty() {
+            ui.separator();
+            self.ext_action_items(ui, "flows", &serde_json::json!({ "flows": ids.clone() }));
+        }
         ui.separator();
         self.history_copy_items(ui, &ids, None);
         ui.separator();
@@ -927,6 +931,11 @@ impl App {
                 }
             }
         });
+        let ext = self.modules.ext_actions("flows");
+        if !ext.is_empty() {
+            ui.separator();
+            self.ext_action_items(ui, "flows", &serde_json::json!({ "flows": [id] }));
+        }
         ui.separator();
         self.history_mark_items(ui, &[id], row.highlight.as_deref(), row.comment.as_deref());
     }

@@ -407,6 +407,61 @@ fn a_settings_view_renders_like_a_tool_view_and_is_not_a_tab() {
 }
 
 #[test]
+fn context_actions_surface_on_the_module_and_the_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    install(&e, None);
+
+    // The extension carries its actions.
+    let x = e
+        .extensions()
+        .unwrap()
+        .into_iter()
+        .find(|x| x.stored.id == "echo")
+        .unwrap();
+    assert_eq!(x.actions.len(), 2);
+
+    // The extension module lists each action with its command and target,
+    // under the id ext:echo/<name>.
+    let m = e
+        .modules()
+        .into_iter()
+        .find(|m| m.id == "ext:echo")
+        .unwrap();
+    let flow = m
+        .actions
+        .iter()
+        .find(|a| a.id == "ext:echo/on-flow")
+        .unwrap();
+    assert_eq!(flow.target, oxytalon_core::modules::ActionTarget::Flows);
+    assert_eq!(flow.command.as_deref(), Some("echo"));
+    assert_eq!(
+        m.actions
+            .iter()
+            .find(|a| a.id == "ext:echo/on-finding")
+            .unwrap()
+            .target,
+        oxytalon_core::modules::ActionTarget::Finding
+    );
+
+    // Triggering an action is just running its command with the target in
+    // params — the normal (audited) command path.
+    let run = e
+        .run_extension_command(
+            &me(),
+            ExtCommandSpec {
+                id: "echo".into(),
+                command: "echo".into(),
+                params: json!({ "finding": 1 }).to_string(),
+                resolved: None,
+            },
+        )
+        .unwrap();
+    let out: Value = serde_json::from_str(run.output.as_deref().unwrap()).unwrap();
+    assert_eq!(out["finding"], 1);
+}
+
+#[test]
 fn a_view_with_a_bad_when_is_refused_at_install() {
     let dir = tempfile::tempdir().unwrap();
     let e = engine(dir.path());

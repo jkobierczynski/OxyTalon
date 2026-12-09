@@ -553,6 +553,8 @@ pub struct App {
     workflows: workflows::WorkflowsUi,
     extensions: extensions::ExtensionsUi,
     ext_views: ext_views::ExtViews,
+    /// The result of an extension context action, shown in a modal.
+    ext_action: Option<pb::ExtensionCommandReply>,
     /// What the daemon offers: tabs and context actions.
     modules: crate::modules::Modules,
     org: organizer::OrganizerUi,
@@ -666,6 +668,7 @@ impl App {
             workflows: workflows::WorkflowsUi::default(),
             extensions: extensions::ExtensionsUi::default(),
             ext_views: ext_views::ExtViews::default(),
+            ext_action: None,
             modules: crate::modules::Modules::default(),
             org: organizer::OrganizerUi::default(),
         };
@@ -1232,6 +1235,7 @@ impl App {
             Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
             Reply::Extensions(l) => self.extensions.set(l),
             Reply::ExtensionCommand(r) => self.extensions.set_run(r),
+            Reply::ExtAction(r) => self.ext_action = Some(r),
             Reply::ExtView(r) => self.ext_views.on_reply(*r),
             Reply::ExtFlowViews(id, v) => self.ext_views.flow_views = Some((id, v)),
             Reply::ExtFindingViews(id, v) => self.ext_views.finding_views = Some((id, v)),
@@ -4600,6 +4604,7 @@ impl eframe::App for App {
         self.replay_delete_dialog(&ctx);
         self.organizer_dialogs(&ctx);
         self.history_dialogs(&ctx);
+        self.ext_action_modal(&ctx);
         if self.show_log {
             self.log_window(&ctx);
         }

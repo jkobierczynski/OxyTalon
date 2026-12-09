@@ -2468,6 +2468,10 @@ fn extension_row(x: &pb::ExtensionInfo) -> Value {
             "name": v.name, "title": v.title, "kind": v.kind, "description": v.description,
             "when": if v.when.is_empty() { Value::Null } else { json!(v.when) },
         })).collect::<Vec<_>>(),
+        "actions": x.actions.iter().map(|a| json!({
+            "name": a.name, "action_id": a.action_id, "title": a.title,
+            "description": a.description, "command": a.command, "target": a.target,
+        })).collect::<Vec<_>>(),
     })
 }
 

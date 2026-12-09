@@ -1534,8 +1534,28 @@ fn extensions_through_the_client_layer() {
             .iter()
             .any(|v| v.name == "settings" && v.kind == "settings")
     );
+    // Its context actions surface with their command and target.
+    assert_eq!(x.actions.len(), 2);
+    let flow = x.actions.iter().find(|a| a.name == "on-flow").unwrap();
+    assert_eq!(flow.action_id, "ext:echo/on-flow");
+    assert_eq!(
+        (flow.command.as_str(), flow.target.as_str()),
+        ("echo", "flows")
+    );
     h.backend.set_extension_enabled("echo".into(), true);
     list(&mut h, "view extension enabled");
+    // The module list carries the action so menus can offer it.
+    h.backend.get_modules();
+    let mods = h.wait("modules with ext actions", |_, m| match m {
+        Msg::Reply(Reply::Modules(l)) => Some(l.clone()),
+        _ => None,
+    });
+    let m = mods.iter().find(|m| m.id == "ext:echo").unwrap();
+    assert!(
+        m.actions
+            .iter()
+            .any(|a| a.id == "ext:echo/on-flow" && a.command == "echo" && a.target == "flows")
+    );
     let req = pb::RenderExtensionViewRequest {
         id: "echo".into(),
         view: "main".into(),
