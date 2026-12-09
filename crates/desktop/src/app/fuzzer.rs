@@ -9,7 +9,7 @@
 use egui::{Align2, Color32, Rect, RichText, Sense, Vec2};
 use oxytalon_api::pb;
 
-use super::{AMBER, App, BLUE, GREEN, RED, View, message_bytes, row_h, status_color};
+use super::{AMBER, App, BLUE, GREEN, RED, View, row_h, status_color};
 use crate::client::{ApiError, FlowPurpose, FuzzBase, Reply, ResultsRequest};
 use crate::editor::ByteEditor;
 use crate::state::{self, VIEW_BYTES};
@@ -517,8 +517,8 @@ pub struct FuzzerUi {
     asked: Vec<(ResultsRequest, u32)>,
     selected_row: Option<u64>,
     flow: Option<pb::Flow>,
-    flow_request: ByteEditor,
-    flow_response: ByteEditor,
+    /// The selected result's request and response.
+    flow_view: super::flow_view::FlowView,
     /// The "Group by kind" panel is open.
     show_clusters: bool,
     cluster_similarity: f64,
@@ -581,8 +581,7 @@ impl Default for FuzzerUi {
             asked: Vec::new(),
             selected_row: None,
             flow: None,
-            flow_request: ByteEditor::new("fuzz-flow-request", true),
-            flow_response: ByteEditor::new("fuzz-flow-response", true),
+            flow_view: super::flow_view::FlowView::new("fuzz-flow-request", "fuzz-flow-response"),
             show_clusters: false,
             cluster_similarity: 0.9,
             clusters: None,
@@ -918,10 +917,6 @@ impl App {
                     .find(|r| Some(r.seq) == f.selected_row)
                     .and_then(|r| r.flow_id);
                 if shown == Some(fl.id) {
-                    f.flow_request
-                        .set(fl.request.as_ref().map(message_bytes).unwrap_or_default());
-                    f.flow_response
-                        .set(fl.response.as_ref().map(message_bytes).unwrap_or_default());
                     f.flow = Some(*fl);
                 }
             }
@@ -1831,8 +1826,7 @@ impl App {
             let f = &mut self.fuzzer;
             f.selected_row = Some(row.seq);
             f.flow = None;
-            f.flow_request.set(Vec::new());
-            f.flow_response.set(Vec::new());
+            f.flow_view.select();
             if let Some(fid) = row.flow_id {
                 self.backend
                     .get_flow(fid, 0, VIEW_BYTES, FlowPurpose::JobResult);
@@ -2035,8 +2029,7 @@ impl App {
             let f = &mut self.fuzzer;
             f.selected_row = Some(seq);
             f.flow = None;
-            f.flow_request.set(Vec::new());
-            f.flow_response.set(Vec::new());
+            f.flow_view.select();
             if let Some(id) = flow {
                 self.backend
                     .get_flow(id, 0, VIEW_BYTES, FlowPurpose::JobResult);
@@ -2095,16 +2088,26 @@ impl App {
             }
         });
         if row.flow_id.is_some() {
-            if self.fuzzer.flow.is_none() {
-                ui.spinner();
-            } else {
-                let f = &mut self.fuzzer;
-                ui.columns(2, |cols| {
-                    cols[0].label(RichText::new("Request sent").strong());
-                    f.flow_request.show(&mut cols[0]);
-                    cols[1].label(RichText::new("Response").strong());
-                    f.flow_response.show(&mut cols[1]);
-                });
+            match self.fuzzer.flow.clone() {
+                None => {
+                    ui.spinner();
+                }
+                Some(fl) => {
+                    let shown = self.fuzzer.flow_view.show(
+                        ui,
+                        &fl,
+                        &mut self.config.message_layout,
+                        &mut self.config.inspector_hidden,
+                    );
+                    if shown.settings_changed {
+                        self.save_config();
+                    }
+                    if let Some(off) = shown.nav {
+                        self.fuzzer.flow_view.offset = off;
+                        self.backend
+                            .get_flow(fl.id, off, VIEW_BYTES, FlowPurpose::JobResult);
+                    }
+                }
             }
         }
         if let Some(t) = save {

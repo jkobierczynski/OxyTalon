@@ -67,6 +67,32 @@ pub struct Config {
     /// Where History's Diff B shows the diff.
     #[serde(default, skip_serializing_if = "DiffOpens::is_default")]
     pub diff_opens: DiffOpens,
+    /// How a flow's request and response are laid out (History, Site map,
+    /// Fuzzer).
+    #[serde(default, skip_serializing_if = "MessageLayout::is_default")]
+    pub message_layout: MessageLayout,
+    /// The Inspector beside them is hidden.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inspector_hidden: bool,
+}
+
+/// How a flow's request and response share the detail pane.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageLayout {
+    /// Request left, response right.
+    #[default]
+    Columns,
+    /// Request above, response below.
+    Rows,
+    /// One at a time, picked with Request / Response tabs.
+    Tabs,
+}
+
+impl MessageLayout {
+    pub fn is_default(&self) -> bool {
+        *self == MessageLayout::Columns
+    }
 }
 
 /// Where History's Diff B shows the two flows it compares.
@@ -265,6 +291,23 @@ mod tests {
                 Some(PathBuf::from("/x/oxytalon/desktop.json"))
             );
         }
+    }
+
+    #[test]
+    fn message_layout_and_inspector_are_kept() {
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.message_layout, MessageLayout::Columns);
+        assert!(!old.inspector_hidden);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("message_layout") && !json.contains("inspector_hidden"));
+        let c = Config {
+            message_layout: MessageLayout::Tabs,
+            inspector_hidden: true,
+            ..Config::default()
+        };
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(json.contains(r#""message_layout":"tabs""#), "{json}");
+        assert_eq!(serde_json::from_str::<Config>(&json).unwrap(), c);
     }
 
     #[test]

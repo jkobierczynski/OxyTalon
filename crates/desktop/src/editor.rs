@@ -66,8 +66,22 @@ fn hex_line_h() -> f32 {
 /// Text font size; also used by the hex pane.
 const FONT: f32 = 13.0;
 
+/// Which panes a [`ByteEditor`] shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Panes {
+    /// Text and hex side by side (editors).
+    #[default]
+    Both,
+    /// The text pane alone.
+    Text,
+    /// The hex pane alone.
+    Hex,
+}
+
 pub struct ByteEditor {
     pub buf: ByteBuffer,
+    /// The panes shown; the bytes and the selection are the same in all.
+    pub panes: Panes,
     original: Vec<u8>,
     salt: &'static str,
     read_only: bool,
@@ -96,6 +110,7 @@ impl ByteEditor {
     pub fn new(salt: &'static str, read_only: bool) -> Self {
         ByteEditor {
             buf: ByteBuffer::default(),
+            panes: Panes::Both,
             original: Vec::new(),
             salt,
             read_only,
@@ -232,7 +247,9 @@ impl ByteEditor {
                 ui.label(egui::RichText::new("modified").small().color(MARKER));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.checkbox(&mut self.wrap, "Wrap");
+                if self.panes != Panes::Hex {
+                    ui.checkbox(&mut self.wrap, "Wrap");
+                }
                 if !self.read_only {
                     ui.checkbox(&mut self.enter_crlf, "Enter = CR LF")
                         .on_hover_text("Enter types CR LF instead of a bare LF. Existing bytes are never changed.");
@@ -275,6 +292,17 @@ impl ByteEditor {
         });
         let full = ui.available_size();
         let cw = ui.fonts_mut(|f| f.glyph_width(&crate::fonts::editor(FONT), '0'));
+        match self.panes {
+            Panes::Text => {
+                changed |= self.text_pane(ui);
+                return changed || before != self.buf.len();
+            }
+            Panes::Hex => {
+                changed |= self.hex_pane(ui, cw);
+                return changed || before != self.buf.len();
+            }
+            Panes::Both => {}
+        }
         // The hex pane gets its natural width when it can; it scrolls sideways
         // when the text pane would get less than 40% of the space.
         let hex_w = (cw * 77.0 + 16.0).min(full.x * 0.6);

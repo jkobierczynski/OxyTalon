@@ -1,0 +1,545 @@
+//! A flow's request and response as History, the Site map and the Fuzzer
+//! show them: one view at a time per side (Pretty, Raw, Hex, and Render for
+//! responses), laid out in columns, rows or tabs, with the Inspector beside
+//! them. Read-only; edits happen in Replay.
+
+use egui::{Align, Layout, RichText, Sense, Vec2};
+use oxytalon_api::pb;
+
+use super::{AMBER, decoded_message, decoding_label, message_bytes, pretty_json, render_html};
+use crate::config::MessageLayout;
+use crate::editor::{ByteEditor, Panes};
+use crate::inspector::{self, Section};
+use crate::state::VIEW_BYTES;
+
+/// A view mode of a detail pane. `Render` is response-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DetailMode {
+    Pretty,
+    Raw,
+    Hex,
+    Render,
+}
+
+impl DetailMode {
+    /// The tabs a pane offers: the response also has Render.
+    fn for_side(response: bool) -> &'static [DetailMode] {
+        if response {
+            &[
+                DetailMode::Pretty,
+                DetailMode::Raw,
+                DetailMode::Hex,
+                DetailMode::Render,
+            ]
+        } else {
+            &[DetailMode::Pretty, DetailMode::Raw, DetailMode::Hex]
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            DetailMode::Pretty => "Pretty",
+            DetailMode::Raw => "Raw",
+            DetailMode::Hex => "Hex",
+            DetailMode::Render => "Render",
+        }
+    }
+
+    fn hover(self) -> &'static str {
+        match self {
+            DetailMode::Pretty => {
+                "The message with its body decoded (gzip, br, ... undone) and JSON indented"
+            }
+            DetailMode::Raw => "The bytes as they were sent or received",
+            DetailMode::Hex => "The bytes as they were sent or received, in hex",
+            DetailMode::Render => "The HTML body as readable text (no scripts, nothing loaded)",
+        }
+    }
+}
+
+/// What a pane's editor holds: flow, sent/original, capture window, mode.
+type PaneKey = (i64, bool, u64, DetailMode);
+
+/// One side (request or response) of the detail.
+pub(super) struct DetailPane {
+    pub mode: DetailMode,
+    pub original: bool,
+    pub view: ByteEditor,
+    key: Option<PaneKey>,
+}
+
+impl DetailPane {
+    fn new(salt: &'static str) -> Self {
+        let mut view = ByteEditor::new(salt, true).with_decoder_button();
+        view.panes = Panes::Text;
+        Self {
+            mode: DetailMode::Pretty,
+            original: false,
+            view,
+            key: None,
+        }
+    }
+}
+
+/// What the Inspector shows: flow, window, sent/original of each side.
+type InspectKey = (i64, u64, bool, bool);
+
+/// The request and response of one flow, with the Inspector.
+pub(super) struct FlowView {
+    pub req: DetailPane,
+    pub resp: DetailPane,
+    /// The capture window both sides show (bytes from `offset`).
+    pub offset: u64,
+    /// In the tabs layout: the response is shown.
+    show_response: bool,
+    inspector: Option<(InspectKey, Vec<Section>)>,
+}
+
+/// What a frame of [`FlowView::show`] asks of its owner.
+#[derive(Default)]
+pub(super) struct Shown {
+    /// Fetch the flow again from this offset.
+    pub nav: Option<u64>,
+    /// The layout or the Inspector switch changed: save the config.
+    pub settings_changed: bool,
+}
+
+impl FlowView {
+    pub fn new(req_salt: &'static str, resp_salt: &'static str) -> Self {
+        Self {
+            req: DetailPane::new(req_salt),
+            resp: DetailPane::new(resp_salt),
+            offset: 0,
+            show_response: false,
+            inspector: None,
+        }
+    }
+
+    /// Another flow: back to the start of its capture, the bytes as sent.
+    pub fn select(&mut self) {
+        self.offset = 0;
+        self.req.original = false;
+        self.resp.original = false;
+    }
+
+    /// Draw the toolbar, the Inspector (unless hidden) and the two sides.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        f: &pb::Flow,
+        layout: &mut MessageLayout,
+        inspector_hidden: &mut bool,
+    ) -> Shown {
+        let mut out = Shown::default();
+        let (before_layout, before_hidden) = (*layout, *inspector_hidden);
+        ui.horizontal(|ui| {
+            if *layout == MessageLayout::Tabs {
+                ui.selectable_value(&mut self.show_response, false, RichText::new("Request").strong());
+                ui.selectable_value(&mut self.show_response, true, RichText::new("Response").strong());
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut shown = !*inspector_hidden;
+                ui.toggle_value(&mut shown, "Inspector")
+                    .on_hover_text("Every value of the request and response in one list: query and body parameters, cookies, headers");
+                *inspector_hidden = !shown;
+                ui.separator();
+                ui.selectable_value(layout, MessageLayout::Tabs, "Tabs")
+                    .on_hover_text("One at a time: Request or Response");
+                ui.selectable_value(layout, MessageLayout::Rows, "Rows")
+                    .on_hover_text("Request above, response below");
+                ui.selectable_value(layout, MessageLayout::Columns, "Columns")
+                    .on_hover_text("Request left, response right");
+                ui.label(RichText::new("Layout").weak());
+            });
+        });
+        out.settings_changed = *layout != before_layout || *inspector_hidden != before_hidden;
+
+        if !*inspector_hidden {
+            let salt = self.req.view.salt();
+            let sections = self.sections(f);
+            crate::panes::Pane::right("inspector")
+                .resizable(true)
+                .default_size(320.0)
+                .min_size(160.0)
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    inspector_ui(ui, salt, sections);
+                });
+        }
+
+        let offset = self.offset;
+        let nav = &mut out.nav;
+        match *layout {
+            MessageLayout::Columns => {
+                ui.columns(2, |cols| {
+                    detail_pane(
+                        &mut cols[0],
+                        &mut self.req,
+                        Some("Request"),
+                        f,
+                        false,
+                        offset,
+                        nav,
+                    );
+                    detail_pane(
+                        &mut cols[1],
+                        &mut self.resp,
+                        Some("Response"),
+                        f,
+                        true,
+                        offset,
+                        nav,
+                    );
+                });
+            }
+            MessageLayout::Rows => {
+                crate::panes::Pane::top("flow-request")
+                    .resizable(true)
+                    .default_size(ui.available_height() * 0.5)
+                    .min_size(60.0)
+                    .show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        detail_pane(ui, &mut self.req, Some("Request"), f, false, offset, nav);
+                    });
+                detail_pane(ui, &mut self.resp, Some("Response"), f, true, offset, nav);
+            }
+            MessageLayout::Tabs => {
+                if self.show_response {
+                    detail_pane(ui, &mut self.resp, None, f, true, offset, nav);
+                } else {
+                    detail_pane(ui, &mut self.req, None, f, false, offset, nav);
+                }
+            }
+        }
+        out
+    }
+
+    /// The Inspector's sections for the sides as shown (sent or original),
+    /// bodies decoded; computed once per flow and choice.
+    fn sections(&mut self, f: &pb::Flow) -> &[Section] {
+        let key = (f.id, self.offset, self.req.original, self.resp.original);
+        if self.inspector.as_ref().map(|(k, _)| *k) != Some(key) {
+            let req = side(f, false, self.req.original).map(|m| message_bytes(&decoded_message(m)));
+            let resp =
+                side(f, true, self.resp.original).map(|m| message_bytes(&decoded_message(m)));
+            let sections = inspector::inspect(req.as_deref(), resp.as_deref());
+            self.inspector = Some((key, sections));
+        }
+        self.inspector
+            .as_ref()
+            .map(|(_, s)| s.as_slice())
+            .unwrap_or_default()
+    }
+}
+
+/// The request or response of a flow, sent or (with `original`) as
+/// received before a hook changed it.
+fn side(f: &pb::Flow, response: bool, original: bool) -> Option<pb::FlowMessage> {
+    match (response, original) {
+        (false, false) => f.request.clone(),
+        (false, true) => f.original_request.clone().or_else(|| f.request.clone()),
+        (true, false) => f.response.clone(),
+        (true, true) => f.original_response.clone().or_else(|| f.response.clone()),
+    }
+}
+
+/// One side of the detail: view tabs, sent/original, and the content as
+/// pretty text, raw bytes, hex or (responses) rendered HTML. `offset` is the
+/// shared capture window; the pane's navigation feeds back through `nav`.
+fn detail_pane(
+    ui: &mut egui::Ui,
+    pane: &mut DetailPane,
+    title: Option<&str>,
+    f: &pb::Flow,
+    response: bool,
+    offset: u64,
+    nav: &mut Option<u64>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        if let Some(t) = title {
+            ui.strong(t);
+            ui.separator();
+        }
+        for m in DetailMode::for_side(response) {
+            ui.selectable_value(&mut pane.mode, *m, m.label())
+                .on_hover_text(m.hover());
+        }
+        ui.separator();
+        ui.selectable_value(&mut pane.original, false, "Sent");
+        ui.selectable_value(&mut pane.original, true, "Original")
+            .on_hover_text("As received, before a hook (match and replace, intercept, an extension) changed it");
+    });
+    let Some(mut m) = side(f, response, pane.original) else {
+        ui.label(
+            RichText::new(if response {
+                "No response."
+            } else {
+                "No request."
+            })
+            .weak(),
+        );
+        pane.key = None;
+        return;
+    };
+    if pane.original {
+        let unchanged = if response {
+            f.original_response.is_none()
+        } else {
+            f.original_request.is_none()
+        };
+        if unchanged {
+            ui.label(RichText::new("a hook did not change this side").weak());
+        }
+    }
+    let truncated = [m.head.as_ref(), m.body.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|p| p.truncated || p.offset > 0);
+    if m.body_capture_truncated {
+        ui.label(
+            RichText::new("⚠ the body was cut when it was captured: the stored body is incomplete")
+                .color(AMBER)
+                .strong(),
+        );
+    }
+    if pane.mode == DetailMode::Pretty
+        && let Some(d) = &m.decoding
+    {
+        ui.label(RichText::new(decoding_label(d)).color(if d.complete {
+            ui.visuals().weak_text_color()
+        } else {
+            AMBER
+        }));
+    }
+    if truncated && pane.mode != DetailMode::Render {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "⚠ showing bytes {offset}..{} (window {VIEW_BYTES})",
+                    offset + VIEW_BYTES as u64
+                ))
+                .color(AMBER),
+            );
+            if ui.button("◀ previous").clicked() {
+                *nav = Some(offset.saturating_sub(VIEW_BYTES as u64));
+            }
+            if ui.button("next ▶").clicked() {
+                *nav = Some(offset + VIEW_BYTES as u64);
+            }
+        });
+    }
+    let key = (f.id, pane.original, offset, pane.mode);
+    if pane.key != Some(key) {
+        pane.view.panes = if pane.mode == DetailMode::Hex {
+            Panes::Hex
+        } else {
+            Panes::Text
+        };
+        pane.view.set(pane_bytes(&mut m, pane.mode));
+        pane.key = Some(key);
+    }
+    match pane.mode {
+        DetailMode::Render => {
+            if let Some(b) = &decoded_message(m).body {
+                render_html(ui, &b.data);
+            }
+        }
+        _ => {
+            pane.view.show(ui);
+        }
+    }
+}
+
+/// The bytes a detail pane shows in its current mode. `Pretty` is the
+/// decoded message with a JSON body pretty-printed; `Raw` and `Hex` show the
+/// stored bytes.
+fn pane_bytes(m: &mut pb::FlowMessage, mode: DetailMode) -> Vec<u8> {
+    match mode {
+        DetailMode::Pretty => {
+            let decoded = decoded_message(std::mem::take(m));
+            *m = decoded;
+            // The head as it is, a JSON body indented.
+            let mut bytes = m.head.as_ref().map(|p| p.data.clone()).unwrap_or_default();
+            let body = m
+                .body
+                .as_ref()
+                .map(|p| p.data.as_slice())
+                .unwrap_or_default();
+            match pretty_json(body) {
+                Some(pretty) => bytes.extend_from_slice(pretty.as_bytes()),
+                None => bytes.extend_from_slice(body),
+            }
+            bytes
+        }
+        _ => message_bytes(m),
+    }
+}
+
+/// The Inspector: one collapsible section per kind of value, a name and a
+/// value per row. A value shows URL-decoded when it was encoded; hovering
+/// shows it whole, clicking copies it, right-click offers more.
+fn inspector_ui(ui: &mut egui::Ui, salt: &'static str, sections: &[Section]) {
+    ui.strong("Inspector");
+    egui::ScrollArea::vertical()
+        .id_salt(("inspector", salt))
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            for s in sections {
+                let n = s.rows.len() + s.more;
+                let title = RichText::new(format!("{}  {n}", s.title));
+                egui::CollapsingHeader::new(if n == 0 { title.weak() } else { title })
+                    .id_salt(("inspector", salt, s.key))
+                    .default_open(n > 0 && !s.key.ends_with("headers"))
+                    .show(ui, |ui| section_rows(ui, s));
+            }
+        });
+}
+
+fn section_rows(ui: &mut egui::Ui, s: &Section) {
+    if s.rows.is_empty() {
+        ui.label(RichText::new("none").weak());
+        return;
+    }
+    let width = ui.available_width();
+    let name_w = (width * 0.38).max(crate::panes::z(60.0));
+    let row_h = crate::panes::z(18.0);
+    for r in &s.rows {
+        let shown = r.decoded.as_deref().unwrap_or(&r.value);
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(name_w, row_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_width(name_w);
+                    ui.add(egui::Label::new(RichText::new(&r.name).weak()).truncate())
+                        .on_hover_text(&r.name);
+                },
+            );
+            let mut text = RichText::new(one_line(shown)).monospace();
+            if r.decoded.is_some() {
+                text = text.italics();
+            }
+            let resp = ui
+                .add(egui::Label::new(text).truncate().sense(Sense::click()))
+                .on_hover_ui(|ui| {
+                    ui.set_max_width(crate::panes::z(480.0));
+                    ui.label(RichText::new(&r.name).strong());
+                    ui.label(RichText::new(cut(&r.value)).monospace());
+                    if let Some(d) = &r.decoded {
+                        ui.label(RichText::new("decoded").weak());
+                        ui.label(RichText::new(cut(d)).monospace());
+                    }
+                    if let Some(d) = &r.detail {
+                        ui.label(RichText::new(cut(d)).weak());
+                    }
+                    ui.label(
+                        RichText::new("click: copy value · right-click: more")
+                            .weak()
+                            .small(),
+                    );
+                });
+            if resp.clicked() {
+                ui.ctx().copy_text(r.value.clone());
+            }
+            resp.context_menu(|ui| {
+                if ui.button("Copy value").clicked() {
+                    ui.ctx().copy_text(r.value.clone());
+                }
+                if let Some(d) = &r.decoded
+                    && ui.button("Copy decoded value").clicked()
+                {
+                    ui.ctx().copy_text(d.clone());
+                }
+                if ui.button("Copy name").clicked() {
+                    ui.ctx().copy_text(r.name.clone());
+                }
+            });
+        });
+        if let Some(d) = &r.detail {
+            ui.horizontal(|ui| {
+                ui.add_space(name_w + ui.spacing().item_spacing.x);
+                ui.add(egui::Label::new(RichText::new(one_line(d)).weak().small()).truncate());
+            });
+        }
+    }
+    if s.more > 0 {
+        ui.label(RichText::new(format!("{} more not shown", s.more)).weak());
+    }
+}
+
+/// Control characters as spaces, so a value stays on one row.
+fn one_line(s: &str) -> String {
+    s.chars()
+        .take(400)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// At most 4000 characters, for a hover.
+fn cut(s: &str) -> String {
+    let mut out: String = s.chars().take(4000).collect();
+    if out.len() < s.len() {
+        out.push_str(" …");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(b: &[u8]) -> Option<pb::Part> {
+        Some(pb::Part {
+            data: b.to_vec(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn pretty_indents_a_json_body_under_the_head_and_raw_keeps_the_bytes() {
+        let head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+        let msg = pb::FlowMessage {
+            head: part(head),
+            body: part(br#"{"a":1,"b":[true]}"#),
+            ..Default::default()
+        };
+        let pretty = pane_bytes(&mut msg.clone(), DetailMode::Pretty);
+        let text = String::from_utf8(pretty).unwrap();
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
+        assert!(
+            text.ends_with("{\n  \"a\": 1,\n  \"b\": [\n    true\n  ]\n}"),
+            "{text}"
+        );
+        for mode in [DetailMode::Raw, DetailMode::Hex] {
+            let raw = pane_bytes(&mut msg.clone(), mode);
+            assert_eq!(raw, [&head[..], br#"{"a":1,"b":[true]}"#].concat());
+        }
+        // Not JSON: the body stays as it is.
+        let html = pb::FlowMessage {
+            head: part(head),
+            body: part(b"{not json"),
+            ..Default::default()
+        };
+        assert!(pane_bytes(&mut html.clone(), DetailMode::Pretty).ends_with(b"{not json"));
+    }
+}
+
+#[cfg(test)]
+mod json_tests {
+    use super::super::pretty_json;
+
+    #[test]
+    fn indenting_keeps_key_order_and_exact_values() {
+        let src = r#" {"z":1.50,"a":{"s":"x\"y,{[:"},"e":[],"o":{},"n":[1e3, -0, null]} "#;
+        let out = pretty_json(src.as_bytes()).unwrap();
+        assert_eq!(
+            out,
+            "{\n  \"z\": 1.50,\n  \"a\": {\n    \"s\": \"x\\\"y,{[:\"\n  },\n  \"e\": [],\n  \"o\": {},\n  \"n\": [\n    1e3,\n    -0,\n    null\n  ]\n}"
+        );
+        // Only white space changed.
+        let squash = |s: &str| s.split_whitespace().collect::<String>();
+        assert_eq!(squash(&out), squash(src));
+        assert_eq!(pretty_json(b"{\"a\":"), None);
+        assert_eq!(pretty_json(b"\"just a string\""), None);
+    }
+}
