@@ -250,7 +250,20 @@ impl Engine {
                 targets.extend(reader.targets_on(&u.host, u.port, OBSERVED_TARGETS)?);
             }
         }
-        Ok(Observed::from_targets(targets.iter().map(String::as_str)))
+        let mut observed = Observed::from_targets(targets.iter().map(String::as_str));
+        // Parameter names Param Miner learned on these hosts, most often
+        // seen first. Names that need encoding in a query are left out.
+        let hosts: Vec<String> = hosts.into_iter().map(|(h, _)| h).collect();
+        let mut have: BTreeSet<String> = observed.params.iter().cloned().collect();
+        for name in reader.miner_names("param", &hosts, crate::miner::LEARNED_PARAMS)? {
+            let plain = name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b));
+            if plain && have.insert(name.clone()) {
+                observed.params.push(name);
+            }
+        }
+        Ok(observed)
     }
 
     /// Start a content discovery now, as `actor`.

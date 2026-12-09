@@ -3680,6 +3680,7 @@ dependencies = [
  "oxytalon-fuzz",
  "oxytalon-http",
  "oxytalon-import",
+ "oxytalon-miner",
  "oxytalon-model",
  "oxytalon-net",
  "oxytalon-oast",
@@ -3813,6 +3814,7 @@ name = "oxytalon-miner"
 version = "0.3.0"
 dependencies = [
  "oxytalon-compare",
+ "regex",
  "serde",
  "serde_json",
 ]

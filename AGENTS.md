@@ -262,6 +262,14 @@ Param Miner, P1 (`crates/miner`, `oxytalon-miner`, no I/O; deps `oxytalon-compar
 - Discovery's parameter search (`crates/discover`) is a `Search` per endpoint (query only, no value pass).
 - Tests: `crates/miner/src/tests.rs` (a lab with hidden inputs of every kind, bisection cost, unstable, strict, echoing and size-limited endpoints, dynamic values, JSON per object, form, budget, lost answers, request editing).
 
+P2a, names learned from traffic (`crates/miner/src/harvest.rs`, `crates/store/src/miner.rs`, `crates/core/src/miner.rs`; `oxytalon-miner` gained `regex`):
+
+- `harvest(&Exchange) -> Vec<(WordKind, String)>`: names only, never values. Request: query, form and JSON names, cookie names, headers not in `COMMON_HEADERS` (and no `sec-*`). Response: `Set-Cookie` names, `x-*` headers, JSON keys; HTML/JS/text bodies: query names in links (also after `&amp;`), form field names, JSON-like keys. Bounded: bodies cut at 512 KiB, names at 64 characters, 2000 JSON keys visited, `MAX_PER_EXCHANGE` (500) names.
+- Store migration 24 (`miner_words`: kind, name, host lower-cased, seen, first/last time; at most `MINER_WORDS_MAX` 200 000 rows, past it known names are still counted). Not audited (derived from flows, like flows). `Store::record_miner_words`, `clear_miner_words`, `FlowReader::miner_words(&MinerWordQuery)`, `miner_names(kind, hosts, limit)`.
+- Engine: `scan_flow` calls `Engine::harvest_words` for in-scope flows with origin `proxy` (never the tools' own probes) while the `discover` module is on, before the passive checks (so it runs with `scanner.passive` off too); errors are logged, never stop the scan. A rescan (`scan passive --rescan --restart`) learns from older flows after `discover` is switched on. `Engine::miner_words` reads them. Discovery's `observed_names` adds up to `LEARNED_PARAMS` (2000) learned parameter names of its targets' hosts (plain names only) to the observed ones.
+- Fix: stored flows with origin `proxy` now read back as `Origin::Proxy` (they came back as `user:proxy`).
+- Tests: `crates/miner/src/tests.rs` (harvest: both sides, never values, HTTP/2 heads, junk, bounds), `crates/store/src/miner.rs`, `crates/core/tests/miner.rs` (proxied in-scope only, tool probes and other hosts not learned, values never, module off), `crates/core/tests/discover.rs` (`parameter_names_learned_from_traffic_are_tried`).
+
 ## Workflow on GitHub
 
 `main` is protected: no force pushes, no deletion, and the CI checks (`check (ubuntu-latest)`, `check (macos-latest)`, and, once added to the branch rules, `check (windows-latest)`) must pass. All changes, from people and agents, go through a pull request: push a branch, `gh pr create`, then `gh pr merge --squash --auto`. It merges itself when CI is green. Do not use the admin bypass; it is the maintainer's escape hatch.

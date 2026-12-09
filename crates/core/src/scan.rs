@@ -360,6 +360,17 @@ impl Engine {
             response: Message::new(&resp.head, &resp_decoded.body),
             cache: Default::default(),
         };
+        // Param Miner learns names from what the browser sent and got back,
+        // never from the tools' own probes.
+        if flow.origin == Origin::Proxy && self.module_enabled("discover") {
+            self.harvest_words(
+                &flow.host,
+                &flow.request.head,
+                &req_decoded.body,
+                &resp.head,
+                &resp_decoded.body,
+            );
+        }
         // With the passive scanner module off, only workflow hooks run.
         let issues = if !self.module_enabled("scanner.passive") {
             Vec::new()

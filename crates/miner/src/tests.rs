@@ -530,3 +530,83 @@ fn bad_requests_are_refused() {
     assert!(Miner::new(b"hello", &Options::default()).is_err());
     assert!(Miner::new(b":method: GET\r\n\r\n", &Options::default()).is_err());
 }
+
+// Harvesting.
+
+fn harvested(ex: &harvest::Exchange<'_>) -> Vec<(&'static str, String)> {
+    harvest::harvest(ex)
+        .into_iter()
+        .map(|(k, n)| (k.as_str(), n))
+        .collect()
+}
+
+#[test]
+fn names_are_harvested_from_both_sides_never_values() {
+    let ex = harvest::Exchange {
+        request_head: b"POST /api/save?ref=home&page=2 HTTP/1.1\r\nHost: lab.test\r\nUser-Agent: x\r\nX-Api-Version: 3\r\nCookie: session=SECRETVALUE; theme=dark\r\nContent-Type: application/json\r\n\r\n",
+        request_body: br#"{"user":{"name":"jane","address":{"zip":"9000"}},"tags":[{"label":"a"}]}"#,
+        response_head: b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: csrf_state=abc; Path=/\r\nX-Request-Trace: 1\r\n\r\n",
+        response_body: br#"<form><input type="hidden" name="return_to" value="/x"><select name='country'></select></form>
+<a href="/search?q=1&amp;sort=asc">s</a><script>fetch("/api/items?limit=5"); var o = {"debugMode": true};</script>"#,
+    };
+    let got = harvested(&ex);
+    for want in [
+        ("param", "ref"),
+        ("param", "page"),
+        ("param", "user"),
+        ("param", "name"),
+        ("param", "address"),
+        ("param", "zip"),
+        ("param", "label"),
+        ("param", "return_to"),
+        ("param", "country"),
+        ("param", "q"),
+        ("param", "sort"),
+        ("param", "limit"),
+        ("param", "debugMode"),
+        ("header", "X-Api-Version"),
+        ("header", "X-Request-Trace"),
+        ("cookie", "session"),
+        ("cookie", "theme"),
+        ("cookie", "csrf_state"),
+    ] {
+        assert!(
+            got.contains(&(want.0, want.1.to_string())),
+            "{want:?} missing from {got:?}"
+        );
+    }
+    // Common headers are not candidates, and no value is ever kept.
+    assert!(!got.iter().any(|(_, n)| n == "User-Agent" || n == "Host"));
+    for v in ["SECRETVALUE", "jane", "9000", "dark", "abc", "home"] {
+        assert!(!got.iter().any(|(_, n)| n.contains(v)), "{v} kept");
+    }
+}
+
+#[test]
+fn http2_heads_and_junk_are_handled() {
+    let ex = harvest::Exchange {
+        request_head: b":method: GET\r\n:path: /a?x%5B%5D=1&123=2\r\n:authority: lab.test\r\nx-tenant: 7\r\ncookie: a=1\r\n\r\n",
+        request_body: b"",
+        response_head: b":status: 200\r\ncontent-type: application/json\r\n\r\n",
+        response_body: b"not json {",
+    };
+    let got = harvested(&ex);
+    assert!(got.contains(&("param", "x[]".to_string())), "{got:?}");
+    assert!(got.contains(&("header", "x-tenant".to_string())), "{got:?}");
+    assert!(got.contains(&("cookie", "a".to_string())), "{got:?}");
+    // All-digit names say nothing.
+    assert!(!got.iter().any(|(_, n)| n == "123"));
+}
+
+#[test]
+fn harvests_are_bounded() {
+    let body: String = (0..5000).map(|i| format!("\"key{i}\":1,")).collect();
+    let body = format!("{{{}\"end\":1}}", body);
+    let ex = harvest::Exchange {
+        request_head: b"GET / HTTP/1.1\r\nHost: a\r\n\r\n",
+        request_body: b"",
+        response_head: b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+        response_body: body.as_bytes(),
+    };
+    assert_eq!(harvest::harvest(&ex).len(), harvest::MAX_PER_EXCHANGE);
+}
