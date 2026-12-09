@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+pub mod harvest;
 pub mod lists;
 pub mod request;
 pub mod search;

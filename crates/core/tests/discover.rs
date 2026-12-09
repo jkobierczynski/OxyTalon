@@ -13,7 +13,7 @@ use oxytalon_core::discover::DiscoverSpec;
 use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_discover::List;
 use oxytalon_model::scope::SystemScope;
-use oxytalon_model::{Origin, Scope};
+use oxytalon_model::{CapturedMessage, HttpVersion, NewFlow, Origin, Scheme, Scope};
 use oxytalon_net::Resolver;
 use oxytalon_store::{JobRecord, ResultQuery, Store};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -77,7 +77,15 @@ fn site(target: &str, throttled: &mut bool) -> (u16, String, &'static str, Strin
                 200,
                 String::new(),
                 "text/html",
-                format!("<h1>Search</h1><p>Results for {q}</p>"),
+                format!(
+                    "<h1>Search</h1><p>Results for {q}</p>{}",
+                    // A hidden switch no word list has: only learned names find it.
+                    if query.split('&').any(|p| p.starts_with("zzlearned=")) {
+                        "<p>internal mode</p>"
+                    } else {
+                        ""
+                    }
+                ),
             )
         }
         "/slow" if !*throttled => {
@@ -368,4 +376,96 @@ async fn bad_specs_are_refused() {
     ] {
         assert!(engine.start_discovery(&me(), bad).is_err());
     }
+}
+
+/// Parameter names found by `job`, as `path?query` targets.
+fn param_hits(engine: &Engine, job: i64, port: u16) -> Vec<String> {
+    engine
+        .job_results(
+            job,
+            ResultQuery {
+                limit: 1000,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .results
+        .iter()
+        .filter_map(|r| {
+            let x = r.extra.as_ref()?;
+            (x["kind"] == "param").then(|| {
+                let url = x["url"].as_str().unwrap();
+                url.split_once(&format!(":{port}")).unwrap().1.to_string()
+            })
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parameter_names_learned_from_traffic_are_tried() {
+    let (port, _seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let params_only = || DiscoverSpec {
+        lists: Vec::new(),
+        words: vec!["search.php".into()],
+        ..spec(port)
+    };
+
+    let j = engine.start_discovery(&me(), params_only()).unwrap();
+    assert_eq!(wait_done(&engine, j.id).await.state, "done");
+    let before = param_hits(&engine, j.id, port);
+    assert!(
+        !before.iter().any(|t| t.contains("zzlearned")),
+        "no list has it: {before:?}"
+    );
+
+    // The browser saw a link that uses it; the passive worker learns the name.
+    let body = r#"<a href="/other?zzlearned=1">x</a>"#;
+    engine
+        .record_flow(NewFlow {
+            origin: Origin::Proxy,
+            scheme: Scheme::Http,
+            host: "127.0.0.1".into(),
+            port,
+            ip: Some("127.0.0.1".parse().unwrap()),
+            http_version: HttpVersion::Http11,
+            method: "GET".into(),
+            target: "/home".into(),
+            request: CapturedMessage {
+                head: format!("GET /home HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").into_bytes(),
+                body: Vec::new(),
+                body_truncated: false,
+            },
+            response: Some(CapturedMessage {
+                head: format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes(),
+                body: body.as_bytes().to_vec(),
+                body_truncated: false,
+            }),
+            status: Some(200),
+            started_ms: oxytalon_store::now_ms(),
+            ttfb_ms: Some(1),
+            duration_ms: Some(2),
+            tls: None,
+            error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
+        })
+        .unwrap();
+    assert!(engine.passive_idle(Duration::from_secs(10)).await);
+
+    let j = engine.start_discovery(&me(), params_only()).unwrap();
+    assert_eq!(wait_done(&engine, j.id).await.state, "done");
+    let after = param_hits(&engine, j.id, port);
+    assert!(
+        after
+            .iter()
+            .any(|t| t.starts_with("/search.php?") && t.contains("zzlearned")),
+        "{after:?}"
+    );
 }

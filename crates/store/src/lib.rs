@@ -21,6 +21,7 @@ mod imports;
 pub mod jobs;
 mod logger;
 mod marks;
+pub mod miner;
 mod oast;
 mod organizer;
 pub mod query;
@@ -55,6 +56,7 @@ pub use logger::{
 pub use marks::{
     COMMENT_MAX, FlowMark, MARK_MAX, MAX_HEADER_COLUMNS, check_header_names, flow_highlight,
 };
+pub use miner::{MINER_WORDS_MAX, MinerWord, MinerWordQuery};
 pub use oast::{
     MAX_OAST_LIST, NewOastInteraction, NewOastPayload, OAST_SOURCE_ACTIVE, OAST_SOURCE_MANUAL,
     OastInteraction, OastInteractionFilter, OastPayload, OastPayloadFilter, StoredOast,
@@ -144,6 +146,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     replay::SETTINGS_MIGRATION,
     workflows::MIGRATION,
     extensions::MIGRATION,
+    miner::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
