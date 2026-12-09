@@ -266,14 +266,30 @@ impl Server {
             ),
             // Removed in 2026-07-28; legacy clients still send it.
             "ping" => jsonrpc::result(id, complete(json!({}))),
-            "tools/list" => jsonrpc::result(
-                id,
-                complete(json!({
-                    "tools": tools::tools().iter().map(tools::Tool::to_json).collect::<Vec<_>>(),
-                    "ttlMs": 3_600_000,
-                    "cacheScope": "public",
-                })),
-            ),
+            "tools/list" => {
+                let ctx = Ctx {
+                    client: self.client.clone(),
+                    agent: self.agent_for(&params),
+                    progress_token: None,
+                    out,
+                    max_wait: self.opts.approval_wait,
+                };
+                let mut list: Vec<Value> =
+                    tools::tools().iter().map(tools::Tool::to_json).collect();
+                // Extension commands depend on the project: listed per call,
+                // kept briefly.
+                let ext = tools::extension_tools(&ctx).await;
+                let (ttl, scope) = if ext.is_empty() {
+                    (3_600_000, "public")
+                } else {
+                    (60_000, "private")
+                };
+                list.extend(ext);
+                jsonrpc::result(
+                    id,
+                    complete(json!({ "tools": list, "ttlMs": ttl, "cacheScope": scope })),
+                )
+            }
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
                     return jsonrpc::error(
@@ -283,7 +299,9 @@ impl Server {
                         None,
                     );
                 };
-                if !tools::tools().iter().any(|t| t.name == name) {
+                if !tools::tools().iter().any(|t| t.name == name)
+                    && !name.starts_with(tools::EXT_TOOL_PREFIX)
+                {
                     return jsonrpc::error(
                         id,
                         jsonrpc::INVALID_PARAMS,

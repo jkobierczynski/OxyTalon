@@ -3,8 +3,8 @@
 // 0.1 keeps loading on a 0.2 host through an adapter until 1.0.
 //
 // A component imports only the interfaces it needs and the project grants;
-// it exports whichever of passive-check and payload-generator it implements
-// (traffic hooks, active rules, commands and views come in M4 and M5).
+// it exports whichever of passive-check, payload-generator and command it
+// implements (traffic hooks, active rules and views come later in M4 and M5).
 package oxytalon:extension@0.1.0;
 
 interface types {
@@ -50,6 +50,27 @@ interface storage {
   delete: func(key: string);
 }
 
+/// Send a request to a target (capability "http-send"). Only a command whose
+/// manifest risk is "send" may send, at most its `max_sends` times per run;
+/// elsewhere (passive checks, generators, other commands) every call is
+/// refused. Every send goes through the engine's scope-checked connector and
+/// is recorded as a flow of component `ext:<id>`; an out-of-scope request is
+/// refused before anything leaves.
+interface http-send {
+  record http-response {
+    status: u16,
+    /// The response head as received.
+    head: list<u8>,
+    /// The decoded body (gzip, br, chunked undone), cut at 1 MiB.
+    body: list<u8>,
+    /// The recorded flow.
+    flow-id: s64,
+  }
+  /// `url` names the target (scheme, host and port; the path is taken from
+  /// `raw`); `raw` is the HTTP/1.1 request, sent byte for byte.
+  send: func(url: string, raw: list<u8>) -> result<http-response, string>;
+}
+
 /// A passive check: runs on every scanned flow, sends nothing.
 interface passive-check {
   use types.{exchange, issue};
@@ -62,12 +83,20 @@ interface payload-generator {
   generate: func(params: string) -> result<list<list<u8>>, string>;
 }
 
+/// Commands: small tools the manifest names (`[[command]]`), each with a
+/// risk class (read, change, send). Parameters and output are JSON text.
+interface command {
+  run: func(name: string, params: string) -> result<string, string>;
+}
+
 /// Everything the host knows. A component imports a subset of these and
 /// exports a subset; the host links only granted imports and looks up only
 /// the exports the manifest declares.
 world extension {
   import log;
   import storage;
+  import http-send;
   export passive-check;
   export payload-generator;
+  export command;
 }

@@ -1420,6 +1420,18 @@ fn extensions_through_the_client_layer() {
         oxytalon_ext::samples::logging_generator(),
     )
     .unwrap();
+    let cmd_bundle = dir.path().join("cmd");
+    std::fs::create_dir(&cmd_bundle).unwrap();
+    std::fs::write(
+        cmd_bundle.join("oxytalon-extension.toml"),
+        oxytalon_ext::samples::sender_manifest("reader", "read"),
+    )
+    .unwrap();
+    std::fs::write(
+        cmd_bundle.join("reader.wat"),
+        oxytalon_ext::samples::sender_command(),
+    )
+    .unwrap();
     let backend = Backend::new(|| {}).unwrap();
     let one = backend
         .block_on(oxytalon_api::in_process(
@@ -1465,6 +1477,24 @@ fn extensions_through_the_client_layer() {
     let l = list(&mut h, "enabled");
     assert!(l[0].enabled && l[0].loaded, "{l:?}");
 
+    // A command (risk read: it cannot send) through the client layer.
+    h.backend.install_extension(cmd_bundle.clone(), true);
+    let l = list(&mut h, "command extension installed");
+    let x = l.iter().find(|x| x.id == "reader").unwrap();
+    assert_eq!(x.commands[0].risk, "read");
+    h.backend.set_extension_enabled("reader".into(), true);
+    list(&mut h, "command extension enabled");
+    h.backend.run_extension_command(
+        "reader".into(),
+        "ping".into(),
+        "\"http://127.0.0.1:1\"".into(),
+    );
+    let r = h.wait("command run", |_, m| match m {
+        Msg::Reply(Reply::ExtensionCommand(r)) => Some(r.clone()),
+        _ => None,
+    });
+    assert_eq!(r.error, "send refused");
+
     h.backend.extension_log("loud".into());
     let (id, lines) = h.wait("log", |_, m| match m {
         Msg::Reply(Reply::ExtensionLog(id, lines)) => Some((id.clone(), lines.clone())),
@@ -1475,5 +1505,5 @@ fn extensions_through_the_client_layer() {
     assert!(lines.len() <= 200);
 
     h.backend.uninstall_extension("loud".into(), true);
-    assert!(list(&mut h, "removed").is_empty());
+    assert_eq!(list(&mut h, "removed").len(), 1);
 }

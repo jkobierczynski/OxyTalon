@@ -156,3 +156,59 @@ fn extensions_end_to_end() {
         assert!(actions.contains(&a), "{a} in {actions:?}");
     }
 }
+
+#[test]
+fn extension_commands_from_the_cli() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    assert_eq!(oxy(&p, &["modules", "loadable", "--allow-unsigned"]).0, 0);
+
+    let bundle = dir.path().join("bundle");
+    std::fs::create_dir(&bundle).unwrap();
+    std::fs::write(
+        bundle.join("oxytalon-extension.toml"),
+        samples::sender_manifest("pinger", "read").replace("pinger.wat", "sender.wat"),
+    )
+    .unwrap();
+    std::fs::write(bundle.join("sender.wat"), samples::sender_command()).unwrap();
+    let (code, v) = oxy(&p, &["ext", "install", bundle.to_str().unwrap(), "--grant"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["commands"][0]["name"], "ping", "{v}");
+    assert_eq!(v["data"]["commands"][0]["risk"], "read", "{v}");
+    assert_eq!(v["data"]["commands"][0]["params"]["type"], "string", "{v}");
+    assert_eq!(oxy(&p, &["ext", "enable", "pinger"]).0, 0);
+
+    // A read command cannot send: the extension sees the refusal, the run
+    // is reported (ok=false) and audited.
+    let (code, v) = oxy(
+        &p,
+        &[
+            "ext",
+            "run",
+            "pinger",
+            "ping",
+            "--params",
+            "\"http://127.0.0.1:1\"",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["ok"], false, "{v}");
+    assert_eq!(v["data"]["error"], "send refused", "{v}");
+    assert_eq!(v["data"]["sends"], 1, "{v}");
+
+    let (code, _) = oxy(&p, &["ext", "run", "pinger", "nope"]);
+    assert_eq!(code, 3, "unknown command");
+    let (code, _) = oxy(&p, &["ext", "run", "pinger", "ping", "--params", "{bad"]);
+    assert_eq!(code, 2, "params must be JSON");
+
+    let (_, v) = oxy(&p, &["audit"]);
+    let runs = v["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "extension.command")
+        .count();
+    assert_eq!(runs, 1);
+}
