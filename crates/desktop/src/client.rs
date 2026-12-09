@@ -722,6 +722,8 @@ pub enum Reply {
     Modules(Vec<pb::ModuleInfo>),
     /// The project's loadable list (after a read or a change).
     ModuleLoadable(pb::ModuleLoadable),
+    /// The project's network settings (after a read or a change).
+    Network(pb::NetworkSettings),
     /// The project's extensions (after a read or any change).
     Extensions(Vec<pb::ExtensionInfo>),
     /// A command run's result.
@@ -2189,6 +2191,86 @@ impl Backend {
         self.call("SetModuleLoadable", move |mut c| async move {
             let r = c.set_module_loadable(next).await?.into_inner();
             Ok(Reply::ModuleLoadable(r))
+        });
+    }
+
+    pub fn get_network_settings(&self) {
+        self.call("GetNetworkSettings", move |mut c| async move {
+            let r = c
+                .get_network_settings(pb::GetNetworkSettingsRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Network(r))
+        });
+    }
+
+    pub fn set_host_overrides(&self, hosts: Vec<pb::HostOverride>) {
+        self.call("SetHostOverrides", move |mut c| async move {
+            let r = c
+                .set_host_overrides(pb::SetHostOverridesRequest { hosts })
+                .await?
+                .into_inner();
+            Ok(Reply::Network(r))
+        });
+    }
+
+    pub fn set_upstream_proxies(&self, rules: Vec<pb::UpstreamRule>) {
+        self.call("SetUpstreamProxies", move |mut c| async move {
+            let r = c
+                .set_upstream_proxies(pb::SetUpstreamProxiesRequest { rules })
+                .await?
+                .into_inner();
+            Ok(Reply::Network(r))
+        });
+    }
+
+    pub fn set_tls_passthrough(&self, rules: Vec<String>) {
+        self.call("SetTlsPassthrough", move |mut c| async move {
+            let r = c
+                .set_tls_passthrough(pb::SetTlsPassthroughRequest { rules })
+                .await?
+                .into_inner();
+            Ok(Reply::Network(r))
+        });
+    }
+
+    /// Read the PEM files on this machine and add the certificate.
+    pub fn add_client_certificate(&self, host: String, cert: PathBuf, key: Option<PathBuf>) {
+        self.call("AddClientCertificate", move |mut c| async move {
+            let read = |p: &PathBuf| -> Result<String, ApiError> {
+                if std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) > 64 * 1024 {
+                    return Err(ApiError::local(format!(
+                        "{}: larger than 64 KiB, not a PEM certificate or key",
+                        p.display()
+                    )));
+                }
+                std::fs::read_to_string(p)
+                    .map_err(|e| ApiError::local(format!("{}: {e}", p.display())))
+            };
+            let cert_pem = read(&cert)?;
+            let key_pem = match &key {
+                Some(k) => read(k)?,
+                None => cert_pem.clone(),
+            };
+            let r = c
+                .add_client_certificate(pb::AddClientCertificateRequest {
+                    host,
+                    cert_pem,
+                    key_pem,
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::Network(r))
+        });
+    }
+
+    pub fn remove_client_certificate(&self, host: String) {
+        self.call("RemoveClientCertificate", move |mut c| async move {
+            let r = c
+                .remove_client_certificate(pb::RemoveClientCertificateRequest { host })
+                .await?
+                .into_inner();
+            Ok(Reply::Network(r))
         });
     }
 

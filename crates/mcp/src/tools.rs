@@ -134,6 +134,12 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "network_settings",
+            "Show network settings",
+            "The project's network settings: hostname resolution overrides (names that resolve to fixed addresses instead of DNS; the addresses are still checked against scope) and upstream proxy rules (destination hosts sent through an HTTP or SOCKS5 proxy, first match wins; scope is checked before the proxy is asked) and TLS pass-through rules (destinations whose TLS the proxy relays without interception, so their traffic is not recorded) and client TLS certificates (which destinations get one; never key material). Only a person changes them.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "scope_check",
             "Check scope for a URL",
             "Resolve a URL's host (DNS only; nothing is sent to the target) and report, per address, whether scope allows it and which layer refuses it. Scope is enforced on every send; out-of-scope targets cannot be reached by any tool.",
@@ -1195,6 +1201,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
     match name {
         "status" => status(ctx).await,
         "modules_list" => modules_list(ctx).await,
+        "network_settings" => network_settings(ctx).await,
         "scope_check" => scope_check(ctx, &a).await,
         "flows_query" => flows_query(ctx, &a).await,
         "flow_get" => flow_get(ctx, &a).await,
@@ -1281,6 +1288,29 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
     }
 }
 
+async fn network_settings(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_network_settings(ctx.req(pb::GetNetworkSettingsRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "host_overrides": r.hosts.iter().map(|h| json!({
+            "host": h.host,
+            "addresses": h.addresses,
+        })).collect::<Vec<_>>(),
+        "upstream_proxies": r.upstream.iter().map(|u| json!({
+            "host": u.host,
+            "proxy": if u.proxy.is_empty() { Value::Null } else { json!(u.proxy) },
+        })).collect::<Vec<_>>(),
+        "tls_passthrough": r.passthrough,
+        "client_certificates": r.client_certs.iter().map(|c| json!({
+            "host": c.host,
+            "sha256": c.sha256,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
 async fn modules_list(ctx: &Ctx) -> R {
     let r = ctx
         .client()
@@ -1361,6 +1391,8 @@ async fn scope_check(ctx: &Ctx, a: &Args<'_>) -> R {
         "port": t.port,
         "path": t.path,
         "allowed": r.allowed,
+        "host_override": r.overridden,
+        "upstream_proxy": if r.upstream.is_empty() { Value::Null } else { json!(r.upstream) },
         "addresses": r.addresses,
     }))
 }
@@ -2705,6 +2737,7 @@ mod tests {
             "status",
             "scope_check",
             "modules_list",
+            "network_settings",
             "flows_query",
             "sitemap",
             "flow_get",

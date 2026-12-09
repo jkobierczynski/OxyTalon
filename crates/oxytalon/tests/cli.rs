@@ -271,6 +271,167 @@ fn spine_end_to_end() {
     assert_eq!(code, 2);
 }
 
+/// `oxytalon network hosts`: set, list, used by scope checks, removed;
+/// bad input refused with exit 2.
+#[test]
+fn network_host_overrides_from_the_cli() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    let (code, v) = oxy(&p, &["network", "show"]);
+    assert_eq!(
+        (code, v["data"]["hosts"].as_array().map(Vec::len)),
+        (0, Some(0)),
+        "{v}"
+    );
+    let (code, v) = oxy(
+        &p,
+        &[
+            "network",
+            "hosts",
+            "set",
+            "App.Lab.test",
+            "10.20.0.15",
+            "fd00::15",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"][0]["host"], "app.lab.test", "{v}");
+    assert_eq!(v["data"][0]["addresses"][1], "fd00::15", "{v}");
+    let (_, v) = oxy(&p, &["scope", "check", "http://app.lab.test/"]);
+    assert_eq!(v["data"]["overridden"], true, "{v}");
+    assert_eq!(v["data"]["addresses"][0]["ip"], "10.20.0.15", "{v}");
+    let (code, _) = oxy(&p, &["network", "hosts", "set", "*.lab.test", "10.0.0.1"]);
+    assert_eq!(code, 2, "a wildcard is refused");
+    let (code, _) = oxy(&p, &["network", "hosts", "set", "b.lab.test", "not-an-ip"]);
+    assert_eq!(code, 2, "a bad address is refused");
+    let (code, v) = oxy(&p, &["network", "hosts", "rm", "app.lab.test"]);
+    assert_eq!(
+        (code, v["data"].as_array().map(Vec::len)),
+        (0, Some(0)),
+        "{v}"
+    );
+    assert_eq!(oxy(&p, &["network", "hosts", "rm", "app.lab.test"]).0, 3);
+
+    // Upstream proxies: added in order, the password never shown, kept
+    // when other rules change, removed by position.
+    let (code, v) = oxy(
+        &p,
+        &[
+            "network",
+            "upstream",
+            "add",
+            "http://me:hunter2@proxy.corp:3128",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"][0]["proxy"], "http://me@proxy.corp:3128", "{v}");
+    assert_eq!(v["data"][0]["has_password"], true, "{v}");
+    let (code, v) = oxy(
+        &p,
+        &[
+            "network",
+            "upstream",
+            "add",
+            "direct",
+            "--host",
+            "*.lab.test",
+            "--at",
+            "1",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"][0]["proxy"], serde_json::Value::Null, "{v}");
+    assert_eq!(v["data"][1]["has_password"], true, "password kept: {v}");
+    let (_, v) = oxy(&p, &["scope", "check", "http://203.0.113.9/"]);
+    assert_eq!(v["data"]["upstream"], "http://me@proxy.corp:3128", "{v}");
+    let (code, _) = oxy(&p, &["network", "upstream", "add", "ftp://x:1"]);
+    assert_eq!(code, 2, "a bad scheme is refused");
+    let (code, v) = oxy(
+        &p,
+        &[
+            "network",
+            "passthrough",
+            "add",
+            "*.Pinned.test:443",
+            "telemetry.test",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"][0], "*.pinned.test:443", "{v}");
+    assert_eq!(oxy(&p, &["network", "passthrough", "add", "x.test:0"]).0, 2);
+    let (code, v) = oxy(&p, &["network", "passthrough", "rm", "telemetry.test"]);
+    assert_eq!(
+        (code, v["data"].as_array().map(Vec::len)),
+        (0, Some(1)),
+        "{v}"
+    );
+    // Client certificates from PEM files (a throwaway CA's own pair).
+    let ca = tempdir();
+    oxytalon_proxy::CertificateAuthority::load_or_create(ca.path()).unwrap();
+    let cert = ca.path().join("ca").join("ca.pem");
+    let key = ca.path().join("ca").join("ca.key.pem");
+    let (code, v) = oxy(
+        &p,
+        &[
+            "network",
+            "certs",
+            "add",
+            "*.mtls.test",
+            "--cert",
+            cert.to_str().unwrap(),
+            "--key",
+            key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"][0]["host"], "*.mtls.test", "{v}");
+    assert_eq!(
+        v["data"][0]["sha256"].as_str().map(str::len),
+        Some(64),
+        "{v}"
+    );
+    let key_text = std::fs::read_to_string(&key).unwrap();
+    let (_, v) = oxy(&p, &["network", "show"]);
+    assert!(
+        !v.to_string().contains(key_text.lines().nth(1).unwrap()),
+        "{v}"
+    );
+    let (code, _) = oxy(
+        &p,
+        &[
+            "network",
+            "certs",
+            "add",
+            "a.test",
+            "--cert",
+            key.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 2, "a key alone is not a certificate");
+    let (code, v) = oxy(&p, &["network", "certs", "rm", "*.mtls.test"]);
+    assert_eq!(
+        (code, v["data"].as_array().map(Vec::len)),
+        (0, Some(0)),
+        "{v}"
+    );
+    let (code, v) = oxy(&p, &["network", "upstream", "rm", "2"]);
+    assert_eq!(
+        (code, v["data"].as_array().map(Vec::len)),
+        (0, Some(1)),
+        "{v}"
+    );
+    let (code, v) = oxy(&p, &["audit", "--limit", "20"]);
+    assert_eq!(code, 0, "{v}");
+    let audit = v.to_string();
+    assert!(audit.contains("network.hosts.set"), "{v}");
+    assert!(
+        audit.contains("network.upstream.set") && !audit.contains("hunter2"),
+        "{v}"
+    );
+}
+
 fn oxytalon_not_running(p: &Path) -> bool {
     oxy(p, &["stop"]).1["data"]["stopped"] == false
 }

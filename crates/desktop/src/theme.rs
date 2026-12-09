@@ -254,6 +254,26 @@ impl Colors {
         }
     }
 
+    /// Lay the overrides over a theme's visuals, except a text colour that
+    /// could not be read on the background (it would make the whole window,
+    /// the Appearance window included, unreadable).
+    pub fn apply_readable(&self, v: &mut Visuals) {
+        let mut c = self.clone();
+        if !self.text_readable(v) {
+            c.set(ColorSlot::Text, None);
+        }
+        c.apply(v);
+    }
+
+    /// Whether the text override (if any) stands off the background these
+    /// overrides give.
+    pub fn text_readable(&self, base: &Visuals) -> bool {
+        let mut v = base.clone();
+        self.apply(&mut v);
+        self.get(ColorSlot::Text).is_none()
+            || luminance(v.text_color()).abs_diff(luminance(v.panel_fill)) >= MIN_TEXT_CONTRAST
+    }
+
     /// Lay the overrides over a theme's visuals.
     pub fn apply(&self, v: &mut Visuals) {
         for (slot, _, _) in SLOTS {
@@ -335,6 +355,10 @@ pub fn parse_hex(s: &str) -> Option<Color32> {
 pub fn to_hex(c: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
 }
+
+/// Least luminance difference between text and the background for a text
+/// colour override to be used.
+pub const MIN_TEXT_CONTRAST: u16 = 90;
 
 /// Text-size presets, as whole-UI zoom percentages. `100` is the default.
 pub const FONT_SIZES: &[(u16, &str)] = &[
@@ -625,7 +649,7 @@ impl Theme {
         ctx.set_theme(self.preference());
         for (theme, dark) in [(egui::Theme::Dark, true), (egui::Theme::Light, false)] {
             let mut v = self.visuals(dark);
-            colors.apply(&mut v);
+            colors.apply_readable(&mut v);
             ctx.set_visuals_of(theme, v);
         }
     }
@@ -709,7 +733,7 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// Perceived brightness of a color, 0–255 (Rec. 601 luma).
-fn luminance(c: Color32) -> u16 {
+pub fn luminance(c: Color32) -> u16 {
     ((c.r() as u32 * 299 + c.g() as u32 * 587 + c.b() as u32 * 114) / 1000) as u16
 }
 

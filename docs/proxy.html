@@ -80,7 +80,35 @@ curl -x http://127.0.0.1:8080 --cacert ca.pem https://www.example.test/
 oxytalon proxy stop</pre>
 <p>A client that trusts the exported CA accepts every certificate the proxy mints for it, so trust it only in a client or profile you use for testing. The proxy listens on loopback; for a daemon on another machine use <code>oxytalon --remote ... proxy forward</code> (<a href="agents.html#remote">chapter 26</a>).</p>
 
-<h3 id="lab-walk">5.3 Lab walkthrough: fill the History</h3>
+<h3 id="network">5.3 Network settings</h3>
+<p>Network settings change how every tool reaches targets (proxy, replay, fuzzer, scanners, extensions), like Burp's <em>Network &rarr; Connections</em>. Only a person changes them, every change is audited, and none of them widens scope: every address is still checked against scope.</p>
+<p><strong>Hostname resolution overrides</strong> are a hosts file for the project. A name resolves to the addresses you give instead of asking DNS, for example a staging host that has no public DNS record, or a virtual host you want to reach on one particular backend.</p>
+<pre>oxytalon network hosts set app.lab.test 192.168.56.101   <span class="c"># one or more IPv4/IPv6 addresses</span>
+oxytalon network hosts list
+oxytalon scope check http://app.lab.test/                 <span class="c"># shows "(hostname resolution override)"</span>
+oxytalon network hosts rm app.lab.test                    <span class="c"># or: network hosts clear</span></pre>
+<p>The addresses are checked like a DNS answer. Loopback, private and cloud-metadata addresses need a <code>cidr</code> rule in scope, the same as when DNS returns them, so an override cannot open a way to them. Names are exact (no wildcards). A change applies to the next connection; connections that are already open keep their address. In the desktop app the overrides are in <strong>Project &rarr; Network</strong>, one host per line. Agents can read them with the MCP tool <code>network_settings</code> but cannot change them.</p>
+<p><strong>Upstream proxies</strong> send target connections through a corporate proxy, a jump host or another tool, over HTTP (<code>CONNECT</code>) or SOCKS5. Rules pick the destination hosts (<code>*</code>, a name or <code>*.suffix</code>); the first match wins and no match connects directly.</p>
+<pre>oxytalon network upstream add http://proxy.corp:3128                    <span class="c"># everything</span>
+oxytalon network upstream add direct --host '*.lab.test' --at 1          <span class="c"># except the lab</span>
+PROXY_PW=... oxytalon network upstream add socks5://me@jump:1080 --password-env PROXY_PW
+oxytalon network upstream list
+oxytalon scope check https://app.example.test/                            <span class="c"># shows "via ..."</span>
+oxytalon network upstream rm 2</pre>
+<p>Scope is checked before the upstream proxy is asked anything: OxyTalon resolves the target itself, checks the address, and asks the proxy for a tunnel to <em>that address</em> (<code>CONNECT 203.0.113.7:443</code>, or SOCKS5 with an IP address), never to a name the proxy could resolve differently. So a target must resolve on the daemon's machine; for names only the proxy's network knows, add a hostname resolution override. Plain HTTP targets are tunnelled with <code>CONNECT</code> too, so the proxy must allow <code>CONNECT</code> to those ports. Passwords are stored in the project, never shown or written to the audit log. Leave the password out (<code>user@host</code>) to keep the stored one. OAST (interactsh) traffic does not use these rules.</p>
+<p><strong>TLS pass-through</strong> relays the TLS of chosen destinations without intercepting it, for clients that pin their certificates (mobile and thick clients) and for noisy services you don't want in History. It applies to CONNECT and SOCKS tunnels; the proxy relays the bytes as they are and records nothing.</p>
+<pre>oxytalon network passthrough add '*.pinned-app.test:443' telemetry.vendor.test
+oxytalon network passthrough list
+oxytalon network passthrough rm telemetry.vendor.test</pre>
+<p>A rule is a host, <code>*.suffix</code> or <code>*</code>, optionally with <code>:port</code>, matched against the CONNECT (or SOCKS) destination. Pass-through does not open scope: the tunnel is refused at CONNECT when the destination is out of scope, and the relayed connection goes through the connector (and an upstream proxy, when a rule picks one).</p>
+<p><strong>Client TLS certificates</strong> are presented to targets that require them (mutual TLS). They are used by the proxy, replay, the fuzzer, the scanners and everything else that opens TLS to a target. Each certificate belongs to a destination pattern, and the most specific match wins: an exact host with a port over an exact host over a longer <code>*.suffix</code> over <code>*</code>.</p>
+<pre>oxytalon network certs add api.partner.test:443 --cert client.pem --key client.key
+oxytalon network certs add '*.partner.test' --cert bundle.pem          <span class="c"># chain and key in one file</span>
+oxytalon network certs list                                             <span class="c"># pattern, leaf SHA-256, chain length</span>
+oxytalon network certs rm api.partner.test:443</pre>
+<p>Files are PEM: the chain with the leaf first, and an unencrypted PKCS#8, RSA or EC key. Convert a <code>.p12</code>/<code>.pfx</code> with <code>openssl pkcs12 -in client.p12 -out client.pem -nodes</code>. The key is checked against the leaf when you add it, stored in the project, and never shown or written to the audit log (the audit entry carries the leaf's SHA-256). In the desktop app, add them in <strong>Project &rarr; Network</strong> from files on your machine.</p>
+
+<h3 id="lab-walk">5.4 Lab walkthrough: fill the History</h3>
 <ol>
 <li><code>oxytalon browser --url http://192.168.56.101/dvwa/</code>, log in as <code>admin:password</code>, and set <strong>DVWA Security</strong> to <em>low</em>.</li>
 <li>Visit <em>SQL Injection</em>, submit <code>1</code>; visit <em>XSS reflected</em>, submit a name; visit <em>Command Execution</em>, submit <code>127.0.0.1</code>.</li>

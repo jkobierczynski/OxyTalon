@@ -4,7 +4,13 @@
 # depends only on wit-bindgen. Build everything with `scripts/build.sh`.
 [workspace]
 resolver = "3"
-members = ["sdk-rust", "examples/jwt", "examples/jwt-core"]
+members = [
+    "sdk-rust",
+    "examples/jwt",
+    "examples/jwt-core",
+    "examples/payloads",
+    "examples/payloads-core",
+]
 
 [workspace.package]
 version = "0.1.0"

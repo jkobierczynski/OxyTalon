@@ -323,6 +323,13 @@ impl OxyTalon for Service {
         Ok(Response::new(pb::CheckScopeReply {
             allowed: res.any_allowed(),
             addresses: res.addresses.iter().map(convert::address_to_pb).collect(),
+            overridden: res.overridden,
+            upstream: self
+                .engine
+                .connector()
+                .route(&r.host)
+                .map(|p| p.url())
+                .unwrap_or_default(),
         }))
     }
 
@@ -1234,6 +1241,67 @@ impl OxyTalon for Service {
             Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
             o => Err(unexpected(o)),
         }
+    }
+
+    async fn get_network_settings(
+        &self,
+        _req: Request<pb::GetNetworkSettingsRequest>,
+    ) -> Result<Response<pb::NetworkSettings>, Status> {
+        let s = blocking(&self.engine, |e| e.network_settings()).await?;
+        Ok(Response::new(convert::network_settings_to_pb(s)))
+    }
+
+    async fn set_host_overrides(
+        &self,
+        req: Request<pb::SetHostOverridesRequest>,
+    ) -> Result<Response<pb::NetworkSettings>, Status> {
+        let actor = self.actor(&req);
+        let hosts = convert::host_overrides_from_pb(req.into_inner().hosts).map_err(to_status)?;
+        let s = blocking(&self.engine, move |e| e.set_host_overrides(&actor, hosts)).await?;
+        Ok(Response::new(convert::network_settings_to_pb(s)))
+    }
+
+    async fn set_upstream_proxies(
+        &self,
+        req: Request<pb::SetUpstreamProxiesRequest>,
+    ) -> Result<Response<pb::NetworkSettings>, Status> {
+        let actor = self.actor(&req);
+        let rules = convert::upstream_rules_from_pb(req.into_inner().rules);
+        let s = blocking(&self.engine, move |e| e.set_upstream_proxies(&actor, rules)).await?;
+        Ok(Response::new(convert::network_settings_to_pb(s)))
+    }
+
+    async fn set_tls_passthrough(
+        &self,
+        req: Request<pb::SetTlsPassthroughRequest>,
+    ) -> Result<Response<pb::NetworkSettings>, Status> {
+        let actor = self.actor(&req);
+        let rules = req.into_inner().rules;
+        let s = blocking(&self.engine, move |e| e.set_tls_passthrough(&actor, rules)).await?;
+        Ok(Response::new(convert::network_settings_to_pb(s)))
+    }
+
+    async fn add_client_certificate(
+        &self,
+        req: Request<pb::AddClientCertificateRequest>,
+    ) -> Result<Response<pb::NetworkSettings>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let s = blocking(&self.engine, move |e| {
+            e.add_client_cert(&actor, &r.host, &r.cert_pem, &r.key_pem)
+        })
+        .await?;
+        Ok(Response::new(convert::network_settings_to_pb(s)))
+    }
+
+    async fn remove_client_certificate(
+        &self,
+        req: Request<pb::RemoveClientCertificateRequest>,
+    ) -> Result<Response<pb::NetworkSettings>, Status> {
+        let actor = self.actor(&req);
+        let host = req.into_inner().host;
+        let s = blocking(&self.engine, move |e| e.remove_client_cert(&actor, &host)).await?;
+        Ok(Response::new(convert::network_settings_to_pb(s)))
     }
 
     async fn get_template_settings(

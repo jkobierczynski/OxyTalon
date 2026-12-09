@@ -4,6 +4,7 @@
 //! in the rest of the window until **Apply**, and the choice is kept in the
 //! config file.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use egui::{FontId, RichText};
@@ -20,7 +21,9 @@ pub struct Look {
     /// Whole-UI zoom percentage (`0` means 100%).
     pub zoom_pct: u16,
     pub fonts: FontSettings,
-    pub colors: Colors,
+    /// Colour overrides per theme: each theme keeps its own, so colours
+    /// picked for a dark theme never land on a light one.
+    pub colors: BTreeMap<String, Colors>,
 }
 
 impl Default for Look {
@@ -29,22 +32,36 @@ impl Default for Look {
             theme: Theme::System,
             zoom_pct: 100,
             fonts: FontSettings::default(),
-            colors: Colors::default(),
+            colors: BTreeMap::new(),
         }
     }
 }
 
 impl Look {
     pub fn from_config(c: &Config) -> Self {
+        let theme = Theme::from_config(&c.theme);
+        let mut colors: BTreeMap<String, Colors> = c
+            .theme_colors
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        // A file from before per-theme colours: its overrides belong to the
+        // theme it was saved with.
+        if !c.colors.is_empty() {
+            colors
+                .entry(theme.as_str().to_string())
+                .or_insert_with(|| c.colors.clone());
+        }
         Look {
-            theme: Theme::from_config(&c.theme),
+            theme,
             zoom_pct: if c.font_scale_pct == 0 {
                 100
             } else {
                 c.font_scale_pct
             },
             fonts: c.fonts.clone(),
-            colors: c.colors.clone(),
+            colors,
         }
     }
 
@@ -52,7 +69,37 @@ impl Look {
         c.theme = self.theme.as_str().to_string();
         c.font_scale_pct = self.zoom_pct;
         c.fonts = self.fonts.clone();
-        c.colors = self.colors.clone();
+        c.theme_colors = self
+            .colors
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        c.colors = Colors::default();
+    }
+
+    /// The overrides of the current theme.
+    pub fn colors(&self) -> Colors {
+        self.colors
+            .get(self.theme.as_str())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn colors_mut(&mut self) -> &mut Colors {
+        self.colors
+            .entry(self.theme.as_str().to_string())
+            .or_default()
+    }
+
+    /// Equal looks: empty override sets do not count.
+    fn same(&self, other: &Look) -> bool {
+        let strip = |l: &Look| {
+            let mut l = l.clone();
+            l.colors.retain(|_, v| !v.is_empty());
+            l
+        };
+        strip(self) == strip(other)
     }
 
     fn zoom(&self) -> f32 {
@@ -105,7 +152,7 @@ impl App {
     /// Apply the applied look to the context: theme, colours, zoom, fonts.
     pub(super) fn apply_look(&mut self, ctx: &egui::Context) {
         let look = self.appearance.applied.clone();
-        look.theme.apply(ctx, &look.colors);
+        look.theme.apply(ctx, &look.colors());
         theme::apply_font_scale(ctx, look.zoom_pct);
         self.sync_fonts(ctx);
         ctx.all_styles_mut(|s| {
@@ -198,7 +245,7 @@ impl App {
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let changed = *draft != a.applied;
+                    let changed = !draft.same(&a.applied);
                     if ui
                         .add_enabled(changed, egui::Button::new("Apply"))
                         .on_hover_text("Use these settings in the whole window and keep them")
@@ -417,18 +464,25 @@ fn settings(
 
     section(ui, "Colours");
     ui.label(
-        RichText::new("Set any pane colour over the theme; ↺ gives the theme's colour back.")
-            .weak()
-            .small(),
+        RichText::new(format!(
+            "Pane colours for the {} theme; each theme keeps its own. ↺ gives the theme's colour back.",
+            draft.theme.label()
+        ))
+        .weak()
+        .small(),
     );
     let base = draft.theme.visuals(system_dark);
+    let mut colors = draft.colors();
+    if let Some(warning) = readability(&base, &colors) {
+        ui.colored_label(ui.visuals().warn_fg_color, warning);
+    }
     egui::Grid::new("appearance-colors")
         .num_columns(3)
         .spacing([10.0, 4.0])
         .show(ui, |ui| {
             for (slot, label, hint) in theme::SLOTS {
                 ui.label(*label).on_hover_text(*hint);
-                let set = draft.colors.get(*slot);
+                let set = colors.get(*slot);
                 let mut c = set.unwrap_or_else(|| theme::slot_color(&base, *slot));
                 ui.horizontal(|ui| {
                     if egui::color_picker::color_edit_button_srgba(
@@ -438,7 +492,7 @@ fn settings(
                     )
                     .changed()
                     {
-                        draft.colors.set(*slot, Some(c));
+                        colors.set(*slot, Some(c));
                     }
                     ui.label(
                         RichText::new(theme::to_hex(c))
@@ -455,20 +509,38 @@ fn settings(
                     .on_hover_text("The theme's colour")
                     .clicked()
                 {
-                    draft.colors.set(*slot, None);
+                    colors.set(*slot, None);
                 }
                 ui.end_row();
             }
         });
     if ui
-        .add_enabled(
-            !draft.colors.is_empty(),
-            egui::Button::new("Reset all colours"),
-        )
+        .add_enabled(!colors.is_empty(), egui::Button::new("Reset all colours"))
+        .on_hover_text("Back to this theme's own colours")
         .clicked()
     {
-        draft.colors = Colors::default();
+        colors = Colors::default();
     }
+    if colors != draft.colors() {
+        *draft.colors_mut() = colors;
+    }
+}
+
+/// A warning when the text colour would be hard to read on the background
+/// (it is then not used) or in edit boxes.
+fn readability(base: &egui::Visuals, colors: &Colors) -> Option<String> {
+    if !colors.text_readable(base) {
+        return Some(
+            "This text colour is too close to the background, so it is not used. \
+             Use ↺ next to Text, or pick a colour that stands out."
+                .into(),
+        );
+    }
+    let mut v = base.clone();
+    colors.apply(&mut v);
+    let text = theme::luminance(v.text_color());
+    (theme::luminance(v.text_edit_bg_color()).abs_diff(text) < theme::MIN_TEXT_CONTRAST)
+        .then(|| "Text is hard to read in edit boxes with these colours.".into())
 }
 
 /// A theme's colours as a hover over its entry in the list.
@@ -581,7 +653,7 @@ fn font_picker(
 /// the app's surfaces, drawn with the preview font families.
 fn preview(ui: &mut egui::Ui, draft: &Look, applied_zoom: f32, system_dark: bool) {
     let mut v = draft.theme.visuals(system_dark);
-    draft.colors.apply(&mut v);
+    draft.colors().apply_readable(&mut v);
     let scale = draft.zoom() / applied_zoom;
     ui.label(RichText::new("Preview").strong());
     ui.add_space(2.0);
@@ -720,7 +792,7 @@ mod tests {
             ..Look::default()
         };
         look.fonts.code.size = 14.0;
-        look.colors
+        look.colors_mut()
             .set(theme::ColorSlot::Accent, Some(Color32::from_rgb(1, 2, 3)));
         let mut c = Config::default();
         look.store(&mut c);
@@ -739,5 +811,72 @@ mod tests {
             !json.contains("fonts") && !json.contains("colors"),
             "{json}"
         );
+    }
+
+    #[test]
+    fn colours_stay_with_the_theme_they_were_picked_for() {
+        let white_text = Color32::from_rgb(0xF0, 0xED, 0xE4);
+        let mut look = Look {
+            theme: Theme::Dracula,
+            ..Look::default()
+        };
+        look.colors_mut()
+            .set(theme::ColorSlot::Text, Some(white_text));
+        // Switching to Light shows Light's own dark text.
+        look.theme = Theme::Light;
+        assert!(look.colors().is_empty());
+        let mut v = Theme::Light.visuals(false);
+        look.colors().apply(&mut v);
+        assert!(theme::luminance(v.text_color()) < 128);
+        // And back on Dracula the pick is still there.
+        look.theme = Theme::Dracula;
+        assert_eq!(look.colors().get(theme::ColorSlot::Text), Some(white_text));
+        // An empty set left by switching does not count as a change.
+        let mut other = look.clone();
+        other.theme = Theme::Light;
+        let _ = other.colors_mut();
+        other.theme = Theme::Dracula;
+        assert!(other.same(&look));
+    }
+
+    #[test]
+    fn an_older_config_keeps_its_colours_on_its_own_theme() {
+        let old: Config =
+            serde_json::from_str(r##"{"theme":"nord","colors":{"text":"#f0ede4"}}"##).unwrap();
+        let mut look = Look::from_config(&old);
+        assert_eq!(look.colors().0.len(), 1);
+        look.theme = Theme::Light;
+        assert!(look.colors().is_empty());
+        let mut c = Config::default();
+        look.store(&mut c);
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(json.contains(r#""theme_colors":{"nord""#), "{json}");
+        assert!(!json.contains(r#""colors""#), "{json}");
+    }
+
+    #[test]
+    fn unreadable_text_is_flagged() {
+        let base = Theme::Light.visuals(false);
+        assert!(readability(&base, &Colors::default()).is_none());
+        let mut c = Colors::default();
+        c.set(
+            theme::ColorSlot::Text,
+            Some(Color32::from_rgb(0xF0, 0xED, 0xE4)),
+        );
+        let w = readability(&base, &c).unwrap();
+        assert!(w.contains("not used"), "{w}");
+        // And it is not applied: the light theme keeps dark text.
+        let mut v = base.clone();
+        c.apply_readable(&mut v);
+        assert!(theme::luminance(v.text_color()) < 128);
+        // A readable pick is used.
+        c.set(
+            theme::ColorSlot::Text,
+            Some(Color32::from_rgb(0x20, 0x20, 0x60)),
+        );
+        assert!(readability(&base, &c).is_none());
+        let mut v = base.clone();
+        c.apply_readable(&mut v);
+        assert_eq!(v.text_color(), Color32::from_rgb(0x20, 0x20, 0x60));
     }
 }

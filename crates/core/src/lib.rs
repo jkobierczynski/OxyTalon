@@ -31,6 +31,7 @@ pub mod import;
 pub mod jobs;
 pub mod logger;
 pub mod modules;
+pub mod network;
 pub mod oast;
 pub mod organizer;
 pub mod proxy;
@@ -383,6 +384,8 @@ pub struct Engine {
     events: broadcast::Sender<Event>,
     seq: AtomicU64,
     connector: Connector,
+    /// The network settings the connector follows (see [`network`]).
+    net_tx: watch::Sender<Arc<oxytalon_net::NetConfig>>,
     started_ms: i64,
     project: PathBuf,
     ca: Mutex<Option<Arc<oxytalon_proxy::CertificateAuthority>>>,
@@ -549,6 +552,7 @@ impl Engine {
             working: store.working_scope()?,
         };
         let (scope_tx, scope_rx) = watch::channel(Arc::new(layers));
+        let (net_tx, net_rx) = watch::channel(Arc::new(network::load(&store)?));
         let (events, _) = broadcast::channel(1024);
         let engine = Arc::new(Self {
             store: Mutex::new(store),
@@ -557,7 +561,8 @@ impl Engine {
             scope_tx,
             events,
             seq: AtomicU64::new(0),
-            connector: Connector::new(scope_rx, resolver),
+            connector: Connector::new(scope_rx, resolver).with_net(net_rx),
+            net_tx,
             started_ms: now_ms(),
             project: project.to_path_buf(),
             ca: Mutex::new(None),

@@ -1405,6 +1405,93 @@ fn modules_through_the_client_layer() {
 }
 
 #[test]
+fn network_settings_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    h.backend.get_network_settings();
+    let s = h.reply("network settings", |r| match r {
+        Reply::Network(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert!(s.hosts.is_empty());
+    h.backend.set_host_overrides(vec![pb::HostOverride {
+        host: "App.Lab.test".into(),
+        addresses: vec!["10.0.0.7".into()],
+    }]);
+    let s = h.reply("overrides set", |r| match r {
+        Reply::Network(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert_eq!(s.hosts.len(), 1);
+    assert_eq!(s.hosts[0].host, "app.lab.test");
+    h.backend.set_upstream_proxies(vec![pb::UpstreamRule {
+        host: "*".into(),
+        proxy: "socks5://me:pw@127.0.0.1:1080".into(),
+        has_password: false,
+        keep_password: false,
+    }]);
+    let s = h.reply("upstream set", |r| match r {
+        Reply::Network(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert_eq!(s.upstream[0].proxy, "socks5://me@127.0.0.1:1080");
+    assert!(s.upstream[0].has_password);
+    h.backend
+        .set_tls_passthrough(vec!["*.Pinned.test:443".into()]);
+    let s = h.reply("passthrough set", |r| match r {
+        Reply::Network(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert_eq!(s.passthrough, vec!["*.pinned.test:443".to_string()]);
+    // A client certificate from PEM files on this machine.
+    let ca = tempfile::tempdir().unwrap();
+    oxytalon_proxy::CertificateAuthority::load_or_create(ca.path()).unwrap();
+    h.backend.add_client_certificate(
+        "mtls.test".into(),
+        ca.path().join("ca/ca.pem"),
+        Some(ca.path().join("ca/ca.key.pem")),
+    );
+    let s = h.reply("certificate added", |r| match r {
+        Reply::Network(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert_eq!(s.client_certs.len(), 1);
+    assert_eq!(s.client_certs[0].host, "mtls.test");
+    h.backend.remove_client_certificate("mtls.test".into());
+    let s = h.reply("certificate removed", |r| match r {
+        Reply::Network(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert!(s.client_certs.is_empty());
+    // A refusal comes back as an error with its code.
+    h.backend.set_host_overrides(vec![pb::HostOverride {
+        host: "*.lab.test".into(),
+        addresses: vec!["10.0.0.7".into()],
+    }]);
+    let code = h.wait("refused with an error", |_, m| match m {
+        Msg::Error { op, err } if *op == "SetHostOverrides" => Some(err.code.clone()),
+        _ => None,
+    });
+    assert_eq!(code, "invalid_argument");
+}
+
+#[test]
 fn extensions_through_the_client_layer() {
     let dir = tempfile::tempdir().unwrap();
     let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();

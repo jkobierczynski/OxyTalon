@@ -1982,6 +1982,81 @@ pub fn template_settings_to_pb(s: TemplateSettings) -> pb::TemplateSettings {
     }
 }
 
+// --- Network settings ---
+
+pub fn network_settings_to_pb(s: oxytalon_core::network::NetworkSettings) -> pb::NetworkSettings {
+    pb::NetworkSettings {
+        hosts: s
+            .hosts
+            .into_iter()
+            .map(|h| pb::HostOverride {
+                host: h.host,
+                addresses: h.addresses.iter().map(|ip| ip.to_string()).collect(),
+            })
+            .collect(),
+        upstream: s
+            .upstream
+            .into_iter()
+            .map(|u| pb::UpstreamRule {
+                host: u.host,
+                proxy: u.proxy.unwrap_or_default(),
+                has_password: u.has_password,
+                keep_password: false,
+            })
+            .collect(),
+        passthrough: s.passthrough,
+        client_certs: s
+            .client_certs
+            .into_iter()
+            .map(|c| pb::ClientCertificateInfo {
+                host: c.host,
+                sha256: c.sha256,
+                chain_len: c.chain_len as u32,
+            })
+            .collect(),
+    }
+}
+
+pub fn upstream_rules_from_pb(
+    rules: Vec<pb::UpstreamRule>,
+) -> Vec<oxytalon_core::network::UpstreamInput> {
+    rules
+        .into_iter()
+        .map(|r| oxytalon_core::network::UpstreamInput {
+            host: r.host,
+            proxy: (!r.proxy.trim().is_empty()).then_some(r.proxy),
+            keep_password: r.keep_password,
+        })
+        .collect()
+}
+
+pub fn host_overrides_from_pb(
+    hosts: Vec<pb::HostOverride>,
+) -> Result<Vec<oxytalon_core::network::HostOverride>, Error> {
+    hosts
+        .into_iter()
+        .map(|h| {
+            let addresses = h
+                .addresses
+                .iter()
+                .map(|a| {
+                    a.trim()
+                        .trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .parse()
+                        .map_err(|_| {
+                            Error::invalid(format!("{}: {a:?} is not an IP address", h.host))
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(oxytalon_core::network::HostOverride {
+                host: h.host,
+                addresses,
+            })
+        })
+        .collect()
+}
+
 // --- OAST ---
 
 pub fn oast_config_from_pb(

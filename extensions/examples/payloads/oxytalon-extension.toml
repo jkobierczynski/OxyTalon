@@ -1,0 +1,39 @@
+id = "payloads"
+name = "Payload library"
+version = "0.1.0"
+description = "Built-in XSS/SQLi/traversal payload sets for the fuzzer, plus a custom list you build up, kept in the project."
+api = "0.1"
+component = "payloads.wasm"
+# It keeps the custom list in the project's per-extension store. It sends
+# nothing: the generator and the read command only read, and the two change
+# commands write storage.
+capabilities = ["storage"]
+provides = ["command", "payload-generator", "ui"]
+
+[[command]]
+name = "add"
+description = "Add a payload to the custom list."
+risk = "change"
+params = { type = "object", properties = { value = { type = "string" } }, required = ["value"] }
+
+[[command]]
+name = "clear"
+description = "Empty the custom list."
+risk = "change"
+
+[[command]]
+name = "list"
+description = "The custom list and its count."
+risk = "read"
+
+[[view]]
+name = "library"
+title = "Payloads"
+kind = "tool"
+description = "Browse the built-in payload sets and build a custom list."
+
+[[status]]
+name = "custom"
+title = "Payloads"
+command = "list"
+description = "How many custom payloads are stored."
