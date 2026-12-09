@@ -164,7 +164,7 @@ result comes back to the next `render` in the context. See
 [EXTENSION_UI.md](EXTENSION_UI.md) for the full vocabulary and the context
 shape.
 
-## The worked example
+## The worked examples
 
 [`examples/jwt`](../extensions/examples/jwt) is a JWT workbench: an **editor**
 tool tab to decode a token, edit its header and claims, and re-issue it
@@ -176,3 +176,16 @@ unit-tested on the host — so it imports nothing and sends nothing. It is about
 250 lines of logic over the SDK.
 
 ![The JWT workbench tab in the desktop app](screenshots/desktop/jwt-workbench.png)
+
+[`examples/payloads`](../extensions/examples/payloads) is a payload library,
+the second example. It shows the surfaces the JWT workbench does not: a
+**payload generator** (pick it on a Fuzzer insertion point with a `group` —
+`xss`, `sqli`, `traversal`, or `custom` — and it emits that set, optionally
+cut to `limit`), a **tool tab** to browse the built-in sets and build up a
+`custom` list, and a **status item** showing how many custom payloads are
+stored. The custom list lives in the project's per-extension `storage`, so it
+is the first example to request a capability (`storage`); it still sends
+nothing — the generator and `list` only read, `add`/`clear` only write
+storage. The groups and the storage format are pure logic in
+[`payloads-core`](../extensions/examples/payloads-core), unit-tested on the
+host.

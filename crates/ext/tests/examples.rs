@@ -4,10 +4,10 @@
 //! `extensions/dist/`; this test skips when they are missing, unless
 //! `OXYTALON_REQUIRE_EXAMPLES` is set (CI sets it after building them).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use oxytalon_ext::{Export, Host, Limits, NoServices, ui};
+use oxytalon_ext::{Capability, Export, Host, Level, Limits, NoServices, Services, ui};
 
 fn dist(bundle: &str, wasm: &str) -> Option<Vec<u8>> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -40,6 +40,118 @@ fn wit_copy_matches_host() {
     assert_eq!(
         host, copy,
         "extensions/wit/extension.wit drifted from crates/ext/wit/extension.wit; copy it over"
+    );
+}
+
+/// An in-memory stand-in for the engine's storage, so the loader test can
+/// see the custom list round-trip through `storage` without a daemon.
+#[derive(Default)]
+struct MemServices {
+    kv: HashMap<String, Vec<u8>>,
+}
+
+impl Services for MemServices {
+    fn log(&mut self, _level: Level, _message: &str) {}
+    fn storage_get(&mut self, key: &str) -> Option<Vec<u8>> {
+        self.kv.get(key).cloned()
+    }
+    fn storage_set(&mut self, key: &str, value: &[u8]) -> Result<(), String> {
+        self.kv.insert(key.to_string(), value.to_vec());
+        Ok(())
+    }
+    fn storage_delete(&mut self, key: &str) {
+        self.kv.remove(key);
+    }
+}
+
+#[test]
+fn payloads_example_loads_and_works() {
+    let Some(bytes) = dist("payloads", "payloads.wasm") else {
+        return;
+    };
+    let host = Host::new().unwrap();
+    let component = host.compile(&bytes).unwrap();
+
+    // It imports only the granted `storage` capability and exports the three
+    // interfaces the manifest declares.
+    let shape = host.shape(&component).unwrap();
+    assert_eq!(
+        shape.imports,
+        [Capability::Storage].into_iter().collect::<BTreeSet<_>>(),
+        "the payloads example should import only storage, got {:?}",
+        shape.imports
+    );
+    assert_eq!(
+        shape.exports,
+        [Export::Command, Export::PayloadGenerator, Export::Ui]
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    );
+
+    let grants = [Capability::Storage].into_iter().collect();
+    let mut ext = host
+        .load(
+            &component,
+            &grants,
+            Limits::default(),
+            Box::new(MemServices::default()),
+        )
+        .unwrap();
+
+    // A built-in group emits its set; an unknown group is an error.
+    let xss = ext.generate(r#"{"group":"xss"}"#).unwrap();
+    assert!(
+        xss.iter().any(|p| p == b"<script>alert(1)</script>"),
+        "xss set includes the classic probe"
+    );
+    let limited = ext.generate(r#"{"group":"sqli","limit":2}"#).unwrap();
+    assert_eq!(limited.len(), 2, "limit truncates the set");
+    assert!(ext.generate(r#"{"group":"nope"}"#).is_err());
+
+    // The custom list starts empty, `add` persists through storage, `list`
+    // and the `custom` generator read it back, `clear` empties it.
+    let empty = ext.generate(r#"{"group":"custom"}"#).unwrap();
+    assert!(empty.is_empty(), "no custom payloads yet");
+
+    let out = ext
+        .run_command("add", r#"{"form":{"value":"FUZZ-1"}}"#, None)
+        .unwrap();
+    assert_eq!(out.result.unwrap(), r#"{"ok":true,"count":1}"#);
+    assert_eq!(out.sends, 0, "a change command sends nothing");
+    // A duplicate adds nothing.
+    let out = ext
+        .run_command("add", r#"{"form":{"value":"FUZZ-1"}}"#, None)
+        .unwrap();
+    assert!(out.result.unwrap().contains("already present"));
+
+    ext.run_command("add", r#"{"form":{"value":"FUZZ-2"}}"#, None)
+        .unwrap();
+    let custom = ext.generate(r#"{"group":"custom"}"#).unwrap();
+    assert_eq!(custom, [b"FUZZ-1".to_vec(), b"FUZZ-2".to_vec()]);
+
+    let out = ext.run_command("list", "{}", None).unwrap();
+    let listed = out.result.unwrap();
+    assert!(listed.contains(r#""count":2"#), "{listed}");
+    assert!(
+        listed.contains("FUZZ-1") && listed.contains("FUZZ-2"),
+        "{listed}"
+    );
+
+    // The library view renders a tree the host's vocabulary accepts and shows
+    // the stored custom payloads.
+    let tree = ext
+        .render("library", r#"{"form":{"value":""}}"#)
+        .unwrap()
+        .expect("library view ok");
+    let node = ui::check(&tree, &["add", "clear"]).expect("valid library tree");
+    let text = ui::to_text(&node);
+    assert!(text.contains("FUZZ-1"), "custom payload shown: {text}");
+
+    let out = ext.run_command("clear", "{}", None).unwrap();
+    assert_eq!(out.result.unwrap(), r#"{"ok":true,"count":0}"#);
+    assert!(
+        ext.generate(r#"{"group":"custom"}"#).unwrap().is_empty(),
+        "cleared"
     );
 }
 

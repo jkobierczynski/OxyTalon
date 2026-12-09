@@ -14,6 +14,7 @@ TARGET="wasm32-wasip2"
 # example crate -> bundle name (the manifest's component is <name>.wasm)
 declare -A EXAMPLES=(
   [oxytalon-ext-jwt]=jwt
+  [oxytalon-ext-payloads]=payloads
 )
 
 # Make sure the component target is installed for the toolchain cargo will
