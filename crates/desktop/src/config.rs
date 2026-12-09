@@ -4,6 +4,7 @@
 //! `$XDG_CONFIG_HOME` or `~/.config` elsewhere. `OXYTALON_DESKTOP_CONFIG`
 //! overrides the file path (tests, portable installs).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -36,8 +37,12 @@ pub struct Config {
         skip_serializing_if = "crate::fonts::FontSettings::is_default"
     )]
     pub fonts: crate::fonts::FontSettings,
-    /// Colours set over the theme, by pane colour.
-    #[serde(default, skip_serializing_if = "crate::theme::Colors::is_empty")]
+    /// Colours set over a theme, per theme (`Theme::as_str`), by pane colour.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub theme_colors: BTreeMap<String, crate::theme::Colors>,
+    /// Older files: overrides of the theme they were saved with (read only;
+    /// moved into `theme_colors`).
+    #[serde(default, skip_serializing)]
     pub colors: crate::theme::Colors,
     /// History columns shown, by key; empty means the default set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

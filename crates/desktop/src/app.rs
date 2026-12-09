@@ -569,7 +569,7 @@ impl App {
         let wake_ctx = ctx.clone();
         let backend = Backend::new(move || wake_ctx.request_repaint())?;
         let config_path = config::config_path();
-        let config = config_path.as_deref().map(Config::load).unwrap_or_default();
+        let mut config = config_path.as_deref().map(Config::load).unwrap_or_default();
         let hist = history::HistoryUi::new(
             &config.history_columns,
             &config.history_header_columns,
@@ -578,6 +578,8 @@ impl App {
         let mut history = History::default();
         history.headers = hist.header_cols.clone();
         let look = appearance::Look::from_config(&config);
+        // Move an older file's colours to their theme before anything saves.
+        look.store(&mut config);
         let mut app = App {
             backend,
             config,
