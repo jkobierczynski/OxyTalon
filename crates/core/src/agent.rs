@@ -1714,10 +1714,14 @@ impl Engine {
                 };
                 (
                     format!(
-                        "run workflow {:?}{on}: {} step(s), up to {} request(s)",
+                        "run workflow {:?}{on}: {} step(s), up to {} request(s){}",
                         def.name,
                         def.steps.len(),
-                        def.max_sends
+                        def.max_sends,
+                        match def.commands() {
+                            c if c.is_empty() => String::new(),
+                            c => format!(", runs extension command(s) {}", c.join(", ")),
+                        }
                     ),
                     serde_json::json!({
                         "workflow": def.name,

@@ -14,8 +14,9 @@ use super::{AMBER, App, GREEN, RED};
 use crate::client::{ApiError, WorkflowReply};
 
 /// The step operations, in the order the insert menu shows them.
-pub const OPS: [&str; 10] = [
-    "set", "extract", "codec", "replace", "branch", "send", "finding", "log", "output", "stop",
+pub const OPS: [&str; 11] = [
+    "set", "extract", "codec", "replace", "branch", "send", "command", "finding", "log", "output",
+    "stop",
 ];
 
 /// A new workflow's text.
@@ -45,6 +46,10 @@ pub fn step_template(op: &str) -> Value {
             json!({"op": "branch", "when": {"var": "token", "exists": false}, "then": "end"})
         }
         "send" => json!({"op": "send", "request": "{{attack}}", "into": "reply"}),
+        "command" => json!({
+            "op": "command", "extension": "my-ext", "command": "lookup",
+            "params": "{\"host\":\"{{request.host}}\"}", "into": "result", "error": "failure"
+        }),
         "finding" => json!({
             "op": "finding", "if": {"var": "reply.status", "equals": "200"},
             "check": "name", "title": "Title at {{request.path}}", "severity": "medium",

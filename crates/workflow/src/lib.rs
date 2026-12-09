@@ -47,7 +47,10 @@ pub mod template;
 mod tests;
 
 pub use cond::Condition;
-pub use run::{Host, HostError, Report, RunInput, RunStatus, SendRequest, Sent, run, run_offline};
+pub use run::{
+    CommandDone, CommandRequest, Host, HostError, Report, RunInput, RunStatus, SendRequest, Sent,
+    run, run_offline,
+};
 pub use template::Template;
 
 /// The workflow format this build reads and writes.
@@ -216,6 +219,21 @@ pub enum Op {
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         update_content_length: bool,
     },
+    /// Run an extension's command with `params` (a template that renders
+    /// JSON text, default `{}`) and keep its output (JSON text) in `into`.
+    /// When the command reports an error, the run fails, unless `error`
+    /// names a variable for it (then `into` is left unset and the run goes
+    /// on). Sends a command makes count against `max_sends`, and a command
+    /// of risk send needs its whole `max_sends` left before it starts.
+    Command {
+        extension: String,
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<String>,
+        into: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Raise a finding. `flow` names the message variable whose flow is the
     /// evidence (default: the last response sent, else the input flow).
     Finding {
@@ -291,6 +309,30 @@ impl Workflow {
         self.steps.iter().any(|s| matches!(s.op, Op::Send { .. }))
     }
 
+    /// The `extension/command` pairs its command steps run.
+    pub fn commands(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .steps
+            .iter()
+            .filter_map(|s| match &s.op {
+                Op::Command {
+                    extension, command, ..
+                } => Some(format!("{extension}/{command}")),
+                _ => None,
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Whether a run can act outside itself: it sends, or runs extension
+    /// commands (which may change state or send). Such a run is an action:
+    /// agents need it approved.
+    pub fn acts(&self) -> bool {
+        self.sends() || !self.commands().is_empty()
+    }
+
     /// Check the definition and compile its regexes, templates and codec
     /// steps. Every problem names the step (1-based) it is in.
     pub fn compile(&self) -> Result<Compiled, Error> {
@@ -348,7 +390,7 @@ impl Workflow {
         let mut known: BTreeSet<String> = INPUTS.iter().map(|s| s.to_string()).collect();
         known.extend(self.params.keys().cloned());
         for (i, s) in self.steps.iter().enumerate() {
-            if let Some(v) = s.op.sets() {
+            for v in s.op.sets().into_iter().chain(s.op.sets_also()) {
                 validate_var("variable", v).map_err(|e| at(i, e))?;
                 known.insert(v.to_string());
             }
@@ -396,7 +438,16 @@ impl Op {
             Op::Extract { into, .. }
             | Op::Codec { into, .. }
             | Op::Replace { into, .. }
-            | Op::Send { into, .. } => Some(into),
+            | Op::Send { into, .. }
+            | Op::Command { into, .. } => Some(into),
+            _ => None,
+        }
+    }
+
+    /// A second variable this step may write (a command's `error`).
+    pub fn sets_also(&self) -> Option<&str> {
+        match self {
+            Op::Command { error, .. } => error.as_deref(),
             _ => None,
         }
     }
@@ -409,6 +460,7 @@ impl Op {
             Op::Replace { .. } => "replace",
             Op::Branch { .. } => "branch",
             Op::Send { .. } => "send",
+            Op::Command { .. } => "command",
             Op::Finding { .. } => "finding",
             Op::Log { .. } => "log",
             Op::Output { .. } => "output",
@@ -555,6 +607,37 @@ impl Op {
                 into: into.clone(),
                 update_content_length: *update_content_length,
             },
+            Op::Command {
+                extension,
+                command,
+                params,
+                into,
+                error,
+            } => {
+                let ok_ext = (2..=40).contains(&extension.len())
+                    && extension
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+                let ok_cmd = (1..=40).contains(&command.len())
+                    && command.chars().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'
+                    });
+                if !ok_ext || !ok_cmd {
+                    return Err(Error::invalid(format!(
+                        "command step: {extension:?}/{command:?} is not an extension id and command name"
+                    )));
+                }
+                if error.as_deref() == Some(into.as_str()) {
+                    return Err(Error::invalid("command step: into and error must differ"));
+                }
+                run::COp::Command {
+                    extension: extension.clone(),
+                    command: command.clone(),
+                    params: params.as_deref().map(t).transpose()?,
+                    into: into.clone(),
+                    error: error.clone(),
+                }
+            }
             Op::Finding {
                 check,
                 title,

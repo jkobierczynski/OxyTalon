@@ -16,12 +16,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use oxytalon_ext::manifest::Risk;
 use oxytalon_model::{Dedup, Error, Evidence, Issue, Location, Origin};
 use oxytalon_replay::SendOptions;
 use oxytalon_store::{FindingFlow, FlowReader, FlowSource, Query, StoredWorkflow};
 use oxytalon_workflow::{
-    Compiled, Host, HostError, Report, RunInput, RunStatus, SendRequest, Sent, Workflow,
+    CommandDone, CommandRequest, Compiled, Host, HostError, Report, RunInput, RunStatus,
+    SendRequest, Sent, Workflow,
 };
+
+use crate::extensions::ExtCommandSpec;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::human_only;
@@ -61,6 +65,12 @@ pub(crate) fn offline(def: Workflow, role: &str) -> Result<Compiled, Error> {
     if def.sends() {
         return Err(Error::invalid(format!(
             "workflow {:?} has send steps; a {role} runs without network access, so it must not send",
+            def.name
+        )));
+    }
+    if !def.commands().is_empty() {
+        return Err(Error::invalid(format!(
+            "workflow {:?} runs extension commands; a {role} runs offline, so it must not",
             def.name
         )));
     }
@@ -340,11 +350,12 @@ impl Engine {
         }
         let def = self.resolve_workflow(&spec)?;
         let compiled = def.compile()?;
-        if def.sends() && matches!(actor, Origin::Agent(_)) && spec.resolved.is_none() {
-            // A sending run by an agent must come through `perform`, which
-            // fixes the definition and counts the budget.
+        if def.acts() && matches!(actor, Origin::Agent(_)) && spec.resolved.is_none() {
+            // A run by an agent that sends or runs extension commands must
+            // come through `perform`, which fixes the definition and counts
+            // the budget.
             return Err(Error::permission_denied(
-                "an agent's sending workflow run must go through the approval path",
+                "an agent's workflow run that sends or runs extension commands must go through the approval path",
             ));
         }
 
@@ -616,6 +627,47 @@ impl Host for EngineHost {
             response,
             flow_id,
             error: sent.flow.error.clone(),
+        })
+    }
+
+    async fn command(&mut self, req: CommandRequest) -> Result<CommandDone, HostError> {
+        if matches!(self.actor, Origin::Agent(_)) && self.engine.agents_stopped() {
+            return Err(HostError::Stopped(
+                "agents are stopped (kill switch)".into(),
+            ));
+        }
+        let mut spec = ExtCommandSpec {
+            id: req.extension.clone(),
+            command: req.command.clone(),
+            params: req.params,
+            resolved: None,
+        };
+        self.engine
+            .resolve_ext_command(&mut spec)
+            .map_err(|e| HostError::Failed(e.message))?;
+        let r = spec.resolved.as_ref().expect("resolved above");
+        // The workflow's max_sends bounds everything a run sends, its
+        // commands' sends included; a command that may send more than is
+        // left does not start.
+        if r.risk == Risk::Send && r.max_sends > req.sends_left {
+            return Err(HostError::Stopped(format!(
+                "command {}/{} may send {} request(s); the workflow has {} of its max_sends left",
+                req.extension, req.command, r.max_sends, req.sends_left
+            )));
+        }
+        let engine = self.engine.clone();
+        let actor = self.actor.clone();
+        let run = tokio::task::spawn_blocking(move || engine.run_extension_command(&actor, spec))
+            .await
+            .map_err(|e| HostError::Failed(format!("the command task failed: {e}")))?
+            .map_err(|e| HostError::Failed(e.message))?;
+        Ok(CommandDone {
+            output: match run.error {
+                Some(e) => Err(e),
+                None => Ok(run.output.unwrap_or_default()),
+            },
+            sends: run.sends,
+            flow_ids: run.flow_ids,
         })
     }
 
