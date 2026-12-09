@@ -259,7 +259,11 @@ impl Engine {
             HookCfg::new(h)?;
         }
         for v in &m.views {
-            if let Some(w) = &v.when {
+            // A message view's `when` is a flow query (checked here); a
+            // finding view's is a check-id glob (any string is valid).
+            if v.kind == oxytalon_ext::manifest::ViewKind::Message
+                && let Some(w) = &v.when
+            {
                 oxytalon_store::Query::parse(w)
                     .map_err(|e| Error::invalid(format!("view {}: when: {}", v.name, e.message)))?;
             }

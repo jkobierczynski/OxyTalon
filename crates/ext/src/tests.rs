@@ -594,11 +594,29 @@ fn a_view_renders_a_tree_the_host_checks() {
 fn view_manifests_are_checked() {
     let ok = crate::samples::view_manifest("echo", Some("path:/api*"));
     let m = Manifest::parse(&ok).unwrap();
-    assert_eq!(m.views.len(), 3);
+    assert_eq!(m.views.len(), 4);
     assert_eq!(m.view("flowtab").unwrap().kind, manifest::ViewKind::Message);
     assert_eq!(
         m.view("flowtab").unwrap().when.as_deref(),
         Some("path:/api*")
+    );
+    assert_eq!(
+        m.view("findingtab").unwrap().kind,
+        manifest::ViewKind::Finding
+    );
+    // A finding view may carry a `when` (a check-id glob).
+    let fv = ok.replace(
+        "name = \"findingtab\"\ntitle = \"Echo finding\"\nkind = \"finding\"\n",
+        "name = \"findingtab\"\ntitle = \"Echo finding\"\nkind = \"finding\"\nwhen = \"ext:*\"\n",
+    );
+    assert_eq!(
+        Manifest::parse(&fv)
+            .unwrap()
+            .view("findingtab")
+            .unwrap()
+            .when
+            .as_deref(),
+        Some("ext:*")
     );
     let bad = [
         // ui without views, views without ui.

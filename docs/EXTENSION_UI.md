@@ -26,9 +26,15 @@ name = "token"
 title = "JWT"
 kind = "message"         # a tab on the flow detail, next to the request and response
 when = "head:Authorization*"   # optional flow query; without it, every flow
+
+[[view]]
+name = "weak-alg"
+title = "JWT"
+kind = "finding"         # a tab on the Findings detail
+when = "ext:jwt"         # optional check-id glob; without it, every finding
 ```
 
-A tool view is listed in the module registry as `ext:<extension>/<view>` (`oxytalon modules show ext:<id>`), and the desktop shows it as a tab after the built-in tabs while the extension is loaded. A message view shows as a tab on the History flow detail when its `when` matches the flow. The query is checked when the extension is installed.
+A tool view is listed in the module registry as `ext:<extension>/<view>` (`oxytalon modules show ext:<id>`), and the desktop shows it as a tab after the built-in tabs while the extension is loaded. A message view shows as a tab on the History flow detail when its `when` matches the flow (checked at install). A finding view shows as a tab on the Findings detail when its `when` matches the finding's check id; `when` here is a glob where `*` matches any run of characters (e.g. `ext:jwt`, `active/*`), not a flow query.
 
 ## Rendering
 
@@ -49,6 +55,7 @@ interface ui {
 | `form` | The current values of the view's inputs, by id. |
 | `result` | After a button: `{"command", "ok", "output"}`, or `{"command", "ok": false, "error"}`. |
 | `flow` | For a message view: `id`, `method`, `url`, `status`, `request` and `response` (`head`, `body` decoded and cut at 256 KiB, `body_cut`). |
+| `finding` | For a finding view: the finding (`id`, `check_id`, `title`, `severity`, `host`, `url`, `param`, `source`, `evidence`, CWE/WASC, `occurrences`, …; evidence and payload are redacted). |
 
 `render` returns the tree as JSON text. The host checks it before any client sees it. It refuses an unknown node type or field, a button for a command the manifest does not declare, an input id used twice, more than 2000 nodes, nesting deeper than 12 levels, more than 1000 rows in a table or key-value list, and text longer than 256 KiB in one node. A refused tree is an error shown in the view's place and written to the extension's log.
 
@@ -86,10 +93,10 @@ A button runs the named command through the normal command path (`RunExtensionCo
 
 ## Clients
 
-- Desktop: tool views are tabs, and message views are tabs on the History flow detail, with **Refresh** and the last command's outcome above the tree. Start on a tool view with `oxytalon-desktop --view ext:<id>/<view>`.
-- CLI: `oxytalon ext view ID VIEW [--flow N] [--form JSON] [--result JSON]` prints the tree as text, or the tree, form and text as JSON when stdout is not a terminal. `oxytalon ext flow-views FLOW` lists the message views for a flow.
-- MCP: `extension_view` (read-only) returns the text and the form values. `extensions_list` lists each extension's views.
-- API: `RenderExtensionView` and `ExtensionViewsForFlow`. `ExtensionInfo.views` lists the views.
+- Desktop: tool views are tabs, message views are tabs on the History flow detail, and finding views are tabs on the Findings detail, with **Refresh** and the last command's outcome above the tree. Start on a tool view with `oxytalon-desktop --view ext:<id>/<view>`.
+- CLI: `oxytalon ext view ID VIEW [--flow N | --finding N] [--form JSON] [--result JSON]` prints the tree as text, or the tree, form and text as JSON when stdout is not a terminal. `oxytalon ext flow-views FLOW` and `oxytalon ext finding-views FINDING` list the message and finding views that apply.
+- MCP: `extension_view` (read-only, `flow` or `finding`) returns the text and the form values. `extensions_list` lists each extension's views.
+- API: `RenderExtensionView`, `ExtensionViewsForFlow` and `ExtensionViewsForFinding`. `ExtensionInfo.views` lists the views.
 
 ## Not offered
 

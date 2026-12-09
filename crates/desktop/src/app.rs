@@ -1234,6 +1234,7 @@ impl App {
             Reply::ExtensionCommand(r) => self.extensions.set_run(r),
             Reply::ExtView(r) => self.ext_views.on_reply(*r),
             Reply::ExtFlowViews(id, v) => self.ext_views.flow_views = Some((id, v)),
+            Reply::ExtFindingViews(id, v) => self.ext_views.finding_views = Some((id, v)),
             Reply::ExtensionLog(id, lines) => self.extensions.set_log(id, lines),
             Reply::Modules(m) => {
                 self.modules.set(m);

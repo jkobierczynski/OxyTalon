@@ -44,6 +44,8 @@ service OxyTalon {
   rpc RenderExtensionView(RenderExtensionViewRequest) returns (RenderExtensionViewReply);
   // The message views of loaded extensions that apply to a flow.
   rpc ExtensionViewsForFlow(ExtensionViewsForFlowRequest) returns (ExtensionViewsForFlowReply);
+  // The finding views of loaded extensions that apply to a finding.
+  rpc ExtensionViewsForFinding(ExtensionViewsForFindingRequest) returns (ExtensionViewsForFindingReply);
   // Ask the daemon to exit. Admin only.
   rpc Shutdown(ShutdownRequest) returns (ShutdownReply);
 
@@ -1435,10 +1437,11 @@ message ExtensionInfo {
 message ExtensionViewInfo {
   string name = 1;
   string title = 2;
-  // tool or message.
+  // tool, message or finding.
   string kind = 3;
   string description = 4;
-  // A flow query (message views); empty for every flow.
+  // A flow query (message views) or a check-id glob (finding views); empty
+  // for every flow or finding.
   string when = 5;
   // ext:<extension>/<name>: the registry's view id (tool views).
   string view_id = 6;
@@ -1453,6 +1456,8 @@ message RenderExtensionViewRequest {
   // The result of the command a button ran, JSON (empty: none):
   // {"command", "ok", "output" | "error"}.
   string result_json = 5;
+  // The finding a finding view is shown on (0: none).
+  int64 finding_id = 6;
 }
 message RenderExtensionViewReply {
   string extension = 1;
@@ -1468,6 +1473,8 @@ message RenderExtensionViewReply {
 }
 message ExtensionViewsForFlowRequest { int64 flow_id = 1; }
 message ExtensionViewsForFlowReply { repeated FlowExtensionView views = 1; }
+message ExtensionViewsForFindingRequest { int64 finding_id = 1; }
+message ExtensionViewsForFindingReply { repeated FlowExtensionView views = 1; }
 message FlowExtensionView {
   string extension = 1;
   string view = 2;

@@ -65,14 +65,18 @@ pub(crate) enum ExtCmd {
         params: String,
     },
     /// Render one of its views as text (`ext show ID` lists them). A
-    /// message view needs --flow. Buttons show the command they run: run it
-    /// with `ext run`, then render again with its result.
+    /// message view needs --flow, a finding view --finding. Buttons show the
+    /// command they run: run it with `ext run`, then render again with its
+    /// result.
     View {
         id: String,
         view: String,
         /// The flow a message view is shown on.
         #[arg(long)]
         flow: Option<i64>,
+        /// The finding a finding view is shown on.
+        #[arg(long)]
+        finding: Option<i64>,
         /// Form values as a JSON object.
         #[arg(long, default_value = "{}")]
         form: String,
@@ -82,6 +86,8 @@ pub(crate) enum ExtCmd {
     },
     /// The message views of loaded extensions that apply to a flow.
     FlowViews { flow: i64 },
+    /// The finding views of loaded extensions that apply to a finding.
+    FindingViews { finding: i64 },
 }
 
 pub(crate) fn command_json(c: &pb::ExtensionCommandInfo) -> Value {
@@ -408,6 +414,7 @@ pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(),
             id,
             view,
             flow,
+            finding,
             form,
             result,
         } => {
@@ -416,6 +423,7 @@ pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(),
                     id,
                     view,
                     flow_id: flow.unwrap_or(0),
+                    finding_id: finding.unwrap_or(0),
                     form_json: form,
                     result_json: result.unwrap_or_default(),
                 })
@@ -435,6 +443,30 @@ pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(),
         ExtCmd::FlowViews { flow } => {
             let r = c
                 .extension_views_for_flow(pb::ExtensionViewsForFlowRequest { flow_id: flow })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let v: Vec<Value> = r
+                .views
+                .iter()
+                .map(|v| {
+                    json!({"extension": v.extension, "view": v.view, "title": v.title,
+                           "description": v.description})
+                })
+                .collect();
+            out.ok(&json!(v), || {
+                r.views
+                    .iter()
+                    .map(|v| format!("{} {}  {}", v.extension, v.view, v.title))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        ExtCmd::FindingViews { finding } => {
+            let r = c
+                .extension_views_for_finding(pb::ExtensionViewsForFindingRequest {
+                    finding_id: finding,
+                })
                 .await
                 .map_err(st)?
                 .into_inner();

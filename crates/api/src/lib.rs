@@ -2257,6 +2257,7 @@ impl OxyTalon for Service {
             extension: r.id,
             view: r.view,
             flow: (r.flow_id != 0).then_some(r.flow_id),
+            finding: (r.finding_id != 0).then_some(r.finding_id),
             form,
             result,
         };
@@ -2271,15 +2272,18 @@ impl OxyTalon for Service {
         let id = req.into_inner().flow_id;
         let list = blocking(&self.engine, move |e| e.extension_views_for_flow(id)).await?;
         Ok(Response::new(pb::ExtensionViewsForFlowReply {
-            views: list
-                .into_iter()
-                .map(|v| pb::FlowExtensionView {
-                    extension: v.extension,
-                    view: v.view,
-                    title: v.title,
-                    description: v.description,
-                })
-                .collect(),
+            views: list.into_iter().map(convert::flow_ext_view_to_pb).collect(),
+        }))
+    }
+
+    async fn extension_views_for_finding(
+        &self,
+        req: Request<pb::ExtensionViewsForFindingRequest>,
+    ) -> Result<Response<pb::ExtensionViewsForFindingReply>, Status> {
+        let id = req.into_inner().finding_id;
+        let list = blocking(&self.engine, move |e| e.extension_views_for_finding(id)).await?;
+        Ok(Response::new(pb::ExtensionViewsForFindingReply {
+            views: list.into_iter().map(convert::flow_ext_view_to_pb).collect(),
         }))
     }
 

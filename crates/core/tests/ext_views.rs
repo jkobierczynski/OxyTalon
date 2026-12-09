@@ -1,8 +1,9 @@
-//! Extension views (M5a): a view's tree is rendered by the extension,
+//! Extension views (M5a/M5b): a view's tree is rendered by the extension,
 //! checked by the host (fixed vocabulary, buttons only for declared
 //! commands) and listed in the registry; message views apply to the flows
-//! their `when` matches and get the flow in their context; buttons run
-//! commands through the normal command path.
+//! their `when` matches and get the flow in their context; finding views
+//! apply to the findings their check-id glob matches and get the finding;
+//! buttons run commands through the normal command path.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -106,6 +107,31 @@ fn req(view: &str, flow: Option<i64>) -> ViewRequest {
         flow,
         ..ViewRequest::default()
     }
+}
+
+fn req_finding(view: &str, finding: Option<i64>) -> ViewRequest {
+    ViewRequest {
+        extension: "echo".into(),
+        view: view.into(),
+        finding,
+        ..ViewRequest::default()
+    }
+}
+
+/// Raise at least one passive finding (the sample flow's response lacks the
+/// usual security headers) and return the newest finding's id.
+fn raise_finding(e: &Engine) -> i64 {
+    // The passive scanner only checks in-scope flows.
+    let scope: oxytalon_model::Scope =
+        serde_json::from_str(r#"{"allow":[{"cidr":"127.0.0.1/32"}]}"#).unwrap();
+    e.new_engagement(&me(), "ext views", scope).unwrap();
+    flow(e, "/needs-headers");
+    e.rescan_passive(&me(), 50, true).unwrap();
+    let found = e
+        .findings(&oxytalon_store::FindingFilter::default())
+        .unwrap();
+    assert!(!found.is_empty(), "the sample flow should raise findings");
+    found[0].id
 }
 
 #[test]
@@ -258,6 +284,80 @@ fn message_views_apply_to_the_flows_their_when_matches() {
     );
     e.set_extension_enabled(&me(), "echo", true).unwrap();
     assert_eq!(e.extension_views_for_flow(api).unwrap().len(), 1);
+}
+
+#[test]
+fn finding_views_apply_to_findings_and_get_the_finding() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    install(&e, None);
+    let id = raise_finding(&e);
+    let check = e.finding(id).unwrap().finding.check_id;
+
+    // The finding view (no `when`) applies to the finding.
+    let views = e.extension_views_for_finding(id).unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(
+        (views[0].extension.as_str(), views[0].view.as_str()),
+        ("echo", "findingtab")
+    );
+
+    // It renders with the finding in its context.
+    let r = e
+        .render_extension_view(&req_finding("findingtab", Some(id)))
+        .unwrap();
+    let ctx = ctx_of(&r.tree);
+    assert_eq!(ctx["finding"]["id"], id);
+    assert_eq!(ctx["finding"]["check_id"], check);
+    assert!(ctx.get("flow").is_none());
+
+    // A finding view needs a finding; a tool view takes none; a message view
+    // takes a flow, not a finding.
+    assert!(
+        e.render_extension_view(&req_finding("findingtab", None))
+            .is_err()
+    );
+    assert!(
+        e.render_extension_view(&req_finding("main", Some(id)))
+            .unwrap_err()
+            .message
+            .contains("takes no finding")
+    );
+    assert!(
+        e.render_extension_view(&ViewRequest {
+            finding: Some(id),
+            ..req("flowtab", None)
+        })
+        .unwrap_err()
+        .message
+        .contains("takes no finding")
+    );
+}
+
+#[test]
+fn finding_views_filter_by_check_id_glob() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    // A `when` that cannot match any built-in check id: no view applies.
+    e.install_extension(
+        &me(),
+        &samples::view_manifest("echo", None).replace(
+            "name = \"findingtab\"\ntitle = \"Echo finding\"\nkind = \"finding\"\n",
+            "name = \"findingtab\"\ntitle = \"Echo finding\"\nkind = \"finding\"\nwhen = \"ext:*\"\n",
+        ),
+        samples::view_sample().into_bytes(),
+        true,
+    )
+    .unwrap();
+    e.set_extension_enabled(&me(), "echo", true).unwrap();
+    let id = raise_finding(&e);
+    assert!(e.extension_views_for_finding(id).unwrap().is_empty());
+    assert!(
+        e.render_extension_view(&req_finding("findingtab", Some(id)))
+            .unwrap_err()
+            .message
+            .contains("does not apply")
+    );
 }
 
 #[test]
