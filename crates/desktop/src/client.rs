@@ -679,6 +679,8 @@ pub enum Reply {
     ModuleLoadable(pb::ModuleLoadable),
     /// The project's extensions (after a read or any change).
     Extensions(Vec<pb::ExtensionInfo>),
+    /// A command run's result.
+    ExtensionCommand(pb::ExtensionCommandReply),
     /// An extension's newest log lines.
     ExtensionLog(String, Vec<pb::ExtensionLogLine>),
     /// A workflow call's JSON reply (Workflows view).
@@ -2194,6 +2196,20 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::Extensions(r.extensions))
+        });
+    }
+
+    pub fn run_extension_command(&self, id: String, command: String, params: String) {
+        self.call("RunExtensionCommand", move |mut c| async move {
+            let r = c
+                .run_extension_command(pb::RunExtensionCommandRequest {
+                    id,
+                    command,
+                    params,
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::ExtensionCommand(r))
         });
     }
 

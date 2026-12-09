@@ -2163,6 +2163,7 @@ impl OxyTalon for Service {
             Ok(oxytalon_core::extensions::ExtensionView {
                 missing_grants: x.missing_grants(),
                 provides: Vec::new(),
+                commands: Vec::new(),
                 loaded: false,
                 fault: None,
                 stored: x,
@@ -2202,6 +2203,25 @@ impl OxyTalon for Service {
         })
         .await?;
         Ok(Response::new(pb::ExtensionGenerateReply { payloads }))
+    }
+
+    async fn run_extension_command(
+        &self,
+        req: Request<pb::RunExtensionCommandRequest>,
+    ) -> Result<Response<pb::ExtensionCommandReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let action =
+            Action::ExtensionCommand(Box::new(oxytalon_core::extensions::ExtCommandSpec {
+                id: r.id,
+                command: r.command,
+                params: r.params,
+                resolved: None,
+            }));
+        match self.perform(&actor, action).await? {
+            Outcome::ExtensionCommand(x) => Ok(Response::new(convert::command_run_to_pb(*x))),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn get_module_loadable(

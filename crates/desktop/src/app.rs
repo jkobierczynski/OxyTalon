@@ -1171,6 +1171,7 @@ impl App {
             Reply::Workflow(r) => self.workflows_reply(r),
             Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
             Reply::Extensions(l) => self.extensions.set(l),
+            Reply::ExtensionCommand(r) => self.extensions.set_run(r),
             Reply::ExtensionLog(id, lines) => self.extensions.set_log(id, lines),
             Reply::Modules(m) => {
                 self.modules.set(m);

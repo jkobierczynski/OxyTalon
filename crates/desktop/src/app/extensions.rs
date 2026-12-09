@@ -26,11 +26,19 @@ pub struct ExtensionsUi {
     log: Option<(String, Vec<pb::ExtensionLogLine>)>,
     /// Remove its stored data too.
     purge: bool,
+    /// Params typed per `extension/command`.
+    params: std::collections::BTreeMap<String, String>,
+    /// The last command run's result.
+    run: Option<pb::ExtensionCommandReply>,
 }
 
 impl ExtensionsUi {
     pub fn set(&mut self, list: Vec<pb::ExtensionInfo>) {
         self.list = Some(list);
+    }
+
+    pub fn set_run(&mut self, r: pb::ExtensionCommandReply) {
+        self.run = Some(r);
     }
 
     pub fn set_log(&mut self, id: String, lines: Vec<pb::ExtensionLogLine>) {
@@ -53,7 +61,16 @@ pub fn state_label(e: &pb::ExtensionInfo) -> (&'static str, egui::Color32) {
     }
 }
 
+/// How a command's risk reads in the list.
+pub fn risk_label(c: &pb::ExtensionCommandInfo) -> String {
+    match c.risk.as_str() {
+        "send" => format!("send, up to {} request(s)", c.max_sends),
+        other => other.to_string(),
+    }
+}
+
 enum Act {
+    Run(String, String, String),
     Enable(String, bool),
     Grant(String, Vec<String>),
     Remove(String),
@@ -136,6 +153,7 @@ impl App {
                         ui.end_row();
                     }
                 });
+            self.commands_ui(ui, &list, &mut act);
             ui.checkbox(
                 &mut self.extensions.purge,
                 "Remove deletes the extension's stored data too",
@@ -172,7 +190,24 @@ impl App {
                     }
                 });
         }
+        if let Some(r) = &self.extensions.run {
+            ui.label(RichText::new(format!("Last run: {} {}", r.extension, r.command)).strong());
+            if r.error.is_empty() {
+                ui.monospace(&r.output);
+            } else {
+                ui.label(RichText::new(format!("error: {}", r.error)).color(RED));
+            }
+            if !r.flow_ids.is_empty() {
+                ui.label(
+                    RichText::new(format!("{} send(s); flows {:?}", r.sends, r.flow_ids)).weak(),
+                );
+            }
+        }
         match act {
+            Some(Act::Run(id, command, params)) => {
+                self.extensions.run = None;
+                self.backend.run_extension_command(id, command, params);
+            }
             Some(Act::Enable(id, on)) => self.backend.set_extension_enabled(id, on),
             Some(Act::Grant(id, caps)) => self.backend.grant_extension(id, caps),
             Some(Act::Remove(id)) => {
@@ -184,6 +219,58 @@ impl App {
             Some(Act::Log(id)) => self.backend.extension_log(id),
             None => {}
         }
+    }
+}
+
+impl App {
+    /// Each loaded extension's commands, with a params field and Run.
+    fn commands_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        list: &[pb::ExtensionInfo],
+        act: &mut Option<Act>,
+    ) {
+        let with: Vec<&pb::ExtensionInfo> =
+            list.iter().filter(|e| !e.commands.is_empty()).collect();
+        if with.is_empty() {
+            return;
+        }
+        ui.label(RichText::new("Commands").strong());
+        ui.label(
+            RichText::new(
+                "Parameters are JSON. A send command reaches targets only through this project's \
+                 scope; its requests show in History as component ext:<id>.",
+            )
+            .weak(),
+        );
+        egui::Grid::new("extension_commands")
+            .striped(true)
+            .num_columns(4)
+            .show(ui, |ui| {
+                for e in with {
+                    for c in &e.commands {
+                        let key = format!("{}/{}", e.id, c.name);
+                        ui.label(&key).on_hover_text(&c.description);
+                        ui.label(risk_label(c))
+                            .on_hover_text(if c.params_schema.is_empty() {
+                                "no params schema".to_string()
+                            } else {
+                                c.params_schema.clone()
+                            });
+                        let text = self
+                            .extensions
+                            .params
+                            .entry(key)
+                            .or_insert_with(|| "{}".into());
+                        ui.add(egui::TextEdit::singleline(text).desired_width(260.0));
+                        let params = text.clone();
+                        if ui.add_enabled(e.loaded, egui::Button::new("Run")).clicked() {
+                            *act = Some(Act::Run(e.id.clone(), c.name.clone(), params));
+                        }
+                        ui.end_row();
+                    }
+                }
+            });
     }
 }
 
@@ -203,5 +290,17 @@ mod tests {
         assert_eq!(state_label(&e).0, "stopped");
         e.loaded = true;
         assert_eq!(state_label(&e).0, "running");
+    }
+
+    #[test]
+    fn risk_labels() {
+        let mut c = pb::ExtensionCommandInfo {
+            risk: "send".into(),
+            max_sends: 3,
+            ..Default::default()
+        };
+        assert_eq!(risk_label(&c), "send, up to 3 request(s)");
+        c.risk = "read".into();
+        assert_eq!(risk_label(&c), "read");
     }
 }

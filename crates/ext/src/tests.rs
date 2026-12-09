@@ -119,7 +119,7 @@ fn imports_the_host_does_not_offer_are_refused() {
     for import in [
         r#"(import "wasi:filesystem/types@0.2.0" (instance))"#,
         r#"(import "wasi:sockets/tcp@0.2.0" (instance))"#,
-        r#"(import "oxytalon:extension/http-send@0.1.0" (instance))"#,
+        r#"(import "oxytalon:extension/flows@0.1.0" (instance))"#,
     ] {
         let wat =
             generator("(i32.const 32)").replacen("(component", &format!("(component {import}"), 1);
@@ -200,4 +200,137 @@ fn an_export_with_the_wrong_signature_is_refused_at_load() {
     let err = load(&h, wat, &[]).unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidArgument);
     assert!(err.message.contains("does not fit"), "{}", err.message);
+}
+
+type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+struct FakeSender {
+    calls: Calls,
+    refuse: bool,
+}
+
+impl crate::Sender for FakeSender {
+    fn send(&mut self, url: &str, raw: &[u8]) -> Result<crate::HttpResponse, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((url.to_string(), raw.to_vec()));
+        if self.refuse {
+            return Err("out of scope".into());
+        }
+        Ok(crate::HttpResponse {
+            status: 200,
+            head: b"HTTP/1.1 200 OK\r\n\r\n".to_vec(),
+            body: b"hi".to_vec(),
+            flow_id: 7,
+        })
+    }
+}
+
+#[test]
+fn commands_send_only_through_the_sender_they_are_given() {
+    let host = Host::new().unwrap();
+    let c = host.compile(samples::sender_command().as_bytes()).unwrap();
+    let shape = host.shape(&c).unwrap();
+    assert!(shape.imports.contains(&Capability::HttpSend));
+    assert!(shape.exports.contains(&Export::Command));
+    let m = crate::Manifest::parse(&samples::sender_manifest("pinger", "send")).unwrap();
+    m.check_shape(&shape).unwrap();
+    assert_eq!(m.command("ping").unwrap().max_sends, 2);
+
+    // Not granted: refused at load.
+    assert!(
+        host.load(
+            &c,
+            &Grants::new(),
+            Limits::default(),
+            Box::new(NoServices::default())
+        )
+        .is_err()
+    );
+    let grants: Grants = [Capability::HttpSend].into_iter().collect();
+    let mut x = host
+        .load(
+            &c,
+            &grants,
+            Limits::default(),
+            Box::new(NoServices::default()),
+        )
+        .unwrap();
+
+    // Without a sender (risk below send) every send is refused.
+    let out = x.run_command("ping", "\"http://a.test\"", None).unwrap();
+    assert_eq!(out.result, Err("send refused".to_string()));
+    assert_eq!(out.sends, 1);
+
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sender = FakeSender {
+        calls: calls.clone(),
+        refuse: false,
+    };
+    let out = x
+        .run_command(
+            "ping",
+            "\"http://a.test:8080\"",
+            Some((Box::new(sender), 2)),
+        )
+        .unwrap();
+    assert_eq!(out.result, Ok("\"sent\"".to_string()));
+    assert_eq!(
+        calls.lock().unwrap().as_slice(),
+        &[(
+            "http://a.test:8080".to_string(),
+            samples::SENDER_REQUEST.to_vec()
+        )]
+    );
+
+    // A host refusal reaches the extension as an error; the budget of a run
+    // is enforced.
+    let sender = FakeSender {
+        calls: calls.clone(),
+        refuse: true,
+    };
+    let out = x
+        .run_command("ping", "\"http://b.test\"", Some((Box::new(sender), 1)))
+        .unwrap();
+    assert_eq!(out.result, Err("send refused".to_string()));
+    let sender = FakeSender {
+        calls: calls.clone(),
+        refuse: false,
+    };
+    let out = x
+        .run_command("ping", "\"http://b.test\"", Some((Box::new(sender), 0)))
+        .unwrap();
+    assert_eq!(out.result, Err("send refused".to_string()));
+    assert_eq!(calls.lock().unwrap().len(), 2, "no send past max_sends");
+    // Many calls in a row stay within memory.
+    for _ in 0..50 {
+        x.run_command("ping", "\"http://a.test\"", None).unwrap();
+    }
+}
+
+#[test]
+fn command_manifests_are_checked() {
+    let ok = samples::sender_manifest("pinger", "send");
+    crate::Manifest::parse(&ok).unwrap();
+    for (from, to) in [
+        ("max_sends = 2", "max_sends = 0"),
+        ("max_sends = 2", "max_sends = 5000"),
+        ("risk = \"send\"", "risk = \"root\""),
+        ("name = \"ping\"", "name = \"Ping!\""),
+        ("capabilities = [\"http-send\"]", "capabilities = []"),
+    ] {
+        assert!(ok.contains(from), "{from}");
+        assert!(
+            crate::Manifest::parse(&ok.replace(from, to)).is_err(),
+            "{to} accepted"
+        );
+    }
+    // max_sends belongs to risk send only.
+    let change = samples::sender_manifest("pinger", "change");
+    crate::Manifest::parse(&change).unwrap();
+    assert!(crate::Manifest::parse(&format!("{change}max_sends = 1\n")).is_err());
+    // provides command needs commands, and the other way round.
+    let no_cmds = samples::manifest("p", &["command"], &[]);
+    assert!(crate::Manifest::parse(&no_cmds).is_err());
 }

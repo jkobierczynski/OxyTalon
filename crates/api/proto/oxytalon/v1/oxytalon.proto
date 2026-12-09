@@ -33,6 +33,10 @@ service OxyTalon {
   rpc ExtensionLog(ExtensionLogRequest) returns (ExtensionLogReply);
   // Run its payload generator (sends nothing).
   rpc ExtensionGenerate(ExtensionGenerateRequest) returns (ExtensionGenerateReply);
+  // Run an extension command. Agents: risk read runs, change and send
+  // follow the approval policy (send costs max_sends). Audited
+  // extension.command.
+  rpc RunExtensionCommand(RunExtensionCommandRequest) returns (ExtensionCommandReply);
   // Ask the daemon to exit. Admin only.
   rpc Shutdown(ShutdownRequest) returns (ShutdownReply);
 
@@ -1411,6 +1415,34 @@ message ExtensionInfo {
   string fault = 13;
   int64 installed_ms = 14;
   int64 updated_ms = 15;
+  repeated ExtensionCommandInfo commands = 16;
+}
+message ExtensionCommandInfo {
+  string name = 1;
+  string description = 2;
+  // read, change or send.
+  string risk = 3;
+  uint32 max_sends = 4;
+  // JSON schema of the params, as JSON text (empty: none given).
+  string params_schema = 5;
+}
+message RunExtensionCommandRequest {
+  string id = 1;
+  string command = 2;
+  // JSON text (empty: {}).
+  string params = 3;
+}
+message ExtensionCommandReply {
+  string extension = 1;
+  string command = 2;
+  string risk = 3;
+  // The command's output (JSON text) when it succeeded.
+  string output = 4;
+  // The error it reported or the fault that stopped it; empty when it
+  // succeeded.
+  string error = 5;
+  uint32 sends = 6;
+  repeated int64 flow_ids = 7;
 }
 message InstallExtensionRequest {
   // oxytalon-extension.toml, as text.

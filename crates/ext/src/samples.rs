@@ -142,3 +142,69 @@ pub fn manifest(id: &str, provides: &[&str], capabilities: &[&str]) -> String {
         list(provides)
     )
 }
+
+/// The request [`sender_command`] sends: `GET /ext` to `Host: 127.0.0.1`.
+pub const SENDER_REQUEST: &[u8] = b"GET /ext HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+
+/// A command extension (any command name) that sends [`SENDER_REQUEST`] to
+/// the URL given as its params (a JSON string: the quotes are dropped, no
+/// escapes), then returns `"sent"` when the send
+/// succeeded and the error `send refused` when the host refused it. With
+/// the command's risk below `send` every send is refused.
+pub fn sender_command() -> String {
+    let alloc = ALLOC.replace(
+        r#"(memory (export "memory") 1)"#,
+        r#"(memory (export "memory") 32)"#,
+    );
+    format!(
+        r#"(component
+  (import "oxytalon:extension/http-send@0.1.0" (instance $hs
+    (type $resp_t (record (field "status" u16) (field "head" (list u8)) (field "body" (list u8)) (field "flow-id" s64)))
+    (export "http-response" (type $resp (eq $resp_t)))
+    (export "send" (func (param "url" string) (param "raw" (list u8)) (result (result $resp (error string)))))))
+  (core module $mem
+    {alloc}
+    (data (i32.const 0) "GET /ext HTTP/1.1\0d\0aHost: 127.0.0.1\0d\0a\0d\0a")
+    (data (i32.const 128) "\22sent\22")
+    (data (i32.const 160) "send refused")
+    (data (i32.const 192) "\00\00\00\00\80\00\00\00\06\00\00\00")
+    (data (i32.const 208) "\01\00\00\00\a0\00\00\00\0c\00\00\00")
+  )
+  (core instance $mi (instantiate $mem))
+  (alias export $hs "send" (func $send_f))
+  (core func $send_c (canon lower (func $send_f) (memory (core memory $mi "memory")) (realloc (core func $mi "cabi_realloc"))))
+  (core module $m
+    (import "host" "send" (func $send (param i32 i32 i32 i32 i32)))
+    (import "mem" "memory" (memory 1))
+    (func (export "run") (param i32 i32 i32 i32) (result i32)
+      (call $send (i32.add (local.get 2) (i32.const 1)) (i32.sub (local.get 3) (i32.const 2)) (i32.const 0) (i32.const {len}) (i32.const 1024))
+      (if (result i32) (i32.eqz (i32.load8_u (i32.const 1024)))
+        (then (i32.const 192))
+        (else (i32.const 208))))
+  )
+  (core instance $i (instantiate $m
+    (with "host" (instance (export "send" (func $send_c))))
+    (with "mem" (instance $mi))))
+  (func $run (param "name" string) (param "params" string) (result (result string (error string)))
+    (canon lift (core func $i "run") (memory (core memory $mi "memory")) (realloc (core func $mi "cabi_realloc"))))
+  (instance $c (export "run" (func $run)))
+  (export "oxytalon:extension/command@0.1.0" (instance $c))
+)"#,
+        len = SENDER_REQUEST.len()
+    )
+}
+
+/// A manifest for [`sender_command`] with one command `ping` of `risk`
+/// (`max_sends` only for `send`).
+pub fn sender_manifest(id: &str, risk: &str) -> String {
+    let sends = if risk == "send" {
+        "max_sends = 2\n"
+    } else {
+        ""
+    };
+    format!(
+        "{}\n[[command]]\nname = \"ping\"\ndescription = \"Send GET /ext to the URL given\"\nrisk = {risk:?}\n{sends}\
+         params = {{ type = \"string\", description = \"the target URL\" }}\n",
+        manifest(id, &["command"], &["http-send"])
+    )
+}

@@ -12,20 +12,34 @@
 //! [`oxytalon_ext::Limits`]: its passive check sees each scanned flow's
 //! decoded exchange (untrusted bytes) and raises findings with source
 //! `extension`; its payload generator feeds the fuzzer. It cannot reach a
-//! target, files or the network. A fault (trap, fuel, memory) unloads
-//! nothing else: that extension is marked faulted until it is loaded again.
+//! target, files or the network outside a command. A fault (trap, fuel,
+//! memory) unloads nothing else: that extension is marked faulted until it
+//! is loaded again.
+//!
+//! Commands (M4a) are the extension's own tools, named in its manifest
+//! with a risk class. Every run is audited (`extension.command`) and, for
+//! agents, goes through [`Engine::perform`]: `read` runs directly, `change`
+//! and `send` follow the approval policy, and `send` counts `max_sends`
+//! against the agent's budget. Only a `send` command can reach a target:
+//! each send goes through the connector (scope on the resolved address, as
+//! for replay) and is recorded as a flow of component `ext:<id>` with the
+//! caller as origin.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use oxytalon_ext::{Capability, Export, Grants, Host, Level, Limits, Manifest, Services};
+use oxytalon_ext::manifest::Risk;
+use oxytalon_ext::{
+    Capability, Export, Grants, Host, HttpResponse, Level, Limits, Manifest, Sender, Services,
+};
 use oxytalon_model::{Dedup, Error, Evidence, Issue, Location, Origin};
 use oxytalon_store::extensions::{ExtensionLogLine, NewExtension, StoredExtension};
 use oxytalon_store::{FindingFlow, Store};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::agent::human_only;
+use crate::replay::{ReplaySource, target_of};
 use crate::{Engine, EventKind};
 
 /// Largest component a project accepts.
@@ -64,6 +78,7 @@ pub struct ExtensionView {
     pub fault: Option<String>,
     pub missing_grants: Vec<String>,
     pub provides: Vec<String>,
+    pub commands: Vec<oxytalon_ext::manifest::CommandDef>,
 }
 
 /// Services backed by the extensions' store connection.
@@ -180,8 +195,8 @@ impl Engine {
             }
             None => (false, failed),
         };
-        let provides = Manifest::parse_value(&stored.manifest)
-            .map(|m| m.provides)
+        let (provides, commands) = Manifest::parse_value(&stored.manifest)
+            .map(|m| (m.provides, m.commands))
             .unwrap_or_default();
         ExtensionView {
             missing_grants: stored.missing_grants(),
@@ -189,6 +204,7 @@ impl Engine {
             loaded,
             fault,
             provides,
+            commands,
         }
     }
 
@@ -251,7 +267,7 @@ impl Engine {
         for g in &granted {
             if Capability::parse(g).is_none() {
                 return Err(Error::invalid(format!(
-                    "unknown capability {g:?}; this host offers log and storage"
+                    "unknown capability {g:?}; this host offers log, storage and http-send"
                 )));
             }
         }
@@ -536,6 +552,274 @@ impl Engine {
                 actions: Vec::new(),
             })
             .collect()
+    }
+}
+
+/// Largest params text a command takes.
+pub const MAX_PARAMS: usize = 64 << 10;
+
+/// A command run asked for: which extension and command, with what. When
+/// an agent's run is held for approval, `resolved` fixes the risk and the
+/// component it was approved for.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtCommandSpec {
+    pub id: String,
+    pub command: String,
+    /// JSON text.
+    pub params: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<ResolvedCommand>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedCommand {
+    pub risk: Risk,
+    pub max_sends: u32,
+    /// The component's SHA-256 at the time: an update in between refuses
+    /// the approved run.
+    pub sha256: String,
+}
+
+impl ExtCommandSpec {
+    pub fn risk(&self) -> Option<Risk> {
+        self.resolved.as_ref().map(|r| r.risk)
+    }
+}
+
+/// What a command run did.
+#[derive(Debug, Clone, Serialize)]
+pub struct CommandRun {
+    pub extension: String,
+    pub command: String,
+    pub risk: String,
+    /// Its output (JSON text) when it succeeded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// The error it reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Sends it tried, refused ones included.
+    pub sends: u32,
+    /// The flows its sends recorded.
+    pub flow_ids: Vec<i64>,
+}
+
+/// A command's sends: replay's path through the connector, recorded as
+/// flows of component `ext:<id>` with the caller as origin.
+struct EngineSender {
+    engine: Arc<Engine>,
+    handle: tokio::runtime::Handle,
+    actor: Origin,
+    ext: String,
+    command: String,
+    flows: Arc<Mutex<Vec<i64>>>,
+}
+
+/// Largest decoded body handed back to an extension.
+const MAX_BODY: usize = 1 << 20;
+
+impl Sender for EngineSender {
+    fn send(&mut self, url: &str, raw: &[u8]) -> Result<HttpResponse, String> {
+        if matches!(self.actor, Origin::Agent(_)) && self.engine.agents_stopped() {
+            return Err("agents are stopped (kill switch)".into());
+        }
+        if raw.is_empty() {
+            return Err("the request is empty".into());
+        }
+        let (target, _, _, _) = self
+            .engine
+            .replay_source(ReplaySource::Raw {
+                url: url.to_string(),
+                request: raw.to_vec(),
+                sni: None,
+                http_version: None,
+            })
+            .map_err(|e| e.message)?;
+        let opts = oxytalon_replay::SendOptions::new(self.actor.clone());
+        let engine = self.engine.clone();
+        let raw = raw.to_vec();
+        let sent = self
+            .handle
+            .block_on(async move {
+                oxytalon_replay::send(engine.connector(), &target_of(&target), &raw, &opts).await
+            })
+            .map_err(|e| e.message)?;
+        if let Some(r) = &sent.refusal {
+            return Err(r.message.clone());
+        }
+        let source = oxytalon_store::FlowSource::new(&format!("{MODULE_PREFIX}{}", self.ext))
+            .test(Some(&self.command));
+        let flow_id = self
+            .engine
+            .store_flow_as(&sent.flow, source)
+            .map_err(|e| e.message)?;
+        self.flows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(flow_id);
+        if let Some(e) = &sent.flow.error {
+            return Err(format!("flow {flow_id}: {e}"));
+        }
+        let Some(r) = &sent.flow.response else {
+            return Err(format!("flow {flow_id}: no response"));
+        };
+        let mut body = oxytalon_http::decode_message(
+            &r.head,
+            &r.body,
+            r.body_truncated,
+            &self.engine.decode_limits(),
+        )
+        .body;
+        body.truncate(MAX_BODY);
+        Ok(HttpResponse {
+            status: sent.flow.status.unwrap_or(0),
+            head: r.head.clone(),
+            body,
+            flow_id,
+        })
+    }
+}
+
+impl Engine {
+    /// Find the command and fix its risk and component (for approval and
+    /// for the budget). Checks the params.
+    pub(crate) fn resolve_ext_command(&self, spec: &mut ExtCommandSpec) -> Result<(), Error> {
+        if spec.params.len() > MAX_PARAMS {
+            return Err(Error::invalid(format!(
+                "params are at most {MAX_PARAMS} bytes"
+            )));
+        }
+        if spec.params.trim().is_empty() {
+            spec.params = "{}".into();
+        }
+        serde_json::from_str::<serde_json::Value>(&spec.params)
+            .map_err(|e| Error::invalid(format!("params are JSON text: {e}")))?;
+        let stored = self.store().extension(&spec.id)?;
+        let m = Manifest::parse_value(&stored.manifest)?;
+        let def = m.command(&spec.command).ok_or_else(|| {
+            let names: Vec<&str> = m.commands.iter().map(|c| c.name.as_str()).collect();
+            Error::new(
+                oxytalon_model::ErrorCode::NotFound,
+                format!(
+                    "extension {:?} has no command {:?} (it has: {})",
+                    spec.id,
+                    spec.command,
+                    if names.is_empty() {
+                        "none".to_string()
+                    } else {
+                        names.join(", ")
+                    }
+                ),
+            )
+        })?;
+        let now = ResolvedCommand {
+            risk: def.risk,
+            max_sends: def.max_sends,
+            sha256: stored.sha256.clone(),
+        };
+        match &spec.resolved {
+            Some(r) if r.sha256 != now.sha256 => Err(Error::new(
+                oxytalon_model::ErrorCode::Conflict,
+                format!(
+                    "extension {:?} was updated since this run was planned; ask again",
+                    spec.id
+                ),
+            )),
+            Some(_) => Ok(()),
+            None => {
+                spec.resolved = Some(now);
+                Ok(())
+            }
+        }
+    }
+
+    /// Run an extension command as `actor`. Agents come through
+    /// [`Engine::perform`] (the API always does). Blocks while it runs.
+    pub fn run_extension_command(
+        self: &Arc<Self>,
+        actor: &Origin,
+        mut spec: ExtCommandSpec,
+    ) -> Result<CommandRun, Error> {
+        self.resolve_ext_command(&mut spec)?;
+        let resolved = spec.resolved.clone().expect("resolved above");
+        let live = self.ext_rt().loaded.get(&spec.id).cloned().ok_or_else(|| {
+            Error::new(
+                oxytalon_model::ErrorCode::Conflict,
+                format!(
+                    "extension {:?} is not loaded (oxytalon ext enable {})",
+                    spec.id, spec.id
+                ),
+            )
+        })?;
+        let flows = Arc::new(Mutex::new(Vec::new()));
+        let sender: Option<(Box<dyn Sender>, u32)> = if resolved.risk == Risk::Send {
+            let handle = tokio::runtime::Handle::try_current().map_err(|_| {
+                Error::internal("extension commands that send need the daemon's runtime")
+            })?;
+            Some((
+                Box::new(EngineSender {
+                    engine: self.clone(),
+                    handle,
+                    actor: actor.clone(),
+                    ext: spec.id.clone(),
+                    command: spec.command.clone(),
+                    flows: flows.clone(),
+                }),
+                resolved.max_sends,
+            ))
+        } else {
+            None
+        };
+        let out = {
+            let mut l = live.lock().unwrap_or_else(|p| p.into_inner());
+            if !l.provides.contains(&Export::Command) {
+                return Err(Error::invalid(format!("{} has no commands", spec.id)));
+            }
+            l.ext.run_command(&spec.command, &spec.params, sender)
+        };
+        let flow_ids = std::mem::take(&mut *flows.lock().unwrap_or_else(|p| p.into_inner()));
+        let (output, error, sends, outcome) = match out {
+            Ok(o) => match o.result {
+                Ok(text) => (Some(text), None, o.sends, "ok"),
+                Err(e) => (None, Some(e), o.sends, "error"),
+            },
+            Err(e) => (
+                None,
+                Some(e.message.clone()),
+                flow_ids.len() as u32,
+                "fault",
+            ),
+        };
+        if let Some(e) = &error {
+            self.ext_log_line(
+                &spec.id,
+                if outcome == "fault" { "error" } else { "warn" },
+                &format!("command {}: {e}", spec.command),
+            );
+        }
+        self.store().append_audit(
+            actor,
+            "extension.command",
+            &serde_json::json!({
+                "extension": spec.id,
+                "command": spec.command,
+                "risk": resolved.risk.as_str(),
+                "sha256": resolved.sha256,
+                "params_sha256": sha256_hex(spec.params.as_bytes()),
+                "sends": sends,
+                "flows": flow_ids,
+            }),
+            outcome,
+        )?;
+        Ok(CommandRun {
+            extension: spec.id,
+            command: spec.command,
+            risk: resolved.risk.as_str().into(),
+            output,
+            error,
+            sends,
+            flow_ids,
+        })
     }
 }
 

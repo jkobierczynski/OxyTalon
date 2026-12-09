@@ -56,6 +56,22 @@ pub(crate) enum ExtCmd {
         #[arg(long, default_value = "{}")]
         params: String,
     },
+    /// Run one of its commands (`ext show ID` lists them with their risk).
+    Run {
+        id: String,
+        command: String,
+        /// Parameters as JSON text.
+        #[arg(long, default_value = "{}")]
+        params: String,
+    },
+}
+
+pub(crate) fn command_json(c: &pb::ExtensionCommandInfo) -> Value {
+    json!({
+        "name": c.name, "description": c.description, "risk": c.risk,
+        "max_sends": c.max_sends,
+        "params": serde_json::from_str::<Value>(&c.params_schema).unwrap_or(Value::Null),
+    })
 }
 
 pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
@@ -66,6 +82,7 @@ pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
         "loaded": x.loaded,
         "fault": if x.fault.is_empty() { Value::Null } else { json!(x.fault) },
         "installed_ms": x.installed_ms, "updated_ms": x.updated_ms,
+        "commands": x.commands.iter().map(command_json).collect::<Vec<_>>(),
     })
 }
 
@@ -88,7 +105,19 @@ fn line(x: &pb::ExtensionInfo) -> String {
         &x.sha256[..x.sha256.len().min(12)],
         x.provides.join(", "),
         state
-    )
+    ) + &commands_line(x)
+}
+
+fn commands_line(x: &pb::ExtensionInfo) -> String {
+    if x.commands.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = x
+        .commands
+        .iter()
+        .map(|c| format!("{} ({})", c.name, c.risk))
+        .collect();
+    format!("; commands: {}", list.join(", "))
 }
 
 /// Read a bundle directory: the manifest text and the component bytes.
@@ -253,6 +282,42 @@ pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(),
                     .map(|p| String::from_utf8_lossy(p).into_owned())
                     .collect::<Vec<_>>()
                     .join("\n")
+            });
+        }
+        ExtCmd::Run {
+            id,
+            command,
+            params,
+        } => {
+            let r = c
+                .run_extension_command(pb::RunExtensionCommandRequest {
+                    id,
+                    command,
+                    params,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let output = serde_json::from_str::<Value>(&r.output).unwrap_or(json!(r.output));
+            let v = json!({
+                "extension": r.extension, "command": r.command, "risk": r.risk,
+                "ok": r.error.is_empty(),
+                "output": if r.error.is_empty() { output } else { Value::Null },
+                "error": if r.error.is_empty() { Value::Null } else { json!(r.error) },
+                "sends": r.sends, "flow_ids": r.flow_ids,
+            });
+            // The run happened (and is audited) even when the command
+            // reports an error: the envelope says ok=false with it.
+            out.ok(&v, || {
+                let mut s = if r.error.is_empty() {
+                    r.output.clone()
+                } else {
+                    format!("error: {}", r.error)
+                };
+                if !r.flow_ids.is_empty() {
+                    s.push_str(&format!("\n(flows {:?})", r.flow_ids));
+                }
+                s
             });
         }
     }

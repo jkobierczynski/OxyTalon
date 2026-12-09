@@ -2384,6 +2384,29 @@ pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::Exten
         fault: x.fault.unwrap_or_default(),
         installed_ms: x.stored.installed_ms,
         updated_ms: x.stored.updated_ms,
+        commands: x
+            .commands
+            .into_iter()
+            .map(|c| pb::ExtensionCommandInfo {
+                name: c.name,
+                description: c.description,
+                risk: c.risk.as_str().into(),
+                max_sends: c.max_sends,
+                params_schema: c.params.map(|p| p.to_string()).unwrap_or_default(),
+            })
+            .collect(),
+    }
+}
+
+pub fn command_run_to_pb(r: oxytalon_core::extensions::CommandRun) -> pb::ExtensionCommandReply {
+    pb::ExtensionCommandReply {
+        extension: r.extension,
+        command: r.command,
+        risk: r.risk,
+        output: r.output.unwrap_or_default(),
+        error: r.error.unwrap_or_default(),
+        sends: r.sends,
+        flow_ids: r.flow_ids,
     }
 }
 

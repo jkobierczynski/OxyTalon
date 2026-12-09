@@ -310,6 +310,9 @@ pub enum Action {
         id: String,
         enabled: bool,
     },
+    /// Run an extension command. Its class comes from the manifest's risk,
+    /// fixed (with the component's hash) before the policy is asked.
+    ExtensionCommand(Box<crate::extensions::ExtCommandSpec>),
     /// Create, change or delete a session profile.
     SessionChange {
         profile: String,
@@ -351,6 +354,11 @@ impl Action {
             | Action::TemplateScanStart(_)
             | Action::SessionMacroRun { .. }
             | Action::WorkflowRun(_) => ActionClass::Send,
+            Action::ExtensionCommand(spec)
+                if spec.risk() == Some(oxytalon_ext::manifest::Risk::Send) =>
+            {
+                ActionClass::Send
+            }
             Action::JobControl {
                 op: JobOp::Pause | JobOp::Cancel,
                 ..
@@ -419,6 +427,7 @@ impl Action {
             Action::ModuleSet { .. } => "modules.set",
             Action::ExtensionSet { enabled: true, .. } => "extension.enable",
             Action::ExtensionSet { .. } => "extension.disable",
+            Action::ExtensionCommand(_) => "extension.command",
             Action::SessionChange { change, .. } => change.kind(),
             Action::SessionMacroRun { .. } => "session.macro.run",
             Action::WorkflowRun(_) => "workflow.run",
@@ -457,6 +466,7 @@ pub enum Outcome {
     Check(Box<crate::scan::CheckView>),
     Module(Box<crate::modules::ModuleInfo>),
     Extension(Box<crate::extensions::ExtensionView>),
+    ExtensionCommand(Box<crate::extensions::CommandRun>),
     Session(Box<SessionProfile>),
     MacroRun(Box<MacroRun>),
     /// An access-control comparison report.
@@ -874,6 +884,14 @@ impl Engine {
         let Origin::Agent(_) = actor else {
             return self.execute(actor, action).await.map(Performed::Done);
         };
+        // An extension command's class is its manifest's risk; a read
+        // command runs like any read-only call.
+        if let Action::ExtensionCommand(spec) = &mut action {
+            self.resolve_ext_command(spec)?;
+            if spec.risk() == Some(oxytalon_ext::manifest::Risk::Read) {
+                return self.execute(actor, action).await.map(Performed::Done);
+            }
+        }
         let who = actor.to_string();
         let class = action.class();
         // Resolve job sources now: the cost and the approval need them, and
@@ -1028,6 +1046,9 @@ impl Engine {
             Action::WorkflowSave(def) => {
                 def.compile()?;
                 0
+            }
+            Action::ExtensionCommand(spec) => {
+                spec.resolved.as_ref().map_or(0, |r| u64::from(r.max_sends))
             }
             _ if class == ActionClass::Send => 1,
             _ => 0,
@@ -1540,6 +1561,39 @@ impl Engine {
                             .unwrap_or_default()
                     ),
                     serde_json::json!({ "id": id, "from": f.status, "to": status, "note": note }),
+                )
+            }
+            Action::ExtensionCommand(spec) => {
+                let r = spec.resolved.as_ref().expect("resolved before describing");
+                let mut params = spec.params.clone();
+                if params.len() > 2000 {
+                    let mut end = 2000;
+                    while !params.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    params.truncate(end);
+                    params.push('…');
+                }
+                (
+                    format!(
+                        "run command {:?} of extension {:?} (risk {}{}) with params {params}",
+                        spec.command,
+                        spec.id,
+                        r.risk.as_str(),
+                        if r.max_sends > 0 {
+                            format!(", up to {} request(s)", r.max_sends)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                    serde_json::json!({
+                        "extension": spec.id,
+                        "command": spec.command,
+                        "risk": r.risk.as_str(),
+                        "max_sends": r.max_sends,
+                        "sha256": r.sha256,
+                        "params": spec.params,
+                    }),
                 )
             }
             Action::ExtensionSet { id, enabled } => (
@@ -2159,6 +2213,16 @@ impl Engine {
                         })
                 }))
                 .await
+            }
+            Action::ExtensionCommand(spec) => {
+                let engine = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    engine
+                        .run_extension_command(&a, *spec)
+                        .map(|r| Outcome::ExtensionCommand(Box::new(r)))
+                })
+                .await
+                .map_err(|e| Error::internal(e.to_string()))?
             }
             Action::ExtensionSet { id, enabled } => {
                 blocking(Box::new(move |e| {

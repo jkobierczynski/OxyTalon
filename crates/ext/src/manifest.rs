@@ -29,8 +29,58 @@ pub struct Manifest {
     /// Capabilities it asks for (`log`, `storage`).
     #[serde(default)]
     pub capabilities: Vec<String>,
-    /// What it implements (`passive-check`, `payload-generator`).
+    /// What it implements (`passive-check`, `payload-generator`,
+    /// `command`).
     pub provides: Vec<String>,
+    /// Its commands (`[[command]]` tables), when it provides `command`.
+    #[serde(default, rename = "command", skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<CommandDef>,
+}
+
+/// What a command may do, which decides how an agent's call is treated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Risk {
+    /// Reads only: runs for agents without approval.
+    Read,
+    /// Changes state (its own storage, the project): approval under `ask`.
+    Change,
+    /// Sends requests to targets: approval under `ask`, counted against the
+    /// budget with `max_sends`.
+    Send,
+}
+
+impl Risk {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Risk::Read => "read",
+            Risk::Change => "change",
+            Risk::Send => "send",
+        }
+    }
+}
+
+/// Most sends one command run may make.
+pub const MAX_SENDS: u32 = 1000;
+/// Most commands one extension may declare.
+pub const MAX_COMMANDS: usize = 32;
+
+/// One command of an extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandDef {
+    /// Lowercase letters, digits, `-` and `_`, 1 to 40 characters.
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub risk: Risk,
+    /// For risk `send`: the most requests one run sends (1 to 1000).
+    #[serde(default)]
+    pub max_sends: u32,
+    /// A JSON schema of the parameters, shown to callers (MCP takes it as
+    /// the tool's input schema). The extension checks its parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Value>,
 }
 
 impl Manifest {
@@ -85,23 +135,98 @@ impl Manifest {
         for c in &self.capabilities {
             if Capability::parse(c).is_none() {
                 return Err(Error::invalid(format!(
-                    "unknown capability {c:?}; this host offers log and storage"
+                    "unknown capability {c:?}; this host offers log, storage and http-send"
                 )));
             }
         }
         if self.provides.is_empty() {
             return Err(Error::invalid(
-                "provides: name at least one of passive-check, payload-generator",
+                "provides: name at least one of passive-check, payload-generator, command",
             ));
         }
         for p in &self.provides {
             if Export::parse(p).is_none() {
                 return Err(Error::invalid(format!(
-                    "provides {p:?}: use passive-check or payload-generator"
+                    "provides {p:?}: use passive-check, payload-generator or command"
+                )));
+            }
+        }
+        self.validate_commands()
+    }
+
+    fn validate_commands(&self) -> Result<(), Error> {
+        let provides = self.provides().contains(&Export::Command);
+        if provides != !self.commands.is_empty() {
+            return Err(Error::invalid(
+                "a manifest that provides command names its commands in [[command]] tables, and only then",
+            ));
+        }
+        if self.commands.len() > MAX_COMMANDS {
+            return Err(Error::invalid(format!("at most {MAX_COMMANDS} commands")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for c in &self.commands {
+            let ok = (1..=40).contains(&c.name.len())
+                && c.name.starts_with(|ch: char| ch.is_ascii_lowercase())
+                && c.name.chars().all(|ch| {
+                    ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_'
+                });
+            if !ok {
+                return Err(Error::invalid(format!(
+                    "command name {:?}: 1 to 40 lowercase letters, digits, '-' and '_', starting with a letter",
+                    c.name
+                )));
+            }
+            if !seen.insert(c.name.replace('-', "_")) {
+                return Err(Error::invalid(format!(
+                    "command {:?} is named twice",
+                    c.name
+                )));
+            }
+            if c.description.chars().count() > 1000 || c.description.chars().any(char::is_control) {
+                return Err(Error::invalid(format!(
+                    "command {}: description at most 1000 characters, no control characters",
+                    c.name
+                )));
+            }
+            match c.risk {
+                Risk::Send => {
+                    if !(1..=MAX_SENDS).contains(&c.max_sends) {
+                        return Err(Error::invalid(format!(
+                            "command {}: risk send needs max_sends from 1 to {MAX_SENDS}",
+                            c.name
+                        )));
+                    }
+                    if !self.capabilities().contains(&Capability::HttpSend) {
+                        return Err(Error::invalid(format!(
+                            "command {}: risk send needs the http-send capability",
+                            c.name
+                        )));
+                    }
+                }
+                Risk::Read | Risk::Change if c.max_sends != 0 => {
+                    return Err(Error::invalid(format!(
+                        "command {}: max_sends is only for risk send",
+                        c.name
+                    )));
+                }
+                _ => {}
+            }
+            if let Some(p) = &c.params
+                && (!p.is_object() || p.to_string().len() > 16 << 10)
+            {
+                return Err(Error::invalid(format!(
+                    "command {}: params is a JSON schema object of at most 16 KiB",
+                    c.name
                 )));
             }
         }
         Ok(())
+    }
+
+    /// The command named `name`.
+    pub fn command(&self, name: &str) -> Option<&CommandDef> {
+        self.commands.iter().find(|c| c.name == name)
     }
 
     pub fn capabilities(&self) -> crate::Grants {

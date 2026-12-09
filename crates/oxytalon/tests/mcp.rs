@@ -1918,3 +1918,129 @@ async fn an_agent_runs_a_workflow_under_supervision() {
     .await;
     engine.shutting_down(&Origin::System);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_calls_extension_commands_as_tools() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let port = origin(received.clone()).await;
+    let person = Origin::User("t".into());
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    engine.new_engagement(&person, "lab", scope).unwrap();
+    engine
+        .set_module_loadable(
+            &person,
+            oxytalon_core::modules::Loadable {
+                denied: Default::default(),
+                allow_unsigned: true,
+            },
+        )
+        .unwrap();
+    for (id, risk) in [("pinger", "send"), ("reader", "read")] {
+        engine
+            .install_extension(
+                &person,
+                &oxytalon_ext::samples::sender_manifest(id, risk),
+                oxytalon_ext::samples::sender_command().into_bytes(),
+                true,
+            )
+            .unwrap();
+        engine.set_extension_enabled(&person, id, true).unwrap();
+    }
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+    let url = format!("http://127.0.0.1:{port}");
+
+    let (m, call) = blocking({
+        let (p, d, url) = (p.clone(), d.clone(), url.clone());
+        move || {
+            let mut m = Mcp::start(&p, &d.join("mcp.log"));
+            m.call(
+                "initialize",
+                json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+            );
+            m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            let list = m.call("tools/list", json!({}));
+            let tools = list["result"]["tools"].as_array().unwrap();
+            let ping = tools
+                .iter()
+                .find(|t| t["name"] == "ext_pinger_ping")
+                .unwrap_or_else(|| panic!("ext_pinger_ping listed: {list}"));
+            assert_eq!(ping["inputSchema"]["properties"]["params"]["type"], "string");
+            assert_eq!(ping["annotations"]["openWorldHint"], true);
+            let read = tools.iter().find(|t| t["name"] == "ext_reader_ping").unwrap();
+            assert_eq!(read["annotations"]["readOnlyHint"], true);
+
+            // Risk read: runs at once, and cannot send.
+            let r = m.ok("ext_reader_ping", json!({ "params": url }));
+            assert_eq!(r["ok"], false, "{r}");
+            assert_eq!(r["error"], "send refused", "{r}");
+            let x = m.ok("extensions_list", json!({}));
+            assert_eq!(x["extensions"][0]["commands"][0]["risk"], "send", "{x}");
+
+            let id = m.request(
+                "tools/call",
+                json!({ "name": "ext_pinger_ping", "arguments": { "params": url, "wait_s": 30 } }),
+            );
+            (m, id)
+        }
+    })
+    .await;
+    let pending = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || wait_pending(&p, &d)
+    })
+    .await;
+    assert_eq!(pending["action"], "extension.command", "{pending}");
+    assert_eq!(pending["cost"], 2, "{pending}");
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "nothing before approval"
+    );
+    let aid = pending["id"].as_u64().unwrap();
+    let (code, v) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["approvals", "approve", &aid.to_string()])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+
+    blocking({
+        let received = received.clone();
+        move || {
+            let mut m = m;
+            let r = m.response(call);
+            let text = r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert!(text.contains("sent"), "{text}");
+            assert_eq!(received.lock().unwrap().len(), 1);
+            m
+        }
+    })
+    .await;
+    let audit = engine.audit(100).unwrap();
+    let run = audit
+        .iter()
+        .rfind(|a| a.action == "extension.command" && a.args["extension"] == "pinger")
+        .unwrap();
+    assert_eq!(run.actor, format!("agent:{AGENT}"));
+    engine.shutting_down(&Origin::System);
+}

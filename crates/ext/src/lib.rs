@@ -8,16 +8,17 @@
 //!   this host does not offer) is refused before it runs, with the import
 //!   named;
 //! - gives it no files, network, clock or randomness: there is no WASI, and
-//!   every target request an extension makes in later phases goes through
-//!   the engine's scope-checked path;
+//!   the only way to reach a target is the `http-send` import, which works
+//!   only inside a command of risk `send` and goes to a [`Sender`] the
+//!   engine supplies for that one call (its scope-checked path);
 //! - meters every call with fuel ([`Limits::fuel`]) and caps its memory
 //!   ([`Limits::memory`]), so a loop or a bomb ends that call with an error
 //!   instead of hanging or exhausting the daemon;
 //! - treats a trapped instance as faulted: it is not called again until it
 //!   is loaded afresh.
 //!
-//! This crate does no I/O: logging and storage go to [`Services`], which
-//! the engine implements.
+//! This crate does no I/O: logging and storage go to [`Services`] and
+//! sends to a [`Sender`], which the engine implements.
 
 use std::collections::BTreeSet;
 
@@ -36,11 +37,13 @@ mod bindings {
     });
 }
 
+pub use bindings::exports::oxytalon::extension::command;
 pub use bindings::exports::oxytalon::extension::passive_check;
 pub use bindings::exports::oxytalon::extension::payload_generator;
+pub use bindings::oxytalon::extension::http_send::HttpResponse;
 pub use bindings::oxytalon::extension::log::Level;
 pub use bindings::oxytalon::extension::types::{Exchange, Issue, Severity};
-use bindings::oxytalon::extension::{log, storage};
+use bindings::oxytalon::extension::{http_send, log, storage};
 
 /// The interface version this host implements.
 pub const API_VERSION: &str = "0.1.0";
@@ -54,15 +57,19 @@ pub enum Capability {
     Log,
     /// `oxytalon:extension/storage`: the extension's own key-value store.
     Storage,
+    /// `oxytalon:extension/http-send`: requests to targets, in commands of
+    /// risk `send` only.
+    HttpSend,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 2] = [Capability::Log, Capability::Storage];
+    pub const ALL: [Capability; 3] = [Capability::Log, Capability::Storage, Capability::HttpSend];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Capability::Log => "log",
             Capability::Storage => "storage",
+            Capability::HttpSend => "http-send",
         }
     }
 
@@ -81,15 +88,21 @@ impl Capability {
 pub enum Export {
     PassiveCheck,
     PayloadGenerator,
+    Command,
 }
 
 impl Export {
-    pub const ALL: [Export; 2] = [Export::PassiveCheck, Export::PayloadGenerator];
+    pub const ALL: [Export; 3] = [
+        Export::PassiveCheck,
+        Export::PayloadGenerator,
+        Export::Command,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Export::PassiveCheck => "passive-check",
             Export::PayloadGenerator => "payload-generator",
+            Export::Command => "command",
         }
     }
 
@@ -116,6 +129,8 @@ pub struct Limits {
     pub max_payloads: usize,
     /// Issues one `check` call may return (more are dropped and counted).
     pub max_issues: usize,
+    /// Longest output one command may return, in bytes.
+    pub max_output: usize,
 }
 
 impl Default for Limits {
@@ -125,6 +140,7 @@ impl Default for Limits {
             memory: 64 << 20,
             max_payloads: 100_000,
             max_issues: 100,
+            max_output: 1 << 20,
         }
     }
 }
@@ -137,6 +153,13 @@ pub trait Services: Send {
     fn storage_get(&mut self, key: &str) -> Option<Vec<u8>>;
     fn storage_set(&mut self, key: &str, value: &[u8]) -> Result<(), String>;
     fn storage_delete(&mut self, key: &str);
+}
+
+/// Where a command's sends go: the engine's scope-checked path, set up for
+/// one command run. `send` blocks until the response is in (the call runs
+/// on a thread of its own).
+pub trait Sender: Send {
+    fn send(&mut self, url: &str, raw: &[u8]) -> Result<HttpResponse, String>;
 }
 
 /// Services that keep nothing (tests, offline checks of a bundle).
@@ -166,6 +189,26 @@ const MAX_VALUE: usize = 1 << 20;
 struct State {
     services: Box<dyn Services>,
     limits: StoreLimits,
+    /// Set for the run of a command of risk `send`, with the sends left.
+    sender: Option<(Box<dyn Sender>, u32)>,
+    /// Sends made in the current call (refused ones included).
+    sends: u32,
+}
+
+impl http_send::Host for State {
+    fn send(&mut self, url: String, raw: Vec<u8>) -> Result<HttpResponse, String> {
+        self.sends += 1;
+        let Some((sender, left)) = self.sender.as_mut() else {
+            return Err(
+                "sending is only allowed in a command whose manifest risk is \"send\"".into(),
+            );
+        };
+        if *left == 0 {
+            return Err("this command used up its max_sends".into());
+        }
+        *left -= 1;
+        sender.send(&url, &raw)
+    }
 }
 
 impl log::Host for State {
@@ -288,7 +331,7 @@ impl Host {
                         ErrorCode::PermissionDenied,
                         format!(
                             "the component imports {name:?}, which this host does not offer \
-                             (only {PACKAGE}/{{log,storage}}@{API_VERSION}; no WASI, files or network)"
+                             (only {PACKAGE}/{{log,storage,http-send}}@{API_VERSION}; no WASI, files or sockets)"
                         ),
                     ));
                 }
@@ -334,6 +377,9 @@ impl Host {
                 Capability::Storage => {
                     storage::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
                 }
+                Capability::HttpSend => {
+                    http_send::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
+                }
             };
             r.map_err(|e| Error::internal(describe(&e)))?;
         }
@@ -346,6 +392,8 @@ impl Host {
                 .memories(4)
                 .trap_on_grow_failure(true)
                 .build(),
+            sender: None,
+            sends: 0,
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);
@@ -374,6 +422,12 @@ impl Host {
             .then(|| payload_generator::GuestIndices::new(&pre))
             .transpose()
             .map_err(bad_exports)?;
+        let command_idx = shape
+            .exports
+            .contains(&Export::Command)
+            .then(|| command::GuestIndices::new(&pre))
+            .transpose()
+            .map_err(bad_exports)?;
         let instance = pre.instantiate(&mut store).map_err(|e| {
             ext_err(
                 ErrorCode::InvalidArgument,
@@ -388,10 +442,15 @@ impl Host {
             .map(|i| i.load(&mut store, &instance))
             .transpose()
             .map_err(bad_exports)?;
+        let commands = command_idx
+            .map(|i| i.load(&mut store, &instance))
+            .transpose()
+            .map_err(bad_exports)?;
         Ok(Loaded {
             store,
             passive,
             payloads,
+            commands,
             limits,
             faulted: None,
             shape,
@@ -404,6 +463,7 @@ pub struct Loaded {
     store: Store<State>,
     passive: Option<passive_check::Guest>,
     payloads: Option<payload_generator::Guest>,
+    commands: Option<command::Guest>,
     limits: Limits,
     /// Why the instance stopped being callable.
     faulted: Option<String>,
@@ -487,10 +547,53 @@ impl Loaded {
         }
     }
 
+    /// Run command `name` with `params` (JSON text). `sender` is given for
+    /// a command of risk `send`, with the most sends it may make; without
+    /// it every send is refused.
+    pub fn run_command(
+        &mut self,
+        name: &str,
+        params: &str,
+        sender: Option<(Box<dyn Sender>, u32)>,
+    ) -> Result<CommandOutput, Error> {
+        let Some(g) = self.commands.clone() else {
+            return Err(Error::invalid("the extension has no commands"));
+        };
+        self.prepare()?;
+        let st = self.store.data_mut();
+        st.sender = sender;
+        st.sends = 0;
+        let r = g.call_run(&mut self.store, name, params);
+        let st = self.store.data_mut();
+        st.sender = None;
+        let sends = std::mem::take(&mut st.sends);
+        match r {
+            Ok(Ok(out)) if out.len() > self.limits.max_output => Ok(CommandOutput {
+                result: Err(format!(
+                    "the command returned {} bytes; at most {} are taken",
+                    out.len(),
+                    self.limits.max_output
+                )),
+                sends,
+            }),
+            Ok(result) => Ok(CommandOutput { result, sends }),
+            Err(e) => Err(self.fault(e)),
+        }
+    }
+
     /// Fuel the last call left over.
     pub fn fuel_left(&self) -> u64 {
         self.store.get_fuel().unwrap_or(0)
     }
+}
+
+/// What a command returned.
+#[derive(Debug, Clone)]
+pub struct CommandOutput {
+    /// Its output (JSON text), or the error it reported.
+    pub result: Result<String, String>,
+    /// Sends it tried (refused ones included).
+    pub sends: u32,
 }
 
 /// What a check returned.
