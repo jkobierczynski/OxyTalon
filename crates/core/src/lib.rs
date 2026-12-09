@@ -31,6 +31,7 @@ pub mod import;
 pub mod jobs;
 pub mod logger;
 pub mod mine;
+pub mod mine_auto;
 pub mod miner;
 pub mod modules;
 pub mod network;
@@ -423,6 +424,8 @@ pub struct Engine {
     sessions: Mutex<session::Sessions>,
     /// Connections replay sessions keep open for reuse.
     replay_pool: Arc<oxytalon_replay::Pool>,
+    /// Automatic Param Miner: settings, daily count and the running job.
+    auto: mine_auto::AutoState,
 }
 
 /// Read the system scope file. Absent is fine; present-but-unusable refuses all traffic.
@@ -585,11 +588,14 @@ impl Engine {
             extensions: Mutex::new(extensions::ExtRuntime::default()),
             sessions: Mutex::new(session::Sessions::default()),
             replay_pool: Arc::new(oxytalon_replay::Pool::new()),
+            auto: mine_auto::AutoState::default(),
         });
         engine.load_session_tracking()?;
         engine.load_workflow_hooks()?;
         engine.sync_extensions();
         scan::start(&engine)?;
+        engine.load_miner_auto()?;
+        mine_auto::start(&engine);
         engine.store().append_audit(
             &Origin::System,
             "engine.start",

@@ -57,8 +57,8 @@ pub use marks::{
     COMMENT_MAX, FlowMark, MARK_MAX, MAX_HEADER_COLUMNS, check_header_names, flow_highlight,
 };
 pub use miner::{
-    MINER_INPUTS_MAX, MINER_WORDS_MAX, MinerInput, MinerInputQuery, MinerWord, MinerWordQuery,
-    NewMinerInput,
+    MINER_INPUTS_MAX, MINER_QUEUE_MAX, MINER_WORDS_MAX, MinerEndpoint, MinerInput, MinerInputQuery,
+    MinerWord, MinerWordQuery, NewMinerInput,
 };
 pub use oast::{
     MAX_OAST_LIST, NewOastInteraction, NewOastPayload, OAST_SOURCE_ACTIVE, OAST_SOURCE_MANUAL,
@@ -151,6 +151,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     extensions::MIGRATION,
     miner::MIGRATION,
     miner::INPUTS_MIGRATION,
+    miner::QUEUE_MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

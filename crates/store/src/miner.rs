@@ -51,6 +51,45 @@ CREATE TABLE miner_inputs (
 CREATE INDEX miner_inputs_endpoint ON miner_inputs (host, path);
 "#;
 
+/// Migration 26: the automatic miner's endpoint queue. One row per
+/// endpoint (host, port, method, route); `state` is `queued`, `running`,
+/// or how its job ended (`done`, `cancelled`, `failed`, `interrupted`).
+/// Derived from recorded traffic; not audited (the jobs are).
+pub(crate) const QUEUE_MIGRATION: &str = r#"
+CREATE TABLE miner_endpoints (
+    host      TEXT NOT NULL,
+    port      INTEGER NOT NULL,
+    method    TEXT NOT NULL,
+    route     TEXT NOT NULL,
+    flow_id   INTEGER NOT NULL,
+    state     TEXT NOT NULL,
+    queued_ms INTEGER NOT NULL,
+    mined_ms  INTEGER,
+    job_id    INTEGER,
+    PRIMARY KEY (host, port, method, route)
+);
+CREATE INDEX miner_endpoints_state ON miner_endpoints (state, queued_ms);
+"#;
+
+/// Endpoints the queue holds waiting.
+pub const MINER_QUEUE_MAX: i64 = 10_000;
+
+/// One endpoint in the automatic miner's queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MinerEndpoint {
+    pub host: String,
+    pub port: u16,
+    pub method: String,
+    /// The path with ids replaced (`/users/{id}`).
+    pub route: String,
+    /// The newest flow seen for it: what is mined.
+    pub flow_id: i64,
+    pub state: String,
+    pub queued_ms: i64,
+    pub mined_ms: Option<i64>,
+    pub job_id: Option<i64>,
+}
+
 /// Rows the table may hold. Past it, names already known are still counted
 /// and new ones are not added.
 pub const MINER_WORDS_MAX: i64 = 200_000;
@@ -200,6 +239,150 @@ impl Store {
         Ok(id)
     }
 
+    /// Queue an endpoint seen in `flow_id`. A new endpoint is queued; one
+    /// already queued takes the newer flow; one mined before `remine_before`
+    /// (ms) is queued again. Returns whether it is (newly) queued.
+    pub fn queue_miner_endpoint(
+        &mut self,
+        host: &str,
+        port: u16,
+        method: &str,
+        route: &str,
+        flow_id: i64,
+        remine_before: i64,
+    ) -> Result<bool, Error> {
+        let host = host.to_ascii_lowercase();
+        let now = now_ms();
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let row: Option<(String, Option<i64>)> = tx
+            .query_row(
+                "SELECT state, mined_ms FROM miner_endpoints
+                 WHERE host = ?1 AND port = ?2 AND method = ?3 AND route = ?4",
+                params![host, port, method, route],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let queued: i64 = tx
+            .query_row(
+                "SELECT count(*) FROM miner_endpoints WHERE state = 'queued'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        let newly = match row {
+            None if queued < MINER_QUEUE_MAX => {
+                tx.execute(
+                    "INSERT INTO miner_endpoints (host, port, method, route, flow_id, state, queued_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6)",
+                    params![host, port, method, route, flow_id, now],
+                )
+                .map_err(db_err)?;
+                true
+            }
+            None => false,
+            Some((state, _)) if state == "queued" => {
+                tx.execute(
+                    "UPDATE miner_endpoints SET flow_id = ?5
+                     WHERE host = ?1 AND port = ?2 AND method = ?3 AND route = ?4",
+                    params![host, port, method, route, flow_id],
+                )
+                .map_err(db_err)?;
+                false
+            }
+            Some((state, mined)) => {
+                let due = state != "running"
+                    && mined.is_none_or(|m| m < remine_before)
+                    && queued < MINER_QUEUE_MAX;
+                if due {
+                    tx.execute(
+                        "UPDATE miner_endpoints SET flow_id = ?5, state = 'queued', queued_ms = ?6
+                         WHERE host = ?1 AND port = ?2 AND method = ?3 AND route = ?4",
+                        params![host, port, method, route, flow_id, now],
+                    )
+                    .map_err(db_err)?;
+                }
+                due
+            }
+        };
+        tx.commit().map_err(db_err)?;
+        Ok(newly)
+    }
+
+    /// Take up to `limit` queued endpoints, oldest first, and mark them
+    /// `running` under `job_id` (set later with [`Self::set_miner_job`]).
+    pub fn take_miner_endpoints(&mut self, limit: usize) -> Result<Vec<MinerEndpoint>, Error> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let rows = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT host, port, method, route, flow_id, state, queued_ms, mined_ms, job_id
+                     FROM miner_endpoints WHERE state = 'queued'
+                     ORDER BY queued_ms, host, route LIMIT ?1",
+                )
+                .map_err(db_err)?;
+            stmt.query_map(params![limit.max(1) as i64], endpoint_row)
+                .map_err(db_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_err)?
+        };
+        for e in &rows {
+            tx.execute(
+                "UPDATE miner_endpoints SET state = 'running'
+                 WHERE host = ?1 AND port = ?2 AND method = ?3 AND route = ?4",
+                params![e.host, e.port, e.method, e.route],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|mut e| {
+                e.state = "running".into();
+                e
+            })
+            .collect())
+    }
+
+    /// Set the state (and job) of endpoints taken.
+    pub fn finish_miner_endpoints(
+        &mut self,
+        endpoints: &[MinerEndpoint],
+        state: &str,
+        job_id: Option<i64>,
+    ) -> Result<(), Error> {
+        let now = now_ms();
+        let tx = self.conn.transaction().map_err(db_err)?;
+        for e in endpoints {
+            tx.execute(
+                "UPDATE miner_endpoints SET state = ?5, job_id = coalesce(?6, job_id),
+                   mined_ms = CASE WHEN ?5 IN ('queued', 'running') THEN mined_ms ELSE ?7 END
+                 WHERE host = ?1 AND port = ?2 AND method = ?3 AND route = ?4",
+                params![e.host, e.port, e.method, e.route, state, job_id, now],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Put endpoints left `running` (the daemon stopped) back in the queue.
+    pub fn requeue_running_miner_endpoints(&mut self) -> Result<usize, Error> {
+        self.conn
+            .execute(
+                "UPDATE miner_endpoints SET state = 'queued' WHERE state = 'running'",
+                [],
+            )
+            .map_err(db_err)
+    }
+
+    /// Empty the queue (endpoints waiting only).
+    pub fn clear_miner_queue(&mut self) -> Result<usize, Error> {
+        self.conn
+            .execute("DELETE FROM miner_endpoints WHERE state = 'queued'", [])
+            .map_err(db_err)
+    }
+
     /// Count `words` (kind, name) as seen once more on `host`. Returns how
     /// many were new.
     pub fn record_miner_words(
@@ -254,7 +437,59 @@ impl Store {
     }
 }
 
+fn endpoint_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MinerEndpoint> {
+    Ok(MinerEndpoint {
+        host: r.get(0)?,
+        port: r.get(1)?,
+        method: r.get(2)?,
+        route: r.get(3)?,
+        flow_id: r.get(4)?,
+        state: r.get(5)?,
+        queued_ms: r.get(6)?,
+        mined_ms: r.get(7)?,
+        job_id: r.get(8)?,
+    })
+}
+
 impl FlowReader {
+    /// The automatic miner's endpoints: those in `state` (every state when
+    /// `None`), waiting ones oldest first, others newest first.
+    pub fn miner_endpoints(
+        &self,
+        state: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<MinerEndpoint>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT host, port, method, route, flow_id, state, queued_ms, mined_ms, job_id
+                 FROM miner_endpoints WHERE (?1 IS NULL OR state = ?1)
+                 ORDER BY state <> 'running', state <> 'queued',
+                          CASE WHEN state = 'queued' THEN queued_ms ELSE -coalesce(mined_ms, 0) END,
+                          host, route
+                 LIMIT ?2",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(
+                params![state, limit.clamp(1, MINER_INPUTS_PAGE) as i64],
+                endpoint_row,
+            )
+            .map_err(db_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+    }
+
+    /// Endpoints waiting in the queue.
+    pub fn miner_queue_len(&self) -> Result<i64, Error> {
+        self.conn
+            .query_row(
+                "SELECT count(*) FROM miner_endpoints WHERE state = 'queued'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
+    }
+
     /// Found inputs, by host, path, location and name.
     pub fn miner_inputs(&self, q: &MinerInputQuery<'_>) -> Result<Vec<MinerInput>, Error> {
         let limit = q.limit.clamp(1, MINER_INPUTS_PAGE) as i64;
@@ -497,5 +732,65 @@ mod tests {
             })
             .unwrap();
         assert!(none.is_empty(), "a path prefix matches whole segments only");
+    }
+
+    #[test]
+    fn the_queue_takes_new_endpoints_once_and_requeues_after_the_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        assert!(
+            s.queue_miner_endpoint("Shop.Test", 443, "GET", "/a", 1, 0)
+                .unwrap()
+        );
+        // Seen again while queued: the newer flow, not queued twice.
+        assert!(
+            !s.queue_miner_endpoint("shop.test", 443, "GET", "/a", 5, 0)
+                .unwrap()
+        );
+        assert!(
+            s.queue_miner_endpoint("shop.test", 443, "GET", "/b", 2, 0)
+                .unwrap()
+        );
+        let r = s.flow_reader().unwrap();
+        assert_eq!(r.miner_queue_len().unwrap(), 2);
+        drop(r);
+        let taken = s.take_miner_endpoints(1).unwrap();
+        assert_eq!(
+            (
+                taken[0].route.as_str(),
+                taken[0].flow_id,
+                taken[0].state.as_str()
+            ),
+            ("/a", 5, "running")
+        );
+        // Running: not queued again.
+        assert!(
+            !s.queue_miner_endpoint("shop.test", 443, "GET", "/a", 9, i64::MAX)
+                .unwrap()
+        );
+        s.finish_miner_endpoints(&taken, "done", Some(7)).unwrap();
+        // Mined recently: not queued again until the interval passed.
+        assert!(
+            !s.queue_miner_endpoint("shop.test", 443, "GET", "/a", 9, 0)
+                .unwrap()
+        );
+        assert!(
+            s.queue_miner_endpoint("shop.test", 443, "GET", "/a", 9, i64::MAX)
+                .unwrap()
+        );
+        // A stopped daemon's running rows go back to the queue.
+        let taken = s.take_miner_endpoints(10).unwrap();
+        assert_eq!(taken.len(), 2);
+        assert_eq!(s.requeue_running_miner_endpoints().unwrap(), 2);
+        let r = s.flow_reader().unwrap();
+        let all = r.miner_endpoints(None, 100).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|e| e.state == "queued"), "{all:?}");
+        assert_eq!(
+            all.iter().find(|e| e.route == "/a").unwrap().job_id,
+            Some(7)
+        );
+        drop(r);
+        assert_eq!(s.clear_miner_queue().unwrap(), 2);
     }
 }

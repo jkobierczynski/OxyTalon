@@ -1483,6 +1483,10 @@ async fn an_agent_mines_hidden_inputs_under_supervision() {
             assert!(bad.to_string().contains("target"), "{bad}");
             let words = m.ok("miner_words_list", json!({ "kind": "header" }));
             assert!(words["words"].as_array().unwrap().is_empty(), "{words}");
+            let auto = m.ok("miner_auto_show", json!({}));
+            assert_eq!(auto["enabled"], false, "{auto}");
+            assert_eq!(auto["methods"], json!(["GET"]), "{auto}");
+            assert!(auto["endpoints"].as_array().unwrap().is_empty(), "{auto}");
             let mut go = args.clone();
             go["wait_s"] = json!(30);
             let id = m.request(

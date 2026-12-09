@@ -1572,6 +1572,56 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn get_miner_auto(
+        &self,
+        _req: Request<pb::GetMinerAutoRequest>,
+    ) -> Result<Response<pb::MinerAutoStatus>, Status> {
+        let st = blocking(&self.engine, |e| e.miner_auto_status()).await?;
+        Ok(Response::new(convert::miner_auto_status_to_pb(st)))
+    }
+
+    async fn set_miner_auto(
+        &self,
+        req: Request<pb::MinerAutoSettings>,
+    ) -> Result<Response<pb::MinerAutoStatus>, Status> {
+        let actor = self.actor(&req);
+        let settings = convert::miner_auto_from_pb(req.into_inner()).map_err(to_status)?;
+        let st = blocking(&self.engine, move |e| e.set_miner_auto(&actor, settings)).await?;
+        Ok(Response::new(convert::miner_auto_status_to_pb(st)))
+    }
+
+    async fn list_miner_queue(
+        &self,
+        req: Request<pb::ListMinerQueueRequest>,
+    ) -> Result<Response<pb::ListMinerQueueReply>, Status> {
+        let r = req.into_inner();
+        let rows = blocking(&self.engine, move |e| {
+            let state = r.state.trim().to_ascii_lowercase();
+            e.miner_endpoints(
+                (!state.is_empty()).then_some(state.as_str()),
+                if r.limit == 0 { 1000 } else { r.limit as usize },
+            )
+        })
+        .await?;
+        Ok(Response::new(pb::ListMinerQueueReply {
+            endpoints: rows
+                .into_iter()
+                .map(convert::miner_endpoint_to_pb)
+                .collect(),
+        }))
+    }
+
+    async fn clear_miner_queue(
+        &self,
+        req: Request<pb::ClearMinerQueueRequest>,
+    ) -> Result<Response<pb::ClearMinerQueueReply>, Status> {
+        let actor = self.actor(&req);
+        let removed = blocking(&self.engine, move |e| e.clear_miner_queue(&actor)).await?;
+        Ok(Response::new(pb::ClearMinerQueueReply {
+            removed: removed as u64,
+        }))
+    }
+
     async fn start_discovery(
         &self,
         req: Request<pb::StartDiscoveryRequest>,

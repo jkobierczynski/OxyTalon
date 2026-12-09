@@ -209,5 +209,64 @@ async fn mine_from_the_cli() {
     assert_eq!(code, 0, "{v}");
     assert!(v.to_string().contains("Hidden parameter"), "{v}");
 
+    // The automatic miner: off by default, switched on with settings.
+    let cli = |args: &'static [&'static str]| {
+        let pp = p.clone();
+        blocking(move || oxy(&pp, args))
+    };
+    let (code, v) = cli(&["mine", "auto", "show"]).await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["settings"]["enabled"], false, "{v}");
+    assert_eq!(v["data"]["settings"]["methods"][0], "GET", "{v}");
+    let (code, v) = cli(&[
+        "mine",
+        "auto",
+        "on",
+        "--rate",
+        "20",
+        "--daily-cap",
+        "900",
+        "--methods",
+        "get,head",
+        "--locations",
+        "query,header",
+    ])
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let s = &v["data"]["settings"];
+    assert_eq!(s["enabled"], true, "{v}");
+    assert_eq!(s["rate_per_s"], 20.0, "{v}");
+    assert_eq!(s["daily_cap"], 900, "{v}");
+    assert_eq!(s["methods"], serde_json::json!(["GET", "HEAD"]), "{v}");
+    assert_eq!(
+        s["locations"],
+        serde_json::json!(["query", "header"]),
+        "{v}"
+    );
+    let (code, _) = cli(&["mine", "auto", "set", "--methods", "connect"]).await;
+    assert_ne!(code, 0, "CONNECT is refused");
+    let (code, v) = cli(&["mine", "auto", "set", "--locations", "all"]).await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        v["data"]["settings"]["enabled"], true,
+        "set keeps it on: {v}"
+    );
+    assert_eq!(
+        v["data"]["settings"]["locations"],
+        serde_json::json!([]),
+        "{v}"
+    );
+    let (code, v) = cli(&["mine", "queue"]).await;
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = cli(&["mine", "queue", "--clear"]).await;
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = cli(&["mine", "auto", "off"]).await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["settings"]["enabled"], false, "{v}");
+    assert_eq!(
+        v["data"]["settings"]["daily_cap"], 900,
+        "off keeps the settings: {v}"
+    );
+
     server.abort();
 }

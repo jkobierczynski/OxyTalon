@@ -1609,6 +1609,92 @@ pub fn miner_word_to_pb(w: oxytalon_core::mine::MinerWord) -> pb::MinerWord {
     }
 }
 
+pub fn miner_auto_to_pb(s: oxytalon_core::mine_auto::MinerAuto) -> pb::MinerAutoSettings {
+    pb::MinerAutoSettings {
+        enabled: s.enabled,
+        rate_per_s: s.rate,
+        per_endpoint: s.per_endpoint as u64,
+        daily_cap: s.daily_cap,
+        remine_days: s.remine_days,
+        methods: s.methods,
+        locations: s.locations.iter().map(|l| l.as_str().to_string()).collect(),
+        seclists: s
+            .seclists
+            .map(|z| z.as_str().to_string())
+            .unwrap_or_default(),
+    }
+}
+
+/// Zero and empty fields take the defaults; the engine checks the rest.
+pub fn miner_auto_from_pb(
+    r: pb::MinerAutoSettings,
+) -> Result<oxytalon_core::mine_auto::MinerAuto, Error> {
+    let d = oxytalon_core::mine_auto::MinerAuto::default();
+    let locations = r
+        .locations
+        .iter()
+        .map(|l| {
+            oxytalon_core::mine::LocationKind::parse(l).ok_or_else(|| {
+                Error::invalid(format!(
+                    "unknown place {l:?}: query, form, json, header or cookie"
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(oxytalon_core::mine_auto::MinerAuto {
+        enabled: r.enabled,
+        rate: if r.rate_per_s == 0.0 {
+            d.rate
+        } else {
+            r.rate_per_s
+        },
+        per_endpoint: if r.per_endpoint == 0 {
+            d.per_endpoint
+        } else {
+            usize::try_from(r.per_endpoint).unwrap_or(usize::MAX)
+        },
+        daily_cap: if r.daily_cap == 0 {
+            d.daily_cap
+        } else {
+            r.daily_cap
+        },
+        remine_days: r.remine_days,
+        methods: if r.methods.is_empty() {
+            d.methods
+        } else {
+            r.methods
+        },
+        locations,
+        seclists: seclists_size_from_pb(&r.seclists)?,
+    })
+}
+
+pub fn miner_auto_status_to_pb(
+    s: oxytalon_core::mine_auto::MinerAutoStatus,
+) -> pb::MinerAutoStatus {
+    pb::MinerAutoStatus {
+        settings: Some(miner_auto_to_pb(s.settings)),
+        queued: s.queued,
+        used_today: s.used_today,
+        job_id: s.job_id,
+        idle: s.idle.unwrap_or_default(),
+    }
+}
+
+pub fn miner_endpoint_to_pb(e: oxytalon_core::mine_auto::MinerEndpoint) -> pb::MinerEndpoint {
+    pb::MinerEndpoint {
+        host: e.host,
+        port: u32::from(e.port),
+        method: e.method,
+        route: e.route,
+        flow_id: e.flow_id,
+        state: e.state,
+        queued_ms: e.queued_ms,
+        mined_ms: e.mined_ms,
+        job_id: e.job_id,
+    }
+}
+
 /// `""` is none; else small, medium or large.
 pub fn seclists_size_from_pb(s: &str) -> Result<Option<oxytalon_core::wordlists::Size>, Error> {
     if s.trim().is_empty() {

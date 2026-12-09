@@ -125,6 +125,7 @@ mcp_servers:
 <tr><td><code>mine_start</code></td><td><strong>send</strong></td><td>Param Miner (kind param_mine): find the hidden query, form, JSON, header and cookie inputs of endpoints, by batches of names with random values, bisection and confirmation; names given, learned from traffic, SecLists and built-in</td></tr>
 <tr><td><code>miner_inputs_list</code></td><td>read</td><td>The attack-surface inventory: every input Param Miner found, per endpoint, with the signal that showed it and its flow</td></tr>
 <tr><td><code>miner_words_list</code></td><td>read</td><td>Parameter, header and cookie names learned from the engagement's proxied traffic, per host, most often seen first</td></tr>
+<tr><td><code>miner_auto_show</code></td><td>read</td><td>The automatic miner (switched on by a person only): settings, endpoints waiting, today's requests, the job mining now, and its queue</td></tr>
 <tr><td><code>sequencer_capture</code></td><td><strong>send</strong></td><td>Sequencer: send one request many times (samples, default 200) and collect the token each response issues, to test how random session ids, password-reset tokens, CSRF tokens and the like are</td></tr>
 <tr><td><code>sequencer_analyze</code></td><td>read</td><td>Analyse tokens for randomness, in the manner of Burp Sequencer: per character position (distinct values, entropy, chi-square), per bit (monobit, transitions between consecutive samples,…</td></tr>
 <tr><th colspan="3">Sessions</th></tr>

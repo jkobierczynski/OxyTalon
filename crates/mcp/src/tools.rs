@@ -2772,6 +2772,7 @@ mod tests {
             "wordlists_show",
             "miner_inputs_list",
             "miner_words_list",
+            "miner_auto_show",
             "flows_query",
             "sitemap",
             "flow_get",
