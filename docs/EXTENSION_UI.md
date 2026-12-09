@@ -1,0 +1,96 @@
+# Extension views
+
+An extension runs inside the daemon, and the daemon may be on another machine than your screen, so an extension never draws anything itself. It describes each view as data, a tree of widgets in JSON. The desktop app draws that tree with its own egui widgets. The CLI and MCP print it as text. Every client shows the same thing, and an agent can read the view a person sees.
+
+![An extension's tool view in the desktop app](screenshots/desktop/extension-view.png)
+
+## Declaring views
+
+The manifest gets `ui` in `provides`, and one `[[view]]` table per view:
+
+```toml
+provides = ["command", "ui"]
+
+[[command]]
+name = "decode"
+risk = "read"
+
+[[view]]
+name = "editor"          # lowercase letters, digits, '-'
+title = "JWT"            # the tab's title, at most 60 characters
+kind = "tool"            # a tab of its own in the main tab bar
+description = "Decode and edit JSON Web Tokens"
+
+[[view]]
+name = "token"
+title = "JWT"
+kind = "message"         # a tab on the flow detail, next to the request and response
+when = "head:Authorization*"   # optional flow query; without it, every flow
+```
+
+A tool view is listed in the module registry as `ext:<extension>/<view>` (`oxytalon modules show ext:<id>`), and the desktop shows it as a tab after the built-in tabs while the extension is loaded. A message view shows as a tab on the History flow detail when its `when` matches the flow. The query is checked when the extension is installed.
+
+## Rendering
+
+The component exports `oxytalon:extension/ui@0.1.0`:
+
+```wit
+interface ui {
+  render: func(view: string, context: string) -> result<string, string>;
+}
+```
+
+`context` is JSON:
+
+| Key | Holds |
+| --- | --- |
+| `ui` | The vocabulary version, `0.1`. |
+| `view` | The view's name. |
+| `form` | The current values of the view's inputs, by id. |
+| `result` | After a button: `{"command", "ok", "output"}`, or `{"command", "ok": false, "error"}`. |
+| `flow` | For a message view: `id`, `method`, `url`, `status`, `request` and `response` (`head`, `body` decoded and cut at 256 KiB, `body_cut`). |
+
+`render` returns the tree as JSON text. The host checks it before any client sees it. It refuses an unknown node type or field, a button for a command the manifest does not declare, an input id used twice, more than 2000 nodes, nesting deeper than 12 levels, more than 1000 rows in a table or key-value list, and text longer than 256 KiB in one node. A refused tree is an error shown in the view's place and written to the extension's log.
+
+A render is a read. It can log and read the extension's storage, but it cannot send, and it is not audited. Agents may render views.
+
+## Widgets
+
+Every node has a `type`. Fields not marked optional are required, except an input's `label` and `value`, which default to empty.
+
+| `type` | Fields | Shows |
+| --- | --- | --- |
+| `heading` | `text` | A heading. |
+| `text` | `text`, `style` (optional: `normal`, `muted`, `strong`, `error`) | A line of text. |
+| `kv` | `rows`: `[[key, value], ...]` | A key-value list. |
+| `table` | `columns`: `[...]`, `rows`: `[[...], ...]` | A table. Every row has one cell per column; at most 32 columns. |
+| `code` | `text` | Monospace text you can select but not edit. |
+| `separator` | | A line. |
+| `progress` | `value` (0 to 1), `label` (optional) | A progress bar. |
+| `input` | `id`, `label`, `value`, `multiline` (optional) | A text field. |
+| `editor` | `id`, `label`, `value` | An editable monospace message: a token, a request, a document. |
+| `number` | `id`, `label`, `value` | A number field. |
+| `choice` | `id`, `label`, `options`, `value` | One of `options` (1 to 100). |
+| `checkbox` | `id`, `label`, `value` | A checkbox. |
+| `button` | `label`, `command`, `params` (optional object) | Runs one of the extension's commands. |
+| `row` | `children` | Children side by side, wrapping. |
+| `column` | `children` | Children one under another. |
+| `group` | `title`, `children` | A titled box. |
+| `tabs` | `tabs`: `[{"title", "children"}, ...]` | Tabs (1 to 32). |
+
+Input ids are 1 to 40 letters, digits, `-` and `_`.
+
+## Buttons
+
+A button runs the named command through the normal command path (`RunExtensionCommand`). The params are the button's `params` plus the current form values under `form`, so `params` may not use the key `form`. The run is audited as `extension.command`, and an agent's run follows the approval policy for the command's risk. The view is then rendered again with the command's result in `context.result`. The tree is the view's whole state: to keep what a person typed, put the `form` values from the context back into the inputs' `value`.
+
+## Clients
+
+- Desktop: tool views are tabs, and message views are tabs on the History flow detail, with **Refresh** and the last command's outcome above the tree. Start on a tool view with `oxytalon-desktop --view ext:<id>/<view>`.
+- CLI: `oxytalon ext view ID VIEW [--flow N] [--form JSON] [--result JSON]` prints the tree as text, or the tree, form and text as JSON when stdout is not a terminal. `oxytalon ext flow-views FLOW` lists the message views for a flow.
+- MCP: `extension_view` (read-only) returns the text and the form values. `extensions_list` lists each extension's views.
+- API: `RenderExtensionView` and `ExtensionViewsForFlow`. `ExtensionInfo.views` lists the views.
+
+## Not offered
+
+There is no free drawing, HTML, JavaScript, custom fonts or webview. Any of these would put untrusted code or markup in the GUI process.

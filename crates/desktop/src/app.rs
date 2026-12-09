@@ -28,6 +28,7 @@ mod compare;
 mod crawl;
 pub mod decoder;
 mod discover;
+pub mod ext_views;
 mod extensions;
 mod findings;
 pub mod fuzzer;
@@ -71,6 +72,8 @@ pub enum View {
     Logger,
     Organizer,
     Workflows,
+    /// An extension's tool view (which one: `ExtViews::current`).
+    Extension,
 }
 
 impl View {
@@ -500,6 +503,7 @@ pub struct App {
     logger: logger::LoggerUi,
     workflows: workflows::WorkflowsUi,
     extensions: extensions::ExtensionsUi,
+    ext_views: ext_views::ExtViews,
     /// What the daemon offers: tabs and context actions.
     modules: crate::modules::Modules,
     org: organizer::OrganizerUi,
@@ -612,6 +616,7 @@ impl App {
             logger: logger::LoggerUi::default(),
             workflows: workflows::WorkflowsUi::default(),
             extensions: extensions::ExtensionsUi::default(),
+            ext_views: ext_views::ExtViews::default(),
             modules: crate::modules::Modules::default(),
             org: organizer::OrganizerUi::default(),
         };
@@ -726,6 +731,7 @@ impl App {
         self.workflows_reset();
         self.extensions_reset();
         self.modules.reset();
+        self.ext_views.reset();
         self.replay_profile.clear();
     }
 
@@ -894,6 +900,11 @@ impl App {
                     if f.original_request.is_none() && f.original_response.is_none() {
                         self.detail_req.original = false;
                         self.detail_resp.original = false;
+                    }
+                    if self.ext_may_have_flow_views()
+                        && self.ext_views.flow_views.as_ref().map(|(i, _)| *i) != Some(f.id)
+                    {
+                        self.backend.ext_flow_views(f.id);
                     }
                     self.detail = Some(*f);
                     self.detail_key = None;
@@ -1172,6 +1183,8 @@ impl App {
             Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
             Reply::Extensions(l) => self.extensions.set(l),
             Reply::ExtensionCommand(r) => self.extensions.set_run(r),
+            Reply::ExtView(r) => self.ext_views.on_reply(*r),
+            Reply::ExtFlowViews(id, v) => self.ext_views.flow_views = Some((id, v)),
             Reply::ExtensionLog(id, lines) => self.extensions.set_log(id, lines),
             Reply::Modules(m) => {
                 self.modules.set(m);
@@ -1228,6 +1241,7 @@ impl App {
         if op == "GetModules" {
             // An older daemon without the registry: show everything.
             self.modules.reset();
+            self.ext_views.reset();
             return;
         }
         if self.collab_error(op, &err) {
@@ -1672,7 +1686,8 @@ impl App {
             | View::Discovery
             | View::Logger
             | View::Organizer
-            | View::Workflows => {}
+            | View::Workflows
+            | View::Extension => {}
         }
     }
 
@@ -1729,6 +1744,19 @@ impl App {
         ui.heading(RichText::new("OxyTalon").strong());
         ui.separator();
         for tab in self.modules.tabs() {
+            if tab.id.starts_with("ext:") {
+                let on = self.view == View::Extension
+                    && self.ext_views.current.as_deref() == Some(tab.id.as_str());
+                if ui
+                    .selectable_label(on, RichText::new(&tab.title).italics())
+                    .on_hover_text(format!("{} (extension view)", tab.hint))
+                    .clicked()
+                {
+                    self.view = View::Extension;
+                    self.ext_views.current = Some(tab.id.clone());
+                }
+                continue;
+            }
             let Some(view) = View::parse(&tab.id) else {
                 continue;
             };
@@ -2830,6 +2858,9 @@ impl App {
             self.scope_actions(ui, &f.host, port);
         }
 
+        if self.ext_flow_tabs(ui, f.id) {
+            return;
+        }
         // Request | Response, side by side, each with its own view.
         ui.columns(2, |columns| {
             let mut nav = None;
@@ -4507,6 +4538,7 @@ impl eframe::App for App {
             View::Logger => self.logger_view(ui),
             View::Organizer => self.organizer_view(ui),
             View::Workflows => self.workflows_view(ui),
+            View::Extension => self.ext_tool_view(ui),
         });
         self.decoder_pickup();
         self.active_dialog(&ctx);

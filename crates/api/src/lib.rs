@@ -2168,6 +2168,7 @@ impl OxyTalon for Service {
                 hook: None,
                 rules: Vec::new(),
                 hook_suspended: None,
+                views: Vec::new(),
                 loaded: false,
                 fault: None,
                 stored: x,
@@ -2226,6 +2227,60 @@ impl OxyTalon for Service {
             Outcome::ExtensionCommand(x) => Ok(Response::new(convert::command_run_to_pb(*x))),
             o => Err(unexpected(o)),
         }
+    }
+
+    async fn render_extension_view(
+        &self,
+        req: Request<pb::RenderExtensionViewRequest>,
+    ) -> Result<Response<pb::RenderExtensionViewReply>, Status> {
+        let r = req.into_inner();
+        let json_obj =
+            |what: &str, s: &str| -> Result<serde_json::Map<String, serde_json::Value>, Status> {
+                if s.trim().is_empty() {
+                    return Ok(Default::default());
+                }
+                match serde_json::from_str(s) {
+                    Ok(serde_json::Value::Object(m)) => Ok(m),
+                    _ => Err(Status::invalid_argument(format!("{what} is a JSON object"))),
+                }
+            };
+        let form = json_obj("form_json", &r.form_json)?;
+        let result = if r.result_json.trim().is_empty() {
+            None
+        } else {
+            Some(
+                serde_json::from_str(&r.result_json)
+                    .map_err(|e| Status::invalid_argument(format!("result_json: {e}")))?,
+            )
+        };
+        let vr = oxytalon_core::ext_views::ViewRequest {
+            extension: r.id,
+            view: r.view,
+            flow: (r.flow_id != 0).then_some(r.flow_id),
+            form,
+            result,
+        };
+        let out = blocking(&self.engine, move |e| e.render_extension_view(&vr)).await?;
+        Ok(Response::new(convert::rendered_view_to_pb(out)))
+    }
+
+    async fn extension_views_for_flow(
+        &self,
+        req: Request<pb::ExtensionViewsForFlowRequest>,
+    ) -> Result<Response<pb::ExtensionViewsForFlowReply>, Status> {
+        let id = req.into_inner().flow_id;
+        let list = blocking(&self.engine, move |e| e.extension_views_for_flow(id)).await?;
+        Ok(Response::new(pb::ExtensionViewsForFlowReply {
+            views: list
+                .into_iter()
+                .map(|v| pb::FlowExtensionView {
+                    extension: v.extension,
+                    view: v.view,
+                    title: v.title,
+                    description: v.description,
+                })
+                .collect(),
+        }))
     }
 
     async fn get_module_loadable(

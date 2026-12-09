@@ -37,6 +37,13 @@ service OxyTalon {
   // follow the approval policy (send costs max_sends). Audited
   // extension.command.
   rpc RunExtensionCommand(RunExtensionCommandRequest) returns (ExtensionCommandReply);
+  // Render a view of a loaded extension: a widget tree (JSON) the clients
+  // draw, checked against the fixed vocabulary of oxytalon_ext::ui. A
+  // read: not audited. Its buttons run commands through
+  // RunExtensionCommand.
+  rpc RenderExtensionView(RenderExtensionViewRequest) returns (RenderExtensionViewReply);
+  // The message views of loaded extensions that apply to a flow.
+  rpc ExtensionViewsForFlow(ExtensionViewsForFlowRequest) returns (ExtensionViewsForFlowReply);
   // Ask the daemon to exit. Admin only.
   rpc Shutdown(ShutdownRequest) returns (ShutdownReply);
 
@@ -1420,6 +1427,52 @@ message ExtensionInfo {
   ExtensionHookInfo hook = 17;
   // Its active-scanner rules ([[rule]] tables).
   repeated ExtensionRuleInfo rules = 18;
+  // Its views ([[view]] tables).
+  repeated ExtensionViewInfo views = 19;
+}
+// An extension's view: a tab of its own (kind tool) or a tab on flows
+// (kind message, where `when` matches).
+message ExtensionViewInfo {
+  string name = 1;
+  string title = 2;
+  // tool or message.
+  string kind = 3;
+  string description = 4;
+  // A flow query (message views); empty for every flow.
+  string when = 5;
+  // ext:<extension>/<name>: the registry's view id (tool views).
+  string view_id = 6;
+}
+message RenderExtensionViewRequest {
+  string id = 1;
+  string view = 2;
+  // The flow a message view is shown on (0: none).
+  int64 flow_id = 3;
+  // The current form values, a JSON object (empty: {}).
+  string form_json = 4;
+  // The result of the command a button ran, JSON (empty: none):
+  // {"command", "ok", "output" | "error"}.
+  string result_json = 5;
+}
+message RenderExtensionViewReply {
+  string extension = 1;
+  string view = 2;
+  string title = 3;
+  string kind = 4;
+  // The checked widget tree, JSON.
+  string tree_json = 5;
+  // The tree as plain text.
+  string text = 6;
+  // The tree's inputs with their values, a JSON object.
+  string form_json = 7;
+}
+message ExtensionViewsForFlowRequest { int64 flow_id = 1; }
+message ExtensionViewsForFlowReply { repeated FlowExtensionView views = 1; }
+message FlowExtensionView {
+  string extension = 1;
+  string view = 2;
+  string title = 3;
+  string description = 4;
 }
 // An extension's active rule. It runs in active scans like a built-in rule,
 // switched by the policy under `rule_id`.

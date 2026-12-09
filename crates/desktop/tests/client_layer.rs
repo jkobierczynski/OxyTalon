@@ -1506,4 +1506,81 @@ fn extensions_through_the_client_layer() {
 
     h.backend.uninstall_extension("loud".into(), true);
     assert_eq!(list(&mut h, "removed").len(), 1);
+
+    // A view (M5): rendered, then a button's command and the render
+    // again with its result, as the app does.
+    use oxytalon_desktop::app::ext_views::{ExtViews, key};
+    let view_bundle = dir.path().join("views");
+    std::fs::create_dir(&view_bundle).unwrap();
+    std::fs::write(
+        view_bundle.join("oxytalon-extension.toml"),
+        oxytalon_ext::samples::view_manifest("echo", None),
+    )
+    .unwrap();
+    std::fs::write(
+        view_bundle.join("echo.wat"),
+        oxytalon_ext::samples::view_sample(),
+    )
+    .unwrap();
+    h.backend.install_extension(view_bundle, true);
+    let l = list(&mut h, "view extension installed");
+    let x = l.iter().find(|x| x.id == "echo").unwrap();
+    assert_eq!(x.views.len(), 3);
+    assert_eq!(x.views[0].view_id, "ext:echo/main");
+    h.backend.set_extension_enabled("echo".into(), true);
+    list(&mut h, "view extension enabled");
+    let req = pb::RenderExtensionViewRequest {
+        id: "echo".into(),
+        view: "main".into(),
+        ..Default::default()
+    };
+    let k = key("echo", "main", None);
+    let mut views = ExtViews::default();
+    h.backend.render_ext_view(k.clone(), req.clone(), None);
+    let r = h.wait("view rendered", |_, m| match m {
+        Msg::Reply(Reply::ExtView(r)) => Some(r.clone()),
+        _ => None,
+    });
+    views.on_reply(*r);
+    let st = &views.states[&k];
+    assert_eq!(st.title, "Echo");
+    assert!(st.tree.is_some() && st.error.is_none());
+    assert_eq!(st.form["q"], "hi");
+
+    let params = serde_json::json!({"form": {"q": "typed"}}).to_string();
+    h.backend
+        .render_ext_view(k.clone(), req.clone(), Some(("echo".into(), params)));
+    let r = h.wait("button ran", |_, m| match m {
+        Msg::Reply(Reply::ExtView(r)) => Some(r.clone()),
+        _ => None,
+    });
+    assert!(r.ran.as_ref().is_some_and(|x| x.error.is_empty()));
+    let rendered = r.rendered.clone().unwrap();
+    assert!(rendered.text.contains("typed"), "{}", rendered.text);
+    views.on_reply(*r);
+    assert_eq!(views.states[&k].last_run, Some((true, "echo ran".into())));
+
+    // A view outside the vocabulary shows its error in place.
+    let broken = key("echo", "broken", None);
+    h.backend.render_ext_view(
+        broken.clone(),
+        pb::RenderExtensionViewRequest {
+            view: "broken".into(),
+            ..req
+        },
+        None,
+    );
+    let r = h.wait("broken view", |_, m| match m {
+        Msg::Reply(Reply::ExtView(r)) => Some(r.clone()),
+        _ => None,
+    });
+    views.on_reply(*r);
+    assert!(
+        views.states[&broken]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("does not declare")),
+        "{:?}",
+        views.states[&broken].error
+    );
 }

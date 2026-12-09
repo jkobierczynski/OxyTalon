@@ -154,6 +154,17 @@ impl Modules {
                     .filter(|m| m.enabled)
                     .flat_map(|m| m.views.iter())
                     .filter_map(|v| {
+                        if v.id.starts_with("ext:") {
+                            // An extension's tool view: the daemon's title.
+                            return Some((
+                                v.order,
+                                Tab {
+                                    id: v.id.clone(),
+                                    title: v.title.clone(),
+                                    hint: v.hint.clone(),
+                                },
+                            ));
+                        }
                         known(&v.id).map(|(id, title, hint)| {
                             (
                                 v.order,
@@ -238,6 +249,16 @@ mod tests {
         // Unknown views are ignored, disabled modules' views hidden, and
         // the app's own titles kept.
         assert_eq!(ids, vec!["history", "comparer"]);
+        // Extension views get a tab with the daemon's title, after the
+        // built-ins; an unloaded extension's do not.
+        let mut with_ext = m.list().to_vec();
+        with_ext.push(module("ext:jwt", true, &[("ext:jwt/editor", 10_000)], &[]));
+        with_ext.push(module("ext:off", false, &[("ext:off/x", 10_001)], &[]));
+        m.set(with_ext);
+        let ids: Vec<String> = m.tabs().into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec!["history", "comparer", "ext:jwt/editor"]);
+        assert_eq!(m.tabs()[2].title, "daemon ext:jwt/editor");
+        m.set(m.list()[..4].to_vec());
         assert_eq!(m.tabs()[1].title, "Comparer");
         assert!(!m.shows("crawler") && !m.shows("logger"));
         assert!(m.has_action("compare.send_to"));

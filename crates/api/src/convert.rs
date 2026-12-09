@@ -2416,6 +2416,32 @@ pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::Exten
                 cwe: r.cwe,
             })
             .collect(),
+        views: x
+            .views
+            .into_iter()
+            .map(|v| pb::ExtensionViewInfo {
+                view_id: oxytalon_core::ext_views::view_id(&x.stored.id, &v.name),
+                name: v.name,
+                title: v.title,
+                kind: v.kind.as_str().into(),
+                description: v.description,
+                when: v.when.unwrap_or_default(),
+            })
+            .collect(),
+    }
+}
+
+pub fn rendered_view_to_pb(
+    r: oxytalon_core::ext_views::RenderedView,
+) -> pb::RenderExtensionViewReply {
+    pb::RenderExtensionViewReply {
+        extension: r.extension,
+        view: r.view,
+        title: r.title,
+        kind: r.kind.as_str().into(),
+        tree_json: serde_json::to_string(&r.tree).unwrap_or_default(),
+        text: r.text,
+        form_json: serde_json::Value::Object(r.form).to_string(),
     }
 }
 

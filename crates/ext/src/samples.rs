@@ -413,3 +413,119 @@ pub fn rule_manifest(id: &str) -> String {
         manifest(id, &["active-rule"], &["probe"])
     )
 }
+
+/// The part of [`view_sample`]'s tree before the context.
+pub const VIEW_PREFIX: &str = r#"{"type":"column","children":[{"type":"heading","text":"Echo"},{"type":"input","id":"q","label":"Query","value":"hi"},{"type":"button","label":"Run","command":"echo","params":{"ctx":"#;
+const VIEW_SUFFIX: &str = "}}]}";
+const VIEW_BROKEN: &str = r#"{"type":"button","label":"Remove","command":"rm"}"#;
+
+fn wat_bytes(s: &str) -> String {
+    s.bytes().map(|b| format!("\\{b:02x}")).collect()
+}
+
+/// An extension with views and one command. `render` returns a column with
+/// a heading, an input `q` and a button that runs `echo` with the render
+/// context under `ctx` (so a test reads back what the host passed); the
+/// view named `broken` (any 6-byte name) returns a button for a command the
+/// manifest does not declare. The command `echo` returns its params.
+pub fn view_sample() -> String {
+    let alloc = ALLOC.replace(
+        r#"(memory (export "memory") 1)"#,
+        r#"(memory (export "memory") 64)"#,
+    );
+    let (p, s, b) = (VIEW_PREFIX.len(), VIEW_SUFFIX.len(), VIEW_BROKEN.len());
+    const OUT: usize = 2 << 20;
+    format!(
+        r#"(component
+  (core module $m
+    {alloc}
+    (data (i32.const 0) "{prefix}")
+    (data (i32.const 512) "{suffix}")
+    (data (i32.const 640) "{broken}")
+    (func (export "render") (param $vp i32) (param $vl i32) (param $cp i32) (param $cl i32) (result i32)
+      (if (i32.eq (local.get $vl) (i32.const 6))
+        (then
+          (i32.store (i32.const 768) (i32.const 0))
+          (i32.store (i32.const 772) (i32.const 640))
+          (i32.store (i32.const 776) (i32.const {b}))
+          (return (i32.const 768))))
+      (memory.copy (i32.const {OUT}) (i32.const 0) (i32.const {p}))
+      (memory.copy (i32.const {out_p}) (local.get $cp) (local.get $cl))
+      (memory.copy (i32.add (i32.const {out_p}) (local.get $cl)) (i32.const 512) (i32.const {s}))
+      (i32.store (i32.const 784) (i32.const 0))
+      (i32.store (i32.const 788) (i32.const {OUT}))
+      (i32.store (i32.const 792) (i32.add (i32.const {ps}) (local.get $cl)))
+      (i32.const 784))
+    (func (export "run") (param i32 i32 i32 i32) (result i32)
+      (i32.store (i32.const 800) (i32.const 0))
+      (i32.store (i32.const 804) (local.get 2))
+      (i32.store (i32.const 808) (local.get 3))
+      (i32.const 800))
+  )
+  (core instance $i (instantiate $m))
+  (func $render (param "view" string) (param "context" string) (result (result string (error string)))
+    (canon lift (core func $i "render") (memory (core memory $i "memory")) (realloc (core func $i "cabi_realloc"))))
+  (func $run (param "name" string) (param "params" string) (result (result string (error string)))
+    (canon lift (core func $i "run") (memory (core memory $i "memory")) (realloc (core func $i "cabi_realloc"))))
+  (instance $u (export "render" (func $render)))
+  (instance $c (export "run" (func $run)))
+  (export "oxytalon:extension/ui@0.1.0" (instance $u))
+  (export "oxytalon:extension/command@0.1.0" (instance $c))
+)"#,
+        prefix = wat_bytes(VIEW_PREFIX),
+        suffix = wat_bytes(VIEW_SUFFIX),
+        broken = wat_bytes(VIEW_BROKEN),
+        out_p = OUT + p,
+        ps = p + s,
+    )
+}
+
+/// A manifest for [`view_sample`]: the read command `echo`, a tool view
+/// `main`, a message view `flowtab` shown on flows matching `when` (none:
+/// every flow) and a tool view `broken`.
+pub fn view_manifest(id: &str, when: Option<&str>) -> String {
+    let when = when.map(|w| format!("when = {w:?}\n")).unwrap_or_default();
+    format!(
+        "{}\n[[command]]\nname = \"echo\"\ndescription = \"Return the params\"\nrisk = \"read\"\n\
+         \n[[view]]\nname = \"main\"\ntitle = \"Echo\"\nkind = \"tool\"\ndescription = \"Echoes\"\n\
+         \n[[view]]\nname = \"flowtab\"\ntitle = \"Echo flow\"\nkind = \"message\"\n{when}\
+         \n[[view]]\nname = \"broken\"\ntitle = \"Broken\"\nkind = \"tool\"\n",
+        manifest(id, &["command", "ui"], &[])
+    )
+}
+
+/// An extension whose views all return `tree` (JSON), with the command
+/// `echo` of [`view_sample`]; use [`view_manifest`] for it. For demos and
+/// client tests of particular widgets.
+pub fn static_view(tree: &str) -> String {
+    assert!(tree.len() <= 2048, "at most 2048 bytes");
+    format!(
+        r#"(component
+  (core module $m
+    {ALLOC}
+    (data (i32.const 0) "{data}")
+    (func (export "render") (param i32 i32 i32 i32) (result i32)
+      (i32.store (i32.const 2048) (i32.const 0))
+      (i32.store (i32.const 2052) (i32.const 0))
+      (i32.store (i32.const 2056) (i32.const {len}))
+      (i32.const 2048))
+    (func (export "run") (param i32 i32 i32 i32) (result i32)
+      (i32.store (i32.const 2064) (i32.const 0))
+      (i32.store (i32.const 2068) (local.get 2))
+      (i32.store (i32.const 2072) (local.get 3))
+      (i32.const 2064))
+  )
+  (core instance $i (instantiate $m))
+  (func $render (param "view" string) (param "context" string) (result (result string (error string)))
+    (canon lift (core func $i "render") (memory (core memory $i "memory")) (realloc (core func $i "cabi_realloc"))))
+  (func $run (param "name" string) (param "params" string) (result (result string (error string)))
+    (canon lift (core func $i "run") (memory (core memory $i "memory")) (realloc (core func $i "cabi_realloc"))))
+  (instance $u (export "render" (func $render)))
+  (instance $c (export "run" (func $run)))
+  (export "oxytalon:extension/ui@0.1.0" (instance $u))
+  (export "oxytalon:extension/command@0.1.0" (instance $c))
+)"#,
+        data = wat_bytes(tree),
+        len = tree.len(),
+    )
+}

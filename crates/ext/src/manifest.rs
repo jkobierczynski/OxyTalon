@@ -43,6 +43,49 @@ pub struct Manifest {
     /// `active-rule`.
     #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<RuleDef>,
+    /// Its views (`[[view]]` tables), when it provides `ui`.
+    #[serde(default, rename = "view", skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<ViewDef>,
+}
+
+/// Most views one extension may declare.
+pub const MAX_VIEWS: usize = 16;
+
+/// Where a view is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewKind {
+    /// A tab of its own in the main tab bar.
+    Tool,
+    /// A tab next to Raw and Hex on a flow (History, Replay), shown when
+    /// the view's `when` matches the flow.
+    Message,
+}
+
+impl ViewKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ViewKind::Tool => "tool",
+            ViewKind::Message => "message",
+        }
+    }
+}
+
+/// One view (`[[view]]`). Its registry id is `ext:<extension>/<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViewDef {
+    /// Lowercase letters, digits and `-`, 1 to 40 characters.
+    pub name: String,
+    /// The tab's title.
+    pub title: String,
+    pub kind: ViewKind,
+    #[serde(default)]
+    pub description: String,
+    /// For a message view: a flow query the flow must match (the engine
+    /// checks it); without one the tab shows on every flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
 }
 
 /// Most active rules one extension may declare.
@@ -233,18 +276,19 @@ impl Manifest {
         }
         if self.provides.is_empty() {
             return Err(Error::invalid(
-                "provides: name at least one of passive-check, payload-generator, command, traffic-hook",
+                "provides: name at least one of passive-check, payload-generator, command, traffic-hook, active-rule, ui",
             ));
         }
         for p in &self.provides {
             if Export::parse(p).is_none() {
                 return Err(Error::invalid(format!(
-                    "provides {p:?}: use passive-check, payload-generator, command or traffic-hook"
+                    "provides {p:?}: use passive-check, payload-generator, command, traffic-hook, active-rule or ui"
                 )));
             }
         }
         self.validate_hook()?;
         self.validate_rules()?;
+        self.validate_views()?;
         self.validate_commands()
     }
 
@@ -369,6 +413,64 @@ impl Manifest {
             ));
         }
         Ok(())
+    }
+
+    fn validate_views(&self) -> Result<(), Error> {
+        let provides = self.provides().contains(&Export::Ui);
+        if provides != !self.views.is_empty() {
+            return Err(Error::invalid(
+                "a manifest that provides ui names its views in [[view]] tables, and only then",
+            ));
+        }
+        if self.views.len() > MAX_VIEWS {
+            return Err(Error::invalid(format!("at most {MAX_VIEWS} views")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for v in &self.views {
+            let ok = (1..=40).contains(&v.name.len())
+                && v.name.starts_with(|ch: char| ch.is_ascii_lowercase())
+                && v.name
+                    .chars()
+                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-');
+            if !ok {
+                return Err(Error::invalid(format!(
+                    "view name {:?}: 1 to 40 lowercase letters, digits and '-', starting with a letter",
+                    v.name
+                )));
+            }
+            if !seen.insert(v.name.as_str()) {
+                return Err(Error::invalid(format!("view {:?} is named twice", v.name)));
+            }
+            for (what, text, max) in [
+                ("title", &v.title, 60),
+                ("description", &v.description, 1000),
+            ] {
+                if text.chars().count() > max || text.chars().any(char::is_control) {
+                    return Err(Error::invalid(format!(
+                        "view {}: {what} at most {max} characters, no control characters",
+                        v.name
+                    )));
+                }
+            }
+            if v.title.trim().is_empty() {
+                return Err(Error::invalid(format!(
+                    "view {}: title is required",
+                    v.name
+                )));
+            }
+            if v.when.is_some() && v.kind != ViewKind::Message {
+                return Err(Error::invalid(format!(
+                    "view {}: when is only for views of kind message",
+                    v.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The view named `name`.
+    pub fn view(&self, name: &str) -> Option<&ViewDef> {
+        self.views.iter().find(|v| v.name == name)
     }
 
     fn validate_commands(&self) -> Result<(), Error> {

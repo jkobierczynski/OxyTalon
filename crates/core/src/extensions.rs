@@ -94,6 +94,8 @@ pub struct ExtensionView {
     /// Why its traffic hook is suspended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hook_suspended: Option<String>,
+    /// Its views (`[[view]]` tables).
+    pub views: Vec<oxytalon_ext::manifest::ViewDef>,
 }
 
 /// Services backed by the extensions' store connection.
@@ -211,8 +213,8 @@ impl Engine {
             }
             None => (false, failed),
         };
-        let (provides, commands, hook, rules) = Manifest::parse_value(&stored.manifest)
-            .map(|m| (m.provides, m.commands, m.hook, m.rules))
+        let (provides, commands, hook, rules, views) = Manifest::parse_value(&stored.manifest)
+            .map(|m| (m.provides, m.commands, m.hook, m.rules, m.views))
             .unwrap_or_default();
         ExtensionView {
             missing_grants: stored.missing_grants(),
@@ -224,6 +226,7 @@ impl Engine {
             hook,
             rules,
             hook_suspended,
+            views,
         }
     }
 
@@ -254,6 +257,12 @@ impl Engine {
         m.check_shape(&shape)?;
         if let Some(h) = &m.hook {
             HookCfg::new(h)?;
+        }
+        for v in &m.views {
+            if let Some(w) = &v.when {
+                oxytalon_store::Query::parse(w)
+                    .map_err(|e| Error::invalid(format!("view {}: when: {}", v.name, e.message)))?;
+            }
         }
         let requested: Vec<String> = m.capabilities().iter().map(|c| c.as_str().into()).collect();
         let x = NewExtension {
@@ -373,6 +382,16 @@ impl Engine {
             self.ext_log_line(id, "error", &format!("generate failed: {}", e.message));
         }
         r
+    }
+
+    /// The running instance of `id`.
+    pub(crate) fn ext_live(&self, id: &str) -> Result<Arc<Mutex<Live>>, Error> {
+        self.ext_rt().loaded.get(id).cloned().ok_or_else(|| {
+            Error::new(
+                oxytalon_model::ErrorCode::Conflict,
+                format!("extension {id:?} is not loaded (oxytalon ext enable {id})"),
+            )
+        })
     }
 
     pub(crate) fn ext_log_line(&self, id: &str, level: &str, msg: &str) {
@@ -645,7 +664,18 @@ impl Engine {
                 description: x.stored.description.clone(),
                 enabled: x.loaded,
                 loadable: self.unsigned_allowed(),
-                views: Vec::new(),
+                views: x
+                    .views
+                    .iter()
+                    .filter(|v| v.kind == oxytalon_ext::manifest::ViewKind::Tool)
+                    .enumerate()
+                    .map(|(i, v)| crate::modules::ViewInfo {
+                        id: crate::ext_views::view_id(&x.stored.id, &v.name),
+                        title: v.title.clone(),
+                        hint: v.description.clone(),
+                        order: crate::ext_views::VIEW_ORDER + i as u32,
+                    })
+                    .collect(),
                 actions: Vec::new(),
             })
             .collect()

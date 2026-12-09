@@ -4,7 +4,7 @@
 //
 // A component imports only the interfaces it needs and the project grants;
 // it exports whichever of passive-check, payload-generator, command,
-// traffic-hook and active-rule it implements (views come later).
+// traffic-hook, active-rule and ui it implements.
 package oxytalon:extension@0.1.0;
 
 interface types {
@@ -187,6 +187,18 @@ interface command {
   run: func(name: string, params: string) -> result<string, string>;
 }
 
+/// Views (`[[view]]` in the manifest): the extension describes its UI as
+/// data and the clients draw it. `render` gets the view's name and a
+/// context (JSON text: the form values, the last command's result and, for
+/// a message tab, the flow) and returns a widget tree (JSON text) from the
+/// host's fixed vocabulary; the host checks it. A render is a read: it may
+/// log and read storage but sends nothing. Buttons run the extension's own
+/// commands through the API, so they are audited and approved like any
+/// other call.
+interface ui {
+  render: func(view: string, context: string) -> result<string, string>;
+}
+
 /// Everything the host knows. A component imports a subset of these and
 /// exports a subset; the host links only granted imports and looks up only
 /// the exports the manifest declares.
@@ -200,4 +212,5 @@ world extension {
   export command;
   export traffic-hook;
   export active-rule;
+  export ui;
 }
