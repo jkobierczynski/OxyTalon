@@ -30,6 +30,7 @@ mod ext_cells;
 pub mod ext_views;
 mod extensions;
 mod findings;
+mod flow_view;
 pub mod fuzzer;
 mod history;
 mod imports;
@@ -274,59 +275,6 @@ fn mark_sessions(
     }
 }
 
-/// A view mode of a History detail pane. `Render` is response-only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DetailMode {
-    Pretty,
-    Raw,
-    Hex,
-    Render,
-}
-
-impl DetailMode {
-    /// The tabs a pane offers: the response also has Render.
-    fn for_side(response: bool) -> &'static [DetailMode] {
-        if response {
-            &[
-                DetailMode::Pretty,
-                DetailMode::Raw,
-                DetailMode::Hex,
-                DetailMode::Render,
-            ]
-        } else {
-            &[DetailMode::Pretty, DetailMode::Raw, DetailMode::Hex]
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            DetailMode::Pretty => "Pretty",
-            DetailMode::Raw => "Raw",
-            DetailMode::Hex => "Hex",
-            DetailMode::Render => "Render",
-        }
-    }
-}
-
-/// One side (request or response) of the History detail view.
-struct DetailPane {
-    mode: DetailMode,
-    original: bool,
-    view: ByteEditor,
-    key: Option<(bool, u64)>,
-}
-
-impl DetailPane {
-    fn new(salt: &'static str) -> Self {
-        Self {
-            mode: DetailMode::Pretty,
-            original: false,
-            view: ByteEditor::new(salt, true).with_decoder_button(),
-            key: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReplayTab {
     Response,
@@ -473,9 +421,8 @@ pub struct App {
     detail: Option<pb::Flow>,
     /// The History detail: request and response side by side, each with its
     /// own view mode, original/sent toggle and key.
-    detail_req: DetailPane,
-    detail_resp: DetailPane,
-    detail_offset: u64,
+    /// History's (and the Site map's) request and response.
+    flow_view: flow_view::FlowView,
     /// What the detail view currently shows, to reload it when this changes.
     detail_key: Option<(i64, u64)>,
     scroll_to_selected: bool,
@@ -617,9 +564,7 @@ impl App {
             hist,
             selected_flow: None,
             detail: None,
-            detail_req: DetailPane::new("detail-req"),
-            detail_resp: DetailPane::new("detail-resp"),
-            detail_offset: 0,
+            flow_view: flow_view::FlowView::new("detail-req", "detail-resp"),
             detail_key: None,
             scroll_to_selected: false,
             reveal_flow: None,
@@ -767,8 +712,7 @@ impl App {
         self.selected_flow = None;
         self.detail = None;
         self.detail_key = None;
-        self.detail_req = DetailPane::new("detail-req");
-        self.detail_resp = DetailPane::new("detail-resp");
+        self.flow_view = flow_view::FlowView::new("detail-req", "detail-resp");
         self.replay_versions.clear();
         self.replay_version = 0;
         self.queue = InterceptQueue::default();
@@ -980,8 +924,8 @@ impl App {
             Reply::Flow(FlowPurpose::Detail, f) => {
                 if Some(f.id) == self.selected_flow {
                     if f.original_request.is_none() && f.original_response.is_none() {
-                        self.detail_req.original = false;
-                        self.detail_resp.original = false;
+                        self.flow_view.req.original = false;
+                        self.flow_view.resp.original = false;
                     }
                     if self.ext_may_have_flow_views()
                         && self.ext_views.flow_views.as_ref().map(|(i, _)| *i) != Some(f.id)
@@ -1363,9 +1307,7 @@ impl App {
             self.selected_flow = Some(id);
             self.detail = None;
             self.detail_key = None;
-            self.detail_offset = 0;
-            self.detail_req.key = None;
-            self.detail_resp.key = None;
+            self.flow_view.select();
             self.backend
                 .get_flow(id, 0, VIEW_BYTES, FlowPurpose::Detail);
         }
@@ -3063,41 +3005,20 @@ impl App {
         if self.ext_flow_tabs(ui, f.id) {
             return;
         }
-        // Request | Response, side by side, each with its own view.
-        ui.columns(2, |columns| {
-            let mut nav = None;
-            {
-                let Self {
-                    detail_req,
-                    detail_resp,
-                    detail_offset,
-                    backend,
-                    ..
-                } = self;
-                detail_pane(
-                    &mut columns[0],
-                    detail_req,
-                    "Request",
-                    &f,
-                    false,
-                    *detail_offset,
-                    &mut nav,
-                );
-                detail_pane(
-                    &mut columns[1],
-                    detail_resp,
-                    "Response",
-                    &f,
-                    true,
-                    *detail_offset,
-                    &mut nav,
-                );
-                if let Some(off) = nav {
-                    *detail_offset = off;
-                    backend.get_flow(f.id, off, VIEW_BYTES, FlowPurpose::Detail);
-                }
-            }
-        });
+        let shown = self.flow_view.show(
+            ui,
+            &f,
+            &mut self.config.message_layout,
+            &mut self.config.inspector_hidden,
+        );
+        if shown.settings_changed {
+            self.save_config();
+        }
+        if let Some(off) = shown.nav {
+            self.flow_view.offset = off;
+            self.backend
+                .get_flow(f.id, off, VIEW_BYTES, FlowPurpose::Detail);
+        }
     }
 
     // ---- Intercept view -------------------------------------------------
@@ -4326,170 +4247,66 @@ fn rule_text(r: &pb::Rule) -> String {
     }
 }
 
-/// Head then body, as shown in the exact-bytes view.
-/// One side (request or response) of the History detail: view tabs,
-/// sent/original, and the content as pretty text, raw bytes, hex dump or
-/// (responses) rendered HTML. Read-only; edits happen in Replay. `offset` is
-/// the shared capture window; the pane's navigation feeds back through
-/// `nav`.
-fn detail_pane(
-    ui: &mut egui::Ui,
-    pane: &mut DetailPane,
-    title: &str,
-    f: &pb::Flow,
-    response: bool,
-    offset: u64,
-    nav: &mut Option<u64>,
-) {
-    ui.horizontal_wrapped(|ui| {
-        ui.strong(title);
-        ui.separator();
-        for m in DetailMode::for_side(response) {
-            ui.selectable_value(&mut pane.mode, *m, m.label());
-        }
-        ui.separator();
-        ui.selectable_value(&mut pane.original, false, "Sent");
-        ui.selectable_value(&mut pane.original, true, "Original");
-    });
-    let msg = match (response, pane.original) {
-        (false, false) => f.request.clone(),
-        (false, true) => f.original_request.clone().or_else(|| f.request.clone()),
-        (true, false) => f.response.clone(),
-        (true, true) => f.original_response.clone().or_else(|| f.response.clone()),
-    };
-    let Some(mut m) = msg else {
-        ui.label(
-            RichText::new(if response {
-                "No response."
-            } else {
-                "No request."
-            })
-            .weak(),
-        );
-        pane.key = None;
-        return;
-    };
-    if pane.original {
-        let unchanged = if response {
-            f.original_response.is_none()
-        } else {
-            f.original_request.is_none()
-        };
-        if unchanged {
-            ui.label(RichText::new("a hook did not change this side").weak());
-        }
-    }
-    let truncated = [m.head.as_ref(), m.body.as_ref()]
-        .into_iter()
-        .flatten()
-        .any(|p| p.truncated || p.offset > 0);
-    if m.body_capture_truncated {
-        ui.label(
-            RichText::new("⚠ the body was cut when it was captured: the stored body is incomplete")
-                .color(AMBER)
-                .strong(),
-        );
-    }
-    if pane.mode == DetailMode::Pretty
-        && let Some(d) = &m.decoding
-    {
-        ui.label(RichText::new(decoding_label(d)).color(if d.complete {
-            ui.visuals().weak_text_color()
-        } else {
-            AMBER
-        }));
-    }
-    let key = (pane.original, offset);
-    if pane.key != Some(key) {
-        pane.view.set(pane_bytes(&mut m, pane.mode));
-        pane.key = Some(key);
-    }
-    match pane.mode {
-        DetailMode::Render => {
-            if let Some(b) = &m.body {
-                render_html(ui, &b.data);
-            }
-        }
-        DetailMode::Hex => {
-            let text = hexdump(pane.view.bytes());
-            egui::ScrollArea::vertical()
-                .id_salt(format!("hex-{}", pane.view.salt()))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(RichText::new(text).monospace());
-                });
-        }
-        _ => {
-            pane.view.show(ui);
-        }
-    }
-    if truncated && pane.mode != DetailMode::Render {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "⚠ showing bytes {offset}..{} (window {VIEW_BYTES})",
-                    offset + VIEW_BYTES as u64
-                ))
-                .color(AMBER),
-            );
-            if ui.button("◀ previous").clicked() {
-                *nav = Some(offset.saturating_sub(VIEW_BYTES as u64));
-            }
-            if ui.button("next ▶").clicked() {
-                *nav = Some(offset + VIEW_BYTES as u64);
-            }
-        });
-    }
-}
-
-/// The bytes a detail pane shows in its current mode. `Pretty` is the
-/// decoded message with a JSON body pretty-printed; `Raw` and `Hex` show the
-/// stored bytes.
-fn pane_bytes(m: &mut pb::FlowMessage, mode: DetailMode) -> Vec<u8> {
-    match mode {
-        DetailMode::Pretty => {
-            let decoded = decoded_message(std::mem::take(m));
-            *m = decoded;
-            let mut bytes = message_bytes(m);
-            if let Some(pretty) = pretty_json(&bytes) {
-                bytes = pretty.into_bytes();
-            }
-            bytes
-        }
-        _ => message_bytes(m),
-    }
-}
-
-/// A JSON body, pretty-printed; `None` when the bytes are not JSON.
+/// A JSON body, indented two spaces per level; `None` when the bytes are
+/// not JSON. Only white space changes: keys keep their order and numbers
+/// and strings their exact text.
 fn pretty_json(bytes: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(bytes);
     let trimmed = text.trim();
     if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
         return None;
     }
-    let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
-    serde_json::to_string_pretty(&v).ok()
-}
-
-/// Classic hex dump: offset, hex pairs, printable ASCII column.
-fn hexdump(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for (line, chunk) in bytes.chunks(16).enumerate() {
-        out.push_str(&format!("{:08x}  ", line * 16));
-        for b in chunk {
-            out.push_str(&format!("{b:02x} "));
-        }
-        for _ in chunk.len()..16 {
-            out.push_str("   ");
-        }
-        out.push(' ');
-        for b in chunk {
-            out.push(crate::bytes::byte_to_char(*b));
-        }
+    serde_json::from_str::<serde::de::IgnoredAny>(trimmed).ok()?;
+    let mut out = String::with_capacity(trimmed.len() * 2);
+    let newline = |out: &mut String, depth: usize| {
         out.push('\n');
+        out.extend(std::iter::repeat_n("  ", depth));
+    };
+    let (mut depth, mut in_str, mut esc) = (0usize, false, false);
+    let mut chars = trimmed.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_str {
+            out.push(c);
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_str = true;
+                out.push(c);
+            }
+            '{' | '[' => {
+                while chars.next_if(|n| n.is_whitespace()).is_some() {}
+                let close = if c == '{' { '}' } else { ']' };
+                out.push(c);
+                if chars.next_if_eq(&close).is_some() {
+                    out.push(close);
+                } else {
+                    depth += 1;
+                    newline(&mut out, depth);
+                }
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                newline(&mut out, depth);
+                out.push(c);
+            }
+            ',' => {
+                out.push(c);
+                newline(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            c if c.is_whitespace() => {}
+            c => out.push(c),
+        }
     }
-    out
+    Some(out)
 }
 
 /// Readable text of an HTML body: script and style blocks dropped, tags

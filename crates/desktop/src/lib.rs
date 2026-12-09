@@ -13,6 +13,7 @@ pub mod diff;
 pub mod editor;
 pub mod export;
 pub mod fonts;
+pub mod inspector;
 pub mod modules;
 pub mod panes;
 pub mod scope;
