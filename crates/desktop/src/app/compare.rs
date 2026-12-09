@@ -269,7 +269,7 @@ impl App {
     }
 
     pub(super) fn compare_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("cmp-form")
+        crate::panes::Pane::left("cmp-form")
             .resizable(true)
             .default_size(360.0)
             .show(ui, |ui| {
@@ -305,7 +305,7 @@ impl App {
             ui.radio_value(&mut c.mode, Mode::Identities, "Identities")
                 .on_hover_text("Send one request as several identities and compare");
         });
-        ui.add_space(4.0);
+        ui.add_space(crate::panes::z(4.0));
         match c.mode {
             Mode::Flows => {
                 ui.label(RichText::new("The first flow is the baseline.").weak());
@@ -375,7 +375,7 @@ impl App {
             Mode::Identities => {
                 egui::Grid::new("cmp-id-grid")
                     .num_columns(2)
-                    .min_col_width(56.0)
+                    .min_col_width(crate::panes::z(56.0))
                     .spacing([8.0, 6.0])
                     .show(ui, |ui| {
                         ui.label("Request")
@@ -404,7 +404,7 @@ impl App {
                 }
                 egui::Grid::new("cmp-id-grid2")
                     .num_columns(2)
-                    .min_col_width(56.0)
+                    .min_col_width(crate::panes::z(56.0))
                     .spacing([8.0, 6.0])
                     .show(ui, |ui| {
                         ui.label("Baseline").on_hover_text(
@@ -431,7 +431,7 @@ impl App {
                         ui.add(egui::DragValue::new(&mut c.repeat).range(1..=10));
                         ui.end_row();
                     });
-                ui.add_space(4.0);
+                ui.add_space(crate::panes::z(4.0));
                 ui.label("Compare as").on_hover_text(
                     "Each identity gets the same request: a session profile's cookies \
                      and macros, or unauthenticated (no Cookie or Authorization)",
@@ -460,7 +460,7 @@ impl App {
                 });
             }
         }
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         egui::CollapsingHeader::new("What to ignore")
             .id_salt("cmp-options")
             .default_open(false)
@@ -508,7 +508,7 @@ impl App {
                 .response
                 .on_hover_text("And 1.5 times slower or faster");
             });
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         let missing = c.missing();
         let label = match c.mode {
             Mode::Flows => "Compare".to_string(),
@@ -575,7 +575,7 @@ impl App {
             })
             .weak(),
         );
-        ui.add_space(4.0);
+        ui.add_space(crate::panes::z(4.0));
         let mut pick = None;
         let mut open = None;
         egui::ScrollArea::vertical()
@@ -781,7 +781,7 @@ fn overview(ui: &mut egui::Ui, c: &Comparison, a: &str, b: &str) {
             }
         });
     if !c.masked.is_empty() {
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         ui.label(
             RichText::new(format!(
                 "Ignored in the bodies: {}",
@@ -981,7 +981,7 @@ fn bytes(ui: &mut egui::Ui, c: &Comparison) {
             " · first difference at byte {o}"
         ))
     ));
-    ui.add_space(6.0);
+    ui.add_space(crate::panes::z(6.0));
     egui::Grid::new("cmp-bytes")
         .num_columns(2)
         .spacing([14.0, 6.0])

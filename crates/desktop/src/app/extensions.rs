@@ -251,7 +251,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut self.extensions.dir)
                     .hint_text("folder holding oxytalon-extension.toml")
-                    .desired_width(320.0),
+                    .desired_width(crate::panes::z(320.0)),
             );
             ui.checkbox(&mut self.extensions.grant, "grant what it asks for");
             let dir = self.extensions.dir.trim().to_owned();
@@ -270,7 +270,7 @@ impl App {
             }
             egui::ScrollArea::vertical()
                 .id_salt("extension_log")
-                .max_height(160.0)
+                .max_height(crate::panes::z(160.0))
                 .show(ui, |ui| {
                     for l in lines {
                         ui.monospace(format!("{} {:5} {}", l.ts_ms, l.level, l.message));
@@ -349,7 +349,9 @@ impl App {
                             .params
                             .entry(key)
                             .or_insert_with(|| "{}".into());
-                        ui.add(egui::TextEdit::singleline(text).desired_width(260.0));
+                        ui.add(
+                            egui::TextEdit::singleline(text).desired_width(crate::panes::z(260.0)),
+                        );
                         let params = text.clone();
                         if ui.add_enabled(e.loaded, egui::Button::new("Run")).clicked() {
                             *act = Some(Act::Run(e.id.clone(), c.name.clone(), params));

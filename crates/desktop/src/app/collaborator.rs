@@ -322,7 +322,7 @@ impl App {
     }
 
     pub(super) fn collab_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("collab-form")
+        crate::panes::Pane::left("collab-form")
             .resizable(true)
             .default_size(370.0)
             .show(ui, |ui| {
@@ -339,12 +339,12 @@ impl App {
                 .cloned()
         });
         if let Some(i) = selected {
-            egui::Panel::bottom("collab-raw")
+            crate::panes::Pane::bottom("collab-raw")
                 .resizable(true)
                 .default_size(260.0)
                 .show(ui, |ui| self.collab_raw(ui, &i));
         }
-        egui::Panel::top("collab-payloads")
+        crate::panes::Pane::top("collab-payloads")
             .resizable(true)
             .default_size(250.0)
             .show(ui, |ui| self.collab_payloads(ui));
@@ -367,7 +367,7 @@ impl App {
             )
             .weak(),
         );
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         if let Some(st) = &c.status {
             let set = st.settings.clone().unwrap_or_default();
             ui.horizontal_wrapped(|ui| {
@@ -439,7 +439,7 @@ impl App {
                         });
                         ui.horizontal(|ui| {
                             ui.label("Listen on");
-                            ui.add(egui::TextEdit::singleline(&mut c.listen).desired_width(150.0));
+                            ui.add(egui::TextEdit::singleline(&mut c.listen).desired_width(crate::panes::z(150.0)));
                         });
                         ui.checkbox(&mut c.wildcard, "Wildcard domain: ids in the host name")
                             .on_hover_text("*.{public host} reaches the listener; needed for host-only payloads");
@@ -537,7 +537,7 @@ impl App {
             ui.label(RichText::new(e).color(RED));
         }
         if let Some(p) = &c.minted {
-            ui.add_space(6.0);
+            ui.add_space(crate::panes::z(6.0));
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.label(RichText::new(format!("Payload {}", s(&p["id"]))).strong());
                 let row = |ui: &mut egui::Ui, name: &str, value: &str, tip: &str| {

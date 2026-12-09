@@ -407,7 +407,7 @@ impl App {
     }
 
     pub(super) fn sequencer_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("seq-form")
+        crate::panes::Pane::left("seq-form")
             .resizable(true)
             .default_size(370.0)
             .show(ui, |ui| {
@@ -822,9 +822,13 @@ impl App {
             }
         });
         let row = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-        egui::ScrollArea::both()
-            .id_salt("seq-tokens")
-            .auto_shrink([false, false])
+        let rows_keep = crate::panes::rows(ui, "tokens", row);
+        let rows_out = rows_keep
+            .area(
+                egui::ScrollArea::both()
+                    .id_salt("seq-tokens")
+                    .auto_shrink([false, false]),
+            )
             .show_rows(ui, row, self.seq.tokens.len(), |ui, range| {
                 for i in range {
                     super::fixed_row(ui, row, |ui| {
@@ -834,6 +838,7 @@ impl App {
                     });
                 }
             });
+        rows_keep.shown(ui, rows_out.state.clamped_offset().y);
     }
 }
 
@@ -854,7 +859,7 @@ fn report(ui: &mut egui::Ui, a: &Analysis) {
     });
     meter(ui, a);
     ui.label(&a.summary);
-    ui.add_space(6.0);
+    ui.add_space(crate::panes::z(6.0));
 
     egui::Grid::new("seq-facts")
         .num_columns(2)
@@ -956,7 +961,7 @@ fn report(ui: &mut egui::Ui, a: &Analysis) {
         });
 
     if !a.issues.is_empty() {
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         ui.label(RichText::new("Issues").strong());
         for i in &a.issues {
             ui.horizontal_wrapped(|ui| {
@@ -967,21 +972,21 @@ fn report(ui: &mut egui::Ui, a: &Analysis) {
         }
     }
 
-    ui.add_space(8.0);
+    ui.add_space(crate::panes::z(8.0));
     ui.label(RichText::new("Character positions").strong())
         .on_hover_text(
             "Per position: entropy over the alphabet's maximum. Red: the characters are not \
              spread evenly (chi-square, 1% level) or never change.",
         );
     position_chart(ui, a);
-    ui.add_space(6.0);
+    ui.add_space(crate::panes::z(6.0));
     ui.label(RichText::new("Bits").strong()).on_hover_text(
         "Per bit: the share of ones (the line is 50%). Green bits pass the monobit, transition \
          and correlation tests at the 1% level: they are the effective entropy.",
     );
     bit_chart(ui, a);
 
-    ui.add_space(8.0);
+    ui.add_space(crate::panes::z(8.0));
     ui.label(RichText::new("FIPS 140-2").strong());
     match &a.fips {
         Some(f) => {
@@ -1029,7 +1034,7 @@ fn report(ui: &mut egui::Ui, a: &Analysis) {
             );
         }
     }
-    ui.add_space(8.0);
+    ui.add_space(crate::panes::z(8.0));
     ui.label(RichText::new(oxytalon_sequencer::CAVEAT).weak().italics());
 }
 

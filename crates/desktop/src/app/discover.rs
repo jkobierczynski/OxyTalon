@@ -21,7 +21,12 @@ use super::{AMBER, App, BLUE, GREEN, RED, View, sessions, status_color};
 use crate::client::{ApiError, Reply};
 
 /// Height of one hit row.
-const ROW_HEIGHT: f32 = 20.0;
+const ROW_HEIGHT_PT: f32 = 20.0;
+
+/// The row height at the zoom of the pane being drawn.
+fn row_height() -> f32 {
+    crate::panes::z(ROW_HEIGHT_PT)
+}
 /// How often a running discovery is polled.
 const POLL: Duration = Duration::from_millis(1000);
 /// Hits read per discovery (the daemon's result page limit).
@@ -451,7 +456,7 @@ impl App {
     }
 
     pub(super) fn discover_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("discover-form")
+        crate::panes::Pane::left("discover-form")
             .resizable(true)
             .default_size(380.0)
             .show(ui, |ui| {
@@ -815,7 +820,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut self.discover.filter)
                     .hint_text("url, class or kind")
-                    .desired_width(200.0),
+                    .desired_width(crate::panes::z(200.0)),
             );
         });
         ui.separator();
@@ -853,10 +858,14 @@ impl App {
         let default = ui.visuals().text_color();
         let job = d.selected;
         let mut act = None;
-        egui::ScrollArea::both()
-            .id_salt("discover-rows")
-            .auto_shrink([false, false])
-            .show_rows(ui, ROW_HEIGHT, rows.len(), |ui, range| {
+        let rows_keep = crate::panes::rows(ui, "found", row_height());
+        let rows_out = rows_keep
+            .area(
+                egui::ScrollArea::both()
+                    .id_salt("discover-rows")
+                    .auto_shrink([false, false]),
+            )
+            .show_rows(ui, row_height(), rows.len(), |ui, range| {
                 for (r, h) in &rows[range] {
                     let lookalike = flagged.contains(&r.seq);
                     let status = r.status.map_or("-".into(), |s| s.to_string());
@@ -879,7 +888,7 @@ impl App {
                             (tail, lookalike.then_some(Color32::GRAY)),
                         ],
                     );
-                    let resp = super::fixed_row(ui, ROW_HEIGHT, |ui| {
+                    let resp = super::fixed_row(ui, row_height(), |ui| {
                         ui.add(egui::Label::new(text).sense(egui::Sense::click()))
                     });
                     let resp =
@@ -889,6 +898,7 @@ impl App {
                     }
                 }
             });
+        rows_keep.shown(ui, rows_out.state.clamped_offset().y);
         if let Some(a) = act {
             self.result_menu_act(a);
         }

@@ -27,7 +27,12 @@ const MAX_ITEMS: usize = 2000;
 const RELOAD: Duration = Duration::from_millis(500);
 /// A filter change reloads after this pause in typing.
 const DEBOUNCE: Duration = Duration::from_millis(400);
-const ROW_H: f32 = 22.0;
+const ROW_H_PT: f32 = 22.0;
+
+/// The row height at the zoom of the pane being drawn.
+fn row_h() -> f32 {
+    crate::panes::z(ROW_H_PT)
+}
 
 /// The daemon's statuses and highlight colours (`ORGANIZER_STATUSES`,
 /// `ORGANIZER_HIGHLIGHTS`, `ORGANIZER_LINK_KINDS`).
@@ -449,7 +454,7 @@ impl App {
     }
 
     pub(super) fn organizer_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("org-nav")
+        crate::panes::Pane::left("org-nav")
             .resizable(true)
             .default_size(250.0)
             .show(ui, |ui| {
@@ -458,7 +463,7 @@ impl App {
                     .auto_shrink(false)
                     .show(ui, |ui| self.organizer_nav(ui));
             });
-        egui::Panel::right("org-detail")
+        crate::panes::Pane::right("org-detail")
             .resizable(true)
             .default_size(520.0)
             .min_size(300.0)
@@ -468,7 +473,7 @@ impl App {
                     .auto_shrink(false)
                     .show(ui, |ui| self.organizer_detail(ui));
             });
-        egui::Panel::top("org-bar").show(ui, |ui| self.organizer_bar(ui));
+        crate::panes::Pane::top("org-bar").show(ui, |ui| self.organizer_bar(ui));
         self.organizer_rows(ui);
     }
 
@@ -481,7 +486,7 @@ impl App {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut o.create_name)
                     .hint_text("new collection")
-                    .desired_width(150.0),
+                    .desired_width(crate::panes::z(150.0)),
             );
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.button("Create").clicked() || enter) && !o.create_name.trim().is_empty() {
@@ -512,7 +517,8 @@ impl App {
             {
                 let mut done = None;
                 ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(new).desired_width(140.0));
+                    let r = ui
+                        .add(egui::TextEdit::singleline(new).desired_width(crate::panes::z(140.0)));
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui.small_button("Rename").clicked() || enter {
                         done = Some(true);
@@ -580,7 +586,7 @@ impl App {
         if cols.is_empty() {
             ui.label(RichText::new("No collections yet.").weak());
         }
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         let groups: [(&str, &str, &str); 4] = [
             ("Tags", "tags", "tag"),
             ("Identities", "identities", "identity"),
@@ -633,7 +639,7 @@ impl App {
         let mut act: Option<Then> = None;
         let o = &mut self.org;
         let mut changed = false;
-        ui.add_space(2.0);
+        ui.add_space(crate::panes::z(2.0));
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("org-status")
                 .selected_text(if o.status.is_empty() {
@@ -673,7 +679,7 @@ impl App {
                 .add(
                     egui::TextEdit::singleline(&mut o.text)
                         .hint_text("search titles, URLs and notes")
-                        .desired_width(220.0),
+                        .desired_width(crate::panes::z(220.0)),
                 )
                 .changed();
             for (label, slot) in [
@@ -745,7 +751,7 @@ impl App {
                 .on_hover_text(
                     "Metadata, links and notes only. Exchanges carry cookies and tokens as captured",
                 );
-            ui.add(egui::TextEdit::singleline(&mut o.export_path).desired_width(260.0));
+            ui.add(egui::TextEdit::singleline(&mut o.export_path).desired_width(crate::panes::z(260.0)));
             if ui
                 .add_enabled(
                     !o.export_path.trim().is_empty(),
@@ -766,7 +772,7 @@ impl App {
         if let Some(e) = &o.error {
             ui.label(RichText::new(e).color(RED));
         }
-        ui.add_space(2.0);
+        ui.add_space(crate::panes::z(2.0));
         if let Some(a) = act {
             a(self);
         }
@@ -796,15 +802,19 @@ impl App {
         let weak = ui.visuals().weak_text_color();
         let mut pick = None;
         let mut mark = None;
-        egui::ScrollArea::vertical()
-            .id_salt("org-rows")
-            .auto_shrink(false)
-            .show_rows(ui, ROW_H, o.items.len(), |ui, range| {
+        let rows_keep = crate::panes::rows(ui, "items", row_h());
+        let rows_out = rows_keep
+            .area(
+                egui::ScrollArea::vertical()
+                    .id_salt("org-rows")
+                    .auto_shrink(false),
+            )
+            .show_rows(ui, row_h(), o.items.len(), |ui, range| {
                 for it in &o.items[range] {
                     let id = it["id"].as_i64().unwrap_or(0);
                     let sel = o.selected == Some(id);
                     ui.horizontal(|ui| {
-                        ui.set_height(ROW_H);
+                        ui.set_height(row_h());
                         let mut on = o.marked.contains(&id);
                         let tip = match o.marked.first() {
                             Some(b) if *b == id => "Marked: the baseline of a comparison",
@@ -865,6 +875,7 @@ impl App {
                     });
                 }
             });
+        rows_keep.shown(ui, rows_out.state.clamped_offset().y);
         if let Some(id) = mark {
             o.toggle_mark(id);
         }
@@ -877,7 +888,7 @@ impl App {
 
     fn organizer_detail(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.org.selected else {
-            ui.add_space(8.0);
+            ui.add_space(crate::panes::z(8.0));
             ui.label(
                 RichText::new(
                     "Select an item to edit its title, status, highlight, tags, collections, \
@@ -1033,7 +1044,7 @@ impl App {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut o.new_tag)
                     .hint_text("add tags")
-                    .desired_width(120.0),
+                    .desired_width(crate::panes::z(120.0)),
             );
             if r.lost_focus()
                 && ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -1075,7 +1086,7 @@ impl App {
                     ui.add(
                         egui::TextEdit::singleline(&mut o.new_collection)
                             .hint_text("new collection")
-                            .desired_width(140.0),
+                            .desired_width(crate::panes::z(140.0)),
                     );
                     if ui.button("Add").clicked() && !o.new_collection.trim().is_empty() {
                         let c = std::mem::take(&mut o.new_collection).trim().to_string();
@@ -1088,7 +1099,7 @@ impl App {
             });
         });
         // Links.
-        ui.add_space(4.0);
+        ui.add_space(crate::panes::z(4.0));
         ui.label(RichText::new("links").weak());
         for l in it["links"].as_array().into_iter().flatten() {
             let (kind, value) = (s(l, "kind").to_string(), s(l, "value").to_string());
@@ -1127,7 +1138,7 @@ impl App {
                         "finding" => "finding id",
                         _ => "CWE-639, IDOR, a check id",
                     })
-                    .desired_width(220.0),
+                    .desired_width(crate::panes::z(220.0)),
             );
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.button("Link").clicked() || enter) && !o.link_value.trim().is_empty() {
@@ -1198,7 +1209,7 @@ impl App {
         if let Some(c) = self.org.confirm.clone() {
             let mut decided = None;
             let r = egui::Modal::new(egui::Id::unique("org-confirm")).show(ctx, |ui| {
-                ui.set_width(420.0);
+                ui.set_width(crate::panes::z(420.0));
                 match &c {
                     Confirm::Item(id, title) => {
                         ui.heading(format!("Delete item #{id}?"));
@@ -1218,7 +1229,7 @@ impl App {
                         );
                     }
                 }
-                ui.add_space(6.0);
+                ui.add_space(crate::panes::z(6.0));
                 ui.horizontal(|ui| {
                     if ui.button(RichText::new("Delete").color(RED)).clicked() {
                         decided = Some(true);
@@ -1257,7 +1268,7 @@ impl App {
         let Some(f) = &mut self.org.save else { return };
         let mut decided = None;
         let r = egui::Modal::new(egui::Id::unique("org-save")).show(ctx, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(crate::panes::z(460.0));
             ui.heading(format!("Save {} to the Organizer", f.target.label()));
             ui.label(
                 RichText::new(
@@ -1275,7 +1286,7 @@ impl App {
                         ui.add(
                             egui::TextEdit::singleline(&mut f.collection)
                                 .hint_text("none, or a name (created if new)")
-                                .desired_width(260.0),
+                                .desired_width(crate::panes::z(260.0)),
                         );
                         ui.menu_button("▾", |ui| {
                             if collections.is_empty() {
@@ -1294,7 +1305,7 @@ impl App {
                     ui.add(
                         egui::TextEdit::singleline(&mut f.tags)
                             .hint_text("idor, needs-retest")
-                            .desired_width(300.0),
+                            .desired_width(crate::panes::z(300.0)),
                     );
                     ui.end_row();
                     ui.label("Highlight");
@@ -1320,14 +1331,14 @@ impl App {
                         egui::TextEdit::multiline(&mut f.note)
                             .hint_text("why it matters (optional)")
                             .desired_rows(3)
-                            .desired_width(300.0),
+                            .desired_width(crate::panes::z(300.0)),
                     );
                     ui.end_row();
                 });
             if let Some(e) = &f.error {
                 ui.label(RichText::new(e).color(RED));
             }
-            ui.add_space(6.0);
+            ui.add_space(crate::panes::z(6.0));
             ui.horizontal(|ui| {
                 if ui.add_enabled(!f.busy, egui::Button::new("Save")).clicked() {
                     decided = Some(true);

@@ -171,7 +171,7 @@ fn draw(
         Node::Table { columns, rows } => {
             egui::ScrollArea::both()
                 .id_salt(format!("{path}-table"))
-                .max_height(320.0)
+                .max_height(crate::panes::z(320.0))
                 .show(ui, |ui| {
                     egui::Grid::new(format!("{path}-grid"))
                         .num_columns(columns.len())
@@ -460,13 +460,13 @@ impl App {
         };
         let mut open = true;
         egui::Modal::new(egui::Id::unique("ext-action-result")).show(ctx, |ui| {
-            ui.set_width(480.0);
+            ui.set_width(crate::panes::z(480.0));
             ui.heading(format!("{}  ·  {}", r.command, r.extension));
             ui.separator();
             if r.error.is_empty() {
                 let mut out = r.output.as_str();
                 egui::ScrollArea::vertical()
-                    .max_height(360.0)
+                    .max_height(crate::panes::z(360.0))
                     .show(ui, |ui| {
                         ui.add(
                             egui::TextEdit::multiline(&mut out)

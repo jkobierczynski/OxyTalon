@@ -233,7 +233,7 @@ impl App {
     }
 
     pub(super) fn sessions_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("sessions-list")
+        crate::panes::Pane::left("sessions-list")
             .resizable(true)
             .default_size(240.0)
             .show(ui, |ui| {
@@ -258,7 +258,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut self.profiles.new_name)
                     .id_salt("session-new-name")
-                    .desired_width(130.0)
+                    .desired_width(crate::panes::z(130.0))
                     .hint_text("new profile"),
             );
             let name = self.profiles.new_name.trim().to_string();
@@ -387,7 +387,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut s.rule_var)
                     .id_salt("rule-var")
-                    .desired_width(80.0)
+                    .desired_width(crate::panes::z(80.0))
                     .hint_text("variable"),
             );
             ui.label(if s.rule_inject { "into" } else { "from" });
@@ -413,7 +413,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut s.rule_name)
                     .id_salt("rule-name")
-                    .desired_width(200.0)
+                    .desired_width(crate::panes::z(200.0))
                     .hint_text(hint),
             );
             if s.rule_inject {
@@ -489,7 +489,7 @@ impl App {
             self.backend.run_session_macro(p.name.clone(), n);
         }
         self.macro_test_result(ui, p);
-        ui.add_space(4.0);
+        ui.add_space(crate::panes::z(4.0));
         ui.label(RichText::new("New macro").strong());
         let mut add = false;
         let selected_flow = self.selected_flow;
@@ -502,7 +502,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut s.macro_name)
                     .id_salt("macro-name")
-                    .desired_width(100.0)
+                    .desired_width(crate::panes::z(100.0))
                     .hint_text("name"),
             );
             egui::ComboBox::from_id_salt("macro-trigger")
@@ -516,7 +516,7 @@ impl App {
                 ui.add(
                     egui::TextEdit::singleline(&mut s.macro_trigger_arg)
                         .id_salt("macro-trigger-arg")
-                        .desired_width(80.0)
+                        .desired_width(crate::panes::z(80.0))
                         .hint_text(if s.macro_trigger == 1 { "N" } else { "403,401" }),
                 );
             }
@@ -528,7 +528,7 @@ impl App {
                     egui::TextEdit::multiline(&mut s.macro_steps)
                         .id_salt("macro-steps")
                         .desired_rows(3)
-                        .desired_width(260.0)
+                        .desired_width(crate::panes::z(260.0))
                         .hint_text("flow:12\nreplay:login"),
                 );
                 ui.horizontal(|ui| {
@@ -568,7 +568,7 @@ impl App {
                     egui::TextEdit::multiline(&mut s.macro_extract)
                         .id_salt("macro-extract")
                         .desired_rows(3)
-                        .desired_width(260.0)
+                        .desired_width(crate::panes::z(260.0))
                         .hint_text("csrf=form:csrf\ntoken=json:data.token"),
                 );
                 add = ui.button("Add macro").clicked();
@@ -681,13 +681,13 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut s.var_name)
                     .id_salt("var-name")
-                    .desired_width(90.0)
+                    .desired_width(crate::panes::z(90.0))
                     .hint_text("name"),
             );
             ui.add(
                 egui::TextEdit::singleline(&mut s.var_value)
                     .id_salt("var-value")
-                    .desired_width(220.0)
+                    .desired_width(crate::panes::z(220.0))
                     .hint_text("value"),
             );
             let name = s.var_name.trim().to_string();
@@ -707,7 +707,7 @@ impl App {
         if let Some((name, value)) = set {
             self.update_selected(Change::SetVariable(pb::SetSessionVariable { name, value }));
         }
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         ui.horizontal(|ui| {
             ui.strong(format!("Cookie jar ({})", p.cookies.len()));
             if ui.small_button("Clear").clicked() {
@@ -752,7 +752,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut s.seed_flow)
                     .id_salt("seed-flow")
-                    .desired_width(60.0)
+                    .desired_width(crate::panes::z(60.0))
                     .hint_text(selected_flow.map(|f| f.to_string()).unwrap_or_default()),
             );
             if ui.button("Take").clicked() {
@@ -766,7 +766,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut s.track)
                     .id_salt("track-hosts")
-                    .desired_width(200.0)
+                    .desired_width(crate::panes::z(200.0))
                     .hint_text("host *.domain (empty: off)"),
             );
             if ui

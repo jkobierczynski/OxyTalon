@@ -258,7 +258,7 @@ impl App {
     pub(super) fn findings_view(&mut self, ui: &mut egui::Ui) {
         self.findings_bar(ui);
         ui.separator();
-        egui::Panel::left("findings-list")
+        crate::panes::Pane::left("findings-list")
             .resizable(true)
             .default_size(560.0)
             .show(ui, |ui| {
@@ -319,13 +319,13 @@ impl App {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.findings.diff_was)
                             .id_salt("diff-was")
-                            .desired_width(60.0),
+                            .desired_width(crate::panes::z(60.0)),
                     );
                     ui.label("Now job");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.findings.diff_now)
                             .id_salt("diff-now")
-                            .desired_width(60.0),
+                            .desired_width(crate::panes::z(60.0)),
                     );
                     let was = self.findings.diff_was.trim().parse::<i64>().ok();
                     let now = self.findings.diff_now.trim().parse::<i64>().ok();
@@ -357,7 +357,7 @@ impl App {
                     };
                     egui::ScrollArea::vertical()
                         .id_salt("findings-diff")
-                        .max_height(220.0)
+                        .max_height(crate::panes::z(220.0))
                         .show(ui, |ui| {
                             class(ui, "Still present", &d.still_present);
                             class(ui, "New", &d.new);
@@ -523,7 +523,7 @@ impl App {
                 }
                 row("Status", status);
             });
-        ui.add_space(4.0);
+        ui.add_space(crate::panes::z(4.0));
         ui.horizontal(|ui| {
             for (status, label, color) in [
                 ("confirmed", "Confirm", GREEN),
@@ -544,7 +544,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut self.findings.note)
                     .id_salt("finding-note")
-                    .desired_width(320.0)
+                    .desired_width(crate::panes::z(320.0))
                     .hint_text("note (why; kept in the audit log)"),
             );
         });
@@ -564,7 +564,7 @@ impl App {
             return;
         }
         ui.label(&f.description);
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         if let Some(e) = &f.evidence {
             ui.horizontal(|ui| {
                 ui.strong("Evidence");
@@ -600,10 +600,10 @@ impl App {
                 ui.label(RichText::new(&e.excerpt).monospace());
             });
         }
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         ui.strong("Remediation");
         ui.label(&f.remediation);
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         let mut class = Vec::new();
         if let Some(a) = &f.zap_alert {
             class.push(format!("ZAP alert {a}"));
@@ -625,7 +625,7 @@ impl App {
                 ui.label(RichText::new(r).monospace().weak());
             }
         }
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!(
                 "Flows ({}{})",

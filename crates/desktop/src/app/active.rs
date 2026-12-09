@@ -280,7 +280,7 @@ impl App {
         let mut keep = true;
         let mut send = None;
         egui::Modal::new(egui::Id::unique("active-scan")).show(ctx, |ui| {
-            ui.set_width(720.0);
+            ui.set_width(crate::panes::z(720.0));
             ui.heading(format!("Active scan: {}", d.title()));
             ui.label(
                 RichText::new(
@@ -333,7 +333,7 @@ impl App {
                             // Group by category under collapsible headers so the
                             // list stays short; a category header toggles its rules.
                             egui::ScrollArea::vertical()
-                                .max_height(280.0)
+                                .max_height(crate::panes::z(280.0))
                                 .show(ui, |ui| {
                                     for (key, label) in RULE_CATEGORIES {
                                         let idx: Vec<usize> = d
@@ -414,7 +414,7 @@ impl App {
                     ui.label("Session profile");
                     ui.add(
                         egui::TextEdit::singleline(&mut d.session_profile)
-                            .desired_width(260.0)
+                            .desired_width(crate::panes::z(260.0))
                             .hint_text("optional: scan authenticated"),
                     );
                     ui.end_row();
@@ -443,7 +443,7 @@ impl App {
                         serde_json::from_str(&j.config_json).unwrap_or_default();
                     if let Some(t) = c["targets"].as_array() {
                         egui::ScrollArea::vertical()
-                            .max_height(120.0)
+                            .max_height(crate::panes::z(120.0))
                             .show(ui, |ui| {
                                 for x in t {
                                     ui.label(

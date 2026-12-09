@@ -365,7 +365,7 @@ impl App {
         let mut keep = true;
         let mut send = None;
         egui::Modal::new(egui::Id::unique("run-templates")).show(ctx, |ui| {
-            ui.set_width(720.0);
+            ui.set_width(crate::panes::z(720.0));
             ui.heading("Run templates");
             ui.label(
                 RichText::new(
@@ -382,7 +382,7 @@ impl App {
                     ui.label("Targets");
                     ui.add(
                         egui::TextEdit::singleline(&mut d.url)
-                            .desired_width(520.0)
+                            .desired_width(crate::panes::z(520.0))
                             .hint_text("https://app.test/ (comma-separated)"),
                     );
                     ui.end_row();
@@ -392,7 +392,7 @@ impl App {
                         if d.from_sitemap {
                             ui.add(
                                 egui::TextEdit::singleline(&mut d.hosts)
-                                    .desired_width(260.0)
+                                    .desired_width(crate::panes::z(260.0))
                                     .hint_text("only hosts: *.example.com"),
                             );
                         }
@@ -402,27 +402,33 @@ impl App {
                     ui.add(
                         egui::TextEdit::multiline(&mut d.dirs)
                             .desired_rows(2)
-                            .desired_width(520.0)
+                            .desired_width(crate::panes::z(520.0))
                             .hint_text("/path/to/nuclei-templates/http (one per line; optional)"),
                     );
                     ui.end_row();
                     ui.label("Template ids");
-                    ui.add(egui::TextEdit::singleline(&mut d.ids).desired_width(520.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.ids)
+                            .desired_width(crate::panes::z(520.0)),
+                    );
                     ui.end_row();
                     ui.label("Tags");
                     ui.add(
                         egui::TextEdit::singleline(&mut d.tags)
-                            .desired_width(520.0)
+                            .desired_width(crate::panes::z(520.0))
                             .hint_text("cve, exposure, misconfig, panel, tech"),
                     );
                     ui.end_row();
                     ui.label("Exclude tags");
-                    ui.add(egui::TextEdit::singleline(&mut d.exclude_tags).desired_width(520.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.exclude_tags)
+                            .desired_width(crate::panes::z(520.0)),
+                    );
                     ui.end_row();
                     ui.label("Opt in to");
                     ui.add(
                         egui::TextEdit::singleline(&mut d.include_tags)
-                            .desired_width(520.0)
+                            .desired_width(crate::panes::z(520.0))
                             .hint_text("dos, intrusive, fuzz, bruteforce (excluded by default)"),
                     );
                     ui.end_row();
@@ -462,7 +468,7 @@ impl App {
                     let c: serde_json::Value =
                         serde_json::from_str(&j.config_json).unwrap_or_default();
                     egui::ScrollArea::vertical()
-                        .max_height(160.0)
+                        .max_height(crate::panes::z(160.0))
                         .show(ui, |ui| {
                             for (label, key) in
                                 [("Filtered out", "filtered_by"), ("Skipped", "skipped_by")]
@@ -682,7 +688,7 @@ impl App {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.sitemap.filter)
                     .id_salt("sitemap-filter")
-                    .desired_width(360.0)
+                    .desired_width(crate::panes::z(360.0))
                     .font(crate::fonts::code(13.0))
                     .hint_text("method:POST, status>=400, NOT host:*.google.com"),
             );
@@ -714,7 +720,7 @@ impl App {
         if let Some(e) = &self.sitemap.error {
             ui.label(RichText::new(e.to_string()).color(RED));
         }
-        egui::Panel::left("sitemap-tree")
+        crate::panes::Pane::left("sitemap-tree")
             .resizable(true)
             .default_size(520.0)
             .min_size(240.0)
@@ -818,7 +824,7 @@ impl App {
         } else {
             ui.label(RichText::new("Select a node to see its flows.").weak());
         }
-        egui::Panel::bottom("flow-detail")
+        crate::panes::Pane::bottom("flow-detail")
             .resizable(true)
             .default_size(330.0)
             .min_size(120.0)

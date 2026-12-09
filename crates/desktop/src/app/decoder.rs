@@ -632,7 +632,7 @@ impl App {
                 }
                 d.write_back = write_back;
                 if d.steps.is_empty() {
-                    ui.add_space(8.0);
+                    ui.add_space(crate::panes::z(8.0));
                     ui.label(
                         RichText::new(
                             "Add a step (Decode, Encode, Hash) or press Smart decode. Each step's \

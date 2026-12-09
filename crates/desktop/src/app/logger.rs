@@ -49,7 +49,12 @@ const POLL: Duration = Duration::from_millis(1500);
 const SETTLE: Duration = Duration::from_millis(400);
 /// A filter change reloads after this pause in typing.
 const DEBOUNCE: Duration = Duration::from_millis(400);
-const ROW_H: f32 = 20.0;
+const ROW_H_PT: f32 = 20.0;
+
+/// The row height at the zoom of the pane being drawn.
+fn row_h() -> f32 {
+    crate::panes::z(ROW_H_PT)
+}
 
 /// `--since` choices: label and age in ms (0: any time).
 const SINCE: [(&str, i64); 5] = [
@@ -480,8 +485,8 @@ impl App {
     }
 
     pub(super) fn logger_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("logger-filters").show(ui, |ui| self.logger_filters(ui));
-        egui::Panel::right("logger-trace")
+        crate::panes::Pane::top("logger-filters").show(ui, |ui| self.logger_filters(ui));
+        crate::panes::Pane::right("logger-trace")
             .resizable(true)
             .default_size(560.0)
             .min_size(260.0)
@@ -497,7 +502,7 @@ impl App {
     fn logger_filters(&mut self, ui: &mut egui::Ui) {
         let l = &mut self.logger;
         let mut changed = false;
-        ui.add_space(2.0);
+        ui.add_space(crate::panes::z(2.0));
         ui.horizontal_wrapped(|ui| {
             ui.strong("Show");
             let text = ui.visuals().text_color();
@@ -606,7 +611,7 @@ impl App {
         if let Some(e) = &l.error {
             ui.label(RichText::new(e).color(RED));
         }
-        ui.add_space(2.0);
+        ui.add_space(crate::panes::z(2.0));
     }
 
     fn logger_rows(&mut self, ui: &mut egui::Ui) {
@@ -652,7 +657,7 @@ impl App {
         let weak = ui.visuals().weak_text_color();
         {
             let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), ROW_H),
+                egui::vec2(ui.available_width(), row_h()),
                 egui::Sense::hover(),
             );
             let mut x = rect.left() + 4.0;
@@ -675,7 +680,7 @@ impl App {
                     font.clone(),
                     text,
                 );
-                x += COLS.get(k).copied().unwrap_or(0.0);
+                x += crate::panes::z(COLS.get(k).copied().unwrap_or(0.0));
             }
         }
         let selected = self.logger.selected.clone();
@@ -688,9 +693,12 @@ impl App {
         let rows = entries.len() + usize::from(has_more);
         let sel_bg = ui.visuals().selection.bg_fill;
         let hover_bg = ui.visuals().widgets.hovered.weak_bg_fill;
-        let mut area = egui::ScrollArea::vertical()
-            .id_salt("logger-rows")
-            .auto_shrink(false);
+        let rows_keep = crate::panes::rows(ui, "logger", row_h());
+        let mut area = rows_keep.area(
+            egui::ScrollArea::vertical()
+                .id_salt("logger-rows")
+                .auto_shrink(false),
+        );
         if scroll_to
             && let Some((kind, id)) = &selected
             && let Some(pos) = entries
@@ -698,9 +706,9 @@ impl App {
                 .position(|e| s(e, "kind") == kind && e["id"].as_i64() == Some(*id))
         {
             let spacing = ui.spacing().item_spacing.y;
-            area = area.vertical_scroll_offset((pos as f32 * (ROW_H + spacing) - 60.0).max(0.0));
+            area = area.vertical_scroll_offset((pos as f32 * (row_h() + spacing) - 60.0).max(0.0));
         }
-        area.show_rows(ui, ROW_H, rows, |ui, range| {
+        let rows_out = area.show_rows(ui, row_h(), rows, |ui, range| {
             for k in range {
                 let Some(e) = entries.get(k) else {
                     // The last row, scrolled into view: load the page before.
@@ -709,7 +717,7 @@ impl App {
                     continue;
                 };
                 let (rect, resp) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), ROW_H),
+                    egui::vec2(ui.available_width(), row_h()),
                     egui::Sense::click(),
                 );
                 let kind = s(e, "kind");
@@ -734,7 +742,10 @@ impl App {
                 ];
                 let mut x = rect.left() + 4.0;
                 for (c, (t, color, f)) in cells.iter().enumerate() {
-                    let w = COLS.get(c).copied().unwrap_or(rect.right() - x);
+                    let w = COLS
+                        .get(c)
+                        .map(|w| crate::panes::z(*w))
+                        .unwrap_or(rect.right() - x);
                     let clip = egui::Rect::from_min_max(
                         egui::pos2(x, rect.top()),
                         egui::pos2((x + w - 8.0).min(rect.right()), rect.bottom()),
@@ -754,6 +765,7 @@ impl App {
                 resp.on_hover_text(s(e, "summary"));
             }
         });
+        rows_keep.shown(ui, rows_out.state.clamped_offset().y);
         if let Some((p, target)) = pick {
             self.logger_select(p, target, false);
         }
@@ -765,7 +777,7 @@ impl App {
     fn logger_trace_panel(&mut self, ui: &mut egui::Ui) {
         let l = &self.logger;
         let Some((kind, id)) = l.selected.clone() else {
-            ui.add_space(8.0);
+            ui.add_space(crate::panes::z(8.0));
             ui.label(
                 RichText::new(
                     "Select an entry to trace it: who sent the request, what the pipeline \
@@ -912,7 +924,7 @@ impl App {
                 }));
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(crate::panes::z(4.0));
         egui::Grid::new(("logger-steps", flow))
             .num_columns(3)
             .striped(true)
@@ -944,7 +956,7 @@ impl App {
                 .filter_map(Value::as_str)
                 .collect();
             if !payloads.is_empty() {
-                ui.add_space(4.0);
+                ui.add_space(crate::panes::z(4.0));
                 ui.label(RichText::new("Payloads").weak());
                 for p in payloads {
                     ui.label(RichText::new(p).monospace());
@@ -953,7 +965,7 @@ impl App {
         }
         let findings = t["findings"].as_array().cloned().unwrap_or_default();
         if !findings.is_empty() {
-            ui.add_space(6.0);
+            ui.add_space(crate::panes::z(6.0));
             ui.label(RichText::new(format!("Findings on this flow ({})", findings.len())).weak());
             for f in &findings {
                 let fid = f["id"].as_i64().unwrap_or(0);
@@ -1023,7 +1035,7 @@ impl App {
         }
         let flows = t["flows"].as_array().cloned().unwrap_or_default();
         if !flows.is_empty() {
-            ui.add_space(4.0);
+            ui.add_space(crate::panes::z(4.0));
             ui.label(RichText::new(format!("Shown by {} flow(s)", flows.len())).weak());
             for e in &flows {
                 let id = e["id"].as_i64().unwrap_or(0);

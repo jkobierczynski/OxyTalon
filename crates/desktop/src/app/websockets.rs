@@ -309,7 +309,7 @@ impl App {
             ui.selectable_value(&mut c.binary, true, "Binary");
         });
         egui::ScrollArea::vertical()
-            .max_height(220.0)
+            .max_height(crate::panes::z(220.0))
             .show(ui, |ui| {
                 ui.add(
                     egui::TextEdit::multiline(&mut c.text)
@@ -385,7 +385,7 @@ impl App {
     }
 
     pub(super) fn websockets_view(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("ws-connections")
+        crate::panes::Pane::left("ws-connections")
             .resizable(true)
             .default_size(320.0)
             .show(ui, |ui| {
@@ -402,7 +402,7 @@ impl App {
             return;
         }
         if self.ws.compose.is_some() {
-            egui::Panel::right("ws-compose")
+            crate::panes::Pane::right("ws-compose")
                 .resizable(true)
                 .default_size(380.0)
                 .show(ui, |ui| {
@@ -410,11 +410,11 @@ impl App {
                     self.ws_compose(ui);
                 });
         }
-        egui::Panel::bottom("ws-detail")
+        crate::panes::Pane::bottom("ws-detail")
             .resizable(true)
             .default_size(260.0)
             .show(ui, |ui| {
-                ui.set_min_height(220.0);
+                ui.set_min_height(crate::panes::z(220.0));
                 self.ws_detail(ui);
             });
         self.ws_messages(ui);
@@ -485,7 +485,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut self.ws.search)
                     .hint_text("payload contains…")
-                    .desired_width(220.0),
+                    .desired_width(crate::panes::z(220.0)),
             );
             ui.separator();
             ui.checkbox(&mut self.ws.follow, "Live")
@@ -521,9 +521,13 @@ impl App {
         let t0 = self.ws.messages.first().map_or(0, |m| m.at_ms);
         let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
         let mut pick = None;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .stick_to_bottom(self.ws.follow)
+        let rows_keep = crate::panes::rows(ui, "messages", row_h);
+        let rows_out = rows_keep
+            .area(
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(self.ws.follow),
+            )
             .show_rows(ui, row_h, shown.len(), |ui, range| {
                 // One line per row: show_rows needs a fixed row height.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -562,6 +566,7 @@ impl App {
                     }
                 }
             });
+        rows_keep.shown(ui, rows_out.state.clamped_offset().y);
         if let Some(seq) = pick {
             self.ws.selected_msg = Some(seq);
         }
