@@ -637,6 +637,12 @@ impl App {
                 self.crawl_from(node_url(n));
                 ui.close();
             }
+            if !self.modules.ext_actions("site_node").is_empty() {
+                let params = serde_json::json!({
+                    "node": { "host": n.host, "path": n.path, "query": n.query }
+                });
+                self.ext_action_items(ui, "site_node", &params);
+            }
             ui.separator();
             self.scope_menu(ui, &host, port);
         });

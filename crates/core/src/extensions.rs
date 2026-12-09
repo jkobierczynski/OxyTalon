@@ -96,6 +96,8 @@ pub struct ExtensionView {
     pub hook_suspended: Option<String>,
     /// Its views (`[[view]]` tables).
     pub views: Vec<oxytalon_ext::manifest::ViewDef>,
+    /// Its context actions (`[[action]]` tables).
+    pub actions: Vec<oxytalon_ext::manifest::ActionDef>,
 }
 
 /// Services backed by the extensions' store connection.
@@ -213,9 +215,10 @@ impl Engine {
             }
             None => (false, failed),
         };
-        let (provides, commands, hook, rules, views) = Manifest::parse_value(&stored.manifest)
-            .map(|m| (m.provides, m.commands, m.hook, m.rules, m.views))
-            .unwrap_or_default();
+        let (provides, commands, hook, rules, views, actions) =
+            Manifest::parse_value(&stored.manifest)
+                .map(|m| (m.provides, m.commands, m.hook, m.rules, m.views, m.actions))
+                .unwrap_or_default();
         ExtensionView {
             missing_grants: stored.missing_grants(),
             stored,
@@ -227,6 +230,7 @@ impl Engine {
             rules,
             hook_suspended,
             views,
+            actions,
         }
     }
 
@@ -680,9 +684,29 @@ impl Engine {
                         order: crate::ext_views::VIEW_ORDER + i as u32,
                     })
                     .collect(),
-                actions: Vec::new(),
+                actions: x
+                    .actions
+                    .iter()
+                    .map(|a| crate::modules::ActionInfo {
+                        id: crate::ext_views::view_id(&x.stored.id, &a.name),
+                        title: a.title.clone(),
+                        target: action_target(a.target),
+                        view: None,
+                        command: Some(a.command.clone()),
+                    })
+                    .collect(),
             })
             .collect()
+    }
+}
+
+/// Map a manifest action target onto the module registry's.
+fn action_target(t: oxytalon_ext::manifest::ActionTarget) -> crate::modules::ActionTarget {
+    use oxytalon_ext::manifest::ActionTarget as A;
+    match t {
+        A::Flows => crate::modules::ActionTarget::Flows,
+        A::Finding => crate::modules::ActionTarget::Finding,
+        A::SiteNode => crate::modules::ActionTarget::SiteNode,
     }
 }
 

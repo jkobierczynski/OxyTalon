@@ -430,6 +430,70 @@ impl App {
         }
     }
 
+    /// Add the enabled extensions' context actions for `target` ("flows",
+    /// "finding" or "site_node") to a menu. Each runs its command with
+    /// `params` (the target: `{"flows": [...]}`, `{"finding": id}` or
+    /// `{"node": {...}}`); the result shows in a modal. Closes the menu on
+    /// a click.
+    pub(super) fn ext_action_items(&mut self, ui: &mut egui::Ui, target: &str, params: &Value) {
+        let actions = self.modules.ext_actions(target);
+        if actions.is_empty() {
+            return;
+        }
+        let params = params.to_string();
+        for a in actions {
+            let Some((ext, _)) = parse_view_id(&a.id) else {
+                continue;
+            };
+            if ui.button(&a.title).clicked() {
+                self.backend
+                    .run_ext_action(ext, a.command.clone(), params.clone());
+                ui.close();
+            }
+        }
+    }
+
+    /// The modal showing an extension context action's result, if one ran.
+    pub(super) fn ext_action_modal(&mut self, ctx: &egui::Context) {
+        let Some(r) = self.ext_action.clone() else {
+            return;
+        };
+        let mut open = true;
+        egui::Modal::new(egui::Id::unique("ext-action-result")).show(ctx, |ui| {
+            ui.set_width(480.0);
+            ui.heading(format!("{}  ·  {}", r.command, r.extension));
+            ui.separator();
+            if r.error.is_empty() {
+                let mut out = r.output.as_str();
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut out)
+                                .font(FontId::monospace(13.0))
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(6),
+                        );
+                    });
+                if !r.flow_ids.is_empty() {
+                    ui.label(
+                        RichText::new(format!("{} send(s); flows {:?}", r.sends, r.flow_ids))
+                            .weak(),
+                    );
+                }
+            } else {
+                ui.label(RichText::new(format!("error: {}", r.error)).color(RED));
+            }
+            ui.separator();
+            if ui.button("Close").clicked() {
+                open = false;
+            }
+        });
+        if !open {
+            self.ext_action = None;
+        }
+    }
+
     /// Show an extension's tool view (`ext:<id>/<view>`).
     pub fn show_extension_view(&mut self, id: String) {
         self.view = super::View::Extension;

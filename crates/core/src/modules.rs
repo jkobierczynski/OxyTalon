@@ -122,6 +122,10 @@ pub struct ActionInfo {
     /// The view that handles it, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
+    /// For an extension action: the extension command it runs. Built-in
+    /// actions leave this empty (they are handled by a view or a dialog).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 /// A registered module, as clients see it.
@@ -168,6 +172,7 @@ impl Registrar<'_> {
             title: title.into(),
             target,
             view: view.map(str::to_string),
+            command: None,
         });
         self
     }

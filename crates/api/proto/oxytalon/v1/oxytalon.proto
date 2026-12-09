@@ -1431,6 +1431,21 @@ message ExtensionInfo {
   repeated ExtensionRuleInfo rules = 18;
   // Its views ([[view]] tables).
   repeated ExtensionViewInfo views = 19;
+  // Its context actions ([[action]] tables).
+  repeated ExtensionActionInfo actions = 20;
+}
+// An extension's context action: a menu entry on a flow, a finding or a
+// site-map node that runs one of the extension's commands.
+message ExtensionActionInfo {
+  string name = 1;
+  // ext:<extension>/<name>: the action id clients key menus on.
+  string action_id = 2;
+  string title = 3;
+  string description = 4;
+  // The command ([[command]] name) it runs.
+  string command = 5;
+  // flows, finding or site_node.
+  string target = 6;
 }
 // An extension's view: a tab of its own (kind tool) or a tab on flows
 // (kind message, where `when` matches).
@@ -1597,6 +1612,8 @@ message ModuleAction {
   string target = 3;
   // The view that handles it; empty when it opens a dialog.
   string view = 4;
+  // For an extension action: the command it runs. Empty for built-ins.
+  string command = 5;
 }
 
 message GetAgentPolicyRequest {}

@@ -2428,6 +2428,18 @@ pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::Exten
                 when: v.when.unwrap_or_default(),
             })
             .collect(),
+        actions: x
+            .actions
+            .into_iter()
+            .map(|a| pb::ExtensionActionInfo {
+                action_id: oxytalon_core::ext_views::view_id(&x.stored.id, &a.name),
+                name: a.name,
+                title: a.title,
+                description: a.description,
+                command: a.command,
+                target: a.target.as_str().into(),
+            })
+            .collect(),
     }
 }
 
@@ -2507,6 +2519,7 @@ pub fn module_to_pb(m: oxytalon_core::modules::ModuleInfo) -> pb::ModuleInfo {
                 title: a.title,
                 target: a.target.as_str().to_string(),
                 view: a.view.unwrap_or_default(),
+                command: a.command.unwrap_or_default(),
             })
             .collect(),
     }

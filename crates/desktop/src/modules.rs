@@ -199,6 +199,22 @@ impl Modules {
                 .any(|m| m.actions.iter().any(|a| a.id == id)),
         }
     }
+
+    /// The context actions of enabled extensions for `target` ("flows",
+    /// "finding" or "site_node"): an extension action carries the command
+    /// it runs. Empty until the daemon has said what is installed.
+    pub fn ext_actions(&self, target: &str) -> Vec<pb::ModuleAction> {
+        match &self.known {
+            None => Vec::new(),
+            Some(modules) => modules
+                .iter()
+                .filter(|m| m.enabled && m.id.starts_with("ext:"))
+                .flat_map(|m| m.actions.iter())
+                .filter(|a| a.target == target && !a.command.is_empty())
+                .cloned()
+                .collect(),
+        }
+    }
 }
 
 #[cfg(test)]

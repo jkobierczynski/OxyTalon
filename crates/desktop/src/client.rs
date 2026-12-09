@@ -692,6 +692,8 @@ pub enum Reply {
     Extensions(Vec<pb::ExtensionInfo>),
     /// A command run's result.
     ExtensionCommand(pb::ExtensionCommandReply),
+    /// A context action's command run (shown in a modal).
+    ExtAction(pb::ExtensionCommandReply),
     /// An extension's newest log lines.
     ExtensionLog(String, Vec<pb::ExtensionLogLine>),
     /// An extension view rendered (after a button's command, when one ran).
@@ -2226,6 +2228,22 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::ExtensionCommand(r))
+        });
+    }
+
+    /// Run an extension's context action (a command on a target), its result
+    /// shown in a modal rather than the Extensions section.
+    pub fn run_ext_action(&self, id: String, command: String, params: String) {
+        self.call("RunExtensionCommand", move |mut c| async move {
+            let r = c
+                .run_extension_command(pb::RunExtensionCommandRequest {
+                    id,
+                    command,
+                    params,
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::ExtAction(r))
         });
     }
 

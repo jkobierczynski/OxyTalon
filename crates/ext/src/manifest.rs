@@ -46,6 +46,11 @@ pub struct Manifest {
     /// Its views (`[[view]]` tables), when it provides `ui`.
     #[serde(default, rename = "view", skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<ViewDef>,
+    /// Its context actions (`[[action]]` tables): menu entries on a flow, a
+    /// finding or a site-map node that run one of its commands. Needs
+    /// `command` in `provides`.
+    #[serde(default, rename = "action", skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionDef>,
 }
 
 /// Most views one extension may declare.
@@ -99,6 +104,52 @@ pub struct ViewDef {
     /// flow or finding. Not allowed on a tool or settings view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
+}
+
+/// Most context actions one extension may declare.
+pub const MAX_ACTIONS: usize = 16;
+
+/// What a context action applies to. The target decides the shape of the
+/// params the command is run with: `flows` → `{"flows": [id, …]}`,
+/// `finding` → `{"finding": id}`, `site-node` → `{"node": {host, path,
+/// query}}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActionTarget {
+    /// One or more flows (History and the other flow lists).
+    Flows,
+    /// A finding (the Findings detail).
+    Finding,
+    /// A site-map node (a host or path prefix).
+    SiteNode,
+}
+
+impl ActionTarget {
+    /// The registry's target string (matches `oxytalon_core`'s
+    /// `ActionTarget::as_str`), so clients key menus on it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ActionTarget::Flows => "flows",
+            ActionTarget::Finding => "finding",
+            ActionTarget::SiteNode => "site_node",
+        }
+    }
+}
+
+/// One context action (`[[action]]`). Its id is `ext:<extension>/<name>`;
+/// triggering it runs the named command with the target in its params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionDef {
+    /// Lowercase letters, digits and `-`, 1 to 40 characters.
+    pub name: String,
+    /// The menu entry's label.
+    pub title: String,
+    /// The command (a `[[command]]` name) this action runs.
+    pub command: String,
+    pub target: ActionTarget,
+    #[serde(default)]
+    pub description: String,
 }
 
 /// Most active rules one extension may declare.
@@ -302,7 +353,71 @@ impl Manifest {
         self.validate_hook()?;
         self.validate_rules()?;
         self.validate_views()?;
-        self.validate_commands()
+        self.validate_commands()?;
+        self.validate_actions()
+    }
+
+    fn validate_actions(&self) -> Result<(), Error> {
+        if self.actions.is_empty() {
+            return Ok(());
+        }
+        if !self.provides().contains(&Export::Command) {
+            return Err(Error::invalid(
+                "context actions ([[action]]) run commands, so the manifest must provide command",
+            ));
+        }
+        if self.actions.len() > MAX_ACTIONS {
+            return Err(Error::invalid(format!("at most {MAX_ACTIONS} actions")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for a in &self.actions {
+            let ok = (1..=40).contains(&a.name.len())
+                && a.name.starts_with(|ch: char| ch.is_ascii_lowercase())
+                && a.name
+                    .chars()
+                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-');
+            if !ok {
+                return Err(Error::invalid(format!(
+                    "action name {:?}: 1 to 40 lowercase letters, digits and '-', starting with a letter",
+                    a.name
+                )));
+            }
+            if !seen.insert(a.name.as_str()) {
+                return Err(Error::invalid(format!(
+                    "action {:?} is named twice",
+                    a.name
+                )));
+            }
+            for (what, text, max) in [
+                ("title", &a.title, 60),
+                ("description", &a.description, 1000),
+            ] {
+                if text.chars().count() > max || text.chars().any(char::is_control) {
+                    return Err(Error::invalid(format!(
+                        "action {}: {what} at most {max} characters, no control characters",
+                        a.name
+                    )));
+                }
+            }
+            if a.title.trim().is_empty() {
+                return Err(Error::invalid(format!(
+                    "action {}: title is required",
+                    a.name
+                )));
+            }
+            if self.command(&a.command).is_none() {
+                return Err(Error::invalid(format!(
+                    "action {}: names command {:?}, which the manifest does not declare",
+                    a.name, a.command
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The context action named `name`.
+    pub fn action(&self, name: &str) -> Option<&ActionDef> {
+        self.actions.iter().find(|a| a.name == name)
     }
 
     fn validate_rules(&self) -> Result<(), Error> {

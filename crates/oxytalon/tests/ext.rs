@@ -309,6 +309,13 @@ fn extension_views_from_the_cli() {
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["views"][0]["view_id"], "ext:echo/main", "{v}");
     assert_eq!(v["data"]["views"][1]["when"], "path:/api*", "{v}");
+    // Its context actions are listed too.
+    let actions = v["data"]["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 2, "{v}");
+    let flow = actions.iter().find(|a| a["name"] == "on-flow").unwrap();
+    assert_eq!(flow["action_id"], "ext:echo/on-flow", "{v}");
+    assert_eq!(flow["command"], "echo", "{v}");
+    assert_eq!(flow["target"], "flows", "{v}");
     assert_eq!(oxy(&p, &["ext", "enable", "echo"]).0, 0);
 
     // The registry lists the tool views.

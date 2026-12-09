@@ -118,6 +118,10 @@ pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
             "description": v.description,
             "when": if v.when.is_empty() { Value::Null } else { json!(v.when) },
         })).collect::<Vec<_>>(),
+        "actions": x.actions.iter().map(|a| json!({
+            "name": a.name, "action_id": a.action_id, "title": a.title,
+            "description": a.description, "command": a.command, "target": a.target,
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -155,6 +159,7 @@ fn line(x: &pb::ExtensionInfo) -> String {
         + &hook_line(x)
         + &rules_line(x)
         + &views_line(x)
+        + &actions_line(x)
 }
 
 fn views_line(x: &pb::ExtensionInfo) -> String {
@@ -167,6 +172,18 @@ fn views_line(x: &pb::ExtensionInfo) -> String {
         .map(|v| format!("{} ({})", v.name, v.kind))
         .collect();
     format!("; views: {}", list.join(", "))
+}
+
+fn actions_line(x: &pb::ExtensionInfo) -> String {
+    if x.actions.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = x
+        .actions
+        .iter()
+        .map(|a| format!("{} ({} -> {})", a.name, a.target, a.command))
+        .collect();
+    format!("; actions: {}", list.join(", "))
 }
 
 fn rules_line(x: &pb::ExtensionInfo) -> String {

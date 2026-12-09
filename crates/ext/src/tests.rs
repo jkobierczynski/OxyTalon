@@ -608,6 +608,15 @@ fn view_manifests_are_checked() {
         m.view("findingtab").unwrap().kind,
         manifest::ViewKind::Finding
     );
+    // The sample also declares two context actions.
+    assert_eq!(m.actions.len(), 2);
+    let a = m.action("on-flow").unwrap();
+    assert_eq!(a.command, "echo");
+    assert_eq!(a.target, manifest::ActionTarget::Flows);
+    assert_eq!(
+        m.action("on-finding").unwrap().target,
+        manifest::ActionTarget::Finding
+    );
     // A finding view may carry a `when` (a check-id glob).
     let fv = ok.replace(
         "name = \"findingtab\"\ntitle = \"Echo finding\"\nkind = \"finding\"\n",
@@ -647,6 +656,36 @@ fn view_manifests_are_checked() {
     for b in bad {
         assert!(Manifest::parse(&b).is_err(), "{b}");
     }
+}
+
+#[test]
+fn action_tables_are_checked() {
+    let ok = crate::samples::view_manifest("echo", None);
+    assert!(Manifest::parse(&ok).is_ok());
+    let bad = [
+        // Names a command the manifest does not declare.
+        ok.replace(
+            "command = \"echo\"\ntarget = \"flows\"",
+            "command = \"nope\"\ntarget = \"flows\"",
+        ),
+        // An unknown target.
+        ok.replace("target = \"flows\"", "target = \"project\""),
+        // A name that is not a slug.
+        ok.replace("name = \"on-flow\"", "name = \"On-Flow\""),
+        // Two actions with the same name.
+        ok.replace("name = \"on-finding\"", "name = \"on-flow\""),
+        // A missing title.
+        ok.replace("title = \"Echo this flow\"", "title = \"\""),
+    ];
+    for b in &bad {
+        assert!(Manifest::parse(b).is_err(), "{b}");
+    }
+    // Actions without `command` in provides are refused.
+    let no_cmd = "id = \"xx\"\nname = \"X\"\nversion = \"1\"\napi = \"0.1\"\ncomponent = \"x.wasm\"\n\
+         provides = [\"passive-check\"]\n\
+         \n[[action]]\nname = \"a\"\ntitle = \"A\"\ncommand = \"c\"\ntarget = \"flows\"\n";
+    let e = Manifest::parse(no_cmd).unwrap_err();
+    assert!(e.message.contains("provide command"), "{}", e.message);
 }
 
 #[test]

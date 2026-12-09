@@ -548,6 +548,15 @@ impl App {
                     .hint_text("note (why; kept in the audit log)"),
             );
         });
+        // Extension context actions for a finding, each running its command
+        // with {"finding": id}; the result shows in a modal.
+        let ext = self.modules.ext_actions("finding");
+        if !ext.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Extensions:").weak());
+                self.ext_action_items(ui, "finding", &serde_json::json!({ "finding": id }));
+            });
+        }
         ui.separator();
         // An extension may add finding views as tabs here; a selected one
         // replaces the built-in detail below (the header above stays).
