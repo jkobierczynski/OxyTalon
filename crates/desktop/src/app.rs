@@ -2447,10 +2447,22 @@ impl App {
                 {
                     self.open_access_flow(id);
                 }
-                if ui.button("Diff A").clicked() {
+                if ui
+                    .button("Diff A")
+                    .on_hover_text(format!(
+                        "Use #{id} as the left side of a diff; pick the right side with Diff B"
+                    ))
+                    .clicked()
+                {
                     self.diff_a = id.to_string();
                 }
-                if ui.button("Diff B").clicked() {
+                if ui
+                    .button("Diff B")
+                    .on_hover_text(format!(
+                        "Use #{id} as the right side and open the diff (Replay, Diff tab)"
+                    ))
+                    .clicked()
+                {
                     self.diff_b = id.to_string();
                     self.view = View::Replay;
                     self.replay_tab = ReplayTab::Diff;
