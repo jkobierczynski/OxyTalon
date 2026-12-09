@@ -112,7 +112,7 @@ impl App {
         let mut run = None;
         let mut close = false;
         egui::Modal::new(egui::Id::unique("access-check")).show(ctx, |ui| {
-            ui.set_width(760.0);
+            ui.set_width(crate::panes::z(760.0));
             ui.heading(format!("Access check: flow #{}", d.flow));
             ui.label(
                 RichText::new(
@@ -123,14 +123,14 @@ impl App {
                 )
                 .weak(),
             );
-            ui.add_space(6.0);
+            ui.add_space(crate::panes::z(6.0));
             ui.horizontal(|ui| {
                 for m in [Mode::Identity, Mode::Horizontal, Mode::Vertical] {
                     ui.selectable_value(&mut d.mode, m, m.label());
                 }
             });
             ui.label(RichText::new(d.mode.hint()).weak());
-            ui.add_space(6.0);
+            ui.add_space(crate::panes::z(6.0));
             egui::Grid::new("access-form")
                 .num_columns(2)
                 .spacing([12.0, 6.0])
@@ -139,7 +139,7 @@ impl App {
                         ui.label("Identities");
                         ui.add(
                             egui::TextEdit::singleline(&mut d.profiles)
-                                .desired_width(360.0)
+                                .desired_width(crate::panes::z(360.0))
                                 .hint_text("comma separated, e.g. user, unauthenticated"),
                         );
                         ui.end_row();
@@ -148,7 +148,7 @@ impl App {
                         ui.label("Swaps");
                         ui.add(
                             egui::TextEdit::multiline(&mut d.swaps)
-                                .desired_width(360.0)
+                                .desired_width(crate::panes::z(360.0))
                                 .desired_rows(3)
                                 .hint_text(
                                     "one per identity: profile=flow[,flow…]\ne.g. user=12,13",
@@ -160,7 +160,7 @@ impl App {
                         ui.label("Methods");
                         ui.add(
                             egui::TextEdit::singleline(&mut d.methods)
-                                .desired_width(360.0)
+                                .desired_width(crate::panes::z(360.0))
                                 .hint_text(
                                     "comma separated; empty = GET, POST, PUT, PATCH, DELETE",
                                 ),
@@ -168,7 +168,7 @@ impl App {
                         ui.end_row();
                     }
                 });
-            ui.add_space(6.0);
+            ui.add_space(crate::panes::z(6.0));
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
@@ -189,7 +189,7 @@ impl App {
 
             // The matrix, when a scan has run.
             if let Some(m) = &self.access_matrix {
-                ui.add_space(8.0);
+                ui.add_space(crate::panes::z(8.0));
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.strong("Matrix");

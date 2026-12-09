@@ -17,7 +17,12 @@ use super::{AMBER, App, BLUE, GREEN, RED, View, sessions, status_color};
 use crate::client::{ApiError, Reply};
 
 /// Height of one page row.
-const ROW_HEIGHT: f32 = 20.0;
+const ROW_HEIGHT_PT: f32 = 20.0;
+
+/// The row height at the zoom of the pane being drawn.
+fn row_height() -> f32 {
+    crate::panes::z(ROW_HEIGHT_PT)
+}
 /// Hover hint of a job result row (Crawler, Discovery).
 pub(super) const MENU_HINT: &str =
     "Right-click: open in History, send to Replay, save to Organizer";
@@ -625,7 +630,7 @@ impl App {
                 egui::TextEdit::singleline(&mut self.crawl.search)
                     .id_salt("crawl-search")
                     .hint_text("words in the URL, status, found by or error")
-                    .desired_width(320.0),
+                    .desired_width(crate::panes::z(320.0)),
             )
             .on_hover_text(
                 "Every word must match (case-insensitive), e.g. `404`, `refused`, `/admin form`",
@@ -673,7 +678,7 @@ impl App {
         egui::ScrollArea::both()
             .id_salt("crawl-rows")
             .auto_shrink([false, false])
-            .show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
+            .show_rows(ui, row_height(), shown.len(), |ui, range| {
                 for r in shown[range].iter().map(|&i| &pages[i]) {
                     let p = page_of(r);
                     let status = if r.refused {
@@ -703,7 +708,7 @@ impl App {
                             ),
                         ],
                     );
-                    let resp = super::fixed_row(ui, ROW_HEIGHT, |ui| {
+                    let resp = super::fixed_row(ui, row_height(), |ui| {
                         ui.add(egui::Label::new(text).sense(egui::Sense::click()))
                     });
                     let hover = match &r.error {

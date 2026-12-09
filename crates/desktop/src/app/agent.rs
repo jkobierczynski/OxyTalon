@@ -262,7 +262,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut self.agent.budget_input)
                     .id_salt("agent-budget")
-                    .desired_width(60.0),
+                    .desired_width(crate::panes::z(60.0)),
             );
             ui.label("requests / agent / hour (0: no limit)");
             let parsed = self.agent.budget_input.trim().parse::<u32>().ok();
@@ -322,7 +322,7 @@ impl App {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.agent.stop_reason)
                             .id_salt("stop-reason")
-                            .desired_width(160.0)
+                            .desired_width(crate::panes::z(160.0))
                             .hint_text("reason (optional)"),
                     );
                 }
@@ -369,7 +369,7 @@ impl App {
                         pick = Some(a.id);
                     }
                 }
-                ui.add_space(8.0);
+                ui.add_space(crate::panes::z(8.0));
                 ui.strong("Decided");
                 let decided: Vec<pb::Approval> =
                     self.agent.state.decided().take(100).cloned().collect();
@@ -447,7 +447,7 @@ impl App {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.agent.reject_reason)
                             .id_salt("reject-reason")
-                            .desired_width(360.0)
+                            .desired_width(crate::panes::z(360.0))
                             .hint_text("reason for the agent (Ctrl+R)"),
                     );
                     if self.agent.focus_reason {

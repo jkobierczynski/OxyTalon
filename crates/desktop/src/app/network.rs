@@ -187,7 +187,7 @@ impl App {
             egui::TextEdit::multiline(&mut self.network.hosts_text)
                 .code_editor()
                 .desired_rows(4)
-                .desired_width(600.0)
+                .desired_width(crate::panes::z(600.0))
                 .hint_text("app.internal.test 10.20.0.15"),
         );
         if r.changed() {
@@ -218,7 +218,7 @@ impl App {
                 Err(e) => self.network.error = Some(e),
             }
         }
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         ui.label(RichText::new("Upstream proxies").strong())
             .on_hover_text(
                 "One rule per line: destination host pattern (*, a name or *.suffix), then \
@@ -247,7 +247,7 @@ impl App {
             egui::TextEdit::multiline(&mut self.network.upstream_text)
                 .code_editor()
                 .desired_rows(3)
-                .desired_width(600.0)
+                .desired_width(crate::panes::z(600.0))
                 .hint_text("*.internal.test direct\n* http://user@proxy.corp:3128"),
         );
         if r.changed() {
@@ -278,7 +278,7 @@ impl App {
                 Err(e) => self.network.error = Some(e),
             }
         }
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         ui.label(RichText::new("TLS pass-through").strong()).on_hover_text(
             "One per line: host, *.suffix or *, optionally :port. The proxy relays TLS to these \
              destinations without interception, so certificate-pinned clients keep working; \
@@ -288,7 +288,7 @@ impl App {
             egui::TextEdit::multiline(&mut self.network.passthrough_text)
                 .code_editor()
                 .desired_rows(3)
-                .desired_width(600.0)
+                .desired_width(crate::panes::z(600.0))
                 .hint_text("*.pinned-app.test:443"),
         );
         if r.changed() {
@@ -314,7 +314,7 @@ impl App {
                 self.network_reply(s);
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         self.client_certs_section(ui);
         if let Some(e) = &self.network.error {
             ui.label(RichText::new(e).color(RED));
@@ -363,17 +363,17 @@ impl App {
             let n = &mut self.network;
             ui.add(
                 egui::TextEdit::singleline(&mut n.cert_host)
-                    .desired_width(160.0)
+                    .desired_width(crate::panes::z(160.0))
                     .hint_text("api.acme.test:443"),
             );
             ui.add(
                 egui::TextEdit::singleline(&mut n.cert_path)
-                    .desired_width(200.0)
+                    .desired_width(crate::panes::z(200.0))
                     .hint_text("certificate PEM file"),
             );
             ui.add(
                 egui::TextEdit::singleline(&mut n.key_path)
-                    .desired_width(200.0)
+                    .desired_width(crate::panes::z(200.0))
                     .hint_text("key PEM file (default: same)"),
             );
             let ready = !n.cert_host.trim().is_empty() && !n.cert_path.trim().is_empty();

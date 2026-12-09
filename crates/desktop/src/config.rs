@@ -31,6 +31,10 @@ pub struct Config {
     /// Text size as a whole-UI zoom percentage (0 or unset means 100%).
     #[serde(default)]
     pub font_scale_pct: u16,
+    /// Ctrl+wheel zoom per pane, in percent, by zone key (`crate::panes`);
+    /// panes at 100% are left out.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pane_zoom: std::collections::BTreeMap<String, u16>,
     /// Font and size per kind of text.
     #[serde(
         default,

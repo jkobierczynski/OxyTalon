@@ -14,7 +14,12 @@ use super::{AMBER, App, GREEN, RED, View};
 use crate::client::{ApiError, Reply};
 
 /// Height of one request row.
-const ROW_HEIGHT: f32 = 20.0;
+const ROW_HEIGHT_PT: f32 = 20.0;
+
+/// The row height at the zoom of the pane being drawn.
+fn row_height() -> f32 {
+    crate::panes::z(ROW_HEIGHT_PT)
+}
 
 #[derive(Default)]
 pub struct ImportsUi {
@@ -390,7 +395,7 @@ impl App {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("import-skipped-scroll")
-                    .max_height(160.0)
+                    .max_height(crate::panes::z(160.0))
                     .show(ui, |ui| {
                         for s in skipped {
                             ui.label(format!("{} — {}", s.label, s.reason));
@@ -405,7 +410,7 @@ impl App {
         egui::ScrollArea::both()
             .id_salt("import-rows")
             .auto_shrink([false, false])
-            .show_rows(ui, ROW_HEIGHT, ops.len(), |ui, range| {
+            .show_rows(ui, row_height(), ops.len(), |ui, range| {
                 for o in &ops[range] {
                     let flow = o
                         .flow_id
@@ -420,7 +425,7 @@ impl App {
                     let text =
                         RichText::new(format!("{flow} {:<7} {}{status}{label}", o.method, o.url))
                             .monospace();
-                    let r = super::fixed_row(ui, ROW_HEIGHT, |ui| {
+                    let r = super::fixed_row(ui, row_height(), |ui| {
                         ui.add(egui::Label::new(text).sense(egui::Sense::click()))
                     });
                     if let Some(id) = o.flow_id {

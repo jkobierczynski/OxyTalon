@@ -416,7 +416,7 @@ impl App {
                 self.open_engagement_dialog(None);
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         ui.horizontal(|ui| {
             ui.label(RichText::new("Working:").strong());
             ui.label(
@@ -494,7 +494,7 @@ impl App {
         {
             ui.label(RichText::new(e.to_string()).color(RED));
         }
-        ui.add_space(6.0);
+        ui.add_space(crate::panes::z(6.0));
         self.check_url_ui(ui);
     }
 
@@ -503,7 +503,7 @@ impl App {
             ui.label(RichText::new("Check a URL").strong());
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.scope.check_url)
-                    .desired_width(420.0)
+                    .desired_width(crate::panes::z(420.0))
                     .font(crate::fonts::code(13.0))
                     .hint_text("https://0ac5….web-security-academy.net/my-account"),
             );
@@ -579,7 +579,7 @@ impl App {
         let current = self.engagement_scope();
         let mut keep = true;
         egui::Modal::new(egui::Id::unique("new-engagement")).show(ctx, |ui| {
-            ui.set_width(780.0);
+            ui.set_width(crate::panes::z(780.0));
             ui.heading("New engagement");
             ui.label(
                 RichText::new(
@@ -593,7 +593,7 @@ impl App {
                 ui.add(
                     egui::TextEdit::singleline(&mut d.name)
                         .hint_text("for example portswigger-labs")
-                        .desired_width(420.0),
+                        .desired_width(crate::panes::z(420.0)),
                 );
             });
             if let Some(h) = &d.host {
@@ -605,7 +605,7 @@ impl App {
                 );
             }
             egui::ScrollArea::vertical()
-                .max_height(320.0)
+                .max_height(crate::panes::z(320.0))
                 .show(ui, |ui| {
                     rules_editor(ui, "engagement-rules", &mut d.draft);
                 });

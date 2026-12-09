@@ -674,7 +674,7 @@ impl App {
         ui.label(RichText::new("Columns").strong());
         let mut changed = false;
         egui::ScrollArea::vertical()
-            .max_height(380.0)
+            .max_height(crate::panes::z(380.0))
             .show(ui, |ui| {
                 for (i, c) in COLS.iter().enumerate() {
                     // Keep at least one column.
@@ -726,7 +726,7 @@ impl App {
             ui.horizontal(|ui| {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.hist.header_input)
-                        .desired_width(150.0)
+                        .desired_width(crate::panes::z(150.0))
                         .hint_text("X-Powered-By, req:Authorization"),
                 );
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1126,7 +1126,7 @@ impl App {
         if let Some(form) = &mut self.hist.comment {
             let mut done: Option<Option<String>> = None;
             let r = egui::Modal::new(egui::Id::unique("history-comment")).show(ctx, |ui| {
-                ui.set_width(440.0);
+                ui.set_width(crate::panes::z(440.0));
                 ui.heading(match form.ids.as_slice() {
                     [id] => format!("Comment on #{id}"),
                     ids => format!("Comment on {} flows", ids.len()),
@@ -1173,7 +1173,7 @@ impl App {
         if let Some(form) = &mut self.hist.save {
             let mut done: Option<bool> = None;
             let r = egui::Modal::new(egui::Id::unique("history-save")).show(ctx, |ui| {
-                ui.set_width(460.0);
+                ui.set_width(crate::panes::z(460.0));
                 ui.heading(format!("Save #{} raw", form.id));
                 ui.label(
                     RichText::new(
@@ -1202,7 +1202,10 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.label("File");
-                    ui.add(egui::TextEdit::singleline(&mut form.path).desired_width(360.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.path)
+                            .desired_width(crate::panes::z(360.0)),
+                    );
                 });
                 ui.label(RichText::new("On this machine; an existing file is replaced.").weak());
                 ui.horizontal(|ui| {

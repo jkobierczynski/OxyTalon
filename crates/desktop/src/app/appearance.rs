@@ -323,9 +323,9 @@ impl App {
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(6.0);
+    ui.add_space(crate::panes::z(6.0));
     ui.label(RichText::new(title).strong());
-    ui.add_space(2.0);
+    ui.add_space(crate::panes::z(2.0));
 }
 
 fn settings(
@@ -588,7 +588,7 @@ fn font_picker(
                 ui.add(
                     egui::TextEdit::singleline(search)
                         .hint_text("Search fonts")
-                        .desired_width(150.0),
+                        .desired_width(crate::panes::z(150.0)),
                 );
                 ui.checkbox(fixed_only, "Fixed-width only");
             });
@@ -656,7 +656,7 @@ fn preview(ui: &mut egui::Ui, draft: &Look, applied_zoom: f32, system_dark: bool
     draft.colors().apply_readable(&mut v);
     let scale = draft.zoom() / applied_zoom;
     ui.label(RichText::new("Preview").strong());
-    ui.add_space(2.0);
+    ui.add_space(crate::panes::z(2.0));
     ui.scope(|ui| {
         let style = ui.style_mut();
         style.visuals = v.clone();
@@ -688,7 +688,7 @@ fn preview(ui: &mut egui::Ui, draft: &Look, applied_zoom: f32, system_dark: bool
                      the request that raised it.",
                 );
                 ui.small("Small text: double-click a row to open its flow.");
-                ui.add_space(4.0);
+                ui.add_space(crate::panes::z(4.0));
                 ui.horizontal(|ui| {
                     let _ = ui.button("Send");
                     let _ = ui.button("Forward");
@@ -696,14 +696,14 @@ fn preview(ui: &mut egui::Ui, draft: &Look, applied_zoom: f32, system_dark: bool
                     ui.checkbox(&mut on, "Intercept");
                     let _ = ui.link("Open in Replay");
                 });
-                ui.add_space(4.0);
+                ui.add_space(crate::panes::z(4.0));
                 let mut filter = String::from("status:200 host:shop.example");
                 ui.add(
                     egui::TextEdit::singleline(&mut filter)
                         .font(egui::TextStyle::Monospace)
                         .desired_width(f32::INFINITY),
                 );
-                ui.add_space(4.0);
+                ui.add_space(crate::panes::z(4.0));
                 egui::Grid::new("appearance-preview-table")
                     .striped(true)
                     .num_columns(4)
@@ -732,10 +732,10 @@ fn preview(ui: &mut egui::Ui, draft: &Look, applied_zoom: f32, system_dark: bool
                             ui.end_row();
                         }
                     });
-                ui.add_space(4.0);
+                ui.add_space(crate::panes::z(4.0));
                 ui.colored_label(v.warn_fg_color, "Warning: the response was cut at 10 MiB.");
                 ui.colored_label(v.error_fg_color, "Error: connection refused.");
-                ui.add_space(6.0);
+                ui.add_space(crate::panes::z(6.0));
                 ui.small("Message editor");
                 let editor = FontId::new(
                     draft.fonts.size(TextKind::Editor) * scale,

@@ -416,7 +416,8 @@ fn applied_size(kind: TextKind) -> f32 {
 
 /// `base` (a size written for the default) scaled to the chosen size.
 fn scaled(kind: TextKind, base: f32) -> f32 {
-    base * applied_size(kind) / kind.default_size()
+    // At the zoom of the pane being drawn (`crate::panes`).
+    base * applied_size(kind) / kind.default_size() * crate::panes::scale()
 }
 
 /// Fixed-width text drawn at `base` points by default.

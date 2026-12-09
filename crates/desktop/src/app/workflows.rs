@@ -466,7 +466,7 @@ impl App {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.workflows.hook_filter)
                         .hint_text("filter, e.g. host:api.test")
-                        .desired_width(140.0),
+                        .desired_width(crate::panes::z(140.0)),
                 )
                 .on_hover_text(
                     "Only flows this query selects (the History language); empty: every flow",

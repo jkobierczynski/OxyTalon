@@ -44,7 +44,12 @@ mod sitemap;
 mod websockets;
 mod workflows;
 
-const ROW_H: f32 = 20.0;
+const ROW_H_PT: f32 = 20.0;
+
+/// The row height at the zoom of the pane being drawn.
+pub(crate) fn row_h() -> f32 {
+    crate::panes::z(ROW_H_PT)
+}
 const RED: Color32 = Color32::from_rgb(235, 90, 80);
 const GREEN: Color32 = Color32::from_rgb(90, 190, 110);
 const AMBER: Color32 = Color32::from_rgb(230, 170, 60);
@@ -701,6 +706,7 @@ impl App {
             None => app.view = View::Project,
         }
         app.apply_look(ctx);
+        crate::panes::load(ctx, &app.config.pane_zoom);
         Ok(app)
     }
 
@@ -1517,7 +1523,7 @@ impl App {
             .collect();
         let mut decided = None;
         let r = egui::Modal::new(egui::Id::unique("replay-delete")).show(ctx, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(crate::panes::z(460.0));
             ui.heading(if ids.len() == 1 {
                 "Delete replay session?".to_string()
             } else {
@@ -1538,7 +1544,7 @@ impl App {
                 })
                 .weak(),
             );
-            ui.add_space(6.0);
+            ui.add_space(crate::panes::z(6.0));
             ui.horizontal(|ui| {
                 if ui
                     .button(RichText::new("Delete").color(RED))
@@ -2079,7 +2085,7 @@ impl App {
                 ui.label("Directory");
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.project_input)
-                        .desired_width(480.0)
+                        .desired_width(crate::panes::z(480.0))
                         .hint_text("path to an OxyTalon project"),
                 );
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -2091,7 +2097,7 @@ impl App {
                 ui.label("Remote (ssh)");
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.remote_input)
-                        .desired_width(480.0)
+                        .desired_width(crate::panes::z(480.0))
                         .hint_text("ssh://user@host[:port]/absolute/project/path"),
                 )
                 .on_hover_text(
@@ -2102,7 +2108,7 @@ impl App {
                 ui.label("oxytalon there");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.remote_bin_input)
-                        .desired_width(200.0)
+                        .desired_width(crate::panes::z(200.0))
                         .hint_text("oxytalon (on PATH)"),
                 )
                 .on_hover_text("The oxytalon binary on the remote host, if it is not on the PATH of ssh sessions");
@@ -2232,7 +2238,7 @@ impl App {
                     ui.label("Listen");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.listen_input)
-                            .desired_width(180.0)
+                            .desired_width(crate::panes::z(180.0))
                             .hint_text("daemon default"),
                     )
                     .on_hover_text("Address on the daemon's machine; empty uses the daemon's default");
@@ -2243,7 +2249,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.label("Export CA certificate to");
-                ui.add(egui::TextEdit::singleline(&mut self.ca_path_input).desired_width(420.0));
+                ui.add(egui::TextEdit::singleline(&mut self.ca_path_input).desired_width(crate::panes::z(420.0)));
                 if ui.button("Save PEM").clicked() && !self.ca_path_input.trim().is_empty() {
                     self.backend.export_ca(PathBuf::from(self.ca_path_input.trim()));
                 }
@@ -2382,7 +2388,7 @@ impl App {
             ui.label("URL");
             ui.add(
                 egui::TextEdit::singleline(&mut self.browser_url_input)
-                    .desired_width(260.0)
+                    .desired_width(crate::panes::z(260.0))
                     .hint_text(oxytalon_browser::DEFAULT_URL),
             );
             ui.label("Browser");
@@ -2392,7 +2398,7 @@ impl App {
             };
             ui.add(
                 egui::TextEdit::singleline(&mut self.browser_input)
-                    .desired_width(360.0)
+                    .desired_width(crate::panes::z(360.0))
                     .hint_text(hint),
             )
             .on_hover_text(
@@ -2454,7 +2460,7 @@ impl App {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.filter_input)
                     .id_salt("history-filter")
-                    .desired_width(420.0)
+                    .desired_width(crate::panes::z(420.0))
                     .font(crate::fonts::code(13.0))
                     .hint_text("host:example.com AND status>=500   (Enter applies)"),
             );
@@ -2595,7 +2601,7 @@ impl App {
             let msg = e.message.clone();
             let pos = e.query_position();
             ui.horizontal(|ui| {
-                ui.add_space(46.0);
+                ui.add_space(crate::panes::z(46.0));
                 ui.vertical(|ui| {
                     if let Some(p) = pos {
                         let q = &self.history.query;
@@ -2624,8 +2630,10 @@ impl App {
         self.history_header_removal();
         self.history_ext_removal();
         let cols: Vec<ColRef> = self.hist.visible();
-        let (header, head_resp) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H + 4.0), Sense::click());
+        let (header, head_resp) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), row_h() + 4.0),
+            Sense::click(),
+        );
         history::columns_popup(&head_resp).show(|ui| self.history_columns_menu(ui));
         ui.painter()
             .rect_filled(header, 0.0, ui.visuals().faint_bg_color);
@@ -2633,7 +2641,7 @@ impl App {
         for &i in &cols {
             let cellr = Rect::from_min_size(
                 egui::pos2(x, header.top()),
-                Vec2::new(self.hist.width(i), header.height()),
+                Vec2::new(crate::panes::z(self.hist.width(i)), header.height()),
             );
             let sortable = matches!(i, ColRef::Builtin(b) if COLS[b].col == history::Col::Id);
             let r = ui.interact(cellr, ui.scope_id().with(("head", i)), Sense::click());
@@ -2689,14 +2697,16 @@ impl App {
                     h.interact_pointer_pos(),
                 )
             {
-                *self.hist.width_mut(i) = (self.hist.resize_from + pos.x - origin.x).max(30.0);
+                // Stored at 100%: the drag is divided by the pane's zoom.
+                let by = (pos.x - origin.x) / crate::panes::scale();
+                *self.hist.width_mut(i) = (self.hist.resize_from + by).max(30.0);
             }
             ui.painter().vline(
                 cellr.right(),
                 cellr.y_range(),
                 ui.visuals().widgets.noninteractive.bg_stroke,
             );
-            x += self.hist.width(i);
+            x += crate::panes::z(self.hist.width(i));
         }
         let total = self.history.len();
         if total == 0 {
@@ -2709,7 +2719,7 @@ impl App {
                     "flow #{id} is not in the History list: the filter hides it"
                 ));
             }
-            ui.add_space(12.0);
+            ui.add_space(crate::panes::z(12.0));
             ui.label(
                 RichText::new(if self.history.is_loading() {
                     "Loading…"
@@ -2722,12 +2732,15 @@ impl App {
             );
             return;
         }
-        let widths: Vec<f32> = cols.iter().map(|c| self.hist.width(*c)).collect();
+        let widths: Vec<f32> = cols
+            .iter()
+            .map(|c| crate::panes::z(self.hist.width(*c)))
+            .collect();
         let mut clicked = None;
         let mut area = egui::ScrollArea::vertical()
             .auto_shrink(false)
             .id_salt("flows");
-        let row_total = ROW_H + ui.spacing().item_spacing.y;
+        let row_total = row_h() + ui.spacing().item_spacing.y;
         let list_top = ui.cursor().top();
         let (offset_key, max_key) = (
             ui.scope_id().with("flows-offset"),
@@ -2797,7 +2810,7 @@ impl App {
                 }
             }
         }
-        let out = area.show_rows(ui, ROW_H, total, |ui, range| {
+        let out = area.show_rows(ui, row_h(), total, |ui, range| {
             self.history.want_more = range.end + 50 >= total;
             let text_color = ui.visuals().text_color();
             let weak_color = ui.visuals().weak_text_color();
@@ -2805,8 +2818,8 @@ impl App {
                 let Some(row) = self.history.row(i).cloned() else {
                     break;
                 };
-                let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+                let (rect, resp) = ui
+                    .allocate_exact_size(Vec2::new(ui.available_width(), row_h()), Sense::click());
                 let painter = ui.painter();
                 let mark = row.highlight.as_deref().and_then(history::mark_color);
                 if self.history_is_selected(row.id) {
@@ -2846,7 +2859,7 @@ impl App {
                 for (n, &c) in cols.iter().enumerate() {
                     let cellr = Rect::from_min_size(
                         egui::pos2(x, rect.top()),
-                        Vec2::new(widths[n] - 4.0, ROW_H),
+                        Vec2::new(widths[n] - 4.0, row_h()),
                     );
                     if let ColRef::Ext(i) = c {
                         let (ext, col) = self.hist.ext_col(i);
@@ -2973,7 +2986,7 @@ impl App {
 
     fn flow_detail(&mut self, ui: &mut egui::Ui) {
         let Some(f) = self.detail.clone() else {
-            ui.add_space(8.0);
+            ui.add_space(crate::panes::z(8.0));
             ui.label(
                 RichText::new(if self.selected_flow.is_some() {
                     "Loading flow…"
@@ -3131,7 +3144,7 @@ impl App {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.icpt_filter_input)
                     .id_salt("intercept-filter")
-                    .desired_width(320.0)
+                    .desired_width(crate::panes::z(320.0))
                     .font(crate::fonts::code(13.0))
                     .hint_text("flow query; empty holds everything"),
             );
@@ -3360,19 +3373,21 @@ impl App {
             })
             .weak(),
         );
-        ui.add_space(4.0);
+        ui.add_space(crate::panes::z(4.0));
         // Header and rows share these widths (after the checkbox column).
-        const CHECK_W: f32 = 30.0;
+        let check_w = crate::panes::z(30.0);
         let widths: &[f32] = if ws {
             &[110.0, 180.0, 260.0, 340.0, 70.0]
         } else {
             &[230.0, 180.0, 260.0, 340.0, 70.0]
         };
         let (head, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
-        let mut x = head.left() + CHECK_W;
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h()), Sense::hover());
+        let widths: Vec<f32> = widths.iter().map(|w| crate::panes::z(*w)).collect();
+        let widths = &widths[..];
+        let mut x = head.left() + check_w;
         for (c, w) in columns.iter().zip(widths) {
-            let cell = Rect::from_min_size(egui::pos2(x, head.top()), Vec2::new(*w - 4.0, ROW_H));
+            let cell = Rect::from_min_size(egui::pos2(x, head.top()), Vec2::new(*w - 4.0, row_h()));
             ui.painter().with_clip_rect(cell).text(
                 cell.left_center() + Vec2::new(4.0, 0.0),
                 Align2::LEFT_CENTER,
@@ -3409,7 +3424,7 @@ impl App {
                         (r.id, r.spec.as_ref().is_some_and(|s| s.enabled))
                     };
                     let (rect, resp) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), ROW_H + 2.0),
+                        Vec2::new(ui.available_width(), row_h() + 2.0),
                         Sense::click(),
                     );
                     if selected == Some(id) {
@@ -3430,7 +3445,7 @@ impl App {
                     }
                     let check = Rect::from_min_size(
                         rect.left_top() + Vec2::new(4.0, 1.0),
-                        Vec2::new(CHECK_W - 6.0, ROW_H),
+                        Vec2::new(check_w - 6.0, row_h()),
                     );
                     if ui
                         .put(check, egui::Checkbox::without_text(&mut enabled))
@@ -3438,7 +3453,7 @@ impl App {
                     {
                         toggled = Some(id);
                     }
-                    let mut x = rect.left() + CHECK_W;
+                    let mut x = rect.left() + check_w;
                     let color = if enabled {
                         ui.visuals().text_color()
                     } else {
@@ -3657,13 +3672,13 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                ui.add_space(4.0);
+                ui.add_space(crate::panes::z(4.0));
                 ui.checkbox(&mut d.enabled, "Enabled");
                 ui.horizontal(|ui| {
                     ui.label("Name");
                     ui.add(
                         egui::TextEdit::singleline(&mut d.name)
-                            .desired_width(240.0)
+                            .desired_width(crate::panes::z(240.0))
                             .hint_text("comment for the table"),
                     );
                 });
@@ -3693,7 +3708,7 @@ impl App {
                             ui.label("Header name");
                             ui.add(
                                 egui::TextEdit::singleline(&mut d.header)
-                                    .desired_width(160.0)
+                                    .desired_width(crate::panes::z(160.0))
                                     .hint_text("User-Agent"),
                             );
                         });
@@ -3708,7 +3723,7 @@ impl App {
                     ui.label("Match");
                     ui.add(
                         egui::TextEdit::singleline(&mut d.pattern)
-                            .desired_width(320.0)
+                            .desired_width(crate::panes::z(320.0))
                             .font(crate::fonts::code(13.0)),
                     );
                 });
@@ -3716,7 +3731,7 @@ impl App {
                     ui.label("Replace");
                     ui.add(
                         egui::TextEdit::singleline(&mut d.replacement)
-                            .desired_width(320.0)
+                            .desired_width(crate::panes::z(320.0))
                             .font(crate::fonts::code(13.0)),
                     );
                 });
@@ -3724,7 +3739,7 @@ impl App {
                     ui.label("Filter");
                     ui.add(
                         egui::TextEdit::singleline(&mut d.filter)
-                            .desired_width(320.0)
+                            .desired_width(crate::panes::z(320.0))
                             .hint_text("flow query over the handshake; empty = all"),
                     );
                 });
@@ -4208,9 +4223,9 @@ impl App {
     fn diff_pane(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("Flow A");
-            ui.add(egui::TextEdit::singleline(&mut self.diff_a).desired_width(70.0));
+            ui.add(egui::TextEdit::singleline(&mut self.diff_a).desired_width(crate::panes::z(70.0)));
             ui.label("Flow B");
-            ui.add(egui::TextEdit::singleline(&mut self.diff_b).desired_width(70.0));
+            ui.add(egui::TextEdit::singleline(&mut self.diff_b).desired_width(crate::panes::z(70.0)));
             ui.selectable_value(&mut self.diff_request, false, "Responses");
             ui.selectable_value(&mut self.diff_request, true, "Requests");
             ui.checkbox(&mut self.diff_raw, "Raw bytes")
@@ -4629,10 +4644,10 @@ fn diff_rows_ui(ui: &mut egui::Ui, rows: &[DiffRow]) {
     egui::ScrollArea::vertical()
         .id_salt("diff")
         .auto_shrink(false)
-        .show_rows(ui, ROW_H, rows.len(), |ui, range| {
+        .show_rows(ui, row_h(), rows.len(), |ui, range| {
             for row in &rows[range] {
                 if row.kind == Kind::Header {
-                    fixed_row(ui, ROW_H, |ui| {
+                    fixed_row(ui, row_h(), |ui| {
                         ui.label(
                             RichText::new(row.left.as_deref().unwrap_or(""))
                                 .monospace()
@@ -4662,7 +4677,7 @@ fn diff_rows_ui(ui: &mut egui::Ui, rows: &[DiffRow]) {
                         (&row.right, &row.right_hl, rbg),
                     ] {
                         let (rect, _) =
-                            ui.allocate_exact_size(Vec2::new(half, ROW_H), Sense::hover());
+                            ui.allocate_exact_size(Vec2::new(half, row_h()), Sense::hover());
                         ui.painter().rect_filled(rect, 0.0, bg);
                         if let Some(t) = text {
                             let galley = ui.fonts_mut(|f| f.layout_job(line(t, hl)));
@@ -4699,7 +4714,16 @@ impl eframe::App for App {
         self.workflows_tick();
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::CentralPanel::default().show(ui, |ui| match self.view {
+        let zone = view_id(self.view).unwrap_or("view");
+        egui::CentralPanel::default()
+            .show(ui, |ui| crate::panes::zone(ui, zone, |ui| self.view_ui(ui)));
+        self.after_views(&ctx);
+    }
+}
+
+impl App {
+    fn view_ui(&mut self, ui: &mut egui::Ui) {
+        match self.view {
             View::History => self.history_view(ui),
             View::Proxy => self.intercept_view(ui),
             View::Replay => self.replay_view(ui),
@@ -4721,7 +4745,11 @@ impl eframe::App for App {
             View::Organizer => self.organizer_view(ui),
             View::Workflows => self.workflows_view(ui),
             View::Extension => self.ext_tool_view(ui),
-        });
+        }
+    }
+
+    fn after_views(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
         self.decoder_pickup();
         self.active_dialog(&ctx);
         self.access_dialog(&ctx);
@@ -4736,7 +4764,10 @@ impl eframe::App for App {
             self.log_window(&ctx);
         }
         // After every pane of this frame is shown.
-        crate::panes::apply_wheel(&ctx);
+        if let Some(zooms) = crate::panes::apply_wheel(&ctx) {
+            self.config.pane_zoom = zooms;
+            self.save_config();
+        }
         if self.backend.is_connected() {
             while let Some(req) = self.history.poll() {
                 self.backend.query(req);

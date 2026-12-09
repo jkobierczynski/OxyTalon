@@ -57,7 +57,12 @@ fn display_runs(text: &str, section_signs: bool) -> Vec<(Run, String)> {
     }
     runs
 }
-const HEX_LINE_H: f32 = 18.0;
+const HEX_LINE_H_PT: f32 = 18.0;
+
+/// The row height at the zoom of the pane being drawn.
+fn hex_line_h() -> f32 {
+    crate::panes::z(HEX_LINE_H_PT)
+}
 /// Text font size; also used by the hex pane.
 const FONT: f32 = 13.0;
 
@@ -465,10 +470,10 @@ impl ByteEditor {
         egui::ScrollArea::both()
             .id_salt(("hex-scroll", self.salt))
             .auto_shrink(false)
-            .show_rows(ui, HEX_LINE_H, rows, |ui, range| {
+            .show_rows(ui, hex_line_h(), rows, |ui, range| {
                 let width = cw * 77.0;
                 let (rect, resp) = ui.allocate_exact_size(
-                    Vec2::new(width, HEX_LINE_H * range.len() as f32),
+                    Vec2::new(width, hex_line_h() * range.len() as f32),
                     Sense::click_and_drag(),
                 );
                 if resp.clicked() || resp.drag_started() {
@@ -477,7 +482,7 @@ impl ByteEditor {
                 let len = self.buf.len();
                 // Byte under the pointer: hex column or ASCII column.
                 let hit = |pos: egui::Pos2| {
-                    let row = range.start + ((pos.y - rect.top()) / HEX_LINE_H).max(0.0) as usize;
+                    let row = range.start + ((pos.y - rect.top()) / hex_line_h()).max(0.0) as usize;
                     let col = (pos.x - rect.left()) / cw;
                     let i = if col >= 60.0 {
                         ((col - 60.0) as usize).min(15)
@@ -523,7 +528,7 @@ impl ByteEditor {
                 let sel_bg = ui.visuals().selection.bg_fill;
                 let data = self.buf.bytes();
                 for (k, row) in range.clone().enumerate() {
-                    let y = rect.top() + k as f32 * HEX_LINE_H;
+                    let y = rect.top() + k as f32 * hex_line_h();
                     painter.text(
                         egui::pos2(rect.left(), y),
                         Align2::LEFT_TOP,
@@ -548,13 +553,13 @@ impl ByteEditor {
                             painter.rect_filled(
                                 Rect::from_min_size(
                                     egui::pos2(hx, y),
-                                    Vec2::new(cw * w, HEX_LINE_H),
+                                    Vec2::new(cw * w, hex_line_h()),
                                 ),
                                 0.0,
                                 sel_bg,
                             );
                             painter.rect_filled(
-                                Rect::from_min_size(egui::pos2(ax, y), Vec2::new(cw, HEX_LINE_H)),
+                                Rect::from_min_size(egui::pos2(ax, y), Vec2::new(cw, hex_line_h())),
                                 0.0,
                                 sel_bg,
                             );

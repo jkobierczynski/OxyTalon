@@ -9,7 +9,7 @@
 use egui::{Align2, Color32, Rect, RichText, Sense, Vec2};
 use oxytalon_api::pb;
 
-use super::{AMBER, App, BLUE, GREEN, RED, ROW_H, View, message_bytes, status_color};
+use super::{AMBER, App, BLUE, GREEN, RED, View, message_bytes, row_h, status_color};
 use crate::client::{ApiError, FlowPurpose, FuzzBase, Reply, ResultsRequest};
 use crate::editor::ByteEditor;
 use crate::state::{self, VIEW_BYTES};
@@ -1141,7 +1141,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut f.flow_input)
                     .id_salt("fuzz-flow")
-                    .desired_width(60.0),
+                    .desired_width(crate::panes::z(60.0)),
             );
             let id = f.flow_input.trim().parse::<i64>().ok();
             if ui
@@ -1160,14 +1160,14 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut f.url)
                     .id_salt("fuzz-url")
-                    .desired_width(260.0)
+                    .desired_width(crate::panes::z(260.0))
                     .hint_text("https://host:port"),
             );
             ui.label("SNI");
             ui.add(
                 egui::TextEdit::singleline(&mut f.sni)
                     .id_salt("fuzz-sni")
-                    .desired_width(140.0)
+                    .desired_width(crate::panes::z(140.0))
                     .hint_text("the host"),
             );
             egui::ComboBox::from_id_salt("fuzz-version")
@@ -1212,10 +1212,16 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label("Markers");
                 changed |= ui
-                    .add(egui::TextEdit::singleline(&mut form.marker_start).desired_width(40.0))
+                    .add(
+                        egui::TextEdit::singleline(&mut form.marker_start)
+                            .desired_width(crate::panes::z(40.0)),
+                    )
                     .changed();
                 changed |= ui
-                    .add(egui::TextEdit::singleline(&mut form.marker_end).desired_width(40.0))
+                    .add(
+                        egui::TextEdit::singleline(&mut form.marker_end)
+                            .desired_width(crate::panes::z(40.0)),
+                    )
                     .changed();
             });
         }
@@ -1243,7 +1249,8 @@ impl App {
                 changed |= ui
                     .add_enabled(
                         !form.race_variants,
-                        egui::TextEdit::singleline(&mut form.race_count).desired_width(40.0),
+                        egui::TextEdit::singleline(&mut form.race_count)
+                            .desired_width(crate::panes::z(40.0)),
                     )
                     .changed();
                 ui.label("(2 to 100)");
@@ -1292,7 +1299,7 @@ impl App {
                     changed |= ui
                         .add(
                             egui::TextEdit::singleline(v)
-                                .desired_width(80.0)
+                                .desired_width(crate::panes::z(80.0))
                                 .hint_text(hint),
                         )
                         .changed();
@@ -1352,7 +1359,7 @@ impl App {
                     changed |= ui
                         .add(
                             egui::TextEdit::singleline(&mut form.ws_settle_s)
-                                .desired_width(80.0)
+                                .desired_width(crate::panes::z(80.0))
                                 .hint_text("1"),
                         )
                         .changed();
@@ -1372,7 +1379,7 @@ impl App {
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(&mut form.payload_workflow)
-                        .desired_width(160.0)
+                        .desired_width(crate::panes::z(160.0))
                         .hint_text("none"),
                 )
                 .changed();
@@ -1564,7 +1571,7 @@ impl App {
             let t = ui.add(
                 egui::TextEdit::singleline(&mut r.filter)
                     .id_salt("fuzz-filter")
-                    .desired_width(320.0)
+                    .desired_width(crate::panes::z(320.0))
                     .hint_text("status>=500 AND resp.body~error"),
             );
             if t.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -1683,7 +1690,7 @@ impl App {
         };
         egui::ScrollArea::vertical()
             .id_salt("fuzz-kinds-scroll")
-            .max_height(240.0)
+            .max_height(crate::panes::z(240.0))
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 egui::Grid::new("fuzz-kinds-grid")
@@ -1837,8 +1844,11 @@ impl App {
     fn results_table(&mut self, ui: &mut egui::Ui, cols: &[Col]) {
         // Header: sortable columns re-query the daemon.
         let (rect, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
-        let widths: Vec<f32> = cols.iter().map(|c| self.fuzzer.col_width(*c)).collect();
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h()), Sense::hover());
+        let widths: Vec<f32> = cols
+            .iter()
+            .map(|c| crate::panes::z(self.fuzzer.col_width(*c)))
+            .collect();
         // The rows scroll sideways under the header: follow them (last
         // frame's offset).
         let offset_key = ui.scope_id().with("fuzz-results-x");
@@ -1849,7 +1859,8 @@ impl App {
         let mut x = rect.left() - offset_x;
         let mut sort = None;
         for (n, c) in cols.iter().enumerate() {
-            let full = Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(widths[n], ROW_H));
+            let full =
+                Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(widths[n], row_h()));
             x += widths[n];
             // The part of the cell in view.
             let cellr = full.intersect(rect);
@@ -1902,7 +1913,7 @@ impl App {
                 .on_hover_cursor(egui::CursorIcon::ResizeColumn)
                 .on_hover_text("Drag to resize, double-click for the default width");
             if h.drag_started() {
-                self.fuzzer.resize_from = widths[n];
+                self.fuzzer.resize_from = self.fuzzer.col_width(*c);
             }
             if h.dragged()
                 && let (Some(origin), Some(pos)) = (
@@ -1911,7 +1922,9 @@ impl App {
                 )
             {
                 let from = self.fuzzer.resize_from;
-                self.fuzzer.set_col_width(*c, from + pos.x - origin.x);
+                // Stored at 100%: the drag is divided by the pane's zoom.
+                let by = (pos.x - origin.x) / crate::panes::scale();
+                self.fuzzer.set_col_width(*c, from + by);
             }
             if h.double_clicked() {
                 self.fuzzer.reset_col_width(*c);
@@ -1934,7 +1947,7 @@ impl App {
         }
         let total = self.fuzzer.results.rows.len();
         if total == 0 {
-            ui.add_space(8.0);
+            ui.add_space(crate::panes::z(8.0));
             ui.label(
                 RichText::new(if self.fuzzer.results.loading {
                     "Loading…"
@@ -1950,14 +1963,14 @@ impl App {
         let out = egui::ScrollArea::both()
             .id_salt("fuzz-results")
             .auto_shrink(false)
-            .show_rows(ui, ROW_H, total, |ui, range| {
+            .show_rows(ui, row_h(), total, |ui, range| {
                 want_more = range.end + 50 >= total;
                 let text_color = ui.visuals().text_color();
                 let width: f32 = widths.iter().sum();
                 for i in range {
                     let row = &self.fuzzer.results.rows[i];
                     let (rect, resp) = ui.allocate_exact_size(
-                        Vec2::new(width.max(ui.available_width()), ROW_H),
+                        Vec2::new(width.max(ui.available_width()), row_h()),
                         Sense::click(),
                     );
                     let painter = ui.painter();
@@ -1982,7 +1995,7 @@ impl App {
                     for (c, w) in cols.iter().zip(&widths) {
                         let cellr = Rect::from_min_size(
                             egui::pos2(x, rect.top()),
-                            Vec2::new(w - 4.0, ROW_H),
+                            Vec2::new(w - 4.0, row_h()),
                         );
                         let color = match c {
                             Col::Status if row.refused => RED,
@@ -2140,7 +2153,7 @@ fn set_editor(
                 ] {
                     ui.label(label);
                     changed |= ui
-                        .add(egui::TextEdit::singleline(v).desired_width(56.0))
+                        .add(egui::TextEdit::singleline(v).desired_width(crate::panes::z(56.0)))
                         .changed();
                 }
                 changed |= ui

@@ -309,7 +309,7 @@ impl App {
             ui.selectable_value(&mut c.binary, true, "Binary");
         });
         egui::ScrollArea::vertical()
-            .max_height(220.0)
+            .max_height(crate::panes::z(220.0))
             .show(ui, |ui| {
                 ui.add(
                     egui::TextEdit::multiline(&mut c.text)
@@ -414,7 +414,7 @@ impl App {
             .resizable(true)
             .default_size(260.0)
             .show(ui, |ui| {
-                ui.set_min_height(220.0);
+                ui.set_min_height(crate::panes::z(220.0));
                 self.ws_detail(ui);
             });
         self.ws_messages(ui);
@@ -485,7 +485,7 @@ impl App {
             ui.add(
                 egui::TextEdit::singleline(&mut self.ws.search)
                     .hint_text("payload contains…")
-                    .desired_width(220.0),
+                    .desired_width(crate::panes::z(220.0)),
             );
             ui.separator();
             ui.checkbox(&mut self.ws.follow, "Live")
