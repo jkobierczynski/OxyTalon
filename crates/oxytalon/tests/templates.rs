@@ -258,6 +258,34 @@ async fn templates_from_the_cli() {
     let (_, v) = run(s(&["templates", "dirs", "--clear"])).await;
     assert_eq!(v["data"]["dirs"], serde_json::json!([]));
 
+    // SecLists directories (`oxytalon wordlists`), on the same daemon.
+    let sl = dir.path().join("sl");
+    std::fs::create_dir_all(sl.join("Discovery").join("Web-Content")).unwrap();
+    std::fs::write(
+        sl.join("Discovery").join("Web-Content").join("common.txt"),
+        "admin\n",
+    )
+    .unwrap();
+    let sl = sl.to_string_lossy().into_owned();
+    let (code, v) = run(s(&["wordlists", "dirs", "--set", &sl])).await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["dirs"][0], sl.as_str());
+    let (code, v) = run(s(&["wordlists", "show"])).await;
+    assert_eq!(code, 0, "{v}");
+    if std::env::var_os("SECLISTS").is_none() {
+        assert_eq!(v["data"]["root"], sl.as_str(), "{v}");
+        let small_content = v["data"]["lists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["kind"] == "content" && l["size"] == "small")
+            .cloned()
+            .unwrap();
+        assert_eq!(small_content["complete"], true, "{v}");
+    }
+    let (_, v) = run(s(&["wordlists", "dirs", "--clear"])).await;
+    assert_eq!(v["data"]["dirs"], serde_json::json!([]));
+
     engine.shutting_down(&Origin::System);
     server.abort();
     engine.verify_audit().unwrap();

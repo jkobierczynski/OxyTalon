@@ -1322,6 +1322,24 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::template_settings_to_pb(s)))
     }
 
+    async fn get_wordlist_settings(
+        &self,
+        _req: Request<pb::GetWordlistSettingsRequest>,
+    ) -> Result<Response<pb::WordlistSettings>, Status> {
+        let s = blocking(&self.engine, |e| e.wordlist_settings()).await?;
+        Ok(Response::new(convert::wordlist_settings_to_pb(s)))
+    }
+
+    async fn set_wordlist_settings(
+        &self,
+        req: Request<pb::SetWordlistSettingsRequest>,
+    ) -> Result<Response<pb::WordlistSettings>, Status> {
+        let actor = self.actor(&req);
+        let dirs = convert::template_paths_from_pb(&req.into_inner().dirs);
+        let s = blocking(&self.engine, move |e| e.set_wordlist_dirs(&actor, dirs)).await?;
+        Ok(Response::new(convert::wordlist_settings_to_pb(s)))
+    }
+
     async fn configure_oast(
         &self,
         req: Request<pb::ConfigureOastRequest>,

@@ -67,6 +67,10 @@ pub struct DiscoverUi {
     /// Path prefixes never requested, separated by spaces or commas.
     exclude: String,
     session_profile: String,
+    /// SecLists size: 0 none, then [`SECLISTS`].
+    seclists: usize,
+    /// Where the daemon found SecLists (None: not asked yet).
+    wordlists: Option<pb::WordlistSettings>,
     busy: bool,
     /// The last preview (a job with id 0 and state "preview"), or why it failed.
     preview: Option<Result<pb::Job, String>>,
@@ -101,6 +105,8 @@ impl Default for DiscoverUi {
             max_minutes: 0,
             exclude: "/logout".into(),
             session_profile: String::new(),
+            seclists: 0,
+            wordlists: None,
             busy: false,
             preview: None,
             jobs: Vec::new(),
@@ -113,6 +119,25 @@ impl Default for DiscoverUi {
             final_read: None,
             last_poll: None,
         }
+    }
+}
+
+/// SecLists sizes the form offers (index 1 on; 0 is none).
+const SECLISTS: [&str; 3] = ["small", "medium", "large"];
+
+/// What the SecLists row explains: where it was found, or how to get it.
+fn seclists_hint(w: Option<&pb::WordlistSettings>) -> String {
+    let base = "Also use SecLists' content and parameter lists of this size. SecLists is \
+                never downloaded: the daemon uses the copy it finds";
+    match w {
+        Some(w) if !w.root.is_empty() => format!("{base}, here {}", w.root),
+        Some(w) => format!(
+            "{base}, and found none. Install it (apt install seclists, or git clone \
+             https://github.com/danielmiessler/SecLists), set $SECLISTS for the daemon, or \
+             name its directory with `oxytalon wordlists dirs --set DIR`. Looked in: {}",
+            w.searched.join(", ")
+        ),
+        None => base.to_string(),
     }
 }
 
@@ -175,6 +200,10 @@ impl DiscoverUi {
             .div_ceil(60_000);
         self.exclude = strings(&cfg["exclude"]).join(", ");
         self.session_profile = cfg["session"].as_str().unwrap_or_default().to_string();
+        self.seclists = cfg["seclists"]
+            .as_str()
+            .and_then(|z| SECLISTS.iter().position(|x| *x == z))
+            .map_or(0, |i| i + 1);
         self.preview = None;
     }
 
@@ -215,6 +244,12 @@ impl DiscoverUi {
             session_profile: Some(self.session_profile.trim().to_string())
                 .filter(|p| !p.is_empty()),
             dry_run,
+            seclists: self
+                .seclists
+                .checked_sub(1)
+                .and_then(|i| SECLISTS.get(i))
+                .map(|z| z.to_string())
+                .unwrap_or_default(),
         })
     }
 
@@ -222,6 +257,7 @@ impl DiscoverUi {
         !self.lists.iter().any(|on| *on)
             && word_lines(&self.words).next().is_none()
             && self.wordlist.trim().is_empty()
+            && self.seclists == 0
             && !self.observed
     }
 }
@@ -310,6 +346,7 @@ impl App {
         if !self.discover.loaded {
             self.discover.loaded = true;
             self.backend.list_discover_jobs();
+            self.backend.wordlist_settings();
         }
         let live = self
             .discover
@@ -343,6 +380,7 @@ impl App {
             last_poll: None,
             preview: None,
             busy: false,
+            wordlists: None,
             ..form
         };
     }
@@ -385,6 +423,7 @@ impl App {
             Reply::DiscoverHits(id, reply) if self.discover.selected == Some(id) => {
                 self.discover.hits = reply.results;
             }
+            Reply::Wordlists(w) => self.discover.wordlists = Some(*w),
             _ => {}
         }
     }
@@ -519,6 +558,34 @@ impl App {
                     &mut d.session_profile,
                     &names,
                 );
+                ui.end_row();
+                let found = d.wordlists.as_ref().map(|w| w.root.clone());
+                ui.label("SecLists")
+                    .on_hover_text(seclists_hint(d.wordlists.as_ref()));
+                ui.horizontal(|ui| {
+                    let label = |i: usize| {
+                        i.checked_sub(1)
+                            .and_then(|i| SECLISTS.get(i))
+                            .copied()
+                            .unwrap_or("no")
+                    };
+                    egui::ComboBox::from_id_salt("discover-seclists")
+                        .selected_text(label(d.seclists))
+                        .show_ui(ui, |ui| {
+                            for i in 0..=SECLISTS.len() {
+                                ui.selectable_value(&mut d.seclists, i, label(i));
+                            }
+                        });
+                    match found.as_deref() {
+                        Some("") => {
+                            ui.weak("not found on the daemon's machine");
+                        }
+                        Some(root) => {
+                            ui.weak(root);
+                        }
+                        None => {}
+                    }
+                });
                 ui.end_row();
             });
         ui.checkbox(&mut d.observed, "Try names already seen on the host")
@@ -860,6 +927,7 @@ mod tests {
             (Some(true), Some(true), Some(true))
         );
         assert!(r.dry_run && r.session_profile.is_none());
+        assert_eq!(r.seclists, "");
 
         d.wordlist = dir.path().join("missing").to_str().unwrap().into();
         assert!(d.request(false).unwrap_err().contains("missing"));
@@ -870,6 +938,25 @@ mod tests {
         assert!(!d.nothing_to_try(), "names seen still count");
         d.observed = false;
         assert!(d.nothing_to_try());
+        d.seclists = 2;
+        assert!(!d.nothing_to_try(), "SecLists counts");
+        assert_eq!(d.request(false).unwrap().seclists, "medium");
+    }
+
+    #[test]
+    fn the_seclists_hint_says_where_or_how() {
+        let mut w = pb::WordlistSettings {
+            root: "/usr/share/seclists".into(),
+            ..Default::default()
+        };
+        assert!(seclists_hint(Some(&w)).contains("/usr/share/seclists"));
+        w.root.clear();
+        w.searched = vec!["/opt/SecLists".into()];
+        let h = seclists_hint(Some(&w));
+        assert!(
+            h.contains("found none") && h.contains("/opt/SecLists"),
+            "{h}"
+        );
     }
 
     #[test]
@@ -880,8 +967,10 @@ mod tests {
             "lists": ["config", "backups"], "extensions": ["php"],
             "observed": false, "params": false, "routes": true,
             "max_depth": 1, "max_requests": 300, "rate_per_s": 4.0,
-            "max_duration_ms": 61_000, "exclude": ["/logout"], "session": "lab"
+            "max_duration_ms": 61_000, "exclude": ["/logout"], "session": "lab",
+            "seclists": "large"
         }));
+        assert_eq!(d.seclists, 3);
         assert_eq!(d.urls, "https://a.test/\nhttps://b.test/x/");
         assert_eq!(d.lists, [false, false, true, false, true]);
         assert_eq!(d.extensions, "php");

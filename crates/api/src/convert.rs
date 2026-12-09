@@ -1510,7 +1510,43 @@ pub fn discover_spec_from_pb(
         max_duration_ms: r.max_duration_ms,
         exclude: r.exclude,
         session: session_sel(r.session_profile),
+        seclists: seclists_size_from_pb(&r.seclists)?,
     })
+}
+
+/// `""` is none; else small, medium or large.
+pub fn seclists_size_from_pb(s: &str) -> Result<Option<oxytalon_core::wordlists::Size>, Error> {
+    if s.trim().is_empty() {
+        return Ok(None);
+    }
+    oxytalon_core::wordlists::Size::parse(s)
+        .map(Some)
+        .ok_or_else(|| {
+            Error::invalid(format!(
+                "unknown SecLists size {s:?}: small, medium or large"
+            ))
+        })
+}
+
+pub fn wordlist_settings_to_pb(
+    s: oxytalon_core::wordlists::WordlistSettings,
+) -> pb::WordlistSettings {
+    pb::WordlistSettings {
+        dirs: s.dirs.iter().map(|d| path_text(d)).collect(),
+        env: s.env.as_deref().map(path_text).unwrap_or_default(),
+        searched: s.searched.iter().map(|d| path_text(d)).collect(),
+        root: s.root.as_deref().map(path_text).unwrap_or_default(),
+        lists: s
+            .lists
+            .into_iter()
+            .map(|l| pb::WordlistInfo {
+                kind: l.kind.as_str().into(),
+                size: l.size.as_str().into(),
+                files: l.files.iter().map(|f| path_text(f)).collect(),
+                complete: l.complete,
+            })
+            .collect(),
+    }
 }
 
 pub fn capture_spec_from_pb(

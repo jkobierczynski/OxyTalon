@@ -64,6 +64,11 @@ pub(crate) struct DiscoverArgs {
     /// Send under this session profile (authenticated discovery).
     #[arg(long = "session-profile", visible_alias = "profile")]
     session_profile: Option<String>,
+    /// Also use SecLists' content and parameter lists: small, medium or
+    /// large. The daemon finds SecLists itself (see `oxytalon wordlists
+    /// show`).
+    #[arg(long, value_name = "SIZE")]
+    seclists: Option<String>,
 }
 
 impl DiscoverArgs {
@@ -104,6 +109,7 @@ impl DiscoverArgs {
             exclude: self.exclude.clone(),
             session_profile: self.session_profile.clone(),
             dry_run,
+            seclists: self.seclists.clone().unwrap_or_default(),
         })
     }
 }
@@ -113,7 +119,7 @@ pub(crate) enum DiscoverCmd {
     /// Start a discovery under one or more URLs.
     Start {
         #[command(flatten)]
-        args: DiscoverArgs,
+        args: Box<DiscoverArgs>,
         /// Check and describe it without sending anything.
         #[arg(long)]
         dry_run: bool,

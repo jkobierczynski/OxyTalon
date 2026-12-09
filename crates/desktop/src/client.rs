@@ -685,6 +685,8 @@ pub enum Reply {
     DiscoverJob(Box<pb::Job>),
     /// What one discovery found (job id, hits in order).
     DiscoverHits(i64, pb::ListJobResultsReply),
+    /// Where the daemon found SecLists (GetWordlistSettings).
+    Wordlists(Box<pb::WordlistSettings>),
     /// A capture's plan (dry run, state "preview") or the started capture.
     SeqStarted(Box<pb::Job>),
     /// Sequencer captures, newest first.
@@ -1800,6 +1802,17 @@ impl Backend {
         self.call("StartDiscovery", move |mut c| async move {
             let j = c.start_discovery(req).await?.into_inner();
             Ok(Reply::DiscoverStarted(Box::new(j)))
+        });
+    }
+
+    /// Where the daemon finds SecLists, and its lists.
+    pub fn wordlist_settings(&self) {
+        self.call("GetWordlistSettings", |mut c| async move {
+            let r = c
+                .get_wordlist_settings(pb::GetWordlistSettingsRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Wordlists(Box::new(r)))
         });
     }
 

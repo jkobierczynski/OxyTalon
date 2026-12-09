@@ -358,6 +358,16 @@ service OxyTalon {
   // as `templates.dirs.set`.
   rpc SetTemplateSettings(SetTemplateSettingsRequest) returns (TemplateSettings);
 
+  // Wordlists: SecLists is never downloaded or bundled. The daemon looks
+  // at $SECLISTS (its own environment), the project's directories
+  // (SetWordlistSettings) and the usual install places, and uses the first
+  // directory holding Discovery/Web-Content/. Reports where it looked and
+  // which lists it found.
+  rpc GetWordlistSettings(GetWordlistSettingsRequest) returns (WordlistSettings);
+  // Set the project's SecLists directories (absolute paths on the
+  // daemon's machine). Person-only; audited as `wordlists.dirs.set`.
+  rpc SetWordlistSettings(SetWordlistSettingsRequest) returns (WordlistSettings);
+
   // Out-of-band callbacks (OAST), opt-in per project: provider "off" (the
   // default), "interactsh" (a public or own interactsh server) or
   // "self-hosted" (an HTTP listener the daemon runs). Traffic to an
@@ -856,6 +866,10 @@ message StartDiscoveryRequest {
   optional string session_profile = 13;
   // Check and describe it (id 0, state "preview"); send nothing.
   bool dry_run = 14;
+  // Also use SecLists' content and parameter lists of this size: "small",
+  // "medium" or "large" (empty: no). Refused with NOT_FOUND when the
+  // daemon finds no SecLists (see GetWordlistSettings).
+  string seclists = 15;
 }
 message StartSequencerCaptureRequest {
   // The request that issues the token.
@@ -2765,6 +2779,33 @@ message TemplateSettings {
   repeated string dirs = 1;
   string project_dir = 2;
   bool project_dir_exists = 3;
+}
+
+message GetWordlistSettingsRequest {}
+message SetWordlistSettingsRequest {
+  // Absolute paths; empty clears the list.
+  repeated string dirs = 1;
+}
+message WordlistInfo {
+  // "params", "headers" or "content".
+  string kind = 1;
+  // "small", "medium" or "large".
+  string size = 2;
+  // The files that will be read.
+  repeated string files = 3;
+  // Every file of the list was found.
+  bool complete = 4;
+}
+message WordlistSettings {
+  // The project's directories, as set.
+  repeated string dirs = 1;
+  // $SECLISTS as the daemon sees it (empty: unset).
+  string env = 2;
+  // Every place looked at, in order.
+  repeated string searched = 3;
+  // The SecLists directory in use (empty: none found).
+  string root = 4;
+  repeated WordlistInfo lists = 5;
 }
 
 message ConfigureOastRequest {

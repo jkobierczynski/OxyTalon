@@ -610,3 +610,71 @@ fn harvests_are_bounded() {
     };
     assert_eq!(harvest::harvest(&ex).len(), harvest::MAX_PER_EXCHANGE);
 }
+
+mod seclists {
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+
+    use crate::wordlists::*;
+
+    #[test]
+    fn roots_come_in_order_without_repeats_or_relative_paths() {
+        let env = PathBuf::from(if cfg!(windows) { r"C:\sl" } else { "/env/sl" });
+        let conf = vec![
+            PathBuf::from("relative/sl"),
+            env.clone(),
+            PathBuf::from(if cfg!(windows) { r"C:\conf" } else { "/conf" }),
+        ];
+        let home = PathBuf::from(if cfg!(windows) {
+            r"C:\Users\t"
+        } else {
+            "/home/t"
+        });
+        let r = candidate_roots(Some(&env), &conf, Some(&home));
+        assert_eq!(r[0], env);
+        assert_eq!(r[1], conf[2]);
+        assert!(r.iter().all(|p| p.is_absolute()));
+        assert!(r.contains(&home.join("SecLists")));
+        let set: HashSet<_> = r.iter().collect();
+        assert_eq!(set.len(), r.len());
+        if cfg!(unix) {
+            assert!(r.contains(&PathBuf::from("/usr/share/seclists")));
+        }
+    }
+
+    #[test]
+    fn every_list_has_files_under_the_marker() {
+        for k in Kind::ALL {
+            for z in Size::ALL {
+                let parts = parts(k, z);
+                assert!(!parts.is_empty());
+                for p in parts {
+                    assert!(p.paths.iter().all(|f| f.starts_with(MARKER)), "{k:?} {z:?}");
+                }
+            }
+            assert_eq!(Kind::parse(k.as_str()), Some(k));
+        }
+        for z in Size::ALL {
+            assert_eq!(Size::parse(&z.as_str().to_uppercase()), Some(z));
+        }
+        assert_eq!(Size::parse("huge"), None);
+        assert_eq!(
+            join(Path::new("/r"), "a/b.txt"),
+            Path::new("/r").join("a").join("b.txt")
+        );
+    }
+
+    #[test]
+    fn list_files_are_cleaned_and_capped() {
+        let text = "# comment\n\nid\n  q  \nid\nhas space\nbad\tx\n";
+        let (mut seen, mut out) = (HashSet::new(), Vec::new());
+        words_of(text, None, &mut seen, &mut out);
+        assert_eq!(out, ["id", "q"]);
+        let (mut seen, mut out) = (HashSet::new(), Vec::new());
+        words_of("a\nb\nc\n", Some(2), &mut seen, &mut out);
+        assert_eq!(out, ["a", "b"]);
+        // A second file skips what the first gave.
+        words_of("b\nd\n", None, &mut seen, &mut out);
+        assert_eq!(out, ["a", "b", "d"]);
+    }
+}

@@ -229,6 +229,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
                         "exclude": { "type": "array", "items": { "type": "string" }, "description": "Path prefixes never requested, e.g. /logout." },
                         "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "seclists": { "type": "string", "enum": ["small", "medium", "large"], "description": "Also use SecLists' content and parameter lists of this size, from the copy the daemon finds (wordlists_show tells whether there is one; refused when not). Larger lists need a larger max_requests to get through." },
                         "dry_run": { "type": "boolean", "description": "Describe it (lists, depth, cap, rate); send nothing." }
                     }),
                     wait.clone(),
@@ -1061,6 +1062,7 @@ async fn discover_start(ctx: &Ctx, a: &Args<'_>) -> R {
         exclude: a.strs("exclude")?,
         session_profile: a.str("session_profile")?,
         dry_run,
+        seclists: a.str("seclists")?.unwrap_or_default(),
     };
     let r = ctx.client().start_discovery(ctx.req(req)).await;
     if dry_run {
