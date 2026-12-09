@@ -133,12 +133,34 @@ description = "Decode the JWT in this step's input"
 
 The transform id is `ext:<extension>/<name>`. In the desktop Decoder it shows under a **Transform ▾** menu; adding it inserts a step that runs the command through the daemon on the step's input, so its output feeds the next step like any built-in op. Bytes cross as base64: the command receives `{"input": "<base64 of the step's input bytes>"}` and returns `{"output": "<base64>"}` (bytes) or `{"text": "<utf-8>"}`. The run is audited as `extension.command` like any command. The pure `oxytalon-codec` crate and the `oxytalon decode` CLI stay fully offline — only the daemon-connected Decoder view offers extension transforms.
 
+## History columns and status items
+
+An extension can add a column to the History flow table, or a readout to the status bar, each filled by one of its commands. Declare them in `[[column]]` and `[[status]]` tables (the manifest must provide `command`):
+
+```toml
+[[column]]
+name = "jwt-alg"           # lowercase letters, digits, '-'
+title = "JWT alg"          # the column header
+command = "column-alg"     # a [[command]] name, risk read
+description = "The alg of a bearer JWT in the request"
+
+[[status]]
+name = "tokens"
+title = "Tokens seen"
+command = "token-count"    # a [[command]] name, risk read
+```
+
+The named command **must be risk `read`**: a cell is filled automatically (as the table scrolls, and a status item on a timer), so it never sends or changes state and never asks for approval. Filling a cell is not audited, like rendering a view.
+
+- A History column's command is run once per visible flow, with the flow in its params — `{"flow": {id, method, url, status, request, response}}`, bodies decoded and cut, exactly as a message view's `flow` context. It returns `{"text": "<cell text>"}` (any other output is shown as its raw text); the host cuts it to one short line. The desktop caches the text per flow (flows are immutable), so each row is filled once; the cache is cleared when an extension changes.
+- A status item's command is run with no arguments (`{}`) and returns `{"text": "<readout>"}` the same way. The desktop refreshes status items periodically.
+
 ## Clients
 
-- Desktop: tool views are tabs, message views are tabs on the History flow detail, finding views are tabs on the Findings detail, and settings views are collapsing panels in the extension's row of the Project → Extensions section, each with **Refresh** and the last command's outcome above the tree. Start on a tool view with `oxytalon-desktop --view ext:<id>/<view>`. Context actions appear on the right-click menu of a flow (History) or a site-map node, and as buttons on the Findings detail; the command's result shows in a modal. Decoder transforms appear under the Decoder's **Transform ▾** menu.
-- CLI: `oxytalon ext view ID VIEW [--flow N | --finding N] [--form JSON] [--result JSON]` prints the tree as text, or the tree, form and text as JSON when stdout is not a terminal. `oxytalon ext flow-views FLOW` and `oxytalon ext finding-views FINDING` list the message and finding views that apply. `oxytalon ext show ID` lists the extension's actions and transforms; trigger one with `oxytalon ext run ID COMMAND --params '{"flows": [N]}'`.
-- MCP: `extension_view` (read-only, `flow` or `finding`) returns the text and the form values. `extensions_list` lists each extension's views, actions and transforms; run an action or transform with `extension_command` (or the per-command `ext_<id>_<command>` tool) passing the target or `{"input": "<base64>"}` in the params.
-- API: `RenderExtensionView`, `ExtensionViewsForFlow` and `ExtensionViewsForFinding`. `ExtensionInfo.views`, `ExtensionInfo.actions` and `ExtensionInfo.transforms` list the views, actions and transforms; the extension module's `ModuleInfo.actions` carry each action's command for the menus.
+- Desktop: tool views are tabs, message views are tabs on the History flow detail, finding views are tabs on the Findings detail, and settings views are collapsing panels in the extension's row of the Project → Extensions section, each with **Refresh** and the last command's outcome above the tree. Start on a tool view with `oxytalon-desktop --view ext:<id>/<view>`. Context actions appear on the right-click menu of a flow (History) or a site-map node, and as buttons on the Findings detail; the command's result shows in a modal. Decoder transforms appear under the Decoder's **Transform ▾** menu. History columns are offered under the History header's right-click **Columns** menu (an "Extension columns" section) and show `…` until filled, `⚠` on an error (the message is in the extension's log); status items show in the status bar.
+- CLI: `oxytalon ext view ID VIEW [--flow N | --finding N] [--form JSON] [--result JSON]` prints the tree as text, or the tree, form and text as JSON when stdout is not a terminal. `oxytalon ext flow-views FLOW` and `oxytalon ext finding-views FINDING` list the message and finding views that apply. `oxytalon ext cell ID NAME [--flow N]` fills a History column (`--flow`) or a status item and prints its text. `oxytalon ext show ID` lists the extension's actions, transforms, columns and status items; trigger an action with `oxytalon ext run ID COMMAND --params '{"flows": [N]}'`.
+- MCP: `extension_view` (read-only, `flow` or `finding`) returns the text and the form values. `extensions_list` lists each extension's views, actions, transforms, columns and status items; run an action or transform with `extension_command` (or the per-command `ext_<id>_<command>` tool) passing the target or `{"input": "<base64>"}` in the params.
+- API: `RenderExtensionView`, `ExtensionViewsForFlow`, `ExtensionViewsForFinding` and `FillExtensionCell` (a History column with a flow, or a status item without one). `ExtensionInfo.views`, `.actions`, `.transforms`, `.columns` and `.statuses` list them; the extension module's `ModuleInfo.actions` carry each action's command for the menus.
 
 ## Not offered
 

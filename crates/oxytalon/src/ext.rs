@@ -88,6 +88,15 @@ pub(crate) enum ExtCmd {
     FlowViews { flow: i64 },
     /// The finding views of loaded extensions that apply to a finding.
     FindingViews { finding: i64 },
+    /// Fill a History column (with `--flow`) or a status item (without one).
+    Cell {
+        id: String,
+        /// The column or status item's name.
+        name: String,
+        /// The flow a History column is filled for.
+        #[arg(long)]
+        flow: Option<i64>,
+    },
 }
 
 pub(crate) fn command_json(c: &pb::ExtensionCommandInfo) -> Value {
@@ -125,6 +134,14 @@ pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
         "transforms": x.transforms.iter().map(|t| json!({
             "name": t.name, "transform_id": t.transform_id, "title": t.title,
             "description": t.description, "command": t.command,
+        })).collect::<Vec<_>>(),
+        "columns": x.columns.iter().map(|c| json!({
+            "name": c.name, "column_id": c.column_id, "title": c.title,
+            "description": c.description, "command": c.command,
+        })).collect::<Vec<_>>(),
+        "statuses": x.statuses.iter().map(|s| json!({
+            "name": s.name, "status_id": s.status_id, "title": s.title,
+            "description": s.description, "command": s.command,
         })).collect::<Vec<_>>(),
     })
 }
@@ -165,6 +182,32 @@ fn line(x: &pb::ExtensionInfo) -> String {
         + &views_line(x)
         + &actions_line(x)
         + &transforms_line(x)
+        + &columns_line(x)
+        + &statuses_line(x)
+}
+
+fn columns_line(x: &pb::ExtensionInfo) -> String {
+    if x.columns.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = x
+        .columns
+        .iter()
+        .map(|c| format!("{} (-> {})", c.name, c.command))
+        .collect();
+    format!("; columns: {}", list.join(", "))
+}
+
+fn statuses_line(x: &pb::ExtensionInfo) -> String {
+    if x.statuses.is_empty() {
+        return String::new();
+    }
+    let list: Vec<String> = x
+        .statuses
+        .iter()
+        .map(|s| format!("{} (-> {})", s.name, s.command))
+        .collect();
+    format!("; status: {}", list.join(", "))
 }
 
 fn transforms_line(x: &pb::ExtensionInfo) -> String {
@@ -519,6 +562,18 @@ pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(),
                     .collect::<Vec<_>>()
                     .join("\n")
             });
+        }
+        ExtCmd::Cell { id, name, flow } => {
+            let r = c
+                .fill_extension_cell(pb::FillExtensionCellRequest {
+                    id,
+                    name,
+                    flow_id: flow.unwrap_or(0),
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&json!({ "text": r.text }), || r.text.clone());
         }
     }
     Ok(())

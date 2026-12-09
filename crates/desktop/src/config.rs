@@ -45,6 +45,9 @@ pub struct Config {
     /// History header columns (`Server`, `req:Authorization`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history_header_columns: Vec<String>,
+    /// Extension History columns shown, as `ext/column`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_ext_columns: Vec<String>,
     /// History shows only flows with a highlight or a comment.
     #[serde(default)]
     pub history_marked_only: bool,

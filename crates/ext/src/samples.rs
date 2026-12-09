@@ -484,8 +484,9 @@ pub fn view_sample() -> String {
 /// `main`, a message view `flowtab` shown on flows matching `when` (none:
 /// every flow), a finding view `findingtab` shown on every finding, a
 /// settings view `settings`, a tool view `broken`, two context actions
-/// (`on-flow` on flows, `on-finding` on a finding) and a Decoder transform
-/// (`echo-bytes`), all running `echo`.
+/// (`on-flow` on flows, `on-finding` on a finding), a Decoder transform
+/// (`echo-bytes`), a History column (`echo-col`) and a status item
+/// (`echo-stat`), all running `echo`.
 pub fn view_manifest(id: &str, when: Option<&str>) -> String {
     let when = when.map(|w| format!("when = {w:?}\n")).unwrap_or_default();
     format!(
@@ -497,7 +498,9 @@ pub fn view_manifest(id: &str, when: Option<&str>) -> String {
          \n[[view]]\nname = \"broken\"\ntitle = \"Broken\"\nkind = \"tool\"\n\
          \n[[action]]\nname = \"on-flow\"\ntitle = \"Echo this flow\"\ncommand = \"echo\"\ntarget = \"flows\"\n\
          \n[[action]]\nname = \"on-finding\"\ntitle = \"Echo this finding\"\ncommand = \"echo\"\ntarget = \"finding\"\n\
-         \n[[transform]]\nname = \"echo-bytes\"\ntitle = \"Echo bytes\"\ncommand = \"echo\"\n",
+         \n[[transform]]\nname = \"echo-bytes\"\ntitle = \"Echo bytes\"\ncommand = \"echo\"\n\
+         \n[[column]]\nname = \"echo-col\"\ntitle = \"Echo\"\ncommand = \"echo\"\n\
+         \n[[status]]\nname = \"echo-stat\"\ntitle = \"Echo\"\ncommand = \"echo\"\n",
         manifest(id, &["command", "ui"], &[])
     )
 }

@@ -26,6 +26,7 @@ mod compare;
 mod crawl;
 pub mod decoder;
 mod discover;
+mod ext_cells;
 pub mod ext_views;
 mod extensions;
 mod findings;
@@ -554,6 +555,8 @@ pub struct App {
     workflows: workflows::WorkflowsUi,
     extensions: extensions::ExtensionsUi,
     ext_views: ext_views::ExtViews,
+    /// Filled extension cells (History columns and status items).
+    ext_cells: ext_cells::ExtCells,
     /// The result of an extension context action, shown in a modal.
     ext_action: Option<pb::ExtensionCommandReply>,
     /// What the daemon offers: tabs and context actions.
@@ -567,7 +570,11 @@ impl App {
         let backend = Backend::new(move || wake_ctx.request_repaint())?;
         let config_path = config::config_path();
         let config = config_path.as_deref().map(Config::load).unwrap_or_default();
-        let hist = history::HistoryUi::new(&config.history_columns, &config.history_header_columns);
+        let hist = history::HistoryUi::new(
+            &config.history_columns,
+            &config.history_header_columns,
+            &config.history_ext_columns,
+        );
         let mut history = History::default();
         history.headers = hist.header_cols.clone();
         let look = appearance::Look::from_config(&config);
@@ -670,6 +677,7 @@ impl App {
             workflows: workflows::WorkflowsUi::default(),
             extensions: extensions::ExtensionsUi::default(),
             ext_views: ext_views::ExtViews::default(),
+            ext_cells: ext_cells::ExtCells::default(),
             ext_action: None,
             modules: crate::modules::Modules::default(),
             org: organizer::OrganizerUi::default(),
@@ -810,6 +818,12 @@ impl App {
 
     fn reload_all(&mut self) {
         self.backend.get_modules();
+        // The extension list drives History columns and status items (and
+        // the Extensions view), so fetch it once on connect, not only when
+        // that view opens.
+        self.extensions.mark_listing();
+        self.backend.list_extensions();
+        self.ext_cells.clear();
         self.backend.status();
         self.backend.proxy_status();
         self.history
@@ -851,6 +865,8 @@ impl App {
                 self.backend.get_modules();
                 self.backend.get_module_loadable();
                 self.backend.list_extensions();
+                // An update can change what a cell command returns.
+                self.ext_cells.clear();
             }
             K::InterceptHeld(h) => {
                 self.queue.on_held(&h);
@@ -1234,10 +1250,14 @@ impl App {
             r @ (Reply::LogPage(..) | Reply::LogTrace(..)) => self.logger_reply(r),
             Reply::Workflow(r) => self.workflows_reply(r),
             Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
-            Reply::Extensions(l) => self.extensions.set(l),
+            Reply::Extensions(l) => {
+                self.hist.set_ext_titles(&l);
+                self.extensions.set(l);
+            }
             Reply::ExtensionCommand(r) => self.extensions.set_run(r),
             Reply::ExtAction(r) => self.ext_action = Some(r),
             Reply::DecoderTransform(seq, result) => self.decoder.on_transform(seq, result),
+            Reply::ExtCell(key, result) => self.ext_cells.on_reply(key, result),
             Reply::ExtView(r) => self.ext_views.on_reply(*r),
             Reply::ExtFlowViews(id, v) => self.ext_views.flow_views = Some((id, v)),
             Reply::ExtFindingViews(id, v) => self.ext_views.finding_views = Some((id, v)),
@@ -1931,6 +1951,11 @@ impl App {
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.ext_cells.status_bar(
+                    ui,
+                    &self.backend,
+                    self.extensions.list().unwrap_or_default(),
+                );
                 ui.label(RichText::new("⌨ Shortcuts").weak()).on_hover_text(
                     "Ctrl+1 to Ctrl+9: views\n\
                      Ctrl+F: focus the filter\n\
@@ -2489,6 +2514,7 @@ impl App {
     fn flow_table(&mut self, ui: &mut egui::Ui) {
         use history::{COLS, ColRef};
         self.history_header_removal();
+        self.history_ext_removal();
         let cols: Vec<ColRef> = self.hist.visible();
         let (header, head_resp) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H + 4.0), Sense::click());
@@ -2666,6 +2692,7 @@ impl App {
         let out = area.show_rows(ui, ROW_H, total, |ui, range| {
             self.history.want_more = range.end + 50 >= total;
             let text_color = ui.visuals().text_color();
+            let weak_color = ui.visuals().weak_text_color();
             for i in range {
                 let Some(row) = self.history.row(i).cloned() else {
                     break;
@@ -2713,19 +2740,25 @@ impl App {
                         egui::pos2(x, rect.top()),
                         Vec2::new(widths[n] - 4.0, ROW_H),
                     );
-                    let color = match c {
-                        ColRef::Builtin(b) if COLS[b].col == history::Col::Status => {
-                            status_color(row.status, row.error.is_some(), text_color)
-                        }
-                        _ => text_color,
-                    };
-                    painter.with_clip_rect(cellr).text(
-                        cellr.left_center() + Vec2::new(6.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        self.hist.cell(&row, c),
-                        crate::fonts::code(12.5),
-                        color,
-                    );
+                    if let ColRef::Ext(i) = c {
+                        let (ext, col) = self.hist.ext_col(i);
+                        let show = self.ext_cells.column(&self.backend, &ext, &col, row.id);
+                        ext_cells::paint_cell(painter, cellr, &show, text_color, weak_color);
+                    } else {
+                        let color = match c {
+                            ColRef::Builtin(b) if COLS[b].col == history::Col::Status => {
+                                status_color(row.status, row.error.is_some(), text_color)
+                            }
+                            _ => text_color,
+                        };
+                        painter.with_clip_rect(cellr).text(
+                            cellr.left_center() + Vec2::new(6.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            self.hist.cell(&row, c),
+                            crate::fonts::code(12.5),
+                            color,
+                        );
+                    }
                     x += widths[n];
                 }
                 let id = row.id;

@@ -321,6 +321,13 @@ fn extension_views_from_the_cli() {
     assert_eq!(transforms.len(), 1, "{v}");
     assert_eq!(transforms[0]["transform_id"], "ext:echo/echo-bytes", "{v}");
     assert_eq!(transforms[0]["command"], "echo", "{v}");
+    // Its History column and status item are listed too.
+    let columns = v["data"]["columns"].as_array().unwrap();
+    assert_eq!(columns.len(), 1, "{v}");
+    assert_eq!(columns[0]["column_id"], "ext:echo/echo-col", "{v}");
+    let statuses = v["data"]["statuses"].as_array().unwrap();
+    assert_eq!(statuses.len(), 1, "{v}");
+    assert_eq!(statuses[0]["command"], "echo", "{v}");
     assert_eq!(oxy(&p, &["ext", "enable", "echo"]).0, 0);
 
     // The registry lists the tool views.
@@ -355,4 +362,12 @@ fn extension_views_from_the_cli() {
     let (code, v) = oxy(&p, &["ext", "view", "echo", "broken"]);
     assert_ne!(code, 0, "{v}");
     assert!(v.to_string().contains("does not declare"), "{v}");
+
+    // A status item fills from its read command (echo returns `{}`); a
+    // History column needs a flow, so an unknown one or none is refused.
+    let (code, v) = oxy(&p, &["ext", "cell", "echo", "echo-stat"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["text"], "{}", "{v}");
+    let (code, v) = oxy(&p, &["ext", "cell", "echo", "nope", "--flow", "1"]);
+    assert_ne!(code, 0, "{v}");
 }

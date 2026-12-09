@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use oxytalon_core::ext_views::ViewRequest;
+use oxytalon_core::ext_views::{CellRequest, ViewRequest};
 use oxytalon_core::extensions::ExtCommandSpec;
 use oxytalon_core::modules::Loadable;
 use oxytalon_core::{Engine, SystemScopeSource};
@@ -459,6 +459,80 @@ fn context_actions_surface_on_the_module_and_the_extension() {
         .unwrap();
     let out: Value = serde_json::from_str(run.output.as_deref().unwrap()).unwrap();
     assert_eq!(out["finding"], 1);
+}
+
+#[test]
+fn columns_and_status_items_fill_from_a_read_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    install(&e, None);
+
+    // The extension carries its column and status item.
+    let x = e
+        .extensions()
+        .unwrap()
+        .into_iter()
+        .find(|x| x.stored.id == "echo")
+        .unwrap();
+    assert_eq!(x.columns.len(), 1);
+    assert_eq!(x.columns[0].name, "echo-col");
+    assert_eq!(x.statuses.len(), 1);
+    assert_eq!(x.statuses[0].name, "echo-stat");
+
+    // A column cell is filled with the flow in its params (echo returns it).
+    let id = flow(&e, "/api/user");
+    let cell = e
+        .fill_extension_cell(&CellRequest {
+            extension: "echo".into(),
+            name: "echo-col".into(),
+            flow: Some(id),
+        })
+        .unwrap();
+    assert!(cell.starts_with(r#"{"flow":{"id":1"#), "{cell}");
+    assert!(cell.contains("/api/user"), "{cell}");
+    assert!(cell.chars().count() <= 240);
+
+    // A status item is filled with no arguments (echo returns {}).
+    let st = e
+        .fill_extension_cell(&CellRequest {
+            extension: "echo".into(),
+            name: "echo-stat".into(),
+            flow: None,
+        })
+        .unwrap();
+    assert_eq!(st, "{}");
+
+    // An unknown column or status item is not found.
+    assert_eq!(
+        e.fill_extension_cell(&CellRequest {
+            extension: "echo".into(),
+            name: "nope".into(),
+            flow: Some(id),
+        })
+        .unwrap_err()
+        .code,
+        ErrorCode::NotFound
+    );
+
+    // Unloaded: no fill; loaded again, back.
+    e.set_extension_enabled(&me(), "echo", false).unwrap();
+    assert!(
+        e.fill_extension_cell(&CellRequest {
+            extension: "echo".into(),
+            name: "echo-stat".into(),
+            flow: None,
+        })
+        .is_err()
+    );
+    e.set_extension_enabled(&me(), "echo", true).unwrap();
+    assert!(
+        e.fill_extension_cell(&CellRequest {
+            extension: "echo".into(),
+            name: "echo-stat".into(),
+            flow: None,
+        })
+        .is_ok()
+    );
 }
 
 #[test]

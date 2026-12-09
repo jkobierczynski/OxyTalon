@@ -559,6 +559,17 @@ fn access_matrix_vertical(r: &pb::VerticalScanReply) -> AccessReport {
     }
 }
 
+/// Which extension cell a [`Reply::ExtCell`] carries: a History column
+/// (with a flow) or a status item (without one). Also the cache key the
+/// History and status bar key their filled text on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ExtCellKey {
+    pub ext: String,
+    pub name: String,
+    /// The flow a History column is filled for; `None` for a status item.
+    pub flow: Option<i64>,
+}
+
 /// A reply from the daemon.
 #[derive(Debug, Clone)]
 pub enum Reply {
@@ -720,6 +731,9 @@ pub enum Reply {
     /// A Decoder transform step's result: its run seq and the output bytes
     /// (or an error), for `DecoderUi::on_transform`.
     DecoderTransform(u64, Result<Vec<u8>, String>),
+    /// A filled extension cell: which cell (History column or status item)
+    /// and its text, or the error that filling it reported.
+    ExtCell(ExtCellKey, Result<String, String>),
     /// An extension's newest log lines.
     ExtensionLog(String, Vec<pb::ExtensionLogLine>),
     /// An extension view rendered (after a button's command, when one ran).
@@ -2273,6 +2287,25 @@ impl Backend {
                 .into_inner();
             let result = decoder_transform_output(&r);
             Ok(Reply::DecoderTransform(seq, result))
+        });
+    }
+
+    /// Fill one extension cell: a History column (`key.flow` set) or a
+    /// status item. The reply carries the same key, so the caller stores the
+    /// text against the row (or the item) it asked for. An RPC error becomes
+    /// the cell's error, not a global one, so one unloaded extension does not
+    /// disturb the view.
+    pub fn fill_ext_cell(&self, key: ExtCellKey) {
+        let (id, name, flow_id) = (key.ext.clone(), key.name.clone(), key.flow.unwrap_or(0));
+        self.call("FillExtensionCell", move |mut c| async move {
+            let r = c
+                .fill_extension_cell(pb::FillExtensionCellRequest { id, name, flow_id })
+                .await;
+            let result = match r {
+                Ok(r) => Ok(r.into_inner().text),
+                Err(e) => Err(e.message().to_string()),
+            };
+            Ok(Reply::ExtCell(key, result))
         });
     }
 

@@ -64,6 +64,22 @@ impl ExtensionsUi {
             .collect()
     }
 
+    /// The History columns the loaded extensions offer, as
+    /// (extension id, column name, title).
+    pub fn columns(&self) -> Vec<(String, String, String)> {
+        self.list
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| e.loaded)
+            .flat_map(|e| {
+                e.columns
+                    .iter()
+                    .map(move |c| (e.id.clone(), c.name.clone(), c.title.clone()))
+            })
+            .collect()
+    }
+
     pub fn set_run(&mut self, r: pb::ExtensionCommandReply) {
         self.run = Some(r);
     }
