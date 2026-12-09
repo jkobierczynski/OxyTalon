@@ -802,9 +802,13 @@ impl App {
         let weak = ui.visuals().weak_text_color();
         let mut pick = None;
         let mut mark = None;
-        egui::ScrollArea::vertical()
-            .id_salt("org-rows")
-            .auto_shrink(false)
+        let rows_keep = crate::panes::rows(ui, "items", row_h());
+        let rows_out = rows_keep
+            .area(
+                egui::ScrollArea::vertical()
+                    .id_salt("org-rows")
+                    .auto_shrink(false),
+            )
             .show_rows(ui, row_h(), o.items.len(), |ui, range| {
                 for it in &o.items[range] {
                     let id = it["id"].as_i64().unwrap_or(0);
@@ -871,6 +875,7 @@ impl App {
                     });
                 }
             });
+        rows_keep.shown(ui, rows_out.state.clamped_offset().y);
         if let Some(id) = mark {
             o.toggle_mark(id);
         }

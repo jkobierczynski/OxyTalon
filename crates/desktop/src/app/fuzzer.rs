@@ -1960,9 +1960,13 @@ impl App {
         }
         let mut clicked = None;
         let mut want_more = false;
-        let out = egui::ScrollArea::both()
-            .id_salt("fuzz-results")
-            .auto_shrink(false)
+        let rows_keep = crate::panes::rows(ui, "results", row_h());
+        let out = rows_keep
+            .area(
+                egui::ScrollArea::both()
+                    .id_salt("fuzz-results")
+                    .auto_shrink(false),
+            )
             .show_rows(ui, row_h(), total, |ui, range| {
                 want_more = range.end + 50 >= total;
                 let text_color = ui.visuals().text_color();
@@ -2018,6 +2022,7 @@ impl App {
                     }
                 }
             });
+        rows_keep.shown(ui, out.state.clamped_offset().y);
         let scrolled = out.state.clamped_offset().x;
         if (scrolled - offset_x).abs() > 0.1 {
             ui.ctx().data_mut(|d| d.insert_temp(offset_key, scrolled));

@@ -50,31 +50,39 @@ pub fn z(points: f32) -> f32 {
 pub struct Pane {
     panel: egui::Panel,
     salt: &'static str,
+    resizable: bool,
 }
 
 impl Pane {
     pub fn left(salt: &'static str) -> Self {
-        Self::new(egui::Panel::left(salt), salt)
+        Self::new(egui::Panel::left(salt), salt, true)
     }
 
     pub fn right(salt: &'static str) -> Self {
-        Self::new(egui::Panel::right(salt), salt)
+        Self::new(egui::Panel::right(salt), salt, true)
     }
 
+    /// Not resizable unless asked, like `egui::Panel::top`.
     pub fn top(salt: &'static str) -> Self {
-        Self::new(egui::Panel::top(salt), salt)
+        Self::new(egui::Panel::top(salt), salt, false)
     }
 
+    /// Not resizable unless asked, like `egui::Panel::bottom`.
     pub fn bottom(salt: &'static str) -> Self {
-        Self::new(egui::Panel::bottom(salt), salt)
+        Self::new(egui::Panel::bottom(salt), salt, false)
     }
 
-    fn new(panel: egui::Panel, salt: &'static str) -> Self {
-        Self { panel, salt }
+    fn new(panel: egui::Panel, salt: &'static str, resizable: bool) -> Self {
+        Self {
+            panel,
+            salt,
+            resizable,
+        }
     }
 
     pub fn resizable(mut self, resizable: bool) -> Self {
         self.panel = self.panel.resizable(resizable);
+        self.resizable = resizable;
         self
     }
 
@@ -95,7 +103,23 @@ impl Pane {
 
     pub fn show<R>(self, ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
         let salt = self.salt;
-        self.panel.show(ui, |ui| zone(ui, salt, add_contents))
+        if !self.resizable {
+            // Sized by its contents, as egui does.
+            return self.panel.show(ui, |ui| zone(ui, salt, add_contents));
+        }
+        self.panel.show(ui, |ui| {
+            // A resizable pane keeps the size it was given: contents that
+            // need more (zoomed in, or asking for the space they have plus
+            // a little) are clipped instead of pushing the pane bigger,
+            // which egui would store as its new size, frame after frame.
+            let rect = ui.max_rect();
+            let mut inner =
+                ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
+            inner.shrink_clip_rect(rect);
+            let out = zone(&mut inner, salt, add_contents);
+            ui.allocate_rect(rect, egui::Sense::hover());
+            out
+        })
     }
 }
 
@@ -154,6 +178,60 @@ fn rescale(ui: &mut Ui, r: f32) {
     sp.icon_width_inner *= r;
     sp.icon_spacing *= r;
     sp.combo_height *= r;
+}
+
+// ---- Row lists -------------------------------------------------------------
+
+/// Keeps a list of rows (`ScrollArea::show_rows`) on the same rows when its
+/// zone's zoom changes the row height: the scroll offset is in points, so
+/// without this a zoom out would land many rows further down.
+///
+/// `rows(ui, salt, row_h)` before the scroll area, `area(..)` on its builder,
+/// `shown(..)` with its output's offset afterwards.
+pub struct Rows {
+    key: Id,
+    row_total: f32,
+    /// New row height over the last one, when it changed.
+    pub ratio: Option<f32>,
+    /// Last frame's offset, in this frame's points.
+    pub offset: f32,
+}
+
+/// See [`Rows`]. `row_h` is the height passed to `show_rows`.
+pub fn rows(ui: &Ui, salt: &str, row_h: f32) -> Rows {
+    let key = ui.scope_id().with(("oxytalon-rows", salt));
+    let row_total = row_h + ui.spacing().item_spacing.y;
+    let (ratio, offset) = match ui.ctx().data(|d| d.get_temp::<(f32, f32)>(key)) {
+        Some((last, off)) if last > 0.0 && (last - row_total).abs() > 0.01 => {
+            let r = row_total / last;
+            (Some(r), off * r)
+        }
+        Some((_, off)) => (None, off),
+        None => (None, 0.0),
+    };
+    Rows {
+        key,
+        row_total,
+        ratio,
+        offset,
+    }
+}
+
+impl Rows {
+    /// The scroll area, moved to the same first row if the height changed.
+    pub fn area(&self, area: egui::ScrollArea) -> egui::ScrollArea {
+        if self.ratio.is_some() {
+            area.vertical_scroll_offset(self.offset)
+        } else {
+            area
+        }
+    }
+
+    /// Note the offset the scroll area ended at.
+    pub fn shown(&self, ui: &Ui, offset_y: f32) {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(self.key, (self.row_total, offset_y)));
+    }
 }
 
 // ---- Zoom state --------------------------------------------------------
@@ -506,5 +584,86 @@ mod tests {
         let saved = saved.expect("saved");
         assert!(!saved.contains_key("view/list"));
         assert!(saved.contains_key("view"));
+    }
+
+    /// Runs `f` for `n` frames at 1000x800 with the pointer moving.
+    fn frames(ctx: &egui::Context, n: usize, mut f: impl FnMut(&mut Ui)) {
+        for _ in 0..n {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))),
+                time: Some(ctx.input(|i| i.time) + 0.05),
+                events: vec![egui::Event::PointerMoved(pos2(500.0, 100.0))],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, &mut f);
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn a_pane_whose_contents_need_more_room_keeps_its_size() {
+        // The History split: a bottom pane filled to its size, plus a block
+        // that wants more height than it has (zoomed-in editors). egui would
+        // grow the pane a little every frame; it must stay put.
+        let ctx = egui::Context::default();
+        load(&ctx, &BTreeMap::from([("view/detail".to_string(), 200u16)]));
+        let mut heights = vec![];
+        frames(&ctx, 30, |ui| {
+            zone(ui, "view", |ui| {
+                let r = Pane::bottom("detail")
+                    .resizable(true)
+                    .default_size(300.0)
+                    .min_size(120.0)
+                    .show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        ui.label("header");
+                        ui.allocate_space(vec2(10.0, z(400.0)));
+                    });
+                heights.push(r.response.rect.height());
+                ui.label("table");
+            });
+        });
+        assert!(
+            heights.iter().all(|h| (h - 300.0).abs() < 1.0),
+            "{heights:?}"
+        );
+    }
+
+    #[test]
+    fn a_row_list_stays_on_its_rows_when_the_zoom_changes() {
+        let ctx = egui::Context::default();
+        let mut first = vec![];
+        let run =
+            |ctx: &egui::Context, zoom: u16, scroll_to: Option<f32>, first: &mut Vec<usize>| {
+                load(ctx, &BTreeMap::from([("view".to_string(), zoom)]));
+                frames(ctx, 3, |ui| {
+                    zone(ui, "view", |ui| {
+                        let rows = rows(ui, "list", z(20.0));
+                        let mut area = rows.area(egui::ScrollArea::vertical().id_salt("list"));
+                        if let Some(y) = scroll_to {
+                            area = area.vertical_scroll_offset(y);
+                        }
+                        let out = area.show_rows(ui, z(20.0), 10_000, |ui, range| {
+                            first.push(range.start);
+                            for _ in range {
+                                ui.allocate_space(vec2(10.0, z(20.0)));
+                            }
+                        });
+                        rows.shown(ui, out.state.clamped_offset().y);
+                    });
+                });
+            };
+        // Scroll to row 2000 at 100%.
+        let row = 20.0 + egui::Style::default().spacing.item_spacing.y;
+        run(&ctx, 100, Some(2000.0 * row), &mut first);
+        let at = *first.last().unwrap();
+        assert!((1999..=2001).contains(&at), "{at}");
+        // Zoom out and in: still on that row.
+        for zoom in [50u16, 160, 100] {
+            first.clear();
+            run(&ctx, zoom, None, &mut first);
+            let now = *first.last().unwrap();
+            assert!(now.abs_diff(at) <= 1, "{zoom}%: row {now}, was {at}");
+        }
     }
 }

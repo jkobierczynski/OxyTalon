@@ -822,9 +822,13 @@ impl App {
             }
         });
         let row = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
-        egui::ScrollArea::both()
-            .id_salt("seq-tokens")
-            .auto_shrink([false, false])
+        let rows_keep = crate::panes::rows(ui, "tokens", row);
+        let rows_out = rows_keep
+            .area(
+                egui::ScrollArea::both()
+                    .id_salt("seq-tokens")
+                    .auto_shrink([false, false]),
+            )
             .show_rows(ui, row, self.seq.tokens.len(), |ui, range| {
                 for i in range {
                     super::fixed_row(ui, row, |ui| {
@@ -834,6 +838,7 @@ impl App {
                     });
                 }
             });
+        rows_keep.shown(ui, rows_out.state.clamped_offset().y);
     }
 }
 

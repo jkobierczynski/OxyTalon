@@ -521,9 +521,13 @@ impl App {
         let t0 = self.ws.messages.first().map_or(0, |m| m.at_ms);
         let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
         let mut pick = None;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .stick_to_bottom(self.ws.follow)
+        let rows_keep = crate::panes::rows(ui, "messages", row_h);
+        let rows_out = rows_keep
+            .area(
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(self.ws.follow),
+            )
             .show_rows(ui, row_h, shown.len(), |ui, range| {
                 // One line per row: show_rows needs a fixed row height.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -562,6 +566,7 @@ impl App {
                     }
                 }
             });
+        rows_keep.shown(ui, rows_out.state.clamped_offset().y);
         if let Some(seq) = pick {
             self.ws.selected_msg = Some(seq);
         }

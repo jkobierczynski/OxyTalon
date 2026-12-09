@@ -693,9 +693,12 @@ impl App {
         let rows = entries.len() + usize::from(has_more);
         let sel_bg = ui.visuals().selection.bg_fill;
         let hover_bg = ui.visuals().widgets.hovered.weak_bg_fill;
-        let mut area = egui::ScrollArea::vertical()
-            .id_salt("logger-rows")
-            .auto_shrink(false);
+        let rows_keep = crate::panes::rows(ui, "logger", row_h());
+        let mut area = rows_keep.area(
+            egui::ScrollArea::vertical()
+                .id_salt("logger-rows")
+                .auto_shrink(false),
+        );
         if scroll_to
             && let Some((kind, id)) = &selected
             && let Some(pos) = entries
@@ -705,7 +708,7 @@ impl App {
             let spacing = ui.spacing().item_spacing.y;
             area = area.vertical_scroll_offset((pos as f32 * (row_h() + spacing) - 60.0).max(0.0));
         }
-        area.show_rows(ui, row_h(), rows, |ui, range| {
+        let rows_out = area.show_rows(ui, row_h(), rows, |ui, range| {
             for k in range {
                 let Some(e) = entries.get(k) else {
                     // The last row, scrolled into view: load the page before.
@@ -762,6 +765,7 @@ impl App {
                 resp.on_hover_text(s(e, "summary"));
             }
         });
+        rows_keep.shown(ui, rows_out.state.clamped_offset().y);
         if let Some((p, target)) = pick {
             self.logger_select(p, target, false);
         }

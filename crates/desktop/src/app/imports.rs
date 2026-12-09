@@ -407,9 +407,13 @@ impl App {
     /// The requests, one per line; a click opens the flow in History.
     fn import_rows(&mut self, ui: &mut egui::Ui, ops: &[pb::ImportOperation]) {
         let mut open = None;
-        egui::ScrollArea::both()
-            .id_salt("import-rows")
-            .auto_shrink([false, false])
+        let rows_keep = crate::panes::rows(ui, "ops", row_height());
+        let rows_out = rows_keep
+            .area(
+                egui::ScrollArea::both()
+                    .id_salt("import-rows")
+                    .auto_shrink([false, false]),
+            )
             .show_rows(ui, row_height(), ops.len(), |ui, range| {
                 for o in &ops[range] {
                     let flow = o
@@ -436,6 +440,7 @@ impl App {
                     }
                 }
             });
+        rows_keep.shown(ui, rows_out.state.clamped_offset().y);
         if let Some(id) = open {
             self.open_in_history(id);
         }

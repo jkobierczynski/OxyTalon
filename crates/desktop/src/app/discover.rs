@@ -791,9 +791,13 @@ impl App {
         let default = ui.visuals().text_color();
         let job = d.selected;
         let mut act = None;
-        egui::ScrollArea::both()
-            .id_salt("discover-rows")
-            .auto_shrink([false, false])
+        let rows_keep = crate::panes::rows(ui, "found", row_height());
+        let rows_out = rows_keep
+            .area(
+                egui::ScrollArea::both()
+                    .id_salt("discover-rows")
+                    .auto_shrink([false, false]),
+            )
             .show_rows(ui, row_height(), rows.len(), |ui, range| {
                 for (r, h) in &rows[range] {
                     let lookalike = flagged.contains(&r.seq);
@@ -827,6 +831,7 @@ impl App {
                     }
                 }
             });
+        rows_keep.shown(ui, rows_out.state.clamped_offset().y);
         if let Some(a) = act {
             self.result_menu_act(a);
         }

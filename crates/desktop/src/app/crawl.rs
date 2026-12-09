@@ -675,9 +675,13 @@ impl App {
         let default = ui.visuals().text_color();
         let job = self.crawl.selected;
         let mut act = None;
-        egui::ScrollArea::both()
-            .id_salt("crawl-rows")
-            .auto_shrink([false, false])
+        let rows_keep = crate::panes::rows(ui, "pages", row_height());
+        let rows_out = rows_keep
+            .area(
+                egui::ScrollArea::both()
+                    .id_salt("crawl-rows")
+                    .auto_shrink([false, false]),
+            )
             .show_rows(ui, row_height(), shown.len(), |ui, range| {
                 for r in shown[range].iter().map(|&i| &pages[i]) {
                     let p = page_of(r);
@@ -721,6 +725,7 @@ impl App {
                     }
                 }
             });
+        rows_keep.shown(ui, rows_out.state.clamped_offset().y);
         if let Some(a) = act {
             self.result_menu_act(a);
         }

@@ -2746,12 +2746,19 @@ impl App {
             ui.scope_id().with("flows-offset"),
             ui.scope_id().with("flows-max-offset"),
         );
-        let (cur, max) = ui.ctx().data(|d| {
+        let (mut cur, mut max) = ui.ctx().data(|d| {
             (
                 d.get_temp::<f32>(offset_key).unwrap_or(0.0),
                 d.get_temp::<f32>(max_key).unwrap_or(0.0),
             )
         });
+        // A zoom changed the row height: stay on the same rows.
+        let rows = crate::panes::rows(ui, "flows", row_h());
+        if let Some(r) = rows.ratio {
+            cur *= r;
+            max *= r;
+            area = rows.area(area);
+        }
         // Follow new flows only at the list's live end (the top when newest
         // first, the bottom when oldest first), like a terminal; elsewhere
         // the rows in view stay put and a button counts what arrived.
@@ -2960,6 +2967,7 @@ impl App {
             d.insert_temp(offset_key, out.state.clamped_offset().y);
             d.insert_temp(max_key, max_offset);
         });
+        rows.shown(ui, out.state.clamped_offset().y);
         if self.hist.unseen > 0 {
             let n = self.hist.unseen;
             let text = if oldest {
@@ -4641,9 +4649,13 @@ fn diff_rows_ui(ui: &mut egui::Ui, rows: &[DiffRow]) {
         }
         job
     };
-    egui::ScrollArea::vertical()
-        .id_salt("diff")
-        .auto_shrink(false)
+    let rows_keep = crate::panes::rows(ui, "pairs", row_h());
+    let rows_out = rows_keep
+        .area(
+            egui::ScrollArea::vertical()
+                .id_salt("diff")
+                .auto_shrink(false),
+        )
         .show_rows(ui, row_h(), rows.len(), |ui, range| {
             for row in &rows[range] {
                 if row.kind == Kind::Header {
@@ -4691,6 +4703,7 @@ fn diff_rows_ui(ui: &mut egui::Ui, rows: &[DiffRow]) {
                 });
             }
         });
+    rows_keep.shown(ui, rows_out.state.clamped_offset().y);
 }
 
 impl eframe::App for App {
