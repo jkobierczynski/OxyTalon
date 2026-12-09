@@ -3,7 +3,9 @@
 //! commands) and listed in the registry; message views apply to the flows
 //! their `when` matches and get the flow in their context; finding views
 //! apply to the findings their check-id glob matches and get the finding;
-//! buttons run commands through the normal command path.
+//! settings views render like tool views (no flow, no finding) for the
+//! extension's own configuration page; buttons run commands through the
+//! normal command path.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -12,6 +14,7 @@ use oxytalon_core::ext_views::ViewRequest;
 use oxytalon_core::extensions::ExtCommandSpec;
 use oxytalon_core::modules::Loadable;
 use oxytalon_core::{Engine, SystemScopeSource};
+use oxytalon_ext::manifest::ViewKind;
 use oxytalon_ext::samples;
 use oxytalon_ext::ui::{self, Node};
 use oxytalon_model::scope::SystemScope;
@@ -357,6 +360,49 @@ fn finding_views_filter_by_check_id_glob() {
             .unwrap_err()
             .message
             .contains("does not apply")
+    );
+}
+
+#[test]
+fn a_settings_view_renders_like_a_tool_view_and_is_not_a_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    install(&e, None);
+
+    // A settings view is not a main-tab-bar (tool) view.
+    let m = e
+        .modules()
+        .into_iter()
+        .find(|m| m.id == "ext:echo")
+        .unwrap();
+    let ids: Vec<&str> = m.views.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(ids, ["ext:echo/main", "ext:echo/broken"]);
+
+    // It renders with neither a flow nor a finding in its context.
+    let r = e.render_extension_view(&req("settings", None)).unwrap();
+    assert_eq!(r.title, "Echo settings");
+    assert_eq!(r.kind, ViewKind::Settings);
+    let ctx = ctx_of(&r.tree);
+    assert_eq!(ctx["view"], "settings");
+    assert!(ctx.get("flow").is_none());
+    assert!(ctx.get("finding").is_none());
+
+    // It takes no flow and no finding.
+    let id = flow(&e, "/x");
+    assert!(
+        e.render_extension_view(&req("settings", Some(id)))
+            .unwrap_err()
+            .message
+            .contains("takes no flow")
+    );
+    assert!(
+        e.render_extension_view(&ViewRequest {
+            finding: Some(1),
+            ..req("settings", None)
+        })
+        .unwrap_err()
+        .message
+        .contains("takes no finding")
     );
 }
 

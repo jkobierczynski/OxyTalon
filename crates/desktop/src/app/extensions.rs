@@ -197,6 +197,7 @@ impl App {
                     }
                 });
             self.commands_ui(ui, &list, &mut act);
+            self.settings_ui(ui, &list);
             ui.checkbox(
                 &mut self.extensions.purge,
                 "Remove deletes the extension's stored data too",
@@ -314,6 +315,35 @@ impl App {
                     }
                 }
             });
+    }
+
+    /// Each loaded extension's settings views, one collapsing panel each. A
+    /// settings view is a configuration page for the extension itself; it
+    /// renders like a tool view (no flow, no finding) and its buttons run the
+    /// extension's commands, so it persists through the extension's own
+    /// storage.
+    fn settings_ui(&mut self, ui: &mut egui::Ui, list: &[pb::ExtensionInfo]) {
+        let views: Vec<(String, String, String)> = list
+            .iter()
+            .filter(|e| e.loaded)
+            .flat_map(|e| {
+                e.views
+                    .iter()
+                    .filter(|v| v.kind == "settings")
+                    .map(move |v| (e.id.clone(), v.name.clone(), v.title.clone()))
+            })
+            .collect();
+        if views.is_empty() {
+            return;
+        }
+        ui.label(RichText::new("Settings").strong());
+        for (ext, view, title) in views {
+            egui::CollapsingHeader::new(format!("{title}  ·  {ext}"))
+                .id_salt(format!("ext-settings-{ext}/{view}"))
+                .show(ui, |ui| {
+                    self.ext_view_body(ui, &ext, &view, super::ext_views::ViewTarget::None);
+                });
+        }
     }
 }
 

@@ -327,6 +327,12 @@ fn extension_views_from_the_cli() {
     assert!(text.contains("\"typed\""), "{text}");
     assert_eq!(v["data"]["tree"]["type"], "column", "{v}");
 
+    // A settings view renders like a tool view (no flow, no finding).
+    let (code, v) = oxy(&p, &["ext", "view", "echo", "settings"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["title"], "Echo settings", "{v}");
+    assert_eq!(v["data"]["kind"], "settings", "{v}");
+
     // A message view needs a flow, a finding view a finding; the broken
     // view is refused.
     let (code, v) = oxy(&p, &["ext", "view", "echo", "flowtab"]);

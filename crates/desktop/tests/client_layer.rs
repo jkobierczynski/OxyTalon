@@ -1525,8 +1525,15 @@ fn extensions_through_the_client_layer() {
     h.backend.install_extension(view_bundle, true);
     let l = list(&mut h, "view extension installed");
     let x = l.iter().find(|x| x.id == "echo").unwrap();
-    assert_eq!(x.views.len(), 4);
+    assert_eq!(x.views.len(), 5);
     assert_eq!(x.views[0].view_id, "ext:echo/main");
+    // A settings view is listed with kind "settings" (the Project view
+    // draws it in the extension's own section, not the tab bar).
+    assert!(
+        x.views
+            .iter()
+            .any(|v| v.name == "settings" && v.kind == "settings")
+    );
     h.backend.set_extension_enabled("echo".into(), true);
     list(&mut h, "view extension enabled");
     let req = pb::RenderExtensionViewRequest {

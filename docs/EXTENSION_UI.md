@@ -32,9 +32,14 @@ name = "weak-alg"
 title = "JWT"
 kind = "finding"         # a tab on the Findings detail
 when = "ext:jwt"         # optional check-id glob; without it, every finding
+
+[[view]]
+name = "settings"
+title = "JWT settings"
+kind = "settings"        # a config page in the extension's row of the Project view
 ```
 
-A tool view is listed in the module registry as `ext:<extension>/<view>` (`oxytalon modules show ext:<id>`), and the desktop shows it as a tab after the built-in tabs while the extension is loaded. A message view shows as a tab on the History flow detail when its `when` matches the flow (checked at install). A finding view shows as a tab on the Findings detail when its `when` matches the finding's check id; `when` here is a glob where `*` matches any run of characters (e.g. `ext:jwt`, `active/*`), not a flow query.
+A tool view is listed in the module registry as `ext:<extension>/<view>` (`oxytalon modules show ext:<id>`), and the desktop shows it as a tab after the built-in tabs while the extension is loaded. A message view shows as a tab on the History flow detail when its `when` matches the flow (checked at install). A finding view shows as a tab on the Findings detail when its `when` matches the finding's check id; `when` here is a glob where `*` matches any run of characters (e.g. `ext:jwt`, `active/*`), not a flow query. A settings view is a configuration page for the extension itself: the desktop draws it in the extension's own row of the Project → Extensions section (not the tab bar), and it takes neither a flow nor a finding, so it carries no `when`. An extension persists its settings through its own `storage` and a command run from a button on the page; the view reads them back on the next render.
 
 ## Rendering
 
@@ -93,7 +98,7 @@ A button runs the named command through the normal command path (`RunExtensionCo
 
 ## Clients
 
-- Desktop: tool views are tabs, message views are tabs on the History flow detail, and finding views are tabs on the Findings detail, with **Refresh** and the last command's outcome above the tree. Start on a tool view with `oxytalon-desktop --view ext:<id>/<view>`.
+- Desktop: tool views are tabs, message views are tabs on the History flow detail, finding views are tabs on the Findings detail, and settings views are collapsing panels in the extension's row of the Project → Extensions section, each with **Refresh** and the last command's outcome above the tree. Start on a tool view with `oxytalon-desktop --view ext:<id>/<view>`.
 - CLI: `oxytalon ext view ID VIEW [--flow N | --finding N] [--form JSON] [--result JSON]` prints the tree as text, or the tree, form and text as JSON when stdout is not a terminal. `oxytalon ext flow-views FLOW` and `oxytalon ext finding-views FINDING` list the message and finding views that apply.
 - MCP: `extension_view` (read-only, `flow` or `finding`) returns the text and the form values. `extensions_list` lists each extension's views.
 - API: `RenderExtensionView`, `ExtensionViewsForFlow` and `ExtensionViewsForFinding`. `ExtensionInfo.views` lists the views.

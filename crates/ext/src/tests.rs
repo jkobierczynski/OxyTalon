@@ -594,8 +594,12 @@ fn a_view_renders_a_tree_the_host_checks() {
 fn view_manifests_are_checked() {
     let ok = crate::samples::view_manifest("echo", Some("path:/api*"));
     let m = Manifest::parse(&ok).unwrap();
-    assert_eq!(m.views.len(), 4);
+    assert_eq!(m.views.len(), 5);
     assert_eq!(m.view("flowtab").unwrap().kind, manifest::ViewKind::Message);
+    assert_eq!(
+        m.view("settings").unwrap().kind,
+        manifest::ViewKind::Settings
+    );
     assert_eq!(
         m.view("flowtab").unwrap().when.as_deref(),
         Some("path:/api*")
@@ -632,6 +636,11 @@ fn view_manifests_are_checked() {
         ok.replace(
             "kind = \"tool\"\ndescription = \"Echoes\"",
             "kind = \"tool\"\nwhen = \"host:x\"",
+        ),
+        // A settings view takes no `when` either.
+        ok.replace(
+            "name = \"settings\"\ntitle = \"Echo settings\"\nkind = \"settings\"\n",
+            "name = \"settings\"\ntitle = \"Echo settings\"\nkind = \"settings\"\nwhen = \"host:x\"\n",
         ),
         ok.replace("title = \"Broken\"", "title = \"B\"\nicon = \"x\""),
     ];

@@ -1,5 +1,6 @@
-//! Extension views (M5): tool tabs of their own and message tabs on a
-//! flow, drawn from the widget tree the daemon returns
+//! Extension views (M5): tool tabs of their own, message tabs on a flow,
+//! finding tabs on the Findings detail and settings panels in the Project
+//! view, drawn from the widget tree the daemon returns
 //! ([`oxytalon_model::ui`]). The app renders each node with the same egui
 //! widgets the built-in views use; it never runs extension code. A button
 //! runs the extension's command through `RunExtensionCommand` (audited,
@@ -369,7 +370,13 @@ impl App {
     }
 
     /// Draw one view's state: its tree, or what is in the way.
-    fn ext_view_body(&mut self, ui: &mut egui::Ui, ext: &str, view: &str, target: ViewTarget) {
+    pub(super) fn ext_view_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        ext: &str,
+        view: &str,
+        target: ViewTarget,
+    ) {
         let k = key(ext, view, target);
         if !self.ext_views.states.contains_key(&k) {
             self.ext_render(ext, view, target, None);
