@@ -1,0 +1,17 @@
+{
+  "name": "oxytalon-ts-transcoder",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Starter OxyTalon extension in TypeScript (transcoder).",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "./build.sh",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@bytecodealliance/componentize-js": "^0.25.0",
+    "@bytecodealliance/jco": "^1.43.0",
+    "typescript": "^5.6.0"
+  }
+}

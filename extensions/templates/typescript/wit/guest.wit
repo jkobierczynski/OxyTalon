@@ -1,0 +1,15 @@
+// A trimmed world for a JavaScript/TypeScript guest. It lives in the same
+// `oxytalon:extension@0.1.0` package as the canonical interfaces (build.sh
+// copies `extensions/wit/extension.wit` in next to this file), but it imports
+// nothing and exports only the surfaces this template implements.
+//
+// Importing nothing matters: the OxyTalon host links no WASI and refuses any
+// import that is not a granted capability, so a guest must not import WASI.
+// `jco componentize --disable all` strips the JS runtime's WASI imports, which
+// leaves a component that matches this world. To use a capability (`storage`,
+// `log`, ...), add its `import` line here, list it in the manifest's
+// `capabilities`, and drop `--disable all` for the feature it needs.
+world guest {
+  export command;
+  export ui;
+}
