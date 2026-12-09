@@ -6,7 +6,7 @@
 //! table, and selecting a row shows its flow. The daemon does all the work:
 //! this view only builds requests and shows replies.
 
-use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Vec2};
+use egui::{Align2, Color32, Rect, RichText, Sense, Vec2};
 use oxytalon_api::pb;
 
 use super::{AMBER, App, BLUE, GREEN, RED, ROW_H, View, message_bytes, status_color};
@@ -1832,7 +1832,7 @@ impl App {
                 cellr.left_center() + Vec2::new(6.0, 0.0),
                 Align2::LEFT_CENTER,
                 format!("{}{arrow}", c.title()),
-                FontId::proportional(13.0),
+                crate::fonts::body(13.0),
                 ui.visuals().strong_text_color(),
             );
             if let Some(k) = c.sort()
@@ -1920,7 +1920,7 @@ impl App {
                             cellr.left_center() + Vec2::new(6.0, 0.0),
                             Align2::LEFT_CENTER,
                             c.cell(row, t),
-                            FontId::monospace(12.5),
+                            crate::fonts::code(12.5),
                             color,
                         );
                         x += c.width();

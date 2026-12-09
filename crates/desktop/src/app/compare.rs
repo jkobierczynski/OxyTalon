@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use egui::text::LayoutJob;
-use egui::{Color32, FontId, RichText, TextFormat};
+use egui::{Color32, RichText, TextFormat};
 use oxytalon_api::pb;
 use oxytalon_compare::{Aspect, ChangeKind, Comparison, HeaderChangeKind, Op, Report, Verdict};
 
@@ -773,7 +773,7 @@ fn overview(ui: &mut egui::Ui, c: &Comparison, a: &str, b: &str) {
 /// The word diff: unchanged text plain (long runs shortened), removed text
 /// on red, added text on green, in the theme's text colour.
 fn word_diff(ui: &mut egui::Ui, c: &Comparison, side_by_side: bool) {
-    let font = FontId::monospace(12.5);
+    let font = crate::fonts::code(12.5);
     let text = ui.visuals().text_color();
     let plain = TextFormat {
         font_id: font.clone(),

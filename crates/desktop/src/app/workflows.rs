@@ -7,7 +7,7 @@
 //! shows replies. The outline is drawn from the JSON as typed, only to
 //! find one's way around: the daemon's check is the authority.
 
-use egui::{FontId, RichText};
+use egui::RichText;
 use serde_json::{Value, json};
 
 use super::{AMBER, App, GREEN, RED};
@@ -578,7 +578,7 @@ impl App {
             .show(ui, |ui| {
                 let r = ui.add(
                     egui::TextEdit::multiline(&mut self.workflows.text)
-                        .font(FontId::monospace(13.0))
+                        .font(crate::fonts::code(13.0))
                         .code_editor()
                         .desired_width(f32::INFINITY)
                         .desired_rows(24),

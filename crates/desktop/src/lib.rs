@@ -12,6 +12,7 @@ pub mod daemon;
 pub mod diff;
 pub mod editor;
 pub mod export;
+pub mod fonts;
 pub mod modules;
 pub mod scope;
 pub mod state;

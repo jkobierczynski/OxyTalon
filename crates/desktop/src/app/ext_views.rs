@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use egui::{FontId, RichText};
+use egui::RichText;
 use oxytalon_api::pb;
 use oxytalon_model::ui::{Node, TextStyle};
 use serde_json::{Map, Value};
@@ -195,7 +195,7 @@ fn draw(
             ui.add(
                 egui::TextEdit::multiline(&mut t)
                     .id_salt(format!("{path}-code"))
-                    .font(FontId::monospace(13.0))
+                    .font(crate::fonts::code(13.0))
                     .desired_width(f32::INFINITY)
                     .desired_rows(1),
             );
@@ -241,7 +241,7 @@ fn draw(
             ui.add(
                 egui::TextEdit::multiline(&mut s)
                     .id_salt(format!("{path}-{id}"))
-                    .font(FontId::monospace(13.0))
+                    .font(crate::fonts::code(13.0))
                     .code_editor()
                     .desired_width(f32::INFINITY)
                     .desired_rows(8),
@@ -470,7 +470,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.add(
                             egui::TextEdit::multiline(&mut out)
-                                .font(FontId::monospace(13.0))
+                                .font(crate::fonts::code(13.0))
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(6),
                         );

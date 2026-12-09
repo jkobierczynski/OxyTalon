@@ -1,4 +1,4 @@
-//! `oxytalon-desktop [--project DIR | --remote URL [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder|sessions|websockets|imports|crawler|sequencer|comparer|collaborator|logger|organizer|workflows|ext:ID/VIEW]`
+//! `oxytalon-desktop [--project DIR | --remote URL [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder|sessions|websockets|imports|crawler|sequencer|comparer|collaborator|logger|organizer|workflows|ext:ID/VIEW] [--appearance]`
 //!
 //! Opens DIR, or the remote project `ssh://[user@]host[:port]/path` (or
 //! `$OXYTALON_REMOTE`, `$OXYTALON_PROJECT`, or the most recent project),
@@ -19,6 +19,7 @@ fn main() -> eframe::Result {
     let mut remote_bin = None;
     let mut view = View::History;
     let mut ext_view = None;
+    let mut appearance = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -35,13 +36,14 @@ fn main() -> eframe::Result {
                 }
                 None => {}
             },
+            "--appearance" => appearance = true,
             "--version" | "-V" => {
                 println!("oxytalon-desktop {}", env!("OXYTALON_VERSION"));
                 return Ok(());
             }
             "--help" | "-h" => {
                 println!(
-                    "oxytalon-desktop [--version] [--project DIR | --remote ssh://[user@]host[:port]/path [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder|sessions|websockets|imports|crawler|sequencer|comparer|collaborator|logger|organizer|workflows|ext:ID/VIEW]"
+                    "oxytalon-desktop [--version] [--project DIR | --remote ssh://[user@]host[:port]/path [--remote-bin PATH]] [--view history|intercept|replay|project|agent|findings|fuzzer|sitemap|decoder|sessions|websockets|imports|crawler|sequencer|comparer|collaborator|logger|organizer|workflows|ext:ID/VIEW] [--appearance]"
                 );
                 return Ok(());
             }
@@ -68,6 +70,9 @@ fn main() -> eframe::Result {
             let mut app = App::new(&cc.egui_ctx, open, view)?;
             if let Some(id) = ext_view {
                 app.show_extension_view(id);
+            }
+            if appearance {
+                app.open_appearance();
             }
             Ok(Box::new(app))
         }),
