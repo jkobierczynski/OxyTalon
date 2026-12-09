@@ -200,6 +200,32 @@ impl App {
         self.view = View::Comparer;
     }
 
+    /// History's Diff B with the Comparer chosen: compare flow `a` (the
+    /// baseline, when set) with `b`, and run it at once when both are set.
+    pub(super) fn compare_pair(&mut self, a: Option<i64>, b: i64) {
+        let flows: Vec<i64> = a.into_iter().chain([b]).filter(|&id| id > 0).collect();
+        let c = &mut self.cmp;
+        c.mode = Mode::Flows;
+        c.flows = flows.clone();
+        c.flow_id = b;
+        c.error = None;
+        c.report = None;
+        for &id in &flows {
+            if !self.cmp.labels.contains_key(&id) {
+                self.backend.compare_flow_label(id);
+            }
+        }
+        self.view = View::Comparer;
+        if flows.len() == 2 && flows[0] != flows[1] && self.backend.is_connected() {
+            let c = &mut self.cmp;
+            c.busy = true;
+            self.backend.compare_flows(pb::CompareFlowsRequest {
+                flows,
+                options: Some(c.options()),
+            });
+        }
+    }
+
     pub(super) fn compare_reply(&mut self, r: Reply) {
         let c = &mut self.cmp;
         match r {

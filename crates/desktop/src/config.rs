@@ -48,6 +48,30 @@ pub struct Config {
     /// History shows only flows with a highlight or a comment.
     #[serde(default)]
     pub history_marked_only: bool,
+    /// The top bar's tabs by view id, as the user arranged them; empty
+    /// means the daemon's order (`crate::modules::arrange`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tab_order: Vec<String>,
+    /// Where History's Diff B shows the diff.
+    #[serde(default, skip_serializing_if = "DiffOpens::is_default")]
+    pub diff_opens: DiffOpens,
+}
+
+/// Where History's Diff B shows the two flows it compares.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffOpens {
+    /// Replay's Diff tab: the exact bytes of both, side by side.
+    #[default]
+    Replay,
+    /// The Comparer: word and structure diff with dynamic values ignored.
+    Comparer,
+}
+
+impl DiffOpens {
+    pub fn is_default(&self) -> bool {
+        *self == DiffOpens::Replay
+    }
 }
 
 /// A remote project the app opened.
@@ -229,5 +253,23 @@ mod tests {
                 Some(PathBuf::from("/x/oxytalon/desktop.json"))
             );
         }
+    }
+
+    #[test]
+    fn tab_order_and_diff_target_are_kept() {
+        // A file from before these settings: the defaults.
+        let old: Config = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert!(old.tab_order.is_empty());
+        assert_eq!(old.diff_opens, DiffOpens::Replay);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("tab_order") && !json.contains("diff_opens"));
+        let c = Config {
+            tab_order: vec!["replay".into(), "history".into()],
+            diff_opens: DiffOpens::Comparer,
+            ..Config::default()
+        };
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(json.contains(r#""diff_opens":"comparer""#), "{json}");
+        assert_eq!(serde_json::from_str::<Config>(&json).unwrap(), c);
     }
 }
