@@ -212,3 +212,44 @@ fn extension_commands_from_the_cli() {
         .count();
     assert_eq!(runs, 1);
 }
+
+#[test]
+fn a_traffic_hook_from_the_cli() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    assert_eq!(oxy(&p, &["modules", "loadable", "--allow-unsigned"]).0, 0);
+
+    let bundle = dir.path().join("bundle");
+    std::fs::create_dir(&bundle).unwrap();
+    std::fs::write(
+        bundle.join("oxytalon-extension.toml"),
+        samples::hook_manifest(
+            "tagger",
+            "directions = [\"request\"]\nwhen = \"host:localhost\"",
+        ),
+    )
+    .unwrap();
+    std::fs::write(bundle.join("tagger.wat"), samples::tagging_hook()).unwrap();
+    let b = bundle.to_str().unwrap();
+    // Installed without --grant, the traffic capability is missing.
+    let (code, v) = oxy(&p, &["ext", "install", b]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["missing_grants"][0], "traffic", "{v}");
+    assert_eq!(v["data"]["hook"]["directions"][0], "request", "{v}");
+    assert_eq!(v["data"]["hook"]["when"], "host:localhost", "{v}");
+    assert_eq!(oxy(&p, &["ext", "enable", "tagger"]).0, 1);
+    assert_eq!(oxy(&p, &["ext", "grant", "tagger", "traffic"]).0, 0);
+    let (code, v) = oxy(&p, &["ext", "enable", "tagger"]);
+    assert_eq!(
+        (code, v["data"]["loaded"].as_bool()),
+        (0, Some(true)),
+        "{v}"
+    );
+    assert_eq!(
+        v["data"]["hook"]["suspended"],
+        serde_json::Value::Null,
+        "{v}"
+    );
+}

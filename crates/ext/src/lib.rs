@@ -23,12 +23,14 @@
 use std::collections::BTreeSet;
 
 use oxytalon_model::{Error, ErrorCode};
-use wasmtime::component::{Component, HasSelf, Linker};
+use wasmtime::component::{HasSelf, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
 pub mod manifest;
 pub mod samples;
 pub use manifest::{MANIFEST_FILE, Manifest};
+/// A compiled component, as [`Host::compile`] returns it (cheap to clone).
+pub use wasmtime::component::Component;
 
 mod bindings {
     wasmtime::component::bindgen!({
@@ -40,6 +42,7 @@ mod bindings {
 pub use bindings::exports::oxytalon::extension::command;
 pub use bindings::exports::oxytalon::extension::passive_check;
 pub use bindings::exports::oxytalon::extension::payload_generator;
+pub use bindings::exports::oxytalon::extension::traffic_hook;
 pub use bindings::oxytalon::extension::http_send::HttpResponse;
 pub use bindings::oxytalon::extension::log::Level;
 pub use bindings::oxytalon::extension::types::{Exchange, Issue, Severity};
@@ -60,17 +63,32 @@ pub enum Capability {
     /// `oxytalon:extension/http-send`: requests to targets, in commands of
     /// risk `send` only.
     HttpSend,
+    /// Not an import: the right to see and change proxied traffic through
+    /// the `traffic-hook` export.
+    Traffic,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 3] = [Capability::Log, Capability::Storage, Capability::HttpSend];
+    pub const ALL: [Capability; 4] = [
+        Capability::Log,
+        Capability::Storage,
+        Capability::HttpSend,
+        Capability::Traffic,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Capability::Log => "log",
             Capability::Storage => "storage",
             Capability::HttpSend => "http-send",
+            Capability::Traffic => "traffic",
         }
+    }
+
+    /// Whether the capability is an interface the component imports
+    /// (`traffic` is a right over an export instead).
+    pub fn is_import(self) -> bool {
+        self != Capability::Traffic
     }
 
     pub fn parse(s: &str) -> Option<Self> {
@@ -89,13 +107,15 @@ pub enum Export {
     PassiveCheck,
     PayloadGenerator,
     Command,
+    TrafficHook,
 }
 
 impl Export {
-    pub const ALL: [Export; 3] = [
+    pub const ALL: [Export; 4] = [
         Export::PassiveCheck,
         Export::PayloadGenerator,
         Export::Command,
+        Export::TrafficHook,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -103,6 +123,7 @@ impl Export {
             Export::PassiveCheck => "passive-check",
             Export::PayloadGenerator => "payload-generator",
             Export::Command => "command",
+            Export::TrafficHook => "traffic-hook",
         }
     }
 
@@ -144,6 +165,22 @@ impl Default for Limits {
         }
     }
 }
+
+impl Limits {
+    /// Limits for a traffic hook, which runs while a proxied message
+    /// waits: a tenth of the fuel (about 20 ms of work).
+    pub fn hook() -> Self {
+        Self {
+            fuel: 20_000_000,
+            ..Self::default()
+        }
+    }
+}
+
+/// Longest head a traffic hook may return.
+pub const MAX_HOOK_HEAD: usize = 1 << 20;
+/// Longest body a traffic hook may return.
+pub const MAX_HOOK_BODY: usize = 10 << 20;
 
 /// What the host does for an extension. The engine implements it: log
 /// lines go to the project's extension log, storage to the extension's own
@@ -321,7 +358,7 @@ impl Host {
             }
             match Capability::ALL
                 .into_iter()
-                .find(|c| c.import_name() == name)
+                .find(|c| c.is_import() && c.import_name() == name)
             {
                 Some(c) => {
                     imports.insert(c);
@@ -365,6 +402,12 @@ impl Host {
                 ),
             ));
         }
+        if shape.exports.contains(&Export::TrafficHook) && !granted.contains(&Capability::Traffic) {
+            return Err(ext_err(
+                ErrorCode::PermissionDenied,
+                "the component exports a traffic hook, and the traffic capability is not granted",
+            ));
+        }
         let mut linker: Linker<State> = Linker::new(&self.engine);
         bindings::oxytalon::extension::types::add_to_linker::<State, HasSelf<State>>(
             &mut linker,
@@ -380,6 +423,7 @@ impl Host {
                 Capability::HttpSend => {
                     http_send::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
                 }
+                Capability::Traffic => continue,
             };
             r.map_err(|e| Error::internal(describe(&e)))?;
         }
@@ -428,6 +472,12 @@ impl Host {
             .then(|| command::GuestIndices::new(&pre))
             .transpose()
             .map_err(bad_exports)?;
+        let hook_idx = shape
+            .exports
+            .contains(&Export::TrafficHook)
+            .then(|| traffic_hook::GuestIndices::new(&pre))
+            .transpose()
+            .map_err(bad_exports)?;
         let instance = pre.instantiate(&mut store).map_err(|e| {
             ext_err(
                 ErrorCode::InvalidArgument,
@@ -446,11 +496,16 @@ impl Host {
             .map(|i| i.load(&mut store, &instance))
             .transpose()
             .map_err(bad_exports)?;
+        let hook = hook_idx
+            .map(|i| i.load(&mut store, &instance))
+            .transpose()
+            .map_err(bad_exports)?;
         Ok(Loaded {
             store,
             passive,
             payloads,
             commands,
+            hook,
             limits,
             faulted: None,
             shape,
@@ -464,6 +519,7 @@ pub struct Loaded {
     passive: Option<passive_check::Guest>,
     payloads: Option<payload_generator::Guest>,
     commands: Option<command::Guest>,
+    hook: Option<traffic_hook::Guest>,
     limits: Limits,
     /// Why the instance stopped being callable.
     faulted: Option<String>,
@@ -577,6 +633,32 @@ impl Loaded {
                 sends,
             }),
             Ok(result) => Ok(CommandOutput { result, sends }),
+            Err(e) => Err(self.fault(e)),
+        }
+    }
+
+    /// Run the traffic hook on one proxied message. A replacement over
+    /// [`MAX_HOOK_HEAD`] or [`MAX_HOOK_BODY`] is an error (the message
+    /// passes unchanged), not a fault.
+    pub fn on_message(
+        &mut self,
+        msg: &traffic_hook::Message,
+    ) -> Result<traffic_hook::Verdict, Error> {
+        let Some(g) = self.hook.clone() else {
+            return Err(Error::invalid("the extension has no traffic hook"));
+        };
+        self.prepare()?;
+        match g.call_on_message(&mut self.store, msg) {
+            Ok(traffic_hook::Verdict::Replace(r))
+                if r.head.len() > MAX_HOOK_HEAD
+                    || r.body.as_ref().is_some_and(|b| b.len() > MAX_HOOK_BODY) =>
+            {
+                Err(Error::invalid(format!(
+                    "the hook returned a head of {} bytes or a body over {MAX_HOOK_BODY} bytes",
+                    r.head.len()
+                )))
+            }
+            Ok(v) => Ok(v),
             Err(e) => Err(self.fault(e)),
         }
     }

@@ -2395,6 +2395,12 @@ pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::Exten
                 params_schema: c.params.map(|p| p.to_string()).unwrap_or_default(),
             })
             .collect(),
+        hook: x.hook.map(|h| pb::ExtensionHookInfo {
+            directions: h.directions,
+            body: h.body,
+            when: h.when.unwrap_or_default(),
+            suspended: x.hook_suspended.unwrap_or_default(),
+        }),
     }
 }
 

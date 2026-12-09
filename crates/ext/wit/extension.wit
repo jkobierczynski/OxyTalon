@@ -3,8 +3,8 @@
 // 0.1 keeps loading on a 0.2 host through an adapter until 1.0.
 //
 // A component imports only the interfaces it needs and the project grants;
-// it exports whichever of passive-check, payload-generator and command it
-// implements (traffic hooks, active rules and views come later in M4 and M5).
+// it exports whichever of passive-check, payload-generator, command and
+// traffic-hook it implements (active rules and views come later).
 package oxytalon:extension@0.1.0;
 
 interface types {
@@ -83,6 +83,41 @@ interface payload-generator {
   generate: func(params: string) -> result<list<list<u8>>, string>;
 }
 
+/// A traffic hook (capability "traffic"): sees proxied requests and
+/// responses, as the manifest's [hook] table selects, after match-and-replace
+/// and before intercept, and passes, replaces or drops each. It runs under a
+/// short wall-clock limit; when it fails or runs late the message passes
+/// unchanged. Scope is checked again on what it returns: a hook cannot
+/// redirect traffic.
+interface traffic-hook {
+  enum direction { request, response }
+  record message {
+    direction: direction,
+    method: string,
+    /// scheme://host:port and the request target.
+    url: string,
+    /// The response status; 0 for requests.
+    status: u16,
+    /// The head as on the wire (an HTTP/2 head is the rendered header block).
+    head: list<u8>,
+    /// The body as on the wire (framing and content coding in place), when
+    /// the manifest asks for bodies and it is at most 10 MiB.
+    body: option<list<u8>>,
+  }
+  record replacement {
+    head: list<u8>,
+    /// Ignored when the body was not given.
+    body: option<list<u8>>,
+  }
+  variant verdict {
+    pass,
+    replace(replacement),
+    /// Do not forward; the client gets an error naming the reason.
+    drop(string),
+  }
+  on-message: func(msg: message) -> verdict;
+}
+
 /// Commands: small tools the manifest names (`[[command]]`), each with a
 /// risk class (read, change, send). Parameters and output are JSON text.
 interface command {
@@ -99,4 +134,5 @@ world extension {
   export passive-check;
   export payload-generator;
   export command;
+  export traffic-hook;
 }

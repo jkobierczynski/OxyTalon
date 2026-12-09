@@ -48,7 +48,9 @@ impl ExtensionsUi {
 
 /// What a row shows as its state.
 pub fn state_label(e: &pb::ExtensionInfo) -> (&'static str, egui::Color32) {
-    if e.loaded {
+    if e.loaded && e.hook.as_ref().is_some_and(|h| !h.suspended.is_empty()) {
+        ("hook suspended", RED)
+    } else if e.loaded {
         ("running", GREEN)
     } else if !e.fault.is_empty() {
         ("stopped", RED)
@@ -59,6 +61,21 @@ pub fn state_label(e: &pb::ExtensionInfo) -> (&'static str, egui::Color32) {
     } else {
         ("off", egui::Color32::GRAY)
     }
+}
+
+/// What a traffic hook sees, for the Provides column's tooltip.
+pub fn hook_label(h: &pb::ExtensionHookInfo) -> String {
+    let mut s = format!("traffic hook: {}", h.directions.join(" and "));
+    if h.body {
+        s.push_str(", with bodies");
+    }
+    if !h.when.is_empty() {
+        s.push_str(&format!(", when {}", h.when));
+    }
+    if !h.suspended.is_empty() {
+        s.push_str(&format!("\nSUSPENDED: {}", h.suspended));
+    }
+    s
 }
 
 /// How a command's risk reads in the list.
@@ -125,8 +142,14 @@ impl App {
                         let r = ui.label(RichText::new(label).color(color));
                         if !e.fault.is_empty() {
                             r.on_hover_text(&e.fault);
+                        } else if let Some(h) = e.hook.as_ref().filter(|h| !h.suspended.is_empty())
+                        {
+                            r.on_hover_text(&h.suspended);
                         }
-                        ui.label(e.provides.join(", "));
+                        let r = ui.label(e.provides.join(", "));
+                        if let Some(h) = &e.hook {
+                            r.on_hover_text(hook_label(h));
+                        }
                         ui.horizontal(|ui| {
                             ui.label(if e.requested.is_empty() {
                                 "none".to_owned()
@@ -290,6 +313,13 @@ mod tests {
         assert_eq!(state_label(&e).0, "stopped");
         e.loaded = true;
         assert_eq!(state_label(&e).0, "running");
+        e.hook = Some(pb::ExtensionHookInfo {
+            directions: vec!["request".into()],
+            suspended: "5 faults".into(),
+            ..Default::default()
+        });
+        assert_eq!(state_label(&e).0, "hook suspended");
+        assert!(hook_label(e.hook.as_ref().unwrap()).contains("SUSPENDED"));
     }
 
     #[test]

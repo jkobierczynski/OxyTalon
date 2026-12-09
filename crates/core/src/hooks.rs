@@ -27,7 +27,7 @@ const REGEX_SIZE_LIMIT: usize = 1 << 20;
 
 /// The flow a message belongs to, as far as it is known, for evaluating
 /// flow-query filters in memory.
-fn flow_view(msg: &Message) -> NewFlow {
+pub(crate) fn flow_view(msg: &Message) -> NewFlow {
     let this = CapturedMessage {
         head: msg.head.clone(),
         body: msg.body.clone().unwrap_or_default(),
@@ -985,6 +985,7 @@ impl Engine {
     pub(crate) fn stages(self: &Arc<Self>) -> oxytalon_proxy::Pipeline {
         oxytalon_proxy::Pipeline::new(vec![
             Arc::new(MatchReplaceStage(Arc::downgrade(self))),
+            Arc::new(crate::ext_hooks::ExtHookStage(Arc::downgrade(self))),
             Arc::new(InterceptStage(Arc::downgrade(self))),
         ])
     }

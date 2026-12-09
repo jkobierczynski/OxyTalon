@@ -1416,6 +1416,21 @@ message ExtensionInfo {
   int64 installed_ms = 14;
   int64 updated_ms = 15;
   repeated ExtensionCommandInfo commands = 16;
+  // Its traffic hook ([hook] table), when it provides one.
+  ExtensionHookInfo hook = 17;
+}
+// What a traffic hook sees: proxied messages after match-and-replace and
+// before intercept.
+message ExtensionHookInfo {
+  // request, response.
+  repeated string directions = 1;
+  // Bodies are buffered for it (up to 10 MiB).
+  bool body = 2;
+  // A flow query the message must match; empty for all.
+  string when = 3;
+  // Why the hook is not called any more (5 faults within a minute); empty
+  // while it runs. Disable and enable the extension to load it again.
+  string suspended = 4;
 }
 message ExtensionCommandInfo {
   string name = 1;
