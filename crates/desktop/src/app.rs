@@ -34,6 +34,7 @@ pub mod fuzzer;
 mod history;
 mod imports;
 mod logger;
+mod network;
 mod organizer;
 mod replay_options;
 mod scope;
@@ -562,6 +563,7 @@ pub struct App {
     /// What the daemon offers: tabs and context actions.
     modules: crate::modules::Modules,
     org: organizer::OrganizerUi,
+    network: network::NetworkUi,
 }
 
 impl App {
@@ -680,6 +682,7 @@ impl App {
             ext_cells: ext_cells::ExtCells::default(),
             ext_action: None,
             modules: crate::modules::Modules::default(),
+            network: network::NetworkUi::default(),
             org: organizer::OrganizerUi::default(),
         };
         let last = if app.config.last_was_remote {
@@ -793,6 +796,7 @@ impl App {
         self.extensions_reset();
         self.modules.reset();
         self.ext_views.reset();
+        self.network_reset();
         self.replay_profile.clear();
     }
 
@@ -817,6 +821,7 @@ impl App {
     }
 
     fn reload_all(&mut self) {
+        self.network_reset();
         self.backend.get_modules();
         // The extension list drives History columns and status items (and
         // the Extensions view), so fetch it once on connect, not only when
@@ -1250,6 +1255,7 @@ impl App {
             r @ (Reply::LogPage(..) | Reply::LogTrace(..)) => self.logger_reply(r),
             Reply::Workflow(r) => self.workflows_reply(r),
             Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
+            Reply::Network(s) => self.network_reply(s),
             Reply::Extensions(l) => {
                 self.hist.set_ext_titles(&l);
                 self.extensions.set(l);
@@ -1312,6 +1318,9 @@ impl App {
             return;
         }
         if self.workflows_error(op, &err) {
+            return;
+        }
+        if self.network_error(op, &err) {
             return;
         }
         if op == "GetModules" {
@@ -2246,6 +2255,8 @@ impl App {
                         .weak(),
                 );
             });
+            ui.separator();
+            self.network_section(ui);
             ui.separator();
             self.browser_section(ui);
             ui.separator();

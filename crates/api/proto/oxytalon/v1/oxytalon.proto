@@ -66,6 +66,23 @@ service OxyTalon {
   rpc StartProxy(StartProxyRequest) returns (ProxyStatusReply);
   rpc StopProxy(StopProxyRequest) returns (ProxyStatusReply);
   rpc ProxyStatus(ProxyStatusRequest) returns (ProxyStatusReply);
+  // The project's network settings: how targets are reached (hostname
+  // resolution overrides, ...). None of them widens scope: every address
+  // is still checked. Setting them is person-only and audited.
+  rpc GetNetworkSettings(GetNetworkSettingsRequest) returns (NetworkSettings);
+  // Replace the hostname resolution overrides (`network.hosts.set`).
+  rpc SetHostOverrides(SetHostOverridesRequest) returns (NetworkSettings);
+  // Replace the upstream proxy rules (`network.upstream.set`). Passwords
+  // are stored, never returned or audited.
+  rpc SetUpstreamProxies(SetUpstreamProxiesRequest) returns (NetworkSettings);
+  // Replace the TLS pass-through rules (`network.passthrough.set`).
+  rpc SetTlsPassthrough(SetTlsPassthroughRequest) returns (NetworkSettings);
+  // Add (or replace) the client TLS certificate presented to a
+  // destination pattern (`network.client_cert.add`). The key is stored,
+  // never returned or audited.
+  rpc AddClientCertificate(AddClientCertificateRequest) returns (NetworkSettings);
+  // Remove the client certificate of a pattern (`network.client_cert.remove`).
+  rpc RemoveClientCertificate(RemoveClientCertificateRequest) returns (NetworkSettings);
   // The project CA certificate (PEM), to install in a browser or client,
   // and the hash of the key every leaf carries (for the managed browser).
   rpc CaCertificate(CaCertificateRequest) returns (CaCertificateReply);
@@ -1839,6 +1856,11 @@ message CheckScopeRequest {
 message CheckScopeReply {
   bool allowed = 1;
   repeated AddressDecision addresses = 2;
+  // The addresses come from a hostname resolution override, not DNS.
+  bool overridden = 3;
+  // The upstream proxy a connection would go through (no password);
+  // empty when direct.
+  string upstream = 4;
 }
 message AddressDecision {
   string ip = 1;
@@ -1955,6 +1977,69 @@ message StartProxyRequest {
   bool allow_remote = 2;
 }
 message StopProxyRequest {}
+message GetNetworkSettingsRequest {}
+message HostOverride {
+  // A host name (no wildcard, no port), lower-cased by the daemon.
+  string host = 1;
+  // IPv4 or IPv6 addresses, 1 to 16.
+  repeated string addresses = 2;
+}
+message SetHostOverridesRequest {
+  // The whole list (at most 1000); empty clears it.
+  repeated HostOverride hosts = 1;
+}
+message UpstreamRule {
+  // "*", a host name or "*.suffix": the destination hosts this rule covers.
+  string host = 1;
+  // http://[user[:password]@]host:port or socks5://...; empty connects
+  // directly. Replies never carry the password.
+  string proxy = 2;
+  // In replies: a password is stored for this proxy.
+  bool has_password = 3;
+  // When setting: the URL has a user but no password; keep the password
+  // stored for the same proxy and user.
+  bool keep_password = 4;
+}
+message SetUpstreamProxiesRequest {
+  // The whole list, in order (first match wins; at most 100); empty
+  // connects everything directly.
+  repeated UpstreamRule rules = 1;
+}
+message NetworkSettings {
+  // Sorted by host.
+  repeated HostOverride hosts = 1;
+  // Upstream proxy rules, in order. A tunnel is always opened to the
+  // address that passed scope, never a name.
+  repeated UpstreamRule upstream = 2;
+  // TLS pass-through: "host", "*.suffix" or "*", optionally ":port".
+  // The proxy relays TLS in CONNECT and SOCKS tunnels to these
+  // destinations without interception or capture; scope still applies.
+  repeated string passthrough = 3;
+  // Client TLS certificates (the most specific matching pattern is used).
+  repeated ClientCertificateInfo client_certs = 4;
+}
+message ClientCertificateInfo {
+  // The destination pattern: "host", "*.suffix" or "*", optional ":port".
+  string host = 1;
+  // SHA-256 of the leaf certificate (DER), hex.
+  string sha256 = 2;
+  // Certificates in the chain, leaf included.
+  uint32 chain_len = 3;
+}
+message AddClientCertificateRequest {
+  string host = 1;
+  // PEM: the chain, leaf first (at most 64 KiB).
+  string cert_pem = 2;
+  // PEM: the unencrypted private key (PKCS#8, RSA or EC; at most 64 KiB).
+  string key_pem = 3;
+}
+message RemoveClientCertificateRequest {
+  string host = 1;
+}
+message SetTlsPassthroughRequest {
+  // The whole list (at most 1000); empty intercepts everything.
+  repeated string rules = 1;
+}
 message ProxyStatusRequest {}
 message ProxyStatusReply {
   bool running = 1;

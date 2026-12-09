@@ -138,7 +138,7 @@ oxytalon findings list --source passive</pre>
 <figcaption>Passive results in the lab after only browsing: missing headers, missing CSRF tokens, PHP and Apache version exposure, with evidence and remediation.</figcaption>
 </figure>
 
-<p><strong>Lab use.</strong> After the browsing in <a href="proxy.html#lab-walk">§5.3</a> alone, Findings lists DVWA's missing <code>Content-Security-Policy</code> and anti-clickjacking headers, missing anti-CSRF tokens, cookies without <code>HttpOnly</code>, and the PHP 5.2.4 and Apache 2.2.8 version disclosures with their known advisories.</p>
+<p><strong>Lab use.</strong> After the browsing in <a href="proxy.html#lab-walk">§5.4</a> alone, Findings lists DVWA's missing <code>Content-Security-Policy</code> and anti-clickjacking headers, missing anti-CSRF tokens, cookies without <code>HttpOnly</code>, and the PHP 5.2.4 and Apache 2.2.8 version disclosures with their known advisories.</p>
 
 <h2 id="templates">14. Template scans (Nuclei format)</h2>
 <p>OxyTalon runs Nuclei-format HTTP templates natively. It never runs the nuclei binary and never downloads anything: get templates yourself and point OxyTalon at them.</p>

@@ -150,6 +150,110 @@ pub fn upstream_config(alpn: &[&[u8]]) -> Result<Arc<ClientConfig>, Error> {
     Ok(Arc::new(config))
 }
 
+/// Presents one certificate whatever the server asks for.
+#[derive(Debug)]
+struct ClientCertResolver(Arc<CertifiedKey>);
+
+impl rustls::client::ResolvesClientCert for ClientCertResolver {
+    fn resolve(&self, _hints: &[&[u8]], _schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        Some(self.0.clone())
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+/// What a client certificate holds, for display: never key material.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientCertSummary {
+    /// SHA-256 of the leaf certificate (DER), hex.
+    pub sha256: String,
+    /// Certificates in the chain, leaf included.
+    pub chain_len: usize,
+}
+
+/// Load a PEM chain (leaf first) and its PEM private key (PKCS#8, PKCS#1
+/// or SEC1), checking that the key belongs to the leaf.
+pub fn load_client_cert(
+    chain_pem: &[u8],
+    key_pem: &[u8],
+) -> Result<(Arc<CertifiedKey>, ClientCertSummary), Error> {
+    use rustls::pki_types::PrivateKeyDer;
+    use rustls::pki_types::pem::PemObject;
+    use sha2::{Digest, Sha256};
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(chain_pem)
+        .collect::<Result<_, _>>()
+        .map_err(|e| {
+            Error::invalid(format!(
+                "client certificate: not a PEM certificate chain: {e}"
+            ))
+        })?;
+    let Some(leaf) = chain.first() else {
+        return Err(Error::invalid(
+            "client certificate: no CERTIFICATE block in the PEM (convert a .p12 with `openssl pkcs12 -in cert.p12 -out cert.pem -nodes`)",
+        ));
+    };
+    let summary = ClientCertSummary {
+        sha256: Sha256::digest(leaf.as_ref())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+        chain_len: chain.len(),
+    };
+    let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|e| {
+        Error::invalid(format!(
+            "client certificate: no usable PEM private key (PKCS#8, RSA or EC; unencrypted): {e}"
+        ))
+    })?;
+    let certified = CertifiedKey::from_der(chain, key, &provider())
+        .map_err(|e| Error::invalid(format!("client certificate: {e}")))?;
+    Ok((Arc::new(certified), summary))
+}
+
+/// The client configuration for a TLS connection to `host:port`: `base`,
+/// or `base` presenting the client certificate the network settings name
+/// for that destination (with session resumption off, so a session made
+/// without it is never resumed).
+pub fn for_target(
+    base: &Arc<ClientConfig>,
+    connector: &oxytalon_net::Connector,
+    host: &str,
+    port: u16,
+) -> Result<Arc<ClientConfig>, Error> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Cache = HashMap<(Arc<[u8]>, Arc<[u8]>), Arc<CertifiedKey>>;
+    static KEYS: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let net = connector.net();
+    let Some(cert) = net.client_cert_for(host, port) else {
+        return Ok(base.clone());
+    };
+    let cache_key = (cert.chain_pem.clone(), cert.key_pem.clone());
+    let keys = KEYS.get_or_init(Default::default);
+    let cached = keys
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&cache_key)
+        .cloned();
+    let key = match cached {
+        Some(k) => k,
+        None => {
+            let (k, _) = load_client_cert(&cert.chain_pem, &cert.key_pem)?;
+            let mut map = keys.lock().unwrap_or_else(|p| p.into_inner());
+            if map.len() >= 64 {
+                map.clear();
+            }
+            map.insert(cache_key, k.clone());
+            k
+        }
+    };
+    let mut config = (**base).clone();
+    config.client_auth_cert_resolver = Arc::new(ClientCertResolver(key));
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok(Arc::new(config))
+}
+
 /// TLS handshake with a target over an already scope-checked TCP stream.
 /// `sni` is sent unless it is an IP address.
 pub async fn connect<S>(
@@ -277,5 +381,168 @@ mod tests {
         assert_eq!(info.sni.as_deref(), Some("self-signed.test"));
         assert_eq!(info.alpn.as_deref(), Some("h2"));
         assert!(info.version.is_some() && info.cipher.is_some());
+    }
+
+    /// Requires a client certificate and records the leaf it got; accepts
+    /// any (the test checks which one arrived).
+    #[derive(Debug)]
+    struct RecordClientCert(Arc<CryptoProvider>, Arc<std::sync::Mutex<Option<Vec<u8>>>>);
+
+    impl rustls::server::danger::ClientCertVerifier for RecordClientCert {
+        fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
+            &[]
+        }
+        fn verify_client_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _now: UnixTime,
+        ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
+            *self.1.lock().unwrap() = Some(end_entity.to_vec());
+            Ok(rustls::server::danger::ClientCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            verify_tls12_signature(
+                message,
+                cert,
+                dss,
+                &self.0.signature_verification_algorithms,
+            )
+        }
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            verify_tls13_signature(
+                message,
+                cert,
+                dss,
+                &self.0.signature_verification_algorithms,
+            )
+        }
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.0.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    fn client_identity(name: &str) -> (String, String) {
+        let rcgen::CertifiedKey { cert, signing_key } =
+            rcgen::generate_simple_self_signed(vec![name.to_string()]).unwrap();
+        (cert.pem(), signing_key.serialize_pem())
+    }
+
+    /// Handshake with a server that requires a client certificate; returns
+    /// whether it succeeded and the leaf the server saw.
+    async fn mtls(config: Arc<ClientConfig>) -> (bool, Option<Vec<u8>>) {
+        let dir = tempfile::tempdir().unwrap();
+        let target_ca = CertificateAuthority::load_or_create(dir.path()).unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let server = ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(Arc::new(RecordClientCert(provider(), seen.clone())))
+            .with_cert_resolver(Arc::new(Fixed(target_ca.leaf("mtls.test").unwrap())));
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let srv = tokio::spawn(async move {
+            let Ok(mut tls) = acceptor.accept(b).await else {
+                return false;
+            };
+            tls.write_all(b"hi").await.is_ok() && tls.flush().await.is_ok()
+        });
+        let ok = match connect(config, a, "mtls.test").await {
+            Ok((mut tls, _)) => {
+                let mut buf = [0u8; 2];
+                tls.read_exact(&mut buf).await.is_ok()
+            }
+            Err(_) => false,
+        };
+        let served = srv.await.unwrap();
+        let leaf = seen.lock().unwrap().clone();
+        (ok && served, leaf)
+    }
+
+    fn connector_with(certs: Vec<oxytalon_net::ClientCert>) -> oxytalon_net::Connector {
+        let (_s, scope) = tokio::sync::watch::channel(Arc::new(oxytalon_model::ScopeLayers {
+            system: oxytalon_model::scope::SystemScope::Absent,
+            engagement: None,
+            working: None,
+        }));
+        let (_n, net) = tokio::sync::watch::channel(Arc::new(oxytalon_net::NetConfig {
+            client_certs: certs,
+            ..Default::default()
+        }));
+        oxytalon_net::Connector::new(scope, Default::default()).with_net(net)
+    }
+
+    #[tokio::test]
+    async fn the_matching_client_certificate_is_presented() {
+        let (cert_pem, key_pem) = client_identity("tester");
+        let (_, summary) = load_client_cert(cert_pem.as_bytes(), key_pem.as_bytes()).unwrap();
+        assert_eq!(summary.chain_len, 1);
+        let c = connector_with(vec![oxytalon_net::ClientCert {
+            dest: "*.mtls.test:443".parse().unwrap(),
+            chain_pem: Arc::from(cert_pem.as_bytes()),
+            key_pem: Arc::from(key_pem.as_bytes()),
+        }]);
+        let base = upstream_config(&[ALPN_HTTP11]).unwrap();
+        // A matching destination: the server sees our leaf.
+        let config = for_target(&base, &c, "api.mtls.test", 443).unwrap();
+        let (ok, leaf) = mtls(config).await;
+        assert!(ok, "handshake with the certificate");
+        let leaf = leaf.expect("a certificate was presented");
+        let sha: String = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(&leaf)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        assert_eq!(sha, summary.sha256);
+        // Another port or host: no certificate, and a server that requires
+        // one refuses the handshake.
+        for (host, port) in [("api.mtls.test", 8443), ("other.test", 443)] {
+            let config = for_target(&base, &c, host, port).unwrap();
+            assert!(Arc::ptr_eq(&config, &base), "{host}:{port}");
+            let (ok, leaf) = mtls(config).await;
+            assert!(!ok && leaf.is_none(), "{host}:{port}");
+        }
+    }
+
+    #[test]
+    fn client_certificates_are_checked_when_loaded() {
+        let (cert_a, key_a) = client_identity("a");
+        let (_, key_b) = client_identity("b");
+        // Both in one file works (cert blocks then key block).
+        let both = format!("{cert_a}{key_a}");
+        assert!(load_client_cert(both.as_bytes(), both.as_bytes()).is_ok());
+        for (chain, key, why) in [
+            ("", key_a.as_str(), "no certificate"),
+            ("garbage", key_a.as_str(), "no certificate"),
+            (cert_a.as_str(), "", "no key"),
+            (
+                cert_a.as_str(),
+                key_b.as_str(),
+                "a key of another certificate",
+            ),
+        ] {
+            let err = load_client_cert(chain.as_bytes(), key.as_bytes()).unwrap_err();
+            assert_eq!(
+                err.code,
+                oxytalon_model::ErrorCode::InvalidArgument,
+                "{why}"
+            );
+            assert!(
+                !err.message.contains("PRIVATE KEY-----\nM"),
+                "{why}: no key echoed"
+            );
+        }
     }
 }
