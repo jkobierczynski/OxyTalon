@@ -313,9 +313,55 @@ fn network_host_overrides_from_the_cli() {
         "{v}"
     );
     assert_eq!(oxy(&p, &["network", "hosts", "rm", "app.lab.test"]).0, 3);
+
+    // Upstream proxies: added in order, the password never shown, kept
+    // when other rules change, removed by position.
+    let (code, v) = oxy(
+        &p,
+        &[
+            "network",
+            "upstream",
+            "add",
+            "http://me:hunter2@proxy.corp:3128",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"][0]["proxy"], "http://me@proxy.corp:3128", "{v}");
+    assert_eq!(v["data"][0]["has_password"], true, "{v}");
+    let (code, v) = oxy(
+        &p,
+        &[
+            "network",
+            "upstream",
+            "add",
+            "direct",
+            "--host",
+            "*.lab.test",
+            "--at",
+            "1",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"][0]["proxy"], serde_json::Value::Null, "{v}");
+    assert_eq!(v["data"][1]["has_password"], true, "password kept: {v}");
+    let (_, v) = oxy(&p, &["scope", "check", "http://203.0.113.9/"]);
+    assert_eq!(v["data"]["upstream"], "http://me@proxy.corp:3128", "{v}");
+    let (code, _) = oxy(&p, &["network", "upstream", "add", "ftp://x:1"]);
+    assert_eq!(code, 2, "a bad scheme is refused");
+    let (code, v) = oxy(&p, &["network", "upstream", "rm", "2"]);
+    assert_eq!(
+        (code, v["data"].as_array().map(Vec::len)),
+        (0, Some(1)),
+        "{v}"
+    );
     let (code, v) = oxy(&p, &["audit", "--limit", "20"]);
     assert_eq!(code, 0, "{v}");
-    assert!(v.to_string().contains("network.hosts.set"), "{v}");
+    let audit = v.to_string();
+    assert!(audit.contains("network.hosts.set"), "{v}");
+    assert!(
+        audit.contains("network.upstream.set") && !audit.contains("hunter2"),
+        "{v}"
+    );
 }
 
 fn oxytalon_not_running(p: &Path) -> bool {

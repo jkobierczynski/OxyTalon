@@ -15,6 +15,10 @@ use serde::Serialize;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
+pub mod upstream;
+
+pub use upstream::{HostMatch, ProxyKind, UpstreamProxy, UpstreamRule};
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How names are resolved. `Static` is for tests and host overrides; overrides
@@ -68,6 +72,9 @@ pub struct NetConfig {
     /// resolved to these addresses instead of asking DNS. The addresses are
     /// checked against scope like any DNS answer.
     pub hosts: HashMap<String, Vec<IpAddr>>,
+    /// Upstream proxy rules, first match wins; no match connects directly.
+    /// The tunnel is always opened to an address that passed scope.
+    pub upstream: Vec<UpstreamRule>,
 }
 
 /// The scope decision for each address a name resolved to.
@@ -203,17 +210,32 @@ impl Connector {
         })
     }
 
+    /// The upstream proxy connections to `host` go through now, if any.
+    pub fn route(&self, host: &str) -> Option<UpstreamProxy> {
+        upstream::route(&self.net.borrow().upstream, host).cloned()
+    }
+
     /// Connect to an in-scope address of `host`. Only addresses that passed the
     /// check are dialled; a name that resolves to both a public and a private
-    /// address reaches only the public one.
+    /// address reaches only the public one. With an upstream proxy for
+    /// `host`, the proxy is asked for a tunnel to that checked address.
     pub async fn connect(&self, host: &str, port: u16) -> Result<(TcpStream, SocketAddr), Error> {
         let resolution = self.check(host, port, None).await?;
         if !resolution.any_allowed() {
             return Err(resolution.refusal());
         }
+        let via = self.route(host);
         let mut last = None;
         for ip in resolution.allowed() {
             let addr = SocketAddr::new(ip, port);
+            if let Some(proxy) = &via {
+                match tokio::time::timeout(CONNECT_TIMEOUT, upstream::tunnel(proxy, addr)).await {
+                    Ok(Ok(stream)) => return Ok((stream, addr)),
+                    Ok(Err(e)) => last = Some(e.message),
+                    Err(_) => last = Some(format!("{addr} through {}: timed out", proxy.url())),
+                }
+                continue;
+            }
             match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
                 Ok(Ok(stream)) => return Ok((stream, addr)),
                 Ok(Err(e)) => last = Some(format!("{addr}: {e}")),
@@ -263,7 +285,11 @@ mod tests {
                 )
             })
             .collect();
-        watch::channel(Arc::new(NetConfig { hosts })).1
+        watch::channel(Arc::new(NetConfig {
+            hosts,
+            ..Default::default()
+        }))
+        .1
     }
 
     #[tokio::test]
@@ -324,9 +350,75 @@ mod tests {
         );
         tx.send_replace(Arc::new(NetConfig {
             hosts: [("lab.test".to_string(), vec!["127.0.0.1".parse().unwrap()])].into(),
+            ..Default::default()
         }));
         let (_s, addr) = c.connect("lab.test", port).await.unwrap();
         assert_eq!(addr.ip(), "127.0.0.1".parse::<IpAddr>().unwrap());
+    }
+
+    #[tokio::test]
+    async fn upstream_proxies_get_the_checked_address_and_never_out_of_scope_ones() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pport = l.local_addr().unwrap().port();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut head = Vec::new();
+                let mut b = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if s.read_exact(&mut b).await.is_err() {
+                        break;
+                    }
+                    head.push(b[0]);
+                }
+                log.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&head).into_owned());
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+            }
+        });
+        let proxy: UpstreamProxy = format!("http://127.0.0.1:{pport}").parse().unwrap();
+        let (tx, rx) = watch::channel(Arc::new(NetConfig {
+            upstream: vec![
+                UpstreamRule {
+                    host: "direct.example.com".parse().unwrap(),
+                    proxy: None,
+                },
+                UpstreamRule {
+                    host: "*".parse().unwrap(),
+                    proxy: Some(proxy.clone()),
+                },
+            ],
+            ..Default::default()
+        }));
+        let c = connector(
+            r#"{"allow":[{"host":"*.example.com"}]}"#,
+            &[
+                ("app.example.com", &["93.184.216.34"]),
+                ("evil.example.com", &["127.0.0.1"]),
+            ],
+        )
+        .with_net(rx);
+        assert_eq!(c.route("app.example.com"), Some(proxy));
+        assert_eq!(c.route("direct.example.com"), None);
+        let (_s, addr) = c.connect("app.example.com", 443).await.unwrap();
+        assert_eq!(addr, "93.184.216.34:443".parse().unwrap());
+        // Refused by scope before the proxy is asked: a rebinding name and an
+        // out-of-scope one never reach it.
+        for host in ["evil.example.com", "other.test"] {
+            assert!(c.connect(host, 443).await.is_err(), "{host}");
+        }
+        let heads = seen.lock().unwrap().clone();
+        assert_eq!(heads.len(), 1, "{heads:?}");
+        assert!(
+            heads[0].starts_with("CONNECT 93.184.216.34:443 "),
+            "{heads:?}"
+        );
+        // Rules follow live changes: no rules, direct again.
+        tx.send_replace(Arc::new(NetConfig::default()));
+        assert_eq!(c.route("app.example.com"), None);
     }
 
     #[tokio::test]

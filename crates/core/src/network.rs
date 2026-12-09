@@ -6,6 +6,11 @@
 //!
 //! Hostname resolution overrides: a name is resolved to fixed addresses
 //! instead of asking DNS (a hosts file per project).
+//!
+//! Upstream proxies: rules (first match wins) send target connections
+//! through an HTTP (`CONNECT`) or SOCKS5 proxy, or directly. The tunnel is
+//! opened to the address that passed scope, never a name. Proxy passwords
+//! are stored in the project's settings, never returned or audited.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -13,7 +18,7 @@ use std::sync::Arc;
 
 use oxytalon_model::scope::normalize_host;
 use oxytalon_model::{Error, Origin};
-use oxytalon_net::NetConfig;
+use oxytalon_net::{HostMatch, NetConfig, ProxyKind, UpstreamProxy, UpstreamRule};
 use oxytalon_store::Store;
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +26,10 @@ use crate::Engine;
 
 /// Setting key of the hostname resolution overrides.
 pub const SETTING_HOSTS: &str = "network.hosts";
+/// Setting key of the upstream proxy rules.
+pub const SETTING_UPSTREAM: &str = "network.upstream";
+/// At most this many upstream proxy rules.
+pub const MAX_UPSTREAM_RULES: usize = 100;
 /// At most this many overrides per project.
 pub const MAX_HOST_OVERRIDES: usize = 1000;
 /// At most this many addresses per override.
@@ -34,11 +43,97 @@ pub struct HostOverride {
     pub addresses: Vec<IpAddr>,
 }
 
+/// An upstream proxy rule as stored (with the password).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct StoredRule {
+    host: String,
+    proxy: Option<StoredProxy>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct StoredProxy {
+    kind: String,
+    host: String,
+    port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password: Option<String>,
+}
+
+impl StoredRule {
+    fn from_rule(r: &UpstreamRule) -> Self {
+        Self {
+            host: r.host.to_string(),
+            proxy: r.proxy.as_ref().map(|p| StoredProxy {
+                kind: p.kind.scheme().into(),
+                host: p.host.clone(),
+                port: p.port,
+                username: p.username.clone(),
+                password: p.password.clone(),
+            }),
+        }
+    }
+
+    fn to_rule(&self) -> Result<UpstreamRule, Error> {
+        Ok(UpstreamRule {
+            host: self.host.parse()?,
+            proxy: self
+                .proxy
+                .as_ref()
+                .map(|p| -> Result<UpstreamProxy, Error> {
+                    Ok(UpstreamProxy {
+                        kind: match p.kind.as_str() {
+                            "http" => ProxyKind::Http,
+                            "socks5" => ProxyKind::Socks5,
+                            k => {
+                                return Err(Error::internal(format!("unknown proxy kind {k}")));
+                            }
+                        },
+                        host: p.host.clone(),
+                        port: p.port,
+                        username: p.username.clone(),
+                        password: p.password.clone(),
+                    })
+                })
+                .transpose()?,
+        })
+    }
+}
+
+/// An upstream proxy rule as shown: never the password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UpstreamView {
+    /// `*`, a host name or `*.suffix`.
+    pub host: String,
+    /// `http://[user@]host:port` or `socks5://...`; `None` connects directly.
+    pub proxy: Option<String>,
+    /// A password is stored for this proxy.
+    pub has_password: bool,
+}
+
+/// An upstream proxy rule as set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpstreamInput {
+    /// `*`, a host name or `*.suffix`.
+    pub host: String,
+    /// A proxy URL (`http://` or `socks5://`, with `user:password@` when
+    /// needed); `None` or empty connects directly.
+    pub proxy: Option<String>,
+    /// When the URL has a user but no password, keep the password stored
+    /// for the same proxy and user.
+    pub keep_password: bool,
+}
+
 /// The project's network settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct NetworkSettings {
     /// Sorted by host.
     pub hosts: Vec<HostOverride>,
+    /// In order; the first match wins.
+    pub upstream: Vec<UpstreamView>,
+    #[serde(skip)]
+    upstream_rules: Vec<UpstreamRule>,
 }
 
 impl NetworkSettings {
@@ -48,7 +143,20 @@ impl NetworkSettings {
                 .map_err(|e| Error::internal(format!("setting {SETTING_HOSTS}: {e}")))?,
             None => Vec::new(),
         };
-        Ok(Self { hosts })
+        let stored: Vec<StoredRule> = match store.setting(SETTING_UPSTREAM)? {
+            Some(v) => serde_json::from_value(v)
+                .map_err(|e| Error::internal(format!("setting {SETTING_UPSTREAM}: {e}")))?,
+            None => Vec::new(),
+        };
+        let upstream_rules = stored
+            .iter()
+            .map(StoredRule::to_rule)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            hosts,
+            upstream: upstream_rules.iter().map(view).collect(),
+            upstream_rules,
+        })
     }
 
     /// The connector's view of these settings.
@@ -59,8 +167,49 @@ impl NetworkSettings {
                 .iter()
                 .map(|h| (h.host.clone(), h.addresses.clone()))
                 .collect(),
+            upstream: self.upstream_rules.clone(),
         }
     }
+}
+
+fn view(r: &UpstreamRule) -> UpstreamView {
+    UpstreamView {
+        host: r.host.to_string(),
+        proxy: r.proxy.as_ref().map(UpstreamProxy::url),
+        has_password: r.proxy.as_ref().is_some_and(|p| p.password.is_some()),
+    }
+}
+
+/// Check upstream rules, keeping stored passwords where asked.
+pub fn check_upstream(
+    list: Vec<UpstreamInput>,
+    current: &[UpstreamRule],
+) -> Result<Vec<UpstreamRule>, Error> {
+    if list.len() > MAX_UPSTREAM_RULES {
+        return Err(Error::invalid(format!(
+            "at most {MAX_UPSTREAM_RULES} upstream proxy rules"
+        )));
+    }
+    list.into_iter()
+        .map(|i| {
+            let host: HostMatch = i.host.parse()?;
+            let proxy = match i.proxy.as_deref().map(str::trim) {
+                None | Some("") | Some("direct") => None,
+                Some(url) => {
+                    let mut p: UpstreamProxy = url.parse()?;
+                    if i.keep_password && p.password.is_none() && p.username.is_some() {
+                        p.password = current
+                            .iter()
+                            .filter_map(|r| r.proxy.as_ref())
+                            .find(|c| c.url() == p.url())
+                            .and_then(|c| c.password.clone());
+                    }
+                    Some(p)
+                }
+            };
+            Ok(UpstreamRule { host, proxy })
+        })
+        .collect()
 }
 
 /// Load the settings for [`Engine::open`].
@@ -153,6 +302,36 @@ impl Engine {
         self.replay_pool.clear();
         Ok(settings)
     }
+
+    /// Replace the upstream proxy rules (person-only, audited
+    /// `network.upstream.set` without passwords). They apply to the next
+    /// connection of every tool; the replay pool is emptied.
+    pub fn set_upstream_proxies(
+        &self,
+        actor: &Origin,
+        rules: Vec<UpstreamInput>,
+    ) -> Result<NetworkSettings, Error> {
+        crate::agent::human_only(actor, "change upstream proxies")?;
+        let settings = {
+            let mut store = self.store();
+            let current = NetworkSettings::load(&store)?;
+            let rules = check_upstream(rules, &current.upstream_rules)?;
+            let stored: Vec<StoredRule> = rules.iter().map(StoredRule::from_rule).collect();
+            let v = serde_json::to_value(&stored).map_err(|e| Error::internal(e.to_string()))?;
+            let shown: Vec<UpstreamView> = rules.iter().map(view).collect();
+            store.set_setting(
+                actor,
+                SETTING_UPSTREAM,
+                &v,
+                "network.upstream.set",
+                &serde_json::json!({ "rules": shown }),
+            )?;
+            NetworkSettings::load(&store)?
+        };
+        self.net_tx.send_replace(Arc::new(settings.net_config()));
+        self.replay_pool.clear();
+        Ok(settings)
+    }
 }
 
 #[cfg(test)]
@@ -163,6 +342,64 @@ mod tests {
         HostOverride {
             host: host.into(),
             addresses: ips.iter().map(|i| i.parse().unwrap()).collect(),
+        }
+    }
+
+    fn input(host: &str, proxy: Option<&str>, keep: bool) -> UpstreamInput {
+        UpstreamInput {
+            host: host.into(),
+            proxy: proxy.map(str::to_string),
+            keep_password: keep,
+        }
+    }
+
+    #[test]
+    fn upstream_rules_are_checked_and_passwords_kept_only_when_asked() {
+        let first = check_upstream(
+            vec![
+                input("*.direct.test", None, false),
+                input("*", Some("http://me:pw@proxy.corp:3128"), false),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(first[0].proxy, None);
+        assert_eq!(
+            first[1].proxy.as_ref().unwrap().password.as_deref(),
+            Some("pw")
+        );
+        let views: Vec<UpstreamView> = first.iter().map(view).collect();
+        assert!(!serde_json::to_string(&views).unwrap().contains("pw\""));
+        assert!(views[1].has_password);
+        // Re-sent without the password: kept only with keep_password, and
+        // only for the same proxy and user.
+        let again = check_upstream(
+            vec![input("*", Some("http://me@proxy.corp:3128"), true)],
+            &first,
+        )
+        .unwrap();
+        assert_eq!(
+            again[0].proxy.as_ref().unwrap().password.as_deref(),
+            Some("pw")
+        );
+        let dropped = check_upstream(
+            vec![input("*", Some("http://me@proxy.corp:3128"), false)],
+            &first,
+        )
+        .unwrap();
+        assert_eq!(dropped[0].proxy.as_ref().unwrap().password, None);
+        let other = check_upstream(
+            vec![input("*", Some("http://me@elsewhere:3128"), true)],
+            &first,
+        )
+        .unwrap();
+        assert_eq!(other[0].proxy.as_ref().unwrap().password, None);
+        for bad in [
+            input("http://x", Some("http://p:1"), false),
+            input("*", Some("ftp://p:1"), false),
+            input("*", Some("http://p"), false),
+        ] {
+            assert!(check_upstream(vec![bad.clone()], &[]).is_err(), "{bad:?}");
         }
     }
 

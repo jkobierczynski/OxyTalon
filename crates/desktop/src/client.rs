@@ -2200,6 +2200,16 @@ impl Backend {
         });
     }
 
+    pub fn set_upstream_proxies(&self, rules: Vec<pb::UpstreamRule>) {
+        self.call("SetUpstreamProxies", move |mut c| async move {
+            let r = c
+                .set_upstream_proxies(pb::SetUpstreamProxiesRequest { rules })
+                .await?
+                .into_inner();
+            Ok(Reply::Network(r))
+        });
+    }
+
     pub fn list_extensions(&self) {
         self.call("ListExtensions", move |mut c| async move {
             let r = c

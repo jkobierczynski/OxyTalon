@@ -1440,6 +1440,18 @@ fn network_settings_through_the_client_layer() {
     });
     assert_eq!(s.hosts.len(), 1);
     assert_eq!(s.hosts[0].host, "app.lab.test");
+    h.backend.set_upstream_proxies(vec![pb::UpstreamRule {
+        host: "*".into(),
+        proxy: "socks5://me:pw@127.0.0.1:1080".into(),
+        has_password: false,
+        keep_password: false,
+    }]);
+    let s = h.reply("upstream set", |r| match r {
+        Reply::Network(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert_eq!(s.upstream[0].proxy, "socks5://me@127.0.0.1:1080");
+    assert!(s.upstream[0].has_password);
     // A refusal comes back as an error with its code.
     h.backend.set_host_overrides(vec![pb::HostOverride {
         host: "*.lab.test".into(),

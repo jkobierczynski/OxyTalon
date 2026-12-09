@@ -1994,7 +1994,30 @@ pub fn network_settings_to_pb(s: oxytalon_core::network::NetworkSettings) -> pb:
                 addresses: h.addresses.iter().map(|ip| ip.to_string()).collect(),
             })
             .collect(),
+        upstream: s
+            .upstream
+            .into_iter()
+            .map(|u| pb::UpstreamRule {
+                host: u.host,
+                proxy: u.proxy.unwrap_or_default(),
+                has_password: u.has_password,
+                keep_password: false,
+            })
+            .collect(),
     }
+}
+
+pub fn upstream_rules_from_pb(
+    rules: Vec<pb::UpstreamRule>,
+) -> Vec<oxytalon_core::network::UpstreamInput> {
+    rules
+        .into_iter()
+        .map(|r| oxytalon_core::network::UpstreamInput {
+            host: r.host,
+            proxy: (!r.proxy.trim().is_empty()).then_some(r.proxy),
+            keep_password: r.keep_password,
+        })
+        .collect()
 }
 
 pub fn host_overrides_from_pb(

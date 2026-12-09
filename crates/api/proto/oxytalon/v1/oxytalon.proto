@@ -68,6 +68,9 @@ service OxyTalon {
   rpc GetNetworkSettings(GetNetworkSettingsRequest) returns (NetworkSettings);
   // Replace the hostname resolution overrides (`network.hosts.set`).
   rpc SetHostOverrides(SetHostOverridesRequest) returns (NetworkSettings);
+  // Replace the upstream proxy rules (`network.upstream.set`). Passwords
+  // are stored, never returned or audited.
+  rpc SetUpstreamProxies(SetUpstreamProxiesRequest) returns (NetworkSettings);
   // The project CA certificate (PEM), to install in a browser or client,
   // and the hash of the key every leaf carries (for the managed browser).
   rpc CaCertificate(CaCertificateRequest) returns (CaCertificateReply);
@@ -1806,6 +1809,9 @@ message CheckScopeReply {
   repeated AddressDecision addresses = 2;
   // The addresses come from a hostname resolution override, not DNS.
   bool overridden = 3;
+  // The upstream proxy a connection would go through (no password);
+  // empty when direct.
+  string upstream = 4;
 }
 message AddressDecision {
   string ip = 1;
@@ -1933,9 +1939,29 @@ message SetHostOverridesRequest {
   // The whole list (at most 1000); empty clears it.
   repeated HostOverride hosts = 1;
 }
+message UpstreamRule {
+  // "*", a host name or "*.suffix": the destination hosts this rule covers.
+  string host = 1;
+  // http://[user[:password]@]host:port or socks5://...; empty connects
+  // directly. Replies never carry the password.
+  string proxy = 2;
+  // In replies: a password is stored for this proxy.
+  bool has_password = 3;
+  // When setting: the URL has a user but no password; keep the password
+  // stored for the same proxy and user.
+  bool keep_password = 4;
+}
+message SetUpstreamProxiesRequest {
+  // The whole list, in order (first match wins; at most 100); empty
+  // connects everything directly.
+  repeated UpstreamRule rules = 1;
+}
 message NetworkSettings {
   // Sorted by host.
   repeated HostOverride hosts = 1;
+  // Upstream proxy rules, in order. A tunnel is always opened to the
+  // address that passed scope, never a name.
+  repeated UpstreamRule upstream = 2;
 }
 message ProxyStatusRequest {}
 message ProxyStatusReply {

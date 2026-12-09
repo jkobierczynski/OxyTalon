@@ -88,6 +88,14 @@ oxytalon network hosts list
 oxytalon scope check http://app.lab.test/                 <span class="c"># shows "(hostname resolution override)"</span>
 oxytalon network hosts rm app.lab.test                    <span class="c"># or: network hosts clear</span></pre>
 <p>The addresses are checked like a DNS answer. Loopback, private and cloud-metadata addresses need a <code>cidr</code> rule in scope, the same as when DNS returns them, so an override cannot open a way to them. Names are exact (no wildcards). A change applies to the next connection; connections that are already open keep their address. In the desktop app the overrides are in <strong>Project &rarr; Network</strong>, one host per line. Agents can read them with the MCP tool <code>network_settings</code> but cannot change them.</p>
+<p><strong>Upstream proxies</strong> send target connections through a corporate proxy, a jump host or another tool, over HTTP (<code>CONNECT</code>) or SOCKS5. Rules pick the destination hosts (<code>*</code>, a name or <code>*.suffix</code>); the first match wins and no match connects directly.</p>
+<pre>oxytalon network upstream add http://proxy.corp:3128                    <span class="c"># everything</span>
+oxytalon network upstream add direct --host '*.lab.test' --at 1          <span class="c"># except the lab</span>
+PROXY_PW=... oxytalon network upstream add socks5://me@jump:1080 --password-env PROXY_PW
+oxytalon network upstream list
+oxytalon scope check https://app.example.test/                            <span class="c"># shows "via ..."</span>
+oxytalon network upstream rm 2</pre>
+<p>Scope is checked before the upstream proxy is asked anything: OxyTalon resolves the target itself, checks the address, and asks the proxy for a tunnel to <em>that address</em> (<code>CONNECT 203.0.113.7:443</code>, or SOCKS5 with an IP address), never to a name the proxy could resolve differently. So a target must resolve on the daemon's machine; for names only the proxy's network knows, add a hostname resolution override. Plain HTTP targets are tunnelled with <code>CONNECT</code> too, so the proxy must allow <code>CONNECT</code> to those ports. Passwords are stored in the project, never shown or written to the audit log. Leave the password out (<code>user@host</code>) to keep the stored one. OAST (interactsh) traffic does not use these rules.</p>
 
 <h3 id="lab-walk">5.4 Lab walkthrough: fill the History</h3>
 <ol>

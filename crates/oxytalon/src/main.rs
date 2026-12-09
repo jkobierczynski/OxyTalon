@@ -311,7 +311,7 @@ enum Command {
     #[command(subcommand)]
     Modules(modules::ModulesCmd),
     /// Network settings: how targets are reached (hostname resolution
-    /// overrides). Changing them is person-only and audited; none widens
+    /// overrides, upstream proxies). Changing them is person-only and audited; none widens
     /// scope.
     #[command(subcommand)]
     Network(network::NetworkCmd),
@@ -1430,6 +1430,9 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 let mut s = format!("{}:{}{}", t.host, t.port, t.path.as_deref().unwrap_or(""));
                 if r.overridden {
                     s += "  (hostname resolution override)";
+                }
+                if !r.upstream.is_empty() {
+                    s += &format!("  via {}", r.upstream);
                 }
                 for a in &r.addresses {
                     if a.allowed {

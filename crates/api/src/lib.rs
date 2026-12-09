@@ -324,6 +324,12 @@ impl OxyTalon for Service {
             allowed: res.any_allowed(),
             addresses: res.addresses.iter().map(convert::address_to_pb).collect(),
             overridden: res.overridden,
+            upstream: self
+                .engine
+                .connector()
+                .route(&r.host)
+                .map(|p| p.url())
+                .unwrap_or_default(),
         }))
     }
 
@@ -1252,6 +1258,16 @@ impl OxyTalon for Service {
         let actor = self.actor(&req);
         let hosts = convert::host_overrides_from_pb(req.into_inner().hosts).map_err(to_status)?;
         let s = blocking(&self.engine, move |e| e.set_host_overrides(&actor, hosts)).await?;
+        Ok(Response::new(convert::network_settings_to_pb(s)))
+    }
+
+    async fn set_upstream_proxies(
+        &self,
+        req: Request<pb::SetUpstreamProxiesRequest>,
+    ) -> Result<Response<pb::NetworkSettings>, Status> {
+        let actor = self.actor(&req);
+        let rules = convert::upstream_rules_from_pb(req.into_inner().rules);
+        let s = blocking(&self.engine, move |e| e.set_upstream_proxies(&actor, rules)).await?;
         Ok(Response::new(convert::network_settings_to_pb(s)))
     }
 

@@ -1,6 +1,6 @@
 //! `oxytalon network`: the project's network settings, Burp's "Network >
-//! Connections" (hostname resolution overrides, ...). Changing them is
-//! person-only and audited; none of them widens scope.
+//! Connections" (hostname resolution overrides, upstream proxies, ...).
+//! Changing them is person-only and audited; none of them widens scope.
 
 use clap::Subcommand;
 use oxytalon_api::{Client, pb};
@@ -18,6 +18,37 @@ pub(crate) enum NetworkCmd {
     /// addresses are checked against scope like any DNS answer.
     #[command(subcommand)]
     Hosts(HostsCmd),
+    /// Upstream proxies: send target connections through an HTTP (CONNECT)
+    /// or SOCKS5 proxy, per destination host; the first matching rule
+    /// wins, no match connects directly. The proxy is asked for a tunnel to
+    /// the address that passed scope, never a name.
+    #[command(subcommand)]
+    Upstream(UpstreamCmd),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum UpstreamCmd {
+    /// The rules, in order.
+    List,
+    /// Add a rule.
+    Add {
+        /// http://[user[:password]@]host:port, socks5://..., or `direct`.
+        proxy: String,
+        /// Destination hosts: `*`, a name or `*.suffix`.
+        #[arg(long, default_value = "*")]
+        host: String,
+        /// Insert at this position (1 = first); default: last.
+        #[arg(long)]
+        at: Option<usize>,
+        /// Read the proxy password from this environment variable instead
+        /// of the URL (keeps it out of the process list).
+        #[arg(long, value_name = "VAR")]
+        password_env: Option<String>,
+    },
+    /// Remove the rule at this position (1 = first).
+    Rm { position: usize },
+    /// Remove every rule (everything connects directly).
+    Clear,
 }
 
 #[derive(Subcommand)]
@@ -58,8 +89,66 @@ fn hosts_text(s: &pb::NetworkSettings) -> String {
         .join("\n")
 }
 
+fn upstream_json(s: &pb::NetworkSettings) -> Value {
+    json!(
+        s.upstream
+            .iter()
+            .map(|u| json!({
+                "host": u.host,
+                "proxy": if u.proxy.is_empty() { Value::Null } else { json!(u.proxy) },
+                "has_password": u.has_password,
+            }))
+            .collect::<Vec<_>>()
+    )
+}
+
+fn upstream_text(s: &pb::NetworkSettings) -> String {
+    if s.upstream.is_empty() {
+        return "no upstream proxies (everything connects directly)".into();
+    }
+    s.upstream
+        .iter()
+        .enumerate()
+        .map(|(i, u)| {
+            let via = if u.proxy.is_empty() {
+                "direct".to_string()
+            } else if u.has_password {
+                format!("{} (password set)", u.proxy)
+            } else {
+                u.proxy.clone()
+            };
+            format!("{}. {}  ->  {via}", i + 1, u.host)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn settings_json(s: &pb::NetworkSettings) -> Value {
-    json!({ "hosts": hosts_json(s) })
+    json!({ "hosts": hosts_json(s), "upstream": upstream_json(s) })
+}
+
+/// Put the password into a proxy URL that has a user and none.
+fn with_password(url: &str, password: &str) -> Result<String, Error> {
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or_else(|| Error::invalid("--password-env needs a proxy URL with a user"))?;
+    let (user, host) = rest
+        .rsplit_once('@')
+        .ok_or_else(|| Error::invalid("--password-env needs a user in the URL (user@host:port)"))?;
+    if user.contains(':') {
+        return Err(Error::invalid("the URL already has a password"));
+    }
+    let enc: String = password
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    Ok(format!("{scheme}://{user}:{enc}@{host}"))
 }
 
 pub(crate) async fn network(cmd: NetworkCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
@@ -70,8 +159,78 @@ pub(crate) async fn network(cmd: NetworkCmd, c: &mut Client, out: &Output) -> Re
         .into_inner();
     match cmd {
         NetworkCmd::Show => out.ok(&settings_json(&current), || {
-            format!("hostname resolution overrides:\n{}", hosts_text(&current))
+            format!(
+                "hostname resolution overrides:\n{}\n\nupstream proxies:\n{}",
+                hosts_text(&current),
+                upstream_text(&current)
+            )
         }),
+        NetworkCmd::Upstream(UpstreamCmd::List) => {
+            out.ok(&upstream_json(&current), || upstream_text(&current))
+        }
+        NetworkCmd::Upstream(cmd) => {
+            // Existing rules are sent back without passwords: keep them.
+            let mut rules: Vec<pb::UpstreamRule> = current
+                .upstream
+                .into_iter()
+                .map(|u| pb::UpstreamRule {
+                    keep_password: u.has_password,
+                    has_password: false,
+                    ..u
+                })
+                .collect();
+            match cmd {
+                UpstreamCmd::Add {
+                    proxy,
+                    host,
+                    at,
+                    password_env,
+                } => {
+                    let mut proxy = if proxy.trim() == "direct" {
+                        String::new()
+                    } else {
+                        proxy
+                    };
+                    if let Some(var) = password_env {
+                        let pw = std::env::var(&var).map_err(|_| {
+                            Error::invalid(format!("environment variable {var} is not set"))
+                        })?;
+                        proxy = with_password(&proxy, &pw)?;
+                    }
+                    let rule = pb::UpstreamRule {
+                        host,
+                        proxy,
+                        has_password: false,
+                        keep_password: false,
+                    };
+                    let at = at.unwrap_or(rules.len() + 1);
+                    if at == 0 || at > rules.len() + 1 {
+                        return Err(Error::invalid(format!(
+                            "--at must be 1 to {}",
+                            rules.len() + 1
+                        )));
+                    }
+                    rules.insert(at - 1, rule);
+                }
+                UpstreamCmd::Rm { position } => {
+                    if position == 0 || position > rules.len() {
+                        return Err(Error::new(
+                            oxytalon_model::ErrorCode::NotFound,
+                            format!("no upstream rule {position}"),
+                        ));
+                    }
+                    rules.remove(position - 1);
+                }
+                UpstreamCmd::Clear => rules.clear(),
+                UpstreamCmd::List => unreachable!(),
+            }
+            let s = c
+                .set_upstream_proxies(pb::SetUpstreamProxiesRequest { rules })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&upstream_json(&s), || upstream_text(&s));
+        }
         NetworkCmd::Hosts(HostsCmd::List) => out.ok(&hosts_json(&current), || hosts_text(&current)),
         NetworkCmd::Hosts(cmd) => {
             let mut hosts = current.hosts;

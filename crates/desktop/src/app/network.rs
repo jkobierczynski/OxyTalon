@@ -19,6 +19,9 @@ pub(super) struct NetworkUi {
     hosts_text: String,
     /// The text differs from what the daemon has.
     dirty: bool,
+    /// The upstream proxy rules being edited.
+    upstream_text: String,
+    upstream_dirty: bool,
     /// A parse error or the daemon's refusal.
     error: Option<String>,
 }
@@ -62,6 +65,56 @@ pub(crate) fn hosts_from_text(text: &str) -> Result<Vec<pb::HostOverride>, Strin
     Ok(out)
 }
 
+/// Upstream rules as text: `host proxy-url` (or `host direct`) per line,
+/// in order. Passwords are never shown.
+pub(crate) fn upstream_to_text(rules: &[pb::UpstreamRule]) -> String {
+    let mut s = String::new();
+    for r in rules {
+        let via = if r.proxy.is_empty() {
+            "direct"
+        } else {
+            &r.proxy
+        };
+        s += &format!("{} {via}\n", r.host);
+    }
+    s
+}
+
+/// Parse the text form of upstream rules. A URL with a user and no
+/// password keeps the stored password (`keep_password`).
+pub(crate) fn upstream_from_text(text: &str) -> Result<Vec<pb::UpstreamRule>, String> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let [host, via] = words[..] else {
+            return Err(format!(
+                "line {}: write a host pattern and a proxy URL (or direct)",
+                n + 1
+            ));
+        };
+        let proxy = if via == "direct" {
+            String::new()
+        } else {
+            via.to_string()
+        };
+        let keep_password = proxy
+            .split_once("://")
+            .and_then(|(_, rest)| rest.rsplit_once('@'))
+            .is_some_and(|(user, _)| !user.contains(':'));
+        out.push(pb::UpstreamRule {
+            host: host.to_string(),
+            proxy,
+            has_password: false,
+            keep_password,
+        });
+    }
+    Ok(out)
+}
+
 impl App {
     pub(super) fn network_reset(&mut self) {
         self.network = NetworkUi::default();
@@ -71,12 +124,17 @@ impl App {
         let n = &mut self.network;
         n.hosts_text = hosts_to_text(&s.hosts);
         n.dirty = false;
+        n.upstream_text = upstream_to_text(&s.upstream);
+        n.upstream_dirty = false;
         n.error = None;
         n.settings = Some(s);
     }
 
     pub(super) fn network_error(&mut self, op: &str, err: &ApiError) -> bool {
-        if op != "GetNetworkSettings" && op != "SetHostOverrides" {
+        if !matches!(
+            op,
+            "GetNetworkSettings" | "SetHostOverrides" | "SetUpstreamProxies"
+        ) {
             return false;
         }
         self.network.error = Some(format!("[{}] {}", err.code, err.message));
@@ -137,6 +195,66 @@ impl App {
                 Err(e) => self.network.error = Some(e),
             }
         }
+        ui.add_space(6.0);
+        ui.label(RichText::new("Upstream proxies").strong())
+            .on_hover_text(
+                "One rule per line: destination host pattern (*, a name or *.suffix), then \
+             http://[user[:password]@]host:port, socks5://... or direct. The first matching \
+             rule wins; no match connects directly. The proxy is asked for a tunnel to the \
+             address that passed scope, never a name. Passwords are stored in the project and \
+             never shown: leave user@ without a password to keep the stored one.",
+            );
+        if let Some(s) = &self.network.settings
+            && s.upstream.iter().any(|u| u.has_password)
+        {
+            ui.label(
+                RichText::new(format!(
+                    "Passwords stored for: {}",
+                    s.upstream
+                        .iter()
+                        .filter(|u| u.has_password)
+                        .map(|u| u.proxy.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+                .weak(),
+            );
+        }
+        let r = ui.add(
+            egui::TextEdit::multiline(&mut self.network.upstream_text)
+                .code_editor()
+                .desired_rows(3)
+                .desired_width(600.0)
+                .hint_text("*.internal.test direct\n* http://user@proxy.corp:3128"),
+        );
+        if r.changed() {
+            self.network.upstream_dirty = true;
+        }
+        let mut save = false;
+        ui.horizontal(|ui| {
+            save = ui
+                .add_enabled(
+                    self.network.upstream_dirty,
+                    egui::Button::new("Save proxies"),
+                )
+                .clicked();
+            if ui
+                .add_enabled(self.network.upstream_dirty, egui::Button::new("Revert"))
+                .clicked()
+                && let Some(s) = self.network.settings.clone()
+            {
+                self.network_reply(s);
+            }
+        });
+        if save {
+            match upstream_from_text(&self.network.upstream_text) {
+                Ok(rules) => {
+                    self.network.error = None;
+                    self.backend.set_upstream_proxies(rules);
+                }
+                Err(e) => self.network.error = Some(e),
+            }
+        }
         if let Some(e) = &self.network.error {
             ui.label(RichText::new(e).color(RED));
         }
@@ -162,6 +280,29 @@ mod tests {
         let text = hosts_to_text(&hosts);
         assert_eq!(text, "a.test 10.0.0.1\nb.test 10.0.0.2 ::1\n");
         assert_eq!(hosts_from_text(&text).unwrap(), hosts);
+    }
+
+    #[test]
+    fn upstream_rules_round_trip_and_keep_passwords_without_one() {
+        let rules = upstream_from_text(
+            "*.internal.test direct\n* http://me@proxy.corp:3128\nx.test socks5://u:pw@s:1080\n",
+        )
+        .unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0].proxy, "");
+        assert!(!rules[0].keep_password);
+        assert!(rules[1].keep_password, "user without a password keeps it");
+        assert!(!rules[2].keep_password, "a new password replaces it");
+        assert_eq!(
+            upstream_to_text(&rules[..2]),
+            "*.internal.test direct\n* http://me@proxy.corp:3128\n"
+        );
+        assert!(
+            upstream_from_text("* \n")
+                .unwrap_err()
+                .starts_with("line 1:")
+        );
+        assert!(upstream_from_text("a b c\n").is_err());
     }
 
     #[test]
