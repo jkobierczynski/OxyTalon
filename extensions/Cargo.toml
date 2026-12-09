@@ -1,0 +1,22 @@
+# A separate Cargo workspace for the extension SDK and example extensions.
+# It is NOT part of the main OxyTalon workspace (which excludes it): the
+# examples build to `wasm32-wasip2` with a pinned toolchain, and the SDK
+# depends only on wit-bindgen. Build everything with `scripts/build.sh`.
+[workspace]
+resolver = "3"
+members = ["sdk-rust", "examples/jwt", "examples/jwt-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/jkobierczynski/OxyTalon"
+publish = false
+
+# Small components: optimise for size, abort on panic (the runtime traps).
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

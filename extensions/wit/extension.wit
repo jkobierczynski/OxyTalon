@@ -1,0 +1,216 @@
+// The OxyTalon extension interface (phase 7, M3). Semver: within 0.x a
+// minor release may add functions and record fields; a component built for
+// 0.1 keeps loading on a 0.2 host through an adapter until 1.0.
+//
+// A component imports only the interfaces it needs and the project grants;
+// it exports whichever of passive-check, payload-generator, command,
+// traffic-hook, active-rule and ui it implements.
+package oxytalon:extension@0.1.0;
+
+interface types {
+  /// A recorded request and its response. Bodies are decoded (gzip, br,
+  /// chunked undone) and cut at 1 MiB; they are untrusted target bytes.
+  record exchange {
+    method: string,
+    url: string,
+    status: u16,
+    request-head: list<u8>,
+    request-body: list<u8>,
+    response-head: list<u8>,
+    response-body: list<u8>,
+  }
+
+  enum severity { info, low, medium, high, critical }
+
+  /// A problem a check found in one exchange.
+  record issue {
+    /// Short, stable title; with the check and the place it identifies a
+    /// finding.
+    title: string,
+    severity: severity,
+    detail: string,
+    /// The bytes that show it; redacted by the host when they look secret.
+    evidence: string,
+    /// The parameter, header or cookie it concerns, if any.
+    param: option<string>,
+  }
+}
+
+/// Write to the project's extension log (capability "log").
+interface log {
+  enum level { debug, info, warn, error }
+  log: func(level: level, message: string);
+}
+
+/// A small key-value store of the extension's own, kept in the project and
+/// kept when the extension is unloaded (capability "storage").
+interface storage {
+  get: func(key: string) -> option<list<u8>>;
+  set: func(key: string, value: list<u8>) -> result<_, string>;
+  delete: func(key: string);
+}
+
+/// Send a request to a target (capability "http-send"). Only a command whose
+/// manifest risk is "send" may send, at most its `max_sends` times per run;
+/// elsewhere (passive checks, generators, other commands) every call is
+/// refused. Every send goes through the engine's scope-checked connector and
+/// is recorded as a flow of component `ext:<id>`; an out-of-scope request is
+/// refused before anything leaves.
+interface http-send {
+  record http-response {
+    status: u16,
+    /// The response head as received.
+    head: list<u8>,
+    /// The decoded body (gzip, br, chunked undone), cut at 1 MiB.
+    body: list<u8>,
+    /// The recorded flow.
+    flow-id: s64,
+  }
+  /// `url` names the target (scheme, host and port; the path is taken from
+  /// `raw`); `raw` is the HTTP/1.1 request, sent byte for byte.
+  send: func(url: string, raw: list<u8>) -> result<http-response, string>;
+}
+
+/// A passive check: runs on every scanned flow, sends nothing.
+interface passive-check {
+  use types.{exchange, issue};
+  check: func(ex: exchange) -> list<issue>;
+}
+
+/// A payload generator for the fuzzer: parameters in (JSON text, as the
+/// manifest's schema describes), payloads out.
+interface payload-generator {
+  generate: func(params: string) -> result<list<list<u8>>, string>;
+}
+
+/// A traffic hook (capability "traffic"): sees proxied requests and
+/// responses, as the manifest's [hook] table selects, after match-and-replace
+/// and before intercept, and passes, replaces or drops each. It runs under a
+/// short wall-clock limit; when it fails or runs late the message passes
+/// unchanged. Scope is checked again on what it returns: a hook cannot
+/// redirect traffic.
+interface traffic-hook {
+  enum direction { request, response }
+  record message {
+    direction: direction,
+    method: string,
+    /// scheme://host:port and the request target.
+    url: string,
+    /// The response status; 0 for requests.
+    status: u16,
+    /// The head as on the wire (an HTTP/2 head is the rendered header block).
+    head: list<u8>,
+    /// The body as on the wire (framing and content coding in place), when
+    /// the manifest asks for bodies and it is at most 10 MiB.
+    body: option<list<u8>>,
+  }
+  record replacement {
+    head: list<u8>,
+    /// Ignored when the body was not given.
+    body: option<list<u8>>,
+  }
+  variant verdict {
+    pass,
+    replace(replacement),
+    /// Do not forward; the client gets an error naming the reason.
+    drop(string),
+  }
+  on-message: func(msg: message) -> verdict;
+}
+
+/// Probes for active rules (capability "probe"): requests to the target an
+/// active scan is working on, through the scanner (scope, the scan's request
+/// budget, rate limit, kill switch). Only inside an `active-rule.scan` call;
+/// anywhere else every call is refused.
+interface probe {
+  record probe-response {
+    /// This probe's number in the scan call; a report names it.
+    id: u32,
+    status: u16,
+    /// The status line and headers.
+    head: list<u8>,
+    /// The body, decoded (chunked and content codings undone).
+    body: list<u8>,
+  }
+  /// Send a raw request to the scan's target. Redirects are not followed.
+  send: func(raw: list<u8>) -> result<probe-response, string>;
+  /// The base request with `payload` in the unit's insertion point,
+  /// encoded for its location (an error for page and host rules).
+  inject: func(payload: string) -> result<list<u8>, string>;
+  /// Whether the scan is stopping (cancel, kill switch, budget, time
+  /// limit): return soon.
+  stopped: func() -> bool;
+}
+
+/// Active-scanner rules (`[[rule]]` in the manifest). The scanner calls
+/// `scan` once per unit: per insertion point for a rule of scope param,
+/// once per target for page and host rules.
+interface active-rule {
+  record point {
+    /// Kind and name, as findings show it (`query:id`).
+    label: string,
+    /// The original value.
+    value: string,
+  }
+  record target {
+    /// The rule's name in the manifest.
+    rule: string,
+    /// The request being scanned, as sent for the baseline.
+    base-request: list<u8>,
+    base-status: u16,
+    base-body: list<u8>,
+    /// The insertion point, for rules of scope param.
+    point: option<point>,
+    /// low, medium, high or insane: how hard to try.
+    strength: string,
+  }
+  enum confidence { low, medium, high }
+  /// One finding. Its title, severity, CWE and texts come from the
+  /// manifest's [[rule]] table.
+  record report {
+    /// The probe that shows it (`probe-response.id`); the baseline when
+    /// no probe has that number.
+    probe: u32,
+    param: option<string>,
+    payload: string,
+    /// Redacted by the host when it looks secret.
+    evidence: string,
+    detail: string,
+    confidence: confidence,
+  }
+  scan: func(target: target) -> list<report>;
+}
+
+/// Commands: small tools the manifest names (`[[command]]`), each with a
+/// risk class (read, change, send). Parameters and output are JSON text.
+interface command {
+  run: func(name: string, params: string) -> result<string, string>;
+}
+
+/// Views (`[[view]]` in the manifest): the extension describes its UI as
+/// data and the clients draw it. `render` gets the view's name and a
+/// context (JSON text: the form values, the last command's result and, for
+/// a message tab, the flow) and returns a widget tree (JSON text) from the
+/// host's fixed vocabulary; the host checks it. A render is a read: it may
+/// log and read storage but sends nothing. Buttons run the extension's own
+/// commands through the API, so they are audited and approved like any
+/// other call.
+interface ui {
+  render: func(view: string, context: string) -> result<string, string>;
+}
+
+/// Everything the host knows. A component imports a subset of these and
+/// exports a subset; the host links only granted imports and looks up only
+/// the exports the manifest declares.
+world extension {
+  import log;
+  import storage;
+  import http-send;
+  import probe;
+  export passive-check;
+  export payload-generator;
+  export command;
+  export traffic-hook;
+  export active-rule;
+  export ui;
+}

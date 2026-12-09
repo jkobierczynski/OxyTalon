@@ -1,0 +1,60 @@
+# OxyTalon extensions: SDK and examples
+
+This is a **separate Cargo workspace** from OxyTalon itself. Its crates build
+to WebAssembly components that the OxyTalon extension host loads. It is kept
+apart because the examples target `wasm32-wasip2` and the SDK depends only on
+`wit-bindgen`; the main workspace excludes this directory.
+
+```
+extensions/
+  wit/extension.wit        the interface, copied from crates/ext/wit (a test guards drift)
+  sdk-rust/                oxytalon-extension-sdk: the Rust SDK
+  examples/
+    jwt-core/              pure JWT logic, unit-tested on the host
+    jwt/                   the JWT workbench component (uses the SDK + jwt-core)
+  scripts/build.sh         builds every example into an installable bundle under dist/
+```
+
+## Build the examples
+
+```sh
+bash scripts/build.sh
+```
+
+The script adds the `wasm32-wasip2` target if it is missing (via `rustup`).
+
+Each example ends up as a bundle in `dist/<name>/` holding its manifest and
+component, ready to install:
+
+```sh
+oxytalon ext install extensions/dist/jwt
+oxytalon ext enable jwt
+```
+
+The JWT workbench needs no capabilities, so there is nothing to grant. Open
+the desktop app and its **JWT workbench** tab appears; any proxied request
+with a bearer JWT gains a **JWT** tab on its flow.
+
+## Write your own
+
+See [docs/EXTENSION_SDK.md](../docs/EXTENSION_SDK.md) for a walk-through. In
+short, an extension is a `#![no_std]` crate that:
+
+1. calls `oxytalon_extension_sdk::runtime!()` once,
+2. generates bindings for the exports it implements with the re-exported
+   `wit_bindgen::generate!`,
+3. implements the matching `Guest` traits, using [`json`] and [`ui`] from the
+   SDK, and
+4. ships an `oxytalon-extension.toml` manifest beside the built `.wasm`.
+
+[`json`]: sdk-rust/src/json.rs
+[`ui`]: sdk-rust/src/ui.rs
+
+## Tests
+
+* `cargo test -p oxytalon-extension-sdk -p jwt-core` — the SDK's JSON/UI
+  helpers and the JWT crypto, on the host.
+* `crates/ext/tests/examples.rs` (in the main workspace) loads the built
+  components through the real host and exercises them. It skips when
+  `dist/` is empty; CI builds the bundles first and sets
+  `OXYTALON_REQUIRE_EXAMPLES=1`.

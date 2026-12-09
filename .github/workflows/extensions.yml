@@ -1,0 +1,63 @@
+name: Extensions
+
+# The extension SDK and example extensions are a separate Cargo workspace
+# that builds to wasm32-wasip2. This job is kept off the main `check` matrix
+# so the wasm toolchain is installed on Linux only; the host-side example
+# loader test (crates/ext/tests/examples.rs) skips in that matrix and runs
+# for real here.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "extensions/**"
+      - "crates/ext/**"
+      - ".github/workflows/extensions.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ext-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  extensions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Add wasm32-wasip2 target
+        run: rustup target add wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target\nextensions -> extensions/target"
+
+      # The SDK and examples: format, lint and the host-side logic tests.
+      - name: Format (extensions workspace)
+        working-directory: extensions
+        run: cargo fmt --all -- --check
+      - name: Clippy (host crates)
+        working-directory: extensions
+        run: cargo clippy -p oxytalon-extension-sdk -p jwt-core --all-targets -- -D warnings
+      - name: Clippy (wasm components)
+        working-directory: extensions
+        run: cargo clippy -p oxytalon-ext-jwt --target wasm32-wasip2 -- -D warnings
+      - name: SDK and logic tests
+        working-directory: extensions
+        run: cargo test -p oxytalon-extension-sdk -p jwt-core
+
+      # Build the example components into installable bundles.
+      - name: Build example components
+        run: bash extensions/scripts/build.sh
+
+      # Load the real components through the host and exercise them.
+      - name: Host loads the example components
+        run: cargo test -p oxytalon-ext --test examples
+        env:
+          OXYTALON_REQUIRE_EXAMPLES: "1"
