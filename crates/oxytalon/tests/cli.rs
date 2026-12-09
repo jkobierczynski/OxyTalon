@@ -348,6 +348,25 @@ fn network_host_overrides_from_the_cli() {
     assert_eq!(v["data"]["upstream"], "http://me@proxy.corp:3128", "{v}");
     let (code, _) = oxy(&p, &["network", "upstream", "add", "ftp://x:1"]);
     assert_eq!(code, 2, "a bad scheme is refused");
+    let (code, v) = oxy(
+        &p,
+        &[
+            "network",
+            "passthrough",
+            "add",
+            "*.Pinned.test:443",
+            "telemetry.test",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"][0], "*.pinned.test:443", "{v}");
+    assert_eq!(oxy(&p, &["network", "passthrough", "add", "x.test:0"]).0, 2);
+    let (code, v) = oxy(&p, &["network", "passthrough", "rm", "telemetry.test"]);
+    assert_eq!(
+        (code, v["data"].as_array().map(Vec::len)),
+        (0, Some(1)),
+        "{v}"
+    );
     let (code, v) = oxy(&p, &["network", "upstream", "rm", "2"]);
     assert_eq!(
         (code, v["data"].as_array().map(Vec::len)),

@@ -71,6 +71,8 @@ service OxyTalon {
   // Replace the upstream proxy rules (`network.upstream.set`). Passwords
   // are stored, never returned or audited.
   rpc SetUpstreamProxies(SetUpstreamProxiesRequest) returns (NetworkSettings);
+  // Replace the TLS pass-through rules (`network.passthrough.set`).
+  rpc SetTlsPassthrough(SetTlsPassthroughRequest) returns (NetworkSettings);
   // The project CA certificate (PEM), to install in a browser or client,
   // and the hash of the key every leaf carries (for the managed browser).
   rpc CaCertificate(CaCertificateRequest) returns (CaCertificateReply);
@@ -1962,6 +1964,14 @@ message NetworkSettings {
   // Upstream proxy rules, in order. A tunnel is always opened to the
   // address that passed scope, never a name.
   repeated UpstreamRule upstream = 2;
+  // TLS pass-through: "host", "*.suffix" or "*", optionally ":port".
+  // The proxy relays TLS in CONNECT and SOCKS tunnels to these
+  // destinations without interception or capture; scope still applies.
+  repeated string passthrough = 3;
+}
+message SetTlsPassthroughRequest {
+  // The whole list (at most 1000); empty intercepts everything.
+  repeated string rules = 1;
 }
 message ProxyStatusRequest {}
 message ProxyStatusReply {

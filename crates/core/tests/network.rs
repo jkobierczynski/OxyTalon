@@ -303,3 +303,129 @@ async fn upstream_proxies_carry_proxy_traffic_to_the_checked_address() {
     assert_eq!(err.code, ErrorCode::PermissionDenied);
     e.stop_proxy(&me()).unwrap();
 }
+
+/// A TCP echo server standing in for a TLS origin a client pins.
+fn echo() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = hits.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = s.read(&mut buf) {
+                    if n == 0 || s.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (port, hits)
+}
+
+/// CONNECT through the proxy, send bytes that start like a TLS record and
+/// return what comes back (the proxy's 200 line stripped).
+fn connect_and_send(proxy: std::net::SocketAddr, host: &str, port: u16) -> (String, Vec<u8>) {
+    let mut s = TcpStream::connect(proxy).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        s,
+        "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n"
+    )
+    .unwrap();
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if s.read(&mut b).unwrap_or(0) == 0 {
+            break;
+        }
+        head.push(b[0]);
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    if !head.starts_with("HTTP/1.1 200") {
+        return (head, Vec::new());
+    }
+    let hello = b"\x16\x03\x01\x00\x05hello";
+    s.write_all(hello).unwrap();
+    let mut back = vec![0u8; hello.len()];
+    let got = s.read_exact(&mut back).map(|_| back).unwrap_or_default();
+    (head, got)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tls_passthrough_relays_matching_tunnels_untouched_and_unrecorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let (port, hits) = echo();
+    let e = open(&p);
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"host":"*.lab.test","cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    e.new_engagement(&me(), "net", scope).unwrap();
+    e.set_host_overrides(
+        &me(),
+        vec![
+            over("pinned.lab.test", "127.0.0.1"),
+            over("other.lab.test", "127.0.0.1"),
+        ],
+    )
+    .unwrap();
+    let s = e
+        .set_tls_passthrough(
+            &me(),
+            vec![format!("Pinned.lab.test:{port}"), "*.off.test".into()],
+        )
+        .unwrap();
+    assert_eq!(s.passthrough[0], format!("pinned.lab.test:{port}"));
+    let proxy = e
+        .start_proxy(&me(), "127.0.0.1:0".parse().unwrap(), false)
+        .await
+        .unwrap();
+
+    // A matching tunnel: the bytes reach the origin as sent and come back.
+    let (head, back) =
+        tokio::task::spawn_blocking(move || connect_and_send(proxy, "pinned.lab.test", port))
+            .await
+            .unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(back, b"\x16\x03\x01\x00\x05hello");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Another host is intercepted: the proxy answers the TLS itself, so the
+    // echo never sees the client's bytes.
+    let (head, back) =
+        tokio::task::spawn_blocking(move || connect_and_send(proxy, "other.lab.test", port))
+            .await
+            .unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_ne!(back, b"\x16\x03\x01\x00\x05hello");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // A pass-through rule does not open scope: an out-of-scope host is
+    // refused at CONNECT.
+    let (head, _) =
+        tokio::task::spawn_blocking(move || connect_and_send(proxy, "x.off.test", port))
+            .await
+            .unwrap();
+    assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+
+    // Nothing from the pass-through tunnel was recorded.
+    let page = e
+        .query_flows("host:pinned.lab.test", 10, None, false)
+        .unwrap();
+    assert!(page.flows.is_empty(), "{:?}", page.flows);
+
+    let audit = serde_json::to_string(&e.audit(50).unwrap()).unwrap();
+    assert!(audit.contains("network.passthrough.set"));
+    let err = e
+        .set_tls_passthrough(&Origin::Agent("bot".into()), Vec::new())
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    e.stop_proxy(&me()).unwrap();
+}

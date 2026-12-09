@@ -1,5 +1,6 @@
 //! `oxytalon network`: the project's network settings, Burp's "Network >
-//! Connections" (hostname resolution overrides, upstream proxies, ...).
+//! Connections" (hostname resolution overrides, upstream proxies, TLS
+//! pass-through, ...).
 //! Changing them is person-only and audited; none of them widens scope.
 
 use clap::Subcommand;
@@ -24,6 +25,27 @@ pub(crate) enum NetworkCmd {
     /// the address that passed scope, never a name.
     #[command(subcommand)]
     Upstream(UpstreamCmd),
+    /// TLS pass-through: the proxy relays TLS in CONNECT and SOCKS tunnels
+    /// to these destinations without interception (for certificate-pinned
+    /// clients and noisy services). Nothing is recorded; scope still
+    /// applies.
+    #[command(subcommand)]
+    Passthrough(PassthroughCmd),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum PassthroughCmd {
+    /// The rules.
+    List,
+    /// Add rules: `host`, `*.suffix` or `*`, optionally `:port`.
+    Add {
+        #[arg(required = true)]
+        rules: Vec<String>,
+    },
+    /// Remove a rule, as listed.
+    Rm { rule: String },
+    /// Remove every rule (intercept everything).
+    Clear,
 }
 
 #[derive(Subcommand)]
@@ -123,8 +145,19 @@ fn upstream_text(s: &pb::NetworkSettings) -> String {
         .join("\n")
 }
 
+fn passthrough_text(s: &pb::NetworkSettings) -> String {
+    if s.passthrough.is_empty() {
+        return "no TLS pass-through (every tunnel is intercepted)".into();
+    }
+    s.passthrough.join("\n")
+}
+
 fn settings_json(s: &pb::NetworkSettings) -> Value {
-    json!({ "hosts": hosts_json(s), "upstream": upstream_json(s) })
+    json!({
+        "hosts": hosts_json(s),
+        "upstream": upstream_json(s),
+        "passthrough": s.passthrough,
+    })
 }
 
 /// Put the password into a proxy URL that has a user and none.
@@ -160,11 +193,40 @@ pub(crate) async fn network(cmd: NetworkCmd, c: &mut Client, out: &Output) -> Re
     match cmd {
         NetworkCmd::Show => out.ok(&settings_json(&current), || {
             format!(
-                "hostname resolution overrides:\n{}\n\nupstream proxies:\n{}",
+                "hostname resolution overrides:\n{}\n\nupstream proxies:\n{}\n\nTLS pass-through:\n{}",
                 hosts_text(&current),
-                upstream_text(&current)
+                upstream_text(&current),
+                passthrough_text(&current)
             )
         }),
+        NetworkCmd::Passthrough(PassthroughCmd::List) => {
+            out.ok(&json!(current.passthrough), || passthrough_text(&current))
+        }
+        NetworkCmd::Passthrough(cmd) => {
+            let mut rules = current.passthrough;
+            match cmd {
+                PassthroughCmd::Add { rules: add } => rules.extend(add),
+                PassthroughCmd::Rm { rule } => {
+                    let want = rule.trim().to_ascii_lowercase();
+                    let before = rules.len();
+                    rules.retain(|r| *r != want);
+                    if rules.len() == before {
+                        return Err(Error::new(
+                            oxytalon_model::ErrorCode::NotFound,
+                            format!("no TLS pass-through rule {want}"),
+                        ));
+                    }
+                }
+                PassthroughCmd::Clear => rules.clear(),
+                PassthroughCmd::List => unreachable!(),
+            }
+            let s = c
+                .set_tls_passthrough(pb::SetTlsPassthroughRequest { rules })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&json!(s.passthrough), || passthrough_text(&s));
+        }
         NetworkCmd::Upstream(UpstreamCmd::List) => {
             out.ok(&upstream_json(&current), || upstream_text(&current))
         }

@@ -251,6 +251,9 @@ async fn tunnel_target(
     if buf.is_empty() && client.read_buf(&mut buf).await.map_err(io_err)? == 0 {
         return Ok(());
     }
+    if buf[0] == 0x16 && inner.connector.net().passes_through(&host, port) {
+        return pass_through(&inner, client, buf, &host, port).await;
+    }
     if buf[0] == 0x16 {
         let stream = Prefixed {
             prefix: buf,
@@ -279,6 +282,30 @@ async fn tunnel_target(
         };
         Session::new(inner, mode).run(client, buf, None).await
     }
+}
+
+/// TLS pass-through: relay the tunnel's bytes to the target without
+/// interception or capture. The connector checks scope (and picks the
+/// upstream proxy) as for every connection.
+async fn pass_through(
+    inner: &Inner,
+    mut client: TcpStream,
+    buf: BytesMut,
+    host: &str,
+    port: u16,
+) -> Result<(), Error> {
+    let (mut up, addr) = match inner.connector.connect(host, port).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::info!(%host, port, error = %e.message, "TLS pass-through refused");
+            return Ok(());
+        }
+    };
+    tracing::debug!(%host, port, %addr, "TLS pass-through");
+    let _ = up.set_nodelay(true);
+    up.write_all(&buf).await.map_err(io_err)?;
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut up).await;
+    Ok(())
 }
 
 /// Where requests on a client connection go.

@@ -96,6 +96,11 @@ oxytalon network upstream list
 oxytalon scope check https://app.example.test/                            <span class="c"># shows "via ..."</span>
 oxytalon network upstream rm 2</pre>
 <p>Scope is checked before the upstream proxy is asked anything: OxyTalon resolves the target itself, checks the address, and asks the proxy for a tunnel to <em>that address</em> (<code>CONNECT 203.0.113.7:443</code>, or SOCKS5 with an IP address), never to a name the proxy could resolve differently. So a target must resolve on the daemon's machine; for names only the proxy's network knows, add a hostname resolution override. Plain HTTP targets are tunnelled with <code>CONNECT</code> too, so the proxy must allow <code>CONNECT</code> to those ports. Passwords are stored in the project, never shown or written to the audit log. Leave the password out (<code>user@host</code>) to keep the stored one. OAST (interactsh) traffic does not use these rules.</p>
+<p><strong>TLS pass-through</strong> relays the TLS of chosen destinations without intercepting it, for clients that pin their certificates (mobile and thick clients) and for noisy services you don't want in History. It applies to CONNECT and SOCKS tunnels; the proxy relays the bytes as they are and records nothing.</p>
+<pre>oxytalon network passthrough add '*.pinned-app.test:443' telemetry.vendor.test
+oxytalon network passthrough list
+oxytalon network passthrough rm telemetry.vendor.test</pre>
+<p>A rule is a host, <code>*.suffix</code> or <code>*</code>, optionally with <code>:port</code>, matched against the CONNECT (or SOCKS) destination. Pass-through does not open scope: the tunnel is refused at CONNECT when the destination is out of scope, and the relayed connection goes through the connector (and an upstream proxy, when a rule picks one).</p>
 
 <h3 id="lab-walk">5.4 Lab walkthrough: fill the History</h3>
 <ol>

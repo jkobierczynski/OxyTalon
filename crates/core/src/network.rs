@@ -7,6 +7,9 @@
 //! Hostname resolution overrides: a name is resolved to fixed addresses
 //! instead of asking DNS (a hosts file per project).
 //!
+//! TLS pass-through: CONNECT and SOCKS tunnels to matching destinations
+//! are relayed by the proxy without interception (still scope-checked).
+//!
 //! Upstream proxies: rules (first match wins) send target connections
 //! through an HTTP (`CONNECT`) or SOCKS5 proxy, or directly. The tunnel is
 //! opened to the address that passed scope, never a name. Proxy passwords
@@ -18,7 +21,7 @@ use std::sync::Arc;
 
 use oxytalon_model::scope::normalize_host;
 use oxytalon_model::{Error, Origin};
-use oxytalon_net::{HostMatch, NetConfig, ProxyKind, UpstreamProxy, UpstreamRule};
+use oxytalon_net::{HostMatch, NetConfig, PassthroughRule, ProxyKind, UpstreamProxy, UpstreamRule};
 use oxytalon_store::Store;
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +33,10 @@ pub const SETTING_HOSTS: &str = "network.hosts";
 pub const SETTING_UPSTREAM: &str = "network.upstream";
 /// At most this many upstream proxy rules.
 pub const MAX_UPSTREAM_RULES: usize = 100;
+/// Setting key of the TLS pass-through rules.
+pub const SETTING_PASSTHROUGH: &str = "network.passthrough";
+/// At most this many TLS pass-through rules.
+pub const MAX_PASSTHROUGH: usize = 1000;
 /// At most this many overrides per project.
 pub const MAX_HOST_OVERRIDES: usize = 1000;
 /// At most this many addresses per override.
@@ -132,8 +139,13 @@ pub struct NetworkSettings {
     pub hosts: Vec<HostOverride>,
     /// In order; the first match wins.
     pub upstream: Vec<UpstreamView>,
+    /// TLS pass-through rules (`host`, `*.suffix` or `*`, optionally
+    /// `:port`), normalized.
+    pub passthrough: Vec<String>,
     #[serde(skip)]
     upstream_rules: Vec<UpstreamRule>,
+    #[serde(skip)]
+    passthrough_rules: Vec<PassthroughRule>,
 }
 
 impl NetworkSettings {
@@ -152,10 +164,20 @@ impl NetworkSettings {
             .iter()
             .map(StoredRule::to_rule)
             .collect::<Result<Vec<_>, _>>()?;
+        let passthrough_rules: Vec<PassthroughRule> = match store.setting(SETTING_PASSTHROUGH)? {
+            Some(v) => serde_json::from_value::<Vec<String>>(v)
+                .map_err(|e| Error::internal(format!("setting {SETTING_PASSTHROUGH}: {e}")))?
+                .iter()
+                .map(|r| r.parse())
+                .collect::<Result<_, _>>()?,
+            None => Vec::new(),
+        };
         Ok(Self {
             hosts,
             upstream: upstream_rules.iter().map(view).collect(),
+            passthrough: passthrough_rules.iter().map(|r| r.to_string()).collect(),
             upstream_rules,
+            passthrough_rules,
         })
     }
 
@@ -168,6 +190,7 @@ impl NetworkSettings {
                 .map(|h| (h.host.clone(), h.addresses.clone()))
                 .collect(),
             upstream: self.upstream_rules.clone(),
+            passthrough: self.passthrough_rules.clone(),
         }
     }
 }
@@ -178,6 +201,24 @@ fn view(r: &UpstreamRule) -> UpstreamView {
         proxy: r.proxy.as_ref().map(UpstreamProxy::url),
         has_password: r.proxy.as_ref().is_some_and(|p| p.password.is_some()),
     }
+}
+
+/// Check and normalize TLS pass-through rules; repeats are dropped.
+pub fn check_passthrough(list: Vec<String>) -> Result<Vec<String>, Error> {
+    if list.len() > MAX_PASSTHROUGH {
+        return Err(Error::invalid(format!(
+            "at most {MAX_PASSTHROUGH} TLS pass-through rules"
+        )));
+    }
+    let mut out: Vec<String> = Vec::with_capacity(list.len());
+    for r in list {
+        let rule: PassthroughRule = r.parse()?;
+        let text = rule.to_string();
+        if !out.contains(&text) {
+            out.push(text);
+        }
+    }
+    Ok(out)
 }
 
 /// Check upstream rules, keeping stored passwords where asked.
@@ -303,6 +344,31 @@ impl Engine {
         Ok(settings)
     }
 
+    /// Replace the TLS pass-through rules (person-only, audited
+    /// `network.passthrough.set`). They apply to the next tunnel the proxy
+    /// opens.
+    pub fn set_tls_passthrough(
+        &self,
+        actor: &Origin,
+        rules: Vec<String>,
+    ) -> Result<NetworkSettings, Error> {
+        crate::agent::human_only(actor, "change TLS pass-through")?;
+        let rules = check_passthrough(rules)?;
+        let settings = {
+            let mut store = self.store();
+            store.set_setting(
+                actor,
+                SETTING_PASSTHROUGH,
+                &serde_json::json!(rules),
+                "network.passthrough.set",
+                &serde_json::json!({ "rules": rules }),
+            )?;
+            NetworkSettings::load(&store)?
+        };
+        self.net_tx.send_replace(Arc::new(settings.net_config()));
+        Ok(settings)
+    }
+
     /// Replace the upstream proxy rules (person-only, audited
     /// `network.upstream.set` without passwords). They apply to the next
     /// connection of every tool; the replay pool is emptied.
@@ -401,6 +467,23 @@ mod tests {
         ] {
             assert!(check_upstream(vec![bad.clone()], &[]).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn passthrough_rules_are_normalized() {
+        assert_eq!(
+            check_passthrough(vec![
+                "*.Pinned.test:443".into(),
+                "*.pinned.test:443".into(),
+                "telemetry.test".into(),
+            ])
+            .unwrap(),
+            vec![
+                "*.pinned.test:443".to_string(),
+                "telemetry.test".to_string()
+            ]
+        );
+        assert!(check_passthrough(vec!["https://x.test".into()]).is_err());
     }
 
     #[test]

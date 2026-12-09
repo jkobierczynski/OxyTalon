@@ -2004,6 +2004,7 @@ pub fn network_settings_to_pb(s: oxytalon_core::network::NetworkSettings) -> pb:
                 keep_password: false,
             })
             .collect(),
+        passthrough: s.passthrough,
     }
 }
 

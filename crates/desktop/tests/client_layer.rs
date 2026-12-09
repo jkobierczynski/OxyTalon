@@ -1452,6 +1452,13 @@ fn network_settings_through_the_client_layer() {
     });
     assert_eq!(s.upstream[0].proxy, "socks5://me@127.0.0.1:1080");
     assert!(s.upstream[0].has_password);
+    h.backend
+        .set_tls_passthrough(vec!["*.Pinned.test:443".into()]);
+    let s = h.reply("passthrough set", |r| match r {
+        Reply::Network(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert_eq!(s.passthrough, vec!["*.pinned.test:443".to_string()]);
     // A refusal comes back as an error with its code.
     h.backend.set_host_overrides(vec![pb::HostOverride {
         host: "*.lab.test".into(),

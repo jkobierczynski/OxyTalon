@@ -1271,6 +1271,16 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::network_settings_to_pb(s)))
     }
 
+    async fn set_tls_passthrough(
+        &self,
+        req: Request<pb::SetTlsPassthroughRequest>,
+    ) -> Result<Response<pb::NetworkSettings>, Status> {
+        let actor = self.actor(&req);
+        let rules = req.into_inner().rules;
+        let s = blocking(&self.engine, move |e| e.set_tls_passthrough(&actor, rules)).await?;
+        Ok(Response::new(convert::network_settings_to_pb(s)))
+    }
+
     async fn get_template_settings(
         &self,
         _req: Request<pb::GetTemplateSettingsRequest>,

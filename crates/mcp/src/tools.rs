@@ -136,7 +136,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "network_settings",
             "Show network settings",
-            "The project's network settings: hostname resolution overrides (names that resolve to fixed addresses instead of DNS; the addresses are still checked against scope) and upstream proxy rules (destination hosts sent through an HTTP or SOCKS5 proxy, first match wins; scope is checked before the proxy is asked). Only a person changes them.",
+            "The project's network settings: hostname resolution overrides (names that resolve to fixed addresses instead of DNS; the addresses are still checked against scope) and upstream proxy rules (destination hosts sent through an HTTP or SOCKS5 proxy, first match wins; scope is checked before the proxy is asked) and TLS pass-through rules (destinations whose TLS the proxy relays without interception, so their traffic is not recorded). Only a person changes them.",
             obj(json!({}), &[]),
         ),
         ro(
@@ -1303,6 +1303,7 @@ async fn network_settings(ctx: &Ctx) -> R {
             "host": u.host,
             "proxy": if u.proxy.is_empty() { Value::Null } else { json!(u.proxy) },
         })).collect::<Vec<_>>(),
+        "tls_passthrough": r.passthrough,
     }))
 }
 

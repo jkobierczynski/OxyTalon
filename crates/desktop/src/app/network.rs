@@ -22,6 +22,9 @@ pub(super) struct NetworkUi {
     /// The upstream proxy rules being edited.
     upstream_text: String,
     upstream_dirty: bool,
+    /// The TLS pass-through rules being edited, one per line.
+    passthrough_text: String,
+    passthrough_dirty: bool,
     /// A parse error or the daemon's refusal.
     error: Option<String>,
 }
@@ -115,6 +118,15 @@ pub(crate) fn upstream_from_text(text: &str) -> Result<Vec<pb::UpstreamRule>, St
     Ok(out)
 }
 
+/// TLS pass-through rules from text: one per line, `#` comments skipped.
+pub(crate) fn lines_from_text(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 impl App {
     pub(super) fn network_reset(&mut self) {
         self.network = NetworkUi::default();
@@ -126,6 +138,8 @@ impl App {
         n.dirty = false;
         n.upstream_text = upstream_to_text(&s.upstream);
         n.upstream_dirty = false;
+        n.passthrough_text = s.passthrough.iter().map(|r| format!("{r}\n")).collect();
+        n.passthrough_dirty = false;
         n.error = None;
         n.settings = Some(s);
     }
@@ -133,7 +147,7 @@ impl App {
     pub(super) fn network_error(&mut self, op: &str, err: &ApiError) -> bool {
         if !matches!(
             op,
-            "GetNetworkSettings" | "SetHostOverrides" | "SetUpstreamProxies"
+            "GetNetworkSettings" | "SetHostOverrides" | "SetUpstreamProxies" | "SetTlsPassthrough"
         ) {
             return false;
         }
@@ -255,6 +269,42 @@ impl App {
                 Err(e) => self.network.error = Some(e),
             }
         }
+        ui.add_space(6.0);
+        ui.label(RichText::new("TLS pass-through").strong()).on_hover_text(
+            "One per line: host, *.suffix or *, optionally :port. The proxy relays TLS to these \
+             destinations without interception, so certificate-pinned clients keep working; \
+             their traffic is not recorded. Scope still applies.",
+        );
+        let r = ui.add(
+            egui::TextEdit::multiline(&mut self.network.passthrough_text)
+                .code_editor()
+                .desired_rows(3)
+                .desired_width(600.0)
+                .hint_text("*.pinned-app.test:443"),
+        );
+        if r.changed() {
+            self.network.passthrough_dirty = true;
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    self.network.passthrough_dirty,
+                    egui::Button::new("Save pass-through"),
+                )
+                .clicked()
+            {
+                self.network.error = None;
+                self.backend
+                    .set_tls_passthrough(lines_from_text(&self.network.passthrough_text));
+            }
+            if ui
+                .add_enabled(self.network.passthrough_dirty, egui::Button::new("Revert"))
+                .clicked()
+                && let Some(s) = self.network.settings.clone()
+            {
+                self.network_reply(s);
+            }
+        });
         if let Some(e) = &self.network.error {
             ui.label(RichText::new(e).color(RED));
         }
@@ -303,6 +353,14 @@ mod tests {
                 .starts_with("line 1:")
         );
         assert!(upstream_from_text("a b c\n").is_err());
+    }
+
+    #[test]
+    fn passthrough_lines_skip_comments() {
+        assert_eq!(
+            lines_from_text("# pinned\n*.app.test:443\n\n telemetry.test # noisy\n"),
+            vec!["*.app.test:443".to_string(), "telemetry.test".to_string()]
+        );
     }
 
     #[test]

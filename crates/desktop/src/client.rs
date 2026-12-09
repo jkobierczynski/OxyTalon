@@ -2210,6 +2210,16 @@ impl Backend {
         });
     }
 
+    pub fn set_tls_passthrough(&self, rules: Vec<String>) {
+        self.call("SetTlsPassthrough", move |mut c| async move {
+            let r = c
+                .set_tls_passthrough(pb::SetTlsPassthroughRequest { rules })
+                .await?
+                .into_inner();
+            Ok(Reply::Network(r))
+        });
+    }
+
     pub fn list_extensions(&self) {
         self.call("ListExtensions", move |mut c| async move {
             let r = c

@@ -19,6 +19,54 @@ pub mod upstream;
 
 pub use upstream::{HostMatch, ProxyKind, UpstreamProxy, UpstreamRule};
 
+/// A TLS pass-through rule: CONNECT and SOCKS tunnels to a matching
+/// destination are relayed without TLS interception (Burp's "TLS pass
+/// through"), for clients that pin certificates or traffic not worth
+/// recording. Scope still applies: the tunnel is opened by the connector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassthroughRule {
+    pub host: HostMatch,
+    /// `None` matches every port.
+    pub port: Option<u16>,
+}
+
+impl PassthroughRule {
+    pub fn matches(&self, host: &str, port: u16) -> bool {
+        self.port.is_none_or(|p| p == port) && self.host.matches(host)
+    }
+}
+
+impl std::str::FromStr for PassthroughRule {
+    type Err = Error;
+    /// `host`, `*.suffix`, `*`, optionally with `:port`.
+    fn from_str(s: &str) -> Result<Self, Error> {
+        let s = s.trim();
+        let (host, port) = match s.rsplit_once(':') {
+            Some((h, p)) if !h.contains(':') => {
+                let port: u16 =
+                    p.parse().ok().filter(|p| *p != 0).ok_or_else(|| {
+                        Error::invalid(format!("{s:?}: the port must be 1-65535"))
+                    })?;
+                (h, Some(port))
+            }
+            _ => (s, None),
+        };
+        Ok(Self {
+            host: host.parse()?,
+            port,
+        })
+    }
+}
+
+impl std::fmt::Display for PassthroughRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.port {
+            Some(p) => write!(f, "{}:{p}", self.host),
+            None => write!(f, "{}", self.host),
+        }
+    }
+}
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How names are resolved. `Static` is for tests and host overrides; overrides
@@ -75,6 +123,15 @@ pub struct NetConfig {
     /// Upstream proxy rules, first match wins; no match connects directly.
     /// The tunnel is always opened to an address that passed scope.
     pub upstream: Vec<UpstreamRule>,
+    /// Destinations whose TLS is relayed, not intercepted, by the proxy.
+    pub passthrough: Vec<PassthroughRule>,
+}
+
+impl NetConfig {
+    /// Whether the proxy relays TLS to `host:port` without interception.
+    pub fn passes_through(&self, host: &str, port: u16) -> bool {
+        self.passthrough.iter().any(|r| r.matches(host, port))
+    }
 }
 
 /// The scope decision for each address a name resolved to.
@@ -419,6 +476,20 @@ mod tests {
         // Rules follow live changes: no rules, direct again.
         tx.send_replace(Arc::new(NetConfig::default()));
         assert_eq!(c.route("app.example.com"), None);
+    }
+
+    #[test]
+    fn passthrough_rules_parse_and_match() {
+        let r: PassthroughRule = "*.pinned.test:443".parse().unwrap();
+        assert!(r.matches("API.pinned.test", 443));
+        assert!(!r.matches("api.pinned.test", 8443));
+        assert!(!r.matches("pinned.test", 443));
+        assert_eq!(r.to_string(), "*.pinned.test:443");
+        let any: PassthroughRule = "telemetry.vendor.test".parse().unwrap();
+        assert!(any.matches("telemetry.vendor.test", 8443));
+        for bad in ["a.test:0", "a.test:x", "http://a.test", "a b"] {
+            assert!(bad.parse::<PassthroughRule>().is_err(), "{bad}");
+        }
     }
 
     #[tokio::test]
