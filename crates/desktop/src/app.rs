@@ -1822,26 +1822,81 @@ impl App {
     fn top_tabs(&mut self, ui: &mut egui::Ui) {
         ui.heading(RichText::new("OxyTalon").strong());
         ui.separator();
-        for tab in self.modules.tabs() {
-            if tab.id.starts_with("ext:") {
+        let tabs = crate::modules::arrange(self.modules.tabs(), &self.config.tab_order);
+        let mut moved = None;
+        for tab in &tabs {
+            let r = if tab.id.starts_with("ext:") {
                 let on = self.view == View::Extension
                     && self.ext_views.current.as_deref() == Some(tab.id.as_str());
-                if ui
+                let r = ui
                     .selectable_label(on, RichText::new(&tab.title).italics())
-                    .on_hover_text(format!("{} (extension view)", tab.hint))
-                    .clicked()
-                {
+                    .on_hover_text(format!(
+                        "{} (extension view; right-click to move)",
+                        tab.hint
+                    ));
+                if r.clicked() {
                     self.view = View::Extension;
                     self.ext_views.current = Some(tab.id.clone());
                 }
-                continue;
-            }
-            let Some(view) = View::parse(&tab.id) else {
-                continue;
+                r
+            } else {
+                let Some(view) = View::parse(&tab.id) else {
+                    continue;
+                };
+                let label = self.tab_label(view, &tab.title);
+                ui.selectable_value(&mut self.view, view, label)
+                    .on_hover_text(format!("{} (right-click to move)", tab.hint))
             };
-            let label = self.tab_label(view, &tab.title);
-            ui.selectable_value(&mut self.view, view, label)
-                .on_hover_text(tab.hint);
+            r.context_menu(|ui| {
+                use crate::modules::Move;
+                for (how, text) in [
+                    (Move::Left, "Move left"),
+                    (Move::Right, "Move right"),
+                    (Move::First, "Move to the start"),
+                    (Move::Last, "Move to the end"),
+                ] {
+                    let order = crate::modules::moved(&tabs, &self.config.tab_order, &tab.id, how);
+                    if ui
+                        .add_enabled(order.is_some(), egui::Button::new(text))
+                        .clicked()
+                    {
+                        moved = order;
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        !self.config.tab_order.is_empty(),
+                        egui::Button::new("Reset tab order"),
+                    )
+                    .on_hover_text("Back to the order the modules give")
+                    .clicked()
+                {
+                    moved = Some(Vec::new());
+                    ui.close();
+                }
+            });
+        }
+        if let Some(order) = moved {
+            self.config.tab_order = order;
+            self.save_config();
+        }
+    }
+
+    /// History's Diff B: `id` is the right side; show the diff where the
+    /// user chose (Replay's Diff tab, or the Comparer when its module is
+    /// on).
+    fn diff_b(&mut self, id: i64) {
+        self.diff_b = id.to_string();
+        let a = self.diff_a.trim().parse::<i64>().ok();
+        if self.config.diff_opens == config::DiffOpens::Comparer
+            && self.modules.has_action("compare.send_to")
+        {
+            self.compare_pair(a, id);
+        } else {
+            self.view = View::Replay;
+            self.replay_tab = ReplayTab::Diff;
         }
     }
 
@@ -2472,14 +2527,54 @@ impl App {
                 {
                     self.open_access_flow(id);
                 }
-                if ui.button("Diff A").clicked() {
+                if ui
+                    .button("Diff A")
+                    .on_hover_text(format!(
+                        "Use #{id} as the left side of a diff; pick the right side with Diff B"
+                    ))
+                    .clicked()
+                {
                     self.diff_a = id.to_string();
                 }
-                if ui.button("Diff B").clicked() {
-                    self.diff_b = id.to_string();
-                    self.view = View::Replay;
-                    self.replay_tab = ReplayTab::Diff;
+                let opens = match self.config.diff_opens {
+                    config::DiffOpens::Comparer if self.modules.has_action("compare.send_to") => {
+                        "the Comparer"
+                    }
+                    _ => "Replay's Diff tab",
+                };
+                let b = ui.button("Diff B").on_hover_text(format!(
+                    "Use #{id} as the right side and show the diff in {opens} \
+                     (right-click to choose where)"
+                ));
+                if b.clicked() {
+                    self.diff_b(id);
                 }
+                b.context_menu(|ui| {
+                    ui.label(RichText::new("Show History's diffs in").weak());
+                    let before = self.config.diff_opens;
+                    ui.radio_value(
+                        &mut self.config.diff_opens,
+                        config::DiffOpens::Replay,
+                        "Replay ▸ Diff",
+                    )
+                    .on_hover_text("Both flows' exact bytes side by side");
+                    ui.add_enabled_ui(self.modules.has_action("compare.send_to"), |ui| {
+                        ui.radio_value(
+                            &mut self.config.diff_opens,
+                            config::DiffOpens::Comparer,
+                            "Comparer",
+                        )
+                        .on_hover_text(
+                            "Word and structure diff, with timestamps, request ids and \
+                             tokens ignored",
+                        )
+                        .on_disabled_hover_text("The Comparer module is off for this project");
+                    });
+                    if self.config.diff_opens != before {
+                        self.save_config();
+                        ui.close();
+                    }
+                });
             }
         });
         if let Some(e) = &self.history.filter_error {
