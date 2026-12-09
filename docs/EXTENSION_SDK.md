@@ -189,3 +189,20 @@ nothing — the generator and `list` only read, `add`/`clear` only write
 storage. The groups and the storage format are pure logic in
 [`payloads-core`](../extensions/examples/payloads-core), unit-tested on the
 host.
+
+## Other languages
+
+An extension is a plain WebAssembly component, so any language that compiles to
+the component model and can produce one with **no WASI imports** works — the
+host links no WASI and refuses any import that is not a granted capability.
+
+[`extensions/templates/typescript`](../extensions/templates/typescript) is a
+starter for TypeScript/JavaScript, built with
+[`jco`](https://github.com/bytecodealliance/jco) + `componentize-js`. Its
+`build.sh` passes `jco componentize --disable all`, which strips the JS
+runtime's WASI imports; the result imports nothing and loads like the Rust
+examples (it is ~12 MB, since the JS runtime is bundled). See its README.
+
+Python via `componentize-py` is not currently supported: its components need a
+`componentize-py:init` handshake and otherwise full WASI, which this host does
+not provide. For hot or small checks, prefer the Rust SDK.

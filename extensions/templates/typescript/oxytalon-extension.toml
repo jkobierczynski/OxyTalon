@@ -1,0 +1,26 @@
+id = "ts-transcoder"
+name = "Transcoder (TypeScript template)"
+version = "0.1.0"
+description = "A starter TypeScript extension: encode and decode text through base64, URL or hex. No capabilities, sends nothing."
+api = "0.1"
+component = "extension.wasm"
+capabilities = []
+provides = ["command", "ui"]
+
+[[command]]
+name = "encode"
+description = "Encode text with the chosen codec (base64, url, hex)."
+risk = "read"
+params = { type = "object", properties = { codec = { type = "string" }, text = { type = "string" } }, required = ["text"] }
+
+[[command]]
+name = "decode"
+description = "Decode text with the chosen codec (base64, url, hex)."
+risk = "read"
+params = { type = "object", properties = { codec = { type = "string" }, text = { type = "string" } }, required = ["text"] }
+
+[[view]]
+name = "transcoder"
+title = "Transcoder"
+kind = "tool"
+description = "Convert text through base64, URL or hex encoding."
