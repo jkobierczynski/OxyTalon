@@ -556,18 +556,29 @@ async fn run_discovery(
             .trim()
             .parse::<u64>()
             .ok();
-        let resp = if refused_here || status == 0 {
-            no_response()
-        } else {
-            Response {
-                status: Some(status),
-                location: (!location.is_empty()).then_some(location.as_str()),
-                content_type: &content_type,
-                body: &body,
-                retry_after,
-            }
-        };
-        let outcome = d.record(req.id, &resp);
+        // Judging the answer compares bodies (an echoing endpoint by word
+        // similarity over whole pages): run it on a blocking thread so a big
+        // page never pins a runtime worker and holds up the daemon's other
+        // work. `d` makes the round trip so the loop keeps ownership.
+        let req_id = req.id;
+        let (d_back, outcome) = tokio::task::spawn_blocking(move || {
+            let resp = if refused_here || status == 0 {
+                no_response()
+            } else {
+                Response {
+                    status: Some(status),
+                    location: (!location.is_empty()).then_some(location.as_str()),
+                    content_type: &content_type,
+                    body: &body,
+                    retry_after,
+                }
+            };
+            let outcome = d.record(req_id, &resp);
+            (d, outcome)
+        })
+        .await
+        .expect("discovery record thread panicked");
+        d = d_back;
         if let Some(h) = &outcome.hit {
             let _ = engine.store().insert_job_result(&JobResult {
                 job_id: id,
