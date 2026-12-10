@@ -14,6 +14,7 @@ pub mod editor;
 pub mod export;
 pub mod fonts;
 pub mod inspector;
+pub mod logo;
 pub mod modules;
 pub mod panes;
 pub mod scope;

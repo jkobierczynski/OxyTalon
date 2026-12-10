@@ -395,6 +395,8 @@ pub struct App {
     /// When to colour the native title bar again (Windows); see
     /// `sync_title_bar`.
     title_bar: crate::theme::TitleBarSync,
+    /// The falcon at the left of the top bar.
+    logo: crate::logo::Logo,
     backend: Backend,
     config: Config,
     config_path: Option<PathBuf>,
@@ -558,6 +560,7 @@ impl App {
             conn: ConnState::Idle,
             view,
             appearance: appearance::AppearanceUi::new(look),
+            logo: crate::logo::Logo::default(),
             log: Log::default(),
             show_log: false,
             status: None,
@@ -1802,7 +1805,12 @@ impl App {
     }
 
     fn top_tabs(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("OxyTalon").strong());
+        // As tall as a tab, so the bar keeps its height.
+        let h = ui.spacing().interact_size.y;
+        ui.add_space(2.0);
+        if let Some(r) = self.logo.show(ui, h) {
+            r.on_hover_text(concat!("OxyTalon ", env!("OXYTALON_VERSION")));
+        }
         ui.separator();
         let tabs = crate::modules::arrange(self.modules.tabs(), &self.config.tab_order);
         let mut moved = None;
