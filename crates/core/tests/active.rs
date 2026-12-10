@@ -275,6 +275,7 @@ fn spec_for(url: String, target: &str) -> ActiveSpec {
         limits: limits(),
         record_all: false,
         session: None,
+        found_inputs: false,
     }
 }
 
@@ -662,5 +663,57 @@ async fn policy_is_validated_stored_and_people_only() {
     assert_eq!(
         engine.start_active(&me(), s).unwrap_err().code,
         ErrorCode::InvalidArgument
+    );
+}
+
+#[tokio::test]
+async fn found_inputs_are_scanned_as_added_points() {
+    let (port, _seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+
+    // Param Miner found a hidden query input `q` on /vuln/search (the base
+    // request carries none). Record it in the inventory through its own store
+    // connection, the way a mine job would.
+    {
+        let mut store = oxytalon_store::Store::open(dir.path()).unwrap();
+        store
+            .record_miner_input(&oxytalon_store::NewMinerInput {
+                scheme: "http",
+                host: "127.0.0.1",
+                port,
+                method: "GET",
+                path: "/vuln/search",
+                location: "query",
+                name: "q",
+                value: "test",
+                signal: "reflected",
+                reason: "reflected in the body",
+                flow_id: None,
+                job_id: None,
+            })
+            .unwrap();
+    }
+
+    // Without found_inputs the base request has nothing to attack: no finding.
+    let base = spec(port, "/vuln/search");
+    let j = scan(&engine, base).await;
+    assert_eq!(j.state, "done");
+    assert!(
+        active_findings(&engine).is_empty(),
+        "nothing to attack without the hidden input"
+    );
+
+    // With found_inputs the scan adds `q` and the reflected-XSS rule fires.
+    let mut s = spec(port, "/vuln/search");
+    s.found_inputs = true;
+    let j = scan(&engine, s).await;
+    assert_eq!(j.state, "done");
+    let finds = active_findings(&engine);
+    assert!(
+        finds
+            .iter()
+            .any(|f| f.check_id == "active/xss-reflected" && f.param.as_deref() == Some("query:q")),
+        "the hidden input q should be actively scanned: {finds:?}"
     );
 }

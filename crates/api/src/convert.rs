@@ -1220,6 +1220,7 @@ pub fn active_spec_from_pb(r: pb::StartActiveScanRequest) -> Result<ActiveSpec, 
         limits,
         record_all: r.record_all,
         session: session_sel(r.session_profile),
+        found_inputs: r.found_inputs,
     })
 }
 

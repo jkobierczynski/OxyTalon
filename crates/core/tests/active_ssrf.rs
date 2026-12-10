@@ -160,6 +160,7 @@ fn ssrf_spec(origin_port: u16) -> ActiveSpec {
         },
         record_all: false,
         session: None,
+        found_inputs: false,
     }
 }
 

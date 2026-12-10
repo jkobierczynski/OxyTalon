@@ -12,7 +12,7 @@
 //! shared findings store with source `active`, the rule id, the ZAP alert,
 //! CWE, WASC, the insertion point and the payload.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ use oxytalon_active::{self as av, ActiveRule, PointOptions, Policy};
 use oxytalon_fuzz::RateLimiter;
 use oxytalon_model::{Dedup, Error, Evidence, Issue, NewFlow, Origin, Taxonomy};
 use oxytalon_replay::{SendOptions, Target};
-use oxytalon_store::{JobResult, SessionTarget};
+use oxytalon_store::{JobResult, MinerInputQuery, SessionTarget};
 
 use crate::Engine;
 use crate::replay::{ReplaySource, target_of};
@@ -86,6 +86,9 @@ pub struct ActiveSpec {
     /// Record every probe as a flow, not only those that back a finding.
     pub record_all: bool,
     pub session: Option<crate::session::SessionSel>,
+    /// Also attack the hidden inputs Param Miner found on each target (added
+    /// as insertion points): "mine, then scan".
+    pub found_inputs: bool,
 }
 
 /// One unit of scanning work: a rule run at one insertion point of one target.
@@ -676,10 +679,13 @@ impl Engine {
         if rules.is_empty() {
             return Err(Error::invalid("the policy enables no active rules"));
         }
-        let points: Vec<Vec<av::InsertionPoint>> = targets
+        let mut points: Vec<Vec<av::InsertionPoint>> = targets
             .iter()
             .map(|t| av::points(&t.request, &spec.points))
             .collect();
+        if spec.found_inputs {
+            self.add_found_points(&targets, &mut points)?;
+        }
         let mut units = Vec::new();
         let mut estimated = 0u64;
         for (ti, pts) in points.iter().enumerate() {
@@ -719,6 +725,68 @@ impl Engine {
             estimated_requests: estimated,
             has_intrusive,
         })
+    }
+
+    /// Add the hidden inputs Param Miner found on each target as extra
+    /// insertion points, so the scan attacks inputs the request does not
+    /// carry. Query, form, header and cookie inputs only (added as HTTP/1.x);
+    /// JSON and others, and HTTP/2 rendered heads, are left to the request's
+    /// own points. Bounded per target; duplicates of a point already present
+    /// are skipped.
+    fn add_found_points(
+        &self,
+        targets: &[ActiveTarget],
+        points: &mut [Vec<av::InsertionPoint>],
+    ) -> Result<(), Error> {
+        const MAX_FOUND: usize = 50;
+        let reader = self.reader();
+        for (ti, t) in targets.iter().enumerate() {
+            // HTTP/1.x request lines only (an h2 rendered head starts with ':').
+            if t.request.first() == Some(&b':') {
+                continue;
+            }
+            let method = av::raw::method(&t.request);
+            let full = av::raw::target(&t.request);
+            let path = full.split('?').next().unwrap_or("").to_string();
+            if path.is_empty() {
+                continue;
+            }
+            let host = t.target.host.to_ascii_lowercase();
+            let found = reader.miner_inputs(&MinerInputQuery {
+                host: Some(&host),
+                path: Some(&path),
+                location: None,
+                job_id: None,
+                limit: MAX_FOUND * 4,
+            })?;
+            let mut present: HashSet<String> = points[ti].iter().map(|p| p.label()).collect();
+            let mut added = 0usize;
+            for inp in found {
+                if added >= MAX_FOUND {
+                    break;
+                }
+                // Exact endpoint only (the query also returns sub-paths).
+                if inp.path != path || !inp.method.eq_ignore_ascii_case(&method) {
+                    continue;
+                }
+                let kind = match inp.location.as_str() {
+                    "query" => av::PointKind::Query,
+                    "form" => av::PointKind::Form,
+                    "header" => av::PointKind::Header,
+                    "cookie" => av::PointKind::Cookie,
+                    // json / json:a.b and anything else: left to normal points.
+                    _ => continue,
+                };
+                let Some(pt) = av::InsertionPoint::added(kind, &inp.name, &inp.value) else {
+                    continue;
+                };
+                if present.insert(pt.label()) {
+                    points[ti].push(pt);
+                    added += 1;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Persist the probe flows that back a unit's findings and out-of-band

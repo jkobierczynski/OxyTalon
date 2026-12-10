@@ -837,6 +837,10 @@ message StartActiveScanRequest {
   optional string session_profile = 10;
   // Check and describe the scan (id 0, state "preview"); send nothing.
   bool dry_run = 11;
+  // Also attack the hidden inputs Param Miner found on each target, added as
+  // insertion points ("mine, then scan"). Query, form, header and cookie
+  // inputs, on HTTP/1.x targets.
+  bool found_inputs = 12;
 }
 message StartCrawlRequest {
   // Absolute http(s) seed URLs.

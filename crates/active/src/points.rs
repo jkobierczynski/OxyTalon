@@ -71,6 +71,20 @@ enum Loc {
     /// Index of the segment in the path split on `/`.
     Segment(usize),
     Name(NameLoc),
+    /// An input the request does not carry: added so a rule can attack it.
+    Added {
+        kind: AddedKind,
+        name: String,
+    },
+}
+
+/// Where an [`InsertionPoint::added`] input is put when a rule injects it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddedKind {
+    Query,
+    Form,
+    Header,
+    Cookie,
 }
 
 /// Where a name is: the pair, key, cookie or header whose name it is.
@@ -123,6 +137,33 @@ impl InsertionPoint {
             }
             kind => format!("{}:{}", kind.as_str(), self.name),
         }
+    }
+
+    /// An insertion point for an input the request does not carry (a hidden
+    /// parameter, header or cookie that mining found), so a rule can add it
+    /// with its payload. `seed` is the value it starts with (the baseline
+    /// carries it too). Returns `None` for a kind that cannot be added this
+    /// way (JSON, XML, multipart, path, a name point).
+    pub fn added(kind: PointKind, name: &str, seed: &str) -> Option<InsertionPoint> {
+        let added = match kind {
+            PointKind::Query => AddedKind::Query,
+            PointKind::Form => AddedKind::Form,
+            PointKind::Header => AddedKind::Header,
+            PointKind::Cookie => AddedKind::Cookie,
+            _ => return None,
+        };
+        if name.is_empty() {
+            return None;
+        }
+        Some(InsertionPoint {
+            kind,
+            name: name.to_string(),
+            value: seed.to_string(),
+            loc: Loc::Added {
+                kind: added,
+                name: name.to_string(),
+            },
+        })
     }
 }
 
@@ -876,6 +917,9 @@ pub fn inject(raw: &[u8], point: &InsertionPoint, value: &str, encode: bool) -> 
             out.extend_from_slice(&raw[line_end..]);
             out
         }
+        (_, Loc::Added { kind, name }) => {
+            return inject_added(raw, *kind, name, value, encode);
+        }
         (PointKind::Name, Loc::Name(at)) => return inject_name(raw, at, value, encode),
         (kind, Loc::Body(range) | Loc::FileName(range)) if body.get(range.clone()).is_some() => {
             let escaped = match (&point.loc, kind) {
@@ -934,6 +978,77 @@ fn rebuild_cookie(
         })
         .collect();
     [lines.join("\r\n").as_bytes(), b"\r\n\r\n", body].concat()
+}
+
+/// Add an input the request did not carry, with `value`, so a rule can attack
+/// a hidden parameter, header or cookie. Query and form parameters are
+/// appended (form bodies get their `Content-Length` fixed); a header is added;
+/// a cookie is appended to the `Cookie` header, or one is started.
+fn inject_added(raw: &[u8], kind: AddedKind, name: &str, value: &str, encode: bool) -> Vec<u8> {
+    match kind {
+        AddedKind::Query => {
+            let (raw_head, _) = split_head_body(raw);
+            let head = String::from_utf8_lossy(raw_head).into_owned();
+            let (method, target, version) = split_target(&head);
+            let v = if encode {
+                form_encode(value)
+            } else {
+                value.to_string()
+            };
+            let n = if encode {
+                form_encode(name)
+            } else {
+                name.to_string()
+            };
+            let sep = if target.contains('?') { '&' } else { '?' };
+            let line_end = find(raw, b"\r\n").unwrap_or(raw.len());
+            let mut out = format!("{method} {target}{sep}{n}={v} {version}").into_bytes();
+            out.extend_from_slice(&raw[line_end..]);
+            out
+        }
+        AddedKind::Form => {
+            let (raw_head, body) = split_head_body(raw);
+            let head = String::from_utf8_lossy(raw_head);
+            let v = if encode {
+                form_encode(value)
+            } else {
+                value.to_string()
+            };
+            let n = if encode {
+                form_encode(name)
+            } else {
+                name.to_string()
+            };
+            let b = String::from_utf8_lossy(body);
+            let sep = if b.is_empty() { "" } else { "&" };
+            let new_body = format!("{b}{sep}{n}={v}");
+            let out = [head.as_bytes(), new_body.as_bytes()].concat();
+            crate::raw::update_content_length(&out)
+        }
+        AddedKind::Header => {
+            // set_header adds the header when it is absent; a name already
+            // present would be replaced, which is fine for a hidden one.
+            crate::raw::set_header(raw, name, value)
+        }
+        AddedKind::Cookie => {
+            let (raw_head, body) = split_head_body(raw);
+            let head = String::from_utf8_lossy(raw_head).into_owned();
+            let v = if encode {
+                cookie_encode(value)
+            } else {
+                value.to_string()
+            };
+            let pair = format!("{name}={v}");
+            if let Some(existing) = crate::raw::header(raw, "cookie") {
+                let merged = format!("{}; {pair}", existing.trim());
+                crate::raw::set_header(raw, "Cookie", &merged)
+            } else {
+                // No Cookie header yet: add one. set_header appends it.
+                let _ = (head, body);
+                crate::raw::set_header(raw, "Cookie", &pair)
+            }
+        }
+    }
 }
 
 fn inject_name(raw: &[u8], at: &NameLoc, value: &str, encode: bool) -> Vec<u8> {

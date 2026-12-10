@@ -277,6 +277,7 @@ fn spec(port: u16, target: &str, rule: &str) -> ActiveSpec {
         limits: limits(),
         record_all: false,
         session: None,
+        found_inputs: false,
     }
 }
 

@@ -43,6 +43,7 @@ fn active_spec() -> ActiveSpec {
         limits: ActiveLimits::default(),
         record_all: false,
         session: None,
+        found_inputs: false,
     }
 }
 
