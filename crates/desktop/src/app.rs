@@ -429,6 +429,9 @@ pub struct App {
     /// A flow opened from another view: page History until its row is
     /// loaded, then scroll to it.
     reveal_flow: Option<i64>,
+    /// The reveal follows the list starting over, not a request: say
+    /// nothing when the flow is not in it.
+    reveal_quiet: bool,
     /// Widths of the top bar's tabs and status, from the last one-row frame.
     top_widths: (f32, f32),
     // Intercept.
@@ -568,6 +571,7 @@ impl App {
             detail_key: None,
             scroll_to_selected: false,
             reveal_flow: None,
+            reveal_quiet: false,
             top_widths: (0.0, 0.0),
             queue: InterceptQueue::default(),
             icpt_filter_input: String::new(),
@@ -783,8 +787,7 @@ impl App {
         self.ext_cells.clear();
         self.backend.status();
         self.backend.proxy_status();
-        self.history
-            .reset(&self.history_query(), self.history.oldest_first);
+        self.restart_history(self.history.oldest_first);
         self.queue.clear();
         self.backend.get_intercept();
         self.backend.list_intercepted();
@@ -1579,8 +1582,7 @@ impl App {
     }
 
     fn apply_filter(&mut self) {
-        self.history
-            .reset(&self.history_query(), self.history.oldest_first);
+        self.restart_history(self.history.oldest_first);
     }
 
     fn set_intercept(&mut self, enabled: bool) {
@@ -2614,9 +2616,7 @@ impl App {
                      Right-click: choose columns",
                 );
                 if r.clicked() {
-                    let oldest = !self.history.oldest_first;
-                    let q = self.history_query();
-                    self.history.reset(&q, oldest);
+                    self.restart_history(!self.history.oldest_first);
                 }
                 r
             } else {
@@ -2658,9 +2658,11 @@ impl App {
                 && let Some(id) = self.reveal_flow.take()
             {
                 self.scroll_to_selected = false;
-                self.log.info(format!(
-                    "flow #{id} is not in the History list: the filter hides it"
-                ));
+                if !self.reveal_quiet {
+                    self.log.info(format!(
+                        "flow #{id} is not in the History list: the filter hides it"
+                    ));
+                }
             }
             ui.add_space(crate::panes::z(12.0));
             ui.label(
@@ -2712,9 +2714,14 @@ impl App {
             cur <= row_total / 2.0
         };
         let added = self.history.take_live_added();
-        if self.hist.to_live_end {
+        // The offset this frame starts at, if the code moves it.
+        let mut set: Option<f32> = None;
+        if std::mem::take(&mut self.hist.to_start) {
+            set = Some(0.0);
+            self.hist.unseen = 0;
+        } else if self.hist.to_live_end {
             self.hist.to_live_end = false;
-            area = area.vertical_scroll_offset(if oldest {
+            set = Some(if oldest {
                 total as f32 * row_total
             } else {
                 0.0
@@ -2723,13 +2730,13 @@ impl App {
         } else if at_live_end {
             self.hist.unseen = 0;
             if oldest && added > 0 {
-                area = area.vertical_scroll_offset(total as f32 * row_total);
+                set = Some(total as f32 * row_total);
             }
         } else if added > 0 {
             self.hist.unseen += added;
             if !oldest {
                 // Rows came in above the view: move with them.
-                area = area.vertical_scroll_offset(cur + added as f32 * row_total);
+                set = Some(cur + added as f32 * row_total);
             }
         }
         let mut page_for_reveal = false;
@@ -2742,8 +2749,10 @@ impl App {
                 self.reveal_flow = None;
                 let h = ui.available_height();
                 let top = pos as f32 * row_total;
-                if top < cur || top + row_total > cur + h {
-                    area = area.vertical_scroll_offset((top - h / 2.0).max(0.0));
+                // Where the view is once the moves above are made.
+                let now = set.unwrap_or(cur);
+                if top < now || top + row_total > now + h {
+                    set = Some((top + row_total / 2.0 - h / 2.0).max(0.0));
                 }
             } else if let Some(id) = self.reveal_flow {
                 match history::reveal_step(&self.history, id) {
@@ -2754,11 +2763,16 @@ impl App {
                     history::Reveal::Wait => self.scroll_to_selected = true,
                     history::Reveal::Missing(why) => {
                         self.reveal_flow = None;
-                        self.log
-                            .info(format!("flow #{id} is not in the History list: {why}"));
+                        if !self.reveal_quiet {
+                            self.log
+                                .info(format!("flow #{id} is not in the History list: {why}"));
+                        }
                     }
                 }
             }
+        }
+        if let Some(y) = set {
+            area = area.vertical_scroll_offset(y);
         }
         let out = area.show_rows(ui, row_h(), total, |ui, range| {
             self.history.want_more = range.end + 50 >= total;

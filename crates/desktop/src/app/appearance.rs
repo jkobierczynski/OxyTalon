@@ -158,6 +158,7 @@ impl App {
         ctx.all_styles_mut(|s| {
             s.text_styles =
                 fonts::text_styles(&look.fonts, Set::Applied, 1.0, s.text_styles.clone());
+            crate::panes::steady_scrolling(s);
         });
         fonts::set_applied(&look.fonts);
     }
