@@ -264,6 +264,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 10)." },
                         "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
                         "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "cache": { "type": "boolean", "description": "After mining each endpoint, run cache-key analysis: is it cached, and is any input (found or a built-in suspect like X-Forwarded-Host) unkeyed, i.e. web cache poisoning? Findings go to findings_list source=miner, check miner/unkeyed-input. Off by default. Every probe carries its own random cache buster, so the bare URL is never written to." },
                         "dry_run": { "type": "boolean", "description": "Describe it (endpoints, names, caps); send nothing." }
                     }),
                     wait.clone(),
@@ -1188,6 +1189,7 @@ async fn mine_start(ctx: &Ctx, a: &Args<'_>) -> R {
         },
         session_profile: a.str("session_profile")?,
         dry_run,
+        cache: a.flag("cache")?,
     };
     let r = ctx.client().start_mine(ctx.req(req)).await;
     if dry_run {

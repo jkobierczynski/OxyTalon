@@ -21,6 +21,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use oxytalon_miner::cache::{Cache, CacheObs, CacheStep, Candidate as CacheCandidate, Unkeyed};
 use oxytalon_miner::wordlists::{Kind as SecKind, Size};
 use oxytalon_miner::{Find, Miner, Observation, Options, Probe, Step};
 use oxytalon_model::{
@@ -58,6 +59,9 @@ pub const MAX_CUSTOM: usize = 50_000;
 const THROTTLE_RETRIES: u32 = 3;
 /// Endpoint reports kept in the summary.
 const SUMMARY_ENDPOINTS: usize = 50;
+/// Requests one endpoint's cache-key analysis may send (bounded by what is
+/// left of the job budget).
+const CACHE_PER_ENDPOINT: usize = 80;
 
 /// What to mine and how.
 #[derive(Debug, Clone)]
@@ -88,6 +92,11 @@ pub struct MineSpec {
     pub max_duration_ms: u64,
     /// Send under this session profile.
     pub session: Option<SessionSel>,
+    /// After mining each endpoint, test whether it is cached and whether any
+    /// input (those just found, plus the usual suspects) is unkeyed, i.e.
+    /// poisonable. Off by default; every probe carries its own random cache
+    /// buster, so the bare URL is never written to.
+    pub cache: bool,
 }
 
 impl Default for MineSpec {
@@ -107,6 +116,7 @@ impl Default for MineSpec {
             rate: DEFAULT_RATE,
             max_duration_ms: 0,
             session: None,
+            cache: false,
         }
     }
 }
@@ -162,9 +172,10 @@ impl MineSpec {
             && self.params.is_empty()
             && self.headers.is_empty()
             && self.cookies.is_empty()
+            && !self.cache
         {
             return Err(Error::invalid(
-                "no names to try: give names, or allow the built-in, learned or SecLists lists",
+                "no names to try: give names, allow the built-in, learned or SecLists lists, or turn on cache analysis",
             ));
         }
         Ok(())
@@ -258,6 +269,7 @@ impl MineSpec {
             "rate_per_s": self.rate,
             "max_duration_ms": self.max_duration_ms,
             "session": self.session.as_ref().map(|s| &s.profile),
+            "cache": self.cache,
         })
     }
 
@@ -275,6 +287,9 @@ impl MineSpec {
         }
         if self.builtin {
             what.push("built-in lists".to_string());
+        }
+        if self.cache {
+            what.push("cache-key analysis".to_string());
         }
         let first = targets.first().map(endpoint_text).unwrap_or_default();
         format!(
@@ -696,6 +711,138 @@ async fn run_mine(
                 miner.stop(&format!("request budget reached ({budget})"));
             }
         }
+        // Cache-key analysis on this endpoint, if asked for: is it cached,
+        // and is any input (those just found, plus the built-in suspects)
+        // unkeyed? Every probe carries its own random cache buster, so a
+        // response it causes to be stored sits only at a URL nobody else
+        // asks for; the bare URL is never written to.
+        if spec.cache && !was_cancelled {
+            let left = budget.saturating_sub(sent as usize);
+            if left >= 2 {
+                let cands: Vec<CacheCandidate> = miner
+                    .finds()
+                    .iter()
+                    .map(|f| CacheCandidate {
+                        location: f.location.clone(),
+                        name: f.name.clone(),
+                    })
+                    .collect();
+                let seed = (id as u64).wrapping_mul(0x9e37_79b9)
+                    ^ (ei as u64).wrapping_add(1).wrapping_mul(0x85eb_ca6b)
+                    ^ (now_ms() as u64);
+                let cmax = CACHE_PER_ENDPOINT.min(left);
+                if let Ok(mut cache) = Cache::new(&base.request, &cands, seed, cmax) {
+                    let mut cflows: HashMap<u64, i64> = HashMap::new();
+                    loop {
+                        if !runnable(&mut ctl, &t).await {
+                            was_cancelled = true;
+                            break 'endpoints;
+                        }
+                        if matches!(live.actor, Origin::Agent(_)) && engine.agents_stopped() {
+                            was_cancelled = true;
+                            break 'endpoints;
+                        }
+                        if sent as usize >= budget {
+                            break;
+                        }
+                        let probe = match cache.step() {
+                            CacheStep::Done => break,
+                            CacheStep::Wait => break,
+                            CacheStep::Send(p) => p,
+                        };
+                        let wait = min_interval.saturating_sub(last_send.elapsed());
+                        if !wait.is_zero() {
+                            tokio::select! {
+                                _ = tokio::time::sleep(wait) => {}
+                                _ = cancelled(ctl.clone()) => { was_cancelled = true; break 'endpoints; }
+                            }
+                        }
+                        last_send = Instant::now();
+                        let result = match &session {
+                            Some(u) => engine
+                                .session_send(u, &live.actor, &target, &probe.raw, &send_opts, true)
+                                .await
+                                .map(|s| s.sent),
+                            None => {
+                                oxytalon_replay::send(
+                                    engine.connector(),
+                                    &target,
+                                    &probe.raw,
+                                    &send_opts,
+                                )
+                                .await
+                            }
+                        };
+                        sent += 1;
+                        let sent_flow = match result {
+                            Ok(s) => s,
+                            Err(e) => {
+                                errors += 1;
+                                tracing::warn!(job = id, error = %e.message, "cache probe send failed");
+                                break;
+                            }
+                        };
+                        match engine.store_flow_as(
+                            &sent_flow.flow,
+                            FlowSource {
+                                component: "miner".into(),
+                                job_id: Some(id),
+                                identity: spec.session.as_ref().map(|s| s.profile.clone()),
+                                test: Some(probe.note.chars().take(200).collect()),
+                            },
+                        ) {
+                            Ok(fid) => {
+                                cflows.insert(probe.id, fid);
+                            }
+                            Err(e) => {
+                                tracing::warn!(job = id, error = %e.message, "cache probe flow not stored")
+                            }
+                        }
+                        if sent_flow.refusal.is_some() {
+                            refused += 1;
+                            break;
+                        }
+                        let Some(resp) = &sent_flow.flow.response else {
+                            errors += 1;
+                            break;
+                        };
+                        let (status, _, body) = response_parts(&sent_flow.flow, &limits);
+                        let headers = oxytalon_compare::headers(&resp.head);
+                        let obs = CacheObs {
+                            status: Some(status),
+                            headers: &headers,
+                            body: &body,
+                            elapsed_ms: 0,
+                        };
+                        cache.record(probe.id, &obs);
+                        {
+                            let mut p = t.lock();
+                            p.sent = sent;
+                            p.refused = refused;
+                            p.errors = errors;
+                        }
+                        t.flush(false);
+                    }
+                    let creport = cache.report();
+                    for uf in &creport.findings {
+                        found += 1;
+                        seq += 1;
+                        let flow_id = cflows.get(&uf.probe).copied();
+                        record_cache_find(
+                            &engine,
+                            id,
+                            seq,
+                            &live.actor,
+                            base,
+                            &method,
+                            &path,
+                            uf,
+                            flow_id,
+                        );
+                    }
+                }
+            }
+        }
         let report = miner.report();
         reports.push(EndpointSummary {
             endpoint,
@@ -792,6 +939,117 @@ fn record_find(
         &[Some(format!("{}={}", f.name, f.value))],
         actor,
     );
+}
+
+/// Store one cache finding: a job result and a finding (source `miner`,
+/// check `miner/unkeyed-input`). An unkeyed input is web cache poisoning:
+/// a request carrying it changes the response the cache then serves to
+/// everyone who shares the key.
+#[allow(clippy::too_many_arguments)]
+fn record_cache_find(
+    engine: &Engine,
+    job: i64,
+    seq: u64,
+    actor: &Origin,
+    base: &ActiveTarget,
+    method: &str,
+    path: &str,
+    uf: &Unkeyed,
+    flow_id: Option<i64>,
+) {
+    let _ = engine.store().insert_job_result(&JobResult {
+        job_id: job,
+        seq,
+        flow_id,
+        payloads: vec![Some(format!("{}:{}", uf.location, uf.name))],
+        status: None,
+        length: None,
+        time_ms: None,
+        words: None,
+        lines: None,
+        matches: Vec::new(),
+        anomalies: Vec::new(),
+        error: None,
+        refused: false,
+        extra: Some(serde_json::json!({
+            "endpoint": format!("{method} {}://{}:{}{path}", base.target.scheme.as_str(), base.target.host, base.target.port),
+            "kind": "cache",
+            "location": uf.location,
+            "name": uf.name,
+            "signal": uf.signal,
+            "reason": uf.reason,
+        })),
+    });
+    let Some(fid) = flow_id else {
+        return;
+    };
+    let issue = cache_issue(uf, fid);
+    let _ = engine.store().record_miner_issues(
+        &FindingFlow {
+            id: fid,
+            scheme: base.target.scheme,
+            host: &base.target.host,
+            port: base.target.port,
+            path,
+            started_ms: now_ms(),
+        },
+        std::slice::from_ref(&issue),
+        &[Some(format!("{} {}", uf.location, uf.name))],
+        actor,
+    );
+}
+
+/// The finding for an unkeyed (poisonable) input.
+fn cache_issue(uf: &Unkeyed, flow_id: i64) -> Issue {
+    // A value reflected into the shared response is the clearest, highest
+    // impact; a header-only or persisted change is serious but needs more
+    // work to turn into an attack.
+    let severity = if uf.signal == "reflected" {
+        Severity::High
+    } else {
+        Severity::Medium
+    };
+    Issue {
+        check_id: "miner/unkeyed-input".to_string(),
+        title: "Unkeyed input served from a shared cache".to_string(),
+        severity,
+        confidence: Confidence::High,
+        dedup: Dedup::Path,
+        param: Some(format!("cache:{}:{}", uf.location, uf.name)),
+        description: format!(
+            "The endpoint is cached by a shared cache, and the input `{}` ({}) is not part \
+             of the cache key. A request carrying it ({}) changed the response the cache then \
+             served to a later request that did not send it: {}.\n\nThis is web cache \
+             poisoning: an attacker who can reach the cache can store a response shaped by \
+             this input and have it served to other users of the same URL. OxyTalon tested \
+             this safely, writing only to a URL carrying its own random cache buster, so the \
+             real cached entry was never touched.",
+            uf.name, uf.location, uf.signal, uf.reason
+        ),
+        remediation: "Add the input to the cache key (for example with a correct `Vary`, or by \
+             including it in the key the cache computes), or stop the origin from reflecting it \
+             into cacheable responses. Do not reflect request headers an upstream controls \
+             (`X-Forwarded-Host` and the like) into links, redirects or the body of a \
+             cacheable response."
+            .to_string(),
+        evidence: Evidence {
+            flow_id: Some(flow_id),
+            location: EvLocation::ResponseBody,
+            start: None,
+            end: None,
+            excerpt: format!("{} {} ({}): {}", uf.location, uf.name, uf.signal, uf.value),
+        },
+        taxonomy: Taxonomy {
+            zap_alert: None,
+            // CWE-524: use of cache containing sensitive information; the
+            // closest standard id for cache poisoning via unkeyed input.
+            cwe: Some(525),
+            wasc: None,
+            references: vec![
+                "https://portswigger.net/research/practical-web-cache-poisoning".to_string(),
+            ],
+        },
+    }
 }
 
 fn signal_name(f: &Find) -> &'static str {

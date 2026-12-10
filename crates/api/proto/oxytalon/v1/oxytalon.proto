@@ -2875,6 +2875,11 @@ message StartMineRequest {
   optional string session_profile = 16;
   // Check and describe it (id 0, state "preview"); send nothing.
   bool dry_run = 17;
+  // After mining each endpoint, run cache-key analysis: is it cached, and
+  // is any input (found or a built-in suspect) unkeyed, i.e. poisonable?
+  // Off by default. Every probe carries its own random cache buster, so the
+  // bare URL is never written to.
+  bool cache = 18;
 }
 message ListMinerInputsRequest {
   // Only this host (empty: all).

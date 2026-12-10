@@ -1574,6 +1574,7 @@ pub fn mine_spec_from_pb(r: pb::StartMineRequest) -> Result<oxytalon_core::mine:
         },
         max_duration_ms: r.max_duration_ms,
         session: session_sel(r.session_profile),
+        cache: r.cache,
     })
 }
 
