@@ -507,6 +507,14 @@ const BUILTINS: &[Builtin] = &[
         actions: &[],
     },
     Builtin {
+        id: "highlighter",
+        name: "Highlighter & Extractor",
+        kind: B,
+        description: "Regex rules that colour flows in History and extract values (secrets, emails, endpoints) from every flow",
+        views: &[],
+        actions: &[],
+    },
+    Builtin {
         id: "scanner.active",
         name: "Active scanner",
         kind: B,
@@ -993,6 +1001,7 @@ mod tests {
             "import",
             "browser",
             "attack-surface",
+            "highlighter",
         ] {
             assert_eq!(r.module(id).unwrap().kind, ModuleKind::Builtin, "{id}");
         }

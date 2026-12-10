@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 oxytalon-api.workspace = true
+oxytalon-highlight.workspace = true
 oxytalon-model.workspace = true
 serde_json.workspace = true
 # io-std: the stdio transport.

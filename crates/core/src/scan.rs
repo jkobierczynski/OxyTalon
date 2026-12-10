@@ -385,6 +385,62 @@ impl Engine {
                 );
             }
         }
+        // The Highlighter's rules: colours, extracted values and the
+        // findings of rules that raise them.
+        let mut highlight_new = 0;
+        let mut highlight_issues = 0;
+        if self.module_enabled(crate::highlight::MODULE) {
+            let ff = FindingFlow {
+                id,
+                scheme: flow.scheme,
+                host: &flow.host,
+                port: flow.port,
+                path: flow.path.split(';').next().unwrap_or("/"),
+                started_ms: flow.started_ms,
+            };
+            let raised = self.highlight_flow(
+                reader,
+                &ff,
+                &oxytalon_highlight::Exchange {
+                    request_head: &flow.request.head,
+                    request_body: &req_decoded.body,
+                    response_head: &resp.head,
+                    response_body: &resp_decoded.body,
+                },
+            );
+            if !raised.is_empty() {
+                highlight_issues = raised.len() as u64;
+                match self
+                    .store()
+                    .record_highlight_issues(&ff, &raised, &Origin::System)
+                {
+                    Ok(recorded) => {
+                        for (r, issue) in recorded.iter().zip(&raised) {
+                            if r.new {
+                                highlight_new += 1;
+                            }
+                            if r.new || r.reopened {
+                                self.publish(
+                                    &Origin::System,
+                                    EventKind::FindingRaised {
+                                        id: r.finding_id,
+                                        check_id: issue.check_id.clone(),
+                                        title: crate::cut(issue.title.clone()),
+                                        severity: issue.severity.as_str().to_string(),
+                                        host: crate::cut(flow.host.clone()),
+                                        flow_id: id,
+                                        reopened: r.reopened,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(flow = id, error = %e, "highlight findings not stored")
+                    }
+                }
+            }
+        }
         // With the passive scanner module off, only workflow hooks run.
         let issues = if !self.module_enabled("scanner.passive") {
             Vec::new()
@@ -399,8 +455,8 @@ impl Engine {
             oxytalon_scan::run_checks(enabled, &ex)
         };
         let mut out = Scanned {
-            issues: issues.len() as u64,
-            new_findings: 0,
+            issues: issues.len() as u64 + highlight_issues,
+            new_findings: highlight_new,
         };
         // Workflow hooks see the same exchange: the request and what the
         // target sent, both with decoded bodies.

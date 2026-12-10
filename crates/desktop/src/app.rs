@@ -831,7 +831,7 @@ impl App {
         self.sessions_event(&kind);
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
-            K::SessionChanged(_) | K::OrganizerChanged(_) => {}
+            K::SessionChanged(_) | K::OrganizerChanged(_) | K::HighlightRulesChanged(_) => {}
             K::ModulesChanged(_) => {
                 self.backend.get_modules();
                 self.backend.get_module_loadable();

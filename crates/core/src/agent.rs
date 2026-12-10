@@ -298,6 +298,8 @@ pub enum Action {
     OrganizerDeleteCollection {
         name: String,
     },
+    /// Replace the Highlighter's rules.
+    HighlightRulesSet(Vec<oxytalon_highlight::Rule>),
     /// Enable or disable a passive check.
     CheckSet {
         id: String,
@@ -382,6 +384,7 @@ impl Action {
             Action::CompareIdentities(_) => "compare",
             Action::TemplateScanStart(_) => "checks",
             Action::CheckSet { .. } => "scanner.passive",
+            Action::HighlightRulesSet(_) => crate::highlight::MODULE,
             _ => return None,
         })
     }
@@ -428,6 +431,7 @@ impl Action {
             Action::FindingSetStatus { .. } => "finding.set_status",
             Action::OrganizerDelete { .. } => "organizer.delete",
             Action::OrganizerDeleteCollection { .. } => "organizer.collection.delete",
+            Action::HighlightRulesSet(_) => "highlight.rules.set",
             Action::CheckSet { enabled: true, .. } => "scan.check.enable",
             Action::CheckSet { .. } => "scan.check.disable",
             Action::ModuleSet { .. } => "modules.set",
@@ -470,6 +474,7 @@ pub enum Outcome {
     Job(Box<JobRecord>),
     Finding(Box<oxytalon_store::Finding>),
     Check(Box<crate::scan::CheckView>),
+    Highlight(Box<crate::highlight::HighlightRules>),
     Module(Box<crate::modules::ModuleInfo>),
     Extension(Box<crate::extensions::ExtensionView>),
     ExtensionCommand(Box<crate::extensions::CommandRun>),
@@ -1631,6 +1636,24 @@ impl Engine {
                 ),
                 serde_json::json!({ "module": id, "enabled": enabled }),
             ),
+            Action::HighlightRulesSet(rules) => (
+                format!(
+                    "replace the Highlighter rules ({} rules: {})",
+                    rules.len(),
+                    rules
+                        .iter()
+                        .take(20)
+                        .map(|r| format!(
+                            "{}{} /{}/",
+                            r.id,
+                            if r.enabled { "" } else { " (off)" },
+                            r.regex.chars().take(80).collect::<String>()
+                        ))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                serde_json::json!({ "rules": rules }),
+            ),
             Action::CheckSet { id, enabled } => (
                 format!(
                     "{} passive check {id:?}",
@@ -2263,6 +2286,13 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.set_module_enabled(&a, &id, enabled)
                         .map(|m| Outcome::Module(Box::new(m)))
+                }))
+                .await
+            }
+            Action::HighlightRulesSet(rules) => {
+                blocking(Box::new(move |e| {
+                    e.set_highlight_rules(&a, rules)
+                        .map(|r| Outcome::Highlight(Box::new(r)))
                 }))
                 .await
             }

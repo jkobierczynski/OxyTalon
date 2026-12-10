@@ -533,6 +533,89 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn get_highlight_rules(
+        &self,
+        _req: Request<pb::GetHighlightRulesRequest>,
+    ) -> Result<Response<pb::HighlightRulesReply>, Status> {
+        let r = blocking(&self.engine, |e| e.highlight_rules()).await?;
+        Ok(Response::new(convert::highlight_rules_to_pb(r)))
+    }
+
+    async fn set_highlight_rules(
+        &self,
+        req: Request<pb::SetHighlightRulesRequest>,
+    ) -> Result<Response<pb::HighlightRulesReply>, Status> {
+        let actor = self.actor(&req);
+        let rules = req
+            .into_inner()
+            .rules
+            .into_iter()
+            .map(convert::highlight_rule_from_pb)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(to_status)?;
+        match self
+            .perform(&actor, Action::HighlightRulesSet(rules))
+            .await?
+        {
+            Outcome::Highlight(r) => Ok(Response::new(convert::highlight_rules_to_pb(*r))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn test_highlight_rules(
+        &self,
+        req: Request<pb::TestHighlightRulesRequest>,
+    ) -> Result<Response<pb::TestHighlightRulesReply>, Status> {
+        let r = req.into_inner();
+        let rules = r
+            .rules
+            .into_iter()
+            .map(convert::highlight_rule_from_pb)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(to_status)?;
+        let flow = r.flow_id;
+        let t = blocking(&self.engine, move |e| e.test_highlight_rules(&rules, flow)).await?;
+        Ok(Response::new(convert::highlight_test_to_pb(t)))
+    }
+
+    async fn list_extracts(
+        &self,
+        req: Request<pb::ListExtractsRequest>,
+    ) -> Result<Response<pb::ListExtractsReply>, Status> {
+        let r = req.into_inner();
+        let values = blocking(&self.engine, move |e| {
+            let mut rules = r.rules.clone();
+            if let Some(g) = r.group.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+                let in_group: Vec<String> = e
+                    .highlight_rules()?
+                    .rules
+                    .into_iter()
+                    .filter(|x| x.group.eq_ignore_ascii_case(g))
+                    .map(|x| x.id)
+                    .filter(|id| rules.is_empty() || rules.contains(id))
+                    .collect();
+                if in_group.is_empty() {
+                    return Ok(Vec::new());
+                }
+                rules = in_group;
+            }
+            e.extracts(&oxytalon_store::ExtractQuery {
+                flow: r.flow_id,
+                rules: &rules,
+                host: r.host.as_deref().filter(|h| !h.is_empty()),
+                contains: r.contains.as_deref(),
+                limit: if r.limit == 0 { 500 } else { r.limit as usize },
+            })
+        })
+        .await?;
+        Ok(Response::new(pb::ListExtractsReply {
+            values: values
+                .into_iter()
+                .map(convert::extract_value_to_pb)
+                .collect(),
+        }))
+    }
+
     async fn mark_flows(
         &self,
         req: Request<pb::MarkFlowsRequest>,

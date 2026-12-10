@@ -2181,3 +2181,101 @@ async fn an_agent_calls_extension_commands_as_tools() {
     assert_eq!(run.actor, format!("agent:{AGENT}"));
     engine.shutting_down(&Origin::System);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_reads_extracted_values_and_changes_highlight_rules_with_approval() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let scope: Scope = serde_json::from_str(r#"{"allow":[{"host":"shop.test"}]}"#).unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    let mut f = captured(
+        "/api/me",
+        "alice",
+        r#"{"email":"alice@shop.test","order":"ORD-77"}"#,
+    );
+    f.ip = Some("93.184.216.34".parse().unwrap());
+    let flow = engine.record_flow(f).unwrap().0;
+    assert!(engine.passive_idle(Duration::from_secs(10)).await);
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    let (m, call) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || {
+            let mut m = Mcp::start(&p, &d.join("mcp.log"));
+            m.call(
+                "initialize",
+                json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+            );
+            m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            let rules = m.ok("highlight_rules_list", json!({}));
+            assert_eq!(rules["defaults"], true, "{rules}");
+            let v = m.ok("extracts_list", json!({ "rules": ["email"] }));
+            assert_eq!(v["values"][0]["value"], "alice@shop.test", "{v}");
+            let q = m.ok("flows_query", json!({ "query": "extract~\",email,\"" }));
+            assert_eq!(q["flows"][0]["id"], flow, "{q}");
+            assert_eq!(q["flows"][0]["auto_highlight"], "yellow", "{q}");
+            let rule = json!({ "id": "order", "regex": "ORD-\\d+", "color": "red", "part": "response.body" });
+            let t = m.ok(
+                "highlight_rule_test",
+                json!({ "flow_id": flow, "rules": [rule.clone()] }),
+            );
+            assert_eq!(t["hits"][0]["value"], "ORD-77", "{t}");
+            let bad = m.err(
+                "highlight_rule_test",
+                json!({ "flow_id": flow, "rules": [{ "id": "x", "regex": "(" }] }),
+            );
+            assert!(bad.to_string().contains("bad regex"), "{bad}");
+            let id = m.request(
+                "tools/call",
+                json!({ "name": "highlight_rules_set", "arguments": {
+                    "rules": [rule], "wait_s": 30
+                } }),
+            );
+            (m, id)
+        }
+    })
+    .await;
+    let pending = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || wait_pending(&p, &d)
+    })
+    .await;
+    assert_eq!(pending["action"], "highlight.rules.set");
+    assert!(
+        engine.highlight_rules().unwrap().defaults,
+        "nothing before approval"
+    );
+    let aid = pending["id"].as_u64().unwrap();
+    let (code, v) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["approvals", "approve", &aid.to_string()])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    blocking(move || {
+        let mut m = m;
+        let r = m.response(call);
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        m
+    })
+    .await;
+    let now = engine.highlight_rules().unwrap();
+    assert_eq!(now.rules.len(), 1);
+    assert_eq!(now.rules[0].id, "order");
+    engine.shutting_down(&Origin::System);
+}

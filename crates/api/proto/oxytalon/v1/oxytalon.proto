@@ -107,6 +107,19 @@ service OxyTalon {
   // list shows both; the query language filters on `highlight` and
   // `comment`). Audited.
   rpc MarkFlows(MarkFlowsRequest) returns (MarkFlowsReply);
+  // The Highlighter & Extractor's rules (module `highlighter`): regexes run
+  // over every scanned flow that colour it (FlowSummary.auto_highlight)
+  // and keep the values they match (ListExtracts). The defaults until
+  // changed; `default_rules` always holds the built-in set.
+  rpc GetHighlightRules(GetHighlightRulesRequest) returns (HighlightRulesReply);
+  // Replace the rules (checked and compiled first; audited
+  // `highlight.rules.set`; agents need approval under `ask`). Older flows
+  // keep what the previous rules found until RescanPassive with restart.
+  rpc SetHighlightRules(SetHighlightRulesRequest) returns (HighlightRulesReply);
+  // Run rules (not saved) on one stored flow: what they would find.
+  rpc TestHighlightRules(TestHighlightRulesRequest) returns (TestHighlightRulesReply);
+  // Distinct values the rules found, most widespread first.
+  rpc ListExtracts(ListExtractsRequest) returns (ListExtractsReply);
   // WebSocket connections captured by the proxy (handshake flows answered
   // 101), newest first, with message counts.
   rpc ListWsConnections(ListWsConnectionsRequest) returns (ListWsConnectionsReply);
@@ -1977,8 +1990,11 @@ message Event {
     OastInteractionEvent oast_interaction = 55;
     OrganizerChanged organizer_changed = 56;
     ModulesChanged modules_changed = 57;
+    HighlightRulesChanged highlight_rules_changed = 58;
   }
 }
+// The Highlighter's rules changed: call GetHighlightRules again.
+message HighlightRulesChanged {}
 // The set of modules, or what one registers, changed: call GetModules again.
 message ModulesChanged {}
 // An Organizer item (item) or collection (collection) was saved, changed
@@ -2197,6 +2213,89 @@ message FlowSummary {
   // The headers QueryFlowsRequest.headers asked for, by the name as asked;
   // repeated headers joined with ", ". Absent headers are left out.
   map<string, string> headers = 32;
+  // The colour the Highlighter's rules gave it (shown when `highlight` is
+  // not set), and the ids of the rules that matched.
+  optional string auto_highlight = 33;
+  repeated string extracts = 34;
+}
+
+message HighlightRule {
+  // Lower-case letters, digits and '-'; stable (findings and the query
+  // field `extract` use it).
+  string id = 1;
+  string name = 2;
+  string group = 3;
+  // any, head, body, request, request.head, request.body, response,
+  // response.head or response.body. Empty is any.
+  string part = 4;
+  // A Rust regex over bytes; `(?i)` folds case.
+  string regex = 5;
+  // The capture group kept as the value; 0 is the whole match.
+  uint32 capture = 6;
+  // red, orange, yellow, green, cyan, blue, pink, magenta or gray;
+  // unset extracts only.
+  optional string color = 7;
+  // A flow query limiting the flows the rule runs on.
+  optional string when = 8;
+  // Also raise an informational finding (source highlight).
+  bool finding = 9;
+  bool enabled = 10;
+}
+message GetHighlightRulesRequest {}
+message SetHighlightRulesRequest {
+  repeated HighlightRule rules = 1;
+}
+message HighlightRulesReply {
+  repeated HighlightRule rules = 1;
+  // The project has not changed them: `rules` are the defaults.
+  bool defaults = 2;
+  repeated HighlightRule default_rules = 3;
+}
+message TestHighlightRulesRequest {
+  repeated HighlightRule rules = 1;
+  int64 flow_id = 2;
+}
+message ExtractHit {
+  string rule = 1;
+  // Where it was found: request.head, request.body, response.head or
+  // response.body.
+  string part = 2;
+  string value = 3;
+}
+message TestHighlightRulesReply {
+  optional string color = 1;
+  // Ids of the rules that matched.
+  repeated string rules = 2;
+  repeated ExtractHit hits = 3;
+  // Distinct values left out past the per-flow cap.
+  uint64 dropped = 4;
+}
+message ListExtractsRequest {
+  // Only the values of this flow.
+  optional int64 flow_id = 1;
+  // Only these rules (ids); empty is every rule.
+  repeated string rules = 2;
+  // Only rules of this group (case-insensitive).
+  optional string group = 3;
+  optional string host = 4;
+  // Only values containing this text (case-insensitive).
+  optional string contains = 5;
+  // At most 5000; 0 means 500.
+  uint32 limit = 6;
+}
+message ExtractValue {
+  string rule = 1;
+  string value = 2;
+  string part = 3;
+  // Flows holding it.
+  int64 flows = 4;
+  // Hosts of those flows, at most 10.
+  repeated string hosts = 5;
+  int64 first_flow = 6;
+  int64 last_flow = 7;
+}
+message ListExtractsReply {
+  repeated ExtractValue values = 1;
 }
 
 message MarkFlowsRequest {

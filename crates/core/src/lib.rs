@@ -26,6 +26,7 @@ pub mod ext_hooks;
 pub mod ext_rules;
 pub mod ext_views;
 pub mod extensions;
+pub mod highlight;
 mod hooks;
 pub mod import;
 pub mod jobs;
@@ -207,6 +208,8 @@ pub enum EventKind {
     /// The modules, or what they register, changed (clients ask
     /// [`Engine::modules`] again).
     ModulesChanged,
+    /// The Highlighter's rules changed.
+    HighlightRulesChanged,
     /// A passive check was enabled or disabled.
     CheckChanged {
         id: String,
@@ -421,6 +424,8 @@ pub struct Engine {
     extensions: Mutex<extensions::ExtRuntime>,
     /// Workflows run on every scanned flow, compiled.
     workflow_hooks: Mutex<Arc<Vec<workflows::LiveHook>>>,
+    /// The Highlighter's rules, compiled.
+    highlight: Mutex<Arc<highlight::LiveRules>>,
     /// Session profiles in use: live state and tracked hosts.
     sessions: Mutex<session::Sessions>,
     /// Connections replay sessions keep open for reuse.
@@ -593,6 +598,7 @@ impl Engine {
             jobs: Mutex::new(jobs::LiveJobs::new()),
             passive: scan::Passive::new(disabled_checks),
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
+            highlight: Mutex::new(Arc::new(highlight::LiveRules::default())),
             registry: modules::Registry::builtin(),
             module_state: Mutex::new(module_state),
             extensions: Mutex::new(extensions::ExtRuntime::default()),
@@ -605,6 +611,7 @@ impl Engine {
         lockwatch::start(&engine);
         engine.load_session_tracking()?;
         engine.load_workflow_hooks()?;
+        engine.load_highlight_rules()?;
         engine.sync_extensions();
         scan::start(&engine)?;
         engine.load_miner_auto()?;
