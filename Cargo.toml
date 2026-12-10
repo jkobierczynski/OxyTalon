@@ -42,6 +42,7 @@ oxytalon-compare = { path = "crates/compare" }
 oxytalon-workflow = { path = "crates/workflow" }
 oxytalon-ext = { path = "crates/ext" }
 oxytalon-highlight = { path = "crates/highlight" }
+oxytalon-auth = { path = "crates/auth" }
 
 anyhow = "1"
 # Extension host (approved 2026-12-08): WebAssembly components, compiled with

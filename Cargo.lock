@@ -3620,6 +3620,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-auth"
+version = "0.4.0"
+dependencies = [
+ "base64 0.23.1",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "oxytalon-browser"
 version = "0.4.0"
 dependencies = [
