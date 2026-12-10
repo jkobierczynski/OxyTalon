@@ -190,6 +190,11 @@ pub(crate) enum MineCmd {
         host: Vec<String>,
         #[arg(long, default_value_t = 0)]
         limit: u32,
+        /// Write the names as a wordlist (one per line) to this file, or `-`
+        /// for stdout. Names are deduplicated, most-seen first. Without
+        /// `--limit`, up to 50000 are exported.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// The automatic miner: mines new endpoints seen in proxied traffic.
     Auto {
@@ -513,6 +518,45 @@ fn human_words(r: &pb::ListMinerWordsReply) -> String {
     lines.join("\n")
 }
 
+/// The learned names as a wordlist: deduplicated, most-seen first (the
+/// order the daemon returns), one per line.
+fn wordlist(r: &pb::ListMinerWordsReply) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    r.words
+        .iter()
+        .map(|w| w.name.as_str())
+        .filter(|n| seen.insert(*n))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Write the learned names to `file` (or stdout for `-`) as a wordlist.
+fn export_words(r: &pb::ListMinerWordsReply, file: &PathBuf, out: &Output) -> Result<(), Error> {
+    let names = wordlist(r);
+    let mut body = names.join("\n");
+    if !body.is_empty() {
+        body.push('\n');
+    }
+    if file.as_os_str() == "-" {
+        use std::io::Write;
+        let mut so = std::io::stdout().lock();
+        so.write_all(body.as_bytes())
+            .and_then(|()| so.flush())
+            .map_err(|e| Error::internal(e.to_string()))?;
+        return Ok(());
+    }
+    std::fs::write(file, body.as_bytes())
+        .map_err(|e| Error::invalid(format!("{}: {e}", file.display())))?;
+    let data = serde_json::json!({
+        "out": file,
+        "names": names.len(),
+    });
+    out.ok(&data, || {
+        format!("{} names written to {}", names.len(), file.display())
+    });
+    Ok(())
+}
+
 pub(crate) async fn mine(cmd: MineCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
     match cmd {
         MineCmd::Start {
@@ -597,17 +641,32 @@ pub(crate) async fn mine(cmd: MineCmd, c: &mut Client, out: &Output) -> Result<(
                 .into_inner();
             out.ok(&r, || human_inputs(&r));
         }
-        MineCmd::Words { kind, host, limit } => {
+        MineCmd::Words {
+            kind,
+            host,
+            limit,
+            out: file,
+        } => {
+            // When exporting and no limit is set, take as many as the daemon
+            // allows, so the wordlist is the whole learned set.
+            let ask = if file.is_some() && limit == 0 {
+                50_000
+            } else {
+                limit
+            };
             let r = c
                 .list_miner_words(pb::ListMinerWordsRequest {
                     kind: kind.unwrap_or_default(),
                     hosts: host,
-                    limit,
+                    limit: ask,
                 })
                 .await
                 .map_err(st)?
                 .into_inner();
-            out.ok(&r, || human_words(&r));
+            match file {
+                Some(file) => export_words(&r, &file, out)?,
+                None => out.ok(&r, || human_words(&r)),
+            }
         }
         MineCmd::Auto { cmd } => {
             let st = match cmd {
