@@ -23,9 +23,12 @@
 //!   XML-DSig verification (exclusive c14n, reference digests, RSA signature)
 //!   and XML Signature Wrapping (XSW) replay templates.
 //!
-//! Redirect-URI mutation lands in a later module of this crate.
+//! * [`redirect`] — OAuth `redirect_uri` validation testing: a mutation
+//!   generator for the loose-matching bypass classes and a scan stepper that
+//!   judges whether the authorization server honoured each candidate.
 
 pub mod oauth;
+pub mod redirect;
 pub mod saml;
 pub mod tokens;
 
