@@ -1,0 +1,19 @@
+[package]
+name = "oxytalon-highlight"
+description = "OxyTalon Highlighter & Extractor: regex rules that colour flows and pull values out of them (no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxytalon-model.workspace = true
+regex.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
