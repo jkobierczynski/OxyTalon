@@ -19,10 +19,14 @@
 //!   classification and static checks (missing/weak `state`, PKCE, implicit
 //!   flow, tokens in the URL, `id_token` review).
 //!
-//! Redirect-URI mutation and SAML inspection land in later modules of this
-//! crate.
+//! * [`saml`] — SAML 2.0 binding decode/encode, message inspection, real
+//!   XML-DSig verification (exclusive c14n, reference digests, RSA signature)
+//!   and XML Signature Wrapping (XSW) replay templates.
+//!
+//! Redirect-URI mutation lands in a later module of this crate.
 
 pub mod oauth;
+pub mod saml;
 pub mod tokens;
 
 use std::fmt;

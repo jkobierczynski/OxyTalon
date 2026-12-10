@@ -1853,7 +1853,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parlance",
  "read-fonts",
- "roxmltree",
+ "roxmltree 0.21.2",
  "smallvec",
  "windows",
  "windows-core",
@@ -3624,6 +3624,8 @@ name = "oxytalon-auth"
 version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
+ "flate2",
+ "roxmltree 0.20.0",
  "rsa",
  "serde",
  "serde_json",
@@ -4653,6 +4655,12 @@ dependencies = [
  "untrusted",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "roxmltree"

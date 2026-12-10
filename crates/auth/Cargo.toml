@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+flate2.workspace = true
+roxmltree.workspace = true
 rsa = { workspace = true, features = ["pkcs1v15"] }
 serde.workspace = true
 serde_json.workspace = true
