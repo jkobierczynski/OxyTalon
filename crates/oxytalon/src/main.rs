@@ -26,6 +26,7 @@ mod crawl;
 mod discover;
 mod ext;
 mod fuzz;
+mod highlight;
 mod import;
 mod logger;
 mod mine;
@@ -297,6 +298,15 @@ enum Command {
     /// directories.
     #[command(subcommand)]
     Wordlists(wordlists::WordlistsCmd),
+    /// Highlighter & Extractor rules: regexes run over every scanned flow
+    /// that colour it in History and keep the values they match. List, add,
+    /// edit, remove, enable, disable, reset to the defaults, test on a
+    /// flow, export, import, and apply to stored flows.
+    #[command(subcommand)]
+    Highlight(highlight::HighlightCmd),
+    /// Values the Highlighter's rules found (emails, keys, tokens, paths...),
+    /// grouped by value with the flows and hosts they came from.
+    Extracts(highlight::ExtractsArgs),
     /// Out-of-band callbacks (OAST) for blind checks: configure the
     /// provider (off by default; interactsh or a self-hosted listener),
     /// status with a sample callback URL, and a live test.
@@ -415,7 +425,7 @@ struct FindingFilterArgs {
     check: Option<String>,
     /// Only findings from this source: passive, template, active, access,
     /// sequencer, workflow, extension or miner.
-    #[arg(long, value_parser = ["passive", "template", "active", "access", "sequencer", "workflow", "extension", "miner"])]
+    #[arg(long, value_parser = ["passive", "template", "active", "access", "sequencer", "workflow", "extension", "miner", "highlight"])]
     source: Option<String>,
 }
 
@@ -1853,6 +1863,8 @@ waiting for the browser to exit..."
         Command::Ws(cmd) => ws::ws(cmd, &mut client().await?, out).await?,
         Command::Templates(cmd) => templates::templates(cmd, &mut client().await?, out).await?,
         Command::Wordlists(cmd) => wordlists::wordlists(cmd, &mut client().await?, out).await?,
+        Command::Highlight(cmd) => highlight::highlight(cmd, &mut client().await?, out).await?,
+        Command::Extracts(a) => highlight::extracts(a, &mut client().await?, out).await?,
         Command::Oast(cmd) => oast::oast(cmd, &mut client().await?, out).await?,
         Command::Organizer(cmd) => organizer::organizer(cmd, &mut client().await?, out).await?,
         Command::Logger(cmd) => logger::logger(cmd, &mut client().await?, out).await?,

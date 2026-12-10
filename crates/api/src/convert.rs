@@ -229,6 +229,9 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             Kind::FindingChanged(pb::FindingChanged { id, status })
         }
         EventKind::ModulesChanged => Kind::ModulesChanged(pb::ModulesChanged {}),
+        EventKind::HighlightRulesChanged => {
+            Kind::HighlightRulesChanged(pb::HighlightRulesChanged {})
+        }
         EventKind::CheckChanged { id, enabled } => {
             Kind::CheckChanged(pb::CheckChanged { id, enabled })
         }
@@ -335,6 +338,88 @@ pub fn flow_summary_to_pb(f: FlowSummary) -> pb::FlowSummary {
         highlight: f.highlight,
         comment: f.comment,
         headers: f.headers.into_iter().collect(),
+        auto_highlight: f.auto_highlight,
+        extracts: f.extracts,
+    }
+}
+
+pub fn highlight_rule_to_pb(r: oxytalon_highlight::Rule) -> pb::HighlightRule {
+    pb::HighlightRule {
+        id: r.id,
+        name: r.name,
+        group: r.group,
+        part: r.part.as_str().into(),
+        regex: r.regex,
+        capture: r.capture,
+        color: r.color,
+        when: r.when,
+        finding: r.finding,
+        enabled: r.enabled,
+    }
+}
+
+pub fn highlight_rule_from_pb(r: pb::HighlightRule) -> Result<oxytalon_highlight::Rule, Error> {
+    Ok(oxytalon_highlight::Rule {
+        part: if r.part.trim().is_empty() {
+            oxytalon_highlight::Part::Any
+        } else {
+            oxytalon_highlight::Part::parse(&r.part)
+                .map_err(|e| Error::invalid(format!("rule {:?}: {}", r.id, e.message)))?
+        },
+        id: r.id,
+        name: r.name,
+        group: r.group,
+        regex: r.regex,
+        capture: r.capture,
+        color: r.color,
+        when: r.when,
+        finding: r.finding,
+        enabled: r.enabled,
+    })
+}
+
+pub fn highlight_rules_to_pb(
+    r: oxytalon_core::highlight::HighlightRules,
+) -> pb::HighlightRulesReply {
+    pb::HighlightRulesReply {
+        rules: r.rules.into_iter().map(highlight_rule_to_pb).collect(),
+        defaults: r.defaults,
+        default_rules: oxytalon_highlight::defaults()
+            .into_iter()
+            .map(highlight_rule_to_pb)
+            .collect(),
+    }
+}
+
+pub fn highlight_test_to_pb(
+    t: oxytalon_core::highlight::HighlightTest,
+) -> pb::TestHighlightRulesReply {
+    pb::TestHighlightRulesReply {
+        color: t.matched.color.map(Into::into),
+        rules: t.matched.rules,
+        hits: t
+            .matched
+            .hits
+            .into_iter()
+            .map(|h| pb::ExtractHit {
+                rule: h.rule,
+                part: h.part.into(),
+                value: h.value,
+            })
+            .collect(),
+        dropped: t.matched.dropped as u64,
+    }
+}
+
+pub fn extract_value_to_pb(v: oxytalon_store::ExtractValue) -> pb::ExtractValue {
+    pb::ExtractValue {
+        rule: v.rule,
+        value: v.value,
+        part: v.part,
+        flows: v.flows,
+        hosts: v.hosts,
+        first_flow: v.first_flow,
+        last_flow: v.last_flow,
     }
 }
 
@@ -1279,11 +1364,11 @@ pub fn finding_filter_from_pb(
             None | Some("") => None,
             Some(
                 s @ ("passive" | "template" | "active" | "access" | "sequencer" | "workflow"
-                | "extension" | "miner"),
+                | "extension" | "miner" | "highlight"),
             ) => Some(s.to_string()),
             Some(other) => {
                 return Err(Error::invalid(format!(
-                    "unknown finding source {other:?}; use passive, template, active, access, sequencer, workflow, extension or miner"
+                    "unknown finding source {other:?}; use passive, template, active, access, sequencer, workflow, extension, miner or highlight"
                 )));
             }
         },

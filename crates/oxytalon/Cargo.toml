@@ -11,6 +11,7 @@ publish.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 oxytalon-api.workspace = true
+oxytalon-highlight.workspace = true
 oxytalon-browser.workspace = true
 oxytalon-codec.workspace = true
 oxytalon-compare.workspace = true

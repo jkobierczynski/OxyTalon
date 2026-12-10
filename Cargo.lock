@@ -3558,6 +3558,7 @@ dependencies = [
  "oxytalon-core",
  "oxytalon-desktop",
  "oxytalon-ext",
+ "oxytalon-highlight",
  "oxytalon-http",
  "oxytalon-mcp",
  "oxytalon-model",
@@ -3597,8 +3598,10 @@ dependencies = [
  "hyper-util",
  "oxytalon-active",
  "oxytalon-core",
+ "oxytalon-highlight",
  "oxytalon-model",
  "oxytalon-net",
+ "oxytalon-store",
  "oxytalon-winsec",
  "oxytalon-workflow",
  "prost",
@@ -3678,6 +3681,7 @@ dependencies = [
  "oxytalon-discover",
  "oxytalon-ext",
  "oxytalon-fuzz",
+ "oxytalon-highlight",
  "oxytalon-http",
  "oxytalon-import",
  "oxytalon-miner",
@@ -3771,6 +3775,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-highlight"
+version = "0.4.0"
+dependencies = [
+ "oxytalon-model",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oxytalon-http"
 version = "0.4.0"
 dependencies = [
@@ -3801,6 +3815,7 @@ version = "0.4.0"
 dependencies = [
  "oxytalon-api",
  "oxytalon-core",
+ "oxytalon-highlight",
  "oxytalon-model",
  "serde_json",
  "tempfile",

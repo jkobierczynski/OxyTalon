@@ -13,6 +13,7 @@ use crate::render::{self, DEFAULT_PART_BYTES, MAX_FIELD, MAX_PART_BYTES, clip};
 
 mod access;
 mod compare;
+mod highlight;
 mod imports;
 mod jobs;
 mod logger;
@@ -115,6 +116,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(organizer::tools());
     all.extend(logger::tools());
     all.extend(workflows::tools());
+    all.extend(highlight::tools());
     all
 }
 
@@ -157,7 +159,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "flows_query",
             "Search captured traffic",
-            "List captured flows (request/response pairs), newest first, as compact rows. Query language: field:value terms joined with AND, OR, NOT, parentheses. Fields: id, port, job, status (= != > >= < <=; also lists and ranges with : = !=, e.g. id=4161-4164,4170), host, scheme, content_type, method, path, target, origin, ip, error, component, identity, test, title, highlight, comment (: is equality with * wildcards, ~ is contains, !~ not contains, ~~ regex match, !~~ not regex), req.head, resp.head, req.body, resp.body (~, !~, ~~, !~~; bodies are searched decoded: chunked, gzip, deflate, br, zstd undone). The req./resp. prefix is optional on fields that belong to one side (e.g. resp.status == status, req.host == host). Regex is Rust syntax, case-sensitive (use (?i)); inside a quoted ~~ value backslashes are verbatim. A bare word is full-text search. Examples: `host:api.acme.test AND status>=500`, `method:POST path~login`, `resp.body~\"stack trace\"`, `resp.body~~\"(?i)stack\\s+trace\"`, `origin:agent:*`. Page with after_id = the previous next_after_id.",
+            "List captured flows (request/response pairs), newest first, as compact rows. Query language: field:value terms joined with AND, OR, NOT, parentheses. Fields: id, port, job, status (= != > >= < <=; also lists and ranges with : = !=, e.g. id=4161-4164,4170), host, scheme, content_type, method, path, target, origin, ip, error, component, identity, test, title, highlight (the person's mark), auto_highlight (the Highlighter's colour), extract (ids of the Highlighter rules that matched, stored as ,id,id, so use extract~\",jwt,\"), comment (: is equality with * wildcards, ~ is contains, !~ not contains, ~~ regex match, !~~ not regex), req.head, resp.head, req.body, resp.body (~, !~, ~~, !~~; bodies are searched decoded: chunked, gzip, deflate, br, zstd undone). The req./resp. prefix is optional on fields that belong to one side (e.g. resp.status == status, req.host == host). Regex is Rust syntax, case-sensitive (use (?i)); inside a quoted ~~ value backslashes are verbatim. A bare word is full-text search. Examples: `host:api.acme.test AND status>=500`, `method:POST path~login`, `resp.body~\"stack trace\"`, `resp.body~~\"(?i)stack\\s+trace\"`, `origin:agent:*`. Page with after_id = the previous next_after_id.",
             obj(
                 json!({
                     "query": { "type": "string", "description": "Flow query; empty matches all." },
@@ -516,7 +518,7 @@ fn base_tools() -> Vec<Tool> {
                     "statuses": { "type": "array", "items": { "type": "string", "enum": ["open", "confirmed", "false_positive", "fixed"] } },
                     "host": { "type": "string", "description": "example.com or *.example.com" },
                     "check_id": { "type": "string", "description": "A passive check id, or template:<template id>." },
-                    "source": { "type": "string", "enum": ["passive", "template", "active", "access", "sequencer", "workflow", "extension", "miner"], "description": "passive checks, template scans, active scans, access-control comparisons, sequencer captures, workflows, extensions or Param Miner (hidden inputs found)." },
+                    "source": { "type": "string", "enum": ["passive", "template", "active", "access", "sequencer", "workflow", "extension", "miner", "highlight"], "description": "passive checks, template scans, active scans, access-control comparisons, sequencer captures, workflows, extensions, Param Miner (hidden inputs found) or Highlighter rules." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": render::MAX_FINDINGS, "description": "Rows (default 20, max 100)." },
                     "offset": { "type": "integer", "minimum": 0 }
                 }),
@@ -913,6 +915,12 @@ fn flow_row(f: &pb::FlowSummary) -> Value {
     if let Some(c) = &f.comment {
         v["comment"] = json!(clip(c, MAX_FIELD));
     }
+    if let Some(h) = &f.auto_highlight {
+        v["auto_highlight"] = json!(h);
+    }
+    if !f.extracts.is_empty() {
+        v["extracts"] = json!(f.extracts);
+    }
     if !f.headers.is_empty() {
         let h: serde_json::Map<String, Value> = f
             .headers
@@ -1278,9 +1286,14 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
                                                 None => match workflows::call(ctx, other, &a).await
                                                 {
                                                     Some(r) => r,
-                                                    None => Err(ToolError::invalid(format!(
-                                                        "unknown tool {other}"
-                                                    ))),
+                                                    None => match highlight::call(ctx, other, &a)
+                                                        .await
+                                                    {
+                                                        Some(r) => r,
+                                                        None => Err(ToolError::invalid(format!(
+                                                            "unknown tool {other}"
+                                                        ))),
+                                                    },
                                                 },
                                             },
                                         },
@@ -2773,6 +2786,9 @@ mod tests {
             "miner_inputs_list",
             "miner_words_list",
             "miner_auto_show",
+            "highlight_rules_list",
+            "extracts_list",
+            "highlight_rule_test",
             "flows_query",
             "sitemap",
             "flow_get",
@@ -2884,6 +2900,7 @@ mod tests {
             "rule_remove",
             "finding_set_status",
             "module_set",
+            "highlight_rules_set",
             "extension_set",
             "session_macro_test",
             "organizer_delete",

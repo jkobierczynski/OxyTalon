@@ -17,6 +17,7 @@ pub mod blob;
 pub mod extensions;
 pub mod findings;
 mod flows;
+pub mod highlight;
 mod imports;
 pub mod jobs;
 mod logger;
@@ -36,12 +37,16 @@ pub mod ws;
 pub use blob::BlobStore;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, Occurrence,
-    Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_EXTENSION, SOURCE_MINER, SOURCE_PASSIVE,
-    SOURCE_SEQUENCER, SOURCE_TEMPLATE, SOURCE_WORKFLOW,
+    Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_EXTENSION, SOURCE_HIGHLIGHT, SOURCE_MINER,
+    SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_TEMPLATE, SOURCE_WORKFLOW,
 };
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
     StoredMessage, content_type, path_of, search_body,
+};
+pub use highlight::{
+    EXTRACTS_MAX, EXTRACTS_PAGE, ExtractQuery, ExtractValue, NewExtract, extracts_column,
+    extracts_ids,
 };
 pub use imports::{ImportDetail, ImportSkipped, ImportSummary, ImportedOperation, NewImport};
 pub use jobs::{
@@ -152,6 +157,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     miner::MIGRATION,
     miner::INPUTS_MIGRATION,
     miner::QUEUE_MIGRATION,
+    highlight::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

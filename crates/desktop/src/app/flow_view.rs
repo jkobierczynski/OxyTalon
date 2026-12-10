@@ -93,6 +93,9 @@ pub(super) struct FlowView {
     /// In the tabs layout: the response is shown.
     show_response: bool,
     inspector: Option<(InspectKey, Vec<Section>)>,
+    /// The values the highlight rules extracted from a flow (its id), shown
+    /// as the Inspector's first section.
+    pub extracted: Option<(i64, Section)>,
 }
 
 /// What a frame of [`FlowView::show`] asks of its owner.
@@ -112,7 +115,31 @@ impl FlowView {
             offset: 0,
             show_response: false,
             inspector: None,
+            extracted: None,
         }
+    }
+
+    /// The highlight rules' values for flow `id`: one row per value, the
+    /// rule as name and the part it came from as detail.
+    pub fn set_extracted(&mut self, id: i64, values: &[pb::ExtractValue]) {
+        let rows = values
+            .iter()
+            .map(|v| inspector::Row {
+                name: v.rule.clone(),
+                value: v.value.clone(),
+                decoded: None,
+                detail: (!v.part.is_empty()).then(|| v.part.clone()),
+            })
+            .collect();
+        self.extracted = Some((
+            id,
+            Section {
+                key: "extracted",
+                title: "Extracted",
+                rows,
+                more: 0,
+            },
+        ));
     }
 
     /// Another flow: back to the start of its capture, the bytes as sent.
@@ -156,6 +183,7 @@ impl FlowView {
 
         if !*inspector_hidden {
             let salt = self.req.view.salt();
+            let extracted = self.extracted.take().filter(|(id, _)| *id == f.id);
             let sections = self.sections(f);
             crate::panes::Pane::right("inspector")
                 .resizable(true)
@@ -163,8 +191,11 @@ impl FlowView {
                 .min_size(160.0)
                 .show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
-                    inspector_ui(ui, salt, sections);
+                    inspector_ui(ui, salt, sections, extracted.as_ref().map(|(_, s)| s));
                 });
+            if extracted.is_some() {
+                self.extracted = extracted;
+            }
         }
 
         let offset = self.offset;
@@ -378,13 +409,18 @@ fn pane_bytes(m: &mut pb::FlowMessage, mode: DetailMode) -> Vec<u8> {
 /// The Inspector: one collapsible section per kind of value, a name and a
 /// value per row. A value shows URL-decoded when it was encoded; hovering
 /// shows it whole, clicking copies it, right-click offers more.
-fn inspector_ui(ui: &mut egui::Ui, salt: &'static str, sections: &[Section]) {
+fn inspector_ui(
+    ui: &mut egui::Ui,
+    salt: &'static str,
+    sections: &[Section],
+    extracted: Option<&Section>,
+) {
     ui.strong("Inspector");
     egui::ScrollArea::vertical()
         .id_salt(("inspector", salt))
         .auto_shrink(false)
         .show(ui, |ui| {
-            for s in sections {
+            for s in extracted.into_iter().chain(sections) {
                 let n = s.rows.len() + s.more;
                 let title = RichText::new(format!("{}  {n}", s.title));
                 egui::CollapsingHeader::new(if n == 0 { title.weak() } else { title })

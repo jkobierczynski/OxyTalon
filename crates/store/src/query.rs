@@ -239,6 +239,16 @@ const FIELDS: &[Field] = &[
         kind: Kind::Text(true),
     },
     Field {
+        name: "auto_highlight",
+        column: "auto_highlight",
+        kind: Kind::Text(true),
+    },
+    Field {
+        name: "extract",
+        column: "extracts",
+        kind: Kind::Text(false),
+    },
+    Field {
         name: "comment",
         column: "comment",
         kind: Kind::Text(false),

@@ -32,6 +32,7 @@ mod extensions;
 mod findings;
 mod flow_view;
 pub mod fuzzer;
+mod highlighter;
 mod history;
 mod imports;
 mod logger;
@@ -82,6 +83,8 @@ pub enum View {
     /// The attack-surface inventory: hidden inputs Param Miner found, and
     /// the auto-mine queue.
     AttackSurface,
+    /// Highlight rules and the values they extracted.
+    Highlighter,
     /// An extension's tool view (which one: `ExtViews::current`).
     Extension,
 }
@@ -110,6 +113,7 @@ impl View {
             "organizer" | "org" => View::Organizer,
             "workflows" | "workflow" => View::Workflows,
             "attack-surface" | "attack_surface" => View::AttackSurface,
+            "highlighter" | "highlight" => View::Highlighter,
             _ => return None,
         })
     }
@@ -527,6 +531,7 @@ pub struct App {
     /// What the daemon offers: tabs and context actions.
     modules: crate::modules::Modules,
     org: organizer::OrganizerUi,
+    highlight: highlighter::HighlightUi,
     network: network::NetworkUi,
 }
 
@@ -651,6 +656,7 @@ impl App {
             modules: crate::modules::Modules::default(),
             network: network::NetworkUi::default(),
             org: organizer::OrganizerUi::default(),
+            highlight: highlighter::HighlightUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -831,6 +837,7 @@ impl App {
         self.sessions_event(&kind);
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
+            K::HighlightRulesChanged(_) => self.highlight_rules_changed(),
             K::SessionChanged(_) | K::OrganizerChanged(_) => {}
             K::ModulesChanged(_) => {
                 self.backend.get_modules();
@@ -945,6 +952,15 @@ impl App {
                         && self.ext_views.flow_views.as_ref().map(|(i, _)| *i) != Some(f.id)
                     {
                         self.backend.ext_flow_views(f.id);
+                    }
+                    if self.modules.shows("highlighter")
+                        && self.flow_view.extracted.as_ref().map(|(i, _)| *i) != Some(f.id)
+                    {
+                        self.backend.list_extracts(pb::ListExtractsRequest {
+                            flow_id: Some(f.id),
+                            limit: 200,
+                            ..Default::default()
+                        });
                     }
                     self.detail = Some(*f);
                     self.detail_key = None;
@@ -1169,6 +1185,10 @@ impl App {
             | Reply::WorkingScopeSet(_)
             | Reply::EngagementOpened(_)) => self.scope_reply(r),
             r @ (Reply::SiteMap(..) | Reply::TemplateScan(_)) => self.sitemap_reply(r),
+            r @ (Reply::HighlightRules(_)
+            | Reply::HighlightTest(_)
+            | Reply::Extracts(..)
+            | Reply::HighlightApplied(..)) => self.highlight_reply(r),
             r @ (Reply::ActiveScan(_) | Reply::ActiveRules(..)) => self.active_reply(r),
             r @ (Reply::MineScan(_)
             | Reply::MinerInputs(_)
@@ -1748,6 +1768,7 @@ impl App {
             | View::Organizer
             | View::Workflows
             | View::AttackSurface
+            | View::Highlighter
             | View::Extension => {}
         }
     }
@@ -2812,10 +2833,20 @@ impl App {
                     .allocate_exact_size(Vec2::new(ui.available_width(), row_h()), Sense::click());
                 let painter = ui.painter();
                 let mark = row.highlight.as_deref().and_then(history::mark_color);
+                // The Highlighter's colour, when the person set none: a
+                // lighter fill and no stripe.
+                let auto = if mark.is_none() {
+                    row.auto_highlight.as_deref().and_then(history::mark_color)
+                } else {
+                    None
+                };
                 if self.history_is_selected(row.id) {
                     painter.rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
                 } else if let Some(c) = mark {
                     let a = if resp.hovered() { 0.45 } else { 0.30 };
+                    painter.rect_filled(rect, 0.0, c.gamma_multiply(a));
+                } else if let Some(c) = auto {
+                    let a = if resp.hovered() { 0.32 } else { 0.18 };
                     painter.rect_filled(rect, 0.0, c.gamma_multiply(a));
                 } else if resp.hovered() {
                     painter.rect_filled(rect, 0.0, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -4649,6 +4680,7 @@ impl App {
             View::Organizer => self.organizer_view(ui),
             View::Workflows => self.workflows_view(ui),
             View::AttackSurface => self.attack_surface_view(ui),
+            View::Highlighter => self.highlighter_view(ui),
             View::Extension => self.ext_tool_view(ui),
         }
     }

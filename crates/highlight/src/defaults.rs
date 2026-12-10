@@ -1,0 +1,240 @@
+//! The rule set a project starts with. Written for OxyTalon (not copied
+//! from HaE's rule file). Every pattern starts with `(?-u)`, so `\b`, `\w`
+//! and `.` work on bytes and large bodies stay fast.
+
+use crate::{Part, Rule};
+
+struct Def {
+    id: &'static str,
+    name: &'static str,
+    group: &'static str,
+    part: Part,
+    regex: &'static str,
+    capture: u32,
+    color: Option<&'static str>,
+}
+
+const SENSITIVE: &str = "Sensitive";
+const INFO: &str = "Information";
+const ENDPOINT: &str = "Endpoint";
+const FINGERPRINT: &str = "Fingerprint";
+const ERROR: &str = "Error";
+
+const DEFS: &[Def] = &[
+    Def {
+        id: "private-key",
+        name: "Private key",
+        group: SENSITIVE,
+        part: Part::Any,
+        regex: r"(?-u)-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----",
+        capture: 0,
+        color: Some("red"),
+    },
+    Def {
+        id: "aws-access-key",
+        name: "AWS access key id",
+        group: SENSITIVE,
+        part: Part::Any,
+        regex: r"(?-u)\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b",
+        capture: 0,
+        color: Some("red"),
+    },
+    Def {
+        id: "google-api-key",
+        name: "Google API key",
+        group: SENSITIVE,
+        part: Part::Any,
+        regex: r"(?-u)\bAIza[0-9A-Za-z_\-]{35}",
+        capture: 0,
+        color: Some("red"),
+    },
+    Def {
+        id: "github-token",
+        name: "GitHub token",
+        group: SENSITIVE,
+        part: Part::Any,
+        regex: r"(?-u)\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})\b",
+        capture: 0,
+        color: Some("red"),
+    },
+    Def {
+        id: "slack-token",
+        name: "Slack token",
+        group: SENSITIVE,
+        part: Part::Any,
+        regex: r"(?-u)\bxox[abprs]-[A-Za-z0-9-]{10,}",
+        capture: 0,
+        color: Some("red"),
+    },
+    Def {
+        id: "stripe-key",
+        name: "Stripe secret key",
+        group: SENSITIVE,
+        part: Part::Any,
+        regex: r"(?-u)\b[rs]k_live_[0-9A-Za-z]{20,}",
+        capture: 0,
+        color: Some("red"),
+    },
+    Def {
+        id: "url-credentials",
+        name: "Credentials in a URL",
+        group: SENSITIVE,
+        part: Part::Any,
+        regex: r#"(?-u)\b[a-zA-Z][a-zA-Z0-9+.-]{1,15}://[^/\s:@"'<>]{1,64}:[^/\s:@"'<>]{1,64}@[a-zA-Z0-9.-]+"#,
+        capture: 0,
+        color: Some("red"),
+    },
+    Def {
+        id: "jwt",
+        name: "JSON Web Token",
+        group: SENSITIVE,
+        part: Part::Any,
+        regex: r"(?-u)\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*",
+        capture: 0,
+        color: Some("orange"),
+    },
+    Def {
+        id: "basic-auth",
+        name: "Basic credentials",
+        group: SENSITIVE,
+        part: Part::RequestHead,
+        regex: r"(?i-u)\nauthorization:[ \t]*basic[ \t]+([A-Za-z0-9+/=]{4,})",
+        capture: 1,
+        color: Some("orange"),
+    },
+    Def {
+        id: "secret-assignment",
+        name: "Password or key in a body",
+        group: SENSITIVE,
+        part: Part::Body,
+        regex: r#"(?i-u)["']?\b(?:[a-z0-9]+[_-])?(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret|auth[_-]?token)["']?[ \t]*[:=][ \t]*["']([^"'\s]{4,128})["']"#,
+        capture: 1,
+        color: Some("orange"),
+    },
+    Def {
+        id: "email",
+        name: "Email address",
+        group: INFO,
+        part: Part::Response,
+        regex: r"(?-u)\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24}\b",
+        capture: 0,
+        color: Some("yellow"),
+    },
+    Def {
+        id: "internal-ip",
+        name: "Internal IP address",
+        group: INFO,
+        part: Part::Response,
+        regex: r"(?-u)\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b",
+        capture: 0,
+        color: Some("cyan"),
+    },
+    Def {
+        id: "cloud-storage",
+        name: "Cloud storage URL",
+        group: INFO,
+        part: Part::Response,
+        regex: r"(?i-u)\b(?:[a-z0-9.-]+\.s3[.-](?:[a-z0-9-]+\.)?amazonaws\.com|s3[.-](?:[a-z0-9-]+\.)?amazonaws\.com/[a-z0-9._-]+|[a-z0-9-]+\.blob\.core\.windows\.net|storage\.googleapis\.com/[a-z0-9._-]+|[a-z0-9-]+\.storage\.googleapis\.com)",
+        capture: 0,
+        color: Some("green"),
+    },
+    Def {
+        id: "file-upload",
+        name: "File upload form",
+        group: INFO,
+        part: Part::ResponseBody,
+        regex: r#"(?i-u)<input\b[^>]{0,200}\btype=["']?file\b"#,
+        capture: 0,
+        color: Some("green"),
+    },
+    Def {
+        id: "debug-param",
+        name: "Debug parameter",
+        group: INFO,
+        part: Part::RequestHead,
+        regex: r"(?i-u)^[A-Z]+ [^ \r\n]*[?&]((?:debug|test|admin|dev|trace|verbose)[a-z_]*)=",
+        capture: 1,
+        color: Some("pink"),
+    },
+    Def {
+        id: "stack-trace",
+        name: "Error or stack trace",
+        group: ERROR,
+        part: Part::ResponseBody,
+        regex: r"(?-u)Traceback \(most recent call last\)|\bat [\w$.]+\([\w$]+\.java:\d+\)|<b>(?:Fatal|Parse) error</b>:|\bStack trace:|\bSystem\.[\w.]+Exception\b|\bSQLSTATE\[\w+\]|\bORA-\d{5}\b|You have an error in your SQL syntax|\bjava\.lang\.\w+(?:Exception|Error)\b",
+        capture: 0,
+        color: Some("magenta"),
+    },
+    Def {
+        id: "api-docs",
+        name: "API description",
+        group: ENDPOINT,
+        part: Part::ResponseBody,
+        regex: r#"(?-u)"(?:swagger|openapi)"[ \t]*:[ \t]*"(\d[\d.]*)""#,
+        capture: 0,
+        color: Some("blue"),
+    },
+    Def {
+        id: "graphql",
+        name: "GraphQL",
+        group: ENDPOINT,
+        part: Part::RequestBody,
+        regex: r#"(?-u)"query"[ \t]*:[ \t]*"[ \t\\n]*(?:query|mutation|subscription|\{)|__schema\b"#,
+        capture: 0,
+        color: Some("blue"),
+    },
+    Def {
+        id: "source-map",
+        name: "Source map",
+        group: ENDPOINT,
+        part: Part::Response,
+        regex: r"(?m-u)(?:^//[#@] sourceMappingURL=(\S+)|^sourcemap:[ \t]*(\S+))",
+        capture: 0,
+        color: Some("gray"),
+    },
+    Def {
+        id: "js-path",
+        name: "Path in script or page",
+        group: ENDPOINT,
+        part: Part::ResponseBody,
+        regex: r#"(?-u)["'`](/(?:api|rest|graphql|internal|admin|v\d+)(?:/[A-Za-z0-9_.~%{}:-]+)*/?)["'`?]"#,
+        capture: 1,
+        color: None,
+    },
+    Def {
+        id: "server-version",
+        name: "Server software version",
+        group: FINGERPRINT,
+        part: Part::ResponseHead,
+        regex: r"(?im-u)^(?:server|x-powered-by|x-aspnet-version|x-aspnetmvc-version|x-generator):[ \t]*([^\r\n]*\d[^\r\n]*)",
+        capture: 1,
+        color: None,
+    },
+    Def {
+        id: "server-path",
+        name: "Server file path",
+        group: ERROR,
+        part: Part::ResponseBody,
+        regex: r#"(?m-u)(?:^|[\s'"(=])((?:[A-Za-z]:\\(?:[\w.-]+\\)+[\w.-]+)|/(?:home|var/www|usr/local|opt|srv)/[\w./-]+)"#,
+        capture: 1,
+        color: None,
+    },
+];
+
+/// The default rule set, all enabled.
+pub fn defaults() -> Vec<Rule> {
+    DEFS.iter()
+        .map(|d| Rule {
+            id: d.id.into(),
+            name: d.name.into(),
+            group: d.group.into(),
+            part: d.part,
+            regex: d.regex.into(),
+            capture: d.capture,
+            color: d.color.map(Into::into),
+            when: None,
+            finding: false,
+            enabled: true,
+        })
+        .collect()
+}
