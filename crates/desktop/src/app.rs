@@ -35,6 +35,7 @@ pub mod fuzzer;
 mod history;
 mod imports;
 mod logger;
+mod mine;
 mod network;
 mod organizer;
 mod replay_options;
@@ -78,6 +79,9 @@ pub enum View {
     Logger,
     Organizer,
     Workflows,
+    /// The attack-surface inventory: hidden inputs Param Miner found, and
+    /// the auto-mine queue.
+    AttackSurface,
     /// An extension's tool view (which one: `ExtViews::current`).
     Extension,
 }
@@ -105,6 +109,7 @@ impl View {
             "logger" | "log" => View::Logger,
             "organizer" | "org" => View::Organizer,
             "workflows" | "workflow" => View::Workflows,
+            "attack-surface" | "attack_surface" => View::AttackSurface,
             _ => return None,
         })
     }
@@ -496,6 +501,7 @@ pub struct App {
     scope: scope::ScopeUi,
     sitemap: sitemap::SiteMapUi,
     active: active::ActiveUi,
+    mine: mine::MineUi,
     access: access::AccessUi,
     /// The last access scan's matrix, shown in the Access dialog.
     access_matrix: Option<AccessReport>,
@@ -621,6 +627,7 @@ impl App {
             scope: scope::ScopeUi::default(),
             sitemap: sitemap::SiteMapUi::default(),
             active: active::ActiveUi::default(),
+            mine: mine::MineUi::default(),
             access: access::AccessUi::default(),
             access_matrix: None,
             decoder: decoder::DecoderUi::default(),
@@ -1159,6 +1166,11 @@ impl App {
             | Reply::EngagementOpened(_)) => self.scope_reply(r),
             r @ (Reply::SiteMap(..) | Reply::TemplateScan(_)) => self.sitemap_reply(r),
             r @ (Reply::ActiveScan(_) | Reply::ActiveRules(..)) => self.active_reply(r),
+            r @ (Reply::MineScan(_)
+            | Reply::MinerInputs(_)
+            | Reply::MinerQueue(..)
+            | Reply::MinerAutoSet(_)
+            | Reply::MinerQueueCleared(_)) => self.mine_reply(r),
             Reply::AccessScan(_) => self.access_reply(r),
             r @ (Reply::Approvals(_)
             | Reply::Approval(_)
@@ -1295,6 +1307,9 @@ impl App {
             return;
         }
         if self.active_error(op, &err) {
+            return;
+        }
+        if self.mine_error(op, &err) {
             return;
         }
         if self.fuzzer_error(op, &err) {
@@ -1728,6 +1743,7 @@ impl App {
             | View::Logger
             | View::Organizer
             | View::Workflows
+            | View::AttackSurface
             | View::Extension => {}
         }
     }
@@ -2480,6 +2496,14 @@ impl App {
                 {
                     self.open_active_flow(id);
                 }
+                if self.modules.has_action("mine.flows")
+                    && ui
+                        .button("Mine params…")
+                        .on_hover_text("Param Miner: find hidden parameters, headers and cookies")
+                        .clicked()
+                {
+                    self.open_mine_flow(id);
+                }
                 if ui
                     .button("Access check…")
                     .on_hover_text(
@@ -2859,6 +2883,12 @@ impl App {
                         && ui.button(format!("Active scan #{id}…")).clicked()
                     {
                         self.open_active_flow(id);
+                        ui.close();
+                    }
+                    if self.modules.has_action("mine.flows")
+                        && ui.button(format!("Mine params #{id}…")).clicked()
+                    {
+                        self.open_mine_flow(id);
                         ui.close();
                     }
                     if ui
@@ -4589,6 +4619,7 @@ impl App {
             View::Logger => self.logger_view(ui),
             View::Organizer => self.organizer_view(ui),
             View::Workflows => self.workflows_view(ui),
+            View::AttackSurface => self.attack_surface_view(ui),
             View::Extension => self.ext_tool_view(ui),
         }
     }
@@ -4597,6 +4628,7 @@ impl App {
         let ctx = ctx.clone();
         self.decoder_pickup();
         self.active_dialog(&ctx);
+        self.mine_dialog(&ctx);
         self.access_dialog(&ctx);
         self.rule_dialog(&ctx);
         self.engagement_dialog(&ctx);
