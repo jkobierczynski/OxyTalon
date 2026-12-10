@@ -794,9 +794,82 @@ pub fn title_bar_colors(v: &Visuals) -> TitleBarColors {
     }
 }
 
+/// When to colour the title bar: on every change of colours, until a window
+/// took them (none is shown before the first frame is painted), and then
+/// again at [`TitleBarSync::AGAIN`] seconds after it first did, because the
+/// window is still being shown, sized and themed by the toolkit then.
+#[derive(Debug, Default)]
+pub struct TitleBarSync {
+    colors: Option<TitleBarColors>,
+    /// When a window first took `colors`.
+    since: Option<f64>,
+    /// How many of the repeats in `AGAIN` were done.
+    repeats: usize,
+}
+
+impl TitleBarSync {
+    pub const AGAIN: [f64; 4] = [0.25, 1.0, 2.5, 5.0];
+
+    /// Whether to colour the title bar now.
+    pub fn due(&self, colors: TitleBarColors, now: f64) -> bool {
+        self.colors != Some(colors) || self.since.is_none() || self.next(now) == Some(now)
+    }
+
+    /// Record a try at `now`; `styled`: a window took the colours.
+    pub fn applied(&mut self, colors: TitleBarColors, now: f64, styled: bool) {
+        if self.colors != Some(colors) {
+            *self = Self {
+                colors: Some(colors),
+                ..Self::default()
+            };
+        }
+        match self.since {
+            None if styled => self.since = Some(now),
+            None => {}
+            Some(_) => self.repeats += 1,
+        }
+    }
+
+    /// When the next repeat is due (`now` once it is past), if any.
+    pub fn next(&self, now: f64) -> Option<f64> {
+        let at = self.since? + *Self::AGAIN.get(self.repeats)?;
+        Some(at.max(now))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_title_bar_is_coloured_again_after_start_up_and_on_changes() {
+        let dark = title_bar_colors(&Theme::Dark.visuals(true));
+        let light = title_bar_colors(&Theme::Light.visuals(false));
+        let mut sync = TitleBarSync::default();
+        // No window yet: try every frame.
+        assert!(sync.due(dark, 0.0));
+        sync.applied(dark, 0.0, false);
+        assert!(sync.due(dark, 0.1));
+        assert_eq!(sync.next(0.1), None);
+        // Shown at 0.2: repeated at the times in AGAIN after that, then never.
+        sync.applied(dark, 0.2, true);
+        let mut tries = 0;
+        let mut t = 0.2;
+        while t < 20.0 {
+            t += 0.05;
+            if sync.due(dark, t) {
+                sync.applied(dark, t, true);
+                tries += 1;
+            }
+        }
+        assert_eq!(tries, TitleBarSync::AGAIN.len());
+        assert_eq!(sync.next(30.0), None);
+        // A theme change applies at once and repeats again.
+        assert!(sync.due(light, 30.0));
+        sync.applied(light, 30.0, true);
+        assert!(!sync.due(light, 30.1));
+        assert!(sync.due(light, 30.25));
+    }
 
     #[test]
     fn the_title_bar_follows_the_top_bar() {

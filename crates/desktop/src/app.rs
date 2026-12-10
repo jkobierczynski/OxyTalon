@@ -392,9 +392,9 @@ pub enum Open {
 
 pub struct App {
     appearance: appearance::AppearanceUi,
-    /// The title bar colours last given to the window (Windows), `None`
-    /// until a window took them; see `sync_title_bar`.
-    title_bar: Option<crate::theme::TitleBarColors>,
+    /// When to colour the native title bar again (Windows); see
+    /// `sync_title_bar`.
+    title_bar: crate::theme::TitleBarSync,
     backend: Backend,
     config: Config,
     config_path: Option<PathBuf>,
@@ -547,7 +547,7 @@ impl App {
         // Move an older file's colours to their theme before anything saves.
         look.store(&mut config);
         let mut app = App {
-            title_bar: None,
+            title_bar: Default::default(),
             backend,
             config,
             config_path,
@@ -2996,9 +2996,11 @@ impl App {
             );
             return;
         };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(flow_title(&f)).strong().monospace());
-        });
+        // One line, cut at the pane's edge: a long URL must not widen the
+        // pane (it pushed the response column off the screen).
+        let title = flow_title(&f);
+        ui.add(egui::Label::new(RichText::new(&title).strong().monospace()).truncate())
+            .on_hover_text(title);
         ui.horizontal_wrapped(|ui| {
             let mut facts = vec![format!("{} · origin {}", f.http_version, f.origin)];
             if let Some(ip) = &f.ip {
@@ -4575,7 +4577,7 @@ fn diff_rows_ui(ui: &mut egui::Ui, rows: &[DiffRow]) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.sync_title_bar(ui.visuals());
+        self.sync_title_bar(&ctx, ui.visuals());
         while let Ok(m) = self.backend.rx.try_recv() {
             self.handle(m);
         }
@@ -4602,28 +4604,27 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// Colour the native title bar like the top bar whenever the theme's
-    /// colours change (Windows only; elsewhere the window manager draws it).
-    /// Tried every frame until the window is shown, then only on a change.
-    fn sync_title_bar(&mut self, visuals: &egui::Visuals) {
+    /// Colour the native title bar like the top bar (Windows only; elsewhere
+    /// the window manager draws it): when the theme's colours change, and a
+    /// few times more after that (`TitleBarSync`), because at start-up the
+    /// window is shown and set up after the first frames and a colour given
+    /// too early did not stay.
+    fn sync_title_bar(&mut self, ctx: &egui::Context, visuals: &egui::Visuals) {
         let colors = crate::theme::title_bar_colors(visuals);
-        if self.title_bar == Some(colors) {
-            return;
-        }
-        #[cfg(windows)]
-        {
-            let bar = oxytalon_winsec::TitleBar {
+        let now = ctx.input(|i| i.time);
+        if self.title_bar.due(colors, now) {
+            #[cfg(windows)]
+            let styled = oxytalon_winsec::style_title_bars(&oxytalon_winsec::TitleBar {
                 caption: colors.caption,
                 text: colors.text,
                 dark: colors.dark,
-            };
-            if oxytalon_winsec::style_title_bars(&bar) > 0 {
-                self.title_bar = Some(colors);
-            }
+            }) > 0;
+            #[cfg(not(windows))]
+            let styled = false;
+            self.title_bar.applied(colors, now, styled);
         }
-        #[cfg(not(windows))]
-        {
-            self.title_bar = Some(colors);
+        if let Some(at) = self.title_bar.next(now) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
         }
     }
 
