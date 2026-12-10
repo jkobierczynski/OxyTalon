@@ -616,12 +616,17 @@ async fn run_discovery(
         t.flush(false);
     }
 
+    // Grouping look-alike answers compares many pages: off the runtime's
+    // threads, so it never holds up the daemon's other work.
+    let done = tokio::task::spawn_blocking(move || summary(&d, rate, true))
+        .await
+        .unwrap_or_default();
     {
         let mut p = t.lock();
         p.sent = sent;
         p.refused = refused;
         p.errors = errors;
-        p.summary = Some(summary(&d, rate, true));
+        p.summary = Some(done);
     }
     t.finish(&live, was_cancelled, None);
 }

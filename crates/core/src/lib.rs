@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use oxytalon_model::scope::SystemScope;
@@ -29,6 +29,7 @@ pub mod extensions;
 mod hooks;
 pub mod import;
 pub mod jobs;
+mod lockwatch;
 pub mod logger;
 pub mod mine;
 pub mod mine_auto;
@@ -426,6 +427,15 @@ pub struct Engine {
     replay_pool: Arc<oxytalon_replay::Pool>,
     /// Automatic Param Miner: settings, daily count and the running job.
     auto: mine_auto::AutoState,
+    /// Who holds `store` and `reader` now (see [`lockwatch`]).
+    store_held: lockwatch::Holder,
+    reader_held: lockwatch::Holder,
+}
+
+impl lockwatch::Watched for Engine {
+    fn holders(&self) -> [(&'static str, &lockwatch::Holder); 2] {
+        [("store", &self.store_held), ("reader", &self.reader_held)]
+    }
 }
 
 /// Read the system scope file. Absent is fine; present-but-unusable refuses all traffic.
@@ -589,7 +599,10 @@ impl Engine {
             sessions: Mutex::new(session::Sessions::default()),
             replay_pool: Arc::new(oxytalon_replay::Pool::new()),
             auto: mine_auto::AutoState::default(),
+            store_held: lockwatch::Holder::default(),
+            reader_held: lockwatch::Holder::default(),
         });
+        lockwatch::start(&engine);
         engine.load_session_tracking()?;
         engine.load_workflow_hooks()?;
         engine.sync_extensions();
@@ -632,14 +645,14 @@ impl Engine {
         }
     }
 
-    fn store(&self) -> MutexGuard<'_, Store> {
-        // A panic while holding the lock leaves SQLite consistent (transactions
-        // roll back), so a poisoned lock is safe to reuse.
-        self.store.lock().unwrap_or_else(|p| p.into_inner())
+    #[track_caller]
+    fn store(&self) -> lockwatch::Held<'_, Store> {
+        lockwatch::Held::lock(&self.store, &self.store_held)
     }
 
-    fn reader(&self) -> MutexGuard<'_, FlowReader> {
-        self.reader.lock().unwrap_or_else(|p| p.into_inner())
+    #[track_caller]
+    fn reader(&self) -> lockwatch::Held<'_, FlowReader> {
+        lockwatch::Held::lock(&self.reader, &self.reader_held)
     }
 
     fn publish(&self, actor: &Origin, kind: EventKind) {
