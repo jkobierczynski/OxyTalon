@@ -370,6 +370,16 @@ impl Engine {
                 &resp.head,
                 &resp_decoded.body,
             );
+            // New endpoints go to the automatic miner's queue (when on).
+            self.queue_for_mining(
+                flow.id.0,
+                &flow.host,
+                flow.port,
+                &flow.method,
+                &flow.target,
+                flow.status,
+                &resp.head,
+            );
         }
         // With the passive scanner module off, only workflow hooks run.
         let issues = if !self.module_enabled("scanner.passive") {

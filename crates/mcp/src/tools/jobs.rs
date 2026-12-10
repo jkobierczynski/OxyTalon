@@ -303,6 +303,18 @@ pub(super) fn tools() -> Vec<Tool> {
                 &[],
             ),
         ),
+        ro(
+            "miner_auto_show",
+            "Show the automatic miner",
+            "The automatic Param Miner (a person switches it on; agents cannot): its settings (on, methods, places, rate, requests per endpoint, daily cap, re-mine interval, SecLists), the endpoints waiting, today's requests, the job mining now, why it is idle, and the endpoints of its queue (filter by state: queued, running, done, failed, cancelled, interrupted). New endpoints seen in proxied in-scope traffic are queued and mined by param_mine jobs started by system; what they find is in miner_inputs_list. Sends nothing.",
+            obj(
+                json!({
+                    "state": { "type": "string", "enum": ["queued", "running", "done", "failed", "cancelled", "interrupted"] },
+                    "limit": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Queue rows (default 50; 0 for none)." }
+                }),
+                &[],
+            ),
+        ),
         Tool {
             name: "sequencer_capture",
             title: "Capture tokens for randomness analysis",
@@ -369,6 +381,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "mine_start" => mine_start(ctx, a).await,
         "miner_inputs_list" => miner_inputs_list(ctx, a).await,
         "miner_words_list" => miner_words_list(ctx, a).await,
+        "miner_auto_show" => miner_auto_show(ctx, a).await,
         "sequencer_analyze" => sequencer_analyze(ctx, a).await,
         _ => return None,
     })
@@ -1237,6 +1250,52 @@ async fn miner_words_list(ctx: &Ctx, a: &Args<'_>) -> R {
             "name": w.name,
             "host": w.host,
             "seen": w.seen,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+async fn miner_auto_show(ctx: &Ctx, a: &Args<'_>) -> R {
+    let st = ctx
+        .client()
+        .get_miner_auto(ctx.req(pb::GetMinerAutoRequest {}))
+        .await?
+        .into_inner();
+    let limit = a.uint("limit")?.unwrap_or(50).min(5_000) as u32;
+    let endpoints = if limit == 0 {
+        Vec::new()
+    } else {
+        ctx.client()
+            .list_miner_queue(ctx.req(pb::ListMinerQueueRequest {
+                state: a.str("state")?.unwrap_or_default(),
+                limit,
+            }))
+            .await?
+            .into_inner()
+            .endpoints
+    };
+    let s = st.settings.unwrap_or_default();
+    Ok(json!({
+        "enabled": s.enabled,
+        "methods": s.methods,
+        "locations": s.locations,
+        "rate_per_s": s.rate_per_s,
+        "per_endpoint": s.per_endpoint,
+        "daily_cap": s.daily_cap,
+        "remine_days": s.remine_days,
+        "seclists": s.seclists,
+        "queued": st.queued,
+        "used_today": st.used_today,
+        "job_id": st.job_id,
+        "idle": st.idle,
+        "endpoints": endpoints.iter().map(|e| json!({
+            "state": e.state,
+            "method": e.method,
+            "host": e.host,
+            "port": e.port,
+            "route": e.route,
+            "flow_id": e.flow_id,
+            "job_id": e.job_id,
+            "mined_ms": e.mined_ms,
         })).collect::<Vec<_>>(),
     }))
 }

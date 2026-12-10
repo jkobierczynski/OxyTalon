@@ -454,6 +454,19 @@ oxytalon mine words --kind header                                       # names 
 
 Every probe is a flow with component `miner`. Each input found is a job result, a row of the inventory (`mine inputs`, the API's `ListMinerInputs`) and an informational finding (`findings list --source miner`). Param Miner is part of the `discover` module. Over the API: `StartMine`; for agents: the `mine_start` MCP tool (a send action: one approval under policy ask, the budget counts the planned requests), `miner_inputs_list` and `miner_words_list`.
 
+**Automatic mining** (off by default; only a person can switch it on): while on, every new endpoint seen in proxied in-scope traffic is queued once per route and mined by a `param_mine` job the daemon starts itself, gently, within a daily request cap.
+
+```
+oxytalon mine auto on                                                   # GET pages and data, 5/s, 20,000 requests a day
+oxytalon mine auto set --rate 2 --daily-cap 5000 --seclists small --remine-days 14
+oxytalon mine auto show                                                 # settings, queue, today's requests, the job mining now
+oxytalon mine queue                                                     # endpoints waiting, running and mined
+oxytalon mine queue --clear                                             # forget the endpoints waiting
+oxytalon mine auto off                                                  # cancels the job mining now; the queue stays
+```
+
+Only GET is queued by default (`--methods` adds more; mining sends hundreds of requests, and a POST may change state on each). Static files, errors (404) and redirects are skipped; an endpoint is mined again only after `--remine-days` (default 7). What the jobs find goes to the same inventory and findings. API: `GetMinerAuto`, `SetMinerAuto`, `ListMinerQueue`, `ClearMinerQueue`; MCP `miner_auto_show` (read-only).
+
 ### Sequencer (token randomness)
 
 The sequencer tests how random the tokens an application issues are: session identifiers, password-reset tokens, CSRF tokens, API keys, anything that must not be guessed. Like Burp Sequencer, it captures many samples and runs statistical tests over them:

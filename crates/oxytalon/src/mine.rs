@@ -185,6 +185,186 @@ pub(crate) enum MineCmd {
         #[arg(long, default_value_t = 0)]
         limit: u32,
     },
+    /// The automatic miner: mines new endpoints seen in proxied traffic.
+    Auto {
+        #[command(subcommand)]
+        cmd: AutoCmd,
+    },
+    /// The automatic miner's endpoints: waiting, running and mined.
+    Queue {
+        /// Only this state: queued, running, done, failed, cancelled, interrupted.
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        limit: u32,
+        /// Forget the endpoints waiting.
+        #[arg(long, conflicts_with_all = ["state", "limit"])]
+        clear: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum AutoCmd {
+    /// Settings, queue length and today's requests.
+    Show,
+    /// Switch it on (options change the settings too).
+    On(AutoOpts),
+    /// Switch it off: cancels the job mining now, keeps the queue.
+    Off,
+    /// Change settings without switching it on or off.
+    Set(AutoOpts),
+}
+
+/// Settings left out keep their value.
+#[derive(Args, Clone, Default)]
+pub(crate) struct AutoOpts {
+    /// Requests per second (default 5).
+    #[arg(long)]
+    rate: Option<f64>,
+    /// Requests per endpoint (default 300).
+    #[arg(long)]
+    per_endpoint: Option<u64>,
+    /// Requests per UTC day, all automatic jobs together (default 20000).
+    #[arg(long)]
+    daily_cap: Option<u64>,
+    /// Days before an endpoint is mined again (default 7).
+    #[arg(long)]
+    remine_days: Option<u32>,
+    /// Methods queued, comma-separated (default GET). A POST may change
+    /// state on every one of the hundreds of requests mining sends.
+    #[arg(long, value_delimiter = ',')]
+    methods: Option<Vec<String>>,
+    /// Places mined, comma-separated: query, form, json, header, cookie
+    /// (`all` for every one).
+    #[arg(long, value_delimiter = ',')]
+    locations: Option<Vec<String>>,
+    /// Add SecLists' lists: small, medium, large, or `none`.
+    #[arg(long, value_name = "SIZE")]
+    seclists: Option<String>,
+}
+
+impl AutoOpts {
+    fn apply(self, s: &mut pb::MinerAutoSettings) {
+        if let Some(v) = self.rate {
+            s.rate_per_s = v;
+        }
+        if let Some(v) = self.per_endpoint {
+            s.per_endpoint = v;
+        }
+        if let Some(v) = self.daily_cap {
+            s.daily_cap = v;
+        }
+        if let Some(v) = self.remine_days {
+            s.remine_days = v;
+        }
+        if let Some(v) = self.methods {
+            s.methods = v;
+        }
+        if let Some(v) = self.locations {
+            s.locations = if v.iter().any(|l| l.eq_ignore_ascii_case("all")) {
+                Vec::new()
+            } else {
+                v
+            };
+        }
+        if let Some(v) = self.seclists {
+            s.seclists = if v.eq_ignore_ascii_case("none") {
+                String::new()
+            } else {
+                v
+            };
+        }
+    }
+}
+
+fn human_auto(st: &pb::MinerAutoStatus) -> String {
+    let s = st.settings.clone().unwrap_or_default();
+    let mut text = format!(
+        "automatic miner {}
+methods   {}
+places    {}
+rate      {}/s, {} requests per endpoint
+         cap       {} requests a day ({} used today)
+re-mine   after {} day(s)
+seclists  {}
+         queued    {} endpoint(s)",
+        if s.enabled { "on" } else { "off" },
+        s.methods.join(", "),
+        if s.locations.is_empty() {
+            "all".to_string()
+        } else {
+            s.locations.join(", ")
+        },
+        s.rate_per_s,
+        s.per_endpoint,
+        s.daily_cap,
+        st.used_today,
+        s.remine_days,
+        if s.seclists.is_empty() {
+            "no"
+        } else {
+            &s.seclists
+        },
+        st.queued,
+    );
+    if let Some(j) = st.job_id {
+        text += &format!(
+            "
+mining    job {j} (oxytalon mine status {j})"
+        );
+    }
+    if !st.idle.is_empty() {
+        text += &format!(
+            "
+idle      {}",
+            st.idle
+        );
+    }
+    text
+}
+
+fn human_queue(r: &pb::ListMinerQueueReply) -> String {
+    if r.endpoints.is_empty() {
+        return "the queue is empty".to_string();
+    }
+    let mut lines = vec![format!(
+        "{:<11} {:>6} {:>8} {}",
+        "STATE", "FLOW", "JOB", "ENDPOINT"
+    )];
+    for e in &r.endpoints {
+        lines.push(format!(
+            "{:<11} {:>6} {:>8} {} {}:{}{}",
+            e.state,
+            e.flow_id,
+            e.job_id.map_or("-".to_string(), |j| j.to_string()),
+            e.method,
+            e.host,
+            e.port,
+            e.route,
+        ));
+    }
+    lines.join(
+        "
+",
+    )
+}
+
+async fn set_auto(
+    c: &mut Client,
+    enabled: Option<bool>,
+    opts: AutoOpts,
+) -> Result<pb::MinerAutoStatus, Error> {
+    let cur = c
+        .get_miner_auto(pb::GetMinerAutoRequest {})
+        .await
+        .map_err(st)?
+        .into_inner();
+    let mut s = cur.settings.unwrap_or_default();
+    if let Some(on) = enabled {
+        s.enabled = on;
+    }
+    opts.apply(&mut s);
+    Ok(c.set_miner_auto(s).await.map_err(st)?.into_inner())
 }
 
 fn summary(j: &pb::Job) -> serde_json::Value {
@@ -422,6 +602,43 @@ pub(crate) async fn mine(cmd: MineCmd, c: &mut Client, out: &Output) -> Result<(
                 .map_err(st)?
                 .into_inner();
             out.ok(&r, || human_words(&r));
+        }
+        MineCmd::Auto { cmd } => {
+            let st = match cmd {
+                AutoCmd::Show => c
+                    .get_miner_auto(pb::GetMinerAutoRequest {})
+                    .await
+                    .map_err(st)?
+                    .into_inner(),
+                AutoCmd::On(o) => set_auto(c, Some(true), o).await?,
+                AutoCmd::Off => set_auto(c, Some(false), AutoOpts::default()).await?,
+                AutoCmd::Set(o) => set_auto(c, None, o).await?,
+            };
+            out.ok(&st, || human_auto(&st));
+        }
+        MineCmd::Queue {
+            state,
+            limit,
+            clear,
+        } => {
+            if clear {
+                let r = c
+                    .clear_miner_queue(pb::ClearMinerQueueRequest {})
+                    .await
+                    .map_err(st)?
+                    .into_inner();
+                out.ok(&r, || format!("removed {} waiting endpoint(s)", r.removed));
+            } else {
+                let r = c
+                    .list_miner_queue(pb::ListMinerQueueRequest {
+                        state: state.unwrap_or_default(),
+                        limit,
+                    })
+                    .await
+                    .map_err(st)?
+                    .into_inner();
+                out.ok(&r, || human_queue(&r));
+            }
         }
     }
     Ok(())

@@ -87,7 +87,7 @@ pub fn tokenize(s: &str) -> Vec<&str> {
     out
 }
 
-fn is_word(t: &str) -> bool {
+pub(crate) fn is_word(t: &str) -> bool {
     t.starts_with('⟪')
         || t.chars()
             .next()
