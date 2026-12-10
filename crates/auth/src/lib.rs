@@ -14,9 +14,15 @@
 //!   attacks (`alg:none`, algorithm confusion, signature stripping, claim
 //!   tampering) and PKCE maths.
 //!
-//! OAuth/OIDC flow analysis, redirect-URI mutation and SAML inspection
-//! land in later modules of this crate.
+//! * [`oauth`] — OAuth 2.0 / OpenID Connect flow parsing (authorization
+//!   request and response, token endpoint request and response), flow
+//!   classification and static checks (missing/weak `state`, PKCE, implicit
+//!   flow, tokens in the URL, `id_token` review).
+//!
+//! Redirect-URI mutation and SAML inspection land in later modules of this
+//! crate.
 
+pub mod oauth;
 pub mod tokens;
 
 use std::fmt;
