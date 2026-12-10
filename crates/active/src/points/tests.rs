@@ -188,3 +188,65 @@ fn routes_collapse_ids_and_assets() {
     assert_eq!(route("/js/app.1a2b.js"), "/js/{asset}");
     assert_eq!(route("http://h/a/b?x=1"), "/a/b");
 }
+
+#[test]
+fn added_points_inject_hidden_inputs() {
+    // A hidden query parameter is appended (and a '?' starts the query when
+    // the request has none).
+    let p = InsertionPoint::added(PointKind::Query, "debug", "1").unwrap();
+    assert_eq!(p.label(), "query:debug");
+    let out = s(inject(
+        b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n",
+        &p,
+        "x'y",
+        true,
+    ));
+    assert!(out.starts_with("GET /a?debug=x%27y HTTP/1.1\r\n"), "{out}");
+    let out = s(inject(
+        b"GET /a?x=1 HTTP/1.1\r\nHost: h\r\n\r\n",
+        &p,
+        "v",
+        true,
+    ));
+    assert!(out.starts_with("GET /a?x=1&debug=v HTTP/1.1\r\n"), "{out}");
+
+    // A hidden form parameter is appended and Content-Length fixed.
+    let fp = InsertionPoint::added(PointKind::Form, "role", "1").unwrap();
+    let raw = b"POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nx=1";
+    let out = s(inject(raw, &fp, "admin", true));
+    assert!(out.contains("\r\n\r\nx=1&role=admin"), "{out}");
+    assert!(out.contains("Content-Length: 14\r\n"), "{out}");
+
+    // A hidden header is added.
+    let hp = InsertionPoint::added(PointKind::Header, "X-Forwarded-Host", "h").unwrap();
+    let out = s(inject(
+        b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n",
+        &hp,
+        "evil.example",
+        false,
+    ));
+    assert!(out.contains("X-Forwarded-Host: evil.example\r\n"), "{out}");
+
+    // A hidden cookie joins an existing Cookie header.
+    let cp = InsertionPoint::added(PointKind::Cookie, "beta", "1").unwrap();
+    let out = s(inject(
+        b"GET /a HTTP/1.1\r\nHost: h\r\nCookie: sid=1\r\n\r\n",
+        &cp,
+        "on",
+        true,
+    ));
+    assert!(out.contains("Cookie: sid=1; beta=on\r\n"), "{out}");
+    // Or starts one when there is none.
+    let out = s(inject(
+        b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n",
+        &cp,
+        "on",
+        true,
+    ));
+    assert!(out.contains("Cookie: beta=on\r\n"), "{out}");
+
+    // Kinds that cannot be added this way are refused.
+    assert!(InsertionPoint::added(PointKind::Json, "k", "1").is_none());
+    assert!(InsertionPoint::added(PointKind::Path, "k", "1").is_none());
+    assert!(InsertionPoint::added(PointKind::Query, "", "1").is_none());
+}

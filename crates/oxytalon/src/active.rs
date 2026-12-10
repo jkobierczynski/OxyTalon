@@ -165,6 +165,10 @@ pub(crate) struct ScanArgs {
     /// Scan through this session profile (authenticated scan).
     #[arg(long = "session-profile", visible_alias = "profile")]
     session_profile: Option<String>,
+    /// Also attack the hidden inputs Param Miner found on each target ("mine,
+    /// then scan"): query, form, header and cookie inputs it added.
+    #[arg(long = "found-inputs", visible_alias = "with-found")]
+    found_inputs: bool,
 }
 
 impl ScanArgs {
@@ -354,6 +358,7 @@ pub(crate) async fn active(cmd: ActiveCmd, c: &mut Client, out: &Output) -> Resu
                 record_all: args.record_all,
                 session_profile: args.session_profile.clone(),
                 dry_run,
+                found_inputs: args.found_inputs,
             };
             let job = c.start_active_scan(req).await.map_err(st)?.into_inner();
             if dry_run || no_wait {

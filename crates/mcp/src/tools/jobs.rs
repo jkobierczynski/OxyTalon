@@ -197,6 +197,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "timeout_s": { "type": "number", "minimum": 0.001, "maximum": 600, "description": "Per request (default 15)." },
                         "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
                         "record_all": { "type": "boolean", "description": "Record every probe as a flow, not only those that back a finding." },
+                        "found_inputs": { "type": "boolean", "description": "Also attack the hidden inputs Param Miner found on each target (miner_inputs_list), added as insertion points: \"mine, then scan\". Query, form, header and cookie inputs, HTTP/1.x targets." },
                         "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
                         "dry_run": { "type": "boolean", "description": "Describe the scan (targets, rules, request estimate); send nothing." }
                     }),
@@ -1040,6 +1041,7 @@ async fn active_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
         record_all: a.flag("record_all")?,
         session_profile: a.str("session_profile")?,
         dry_run,
+        found_inputs: a.flag("found_inputs")?,
     };
     let r = ctx.client().start_active_scan(ctx.req(req)).await;
     if dry_run {

@@ -78,6 +78,7 @@ pub struct ActiveDialog {
     per_host: u64,
     max_minutes: u64,
     record_all: bool,
+    found_inputs: bool,
     session_profile: String,
     busy: bool,
     plan: Option<Result<pb::Job, String>>,
@@ -99,6 +100,7 @@ impl ActiveDialog {
             per_host: 0,
             max_minutes: 0,
             record_all: false,
+            found_inputs: false,
             session_profile: String::new(),
             busy: false,
             plan: None,
@@ -183,6 +185,7 @@ impl ActiveDialog {
             per_host: self.per_host,
             max_duration_ms: self.max_minutes * 60_000,
             record_all: self.record_all,
+            found_inputs: self.found_inputs,
             session_profile: Some(self.session_profile.trim().to_string())
                 .filter(|s| !s.is_empty()),
             dry_run,
@@ -422,6 +425,12 @@ impl App {
                     ui.checkbox(
                         &mut d.record_all,
                         "every probe (not only those behind a finding)",
+                    );
+                    ui.end_row();
+                    ui.label("Found inputs");
+                    ui.checkbox(
+                        &mut d.found_inputs,
+                        "also attack hidden inputs Param Miner found here",
                     );
                     ui.end_row();
                 });
