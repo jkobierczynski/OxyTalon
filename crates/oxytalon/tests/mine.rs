@@ -204,6 +204,21 @@ async fn mine_from_the_cli() {
     let (code, _) = blocking(move || oxy(&pp, &["mine", "words", "--kind", "nope"])).await;
     assert_ne!(code, 0, "an unknown kind is refused");
 
+    // Export the learned names as a wordlist: one per line, and the reported
+    // count matches the file's non-empty lines.
+    let export = p.join("words.txt");
+    let pp = p.clone();
+    let ep = export.to_str().unwrap().to_string();
+    let (code, v) = blocking(move || oxy(&pp, &["mine", "words", "--out", ep.as_str()])).await;
+    assert_eq!(code, 0, "{v}");
+    let n = v["data"]["names"].as_u64().unwrap();
+    let contents = std::fs::read_to_string(&export).unwrap();
+    let lines = contents.lines().filter(|l| !l.is_empty()).count();
+    assert_eq!(
+        lines as u64, n,
+        "the wordlist has one line per reported name: {v}"
+    );
+
     let pp = p.clone();
     let (code, v) = blocking(move || oxy(&pp, &["findings", "list", "--source", "miner"])).await;
     assert_eq!(code, 0, "{v}");
