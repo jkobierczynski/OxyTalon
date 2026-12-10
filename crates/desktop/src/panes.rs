@@ -180,6 +180,16 @@ fn rescale(ui: &mut Ui, r: f32) {
     sp.combo_height *= r;
 }
 
+/// Lists keep the scroll offset the app sets. egui's rubber band treats an
+/// offset past last frame's end (rows that just arrived: a flow paged in to
+/// reveal it, live flows above the view, a zoom in) as an overscroll and
+/// springs it back, which leaves a velocity that then coasts the list
+/// somewhere else. Mouse wheels never rubber-band anyway; trackpads lose
+/// the bounce at the ends.
+pub fn steady_scrolling(style: &mut egui::Style) {
+    style.spacing.scroll.kinetic.rubber_band = false;
+}
+
 // ---- Row lists -------------------------------------------------------------
 
 /// Keeps a list of rows (`ScrollArea::show_rows`) on the same rows when its
@@ -665,5 +675,38 @@ mod tests {
             let now = *first.last().unwrap();
             assert!(now.abs_diff(at) <= 1, "{zoom}%: row {now}, was {at}");
         }
+    }
+    #[test]
+    fn a_list_stays_where_it_is_put_when_rows_arrive() {
+        // Revealing a row that was just paged in: the offset is past the
+        // end the list had last frame. It must stay, not spring back and
+        // coast away.
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(steady_scrolling);
+        let row = 20.0 + egui::Style::default().spacing.item_spacing.y;
+        let mut first = vec![];
+        let run = |n: usize, total: usize, scroll_to: Option<f32>, first: &mut Vec<usize>| {
+            let mut once = scroll_to;
+            frames(&ctx, n, |ui| {
+                let mut area = egui::ScrollArea::vertical().id_salt("list");
+                if let Some(y) = once.take() {
+                    area = area.vertical_scroll_offset(y);
+                }
+                area.show_rows(ui, 20.0, total, |ui, range| {
+                    first.push(range.start);
+                    for _ in range {
+                        ui.allocate_space(vec2(10.0, 20.0));
+                    }
+                });
+            });
+        };
+        run(3, 500, Some(450.0 * row), &mut first);
+        first.clear();
+        run(40, 2000, Some(1500.0 * row), &mut first);
+        assert!(
+            first.iter().all(|r| r.abs_diff(1500) <= 1),
+            "{:?}",
+            &first[..first.len().min(12)]
+        );
     }
 }

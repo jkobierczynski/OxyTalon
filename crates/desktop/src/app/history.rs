@@ -511,6 +511,8 @@ pub(super) struct HistoryUi {
     pub unseen: usize,
     /// Scroll to the live end on the next frame.
     pub to_live_end: bool,
+    /// Scroll to the first row on the next frame (the list started over).
+    pub to_start: bool,
 }
 
 impl HistoryUi {
@@ -552,6 +554,7 @@ impl HistoryUi {
             copy: None,
             unseen: 0,
             to_live_end: false,
+            to_start: false,
         }
     }
 
@@ -868,7 +871,23 @@ impl App {
         self.hist.anchor = Some(id);
         self.select_flow(id);
         self.reveal_flow = Some(id);
+        self.reveal_quiet = false;
         self.scroll_to_selected = true;
+    }
+
+    /// Load History again from the start (a new filter or order, or a new
+    /// connection). The old scroll position means nothing in the new list:
+    /// show the selected flow if the new list has it, else the first rows.
+    pub(super) fn restart_history(&mut self, oldest_first: bool) {
+        let q = self.history_query();
+        self.history.reset(&q, oldest_first);
+        self.hist.unseen = 0;
+        self.hist.to_start = true;
+        if let Some(id) = self.selected_flow {
+            self.reveal_flow = Some(id);
+            self.reveal_quiet = true;
+            self.scroll_to_selected = true;
+        }
     }
 
     /// Carry out what a job result's row menu chose.
