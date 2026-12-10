@@ -45,7 +45,7 @@ fn the_defaults_find_what_they_promise() {
 contact: admin@shop.test, backend at 10.1.2.3 and 172.20.0.5, public 8.8.8.8
 <form><input name="f" type="file"></form>
 <script>fetch("/api/v2/orders/{id}"); var k = "AKIAABCDEFGHIJKLMNOP"; var t='eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig';
-config = {"password": "hunter22"}</script>
+config = {"password": "hunter22", "db_secret": "s3cr3t-value"}</script>
 <pre>Traceback (most recent call last):
   File "/var/www/app/views.py", line 3</pre>
 //# sourceMappingURL=app.js.map
@@ -64,7 +64,7 @@ config = {"password": "hunter22"}</script>
     assert_eq!(vals("aws-access-key"), ["AKIAABCDEFGHIJKLMNOP"]);
     assert_eq!(vals("jwt"), ["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig"]);
     assert_eq!(vals("basic-auth"), ["dXNlcjpwYXNz"]);
-    assert_eq!(vals("secret-assignment"), ["hunter22"]);
+    assert_eq!(vals("secret-assignment"), ["hunter22", "s3cr3t-value"]);
     assert_eq!(vals("debug-param"), ["debug_mode"]);
     assert_eq!(vals("js-path"), ["/api/v2/orders/{id}"]);
     assert_eq!(vals("server-version"), ["Apache/2.4.49 (Unix)"]);

@@ -511,7 +511,12 @@ const BUILTINS: &[Builtin] = &[
         name: "Highlighter & Extractor",
         kind: B,
         description: "Regex rules that colour flows in History and extract values (secrets, emails, endpoints) from every flow",
-        views: &[],
+        views: &[(
+            "highlighter",
+            "Highlighter",
+            205,
+            "Highlight rules and the values they extracted",
+        )],
         actions: &[],
     },
     Builtin {
@@ -1021,7 +1026,7 @@ mod tests {
             .iter()
             .flat_map(|m| m.views.iter().map(|v| v.id.as_str()))
             .collect();
-        assert_eq!(views.len(), 21, "{views:?}");
+        assert_eq!(views.len(), 22, "{views:?}");
     }
 
     #[test]

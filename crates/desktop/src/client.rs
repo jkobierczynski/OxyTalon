@@ -697,6 +697,15 @@ pub enum Reply {
     MinerAutoSet(Box<pb::MinerAutoStatus>),
     /// The waiting endpoints were forgotten (how many).
     MinerQueueCleared(u64),
+    /// The Highlighter's rules (read or just saved).
+    HighlightRules(Box<pb::HighlightRulesReply>),
+    /// What rules found in one flow, without saving them.
+    HighlightTest(Box<pb::TestHighlightRulesReply>),
+    /// Extracted values: of one flow (its id), or the Highlighter view's
+    /// list (`None`).
+    Extracts(Option<i64>, Vec<pb::ExtractValue>),
+    /// The rules ran over the stored flows again (flows done, new findings).
+    HighlightApplied(u64, u64),
     /// A capture's plan (dry run, state "preview") or the started capture.
     SeqStarted(Box<pb::Job>),
     /// Sequencer captures, newest first.
@@ -1772,6 +1781,73 @@ impl Backend {
     }
 
     /// Forget the endpoints waiting to be mined (person-only, audited).
+    /// The Highlighter's rules.
+    pub fn highlight_rules(&self) {
+        self.call("GetHighlightRules", |mut c| async move {
+            let r = c
+                .get_highlight_rules(pb::GetHighlightRulesRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::HighlightRules(Box::new(r)))
+        });
+    }
+
+    /// Replace the Highlighter's rules (agents may need approval; a person
+    /// does not).
+    pub fn set_highlight_rules(&self, rules: Vec<pb::HighlightRule>) {
+        self.call("SetHighlightRules", move |mut c| async move {
+            let r = c
+                .set_highlight_rules(pb::SetHighlightRulesRequest { rules })
+                .await?
+                .into_inner();
+            Ok(Reply::HighlightRules(Box::new(r)))
+        });
+    }
+
+    /// Run rules (not saved) on one stored flow.
+    pub fn test_highlight_rules(&self, rules: Vec<pb::HighlightRule>, flow_id: i64) {
+        self.call("TestHighlightRules", move |mut c| async move {
+            let r = c
+                .test_highlight_rules(pb::TestHighlightRulesRequest { rules, flow_id })
+                .await?
+                .into_inner();
+            Ok(Reply::HighlightTest(Box::new(r)))
+        });
+    }
+
+    /// Extracted values; `req.flow_id` set for one flow's.
+    pub fn list_extracts(&self, req: pb::ListExtractsRequest) {
+        self.call("ListExtracts", move |mut c| async move {
+            let flow = req.flow_id;
+            let r = c.list_extracts(req).await?.into_inner();
+            Ok(Reply::Extracts(flow, r.values))
+        });
+    }
+
+    /// Run the current rules over every stored flow again (a passive
+    /// rescan from the start, in batches).
+    pub fn apply_highlight(&self) {
+        self.call("RescanPassive", |mut c| async move {
+            let (mut done, mut new, mut restart) = (0, 0, true);
+            loop {
+                let r = c
+                    .rescan_passive(pb::RescanPassiveRequest {
+                        batch: 2000,
+                        restart,
+                    })
+                    .await?
+                    .into_inner();
+                restart = false;
+                done += r.processed;
+                new += r.new_findings;
+                if r.remaining == 0 || r.processed == 0 {
+                    break;
+                }
+            }
+            Ok(Reply::HighlightApplied(done, new))
+        });
+    }
+
     pub fn clear_miner_queue(&self) {
         self.call("ClearMinerQueue", |mut c| async move {
             let r = c

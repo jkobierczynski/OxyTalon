@@ -107,7 +107,7 @@ const DEFS: &[Def] = &[
         name: "Password or key in a body",
         group: SENSITIVE,
         part: Part::Body,
-        regex: r#"(?i-u)["']?\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret|auth[_-]?token)["']?[ \t]*[:=][ \t]*["']([^"'\s]{4,128})["']"#,
+        regex: r#"(?i-u)["']?\b(?:[a-z0-9]+[_-])?(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|client[_-]?secret|auth[_-]?token)["']?[ \t]*[:=][ \t]*["']([^"'\s]{4,128})["']"#,
         capture: 1,
         color: Some("orange"),
     },
