@@ -92,6 +92,8 @@ pub const SOURCE_WORKFLOW: &str = "workflow";
 pub const SOURCE_EXTENSION: &str = "extension";
 /// The `source` of findings Param Miner raises (hidden inputs found).
 pub const SOURCE_MINER: &str = "miner";
+/// The `source` of findings Highlighter rules raise (rules with `finding`).
+pub const SOURCE_HIGHLIGHT: &str = "highlight";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -516,6 +518,17 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_MINER), raised_by)
+    }
+
+    /// [`Self::record_issues`] for Highlighter rules that raise findings:
+    /// `source` is [`SOURCE_HIGHLIGHT`].
+    pub fn record_highlight_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], &[], Some(SOURCE_HIGHLIGHT), raised_by)
     }
 
     fn record_issues_from(

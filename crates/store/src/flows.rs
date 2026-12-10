@@ -156,6 +156,11 @@ pub struct FlowSummary {
     /// Set by the user: a colour name or `#rrggbb`, and a comment.
     pub highlight: Option<String>,
     pub comment: Option<String>,
+    /// Set by the Highlighter's rules (shown when `highlight` is not set).
+    pub auto_highlight: Option<String>,
+    /// Ids of the Highlighter rules that matched.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extracts: Vec<String>,
     /// Header values asked for with [`FlowReader::query_with_headers`],
     /// by the name as asked (`Server`, `req:Authorization`); repeated
     /// headers joined with `, `. Absent headers are left out.
@@ -642,8 +647,8 @@ const SUMMARY_COLS: &str = "id, origin, scheme, host, port, method, path, target
     started_ms, duration_ms, resp_content_type, has_response, resp_body_len, error, http_version, \
     ip, tls, req_content_type, req_body_len, ttfb_ms, \
     COALESCE(component, CASE WHEN origin = 'proxy' THEN 'proxy' END), job_id, identity, test, \
-    title, highlight, comment, resp_head";
-const N_SUMMARY: usize = 29;
+    title, highlight, comment, resp_head, auto_highlight, extracts";
+const N_SUMMARY: usize = 31;
 /// The body hashes are those of the body search sees: the decoded body when
 /// decoding changed it (NULL when that is empty), else the raw body.
 const CONFIRM_COLS: &str = "req_head, resp_head, \
@@ -695,6 +700,8 @@ fn summary(r: &Row<'_>) -> rusqlite::Result<FlowSummary> {
         title: r.get(25)?,
         highlight: r.get(26)?,
         comment: r.get::<_, Option<String>>(27)?.map(&mut t),
+        auto_highlight: r.get(29)?,
+        extracts: crate::highlight::extracts_ids(r.get::<_, Option<String>>(30)?.as_deref()),
         ..Default::default()
     };
     let (server, location, set_cookies) = r
