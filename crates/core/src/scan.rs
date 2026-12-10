@@ -361,7 +361,9 @@ impl Engine {
             cache: Default::default(),
         };
         // Param Miner learns names from what the browser sent and got back,
-        // never from the tools' own probes.
+        // never from the tools' own probes. Harvesting feeds Discovery too,
+        // so it runs while that module is on; the auto-mine queue is the
+        // Attack surface module's (which requires Discovery).
         if flow.origin == Origin::Proxy && self.module_enabled("discover") {
             self.harvest_words(
                 &flow.host,
@@ -371,15 +373,17 @@ impl Engine {
                 &resp_decoded.body,
             );
             // New endpoints go to the automatic miner's queue (when on).
-            self.queue_for_mining(
-                flow.id.0,
-                &flow.host,
-                flow.port,
-                &flow.method,
-                &flow.target,
-                flow.status,
-                &resp.head,
-            );
+            if self.module_enabled("attack-surface") {
+                self.queue_for_mining(
+                    flow.id.0,
+                    &flow.host,
+                    flow.port,
+                    &flow.method,
+                    &flow.target,
+                    flow.status,
+                    &resp.head,
+                );
+            }
         }
         // With the passive scanner module off, only workflow hooks run.
         let issues = if !self.module_enabled("scanner.passive") {

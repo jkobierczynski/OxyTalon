@@ -1466,6 +1466,9 @@ message ModuleInfo {
   repeated ModuleAction actions = 8;
   // Allowed by the project's loadable list.
   bool loadable = 9;
+  // Other module ids this one needs: enabling it enables (loads) them too,
+  // and it is off whenever any of them is off.
+  repeated string requires = 10;
 }
 message SetModuleEnabledRequest {
   string id = 1;

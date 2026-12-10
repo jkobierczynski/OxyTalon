@@ -374,7 +374,7 @@ impl Engine {
         actor: &Origin,
         spec: MineSpec,
     ) -> Result<JobRecord, Error> {
-        self.require_module("discover")?;
+        self.require_module("attack-surface")?;
         let targets = self.mine_targets(&spec)?;
         let session = spec
             .session
@@ -413,7 +413,7 @@ impl Engine {
     /// What [`Self::start_mine`] would start, without sending or storing
     /// anything: id 0, state `preview`.
     pub fn preview_mine(&self, actor: &Origin, spec: &MineSpec) -> Result<JobRecord, Error> {
-        self.require_module("discover")?;
+        self.require_module("attack-surface")?;
         let targets = self.mine_targets(spec)?;
         // Refuse a preview the start would refuse (no SecLists found).
         self.mine_extra(spec, &targets)?;

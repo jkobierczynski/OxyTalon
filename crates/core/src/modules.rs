@@ -46,6 +46,12 @@ pub trait Module: Send + Sync {
     /// `core` or `builtin`.
     fn kind(&self) -> ModuleKind;
     fn description(&self) -> &'static str;
+    /// Other modules this one needs: enabling it enables (loads) them too,
+    /// and it is effectively off whenever any of them is off. Must name
+    /// registered modules; cycles are refused.
+    fn requires(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// Add the module's views and actions.
     fn register(&self, r: &mut Registrar<'_>);
     /// Called when the module is switched off (M2).
@@ -136,6 +142,8 @@ pub struct ModuleInfo {
     pub version: String,
     pub kind: ModuleKind,
     pub description: String,
+    /// Modules this one needs (enabling it loads them; off when any is off).
+    pub requires: Vec<String>,
     /// On in this project (always for core modules).
     pub enabled: bool,
     /// May be loaded in this project (the protected loadable list).
@@ -214,6 +222,7 @@ impl Registry {
                 version: m.version().into(),
                 kind: m.kind(),
                 description: m.description().into(),
+                requires: m.requires().iter().map(|s| s.to_string()).collect(),
                 enabled: true,
                 loadable: true,
                 views: Vec::new(),
@@ -247,6 +256,17 @@ impl Registry {
                     return Err(Error::internal(format!(
                         "action {:?} names view {v:?}, which no module registers",
                         a.id
+                    )));
+                }
+            }
+        }
+        // A `requires` entry must name another registered module (not itself).
+        for info in &infos {
+            for r in &info.requires {
+                if r == &info.id || !ids.contains(r.as_str()) {
+                    return Err(Error::internal(format!(
+                        "module {:?} requires {r:?}, which no other module registers",
+                        info.id
                     )));
                 }
             }
@@ -313,6 +333,9 @@ impl Module for Builtin {
     fn description(&self) -> &'static str {
         self.description
     }
+    fn requires(&self) -> &'static [&'static str] {
+        builtin_requires(self.id)
+    }
     fn register(&self, r: &mut Registrar<'_>) {
         for (id, title, order, hint) in self.views {
             r.view(id, title, *order, hint);
@@ -325,6 +348,16 @@ impl Module for Builtin {
 
 use ActionTarget::{Flows, Project, SiteNode};
 use ModuleKind::{Builtin as B, Core as C};
+
+/// Dependencies of the built-in modules (see [`Module::requires`]). Param
+/// Miner's Attack surface needs Discovery's harvesting and settings, so
+/// the two load together.
+fn builtin_requires(id: &str) -> &'static [&'static str] {
+    match id {
+        "attack-surface" => &["discover"],
+        _ => &[],
+    }
+}
 
 /// The built-in modules: the core of every engagement, then the optional
 /// tool suites of the design's table.
@@ -518,20 +551,25 @@ const BUILTINS: &[Builtin] = &[
         name: "Discovery",
         kind: B,
         description: "Content discovery: files, directories, backups, routes and parameters",
-        views: &[
-            (
-                "discovery",
-                "Discovery",
-                170,
-                "Content discovery: what nothing links to",
-            ),
-            (
-                "attack-surface",
-                "Attack surface",
-                175,
-                "Hidden inputs Param Miner found, and the auto-mine queue",
-            ),
-        ],
+        views: &[(
+            "discovery",
+            "Discovery",
+            170,
+            "Content discovery: what nothing links to",
+        )],
+        actions: &[],
+    },
+    Builtin {
+        id: "attack-surface",
+        name: "Attack surface",
+        kind: B,
+        description: "Param Miner: hidden parameters, headers and cookies, the auto-mine queue and cache-key analysis (requires Discovery)",
+        views: &[(
+            "attack-surface",
+            "Attack surface",
+            175,
+            "Hidden inputs Param Miner found, and the auto-mine queue",
+        )],
         actions: &[
             ("mine.flows", "Mine params…", Flows, Some("attack-surface")),
             (
@@ -604,7 +642,7 @@ fn builtin_modules() -> Vec<Box<dyn Module>> {
 
 /// Built-in modules a new project starts with switched off: a person
 /// enables them during setup or later (decided 2026-12-08).
-pub const DEFAULT_OFF: [&str; 3] = ["scanner.active", "oast", "discover"];
+pub const DEFAULT_OFF: [&str; 4] = ["scanner.active", "oast", "discover", "attack-surface"];
 
 const SETTING_ENABLED: &str = "modules.enabled";
 const SETTING_LOADABLE: &str = "modules.loadable";
@@ -670,9 +708,10 @@ impl ModuleState {
         !self.loadable.denied.contains(id)
     }
 
-    /// Whether module `info` is on: core always, builtin when switched on
-    /// and loadable.
-    fn effective(&self, info: &ModuleInfo) -> bool {
+    /// Whether module `info` is on by its own switch and the loadable
+    /// list, before its requirements: core always, builtin when switched
+    /// on and loadable. [`Engine`] combines this with `requires`.
+    fn self_on(&self, info: &ModuleInfo) -> bool {
         info.kind == ModuleKind::Core || (self.is_loadable(&info.id) && self.switched_on(&info.id))
     }
 }
@@ -743,7 +782,7 @@ impl Engine {
             .iter()
             .map(|m| {
                 let mut m = m.clone();
-                m.enabled = state.effective(&m);
+                m.enabled = self.effective_on(&state, &m.id);
                 m.loadable = m.kind == ModuleKind::Core || state.is_loadable(&m.id);
                 m
             })
@@ -764,12 +803,58 @@ impl Engine {
             })
     }
 
-    /// Whether module `id` is on in this project (unknown ids: off).
+    /// Whether module `id` is on in this project (unknown ids: off): its
+    /// own switch and loadable state, and every module it requires on too.
     pub fn module_enabled(&self, id: &str) -> bool {
-        match self.registry.module(id) {
-            None => false,
-            Some(m) => self.module_state().effective(m),
+        let state = self.module_state().clone();
+        self.effective_on(&state, id)
+    }
+
+    /// `module_enabled` against a snapshot of the switches.
+    fn effective_on(&self, state: &ModuleState, id: &str) -> bool {
+        self.effective_rec(state, id, &mut Vec::new())
+    }
+
+    fn effective_rec<'a>(
+        &'a self,
+        state: &ModuleState,
+        id: &'a str,
+        stack: &mut Vec<&'a str>,
+    ) -> bool {
+        let Some(info) = self.registry.module(id) else {
+            return false;
+        };
+        if !state.self_on(info) {
+            return false;
         }
+        if stack.contains(&id) {
+            // A cycle (refused at registration) would loop; treat as met.
+            return true;
+        }
+        stack.push(id);
+        let ok = info
+            .requires
+            .iter()
+            .all(|r| self.effective_rec(state, r, stack));
+        stack.pop();
+        ok
+    }
+
+    /// The modules `id` needs, directly and transitively (not `id` itself).
+    fn required_closure(&self, id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut queue = vec![id.to_string()];
+        while let Some(cur) = queue.pop() {
+            if let Some(info) = self.registry.module(&cur) {
+                for r in &info.requires {
+                    if r != id && !out.contains(r) {
+                        out.push(r.clone());
+                        queue.push(r.clone());
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Refuse a call of module `id` while it is off.
@@ -801,11 +886,24 @@ impl Engine {
         // The store lock is never taken while the module state is locked
         // (other code checks modules while holding the store).
         let state = self.module_state().clone();
-        if enabled && !state.is_loadable(id) {
-            return Err(Error::permission_denied(format!(
-                "{id} is not loadable in this project; the project administrator \
-                 decides that (oxytalon modules loadable)"
-            )));
+        // Enabling a module also loads what it requires, so refuse if the
+        // module itself or any requirement is off the loadable list.
+        let mut to_enable = vec![id.to_string()];
+        if enabled {
+            to_enable.extend(self.required_closure(id));
+            for m in &to_enable {
+                if !state.is_loadable(m) {
+                    let because = if m == id {
+                        format!("{id} is not loadable")
+                    } else {
+                        format!("{id} requires {m}, which is not loadable")
+                    };
+                    return Err(Error::permission_denied(format!(
+                        "{because} in this project; the project administrator \
+                         decides that (oxytalon modules loadable)"
+                    )));
+                }
+            }
         }
         let mut switches = match &state.enabled {
             Some(m) => m.clone(),
@@ -819,14 +917,18 @@ impl Engine {
                 .collect(),
         };
         let was = state.switched_on(id);
-        switches.insert(id.to_string(), enabled);
+        for m in &to_enable {
+            switches.insert(m.clone(), enabled);
+        }
+        // Requirements are only ever switched on, never off, by a cascade.
+        let also: Vec<&String> = to_enable.iter().filter(|m| *m != id).collect();
         let v = serde_json::to_value(&switches).map_err(|e| Error::internal(e.to_string()))?;
         self.store().set_setting(
             actor,
             SETTING_ENABLED,
             &v,
             "modules.set",
-            &serde_json::json!({ "module": id, "enabled": enabled, "was": was }),
+            &serde_json::json!({ "module": id, "enabled": enabled, "was": was, "also_enabled": also }),
         )?;
         self.module_state().enabled = Some(switches);
         if !enabled && let Some(m) = self.registry.module_impls().find(|m| m.id() == id) {
@@ -890,6 +992,7 @@ mod tests {
             "compare",
             "import",
             "browser",
+            "attack-surface",
         ] {
             assert_eq!(r.module(id).unwrap().kind, ModuleKind::Builtin, "{id}");
         }
@@ -897,12 +1000,50 @@ mod tests {
         assert!(r.modules().iter().all(|m| m.enabled));
         assert!(r.has_action("active.scan_flows"));
         assert!(!r.has_action("nope"));
+        // Param Miner's Attack surface is its own module and needs Discovery.
+        assert_eq!(r.module("attack-surface").unwrap().requires, ["discover"]);
+        assert!(r.module("discover").unwrap().requires.is_empty());
+        assert!(DEFAULT_OFF.contains(&"attack-surface"));
+        // The attack-surface view moved to the new module, so the Mine
+        // actions and the view no longer belong to Discovery.
+        assert!(r.has_action("mine.flows"));
         let views: Vec<&str> = r
             .modules()
             .iter()
             .flat_map(|m| m.views.iter().map(|v| v.id.as_str()))
             .collect();
         assert_eq!(views.len(), 21, "{views:?}");
+    }
+
+    #[test]
+    fn a_requires_entry_must_name_another_module() {
+        struct R(&'static str, &'static [&'static str]);
+        impl Module for R {
+            fn id(&self) -> &'static str {
+                self.0
+            }
+            fn name(&self) -> &'static str {
+                self.0
+            }
+            fn kind(&self) -> ModuleKind {
+                ModuleKind::Builtin
+            }
+            fn description(&self) -> &'static str {
+                ""
+            }
+            fn requires(&self) -> &'static [&'static str] {
+                self.1
+            }
+            fn register(&self, _: &mut Registrar<'_>) {}
+        }
+        // A requirement that names nothing registered is refused.
+        let missing = Registry::new(vec![Box::new(R("a", &["b"]))]);
+        assert!(missing.unwrap_err().message.contains("requires"));
+        // Self-reference is refused.
+        let itself = Registry::new(vec![Box::new(R("a", &["a"]))]);
+        assert!(itself.unwrap_err().message.contains("requires"));
+        // A requirement on another registered module is accepted.
+        assert!(Registry::new(vec![Box::new(R("a", &["b"])), Box::new(R("b", &[]))]).is_ok());
     }
 
     struct M(&'static str, &'static str, Option<&'static str>);

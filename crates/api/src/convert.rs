@@ -2828,6 +2828,7 @@ pub fn module_to_pb(m: oxytalon_core::modules::ModuleInfo) -> pb::ModuleInfo {
         description: m.description,
         enabled: m.enabled,
         loadable: m.loadable,
+        requires: m.requires,
         views: m
             .views
             .into_iter()

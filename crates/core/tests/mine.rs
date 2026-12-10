@@ -509,7 +509,8 @@ async fn out_of_scope_bad_specs_module_off_and_agents() {
         other => panic!("{other:?}"),
     }
 
-    // The discover module off: refused.
+    // Discovery off takes Attack surface (which requires it) off too, so
+    // mining is refused.
     engine.set_module_enabled(&me(), "discover", false).unwrap();
     assert_eq!(
         engine.start_mine(&me(), s).unwrap_err().code,
