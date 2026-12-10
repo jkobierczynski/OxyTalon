@@ -19,6 +19,11 @@
 //!   inheritable handle of this process, so a daemon started from a CLI
 //!   whose stdout is a pipe kept that pipe open.
 //!
+//! It also colours the desktop app's title bar ([`style_title_bars`]) with
+//! the app's theme: egui cannot reach the window's DWM attributes, and
+//! Windows does not repaint a title bar after the dark-mode attribute
+//! changes until the window is minimized and restored.
+//!
 //! Administrators are deliberately not in the DACLs. An administrator can
 //! still take ownership or debug the daemon (as root can on Unix), but no
 //! other account, administrators included, gets access by default; the same
@@ -35,9 +40,27 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(windows)]
+mod title_bar;
+#[cfg(windows)]
 mod win;
 #[cfg(windows)]
+pub use title_bar::style_title_bars;
+#[cfg(windows)]
 pub use win::*;
+
+/// How a window's title bar should look: the caption (background) and text
+/// colours as RGB, and whether the caption buttons and frame are dark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TitleBar {
+    pub caption: [u8; 3],
+    pub text: [u8; 3],
+    pub dark: bool,
+}
+
+/// An RGB colour as a Win32 `COLORREF` (`0x00BBGGRR`).
+pub fn colorref([r, g, b]: [u8; 3]) -> u32 {
+    u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)
+}
 
 /// SYSTEM (`SY` in SDDL).
 pub const SYSTEM_SID: &str = "S-1-5-18";
@@ -207,6 +230,12 @@ mod tests {
     use super::*;
 
     const ME: &str = "S-1-5-21-1-2-3-1001";
+
+    #[test]
+    fn colorref_is_bgr() {
+        assert_eq!(colorref([0x12, 0x34, 0x56]), 0x0056_3412);
+        assert_eq!(colorref([0xff, 0, 0]), 0xff);
+    }
 
     #[test]
     fn sddl_strings() {
