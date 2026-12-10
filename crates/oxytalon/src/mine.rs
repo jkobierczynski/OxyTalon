@@ -68,6 +68,11 @@ pub(crate) struct MineArgs {
     /// Send under this session profile (authenticated mining).
     #[arg(long = "session-profile", visible_alias = "profile")]
     session_profile: Option<String>,
+    /// After mining each endpoint, run cache-key analysis: is it cached, and
+    /// is any input unkeyed (web cache poisoning)? Every probe carries its
+    /// own random cache buster, so the bare URL is never written to.
+    #[arg(long)]
+    cache: bool,
 }
 
 fn read_names(files: &[PathBuf], into: &mut Vec<String>) -> Result<(), Error> {
@@ -123,6 +128,7 @@ impl MineArgs {
             max_duration_ms: self.max_duration,
             session_profile: self.session_profile.clone(),
             dry_run,
+            cache: self.cache,
         })
     }
 }
