@@ -151,6 +151,54 @@ async fn switches_are_audited_published_and_persist() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_module_loads_together_with_what_it_requires() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let e = open(&p);
+    // Both off by default.
+    assert!(!on(&e, "attack-surface") && !on(&e, "discover"));
+
+    // Enabling Attack surface loads Discovery with it, and the cascade is
+    // recorded in the audit entry.
+    let m = e
+        .set_module_enabled(&person(), "attack-surface", true)
+        .unwrap();
+    assert!(m.enabled);
+    assert!(on(&e, "attack-surface") && on(&e, "discover"));
+    assert!(e.module_enabled("attack-surface"));
+    let last = e.audit(1).unwrap().pop().unwrap();
+    assert_eq!(last.args["module"], "attack-surface");
+    assert_eq!(last.args["also_enabled"], serde_json::json!(["discover"]));
+
+    // Turning Discovery off takes Attack surface off too (its requirement
+    // is unmet), though its own switch is untouched.
+    e.set_module_enabled(&person(), "discover", false).unwrap();
+    assert!(!e.module_enabled("attack-surface"));
+    assert!(!on(&e, "attack-surface"));
+    // Turning Discovery back on restores Attack surface from its switch.
+    e.set_module_enabled(&person(), "discover", true).unwrap();
+    assert!(on(&e, "attack-surface"));
+
+    // A requirement off the loadable list blocks enabling the dependant.
+    e.set_module_enabled(&person(), "attack-surface", false)
+        .unwrap();
+    e.set_module_loadable(
+        &person(),
+        Loadable {
+            denied: ["discover".to_string()].into_iter().collect(),
+            allow_unsigned: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        e.set_module_enabled(&person(), "attack-surface", true)
+            .unwrap_err()
+            .code,
+        ErrorCode::PermissionDenied
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_loadable_list_is_for_people_only() {
     let dir = tempfile::tempdir().unwrap();
     let p = oxytalon_core::create_project_with(&dir.path().join("p"), &ModuleChoice::All).unwrap();

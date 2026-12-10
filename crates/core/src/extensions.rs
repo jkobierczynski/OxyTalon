@@ -691,6 +691,7 @@ impl Engine {
                 version: x.stored.version.clone(),
                 kind: crate::modules::ModuleKind::Extension,
                 description: x.stored.description.clone(),
+                requires: Vec::new(),
                 enabled: x.loaded,
                 loadable: self.unsigned_allowed(),
                 views: x

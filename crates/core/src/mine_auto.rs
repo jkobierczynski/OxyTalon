@@ -172,8 +172,8 @@ impl Engine {
         let used_today = self.used_today();
         let idle = if !settings.enabled {
             Some("off (oxytalon mine auto on)".to_string())
-        } else if !self.module_enabled("discover") {
-            Some("the discover module is off".to_string())
+        } else if !self.module_enabled("attack-surface") {
+            Some("the Attack surface module is off".to_string())
         } else if used_today >= settings.daily_cap {
             Some(format!(
                 "today's cap of {} requests is used",
@@ -201,7 +201,7 @@ impl Engine {
         crate::agent::human_only(actor, "change the automatic miner")?;
         settings.validate()?;
         if settings.enabled {
-            self.require_module("discover")?;
+            self.require_module("attack-surface")?;
         }
         let v = serde_json::to_value(&settings).map_err(|e| Error::internal(e.to_string()))?;
         self.store()
@@ -336,7 +336,7 @@ async fn worker(weak: Weak<Engine>) {
 /// Mine one batch if there is one and it may run. `true` when it did.
 async fn run_once(engine: &Arc<Engine>) -> Result<bool, Error> {
     let s = engine.auto_settings();
-    if !s.enabled || !engine.module_enabled("discover") {
+    if !s.enabled || !engine.module_enabled("attack-surface") {
         return Ok(false);
     }
     let left = s.daily_cap.saturating_sub(engine.used_today());
