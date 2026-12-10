@@ -639,6 +639,10 @@ impl App {
                 self.open_active_subtree(&n.host, &n.path);
                 ui.close();
             }
+            if self.modules.has_action("mine.node") && ui.button("Mine params…").clicked() {
+                self.open_mine_subtree(&n.host, &n.path);
+                ui.close();
+            }
             if ui.button("Crawl from here…").clicked() {
                 self.crawl_from(node_url(n));
                 ui.close();
@@ -800,6 +804,16 @@ impl App {
                         .clicked()
                 {
                     self.open_active_subtree(&host, &path);
+                }
+                if self.modules.has_action("mine.node")
+                    && ui
+                        .button("Mine params…")
+                        .on_hover_text(
+                            "Param Miner: find hidden inputs across this subtree's requests",
+                        )
+                        .clicked()
+                {
+                    self.open_mine_subtree(&host, &path);
                 }
                 let node = self
                     .sitemap

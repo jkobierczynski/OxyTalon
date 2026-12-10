@@ -518,13 +518,29 @@ const BUILTINS: &[Builtin] = &[
         name: "Discovery",
         kind: B,
         description: "Content discovery: files, directories, backups, routes and parameters",
-        views: &[(
-            "discovery",
-            "Discovery",
-            170,
-            "Content discovery: what nothing links to",
-        )],
-        actions: &[],
+        views: &[
+            (
+                "discovery",
+                "Discovery",
+                170,
+                "Content discovery: what nothing links to",
+            ),
+            (
+                "attack-surface",
+                "Attack surface",
+                175,
+                "Hidden inputs Param Miner found, and the auto-mine queue",
+            ),
+        ],
+        actions: &[
+            ("mine.flows", "Mine params…", Flows, Some("attack-surface")),
+            (
+                "mine.node",
+                "Mine params…",
+                SiteNode,
+                Some("attack-surface"),
+            ),
+        ],
     },
     Builtin {
         id: "sequencer",
@@ -886,7 +902,7 @@ mod tests {
             .iter()
             .flat_map(|m| m.views.iter().map(|v| v.id.as_str()))
             .collect();
-        assert_eq!(views.len(), 20, "{views:?}");
+        assert_eq!(views.len(), 21, "{views:?}");
     }
 
     struct M(&'static str, &'static str, Option<&'static str>);

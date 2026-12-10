@@ -306,6 +306,20 @@ P4, cache-key analysis (`crates/miner/src/cache.rs` pure, `crates/core/src/mine.
 - API `StartMineRequest.cache` (field 18); CLI `oxytalon mine start --cache`; MCP `mine_start` `cache`. Reported in the job summary and `describe`.
 - Tests: `crates/miner/src/cache/tests.rs` (an in-memory cache + reflecting origin: an unkeyed header caught, a keyed twin quiet, a non-cached endpoint stops after detection, a named candidate not duplicated with its suspect, the budget, and that only the two detection probes touch the bare URL), `crates/core/tests/mine_cache.rs` (the job end to end against a caching origin over real sockets: `/page` poisonable with a High `miner/unkeyed-input` finding, `/safe` keyed and quiet, off unless asked).
 
+P5, active-scan the inputs mining found ("mine, then scan"; `crates/active/src/points.rs`, `crates/core/src/active.rs`):
+
+- `oxytalon_active::InsertionPoint::added(kind, name, seed)` builds an insertion point for a parameter the base request does not carry (`Loc::Added` / `AddedKind`); `inject` grows the request to hold it (query, form, header or cookie), reusing the per-location encoders and fixing `Content-Length`.
+- `ActiveSpec::found_inputs`. When set, `prepare_active` calls `add_found_points`, which reads the `miner_inputs` inventory for each target's host and exact route+method and appends up to 50 added points per target, skipping any input the request already exposes (dedup by point label) and HTTP/2 requests. So a hidden query parameter, header or cookie Param Miner found gets the full rule set even though the base request never named it.
+- One API: proto `StartActiveScanRequest.found_inputs`; CLI `active scan --found-inputs` (alias `--with-found`); MCP `found_inputs`; desktop checkbox ("also attack hidden inputs Param Miner found here").
+- Tests: `crates/active/src/points/tests.rs` (`added_points_inject_hidden_inputs`), `crates/core/tests/active.rs` (`found_inputs_are_scanned_as_added_points`: a hidden reflected `q` recorded in the inventory fires the reflected-XSS rule only with `found_inputs` on).
+
+P6, desktop surfaces (`crates/desktop/src/app/mine.rs`):
+
+- The "Mine params…" dialog (History flow context menu and Site-map node context menu, gated on the `discover` module's `mine.flows` / `mine.node` actions): locations, built-in and learned lists, a SecLists size, fixed values, cache-key analysis, limits and a session profile, with Preview and Start (the started `param_mine` job shows in the Fuzzer's job list). `MineDialog::request` builds `StartMineRequest` (all locations ticked means the empty "all" list).
+- The Attack surface view (`attack-surface`, a tab of the `discover` module, order 175): the inventory (`ListMinerInputs`, filtered by host, path and location), the automatic miner's status with an on/off switch (`GetMinerAuto` / `SetMinerAuto`), and the endpoint queue (`ListMinerQueue`) with a Clear. Loads on first show and on Refresh; client `Backend::{start_mine, miner_inputs, miner_queue, set_miner_auto, clear_miner_queue}`, replies `MineScan`, `MinerInputs`, `MinerQueue`, `MinerAutoSet`, `MinerQueueCleared`.
+- Registry: the `discover` module gains the `attack-surface` view and the `mine.flows` / `mine.node` actions; the desktop `KNOWN_VIEWS` and `View` gain `attack-surface`.
+- Tests: `crates/desktop/src/app/mine.rs` (the request names the kept locations and values; all ticked means all). No new CLI/MCP (the mining tools already exist from P3).
+
 ## Workflow on GitHub
 
 `main` is protected: no force pushes, no deletion, and the CI checks (`check (ubuntu-latest)`, `check (macos-latest)`, and, once added to the branch rules, `check (windows-latest)`) must pass. All changes, from people and agents, go through a pull request: push a branch, `gh pr create`, then `gh pr merge --squash --auto`. It merges itself when CI is green. Do not use the admin bypass; it is the maintainer's escape hatch.

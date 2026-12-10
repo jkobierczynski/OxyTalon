@@ -687,6 +687,16 @@ pub enum Reply {
     DiscoverHits(i64, pb::ListJobResultsReply),
     /// Where the daemon found SecLists (GetWordlistSettings).
     Wordlists(Box<pb::WordlistSettings>),
+    /// A mining job's plan (dry run, state "preview") or the started job.
+    MineScan(Box<pb::Job>),
+    /// The attack-surface inventory: the hidden inputs Param Miner found.
+    MinerInputs(Vec<pb::MinerInput>),
+    /// The automatic miner's status and its endpoint queue.
+    MinerQueue(Box<pb::MinerAutoStatus>, Vec<pb::MinerEndpoint>),
+    /// The automatic miner's settings changed (its status now).
+    MinerAutoSet(Box<pb::MinerAutoStatus>),
+    /// The waiting endpoints were forgotten (how many).
+    MinerQueueCleared(u64),
     /// A capture's plan (dry run, state "preview") or the started capture.
     SeqStarted(Box<pb::Job>),
     /// Sequencer captures, newest first.
@@ -1716,6 +1726,59 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::ActiveRules(r.rules, Box::new(p)))
+        });
+    }
+
+    /// Start (or preview, with `dry_run`) a Param Miner job.
+    pub fn start_mine(&self, req: pb::StartMineRequest) {
+        self.call("StartMine", move |mut c| async move {
+            let j = c.start_mine(req).await?.into_inner();
+            Ok(Reply::MineScan(Box::new(j)))
+        });
+    }
+
+    /// The attack-surface inventory (the hidden inputs found).
+    pub fn miner_inputs(&self, req: pb::ListMinerInputsRequest) {
+        self.call("ListMinerInputs", move |mut c| async move {
+            let r = c.list_miner_inputs(req).await?.into_inner();
+            Ok(Reply::MinerInputs(r.inputs))
+        });
+    }
+
+    /// The automatic miner's status and its endpoint queue, together.
+    pub fn miner_queue(&self) {
+        self.call("ListMinerQueue", |mut c| async move {
+            let status = c
+                .get_miner_auto(pb::GetMinerAutoRequest {})
+                .await?
+                .into_inner();
+            let q = c
+                .list_miner_queue(pb::ListMinerQueueRequest {
+                    state: String::new(),
+                    limit: 0,
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::MinerQueue(Box::new(status), q.endpoints))
+        });
+    }
+
+    /// Replace the automatic miner's settings (person-only, audited).
+    pub fn set_miner_auto(&self, settings: pb::MinerAutoSettings) {
+        self.call("SetMinerAuto", move |mut c| async move {
+            let st = c.set_miner_auto(settings).await?.into_inner();
+            Ok(Reply::MinerAutoSet(Box::new(st)))
+        });
+    }
+
+    /// Forget the endpoints waiting to be mined (person-only, audited).
+    pub fn clear_miner_queue(&self) {
+        self.call("ClearMinerQueue", |mut c| async move {
+            let r = c
+                .clear_miner_queue(pb::ClearMinerQueueRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::MinerQueueCleared(r.removed))
         });
     }
 

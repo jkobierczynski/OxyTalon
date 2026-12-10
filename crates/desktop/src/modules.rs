@@ -19,7 +19,7 @@ pub struct Tab {
 
 /// The views the app has code for, in the order used when the daemon has
 /// not said (id, title, hint).
-pub const KNOWN_VIEWS: [(&str, &str, &str); 20] = [
+pub const KNOWN_VIEWS: [(&str, &str, &str); 21] = [
     ("history", "History", "Every request and response, live"),
     (
         "proxy",
@@ -103,6 +103,11 @@ pub const KNOWN_VIEWS: [(&str, &str, &str); 20] = [
         "logger",
         "Logger",
         "One timeline of requests, findings, callbacks, jobs and actions; trace a request to its findings",
+    ),
+    (
+        "attack-surface",
+        "Attack surface",
+        "Hidden inputs Param Miner found, and the auto-mine queue",
     ),
 ];
 
