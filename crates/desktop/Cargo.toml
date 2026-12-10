@@ -28,6 +28,9 @@ tokio.workspace = true
 tokio-stream.workspace = true
 tonic.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+oxytalon-winsec.workspace = true
+
 [dev-dependencies]
 oxytalon-core.workspace = true
 oxytalon-ext.workspace = true

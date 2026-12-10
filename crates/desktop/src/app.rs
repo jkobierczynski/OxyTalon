@@ -392,6 +392,9 @@ pub enum Open {
 
 pub struct App {
     appearance: appearance::AppearanceUi,
+    /// The title bar colours last given to the window (Windows), `None`
+    /// until a window took them; see `sync_title_bar`.
+    title_bar: Option<crate::theme::TitleBarColors>,
     backend: Backend,
     config: Config,
     config_path: Option<PathBuf>,
@@ -544,6 +547,7 @@ impl App {
         // Move an older file's colours to their theme before anything saves.
         look.store(&mut config);
         let mut app = App {
+            title_bar: None,
             backend,
             config,
             config_path,
@@ -4571,6 +4575,7 @@ fn diff_rows_ui(ui: &mut egui::Ui, rows: &[DiffRow]) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.sync_title_bar(ui.visuals());
         while let Ok(m) = self.backend.rx.try_recv() {
             self.handle(m);
         }
@@ -4597,6 +4602,31 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Colour the native title bar like the top bar whenever the theme's
+    /// colours change (Windows only; elsewhere the window manager draws it).
+    /// Tried every frame until the window is shown, then only on a change.
+    fn sync_title_bar(&mut self, visuals: &egui::Visuals) {
+        let colors = crate::theme::title_bar_colors(visuals);
+        if self.title_bar == Some(colors) {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let bar = oxytalon_winsec::TitleBar {
+                caption: colors.caption,
+                text: colors.text,
+                dark: colors.dark,
+            };
+            if oxytalon_winsec::style_title_bars(&bar) > 0 {
+                self.title_bar = Some(colors);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.title_bar = Some(colors);
+        }
+    }
+
     fn view_ui(&mut self, ui: &mut egui::Ui) {
         match self.view {
             View::History => self.history_view(ui),

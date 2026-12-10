@@ -772,9 +772,49 @@ fn solarize(v: &mut Visuals, dark: bool) {
     v.selection.stroke.color = Color32::WHITE;
 }
 
+/// The colours of the native window's title bar for some visuals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TitleBarColors {
+    pub caption: [u8; 3],
+    pub text: [u8; 3],
+    pub dark: bool,
+}
+
+/// The title bar matches the app's top bar: its fill (`panel_fill`) and
+/// text colour, and dark caption buttons on a dark theme.
+pub fn title_bar_colors(v: &Visuals) -> TitleBarColors {
+    let rgb = |c: Color32| {
+        let c = c.to_opaque();
+        [c.r(), c.g(), c.b()]
+    };
+    TitleBarColors {
+        caption: rgb(v.panel_fill),
+        text: rgb(v.text_color()),
+        dark: v.dark_mode,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_title_bar_follows_the_top_bar() {
+        for (t, label) in ALL {
+            for system_dark in [false, true] {
+                let v = t.visuals(system_dark);
+                let bar = title_bar_colors(&v);
+                let fill = v.panel_fill;
+                assert_eq!(bar.caption, [fill.r(), fill.g(), fill.b()], "{label}");
+                assert_eq!(bar.dark, v.dark_mode, "{label}");
+                assert_ne!(bar.caption, bar.text, "{label}");
+            }
+        }
+        let matrix = title_bar_colors(&Theme::Matrix.visuals(false));
+        assert_eq!(matrix.caption, [0, 0, 0]);
+        assert!(matrix.dark);
+        assert!(!title_bar_colors(&Theme::Light.visuals(true)).dark);
+    }
 
     #[test]
     fn config_round_trips_every_theme() {
