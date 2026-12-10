@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Renders the desktop app's logo images in crates/desktop/assets/ from
-# docs/oxytalon-logo.svg. Run it again after the logo changes and commit the
-# PNGs; the build does not render SVG (no SVG crate in the tree).
+# Renders the desktop app's icon from docs/oxytalon-logo.svg: the falcon in
+# light grey with its blue eye on a rounded navy tile. Run it again after the
+# logo changes and commit the results; the build renders no SVG (no SVG crate
+# in the tree).
+#   crates/desktop/assets/icon-256.png    window and taskbar icon (run time)
+#   crates/desktop/assets/icon.ico        Windows .exe icon, 16 to 256 px
+#                                         (embedded by crates/desktop/build.rs)
+#   crates/desktop/assets/OxyTalon.icns   macOS app bundle icon, 16 to 1024 px
+#                                         (copied by scripts/release/package.sh)
 #
 # Needs Node with Playwright's Chromium and ImageMagick (`convert`).
-#   logo-mark-body.png  the falcon alone, white on transparent, 128 px high
-#                       (the app tints it with the theme's text colour)
-#   logo-mark-eye.png   its eye, in the logo's blue, same size and position
-#   icon-256.png        window icon: the falcon in light grey with the blue
-#                       eye on a rounded navy tile
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out="$root/crates/desktop/assets"
@@ -44,15 +45,40 @@ node "$work/shot.js" "$work"
 
 # One crop for both, so the eye stays in place: the falcon's own bounds.
 geom=$(convert "$work/body-big.png" -trim -format '%wx%h%X%Y' info:)
-for n in body eye; do
-  convert "$work/$n-big.png" -crop "$geom" +repage -resize x128 \
-    -define png:exclude-chunks=date,time -strip "$out/logo-mark-$n.png"
-done
-
 convert "$work/body-big.png" -crop "$geom" +repage -fill '#e6edf3' -colorize 100 \
   \( "$work/eye-big.png" -crop "$geom" +repage \) -composite -resize 880x "$work/bird.png"
 convert -size 1024x1024 xc:none -fill '#16213e' \
   -draw 'roundrectangle 0,0 1023,1023 200,200' \
-  "$work/bird.png" -gravity center -composite -resize 256x256 -depth 8 \
-  -define png:exclude-chunks=date,time -strip "$out/icon-256.png"
-echo "wrote $out/logo-mark-body.png, logo-mark-eye.png, icon-256.png"
+  "$work/bird.png" -gravity center -composite "$work/tile.png"
+png() { # SIZE OUT
+  convert "$work/tile.png" -resize "$1x$1" -depth 8 \
+    -define png:exclude-chunks=date,time -strip "$2"
+}
+png 256 "$out/icon-256.png"
+for n in 16 24 32 48 64 128 512 1024; do png "$n" "$work/icon-$n.png"; done
+# ico: one PNG per size (Windows Vista and later read PNG icon images).
+python3 -I - "$work" "$out/icon-256.png" "$out/icon.ico" <<'PY'
+import struct, sys
+work, png256, dest = sys.argv[1:]
+sizes = [16, 24, 32, 48, 64, 128, 256]
+data = [open(png256 if n == 256 else f"{work}/icon-{n}.png", "rb").read() for n in sizes]
+head = struct.pack("<HHH", 0, 1, len(sizes))
+offset = len(head) + 16 * len(sizes)
+for n, d in zip(sizes, data):
+    head += struct.pack("<BBBBHHII", n % 256, n % 256, 0, 0, 1, 32, len(d), offset)
+    offset += len(d)
+open(dest, "wb").write(head + b"".join(data))
+PY
+# icns: big-endian 'icns' + length, then one PNG per (type, size) entry.
+python3 -I - "$work" "$out/icon-256.png" "$out/OxyTalon.icns" <<'PY'
+import struct, sys
+work, png256, dest = sys.argv[1:]
+def png(n):
+    return open(png256 if n == 256 else f"{work}/icon-{n}.png", "rb").read()
+types = [(b"icp4", 16), (b"icp5", 32), (b"icp6", 64), (b"ic07", 128),
+         (b"ic08", 256), (b"ic09", 512), (b"ic10", 1024), (b"ic11", 32),
+         (b"ic12", 64), (b"ic13", 256), (b"ic14", 512)]
+body = b"".join(t + struct.pack(">I", 8 + len(png(n))) + png(n) for t, n in types)
+open(dest, "wb").write(b"icns" + struct.pack(">I", 8 + len(body)) + body)
+PY
+echo "wrote $out/icon-256.png, icon.ico, OxyTalon.icns"

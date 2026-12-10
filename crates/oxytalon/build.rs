@@ -19,6 +19,10 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    set_version();
+}
+
+pub fn set_version() {
     println!("cargo:rerun-if-env-changed=OXYTALON_BUILD_COMMIT");
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     let commit = match std::env::var("OXYTALON_BUILD_COMMIT") {
