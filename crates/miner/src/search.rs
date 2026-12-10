@@ -596,7 +596,11 @@ impl Search {
         if la / lb > 2.0 || lb / la > 2.0 {
             return false;
         }
-        oxytalon_compare::words::diff(a, b).similarity >= SIMILARITY
+        // A yes/no at the threshold, not the exact ratio: a word-multiset
+        // bound then a capped word edit script, so an endpoint that echoes
+        // into large pages cannot make one comparison run the full O(n²)
+        // diff.
+        oxytalon_compare::words::similar_at_least(a, b, SIMILARITY)
     }
 
     /// How `p` differs from `r`, if it does.

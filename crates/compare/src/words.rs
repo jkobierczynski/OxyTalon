@@ -3,6 +3,10 @@
 //! common prefix and suffix. Past [`MAX_EDITS`] the middle is reported as
 //! one replaced block.
 
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
 
 /// Most differing tokens searched for before giving up on a minimal diff.
@@ -299,9 +303,114 @@ pub fn diff(a: &str, b: &str) -> WordDiff {
     }
 }
 
+/// The word tokens of `s`, hashed, order kept (non-word tokens dropped).
+fn word_hashes(s: &str) -> Vec<u64> {
+    tokenize(s)
+        .into_iter()
+        .filter(|t| is_word(t))
+        .map(|t| {
+            let mut h = DefaultHasher::new();
+            t.hash(&mut h);
+            h.finish()
+        })
+        .collect()
+}
+
+/// An upper bound on [`diff`] word similarity from the word multisets alone:
+/// the words a diff keeps are common to both, so at most 2·|common| / (a+b).
+/// Linear, and a hash collision only makes the bags look more alike, so it
+/// stays an upper bound.
+fn bag_bound(a: &[u64], b: &[u64]) -> f64 {
+    if a.is_empty() && b.is_empty() {
+        return 1.0;
+    }
+    let mut bag: HashMap<u64, i64> = HashMap::new();
+    for &w in a {
+        *bag.entry(w).or_default() += 1;
+    }
+    let mut common = 0usize;
+    for &w in b {
+        let e = bag.entry(w).or_default();
+        if *e > 0 {
+            *e -= 1;
+            common += 1;
+        }
+    }
+    2.0 * common as f64 / (a.len() + b.len()) as f64
+}
+
+/// Whether `a` and `b` reach word `similarity` at least `threshold`, decided
+/// cheaply: a word-multiset bound first (linear), then a word edit script
+/// capped at the distance the threshold allows. The words a diff keeps are a
+/// common subsequence, so word similarity ≥ s exactly when the word edit
+/// distance is ≤ (1−s)·(na+nb); this answers that without the full [`diff`],
+/// which can cost up to `MAX_EDITS`² steps and as much memory. Use it when a
+/// yes/no at a threshold is all that is needed (comparing many large pages),
+/// not when the diff segments or the exact ratio are wanted.
+///
+/// It compares words only (whitespace and punctuation ignored), so it is a
+/// touch more lenient than `diff(a, b).similarity >= threshold`.
+pub fn similar_at_least(a: &str, b: &str, threshold: f64) -> bool {
+    if a == b {
+        return true;
+    }
+    let (ha, hb) = (word_hashes(a), word_hashes(b));
+    if ha.is_empty() && hb.is_empty() {
+        return a == b;
+    }
+    if bag_bound(&ha, &hb) < threshold {
+        return false;
+    }
+    let cap = ((1.0 - threshold) * (ha.len() + hb.len()) as f64).floor() as usize;
+    edit_script(&ha, &hb, cap).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn similar_at_least_agrees_with_diff_and_is_bounded() {
+        // Identical and trivially equal.
+        assert!(similar_at_least("", "", 0.9));
+        assert!(similar_at_least("the same page", "the same page", 0.9));
+
+        // Near-identical large pages (one word changed in a thousand) are
+        // alike; wholly different ones are not. Build them big so the full
+        // diff would be the expensive path.
+        let base: String = (0..1000).map(|i| format!("word{i} ")).collect();
+        let mut one = base.clone();
+        one.push_str("extra");
+        assert!(
+            similar_at_least(&base, &one, 0.9),
+            "one word added stays alike"
+        );
+
+        let other: String = (0..1000).map(|i| format!("diff{i} ")).collect();
+        assert!(!similar_at_least(&base, &other, 0.9), "no shared words");
+
+        // Agreement with the exact diff similarity on a mixed case: half the
+        // words shared, well under the 0.9 threshold.
+        let a = "alpha beta gamma delta epsilon zeta eta theta";
+        let b = "alpha beta gamma delta one two three four";
+        assert_eq!(similar_at_least(a, b, 0.9), diff(a, b).similarity >= 0.9,);
+        // And at a threshold the half-shared pair does reach.
+        assert!(similar_at_least(a, b, 0.5));
+    }
+
+    #[test]
+    fn similar_at_least_terminates_on_two_large_unlike_texts() {
+        // The pathological case for the full diff: two long texts that share
+        // almost nothing. The multiset bound rejects them in linear time.
+        let a: String = (0..8000).map(|i| format!("a{i} ")).collect();
+        let b: String = (0..8000).map(|i| format!("b{i} ")).collect();
+        let t = std::time::Instant::now();
+        assert!(!similar_at_least(&a, &b, 0.9));
+        assert!(
+            t.elapsed().as_secs() < 2,
+            "must not run the full O(n^2) diff"
+        );
+    }
 
     #[test]
     fn tokens() {
