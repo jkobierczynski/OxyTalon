@@ -31,7 +31,9 @@ case "$PLATFORM" in
     # A minimal app bundle. The CLI goes inside too: the app starts the
     # daemon with the `oxytalon` next to its own executable.
     APP="$STAGE/OxyTalon.app/Contents"
-    mkdir -p "$APP/MacOS"
+    mkdir -p "$APP/MacOS" "$APP/Resources"
+    # Finder and Dock icon (rendered by scripts/desktop/render-logo.sh).
+    cp "$ROOT/crates/desktop/assets/OxyTalon.icns" "$APP/Resources/OxyTalon.icns"
     cp "$DESKTOP" "$APP/MacOS/oxytalon-desktop"
     cp "$CLI" "$APP/MacOS/oxytalon"
     cat > "$APP/Info.plist" <<EOF
@@ -44,6 +46,7 @@ case "$PLATFORM" in
   <key>CFBundleIdentifier</key><string>io.github.jkobierczynski.oxytalon</string>
   <key>CFBundleExecutable</key><string>oxytalon-desktop</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>OxyTalon</string>
   <key>CFBundleShortVersionString</key><string>${VERSION%%-*}</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

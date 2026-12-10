@@ -52,11 +52,15 @@ fn main() -> eframe::Result {
             other => eprintln!("ignoring unknown argument {other}"),
         }
     }
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1400.0, 850.0])
+        .with_min_inner_size([900.0, 600.0])
+        .with_title(concat!("OxyTalon ", env!("OXYTALON_VERSION")));
+    if let Some(icon) = oxytalon_desktop::logo::window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1400.0, 850.0])
-            .with_min_inner_size([900.0, 600.0])
-            .with_title(concat!("OxyTalon ", env!("OXYTALON_VERSION"))),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

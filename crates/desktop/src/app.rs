@@ -1802,8 +1802,6 @@ impl App {
     }
 
     fn top_tabs(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("OxyTalon").strong());
-        ui.separator();
         let tabs = crate::modules::arrange(self.modules.tabs(), &self.config.tab_order);
         let mut moved = None;
         for tab in &tabs {
