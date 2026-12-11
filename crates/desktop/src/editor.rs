@@ -124,6 +124,10 @@ pub struct ByteEditor {
     push_cursor: bool,
     low_nibble: bool,
     hex_anchor: usize,
+    /// Rows of 16 bytes the hex pane shows: what Page Up and Page Down move.
+    hex_page: usize,
+    /// Scroll the hex pane to the cursor's row on the next frame.
+    hex_follow: bool,
     /// Enter types CR LF (raw HTTP/1 heads want CRLF).
     pub enter_crlf: bool,
     pub wrap: bool,
@@ -171,6 +175,8 @@ impl ByteEditor {
             push_cursor: true,
             low_nibble: false,
             hex_anchor: 0,
+            hex_page: 16,
+            hex_follow: false,
             enter_crlf: true,
             wrap: true,
             section_signs: false,
@@ -753,6 +759,50 @@ impl ByteEditor {
                     let [a, b] = r.sorted_cursors();
                     self.sel = a.index.0..b.index.0;
                 }
+                // Page Up and Page Down: the cursor and the view move by a
+                // screen (TextEdit has arrows, Home and End of its own).
+                if out.response.has_focus()
+                    && let Some(r) = out.cursor_range
+                    && let Some((down, shift)) = ui.input(|i| {
+                        let shift = i.modifiers.shift;
+                        if i.key_pressed(Key::PageDown) {
+                            Some((true, shift))
+                        } else if i.key_pressed(Key::PageUp) {
+                            Some((false, shift))
+                        } else {
+                            None
+                        }
+                    })
+                {
+                    let galley = &out.galley;
+                    let row_h = galley.rows.first().map_or(16.0, |r| r.height());
+                    let rows = crate::nav::page_rows(ui.clip_rect().height(), row_h)
+                        .saturating_sub(1)
+                        .max(1);
+                    let (mut cur, mut h) = (r.primary, r.h_pos);
+                    for _ in 0..rows {
+                        (cur, h) = if down {
+                            galley.cursor_down_one_row(&cur, h)
+                        } else {
+                            galley.cursor_up_one_row(&cur, h)
+                        };
+                    }
+                    let mut range = CCursorRange::one(cur);
+                    if shift {
+                        range.secondary = r.secondary;
+                    }
+                    range.h_pos = h;
+                    let mut state =
+                        egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(range));
+                    state.store(ui.ctx(), id);
+                    let [a, b] = range.sorted_cursors();
+                    self.sel = a.index.0..b.index.0;
+                    // Keep the cursor where it was on screen.
+                    let dy =
+                        galley.pos_from_cursor(cur).top() - galley.pos_from_cursor(r.primary).top();
+                    ui.scroll_with_delta(Vec2::new(0.0, -dy));
+                }
             });
         changed
     }
@@ -801,6 +851,7 @@ impl ByteEditor {
             let above = (ui.available_height() / 2.0 - hex_line_h()).max(0.0);
             area = area.vertical_scroll_offset((row * hex_line_h() - above).max(0.0));
         }
+        self.hex_page = crate::nav::page_rows(ui.available_height(), hex_line_h());
         area.show_rows(ui, hex_line_h(), rows, |ui, range| {
             let width = cw * 77.0;
             let (rect, resp) = ui.allocate_exact_size(
@@ -853,6 +904,15 @@ impl ByteEditor {
                     )
                 });
                 changed |= self.hex_keys(ui);
+            }
+            // Keys moved the cursor: bring its row into view. `rect` holds
+            // the rows in `range`, so a row outside it is placed by offset.
+            if std::mem::take(&mut self.hex_follow) {
+                let row = (self.sel.start / 16) as f32 - range.start as f32;
+                let y = rect.top() + row * hex_line_h();
+                let r =
+                    Rect::from_min_size(egui::pos2(rect.left(), y), Vec2::new(cw, hex_line_h()));
+                ui.scroll_to_rect(r, None);
             }
             let painter = ui.painter_at(rect);
             let text_color = ui.visuals().text_color();
@@ -964,26 +1024,50 @@ impl ByteEditor {
                     }
                 }
                 egui::Event::Key {
-                    key, pressed: true, ..
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
                 } => {
-                    let i = self.sel.start as i64;
-                    let to = match key {
-                        Key::ArrowLeft => i - 1,
-                        Key::ArrowRight => i + 1,
-                        Key::ArrowUp => i - 16,
-                        Key::ArrowDown => i + 16,
-                        _ => continue,
+                    let Some(to) =
+                        hex_move(key, modifiers.command, self.sel.start, last, self.hex_page)
+                    else {
+                        continue;
                     };
-                    let to = to.clamp(0, last as i64) as usize;
                     self.sel = to..to;
                     self.low_nibble = false;
                     self.push_cursor = true;
+                    self.hex_follow = true;
                 }
                 _ => {}
             }
         }
         changed
     }
+}
+
+/// Where a key moves the hex pane's cursor from byte `i` (`last` is the
+/// last byte, `page` the rows of 16 in view): arrows by a byte or a row,
+/// Page Up and Page Down by a screen, Home and End to the row's ends, and
+/// with Ctrl (Cmd on macOS) Home and End to the first and last byte.
+fn hex_move(key: Key, command: bool, i: usize, last: usize, page: usize) -> Option<usize> {
+    let i = i.min(last) as i64;
+    let screen = 16 * page.saturating_sub(1).max(1) as i64;
+    let row = i - i % 16;
+    let to = match key {
+        Key::ArrowLeft => i - 1,
+        Key::ArrowRight => i + 1,
+        Key::ArrowUp => i - 16,
+        Key::ArrowDown => i + 16,
+        Key::PageUp => i - screen,
+        Key::PageDown => i + screen,
+        Key::Home if command => 0,
+        Key::End if command => last as i64,
+        Key::Home => row,
+        Key::End => row + 15,
+        _ => return None,
+    };
+    Some(to.clamp(0, last as i64) as usize)
 }
 
 /// The character index at which each row of a galley starts.
@@ -1060,6 +1144,26 @@ pub fn hex_string(b: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hex_keys_move_by_byte_row_screen_and_to_the_ends() {
+        use super::hex_move;
+        use egui::Key;
+        // 100 bytes (last 99), 5 rows in view: a screen is 4 rows.
+        let m = |k, c, i| hex_move(k, c, i, 99, 5);
+        assert_eq!(m(Key::ArrowRight, false, 10), Some(11));
+        assert_eq!(m(Key::ArrowUp, false, 20), Some(4));
+        assert_eq!(m(Key::ArrowUp, false, 3), Some(0));
+        assert_eq!(m(Key::PageDown, false, 3), Some(67));
+        assert_eq!(m(Key::PageDown, false, 50), Some(99));
+        assert_eq!(m(Key::PageUp, false, 70), Some(6));
+        assert_eq!(m(Key::Home, false, 37), Some(32));
+        assert_eq!(m(Key::End, false, 37), Some(47));
+        assert_eq!(m(Key::End, false, 97), Some(99));
+        assert_eq!(m(Key::Home, true, 37), Some(0));
+        assert_eq!(m(Key::End, true, 37), Some(99));
+        assert_eq!(m(Key::A, false, 37), None);
+    }
+
     use super::*;
 
     #[test]

@@ -17,6 +17,7 @@ pub mod fonts;
 pub mod inspector;
 pub mod logo;
 pub mod modules;
+pub mod nav;
 pub mod panes;
 pub mod scope;
 pub mod state;

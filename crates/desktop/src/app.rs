@@ -1740,30 +1740,21 @@ impl App {
                 {
                     self.backend.create_replay(id);
                 }
-                // Up and down move the selection when no text field has focus.
-                if ctx.memory(|m| m.focused().is_none()) {
-                    let step = if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
-                        1
-                    } else if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
-                        -1
-                    } else {
-                        0
-                    };
-                    if step != 0 {
-                        let pos = self
-                            .selected_flow
-                            .and_then(|id| self.history.rows.iter().position(|r| r.id == id));
-                        let next = match pos {
-                            Some(p) => (p as i64 + step).clamp(0, self.history.len() as i64 - 1),
-                            None => 0,
-                        };
-                        if let Some(r) = self.history.row(next as usize).map(|r| r.id) {
-                            self.hist.selection = std::collections::BTreeSet::from([r]);
-                            self.hist.anchor = Some(r);
-                            self.select_flow(r);
-                            self.scroll_to_selected = true;
-                        }
+                // Up, Down, Page Up, Page Down, Home and End move the
+                // selection when no text field has focus.
+                if let Some(nav) = crate::nav::read(ctx) {
+                    let pos = self
+                        .selected_flow
+                        .and_then(|id| self.history.rows.iter().position(|r| r.id == id));
+                    let next = nav.target(pos, self.history.len(), self.hist.page);
+                    if let Some(r) = next.and_then(|n| self.history.row(n)).map(|r| r.id) {
+                        self.hist.selection = std::collections::BTreeSet::from([r]);
+                        self.hist.anchor = Some(r);
+                        self.select_flow(r);
+                        self.scroll_to_selected = true;
                     }
+                }
+                if ctx.memory(|m| m.focused().is_none()) {
                     if pressed(cmd(Key::A)) {
                         self.hist.selection = self.history.rows.iter().map(|r| r.id).collect();
                     }
@@ -2832,6 +2823,7 @@ impl App {
                 set = Some(cur + added as f32 * row_total);
             }
         }
+        self.hist.page = crate::nav::page_rows(ui.available_height(), row_total);
         let mut page_for_reveal = false;
         if self.scroll_to_selected {
             self.scroll_to_selected = false;

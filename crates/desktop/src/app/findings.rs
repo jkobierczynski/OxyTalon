@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use egui::{Color32, Key, RichText};
+use egui::{Color32, RichText};
 use oxytalon_api::pb;
 
 use super::{AMBER, App, BLUE, GREEN, RED};
@@ -57,6 +57,8 @@ pub struct FindingsUi {
     stale: bool,
     last_load: Option<Instant>,
     scroll_to_selected: bool,
+    /// Rows the list showed last frame: what Page Up and Page Down move.
+    page: usize,
 }
 
 impl Default for FindingsUi {
@@ -76,6 +78,7 @@ impl Default for FindingsUi {
             stale: false,
             last_load: None,
             scroll_to_selected: false,
+            page: 20,
         }
     }
 }
@@ -212,16 +215,10 @@ impl App {
         }
     }
 
-    /// Up and down move the selection when no text field has focus.
+    /// Up, Down, Page Up, Page Down, Home and End move the selection when
+    /// no text field has focus.
     pub(super) fn findings_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.memory(|m| m.focused().is_some()) {
-            return;
-        }
-        let step = if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
-            1
-        } else if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
-            -1
-        } else {
+        let Some(nav) = crate::nav::read(ctx) else {
             return;
         };
         let list = &self.findings.list;
@@ -232,9 +229,8 @@ impl App {
             .findings
             .selected
             .and_then(|id| list.iter().position(|f| f.id == id));
-        let next = match pos {
-            Some(p) => (p as i64 + step).clamp(0, list.len() as i64 - 1) as usize,
-            None => 0,
+        let Some(next) = nav.target(pos, list.len(), self.findings.page) else {
+            return;
         };
         let id = list[next].id;
         self.select_finding(id);
@@ -402,7 +398,8 @@ impl App {
     fn findings_list(&mut self, ui: &mut egui::Ui) {
         let mut pick = None;
         let scroll = std::mem::take(&mut self.findings.scroll_to_selected);
-        egui::ScrollArea::vertical()
+        let mut row_h = 0.0f32;
+        let out = egui::ScrollArea::vertical()
             .id_salt("findings-scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -443,6 +440,9 @@ impl App {
                             resp
                         })
                         .inner;
+                    if row_h == 0.0 {
+                        row_h = r.rect.height() + ui.spacing().item_spacing.y;
+                    }
                     if r.clicked() {
                         pick = Some(f.id);
                     }
@@ -451,6 +451,7 @@ impl App {
                     }
                 }
             });
+        self.findings.page = crate::nav::page_rows(out.inner_rect.height(), row_h);
         if let Some(id) = pick {
             self.select_finding(id);
         }
