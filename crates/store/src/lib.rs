@@ -37,8 +37,8 @@ pub mod ws;
 pub use blob::BlobStore;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, Occurrence,
-    Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_EXTENSION, SOURCE_HIGHLIGHT, SOURCE_MINER,
-    SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_TEMPLATE, SOURCE_WORKFLOW,
+    Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_AUTH, SOURCE_EXTENSION, SOURCE_HIGHLIGHT,
+    SOURCE_MINER, SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_TEMPLATE, SOURCE_WORKFLOW,
 };
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,

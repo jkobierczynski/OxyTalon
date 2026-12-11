@@ -143,6 +143,21 @@ async fn the_auth_workbench_from_the_cli() {
                 .contains("evil.test"))
     );
 
+    // The active redirect-URI scan, previewed (sends nothing): exercises the
+    // proto/CLI/convert/handler path of the Send-class job.
+    let (code, out) = run(v(&[
+        "auth",
+        "redirect-scan",
+        "https://as.example/authorize?response_type=code&client_id=abc&redirect_uri=https://app.example/cb&state=xyz",
+        "evil.test",
+        "--dry-run",
+    ]))
+    .await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["kind"], "oauth_redirect");
+    assert_eq!(out["data"]["state"], "preview");
+    assert_eq!(out["data"]["id"], 0);
+
     oxytalon_api::connect(&p)
         .await
         .unwrap()

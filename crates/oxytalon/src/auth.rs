@@ -59,12 +59,48 @@ pub(crate) enum AuthCmd {
     #[command(subcommand)]
     Saml(SamlCmd),
     /// OAuth redirect-URI bypass candidates for a registered URI and a host
-    /// you control. The compute preview; sending them is P6.
+    /// you control. The compute preview; the active scan is `redirect-scan`.
     Redirect {
         /// The redirect URI the client is registered with.
         registered: String,
         /// A host you control, used to build the candidates.
         attacker_host: String,
+    },
+    /// Active redirect-URI scan: send each bypass candidate to the
+    /// authorization endpoint through the scope-checked connector and flag
+    /// the ones the server honours. A Send-class job; findings have source
+    /// `auth`.
+    #[command(name = "redirect-scan")]
+    RedirectScan {
+        /// The captured authorization request URL (endpoint + query,
+        /// including the registered redirect_uri).
+        authorize_url: String,
+        /// A host you control, the marker for the bypass candidates.
+        attacker_host: String,
+        /// The registered redirect_uri to mutate, when the URL carries none.
+        #[arg(long)]
+        redirect_uri: Option<String>,
+        /// Requests per second (0: 10).
+        #[arg(long, default_value_t = 0.0)]
+        rate: f64,
+        /// The most probes to send (0: 200; at most 2000).
+        #[arg(long, default_value_t = 0)]
+        max_requests: u64,
+        /// Per-request timeout in milliseconds (0: 15000).
+        #[arg(long, default_value_t = 0)]
+        timeout_ms: u64,
+        /// Stop after this long in milliseconds (0: no limit).
+        #[arg(long, default_value_t = 0)]
+        max_duration_ms: u64,
+        /// Send under this session profile (name or id).
+        #[arg(long)]
+        session_profile: Option<String>,
+        /// Check and describe the scan without sending anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Return as soon as the job starts, without waiting for it.
+        #[arg(long)]
+        no_wait: bool,
     },
 }
 
@@ -273,8 +309,66 @@ pub(crate) async fn auth(cmd: AuthCmd, c: &mut Client, out: &Output) -> Result<(
             let v = call(c, Op::RedirectMutations, req).await?;
             out.ok(&v, || redirect_text(&v));
         }
+        AuthCmd::RedirectScan {
+            authorize_url,
+            attacker_host,
+            redirect_uri,
+            rate,
+            max_requests,
+            timeout_ms,
+            max_duration_ms,
+            session_profile,
+            dry_run,
+            no_wait,
+        } => {
+            let req = pb::StartOAuthRedirectRequest {
+                authorize_url,
+                redirect_uri,
+                attacker_host,
+                rate_per_s: rate,
+                max_requests,
+                timeout_ms,
+                max_duration_ms,
+                session_profile,
+                dry_run,
+            };
+            let job = c.start_o_auth_redirect(req).await.map_err(st)?.into_inner();
+            if dry_run || no_wait {
+                out.ok(&job, || human_job(&job));
+                return Ok(());
+            }
+            let job = wait_job(c, job.id).await?;
+            out.ok(&job, || {
+                format!(
+                    "{}\n\nread what was found with `oxytalon findings list --source auth`",
+                    human_job(&job)
+                )
+            });
+        }
     }
     Ok(())
+}
+
+/// Poll a job until it leaves a running state.
+async fn wait_job(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
+    loop {
+        let j = c
+            .get_job(pb::GetJobRequest { id })
+            .await
+            .map_err(st)?
+            .into_inner();
+        if !matches!(j.state.as_str(), "queued" | "running" | "paused") {
+            return Ok(j);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+}
+
+fn human_job(j: &pb::Job) -> String {
+    format!(
+        "job {} ({}): {} — {} sent, {} refused, {} errors",
+        j.id, j.kind, j.state, j.sent, j.refused, j.errors
+    )
 }
 
 fn set(req: &mut Value, key: &str, value: Option<String>) {

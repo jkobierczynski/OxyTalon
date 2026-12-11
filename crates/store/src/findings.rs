@@ -94,6 +94,8 @@ pub const SOURCE_EXTENSION: &str = "extension";
 pub const SOURCE_MINER: &str = "miner";
 /// The `source` of findings Highlighter rules raise (rules with `finding`).
 pub const SOURCE_HIGHLIGHT: &str = "highlight";
+/// The `source` of findings the Auth workbench raises (the redirect-URI scan).
+pub const SOURCE_AUTH: &str = "auth";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -518,6 +520,19 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_MINER), raised_by)
+    }
+
+    /// [`Self::record_issues`] for the Auth workbench's redirect-URI scan:
+    /// `source` is [`SOURCE_AUTH`] and each issue's payload is the accepted
+    /// `redirect_uri` candidate (`payloads` is parallel to `issues`).
+    pub fn record_auth_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        payloads: &[Option<String>],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_AUTH), raised_by)
     }
 
     /// [`Self::record_issues`] for Highlighter rules that raise findings:

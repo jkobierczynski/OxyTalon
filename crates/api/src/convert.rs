@@ -1364,11 +1364,11 @@ pub fn finding_filter_from_pb(
             None | Some("") => None,
             Some(
                 s @ ("passive" | "template" | "active" | "access" | "sequencer" | "workflow"
-                | "extension" | "miner" | "highlight"),
+                | "extension" | "miner" | "highlight" | "auth"),
             ) => Some(s.to_string()),
             Some(other) => {
                 return Err(Error::invalid(format!(
-                    "unknown finding source {other:?}; use passive, template, active, access, sequencer, workflow, extension, miner or highlight"
+                    "unknown finding source {other:?}; use passive, template, active, access, sequencer, workflow, extension, miner, highlight or auth"
                 )));
             }
         },
@@ -1661,6 +1661,35 @@ pub fn mine_spec_from_pb(r: pb::StartMineRequest) -> Result<oxytalon_core::mine:
         max_duration_ms: r.max_duration_ms,
         session: session_sel(r.session_profile),
         cache: r.cache,
+    })
+}
+
+pub fn oauth_redirect_spec_from_pb(
+    r: pb::StartOAuthRedirectRequest,
+) -> Result<oxytalon_core::oauth_redirect::OauthRedirectSpec, Error> {
+    let d = oxytalon_core::oauth_redirect::OauthRedirectSpec::default();
+    Ok(oxytalon_core::oauth_redirect::OauthRedirectSpec {
+        authorize_url: r.authorize_url,
+        params: Vec::new(),
+        redirect_uri: r.redirect_uri.filter(|s| !s.trim().is_empty()),
+        attacker_host: r.attacker_host,
+        rate: if r.rate_per_s <= 0.0 {
+            d.rate
+        } else {
+            r.rate_per_s
+        },
+        max_requests: if r.max_requests == 0 {
+            d.max_requests
+        } else {
+            r.max_requests
+        },
+        timeout_ms: if r.timeout_ms == 0 {
+            d.timeout_ms
+        } else {
+            r.timeout_ms
+        },
+        max_duration_ms: r.max_duration_ms,
+        session: session_sel(r.session_profile),
     })
 }
 

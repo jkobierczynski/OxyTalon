@@ -259,6 +259,10 @@ pub enum Action {
     /// approval shows the targets, policy and estimate, and flags when the
     /// policy includes intrusive rules (the agent must opt in to those).
     ActiveScanStart(Box<ActiveSpec>),
+    /// Start an OAuth `redirect_uri` validation scan (the Auth workbench). The
+    /// budget counts its probe count; the approval shows the endpoint, the
+    /// candidate set and the marker host.
+    OAuthRedirectStart(Box<crate::oauth_redirect::OauthRedirectSpec>),
     /// Replay flows under test identities and flag broken access control.
     /// A Send-class action: its cost is one request per flow per identity
     /// (plus the baseline).
@@ -348,6 +352,7 @@ impl Action {
             | Action::FuzzStart(_)
             | Action::RaceStart(_)
             | Action::ActiveScanStart(_)
+            | Action::OAuthRedirectStart(_)
             | Action::CrawlStart(_)
             | Action::DiscoverStart(_)
             | Action::MineStart(_)
@@ -377,6 +382,7 @@ impl Action {
     pub fn module(&self) -> Option<&'static str> {
         Some(match self {
             Action::ActiveScanStart(_) => "scanner.active",
+            Action::OAuthRedirectStart(_) => "auth",
             Action::CrawlStart(_) => "crawl",
             Action::DiscoverStart(_) => "discover",
             Action::MineStart(_) => "discover",
@@ -409,6 +415,7 @@ impl Action {
             Action::FuzzStart(_) => "fuzz.start",
             Action::RaceStart(_) => "race.start",
             Action::ActiveScanStart(_) => "active.start",
+            Action::OAuthRedirectStart(_) => "oauth_redirect.start",
             Action::CrawlStart(_) => "crawl.start",
             Action::DiscoverStart(_) => "discover.start",
             Action::MineStart(_) => "mine.start",
@@ -943,6 +950,12 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::OAuthRedirectStart(spec) => {
+                let planned = self.oauth_redirect_planned(spec)?;
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
             Action::CrawlStart(spec) => {
                 let planned = spec.max_pages.min(crate::crawl::MAX_PAGES) as u64;
                 let extra = snapshot_session(self, &mut spec.session)?
@@ -1117,6 +1130,7 @@ impl Engine {
             Action::FuzzStart(spec) => spec.session.as_ref(),
             Action::RaceStart(spec) => spec.session.as_ref(),
             Action::ActiveScanStart(spec) => spec.session.as_ref(),
+            Action::OAuthRedirectStart(spec) => spec.session.as_ref(),
             Action::CrawlStart(spec) => spec.session.as_ref(),
             Action::DiscoverStart(spec) => spec.session.as_ref(),
             Action::MineStart(spec) => spec.session.as_ref(),
@@ -1375,6 +1389,16 @@ impl Engine {
                 target = Some(preview.target.clone());
                 (
                     preview.message.unwrap_or_else(|| "param mine".into()),
+                    preview.config,
+                )
+            }
+            Action::OAuthRedirectStart(spec) => {
+                let preview = self.preview_oauth_redirect(actor, spec)?;
+                target = Some(preview.target.clone());
+                (
+                    preview
+                        .message
+                        .unwrap_or_else(|| "oauth redirect_uri scan".into()),
                     preview.config,
                 )
             }
@@ -2204,6 +2228,9 @@ impl Engine {
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::MineStart(spec) => self
                 .start_mine(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::OAuthRedirectStart(spec) => self
+                .start_oauth_redirect(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::SequencerCapture(spec) => self
                 .start_capture(&a, *spec)
