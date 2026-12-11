@@ -643,6 +643,15 @@ impl App {
                 self.open_mine_subtree(&n.host, &n.path);
                 ui.close();
             }
+            if self.modules.has_action("auth.send_node")
+                && ui
+                    .button("Auth workbench…")
+                    .on_hover_text("Prefill a redirect-URI scan with this URL")
+                    .clicked()
+            {
+                self.open_auth_url(node_url(n));
+                ui.close();
+            }
             if ui.button("Crawl from here…").clicked() {
                 self.crawl_from(node_url(n));
                 ui.close();
@@ -825,6 +834,15 @@ impl App {
                         n.path = path.clone();
                         n
                     });
+                if self.modules.has_action("auth.send_node")
+                    && ui
+                        .button("Auth workbench…")
+                        .on_hover_text("Prefill a redirect-URI scan with this URL")
+                        .clicked()
+                    && let Some(n) = node.clone()
+                {
+                    self.open_auth_url(node_url(&n));
+                }
                 if let Some(n) = node
                     && ui
                         .button("Crawl from here…")

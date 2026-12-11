@@ -21,6 +21,7 @@ mod access;
 mod active;
 mod agent;
 mod appearance;
+mod auth;
 mod collaborator;
 mod compare;
 mod crawl;
@@ -85,6 +86,8 @@ pub enum View {
     AttackSurface,
     /// Highlight rules and the values they extracted.
     Highlighter,
+    /// The Auth workbench: JWT, OAuth2/OIDC, PKCE, SAML and redirect-URI.
+    Auth,
     /// An extension's tool view (which one: `ExtViews::current`).
     Extension,
 }
@@ -114,6 +117,7 @@ impl View {
             "workflows" | "workflow" => View::Workflows,
             "attack-surface" | "attack_surface" => View::AttackSurface,
             "highlighter" | "highlight" => View::Highlighter,
+            "auth" => View::Auth,
             _ => return None,
         })
     }
@@ -533,6 +537,7 @@ pub struct App {
     org: organizer::OrganizerUi,
     highlight: highlighter::HighlightUi,
     network: network::NetworkUi,
+    auth: auth::AuthUi,
 }
 
 impl App {
@@ -657,6 +662,7 @@ impl App {
             network: network::NetworkUi::default(),
             org: organizer::OrganizerUi::default(),
             highlight: highlighter::HighlightUi::default(),
+            auth: auth::AuthUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -1246,6 +1252,8 @@ impl App {
             | Reply::OastInteractions(..)) => self.collab_reply(r),
             r @ (Reply::LogPage(..) | Reply::LogTrace(..)) => self.logger_reply(r),
             Reply::Workflow(r) => self.workflows_reply(r),
+            r @ (Reply::Auth(..) | Reply::AuthRedirectScan(_)) => self.auth_reply(r),
+            Reply::Flow(FlowPurpose::Auth, f) => self.auth_from_flow(*f),
             Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
             Reply::Network(s) => self.network_reply(s),
             Reply::Extensions(l) => {
@@ -1334,6 +1342,9 @@ impl App {
             return;
         }
         if self.mine_error(op, &err) {
+            return;
+        }
+        if self.auth_error(op, &err) {
             return;
         }
         if self.fuzzer_error(op, &err) {
@@ -1769,6 +1780,7 @@ impl App {
             | View::Workflows
             | View::AttackSurface
             | View::Highlighter
+            | View::Auth
             | View::Extension => {}
         }
     }
@@ -2527,6 +2539,17 @@ impl App {
                 {
                     self.open_mine_flow(id);
                 }
+                if self.modules.has_action("auth.send_to")
+                    && ui
+                        .button("Auth workbench…")
+                        .on_hover_text(
+                            "Send this request to the Auth workbench, prefilled for a \
+                             redirect-URI scan and OAuth/OIDC analysis",
+                        )
+                        .clicked()
+                {
+                    self.open_auth_flow(id);
+                }
                 if ui
                     .button("Access check…")
                     .on_hover_text(
@@ -2922,6 +2945,18 @@ impl App {
                         && ui.button(format!("Mine params #{id}…")).clicked()
                     {
                         self.open_mine_flow(id);
+                        ui.close();
+                    }
+                    if self.modules.has_action("auth.send_to")
+                        && ui
+                            .button(format!("Send #{id} to Auth workbench"))
+                            .on_hover_text(
+                                "Prefill the Auth workbench for a redirect-URI scan and \
+                                 OAuth/OIDC analysis",
+                            )
+                            .clicked()
+                    {
+                        self.open_auth_flow(id);
                         ui.close();
                     }
                     if ui
@@ -4681,6 +4716,7 @@ impl App {
             View::Workflows => self.workflows_view(ui),
             View::AttackSurface => self.attack_surface_view(ui),
             View::Highlighter => self.highlighter_view(ui),
+            View::Auth => self.auth_view(ui),
             View::Extension => self.ext_tool_view(ui),
         }
     }

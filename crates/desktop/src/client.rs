@@ -266,6 +266,22 @@ pub enum FlowPurpose {
     ReplayResponse,
     /// The flow of a fuzz or race result.
     JobResult,
+    /// A flow sent to the Auth workbench (prefill the redirect scan).
+    Auth,
+}
+
+/// Which Auth workbench compute a [`Reply::Auth`] answers, so the view can
+/// file the JSON under the right tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthKind {
+    InspectToken,
+    MintToken,
+    Oauth,
+    Pkce,
+    SamlInspect,
+    SamlVerify,
+    SamlReplay,
+    Redirect,
 }
 
 /// What to put on the clipboard for flows (`Backend::flow_copy`).
@@ -766,6 +782,11 @@ pub enum Reply {
     ExtFindingViews(i64, Vec<pb::FlowExtensionView>),
     /// A workflow call's JSON reply (Workflows view).
     Workflow(WorkflowReply),
+    /// An Auth workbench compute's JSON reply, for the tab that asked.
+    Auth(AuthKind, Box<serde_json::Value>),
+    /// The redirect-URI scan's plan (dry run, state "preview") or the
+    /// started `oauth_redirect` job.
+    AuthRedirectScan(Box<pb::Job>),
     /// Organizer items (request number, OrganizerItem list as JSON).
     OrgList(u64, Vec<serde_json::Value>),
     /// Organizer collections, tags and linked values (OrganizerOverview).
@@ -2735,6 +2756,78 @@ impl Backend {
             Ok(Reply::Workflow(WorkflowReply::Hooks(json_list(json_of(
                 r, "hooks",
             )?))))
+        });
+    }
+
+    /// Inspect a JWT (`req` is an `InspectTokenReq` as JSON).
+    pub fn auth_inspect_token(&self, req: serde_json::Value) {
+        self.auth_json("AuthInspectToken", AuthKind::InspectToken, req);
+    }
+
+    /// Mint a manipulated JWT (`MintTokenReq` as JSON).
+    pub fn auth_mint_token(&self, req: serde_json::Value) {
+        self.auth_json("AuthMintToken", AuthKind::MintToken, req);
+    }
+
+    /// Analyse an OAuth/OIDC flow (`AnalyzeOAuthReq` as JSON).
+    pub fn auth_analyze_oauth(&self, req: serde_json::Value) {
+        self.auth_json("AuthAnalyzeOAuth", AuthKind::Oauth, req);
+    }
+
+    /// Compute and check a PKCE challenge (`CheckPkceReq` as JSON).
+    pub fn auth_check_pkce(&self, req: serde_json::Value) {
+        self.auth_json("AuthCheckPkce", AuthKind::Pkce, req);
+    }
+
+    /// Statically inspect a SAML message (`SamlMessageReq` as JSON).
+    pub fn auth_inspect_saml(&self, req: serde_json::Value) {
+        self.auth_json("AuthInspectSaml", AuthKind::SamlInspect, req);
+    }
+
+    /// Verify the signatures in a SAML message (`SamlMessageReq` as JSON).
+    pub fn auth_verify_saml(&self, req: serde_json::Value) {
+        self.auth_json("AuthVerifySaml", AuthKind::SamlVerify, req);
+    }
+
+    /// Build XML Signature Wrapping replay templates (`SamlMessageReq` as JSON).
+    pub fn auth_saml_replay(&self, req: serde_json::Value) {
+        self.auth_json("AuthSamlReplay", AuthKind::SamlReplay, req);
+    }
+
+    /// Preview the redirect-URI bypass candidates (`RedirectMutationsReq`).
+    pub fn auth_redirect_mutations(&self, req: serde_json::Value) {
+        self.auth_json("AuthRedirectMutations", AuthKind::Redirect, req);
+    }
+
+    /// One of the eight Auth workbench read/compute RPCs: forward the JSON
+    /// request and tag the JSON reply with its tab.
+    fn auth_json(&self, op: &'static str, kind: AuthKind, req: serde_json::Value) {
+        self.call(op, move |mut c| async move {
+            let r = pb::AuthJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match kind {
+                AuthKind::InspectToken => c.auth_inspect_token(r).await,
+                AuthKind::MintToken => c.auth_mint_token(r).await,
+                AuthKind::Oauth => c.auth_analyze_o_auth(r).await,
+                AuthKind::Pkce => c.auth_check_pkce(r).await,
+                AuthKind::SamlInspect => c.auth_inspect_saml(r).await,
+                AuthKind::SamlVerify => c.auth_verify_saml(r).await,
+                AuthKind::SamlReplay => c.auth_saml_replay(r).await,
+                AuthKind::Redirect => c.auth_redirect_mutations(r).await,
+            }?;
+            Ok(Reply::Auth(
+                kind,
+                Box::new(json_of(reply.into_inner(), op)?),
+            ))
+        });
+    }
+
+    /// Start (or, with `dry_run`, preview) the active redirect-URI scan.
+    pub fn oauth_redirect_scan(&self, req: pb::StartOAuthRedirectRequest) {
+        self.call("StartOAuthRedirect", move |mut c| async move {
+            let job = c.start_o_auth_redirect(req).await?.into_inner();
+            Ok(Reply::AuthRedirectScan(Box::new(job)))
         });
     }
 
