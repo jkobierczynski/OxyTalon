@@ -10,6 +10,7 @@ use egui::text::{CCursor, CCursorRange, CharIndex, LayoutJob};
 use egui::{Align2, Color32, FontId, Key, Rect, Sense, Stroke, TextFormat, Vec2};
 
 use crate::bytes::{self, ByteBuffer};
+use crate::find::{self, Search};
 
 pub const MARKER: Color32 = Color32::from_rgb(255, 150, 60);
 /// Fuzzer insertion-point markers (`§`).
@@ -66,6 +67,38 @@ fn hex_line_h() -> f32 {
 /// Text font size; also used by the hex pane.
 const FONT: f32 = 13.0;
 
+/// Matches of a search in the editor's bytes.
+const HIT: Color32 = Color32::from_rgba_premultiplied(110, 92, 0, 110);
+/// The current match's outline.
+const HIT_CURRENT: Color32 = Color32::from_rgb(255, 190, 40);
+
+/// The editor's Find bar: a search, its hits in the bytes and the one
+/// selected. Hits are byte ranges, which are also character ranges of the
+/// text pane (one character per byte).
+#[derive(Default)]
+pub struct FindBar {
+    pub open: bool,
+    pub search: Search,
+    hits: Vec<Range<usize>>,
+    current: Option<usize>,
+    error: Option<String>,
+    /// The search and the editor generation the hits are for.
+    computed: Option<(Search, u64)>,
+    /// Go to the first hit once the hits are computed (new bytes or search).
+    jump: bool,
+    /// Bring the current hit into view on the next frame.
+    scroll: bool,
+    /// Focus the search field on the next frame.
+    focus: bool,
+}
+
+impl FindBar {
+    /// The number of hits and which one is current (from 0).
+    pub fn status(&self) -> (usize, Option<usize>) {
+        (self.hits.len(), self.current)
+    }
+}
+
 /// Which panes a [`ByteEditor`] shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Panes {
@@ -104,6 +137,26 @@ pub struct ByteEditor {
     /// The selection (or everything) and its range, when that button was
     /// pressed.
     to_decoder: Option<(Vec<u8>, Range<usize>)>,
+    /// Find in the bytes: a search bar under the panes (Ctrl+F focuses it).
+    pub find: FindBar,
+    /// Changes whenever the bytes may have changed (for the Find bar).
+    generation: u64,
+    /// One of the editor's widgets (text, hex, Find field) had focus last
+    /// frame: Ctrl+F opens this editor's Find bar.
+    had_focus: bool,
+    focused: bool,
+}
+
+/// Where an editor notes the frame in which one of its widgets had focus.
+fn focus_key() -> egui::Id {
+    egui::Id::unique("oxytalon-editor-focus")
+}
+
+/// Whether an editor had keyboard focus in the previous frame, so Ctrl+F
+/// belongs to its Find bar rather than to the app's filter shortcut.
+pub fn editor_has_focus(ctx: &egui::Context) -> bool {
+    let last: Option<u64> = ctx.data(|d| d.get_temp(focus_key()));
+    last.is_some_and(|f| f + 1 >= ctx.cumulative_frame_nr())
 }
 
 impl ByteEditor {
@@ -123,6 +176,13 @@ impl ByteEditor {
             section_signs: false,
             decoder_button: false,
             to_decoder: None,
+            find: FindBar {
+                open: true,
+                ..FindBar::default()
+            },
+            generation: 0,
+            had_focus: false,
+            focused: false,
         }
     }
 
@@ -144,6 +204,7 @@ impl ByteEditor {
             return false;
         }
         self.buf.splice(range.clone(), with);
+        self.generation += 1;
         self.sel = range.start..range.start + with.len();
         self.push_cursor = true;
         true
@@ -162,6 +223,23 @@ impl ByteEditor {
         self.sel = 0..0;
         self.push_cursor = true;
         self.low_nibble = false;
+        self.generation += 1;
+        // New bytes: show the first hit of an open search.
+        self.find.jump = true;
+    }
+
+    /// Open the Find bar on `search` (History's match bar hands its search
+    /// to the flow viewer this way); the first hit is selected. An empty
+    /// search leaves the bar as it is.
+    pub fn set_search(&mut self, search: &Search) {
+        if search.is_empty() {
+            return;
+        }
+        if self.find.search != *search || !self.find.open {
+            self.find.search = search.clone();
+            self.find.open = true;
+            self.find.jump = true;
+        }
     }
 
     /// The current bytes become the "unmodified" reference (after a save).
@@ -196,6 +274,7 @@ impl ByteEditor {
         let (a, b) = (self.sel.start.min(n), self.sel.end.min(n));
         self.buf.splice(b..b, end);
         self.buf.splice(a..a, start);
+        self.generation += 1;
         self.sel = a + start.len()..b + start.len();
         self.push_cursor = true;
         true
@@ -209,6 +288,7 @@ impl ByteEditor {
         let (out, removed) = remove_all(self.buf.bytes(), marker);
         if removed > 0 {
             self.buf = ByteBuffer::new(out);
+            self.generation += 1;
             self.sel = 0..0;
             self.push_cursor = true;
         }
@@ -223,6 +303,27 @@ impl ByteEditor {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
+        self.had_focus = std::mem::take(&mut self.focused);
+        if self.had_focus
+            && ui.input_mut(|i| {
+                i.consume_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND,
+                    Key::F,
+                ))
+            })
+        {
+            self.find.open = true;
+            self.find.focus = true;
+        }
+        let changed = self.show_inner(ui);
+        if self.focused {
+            let frame = ui.ctx().cumulative_frame_nr();
+            ui.ctx().data_mut(|d| d.insert_temp(focus_key(), frame));
+        }
+        changed
+    }
+
+    fn show_inner(&mut self, ui: &mut egui::Ui) -> bool {
         let before = self.buf.len();
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -290,33 +391,199 @@ impl ByteEditor {
                 }
             });
         });
-        let full = ui.available_size();
+        self.refresh_hits();
+        // The panes take the space left above the Find bar, which sits at
+        // the bottom like a find bar in a browser or Burp's message editor.
+        let bar_h = if self.find.open {
+            ui.spacing().interact_size.y + ui.spacing().item_spacing.y * 2.0 + 4.0
+        } else {
+            0.0
+        };
+        let avail = ui.available_size();
+        let full = Vec2::new(avail.x, (avail.y - bar_h).max(crate::panes::z(40.0)));
         let cw = ui.fonts_mut(|f| f.glyph_width(&crate::fonts::editor(FONT), '0'));
-        match self.panes {
-            Panes::Text => {
-                changed |= self.text_pane(ui);
-                return changed || before != self.buf.len();
+        ui.allocate_ui(full, |ui| {
+            ui.set_min_size(full);
+            match self.panes {
+                Panes::Text => changed |= self.text_pane(ui),
+                Panes::Hex => changed |= self.hex_pane(ui, cw),
+                Panes::Both => {
+                    // The hex pane gets its natural width when it can; it
+                    // scrolls sideways when the text pane would get less than
+                    // 40% of the space.
+                    let hex_w = (cw * 77.0 + 16.0).min(full.x * 0.6);
+                    ui.horizontal_top(|ui| {
+                        ui.set_height(full.y);
+                        ui.allocate_ui(Vec2::new(full.x - hex_w - 12.0, full.y), |ui| {
+                            changed |= self.text_pane(ui);
+                        });
+                        ui.separator();
+                        ui.allocate_ui(Vec2::new(ui.available_width(), full.y), |ui| {
+                            changed |= self.hex_pane(ui, cw);
+                        });
+                    });
+                }
             }
-            Panes::Hex => {
-                changed |= self.hex_pane(ui, cw);
-                return changed || before != self.buf.len();
-            }
-            Panes::Both => {}
+        });
+        self.find.scroll = false;
+        if self.find.open {
+            self.find_row(ui);
         }
-        // The hex pane gets its natural width when it can; it scrolls sideways
-        // when the text pane would get less than 40% of the space.
-        let hex_w = (cw * 77.0 + 16.0).min(full.x * 0.6);
-        ui.horizontal_top(|ui| {
-            ui.set_height(full.y);
-            ui.allocate_ui(Vec2::new(full.x - hex_w - 12.0, full.y), |ui| {
-                changed |= self.text_pane(ui);
-            });
-            ui.separator();
-            ui.allocate_ui(Vec2::new(ui.available_width(), full.y), |ui| {
-                changed |= self.hex_pane(ui, cw);
+        let changed = changed || before != self.buf.len();
+        if changed {
+            self.generation += 1;
+        }
+        changed
+    }
+
+    /// The Find bar: the search field (Enter: next, Shift+Enter: previous),
+    /// Regex and Case, previous/next, and how many hits.
+    fn find_row(&mut self, ui: &mut egui::Ui) {
+        let mut step: Option<bool> = None;
+        ui.horizontal(|ui| {
+            // Options behind a gear, as in Burp's message editor.
+            let mut options_changed = false;
+            ui.menu_button("⚙", |ui| {
+                options_changed |= ui
+                    .checkbox(&mut self.find.search.case, "Case sensitive")
+                    .changed();
+                options_changed |= ui
+                    .checkbox(&mut self.find.search.regex, "Regex")
+                    .on_hover_text("A regular expression (Rust regex syntax), matched on the bytes")
+                    .changed();
+            })
+            .response
+            .on_hover_text("Search options: case sensitive, regex");
+            if options_changed {
+                self.find.jump = true;
+            }
+            let any = !self.find.hits.is_empty();
+            if ui
+                .add_enabled(any, egui::Button::new("◀"))
+                .on_hover_text("Previous match (Shift+Enter)")
+                .clicked()
+            {
+                step = Some(false);
+            }
+            if ui
+                .add_enabled(any, egui::Button::new("▶"))
+                .on_hover_text("Next match (Enter)")
+                .clicked()
+            {
+                step = Some(true);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (n, cur) = self.find.status();
+                if let Some(e) = &self.find.error {
+                    ui.label(
+                        egui::RichText::new(e)
+                            .small()
+                            .color(Color32::from_rgb(230, 90, 80)),
+                    );
+                } else {
+                    let more = if n >= find::MAX_HITS { "+" } else { "" };
+                    let text = match cur {
+                        Some(c) if n > 0 => format!("{} of {n}{more}", c + 1),
+                        _ => format!("{n}{more} highlights"),
+                    };
+                    ui.label(egui::RichText::new(text).small());
+                }
+                let mut hint = String::from("Search");
+                if self.find.search.regex {
+                    hint.push_str(" (regex)");
+                }
+                if self.find.search.case {
+                    hint.push_str(" (case)");
+                }
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.find.search.text)
+                        .id_salt(("find", self.salt))
+                        .hint_text(hint)
+                        .desired_width(ui.available_width())
+                        .font(crate::fonts::code(13.0)),
+                );
+                if self.find.focus {
+                    r.request_focus();
+                    self.find.focus = false;
+                }
+                self.focused |= r.has_focus();
+                if r.changed() {
+                    self.find.jump = true;
+                }
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    step = Some(!ui.input(|i| i.modifiers.shift));
+                    r.request_focus();
+                }
+                if r.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                    self.find.search.text.clear();
+                    self.find.jump = true;
+                }
             });
         });
-        changed || before != self.buf.len()
+        if let Some(forward) = step {
+            self.refresh_hits();
+            self.step_hit(forward);
+        }
+        if step.is_some() || self.find.jump || self.find.focus {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Compute the hits again when the search or the bytes changed; jump to
+    /// the first one when asked to.
+    fn refresh_hits(&mut self) {
+        if !self.find.open {
+            if !self.find.hits.is_empty() {
+                self.find.hits.clear();
+                self.find.current = None;
+                self.find.computed = None;
+            }
+            return;
+        }
+        let key = (self.find.search.clone(), self.generation);
+        if self.find.computed.as_ref() != Some(&key) {
+            match find::hits(self.buf.bytes(), &self.find.search) {
+                Ok(h) => {
+                    self.find.hits = h;
+                    self.find.error = None;
+                }
+                Err(e) => {
+                    self.find.hits.clear();
+                    self.find.error = Some(e);
+                }
+            }
+            // Keep the current hit where it was when the bytes were edited.
+            self.find.current = self
+                .find
+                .current
+                .filter(|&c| c < self.find.hits.len() && !self.find.jump);
+            self.find.computed = Some(key);
+        }
+        if self.find.jump {
+            self.find.jump = false;
+            self.find.current = None;
+            if !self.find.hits.is_empty() {
+                self.step_hit(true);
+            }
+        }
+    }
+
+    /// Select the next (or previous) hit, wrapping around, and scroll to it.
+    fn step_hit(&mut self, forward: bool) {
+        let n = self.find.hits.len();
+        if n == 0 {
+            return;
+        }
+        let next = match (self.find.current, forward) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(c), true) => (c + 1) % n,
+            (Some(c), false) => (c + n - 1) % n,
+        };
+        self.find.current = Some(next);
+        self.sel = self.find.hits[next].clone();
+        self.push_cursor = true;
+        self.find.scroll = true;
     }
 
     fn selected_bytes(&self) -> &[u8] {
@@ -423,6 +690,34 @@ impl ByteEditor {
                         }
                     }
                 }
+                // Find: every hit in view, the current one outlined, and
+                // scroll to it when it was just chosen.
+                if !self.find.hits.is_empty() {
+                    let starts = row_starts(&out.galley);
+                    let clip = ui.clip_rect();
+                    let origin = out.galley_pos.to_vec2();
+                    for (k, h) in self.find.hits.iter().enumerate() {
+                        let current = self.find.current == Some(k);
+                        for r in range_rects(&out.galley, &starts, h.clone()) {
+                            let r = r.translate(origin);
+                            if current && self.find.scroll {
+                                ui.scroll_to_rect(r, Some(egui::Align::Center));
+                            }
+                            if !r.intersects(clip) {
+                                continue;
+                            }
+                            painter.rect_filled(r, 0.0, HIT);
+                            if current {
+                                painter.rect_stroke(
+                                    r,
+                                    0.0,
+                                    Stroke::new(1.5, HIT_CURRENT),
+                                    egui::StrokeKind::Outside,
+                                );
+                            }
+                        }
+                    }
+                }
                 // Mark every LF so bare LF and CRLF are both visible.
                 let lf = MARKER.gamma_multiply(0.6);
                 for row in &out.galley.rows {
@@ -437,6 +732,7 @@ impl ByteEditor {
                         );
                     }
                 }
+                self.focused |= out.response.has_focus();
                 if !read_only && out.response.changed() {
                     let cursor = out.cursor_range.map_or(0, |r| r.primary.index.0);
                     let at = self.buf.apply_edit(&edit_text, cursor, self.enter_crlf);
@@ -495,132 +791,147 @@ impl ByteEditor {
         // The rows are one block with no gaps: `show_rows` must not count item spacing.
         let spacing = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::both()
+        let mut area = egui::ScrollArea::both()
             .id_salt(("hex-scroll", self.salt))
-            .auto_shrink(false)
-            .show_rows(ui, hex_line_h(), rows, |ui, range| {
-                let width = cw * 77.0;
-                let (rect, resp) = ui.allocate_exact_size(
-                    Vec2::new(width, hex_line_h() * range.len() as f32),
-                    Sense::click_and_drag(),
-                );
-                if resp.clicked() || resp.drag_started() {
-                    resp.request_focus();
-                }
-                let len = self.buf.len();
-                // Byte under the pointer: hex column or ASCII column.
-                let hit = |pos: egui::Pos2| {
-                    let row = range.start + ((pos.y - rect.top()) / hex_line_h()).max(0.0) as usize;
-                    let col = (pos.x - rect.left()) / cw;
-                    let i = if col >= 60.0 {
-                        ((col - 60.0) as usize).min(15)
-                    } else {
-                        ((col - 10.0).max(0.0) / 3.0) as usize
-                    };
-                    (row * 16 + i.min(15)).min(len.saturating_sub(1))
+            .auto_shrink(false);
+        if self.find.scroll
+            && let Some(h) = self.find.current.and_then(|c| self.find.hits.get(c))
+        {
+            let row = (h.start / 16) as f32;
+            let above = (ui.available_height() / 2.0 - hex_line_h()).max(0.0);
+            area = area.vertical_scroll_offset((row * hex_line_h() - above).max(0.0));
+        }
+        area.show_rows(ui, hex_line_h(), rows, |ui, range| {
+            let width = cw * 77.0;
+            let (rect, resp) = ui.allocate_exact_size(
+                Vec2::new(width, hex_line_h() * range.len() as f32),
+                Sense::click_and_drag(),
+            );
+            if resp.clicked() || resp.drag_started() {
+                resp.request_focus();
+            }
+            let len = self.buf.len();
+            // Byte under the pointer: hex column or ASCII column.
+            let hit = |pos: egui::Pos2| {
+                let row = range.start + ((pos.y - rect.top()) / hex_line_h()).max(0.0) as usize;
+                let col = (pos.x - rect.left()) / cw;
+                let i = if col >= 60.0 {
+                    ((col - 60.0) as usize).min(15)
+                } else {
+                    ((col - 10.0).max(0.0) / 3.0) as usize
                 };
-                if let Some(pos) = resp.interact_pointer_pos() {
-                    let i = hit(pos);
-                    if resp.drag_started() || resp.clicked() {
-                        // Drags are reported after a threshold: anchor where the press began.
-                        self.hex_anchor = ui.input(|inp| inp.pointer.press_origin()).map_or(i, hit);
-                        self.low_nibble = false;
-                    }
-                    let a = self.hex_anchor;
-                    let sel = if resp.dragged() || resp.drag_stopped() {
-                        a.min(i)..a.max(i) + 1
-                    } else {
-                        i..i
-                    };
-                    if sel != self.sel {
-                        self.sel = sel;
-                        self.push_cursor = true;
-                    }
+                (row * 16 + i.min(15)).min(len.saturating_sub(1))
+            };
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let i = hit(pos);
+                if resp.drag_started() || resp.clicked() {
+                    // Drags are reported after a threshold: anchor where the press began.
+                    self.hex_anchor = ui.input(|inp| inp.pointer.press_origin()).map_or(i, hit);
+                    self.low_nibble = false;
                 }
-                if resp.has_focus() {
-                    ui.memory_mut(|m| {
-                        m.set_focus_lock_filter(
-                            resp.id,
-                            egui::EventFilter {
-                                horizontal_arrows: true,
-                                vertical_arrows: true,
-                                ..Default::default()
-                            },
-                        )
-                    });
-                    changed |= self.hex_keys(ui);
+                let a = self.hex_anchor;
+                let sel = if resp.dragged() || resp.drag_stopped() {
+                    a.min(i)..a.max(i) + 1
+                } else {
+                    i..i
+                };
+                if sel != self.sel {
+                    self.sel = sel;
+                    self.push_cursor = true;
                 }
-                let painter = ui.painter_at(rect);
-                let text_color = ui.visuals().text_color();
-                let weak = ui.visuals().weak_text_color();
-                let sel_bg = ui.visuals().selection.bg_fill;
-                let data = self.buf.bytes();
-                for (k, row) in range.clone().enumerate() {
-                    let y = rect.top() + k as f32 * hex_line_h();
-                    painter.text(
-                        egui::pos2(rect.left(), y),
-                        Align2::LEFT_TOP,
-                        format!("{:08x}", row * 16),
-                        font.clone(),
-                        weak,
-                    );
-                    for j in 0..16 {
-                        let i = row * 16 + j;
-                        let Some(&b) = data.get(i) else { break };
-                        let hx = rect.left() + cw * (10.0 + 3.0 * j as f32);
-                        let ax = rect.left() + cw * (60.0 + j as f32);
-                        let in_sel =
-                            self.sel.contains(&i) || (self.sel.is_empty() && self.sel.start == i);
-                        if in_sel {
-                            let w = if self.sel.is_empty() { 1.0 } else { 2.0 };
-                            let hx = if self.sel.is_empty() && self.low_nibble {
-                                hx + cw
-                            } else {
-                                hx
-                            };
+            }
+            if resp.has_focus() {
+                self.focused = true;
+                ui.memory_mut(|m| {
+                    m.set_focus_lock_filter(
+                        resp.id,
+                        egui::EventFilter {
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            ..Default::default()
+                        },
+                    )
+                });
+                changed |= self.hex_keys(ui);
+            }
+            let painter = ui.painter_at(rect);
+            let text_color = ui.visuals().text_color();
+            let weak = ui.visuals().weak_text_color();
+            let sel_bg = ui.visuals().selection.bg_fill;
+            let data = self.buf.bytes();
+            for (k, row) in range.clone().enumerate() {
+                let y = rect.top() + k as f32 * hex_line_h();
+                painter.text(
+                    egui::pos2(rect.left(), y),
+                    Align2::LEFT_TOP,
+                    format!("{:08x}", row * 16),
+                    font.clone(),
+                    weak,
+                );
+                for j in 0..16 {
+                    let i = row * 16 + j;
+                    let Some(&b) = data.get(i) else { break };
+                    let hx = rect.left() + cw * (10.0 + 3.0 * j as f32);
+                    let ax = rect.left() + cw * (60.0 + j as f32);
+                    if hit_at(&self.find.hits, i) {
+                        for x in [hx, ax] {
+                            let w = if x == hx { cw * 2.0 } else { cw };
                             painter.rect_filled(
-                                Rect::from_min_size(
-                                    egui::pos2(hx, y),
-                                    Vec2::new(cw * w, hex_line_h()),
-                                ),
+                                Rect::from_min_size(egui::pos2(x, y), Vec2::new(w, hex_line_h())),
                                 0.0,
-                                sel_bg,
-                            );
-                            painter.rect_filled(
-                                Rect::from_min_size(egui::pos2(ax, y), Vec2::new(cw, hex_line_h())),
-                                0.0,
-                                sel_bg,
+                                HIT,
                             );
                         }
-                        let c = bytes::byte_to_char(b);
-                        let special = bytes::is_marker(c) || b == b'\n';
-                        let color = if special { MARKER } else { text_color };
-                        painter.text(
-                            egui::pos2(hx, y),
-                            Align2::LEFT_TOP,
-                            format!("{b:02x}"),
-                            font.clone(),
-                            color,
+                    }
+                    let in_sel =
+                        self.sel.contains(&i) || (self.sel.is_empty() && self.sel.start == i);
+                    if in_sel {
+                        let w = if self.sel.is_empty() { 1.0 } else { 2.0 };
+                        let hx = if self.sel.is_empty() && self.low_nibble {
+                            hx + cw
+                        } else {
+                            hx
+                        };
+                        painter.rect_filled(
+                            Rect::from_min_size(egui::pos2(hx, y), Vec2::new(cw * w, hex_line_h())),
+                            0.0,
+                            sel_bg,
                         );
-                        let shown = if (0x20..0x7f).contains(&b) { c } else { '.' };
-                        painter.text(
-                            egui::pos2(ax, y),
-                            Align2::LEFT_TOP,
-                            shown,
-                            font.clone(),
-                            color,
+                        painter.rect_filled(
+                            Rect::from_min_size(egui::pos2(ax, y), Vec2::new(cw, hex_line_h())),
+                            0.0,
+                            sel_bg,
                         );
                     }
-                }
-                if resp.has_focus() {
-                    painter.rect_stroke(
-                        rect,
-                        0.0,
-                        Stroke::new(1.0, sel_bg),
-                        egui::StrokeKind::Inside,
+                    let c = bytes::byte_to_char(b);
+                    let special = bytes::is_marker(c) || b == b'\n';
+                    let color = if special { MARKER } else { text_color };
+                    painter.text(
+                        egui::pos2(hx, y),
+                        Align2::LEFT_TOP,
+                        format!("{b:02x}"),
+                        font.clone(),
+                        color,
+                    );
+                    let shown = if (0x20..0x7f).contains(&b) { c } else { '.' };
+                    painter.text(
+                        egui::pos2(ax, y),
+                        Align2::LEFT_TOP,
+                        shown,
+                        font.clone(),
+                        color,
                     );
                 }
-            });
+            }
+            if resp.has_focus() {
+                painter.rect_stroke(
+                    rect,
+                    0.0,
+                    Stroke::new(1.0, sel_bg),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        });
         ui.spacing_mut().item_spacing.y = spacing;
         changed
     }
@@ -673,6 +984,51 @@ impl ByteEditor {
         }
         changed
     }
+}
+
+/// The character index at which each row of a galley starts.
+fn row_starts(galley: &egui::Galley) -> Vec<usize> {
+    let mut out = Vec::with_capacity(galley.rows.len());
+    let mut at = 0;
+    for row in &galley.rows {
+        out.push(at);
+        at += row.char_count_including_newline().0;
+    }
+    out
+}
+
+/// The rectangles (in galley coordinates) that cover the characters of
+/// `r`, one per row it spans. `starts` is [`row_starts`].
+fn range_rects(galley: &egui::Galley, starts: &[usize], r: Range<usize>) -> Vec<Rect> {
+    let mut out = Vec::new();
+    let first = starts.partition_point(|&s| s <= r.start).saturating_sub(1);
+    for (row, &row_start) in galley.rows.iter().zip(starts).skip(first) {
+        if row_start >= r.end {
+            break;
+        }
+        let n = row.char_count_including_newline().0;
+        let (a, b) = (r.start.max(row_start), r.end.min(row_start + n));
+        if a >= b {
+            continue;
+        }
+        let x0 = row.x_offset(CharIndex(a - row_start));
+        let x1 = if b - row_start > row.glyphs.len() {
+            row.size.x + 6.0
+        } else {
+            row.x_offset(CharIndex(b - row_start))
+        };
+        out.push(Rect::from_min_max(
+            egui::pos2(row.pos.x + x0, row.min_y()),
+            egui::pos2(row.pos.x + x1.max(x0 + 2.0), row.max_y()),
+        ));
+    }
+    out
+}
+
+/// Whether byte `i` is inside one of the (sorted) hits.
+fn hit_at(hits: &[Range<usize>], i: usize) -> bool {
+    let k = hits.partition_point(|h| h.end <= i);
+    hits.get(k).is_some_and(|h| h.contains(&i))
 }
 
 /// `b` without any `marker`, and how many were removed.
@@ -740,6 +1096,36 @@ mod tests {
                 .iter()
                 .all(|(k, _)| *k != Run::Sign)
         );
+    }
+
+    #[test]
+    fn find_selects_hits_in_order_and_follows_new_bytes() {
+        let mut e = ByteEditor::new("t", true);
+        e.set(b"Token: a\r\n\r\ntoken=b&TOKEN=c".to_vec());
+        e.set_search(&Search {
+            text: "token".into(),
+            ..Default::default()
+        });
+        e.refresh_hits();
+        assert_eq!(e.find.status(), (3, Some(0)));
+        assert_eq!(e.selection(), 0..5);
+        e.step_hit(true);
+        assert_eq!(e.selection(), 12..17);
+        e.step_hit(true);
+        e.step_hit(true);
+        assert_eq!(e.find.status(), (3, Some(0)), "wraps around");
+        e.step_hit(false);
+        assert_eq!(e.selection(), 20..25);
+        // New bytes: the hits follow and the first one is selected again.
+        e.set(b"no match here, but a token".to_vec());
+        e.refresh_hits();
+        assert_eq!(e.find.status(), (1, Some(0)));
+        assert_eq!(e.selection(), 21..26);
+        // Closed: no hits are kept or drawn.
+        e.find.open = false;
+        e.refresh_hits();
+        assert_eq!(e.find.status(), (0, None));
+        assert!(hit_at(&[2..4, 8..9], 3) && !hit_at(&[2..4, 8..9], 4) && hit_at(&[2..4, 8..9], 8));
     }
 
     #[test]

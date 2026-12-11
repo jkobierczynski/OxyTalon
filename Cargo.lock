@@ -3748,6 +3748,7 @@ dependencies = [
  "oxytalon-proxy",
  "oxytalon-sequencer",
  "oxytalon-winsec",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

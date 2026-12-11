@@ -1667,7 +1667,8 @@ impl App {
         if pressed(cmd(Key::Comma)) {
             self.toggle_appearance();
         }
-        if pressed(cmd(Key::F)) {
+        // Ctrl+F in a message editor focuses its Find bar (the editor takes it).
+        if !crate::editor::editor_has_focus(ctx) && pressed(cmd(Key::F)) {
             match self.view {
                 View::Proxy => self.focus_icpt_filter = true,
                 _ => {
@@ -2026,7 +2027,7 @@ impl App {
                 );
                 ui.label(RichText::new("⌨ Shortcuts").weak()).on_hover_text(
                     "Ctrl+1 to Ctrl+9: views\n\
-                     Ctrl+F: focus the filter\n\
+                     Ctrl+F: focus the filter; in a message: its search (Enter next, Shift+Enter previous)\n\
                      Ctrl+I: intercept on/off\n\
                      Intercept: Ctrl+Enter forward (edited bytes if changed), \
                      Ctrl+Shift+Enter forward unchanged, Ctrl+D drop, Ctrl+R send to Replay\n\
