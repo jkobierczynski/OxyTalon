@@ -89,6 +89,8 @@ pub struct DiscoverUi {
     hide_lookalikes: bool,
     /// Show only hits whose URL, class or kind contains this.
     filter: String,
+    /// The hit row the keys or a click selected (its `seq`).
+    row: Option<u64>,
     final_read: Option<i64>,
     last_poll: Option<Instant>,
 }
@@ -121,6 +123,7 @@ impl Default for DiscoverUi {
             hits: Vec::new(),
             hide_lookalikes: true,
             filter: String::new(),
+            row: None,
             final_read: None,
             last_poll: None,
         }
@@ -381,6 +384,7 @@ impl App {
             selected: None,
             job: None,
             hits: Vec::new(),
+            row: None,
             final_read: None,
             last_poll: None,
             preview: None,
@@ -863,47 +867,65 @@ impl App {
         let default = ui.visuals().text_color();
         let job = d.selected;
         let mut act = None;
+        // Up, Down, Page Up, Page Down, Home and End move the selected row.
+        let keys = crate::nav::ListNav::begin(ui, rows.iter().map(|(r, _)| r.seq), d.row);
+        let mut row = keys.pick.or(d.row);
+        let sel_bg = ui.visuals().selection.bg_fill;
         let rows_keep = crate::panes::rows(ui, "found", row_height());
-        let rows_out = rows_keep
-            .area(
-                egui::ScrollArea::both()
-                    .id_salt("discover-rows")
-                    .auto_shrink([false, false]),
-            )
-            .show_rows(ui, row_height(), rows.len(), |ui, range| {
-                for (r, h) in &rows[range] {
-                    let lookalike = flagged.contains(&r.seq);
-                    let status = r.status.map_or("-".into(), |s| s.to_string());
-                    let mut tail = format!("  {:<7}  {}", h.kind, h.url);
-                    if let Some(l) = &h.location {
-                        tail += &format!("  → {l}");
-                    }
-                    if lookalike {
-                        tail += "  ≈ lookalike";
-                    }
-                    let text = sections(
-                        ui,
-                        &[
-                            (format!("{:>5}  ", r.seq), None),
-                            (
-                                format!("{status:>6}"),
-                                Some(status_color(r.status, false, default)),
-                            ),
-                            (format!("  {:<16}", h.class), class_color(&h.class)),
-                            (tail, lookalike.then_some(Color32::GRAY)),
-                        ],
-                    );
-                    let resp = super::fixed_row(ui, row_height(), |ui| {
-                        ui.add(egui::Label::new(text).sense(egui::Sense::click()))
-                    });
-                    let resp =
-                        resp.on_hover_text(format!("{}\n{}", h.reason, super::crawl::MENU_HINT));
-                    if let Some(a) = super::history::result_menu(&resp, job, r.seq, r.flow_id) {
-                        act = Some(a);
-                    }
+        let mut area = rows_keep.area(
+            egui::ScrollArea::both()
+                .id_salt("discover-rows")
+                .auto_shrink([false, false]),
+        );
+        if let Some(y) = keys.index.and_then(|i| {
+            let total = row_height() + ui.spacing().item_spacing.y;
+            crate::nav::reveal(rows_keep.offset, ui.available_height(), i, total)
+        }) {
+            area = area.vertical_scroll_offset(y);
+        }
+        let rows_out = area.show_rows(ui, row_height(), rows.len(), |ui, range| {
+            for (r, h) in &rows[range] {
+                let lookalike = flagged.contains(&r.seq);
+                let status = r.status.map_or("-".into(), |s| s.to_string());
+                let mut tail = format!("  {:<7}  {}", h.kind, h.url);
+                if let Some(l) = &h.location {
+                    tail += &format!("  → {l}");
                 }
-            });
+                if lookalike {
+                    tail += "  ≈ lookalike";
+                }
+                let text = sections(
+                    ui,
+                    &[
+                        (format!("{:>5}  ", r.seq), None),
+                        (
+                            format!("{status:>6}"),
+                            Some(status_color(r.status, false, default)),
+                        ),
+                        (format!("  {:<16}", h.class), class_color(&h.class)),
+                        (tail, lookalike.then_some(Color32::GRAY)),
+                    ],
+                );
+                let resp = super::fixed_row(ui, row_height(), |ui| {
+                    if row == Some(r.seq) {
+                        ui.painter().rect_filled(ui.max_rect(), 2.0, sel_bg);
+                    }
+                    ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+                });
+                if keys.pick == Some(r.seq) {
+                    resp.scroll_to_me(None);
+                }
+                if resp.clicked() || resp.secondary_clicked() {
+                    row = Some(r.seq);
+                }
+                let resp = resp.on_hover_text(format!("{}\n{}", h.reason, super::crawl::MENU_HINT));
+                if let Some(a) = super::history::result_menu(&resp, job, r.seq, r.flow_id) {
+                    act = Some(a);
+                }
+            }
+        });
         rows_keep.shown(ui, rows_out.state.clamped_offset().y);
+        self.discover.row = row;
         if let Some(a) = act {
             self.result_menu_act(a);
         }

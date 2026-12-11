@@ -142,12 +142,32 @@ pub fn scroll_delta(nav: Nav, height: f32, line: f32) -> f32 {
     }
 }
 
+fn same_rect(a: Rect, b: Rect) -> bool {
+    (a.min - b.min).length() < 1.0 && (a.max - b.max).length() < 1.0
+}
+
+/// The pane a list belongs to: the innermost of `zones` holding it. A
+/// view's main zone also holds its side panes, so "the zone contains the
+/// list" is not enough: a job list in the side pane is not the main pane's.
+fn home(zones: &[Rect], list: Rect) -> Option<Rect> {
+    zones
+        .iter()
+        .filter(|z| z.contains_rect(list))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .copied()
+}
+
+/// Whether `list` belongs to the pane `zone` (see [`home`]).
+fn belongs(zones: &[Rect], zone: Rect, list: Rect) -> bool {
+    home(zones, list).is_some_and(|h| same_rect(h, zone))
+}
+
 /// Whether keys at `pos` scroll the pane `zone` (rather than go to a list):
-/// not over a list, and not in a pane that holds one.
-fn scrolls(zone: Rect, lists: &[Rect], pos: Pos2) -> bool {
+/// not over a list, and not in a pane that holds one of its own.
+fn scrolls(zone: Rect, zones: &[Rect], lists: &[Rect], pos: Pos2) -> bool {
     !lists
         .iter()
-        .any(|l| l.contains(pos) || zone.contains_rect(*l))
+        .any(|l| l.contains(pos) || belongs(zones, zone, *l))
 }
 
 /// Turn this frame's navigation key into scrolling of the pane under the
@@ -163,7 +183,7 @@ pub fn scroll_hovered(ctx: &egui::Context) {
     let Some((zone, zoom)) = crate::panes::zone_at(ctx, pos) else {
         return;
     };
-    if !scrolls(zone, &last_lists(ctx), pos) {
+    if !scrolls(zone, &crate::panes::zone_rects(ctx), &last_lists(ctx), pos) {
         return;
     }
     let Some(nav) = ctx.input_mut(|i| {
@@ -183,7 +203,7 @@ pub fn scroll_hovered(ctx: &egui::Context) {
 /// of that pane, as the last frame drew them). With the pointer outside the
 /// window, the first list drawn takes them.
 fn owns_keys(ctx: &egui::Context, rect: Rect, lists: &[Rect]) -> bool {
-    let same = |a: &Rect| (a.min - rect.min).length() < 1.0 && (a.max - rect.max).length() < 1.0;
+    let same = |a: &Rect| same_rect(*a, rect);
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
         return lists.first().is_some_and(same);
     };
@@ -196,10 +216,24 @@ fn owns_keys(ctx: &egui::Context, rect: Rect, lists: &[Rect]) -> bool {
     let Some((zone, _)) = crate::panes::zone_at(ctx, pos) else {
         return false;
     };
+    let zones = crate::panes::zone_rects(ctx);
     lists
         .iter()
-        .find(|l| zone.contains_rect(**l))
+        .find(|l| belongs(&zones, zone, **l))
         .is_some_and(same)
+}
+
+/// The navigation key for a keyboard list drawn in `rect` that is not a
+/// [`ListNav`] (one that handles the keys itself, like History's table):
+/// notes the list and reads the key when the list owns this frame's keys.
+pub fn take(ui: &egui::Ui, rect: Rect) -> Option<Nav> {
+    let ctx = ui.ctx();
+    let lists = last_lists(ctx);
+    note_list(ctx, rect);
+    if ctx.memory(|m| m.focused().is_some()) || !owns_keys(ctx, rect, &lists) {
+        return None;
+    }
+    read(ctx)
 }
 
 /// Keyboard selection for a list drawn with one clickable row per item.
@@ -475,12 +509,34 @@ mod tests {
         let list = Rect::from_min_size(egui::pos2(300.0, 0.0), egui::vec2(100.0, 100.0));
         let pane = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 600.0));
         let view = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 600.0));
-        assert!(scrolls(pane, &[list], egui::pos2(50.0, 50.0)));
+        let zones = [view, pane];
+        assert!(scrolls(pane, &zones, &[list], egui::pos2(50.0, 50.0)));
         assert!(
-            !scrolls(view, &[list], egui::pos2(600.0, 300.0)),
+            !scrolls(view, &zones, &[list], egui::pos2(600.0, 300.0)),
             "the list's own pane"
         );
-        assert!(!scrolls(view, &[list], egui::pos2(350.0, 50.0)));
-        assert!(scrolls(view, &[], egui::pos2(600.0, 300.0)));
+        assert!(!scrolls(view, &zones, &[list], egui::pos2(350.0, 50.0)));
+        assert!(scrolls(view, &zones, &[], egui::pos2(600.0, 300.0)));
+    }
+
+    #[test]
+    fn a_side_pane_list_is_not_the_main_panes() {
+        // A job list in the side pane: the view's main zone holds the side
+        // pane too, but keys over the main area still scroll it.
+        let view = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 600.0));
+        let side = Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 600.0));
+        let jobs = Rect::from_min_size(egui::pos2(0.0, 400.0), egui::vec2(300.0, 200.0));
+        let zones = [view, side];
+        assert_eq!(home(&zones, jobs), Some(side));
+        assert!(scrolls(view, &zones, &[jobs], egui::pos2(600.0, 300.0)));
+        assert!(!scrolls(side, &zones, &[jobs], egui::pos2(100.0, 100.0)));
+        // A list in the main area does belong to the view zone.
+        let rows = Rect::from_min_size(egui::pos2(320.0, 100.0), egui::vec2(600.0, 400.0));
+        assert!(!scrolls(
+            view,
+            &zones,
+            &[jobs, rows],
+            egui::pos2(600.0, 50.0)
+        ));
     }
 }

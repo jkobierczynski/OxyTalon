@@ -1743,16 +1743,7 @@ impl App {
                 // Up, Down, Page Up, Page Down, Home and End move the
                 // selection when no text field has focus.
                 if let Some(nav) = crate::nav::read(ctx) {
-                    let pos = self
-                        .selected_flow
-                        .and_then(|id| self.history.rows.iter().position(|r| r.id == id));
-                    let next = nav.target(pos, self.history.len(), self.hist.page);
-                    if let Some(r) = next.and_then(|n| self.history.row(n)).map(|r| r.id) {
-                        self.hist.selection = std::collections::BTreeSet::from([r]);
-                        self.hist.anchor = Some(r);
-                        self.select_flow(r);
-                        self.scroll_to_selected = true;
-                    }
+                    self.history_nav(nav);
                 }
                 if ctx.memory(|m| m.focused().is_none()) {
                     if pressed(cmd(Key::A)) {
@@ -2652,6 +2643,20 @@ impl App {
                 self.flow_detail(ui)
             });
         self.flow_table(ui);
+    }
+
+    /// Move History's selection (also the Site map's flow list) by a key.
+    fn history_nav(&mut self, nav: crate::nav::Nav) {
+        let pos = self
+            .selected_flow
+            .and_then(|id| self.history.rows.iter().position(|r| r.id == id));
+        let next = nav.target(pos, self.history.len(), self.hist.page);
+        if let Some(r) = next.and_then(|n| self.history.row(n)).map(|r| r.id) {
+            self.hist.selection = std::collections::BTreeSet::from([r]);
+            self.hist.anchor = Some(r);
+            self.select_flow(r);
+            self.scroll_to_selected = true;
+        }
     }
 
     fn flow_table(&mut self, ui: &mut egui::Ui) {
@@ -4678,6 +4683,12 @@ fn diff_rows_ui(ui: &mut egui::Ui, rows: &[DiffRow]) {
 }
 
 impl eframe::App for App {
+    /// Mouse wheel steps scroll at once, not eased over several frames.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let line = ctx.options(|o| o.input_options.line_scroll_speed);
+        crate::panes::instant_wheel(raw_input, line);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sync_title_bar(&ctx, ui.visuals());

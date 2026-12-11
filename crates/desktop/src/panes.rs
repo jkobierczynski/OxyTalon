@@ -18,7 +18,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
-use egui::{Id, InnerResponse, LayerId, Pos2, Rect, Ui};
+use egui::{Id, InnerResponse, LayerId, Pos2, RawInput, Rect, Ui};
 
 /// Zoom limits (factors).
 pub const MIN_ZOOM: f32 = 0.5;
@@ -186,8 +186,81 @@ fn rescale(ui: &mut Ui, r: f32) {
 /// springs it back, which leaves a velocity that then coasts the list
 /// somewhere else. Mouse wheels never rubber-band anyway; trackpads lose
 /// the bounce at the ends.
+///
+/// No scrolling eases either: a jump to a row (`scroll_to_me`,
+/// `scroll_to_rect`) lands at once instead of gliding there, and a drag
+/// that lets go stops where it is instead of coasting. Mouse wheel steps
+/// are made instant by [`instant_wheel`].
 pub fn steady_scrolling(style: &mut egui::Style) {
     style.spacing.scroll.kinetic.rubber_band = false;
+    style.spacing.scroll.kinetic.decay_time = 0.0;
+    style.scroll_animation = egui::style::ScrollAnimation::none();
+}
+
+/// Largest wheel step, in points, that egui applies at once: a bigger one
+/// (a mouse wheel notch, a line or a page) it spreads over several frames
+/// with an easing curve.
+const INSTANT_STEP: f32 = 7.5;
+
+/// Make every mouse wheel step scroll (and Ctrl+wheel zoom) at once, in the
+/// frame it arrives. egui eases a wheel notch over about a tenth of a
+/// second, and only steps under 8 points go through unsmoothed, so each
+/// step is turned into points and split into such steps (same distance,
+/// same frame). Call on the raw input before egui sees it
+/// (`eframe::App::raw_input_hook`). `line` is egui's
+/// `InputOptions::line_scroll_speed`.
+pub fn instant_wheel(raw: &mut RawInput, line: f32) {
+    let page = raw.screen_rect.map_or(600.0, |r| r.height());
+    if !raw.events.iter().any(|e| {
+        matches!(
+            e,
+            egui::Event::MouseWheel {
+                phase: egui::TouchPhase::Move,
+                ..
+            }
+        )
+    }) {
+        return;
+    }
+    let events = std::mem::take(&mut raw.events);
+    for e in events {
+        match e {
+            egui::Event::MouseWheel {
+                unit,
+                delta,
+                phase: egui::TouchPhase::Move,
+                source,
+                modifiers,
+            } => {
+                let points = match unit {
+                    egui::MouseWheelUnit::Point => delta,
+                    egui::MouseWheelUnit::Line => delta * line,
+                    egui::MouseWheelUnit::Page => delta * page,
+                };
+                let n = (points.length() / INSTANT_STEP).ceil().clamp(1.0, 10_000.0);
+                let step = points / n;
+                for _ in 0..n as usize {
+                    raw.events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: step,
+                        phase: egui::TouchPhase::Move,
+                        source,
+                        modifiers,
+                    });
+                }
+            }
+            e => raw.events.push(e),
+        }
+    }
+}
+
+/// The rects of every zone the last frame drew.
+pub fn zone_rects(ctx: &egui::Context) -> Vec<Rect> {
+    ctx.data(|d| {
+        d.get_temp::<Frame>(frame_key())
+            .map(|f| f.zones.into_iter().map(|z| z.rect).collect())
+            .unwrap_or_default()
+    })
 }
 
 // ---- Row lists -------------------------------------------------------------
@@ -691,6 +764,63 @@ mod tests {
             assert!(now.abs_diff(at) <= 1, "{zoom}%: row {now}, was {at}");
         }
     }
+    #[test]
+    fn a_wheel_notch_scrolls_at_once() {
+        let notch = |unit, delta: f32| egui::Event::MouseWheel {
+            unit,
+            delta: vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        };
+        // Split into steps egui applies unsmoothed, same distance.
+        let mut raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+            events: vec![
+                egui::Event::PointerMoved(pos2(10.0, 10.0)),
+                notch(egui::MouseWheelUnit::Line, -3.0),
+                notch(egui::MouseWheelUnit::Page, 1.0),
+            ],
+            ..Default::default()
+        };
+        instant_wheel(&mut raw, 40.0);
+        assert!(matches!(raw.events[0], egui::Event::PointerMoved(_)));
+        let deltas: Vec<f32> = raw
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    ..
+                } => Some(delta.y),
+                _ => None,
+            })
+            .collect();
+        assert!(deltas.iter().all(|d| d.abs() < 8.0), "{deltas:?}");
+        assert!((deltas.iter().sum::<f32>() - (-120.0 + 400.0)).abs() < 0.01);
+        // In egui, the whole notch is this frame's scroll, none left over.
+        let ctx = egui::Context::default();
+        let line = ctx.options(|o| o.input_options.line_scroll_speed);
+        let mut raw = RawInput {
+            events: vec![notch(egui::MouseWheelUnit::Line, -1.0)],
+            ..Default::default()
+        };
+        instant_wheel(&mut raw, line);
+        let mut seen = 0.0;
+        let mut out = ctx.run_ui(raw, |ui| seen = ui.input(|i| i.smooth_scroll_delta.y));
+        out.textures_delta.clear();
+        assert!((seen + line).abs() < 0.01, "{seen} of {}", -line);
+    }
+
+    #[test]
+    fn scrolling_never_eases() {
+        let mut style = egui::Style::default();
+        steady_scrolling(&mut style);
+        assert_eq!(style.spacing.scroll.kinetic.decay_time, 0.0);
+        assert_eq!(style.scroll_animation.duration.max, 0.0);
+    }
+
     #[test]
     fn a_list_stays_where_it_is_put_when_rows_arrive() {
         // Revealing a row that was just paged in: the offset is past the
