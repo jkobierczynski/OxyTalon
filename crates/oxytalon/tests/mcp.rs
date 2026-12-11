@@ -2279,3 +2279,62 @@ async fn an_agent_reads_extracted_values_and_changes_highlight_rules_with_approv
     assert_eq!(now.rules[0].id, "order");
     engine.shutting_down(&Origin::System);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_reads_what_js_miner_found() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let scope: Scope = serde_json::from_str(r#"{"allow":[{"host":"shop.test"}]}"#).unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    let mut f = captured(
+        "/static/app.js",
+        "alice",
+        r#"fetch("/api/v1/cart?coupon=" + c, { method: "POST" });"#,
+    );
+    f.ip = Some("93.184.216.34".parse().unwrap());
+    f.response.as_mut().unwrap().head =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n".to_vec();
+    let flow = engine.record_flow(f).unwrap().0;
+    assert!(engine.passive_idle(Duration::from_secs(10)).await);
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let a = m.ok("js_assets_list", json!({ "kind": "script" }));
+        assert_eq!(a["assets"][0]["url"], "https://shop.test/static/app.js", "{a}");
+        let hash = a["assets"][0]["hash"].as_str().unwrap().to_string();
+        let one = m.ok("js_asset_get", json!({ "hash": &hash[..10] }));
+        assert_eq!(one["flows"], json!([flow]), "{one}");
+        let items = m.ok("js_items_list", json!({ "kind": "param" }));
+        assert!(items.to_string().contains("coupon"), "{items}");
+        assert!(items["note"].is_string(), "{items}");
+        let r = m.ok(
+            "js_analyze",
+            json!({ "script": "new WebSocket(\"wss://shop.test/live\")" }),
+        );
+        assert!(r.to_string().contains("wss://shop.test/live"), "{r}");
+        let bad = m.err("js_items_list", json!({ "kind": "nope" }));
+        assert!(bad.to_string().contains("unknown item kind"), "{bad}");
+    })
+    .await;
+}

@@ -2403,6 +2403,46 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn list_js_assets(
+        &self,
+        req: Request<pb::JsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "JS asset query")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.js_assets_json(r)).await?,
+        ))
+    }
+
+    async fn get_js_asset(
+        &self,
+        req: Request<pb::JsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "JS asset request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.js_asset_json(r)).await?,
+        ))
+    }
+
+    async fn list_js_items(
+        &self,
+        req: Request<pb::JsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "JS item query")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.js_items_json(r)).await?,
+        ))
+    }
+
+    async fn analyze_js(
+        &self,
+        req: Request<pb::JsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "JS analysis request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.js_analyze_json(r)).await?,
+        ))
+    }
+
     async fn workflow_run(
         &self,
         req: Request<pb::WorkflowRunRequest>,

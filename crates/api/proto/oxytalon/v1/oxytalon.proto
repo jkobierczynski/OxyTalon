@@ -536,6 +536,22 @@ service OxyTalon {
   // to the authorization endpoint through the scope-checked connector and
   // flag the ones the server honours. A Send-class job.
   rpc StartOAuthRedirect(StartOAuthRedirectRequest) returns (Job);
+
+  // JS Miner (module `jsminer`): reads of what the passive analysis of
+  // captured JavaScript stored, and an on-demand analysis. Nothing is sent,
+  // stored or audited. The request is a JSON string shaped for each op (see
+  // crates/core/src/jsminer.rs: JsAssetsReq, JsAssetReq, JsItemsReq,
+  // JsAnalyzeReq); the reply is JSON. Item values are whole (secrets
+  // included); findings redact them.
+  //
+  // The analysed assets (scripts, inline scripts, maps, map sources).
+  rpc ListJsAssets(JsJsonRequest) returns (OrganizerJsonReply);
+  // One asset with its flows, item counts and derived assets.
+  rpc GetJsAsset(JsJsonRequest) returns (OrganizerJsonReply);
+  // Items found: endpoints, params, hosts, GraphQL, secrets, maps, weaknesses.
+  rpc ListJsItems(JsJsonRequest) returns (OrganizerJsonReply);
+  // Analyse a stored flow's response or a given script now.
+  rpc AnalyzeJs(JsJsonRequest) returns (OrganizerJsonReply);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->
@@ -3429,6 +3445,10 @@ message WorkflowHooksSetRequest { string hooks_json = 1; }
 // Every Auth workbench op takes its parameters as one JSON object; the RPC
 // name says which op (see crates/core/src/auth.rs for each shape).
 message AuthJsonRequest { string json = 1; }
+
+// Every JS Miner read takes its parameters as one JSON object; the RPC name
+// says which (see crates/core/src/jsminer.rs for each shape).
+message JsJsonRequest { string json = 1; }
 
 message StartOAuthRedirectRequest {
   // The captured authorization request: a full URL (the endpoint plus its

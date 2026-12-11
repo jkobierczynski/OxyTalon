@@ -24,7 +24,8 @@ use oxytalon_model::{
 use oxytalon_store::{
     FindingFlow, JsAsset, JsAssetQuery, JsItem, JsItemQuery, NewJsAsset, NewJsItem,
 };
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::jobs::sha256_hex;
 use crate::{Engine, EventKind};
@@ -293,6 +294,264 @@ impl Engine {
     pub fn js_items(&self, q: &JsItemQuery<'_>) -> Result<Vec<JsItem>, Error> {
         self.require_module(MODULE)?;
         self.reader().js_items(q)
+    }
+}
+
+/// Rows a list returns when the caller names no limit.
+const DEFAULT_LIMIT: usize = 200;
+/// Flows listed with one asset when the caller names no number.
+const DEFAULT_FLOWS: usize = 20;
+/// Script text [`Engine::js_analyze_json`] takes from a caller.
+const MAX_SCRIPT: usize = oxytalon_jsminer::MAX_ASSET;
+
+/// `ListJsAssets`: which assets.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JsAssetsReq {
+    pub host: Option<String>,
+    /// `script`, `inline`, `map` or `source`.
+    pub kind: Option<String>,
+    /// One of `oxytalon_store::JS_MAP_STATES`.
+    pub map_state: Option<String>,
+    /// Text in the URL (case-insensitive).
+    pub contains: Option<String>,
+    /// Assets derived from this one (an inline map, a map's sources).
+    pub parent: Option<String>,
+    pub limit: usize,
+}
+
+/// `GetJsAsset`: one asset by hash or a unique prefix of 8+ hex.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JsAssetReq {
+    pub hash: String,
+    /// Flows to list (default 20).
+    pub flows: usize,
+}
+
+/// `ListJsItems`: which items.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JsItemsReq {
+    pub asset: Option<String>,
+    /// `endpoint`, `param`, `host`, `graphql`, `secret`, `sourcemap` or
+    /// `weakness`.
+    pub kind: Option<String>,
+    pub host: Option<String>,
+    /// Text in the value (case-insensitive).
+    pub contains: Option<String>,
+    /// Items after this id (paging: the reply's `next_after`).
+    pub after: Option<i64>,
+    pub limit: usize,
+}
+
+/// `AnalyzeJs`: analyse a stored flow's response or a script given as
+/// text, on demand. Nothing is stored or sent.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JsAnalyzeReq {
+    pub flow: Option<i64>,
+    pub script: Option<String>,
+    /// The script's URL (resolves a relative source-map reference).
+    pub url: Option<String>,
+    /// `script`, `inline` (an HTML page), `map` or `source`; default: from
+    /// the flow's content type, or `script` for text.
+    pub kind: Option<String>,
+}
+
+fn opt(s: &Option<String>) -> Option<&str> {
+    s.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn limit(n: usize) -> usize {
+    if n == 0 { DEFAULT_LIMIT } else { n }
+}
+
+fn check_kind(kind: Option<&str>) -> Result<(), Error> {
+    if let Some(k) = kind
+        && ItemKind::parse(k).is_none()
+    {
+        return Err(Error::invalid(format!(
+            "unknown item kind {k:?}; use {}",
+            ItemKind::ALL.map(|k| k.as_str()).join(", ")
+        )));
+    }
+    Ok(())
+}
+
+fn check_asset_kind(kind: Option<&str>) -> Result<Option<AssetKind>, Error> {
+    kind.map(|k| {
+        AssetKind::parse(k).ok_or_else(|| {
+            Error::invalid(format!(
+                "unknown asset kind {k:?}; use script, inline, map or source"
+            ))
+        })
+    })
+    .transpose()
+}
+
+impl Engine {
+    /// `ListJsAssets` as JSON: the assets and the store's totals.
+    pub fn js_assets_json(&self, r: JsAssetsReq) -> Result<Value, Error> {
+        check_asset_kind(opt(&r.kind))?;
+        if let Some(s) = opt(&r.map_state)
+            && !oxytalon_store::JS_MAP_STATES.contains(&s)
+        {
+            return Err(Error::invalid(format!(
+                "unknown source-map state {s:?}; use {}",
+                oxytalon_store::JS_MAP_STATES.join(", ")
+            )));
+        }
+        let assets = self.js_assets(&JsAssetQuery {
+            host: opt(&r.host),
+            kind: opt(&r.kind),
+            map_state: opt(&r.map_state),
+            contains: opt(&r.contains),
+            parent: opt(&r.parent),
+            limit: limit(r.limit),
+        })?;
+        let (total_assets, total_items) = self.reader().js_counts()?;
+        Ok(json!({
+            "assets": assets,
+            "total_assets": total_assets,
+            "total_items": total_items,
+        }))
+    }
+
+    /// `GetJsAsset` as JSON: the asset, its flows, item counts per kind
+    /// and the assets derived from it.
+    pub fn js_asset_json(&self, r: JsAssetReq) -> Result<Value, Error> {
+        let flows = if r.flows == 0 { DEFAULT_FLOWS } else { r.flows };
+        let (asset, flow_ids) = self.js_asset(r.hash.trim(), flows)?;
+        let reader = self.reader();
+        let mut kinds = serde_json::Map::new();
+        for k in ItemKind::ALL {
+            let n = reader
+                .js_items(&JsItemQuery {
+                    asset: Some(&asset.hash),
+                    kind: Some(k.as_str()),
+                    limit: oxytalon_store::JS_PAGE,
+                    ..Default::default()
+                })?
+                .len();
+            if n > 0 {
+                kinds.insert(k.as_str().into(), json!(n));
+            }
+        }
+        let children = reader.js_assets(&JsAssetQuery {
+            parent: Some(&asset.hash),
+            limit: DEFAULT_LIMIT,
+            ..Default::default()
+        })?;
+        Ok(json!({
+            "asset": asset,
+            "flows": flow_ids,
+            "items_by_kind": kinds,
+            "derived": children,
+        }))
+    }
+
+    /// `ListJsItems` as JSON: the items and the id to page on from.
+    pub fn js_items_json(&self, r: JsItemsReq) -> Result<Value, Error> {
+        check_kind(opt(&r.kind))?;
+        let lim = limit(r.limit);
+        let items = self.js_items(&JsItemQuery {
+            asset: opt(&r.asset),
+            kind: opt(&r.kind),
+            host: opt(&r.host),
+            contains: opt(&r.contains),
+            after: r.after,
+            limit: lim,
+        })?;
+        let next = (items.len() >= lim.min(oxytalon_store::JS_PAGE))
+            .then(|| items.last().map(|i| i.id))
+            .flatten();
+        Ok(json!({ "items": items, "next_after": next }))
+    }
+
+    /// `AnalyzeJs`: run the analysis on a stored flow's response or on
+    /// given text and return the report (items, hints, map reference,
+    /// source files listed by path). A read: nothing is stored, sent or
+    /// audited. For a flow, says whether the same text was already mined
+    /// (`stored`).
+    pub fn js_analyze_json(&self, r: JsAnalyzeReq) -> Result<Value, Error> {
+        self.require_module(MODULE)?;
+        let asked = check_asset_kind(opt(&r.kind))?;
+        let (url, body, kind) = match (r.flow, &r.script) {
+            (Some(_), Some(_)) => {
+                return Err(Error::invalid("give a flow or a script, not both"));
+            }
+            (None, None) => return Err(Error::invalid("give a flow or a script")),
+            (None, Some(text)) => {
+                if text.len() > MAX_SCRIPT {
+                    return Err(Error::invalid(format!(
+                        "the script is {} bytes; at most {MAX_SCRIPT}",
+                        text.len()
+                    )));
+                }
+                let url = opt(&r.url).unwrap_or("").to_string();
+                (
+                    url,
+                    text.as_bytes().to_vec(),
+                    asked.unwrap_or(AssetKind::Script),
+                )
+            }
+            (Some(id), None) => {
+                let reader = self.reader();
+                let flow = reader.flow(id)?;
+                let resp = flow
+                    .original_response
+                    .as_ref()
+                    .or(flow.response.as_ref())
+                    .ok_or_else(|| Error::invalid(format!("flow {id} has no response")))?;
+                let raw = reader.body(resp.body_hash.as_deref())?;
+                let decoded = oxytalon_http::decode_message(
+                    &resp.head,
+                    &raw,
+                    resp.body_truncated,
+                    &self.decode_limits(),
+                );
+                let ct = oxytalon_store::content_type(&resp.head).unwrap_or_default();
+                let kind = match asked {
+                    Some(k) => k,
+                    None => oxytalon_jsminer::classify(&ct, &flow.path, &decoded.body).ok_or_else(
+                        || {
+                            Error::invalid(format!(
+                                "flow {id} is not JavaScript, an HTML page or a source map \
+                                 (content type {ct:?}); pass kind to analyse it anyway"
+                            ))
+                        },
+                    )?,
+                };
+                let url = opt(&r.url)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| asset_url(flow.scheme, &flow.host, flow.port, &flow.target));
+                (url, decoded.body, kind)
+            }
+        };
+        let report = oxytalon_jsminer::analyze(
+            &Asset {
+                url: &url,
+                kind,
+                body: &body,
+            },
+            &Limits::default(),
+        );
+        let stored = if r.flow.is_some() && kind != AssetKind::Inline {
+            self.reader().js_asset(&sha256_hex(&body))?
+        } else {
+            None
+        };
+        let sources: Vec<&str> = report.sources.iter().map(|s| s.path.as_str()).collect();
+        Ok(json!({
+            "url": url,
+            "kind": kind.as_str(),
+            "size": body.len(),
+            "report": report,
+            "inline_map": report.inline_map.is_some(),
+            "source_files": sources,
+            "stored": stored,
+        }))
     }
 }
 

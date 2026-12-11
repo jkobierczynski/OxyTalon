@@ -29,6 +29,7 @@ mod ext;
 mod fuzz;
 mod highlight;
 mod import;
+mod js;
 mod logger;
 mod mine;
 mod modules;
@@ -336,6 +337,11 @@ enum Command {
     /// read-only compute — nothing is sent to a target.
     #[command(subcommand)]
     Auth(auth::AuthCmd),
+    /// JS Miner: what the analysis of captured JavaScript found (assets,
+    /// endpoints, params, hosts, secrets, maps, weaknesses), and an
+    /// on-demand analysis. Reads only.
+    #[command(subcommand)]
+    Js(js::JsCmd),
     /// The modules the daemon runs with and what each registers.
     #[command(subcommand)]
     Modules(modules::ModulesCmd),
@@ -1877,6 +1883,7 @@ waiting for the browser to exit..."
         Command::Logger(cmd) => logger::logger(cmd, &mut client().await?, out).await?,
         Command::Workflow(cmd) => workflow::workflow(cmd, &mut client().await?, out).await?,
         Command::Auth(cmd) => auth::auth(cmd, &mut client().await?, out).await?,
+        Command::Js(cmd) => js::js(cmd, &mut client().await?, out).await?,
         Command::Modules(cmd) => modules::modules(cmd, &mut client().await?, out).await?,
         Command::Network(cmd) => network::network(cmd, &mut client().await?, out).await?,
         Command::Ext(cmd) => ext::ext(cmd, &mut client().await?, out).await?,
