@@ -1,0 +1,495 @@
+//! The detection state machine.
+//!
+//! [`Smuggle`] is a stepper, like the miner's `Cache`: [`Smuggle::step`] hands
+//! out a [`SmuggleProbe`] for the engine to run on a fresh connection,
+//! [`Smuggle::record`] takes the answer, and [`Smuggle::report`] gives the
+//! findings. It does no I/O and holds no sockets.
+//!
+//! For each technique it runs a **timing** probe first (safe, poisons
+//! nothing). A delayed or absent response is a candidate; the machine then
+//! runs a **differential** probe — an attack request and the attacker's own
+//! follow-up — and compares the follow-up to the clean baseline. A difference
+//! is re-checked `verify_rounds` more times; a technique is only reported
+//! `confirmed` (high confidence) when every round reproduces it.
+
+use oxytalon_compare::{Comparer, Options, Response, Verdict};
+use oxytalon_model::{Confidence, Severity};
+use serde::{Deserialize, Serialize};
+
+use crate::technique::Technique;
+
+const MARK: &str = "oxs";
+
+/// A request for the engine to run. All [`sends`](Self::sends) go out on one
+/// fresh connection, in order; no connection is reused across probes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmuggleProbe {
+    /// Pass it back to [`Smuggle::record`].
+    pub id: u64,
+    pub sends: Vec<Send>,
+    /// A short note for the flow label.
+    pub note: String,
+    /// How long to wait for each awaited response, in milliseconds. A timing
+    /// probe sets this short and treats a hang as the signal.
+    pub read_timeout_ms: u64,
+}
+
+/// One write on the connection, optionally reading a response after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Send {
+    pub raw: Vec<u8>,
+    /// Read one HTTP/1 response after writing, within the probe timeout.
+    pub read_response: bool,
+}
+
+/// The answer to a [`SmuggleProbe`]: one [`StepObs`] per send that asked for a
+/// response, in order.
+#[derive(Debug, Clone, Default)]
+pub struct SmuggleObs {
+    pub steps: Vec<StepObs>,
+    /// A connection-level failure (connect, reset). Not a positive on its own.
+    pub error: Option<String>,
+    /// Scope refused the connection or a request; nothing reached the target.
+    pub refused: bool,
+}
+
+/// What came back for one awaited response.
+#[derive(Debug, Clone, Default)]
+pub struct StepObs {
+    pub status: Option<u16>,
+    /// The response head (status line and headers) as HTTP/1 text.
+    pub head: Vec<u8>,
+    /// The decoded response body.
+    pub body: Vec<u8>,
+    pub elapsed_ms: u64,
+    /// No response arrived within the timeout — the desync hang.
+    pub timed_out: bool,
+}
+
+/// What to do next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SmuggleStep {
+    Send(SmuggleProbe),
+    /// Waiting for the answer to the probe already handed out.
+    Wait,
+    Done,
+}
+
+/// A confirmed or possible desync.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    /// The technique id (`cl.te`, `te.cl`, `te.te/space-before-colon`).
+    pub technique: String,
+    /// The human label (`CL.TE`).
+    pub label: String,
+    pub severity: Severity,
+    pub confidence: Confidence,
+    /// `timing`, `differential` or `timing+differential`.
+    pub signal: String,
+    pub detail: String,
+    pub cwe: u32,
+    /// Probe ids whose flows back the finding; the engine maps them to flows.
+    pub evidence_probes: Vec<u64>,
+    /// The attack request that proves it, for the report and re-sending.
+    pub proof_request: Vec<u8>,
+    /// How many differential rounds reproduced the result.
+    pub verified_rounds: usize,
+}
+
+/// The scan result for one endpoint.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SmuggleReport {
+    pub findings: Vec<Finding>,
+    pub requests: usize,
+    pub baseline_ms: Option<u64>,
+    /// Techniques actually tested before a stop/cap.
+    pub tested: usize,
+    /// Why the scan stopped early, if it did.
+    pub stopped: Option<String>,
+}
+
+/// Tuning knobs. Defaults are conservative, to avoid false positives.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// Timeout for a timing probe; a hang here is the signal.
+    pub timing_timeout_ms: u64,
+    /// Timeout for the differential probes' reads.
+    pub diff_timeout_ms: u64,
+    /// A response this many ms slower than the baseline counts as delayed.
+    pub delay_margin_ms: u64,
+    /// ...but never below this absolute delay (network jitter floor).
+    pub min_delay_ms: u64,
+    /// Extra differential rounds required after the first to confirm.
+    pub verify_rounds: usize,
+    /// Stop after this many requests.
+    pub max_requests: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            timing_timeout_ms: 5_000,
+            diff_timeout_ms: 10_000,
+            delay_margin_ms: 3_000,
+            min_delay_ms: 2_000,
+            verify_rounds: 2,
+            max_requests: 200,
+        }
+    }
+}
+
+struct Baseline {
+    ms: u64,
+    head: Vec<u8>,
+    body: Vec<u8>,
+}
+
+/// What probe is outstanding.
+enum Pending {
+    Baseline,
+    Timing,
+    Diff,
+}
+
+/// Per-technique progress carried between `step` and `record`.
+#[derive(Default)]
+struct Cur {
+    delayed: bool,
+    rounds_done: usize,
+    rounds_positive: usize,
+    evidence: Vec<u64>,
+    proof: Vec<u8>,
+}
+
+pub struct Smuggle {
+    host: String,
+    target: String,
+    canary: String,
+    techniques: Vec<Technique>,
+    limits: Limits,
+    cmp: Comparer,
+
+    next_id: u64,
+    requests: usize,
+    baseline: Option<Baseline>,
+    pending: Option<Pending>,
+    ti: usize,
+    cur: Cur,
+    findings: Vec<Finding>,
+    stopped: Option<String>,
+    started_baseline: bool,
+    cur_timing_ran: bool,
+}
+
+impl Smuggle {
+    /// A scan of one endpoint. `host` is the authority to send, `target` the
+    /// request-target. `seed` fixes the canary so a run is reproducible.
+    pub fn new(
+        host: &str,
+        target: &str,
+        techniques: Vec<Technique>,
+        limits: Limits,
+        seed: u64,
+    ) -> Self {
+        let canary = format!("{MARK}{:08x}", mix(seed));
+        Smuggle {
+            host: host.to_string(),
+            target: target.to_string(),
+            canary,
+            techniques,
+            limits,
+            cmp: Comparer::new(Options::default()).expect("default masks compile"),
+            next_id: 1,
+            requests: 0,
+            baseline: None,
+            pending: None,
+            ti: 0,
+            cur: Cur::default(),
+            findings: Vec::new(),
+            stopped: None,
+            started_baseline: false,
+            cur_timing_ran: false,
+        }
+    }
+
+    pub fn report(&self) -> SmuggleReport {
+        SmuggleReport {
+            findings: self.findings.clone(),
+            requests: self.requests,
+            baseline_ms: self.baseline.as_ref().map(|b| b.ms),
+            tested: self.ti.min(self.techniques.len()),
+            stopped: self.stopped.clone(),
+        }
+    }
+
+    fn id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn over_budget(&self) -> bool {
+        self.requests >= self.limits.max_requests
+    }
+
+    pub fn step(&mut self) -> SmuggleStep {
+        if self.pending.is_some() {
+            return SmuggleStep::Wait;
+        }
+        if self.stopped.is_some() {
+            return SmuggleStep::Done;
+        }
+
+        // Baseline first.
+        if !self.started_baseline {
+            self.started_baseline = true;
+            self.pending = Some(Pending::Baseline);
+            let id = self.id();
+            self.requests += 1;
+            return SmuggleStep::Send(SmuggleProbe {
+                id,
+                sends: vec![Send {
+                    raw: crate::technique::clean_victim(&self.host, &self.target),
+                    read_response: true,
+                }],
+                note: "baseline".into(),
+                read_timeout_ms: self.limits.diff_timeout_ms,
+            });
+        }
+        // Can't test without a baseline response.
+        if self.baseline.is_none() {
+            self.stopped
+                .get_or_insert_with(|| "no baseline response; cannot test".into());
+            return SmuggleStep::Done;
+        }
+
+        loop {
+            if self.ti >= self.techniques.len() {
+                return SmuggleStep::Done;
+            }
+            if self.over_budget() {
+                self.stopped
+                    .get_or_insert_with(|| "request cap reached".into());
+                return SmuggleStep::Done;
+            }
+            let technique = self.techniques[self.ti].clone();
+
+            // Timing probe first, once per technique.
+            if !self.cur_timing_ran {
+                let id = self.id();
+                self.requests += 1;
+                self.cur.evidence.push(id);
+                self.pending = Some(Pending::Timing);
+                return SmuggleStep::Send(SmuggleProbe {
+                    id,
+                    sends: vec![Send {
+                        raw: technique.timing_request(&self.host, &self.target),
+                        read_response: true,
+                    }],
+                    note: format!("{} timing", technique.id()),
+                    read_timeout_ms: self.limits.timing_timeout_ms,
+                });
+            }
+
+            // Not delayed: nothing more to do for this technique.
+            if !self.cur.delayed {
+                self.advance();
+                continue;
+            }
+
+            // Differential rounds.
+            if self.cur.rounds_done <= self.limits.verify_rounds {
+                let (attack, victim) =
+                    technique.differential(&self.host, &self.target, &self.canary);
+                self.cur.proof = attack.clone();
+                let id = self.id();
+                self.requests += 2;
+                self.cur.evidence.push(id);
+                self.pending = Some(Pending::Diff);
+                return SmuggleStep::Send(SmuggleProbe {
+                    id,
+                    sends: vec![
+                        Send {
+                            raw: attack,
+                            read_response: true,
+                        },
+                        Send {
+                            raw: victim,
+                            read_response: true,
+                        },
+                    ],
+                    note: format!(
+                        "{} differential round {}",
+                        technique.id(),
+                        self.cur.rounds_done
+                    ),
+                    read_timeout_ms: self.limits.diff_timeout_ms,
+                });
+            }
+
+            // All rounds done: decide and move on.
+            self.finish_technique(&technique);
+            self.advance();
+        }
+    }
+
+    pub fn record(&mut self, id: u64, obs: &SmuggleObs) {
+        match self.pending.take() {
+            Some(Pending::Baseline) => {
+                let _ = id;
+                if let Some(s) = obs.steps.first()
+                    && !s.timed_out
+                    && s.status.is_some()
+                {
+                    self.baseline = Some(Baseline {
+                        ms: s.elapsed_ms,
+                        head: s.head.clone(),
+                        body: s.body.clone(),
+                    });
+                }
+            }
+            Some(Pending::Timing) => {
+                self.cur_timing_ran = true;
+                self.cur.delayed = self.is_delayed(obs);
+            }
+            Some(Pending::Diff) => {
+                self.cur.rounds_done += 1;
+                if self.is_differential(obs) {
+                    self.cur.rounds_positive += 1;
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// A timing probe is delayed when it hung, or came back far slower than
+    /// the baseline.
+    fn is_delayed(&self, obs: &SmuggleObs) -> bool {
+        if obs.refused || obs.error.is_some() {
+            return false;
+        }
+        let Some(s) = obs.steps.first() else {
+            return false;
+        };
+        if s.timed_out {
+            return true;
+        }
+        let base = self.baseline.as_ref().map(|b| b.ms).unwrap_or(0);
+        let threshold = base
+            .saturating_add(self.limits.delay_margin_ms)
+            .max(self.limits.min_delay_ms);
+        s.elapsed_ms >= threshold
+    }
+
+    /// The differential probe is positive when the follow-up (the last awaited
+    /// response) differs from the clean baseline, or the follow-up hung.
+    fn is_differential(&self, obs: &SmuggleObs) -> bool {
+        if obs.refused || obs.error.is_some() {
+            return false;
+        }
+        let Some(victim) = obs.steps.last() else {
+            return false;
+        };
+        if victim.timed_out {
+            return true;
+        }
+        let Some(base) = self.baseline.as_ref() else {
+            return false;
+        };
+        let a = Response {
+            status: status_of(&base.head),
+            head: &base.head,
+            body: &base.body,
+            time_ms: None,
+        };
+        let b = Response {
+            status: victim.status,
+            head: &victim.head,
+            body: &victim.body,
+            time_ms: None,
+        };
+        self.cmp.compare(&a, &b).verdict == Verdict::Different
+    }
+
+    fn finish_technique(&mut self, technique: &Technique) {
+        let positive = self.cur.rounds_positive;
+        let done = self.cur.rounds_done;
+        if positive == done && done > 0 {
+            // Every round reproduced the difference: confirmed.
+            self.findings.push(Finding {
+                technique: technique.id(),
+                label: technique.label().into(),
+                severity: Severity::High,
+                confidence: Confidence::High,
+                signal: "timing+differential".into(),
+                detail: format!(
+                    "{} desync confirmed: the timing probe stalled and the smuggled prefix \
+                     changed the follow-up response in all {done} verification rounds",
+                    technique.label()
+                ),
+                cwe: technique.cwe(),
+                evidence_probes: self.cur.evidence.clone(),
+                proof_request: self.cur.proof.clone(),
+                verified_rounds: done,
+            });
+        } else if positive > 0 {
+            // The difference appeared but did not reproduce every time.
+            self.findings.push(Finding {
+                technique: technique.id(),
+                label: technique.label().into(),
+                severity: Severity::Medium,
+                confidence: Confidence::Medium,
+                signal: "timing+differential".into(),
+                detail: format!(
+                    "{} possible desync: a differential response appeared in {positive} of \
+                     {done} rounds but did not reproduce every time",
+                    technique.label()
+                ),
+                cwe: technique.cwe(),
+                evidence_probes: self.cur.evidence.clone(),
+                proof_request: self.cur.proof.clone(),
+                verified_rounds: positive,
+            });
+        } else {
+            // Delayed, but no differential reproduced: timing only.
+            self.findings.push(Finding {
+                technique: technique.id(),
+                label: technique.label().into(),
+                severity: Severity::Low,
+                confidence: Confidence::Low,
+                signal: "timing".into(),
+                detail: format!(
+                    "{} timing anomaly: the probe was delayed but no differential response \
+                     could be reproduced; confirm manually",
+                    technique.label()
+                ),
+                cwe: technique.cwe(),
+                evidence_probes: self.cur.evidence.clone(),
+                proof_request: self.cur.proof.clone(),
+                verified_rounds: 0,
+            });
+        }
+    }
+
+    fn advance(&mut self) {
+        self.ti += 1;
+        self.cur = Cur::default();
+        self.cur_timing_ran = false;
+    }
+}
+
+/// splitmix64 step, for a deterministic canary.
+fn mix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Parse the status code from a response head.
+fn status_of(head: &[u8]) -> Option<u16> {
+    let line = head.split(|&b| b == b'\n').next()?;
+    let line = std::str::from_utf8(line).ok()?;
+    line.split(' ').nth(1)?.parse().ok()
+}
