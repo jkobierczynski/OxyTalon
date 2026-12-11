@@ -594,6 +594,32 @@ const BUILTINS: &[Builtin] = &[
         ],
     },
     Builtin {
+        id: "auth",
+        name: "Auth workbench",
+        kind: B,
+        description: "JWT/OAuth2/OIDC and SAML: token manipulation, flow and PKCE checks, SAML signature inspection, verification and replay, and redirect-URI testing",
+        views: &[(
+            "auth",
+            "Auth",
+            155,
+            "JWT, OAuth/OIDC and SAML security workbench",
+        )],
+        actions: &[
+            (
+                "auth.send_to",
+                "Send to Auth workbench",
+                Flows,
+                Some("auth"),
+            ),
+            (
+                "auth.send_node",
+                "Send to Auth workbench",
+                SiteNode,
+                Some("auth"),
+            ),
+        ],
+    },
+    Builtin {
         id: "sequencer",
         name: "Sequencer",
         kind: B,
@@ -1007,6 +1033,7 @@ mod tests {
             "browser",
             "attack-surface",
             "highlighter",
+            "auth",
         ] {
             assert_eq!(r.module(id).unwrap().kind, ModuleKind::Builtin, "{id}");
         }
@@ -1026,7 +1053,7 @@ mod tests {
             .iter()
             .flat_map(|m| m.views.iter().map(|v| v.id.as_str()))
             .collect();
-        assert_eq!(views.len(), 22, "{views:?}");
+        assert_eq!(views.len(), 23, "{views:?}");
     }
 
     #[test]

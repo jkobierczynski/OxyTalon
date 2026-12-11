@@ -12,6 +12,7 @@ use crate::Ctx;
 use crate::render::{self, DEFAULT_PART_BYTES, MAX_FIELD, MAX_PART_BYTES, clip};
 
 mod access;
+mod auth;
 mod compare;
 mod highlight;
 mod imports;
@@ -117,6 +118,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(logger::tools());
     all.extend(workflows::tools());
     all.extend(highlight::tools());
+    all.extend(auth::tools());
     all
 }
 
@@ -1290,9 +1292,14 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
                                                         .await
                                                     {
                                                         Some(r) => r,
-                                                        None => Err(ToolError::invalid(format!(
-                                                            "unknown tool {other}"
-                                                        ))),
+                                                        None => {
+                                                            match auth::call(ctx, other, &a).await {
+                                                                Some(r) => r,
+                                                                None => Err(ToolError::invalid(
+                                                                    format!("unknown tool {other}"),
+                                                                )),
+                                                            }
+                                                        }
                                                     },
                                                 },
                                             },

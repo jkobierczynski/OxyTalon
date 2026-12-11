@@ -510,6 +510,28 @@ service OxyTalon {
   rpc WorkflowHooksGet(WorkflowListRequest) returns (OrganizerJsonReply);
   // Replace the passive hooks (person-only; audited workflow.hooks.set).
   rpc WorkflowHooksSet(WorkflowHooksSetRequest) returns (OrganizerJsonReply);
+
+  // Auth workbench (SAML / OAuth2 / OIDC). All read-only compute: nothing is
+  // sent to a target, stored or audited. The request is a JSON string shaped
+  // for each op; the reply is JSON. Gated on the `auth` module. The active
+  // redirect-URI scan that sends requests is the oauth_redirect job (P6).
+  //
+  // Parse and review a JWT, optionally verify it, list the token attacks.
+  rpc AuthInspectToken(AuthJsonRequest) returns (OrganizerJsonReply);
+  // Classify an OAuth/OIDC flow and run the static checks over the legs given.
+  rpc AuthAnalyzeOAuth(AuthJsonRequest) returns (OrganizerJsonReply);
+  // Compute PKCE challenges and, when a challenge is given, check it.
+  rpc AuthCheckPkce(AuthJsonRequest) returns (OrganizerJsonReply);
+  // Decode and statically inspect a SAML message.
+  rpc AuthInspectSaml(AuthJsonRequest) returns (OrganizerJsonReply);
+  // Decode and verify the signatures in a SAML message.
+  rpc AuthVerifySaml(AuthJsonRequest) returns (OrganizerJsonReply);
+  // Build XML Signature Wrapping replay templates from a signed SAML message.
+  rpc AuthSamlReplay(AuthJsonRequest) returns (OrganizerJsonReply);
+  // Mint a manipulated token (alg:none, strip, confusion, re-sign).
+  rpc AuthMintToken(AuthJsonRequest) returns (OrganizerJsonReply);
+  // The redirect-URI bypass candidates for a registered URI and a host.
+  rpc AuthRedirectMutations(AuthJsonRequest) returns (OrganizerJsonReply);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->
@@ -3399,3 +3421,7 @@ message WorkflowDeleteRequest { string name = 1; }
 message WorkflowRunRequest { string spec_json = 1; }
 // A JSON array of {"workflow": NAME, "filter": QUERY}.
 message WorkflowHooksSetRequest { string hooks_json = 1; }
+
+// Every Auth workbench op takes its parameters as one JSON object; the RPC
+// name says which op (see crates/core/src/auth.rs for each shape).
+message AuthJsonRequest { string json = 1; }

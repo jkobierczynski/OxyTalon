@@ -32,6 +32,7 @@ tracing-subscriber.workspace = true
 oxytalon-winsec.workspace = true
 
 [dev-dependencies]
+oxytalon-auth.workspace = true
 oxytalon-http.workspace = true
 oxytalon-net.workspace = true
 # A local HTTPS origin for the managed-browser test (browser.rs).

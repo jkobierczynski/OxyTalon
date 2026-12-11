@@ -22,6 +22,7 @@ oxytalon-oast.workspace = true
 oxytalon-proxy.workspace = true
 oxytalon-replay.workspace = true
 oxytalon-active.workspace = true
+oxytalon-auth.workspace = true
 oxytalon-scan.workspace = true
 oxytalon-sequencer.workspace = true
 oxytalon-session.workspace = true
@@ -42,6 +43,7 @@ oxytalon-winsec.workspace = true
 [dev-dependencies]
 bytes.workspace = true
 flate2.workspace = true
+oxytalon-auth.workspace = true
 h2.workspace = true
 http.workspace = true
 rustls.workspace = true

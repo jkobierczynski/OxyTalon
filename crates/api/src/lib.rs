@@ -2299,6 +2299,86 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn auth_inspect_token(
+        &self,
+        req: Request<pb::AuthJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "inspect token")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.auth_inspect_token(r)).await?,
+        ))
+    }
+
+    async fn auth_analyze_o_auth(
+        &self,
+        req: Request<pb::AuthJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "analyze oauth")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.auth_analyze_oauth(r)).await?,
+        ))
+    }
+
+    async fn auth_check_pkce(
+        &self,
+        req: Request<pb::AuthJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "check pkce")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.auth_check_pkce(r)).await?,
+        ))
+    }
+
+    async fn auth_inspect_saml(
+        &self,
+        req: Request<pb::AuthJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "inspect saml")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.auth_inspect_saml(r)).await?,
+        ))
+    }
+
+    async fn auth_verify_saml(
+        &self,
+        req: Request<pb::AuthJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "verify saml")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.auth_verify_saml(r)).await?,
+        ))
+    }
+
+    async fn auth_saml_replay(
+        &self,
+        req: Request<pb::AuthJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "saml replay")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.auth_saml_replay(r)).await?,
+        ))
+    }
+
+    async fn auth_mint_token(
+        &self,
+        req: Request<pb::AuthJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "mint token")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.auth_mint_token(r)).await?,
+        ))
+    }
+
+    async fn auth_redirect_mutations(
+        &self,
+        req: Request<pb::AuthJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "redirect mutations")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.auth_redirect_mutations(r)).await?,
+        ))
+    }
+
     async fn workflow_run(
         &self,
         req: Request<pb::WorkflowRunRequest>,

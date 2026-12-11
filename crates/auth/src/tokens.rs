@@ -116,7 +116,7 @@ impl Alg {
 
 /// A parsed JWS: the three base64url segments as received, plus the decoded
 /// header, claims and signature bytes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Jwt {
     /// The token text as parsed (after any `Bearer ` prefix is stripped).
     pub raw: String,
@@ -128,6 +128,8 @@ pub struct Jwt {
     /// The decoded payload. Usually a JSON object; [`Value::Null`] when the
     /// payload is not JSON (e.g. a nested token).
     pub claims: Value,
+    /// The raw signature bytes (not serialized; see `signature_b64`).
+    #[serde(skip)]
     pub signature: Vec<u8>,
 }
 
@@ -208,7 +210,7 @@ impl Jwt {
 
 /// A read of the standard claims, with validity judged against a `now`
 /// (Unix seconds).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct ClaimsReview {
     pub exp: Option<i64>,
     pub nbf: Option<i64>,
@@ -490,7 +492,7 @@ pub fn sign(header: &Value, claims: &Value, alg: Alg, key: &SignKey) -> Result<S
 // ---------------------------------------------------------------------------
 
 /// One entry in the attack catalogue the clients list.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct AttackInfo {
     pub id: &'static str,
     pub name: &'static str,
