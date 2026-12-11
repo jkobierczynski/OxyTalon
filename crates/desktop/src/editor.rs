@@ -137,7 +137,7 @@ pub struct ByteEditor {
     /// The selection (or everything) and its range, when that button was
     /// pressed.
     to_decoder: Option<(Vec<u8>, Range<usize>)>,
-    /// Find in the bytes (Ctrl+F while the editor has focus).
+    /// Find in the bytes: a search bar under the panes (Ctrl+F focuses it).
     pub find: FindBar,
     /// Changes whenever the bytes may have changed (for the Find bar).
     generation: u64,
@@ -176,7 +176,10 @@ impl ByteEditor {
             section_signs: false,
             decoder_button: false,
             to_decoder: None,
-            find: FindBar::default(),
+            find: FindBar {
+                open: true,
+                ..FindBar::default()
+            },
             generation: 0,
             had_focus: false,
             focused: false,
@@ -345,14 +348,6 @@ impl ByteEditor {
                 ui.label(egui::RichText::new("modified").small().color(MARKER));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .selectable_label(self.find.open, "Find")
-                    .on_hover_text("Find text or a regex in this message (Ctrl+F in the message)")
-                    .clicked()
-                {
-                    self.find.open = !self.find.open;
-                    self.find.focus = self.find.open;
-                }
                 if self.panes != Panes::Hex {
                     ui.checkbox(&mut self.wrap, "Wrap");
                 }
@@ -396,43 +391,44 @@ impl ByteEditor {
                 }
             });
         });
+        self.refresh_hits();
+        // The panes take the space left above the Find bar, which sits at
+        // the bottom like a find bar in a browser or Burp's message editor.
+        let bar_h = if self.find.open {
+            ui.spacing().interact_size.y + ui.spacing().item_spacing.y * 2.0 + 4.0
+        } else {
+            0.0
+        };
+        let avail = ui.available_size();
+        let full = Vec2::new(avail.x, (avail.y - bar_h).max(crate::panes::z(40.0)));
+        let cw = ui.fonts_mut(|f| f.glyph_width(&crate::fonts::editor(FONT), '0'));
+        ui.allocate_ui(full, |ui| {
+            ui.set_min_size(full);
+            match self.panes {
+                Panes::Text => changed |= self.text_pane(ui),
+                Panes::Hex => changed |= self.hex_pane(ui, cw),
+                Panes::Both => {
+                    // The hex pane gets its natural width when it can; it
+                    // scrolls sideways when the text pane would get less than
+                    // 40% of the space.
+                    let hex_w = (cw * 77.0 + 16.0).min(full.x * 0.6);
+                    ui.horizontal_top(|ui| {
+                        ui.set_height(full.y);
+                        ui.allocate_ui(Vec2::new(full.x - hex_w - 12.0, full.y), |ui| {
+                            changed |= self.text_pane(ui);
+                        });
+                        ui.separator();
+                        ui.allocate_ui(Vec2::new(ui.available_width(), full.y), |ui| {
+                            changed |= self.hex_pane(ui, cw);
+                        });
+                    });
+                }
+            }
+        });
+        self.find.scroll = false;
         if self.find.open {
             self.find_row(ui);
         }
-        self.refresh_hits();
-        let full = ui.available_size();
-        let cw = ui.fonts_mut(|f| f.glyph_width(&crate::fonts::editor(FONT), '0'));
-        match self.panes {
-            Panes::Text => {
-                changed |= self.text_pane(ui);
-            }
-            Panes::Hex => {
-                changed |= self.hex_pane(ui, cw);
-            }
-            Panes::Both => {}
-        }
-        if self.panes != Panes::Both {
-            self.find.scroll = false;
-            let changed = changed || before != self.buf.len();
-            if changed {
-                self.generation += 1;
-            }
-            return changed;
-        }
-        // The hex pane gets its natural width when it can; it scrolls sideways
-        // when the text pane would get less than 40% of the space.
-        let hex_w = (cw * 77.0 + 16.0).min(full.x * 0.6);
-        ui.horizontal_top(|ui| {
-            ui.set_height(full.y);
-            ui.allocate_ui(Vec2::new(full.x - hex_w - 12.0, full.y), |ui| {
-                changed |= self.text_pane(ui);
-            });
-            ui.separator();
-            ui.allocate_ui(Vec2::new(ui.available_width(), full.y), |ui| {
-                changed |= self.hex_pane(ui, cw);
-            });
-        });
-        self.find.scroll = false;
         let changed = changed || before != self.buf.len();
         if changed {
             self.generation += 1;
@@ -445,36 +441,20 @@ impl ByteEditor {
     fn find_row(&mut self, ui: &mut egui::Ui) {
         let mut step: Option<bool> = None;
         ui.horizontal(|ui| {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.find.search.text)
-                    .id_salt(("find", self.salt))
-                    .hint_text("Find in this message")
-                    .desired_width(crate::panes::z(240.0))
-                    .font(crate::fonts::code(13.0)),
-            );
-            if self.find.focus {
-                r.request_focus();
-                self.find.focus = false;
-            }
-            self.focused |= r.has_focus();
-            if r.changed() {
-                self.find.jump = true;
-            }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                step = Some(!ui.input(|i| i.modifiers.shift));
-                r.request_focus();
-            }
-            if r.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                self.find.open = false;
-            }
-            if ui
-                .checkbox(&mut self.find.search.regex, "Regex")
-                .on_hover_text("A regular expression (Rust regex syntax), matched on the bytes")
-                .changed()
-                | ui.checkbox(&mut self.find.search.case, "Case")
-                    .on_hover_text("Case-sensitive")
-                    .changed()
-            {
+            // Options behind a gear, as in Burp's message editor.
+            let mut options_changed = false;
+            ui.menu_button("⚙", |ui| {
+                options_changed |= ui
+                    .checkbox(&mut self.find.search.case, "Case sensitive")
+                    .changed();
+                options_changed |= ui
+                    .checkbox(&mut self.find.search.regex, "Regex")
+                    .on_hover_text("A regular expression (Rust regex syntax), matched on the bytes")
+                    .changed();
+            })
+            .response
+            .on_hover_text("Search options: case sensitive, regex");
+            if options_changed {
                 self.find.jump = true;
             }
             let any = !self.find.hits.is_empty();
@@ -492,33 +472,60 @@ impl ByteEditor {
             {
                 step = Some(true);
             }
-            let (n, cur) = self.find.status();
-            if let Some(e) = &self.find.error {
-                ui.label(
-                    egui::RichText::new(e)
-                        .small()
-                        .color(Color32::from_rgb(230, 90, 80)),
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (n, cur) = self.find.status();
+                if let Some(e) = &self.find.error {
+                    ui.label(
+                        egui::RichText::new(e)
+                            .small()
+                            .color(Color32::from_rgb(230, 90, 80)),
+                    );
+                } else {
+                    let more = if n >= find::MAX_HITS { "+" } else { "" };
+                    let text = match cur {
+                        Some(c) if n > 0 => format!("{} of {n}{more}", c + 1),
+                        _ => format!("{n}{more} highlights"),
+                    };
+                    ui.label(egui::RichText::new(text).small());
+                }
+                let mut hint = String::from("Search");
+                if self.find.search.regex {
+                    hint.push_str(" (regex)");
+                }
+                if self.find.search.case {
+                    hint.push_str(" (case)");
+                }
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.find.search.text)
+                        .id_salt(("find", self.salt))
+                        .hint_text(hint)
+                        .desired_width(ui.available_width())
+                        .font(crate::fonts::code(13.0)),
                 );
-            } else if self.find.search.is_empty() {
-            } else if n == 0 {
-                ui.label(egui::RichText::new("no match").small());
-            } else {
-                let more = if n >= find::MAX_HITS { "+" } else { "" };
-                ui.label(
-                    egui::RichText::new(match cur {
-                        Some(c) => format!("{} of {n}{more}", c + 1),
-                        None => format!("{n}{more} matches"),
-                    })
-                    .small(),
-                );
-            }
-            if ui.small_button("✕").on_hover_text("Close (Esc)").clicked() {
-                self.find.open = false;
-            }
+                if self.find.focus {
+                    r.request_focus();
+                    self.find.focus = false;
+                }
+                self.focused |= r.has_focus();
+                if r.changed() {
+                    self.find.jump = true;
+                }
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    step = Some(!ui.input(|i| i.modifiers.shift));
+                    r.request_focus();
+                }
+                if r.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                    self.find.search.text.clear();
+                    self.find.jump = true;
+                }
+            });
         });
         if let Some(forward) = step {
             self.refresh_hits();
             self.step_hit(forward);
+        }
+        if step.is_some() || self.find.jump || self.find.focus {
+            ui.ctx().request_repaint();
         }
     }
 

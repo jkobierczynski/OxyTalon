@@ -301,12 +301,9 @@ const MARKED_ONLY: &str = "(highlight:* OR comment:*)";
 
 /// `filter`, narrowed to flows with a highlight or comment when `marked`
 /// is set and to flows scope did not refuse when `hide` is set.
-fn history_query(filter: &str, matcher: Option<&str>, hide: bool, marked: bool) -> String {
+fn history_query(filter: &str, hide: bool, marked: bool) -> String {
     let filter = filter.trim();
     let mut parts = Vec::new();
-    if let Some(m) = matcher {
-        parts.push(m);
-    }
     if marked {
         parts.push(MARKED_ONLY);
     }
@@ -435,11 +432,6 @@ pub struct App {
     history: History,
     filter_input: String,
     focus_filter: bool,
-    /// History's match bar: text searched in each flow's heads and bodies.
-    match_input: String,
-    /// The search the History list was last loaded with (handed to the
-    /// flow viewer's Find bar).
-    match_applied: crate::find::Search,
     hist: history::HistoryUi,
     selected_flow: Option<i64>,
     detail: Option<pb::Flow>,
@@ -592,8 +584,6 @@ impl App {
             history,
             filter_input: String::new(),
             focus_filter: false,
-            match_input: String::new(),
-            match_applied: crate::find::Search::default(),
             hist,
             selected_flow: None,
             detail: None,
@@ -1623,10 +1613,8 @@ impl App {
     /// The History query: the filter, without flows scope refused when
     /// those are hidden.
     fn history_query(&self) -> String {
-        let matcher = crate::find::query(&self.match_search(), self.config.history_match_where);
         history_query(
             &self.filter_input,
-            matcher.as_deref(),
             self.config.hide_out_of_scope,
             self.config.history_marked_only,
         )
@@ -1644,104 +1632,7 @@ impl App {
     }
 
     fn apply_filter(&mut self) {
-        // The flow viewer's Find bar shows the hits on the side matched.
-        let search = self.match_search();
-        let w = self.config.history_match_where;
-        if w.request() {
-            self.flow_view.req.view.set_search(&search);
-        }
-        if w.response() {
-            self.flow_view.resp.view.set_search(&search);
-        }
-        self.match_applied = search;
         self.restart_history(self.history.oldest_first);
-    }
-
-    /// The match bar's search as typed.
-    fn match_search(&self) -> crate::find::Search {
-        crate::find::Search {
-            text: self.match_input.clone(),
-            regex: self.config.history_match_regex,
-            case: self.config.history_match_case,
-        }
-    }
-
-    /// History's second row: find flows whose response (or request)
-    /// headers or body contain text or match a regex. It narrows the list
-    /// together with the filter, and the flow viewer's Find bar then shows
-    /// the hits in the selected flow.
-    fn history_match_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Match");
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.match_input)
-                    .id_salt("history-match")
-                    .desired_width(crate::panes::z(300.0))
-                    .font(crate::fonts::code(13.0))
-                    .hint_text("text or regex   (Enter applies)"),
-            );
-            let query = crate::find::query(&self.match_search(), self.config.history_match_where);
-            let r = match &query {
-                Some(q) => r.on_hover_text(format!(
-                    "Flows whose {} contains this (bodies decoded).\nAs a filter: {q}",
-                    self.config.history_match_where.label().to_lowercase()
-                )),
-                None => r.on_hover_text(
-                    "Find flows by what their headers or body contain, without opening each one. \
-                     The selected flow then shows each hit.",
-                ),
-            };
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                self.apply_filter();
-            }
-            ui.label("in");
-            let before = self.config.history_match_where;
-            egui::ComboBox::from_id_salt("history-match-where")
-                .selected_text(before.label())
-                .show_ui(ui, |ui| {
-                    for w in crate::find::Where::ALL {
-                        ui.selectable_value(&mut self.config.history_match_where, w, w.label());
-                    }
-                });
-            let mut changed = self.config.history_match_where != before;
-            changed |= ui
-                .checkbox(&mut self.config.history_match_regex, "Regex")
-                .on_hover_text("A regular expression (Rust regex syntax)")
-                .changed();
-            changed |= ui
-                .checkbox(&mut self.config.history_match_case, "Case")
-                .on_hover_text("Case-sensitive")
-                .changed();
-            if changed {
-                self.save_config();
-                if !self.match_input.is_empty() {
-                    self.apply_filter();
-                }
-            }
-            if ui.button("Match").clicked() {
-                self.apply_filter();
-            }
-            if ui
-                .add_enabled(
-                    !self.match_input.is_empty() || !self.match_applied.is_empty(),
-                    egui::Button::new("Clear"),
-                )
-                .clicked()
-            {
-                self.match_input.clear();
-                self.apply_filter();
-            }
-            if !self.match_applied.is_empty() {
-                ui.label(
-                    RichText::new(format!(
-                        "matching {:?} in {}",
-                        self.match_applied.text,
-                        self.config.history_match_where.label().to_lowercase()
-                    ))
-                    .weak(),
-                );
-            }
-        });
     }
 
     fn set_intercept(&mut self, enabled: bool) {
@@ -1776,7 +1667,7 @@ impl App {
         if pressed(cmd(Key::Comma)) {
             self.toggle_appearance();
         }
-        // Ctrl+F in a message editor opens its Find bar (the editor takes it).
+        // Ctrl+F in a message editor focuses its Find bar (the editor takes it).
         if !crate::editor::editor_has_focus(ctx) && pressed(cmd(Key::F)) {
             match self.view {
                 View::Proxy => self.focus_icpt_filter = true,
@@ -2136,7 +2027,7 @@ impl App {
                 );
                 ui.label(RichText::new("⌨ Shortcuts").weak()).on_hover_text(
                     "Ctrl+1 to Ctrl+9: views\n\
-                     Ctrl+F: focus the filter; in a message: Find (Enter next, Shift+Enter previous)\n\
+                     Ctrl+F: focus the filter; in a message: its search (Enter next, Shift+Enter previous)\n\
                      Ctrl+I: intercept on/off\n\
                      Intercept: Ctrl+Enter forward (edited bytes if changed), \
                      Ctrl+Shift+Enter forward unchanged, Ctrl+D drop, Ctrl+R send to Replay\n\
@@ -2721,7 +2612,6 @@ impl App {
                 });
             }
         });
-        self.history_match_bar(ui);
         if let Some(e) = &self.history.filter_error {
             // Point at the error position under the applied query.
             let msg = e.message.clone();
@@ -4885,32 +4775,22 @@ mod tests {
 
     #[test]
     fn history_can_hide_out_of_scope_flows() {
+        assert_eq!(super::history_query(" host:a ", false, false), "host:a");
         assert_eq!(
-            super::history_query(" host:a ", None, false, false),
-            "host:a"
-        );
-        assert_eq!(
-            super::history_query("", None, true, false),
+            super::history_query("", true, false),
             r#"NOT error~"out of scope""#
         );
         assert_eq!(
-            super::history_query("host:a OR host:b", None, true, false),
+            super::history_query("host:a OR host:b", true, false),
             r#"(host:a OR host:b) AND NOT error~"out of scope""#
         );
         assert_eq!(
-            super::history_query("host:a", None, true, true),
+            super::history_query("host:a", true, true),
             r#"(host:a) AND (highlight:* OR comment:*) AND NOT error~"out of scope""#
         );
         assert_eq!(
-            super::history_query("", None, false, true),
+            super::history_query("", false, true),
             "(highlight:* OR comment:*)"
-        );
-        // The match bar's condition is ANDed with the filter.
-        let m = r#"(resp.head~"key" OR resp.body~"key")"#;
-        assert_eq!(super::history_query("", Some(m), false, false), m);
-        assert_eq!(
-            super::history_query("host:a", Some(m), true, false),
-            format!(r#"(host:a) AND {m} AND NOT error~"out of scope""#)
         );
     }
 
