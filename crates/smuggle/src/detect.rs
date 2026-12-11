@@ -16,6 +16,7 @@ use oxytalon_compare::{Comparer, Options, Response, Verdict};
 use oxytalon_model::{Confidence, Severity};
 use serde::{Deserialize, Serialize};
 
+use crate::h2::H2Request;
 use crate::technique::Technique;
 
 const MARK: &str = "oxs";
@@ -35,11 +36,36 @@ pub struct SmuggleProbe {
 }
 
 /// One write on the connection, optionally reading a response after it.
+///
+/// An HTTP/1 send carries raw bytes in [`raw`](Self::raw). An
+/// HTTP/2-downgrade send carries an [`H2Request`](Self::h2) instead; the engine
+/// runs it on a fresh stream of the shared HTTP/2 connection and `raw` is
+/// unused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Send {
     pub raw: Vec<u8>,
-    /// Read one HTTP/1 response after writing, within the probe timeout.
+    /// Read one response after writing, within the probe timeout.
     pub read_response: bool,
+    /// When set, this is an HTTP/2 request to run on its own stream.
+    pub h2: Option<H2Request>,
+}
+
+impl Send {
+    fn h1(raw: Vec<u8>, read_response: bool) -> Send {
+        Send {
+            raw,
+            read_response,
+            h2: None,
+        }
+    }
+
+    fn h2(req: H2Request, read_response: bool) -> Send {
+        Send {
+            raw: Vec::new(),
+            read_response,
+            h2: Some(req),
+        }
+    }
 }
 
 /// The answer to a [`SmuggleProbe`]: one [`StepObs`] per send that asked for a
@@ -164,6 +190,7 @@ struct Cur {
 pub struct Smuggle {
     host: String,
     target: String,
+    scheme: String,
     canary: String,
     techniques: Vec<Technique>,
     limits: Limits,
@@ -183,10 +210,14 @@ pub struct Smuggle {
 
 impl Smuggle {
     /// A scan of one endpoint. `host` is the authority to send, `target` the
-    /// request-target. `seed` fixes the canary so a run is reproducible.
+    /// request-target, `scheme` the URL scheme (used for the HTTP/2
+    /// `:scheme` pseudo-header). `seed` fixes the canary so a run is
+    /// reproducible. Every technique must share one protocol (all HTTP/1 or
+    /// all HTTP/2-downgrade); the engine groups them that way.
     pub fn new(
         host: &str,
         target: &str,
+        scheme: &str,
         techniques: Vec<Technique>,
         limits: Limits,
         seed: u64,
@@ -195,6 +226,7 @@ impl Smuggle {
         Smuggle {
             host: host.to_string(),
             target: target.to_string(),
+            scheme: scheme.to_string(),
             canary,
             techniques,
             limits,
@@ -232,6 +264,19 @@ impl Smuggle {
         self.requests >= self.limits.max_requests
     }
 
+    /// The clean baseline/follow-up send, in the scan's protocol.
+    fn clean_send(&self) -> Send {
+        if self.techniques.first().is_some_and(|t| t.is_h2()) {
+            let t = &self.techniques[0];
+            Send::h2(t.h2_clean(&self.scheme, &self.host, &self.target), true)
+        } else {
+            Send::h1(
+                crate::technique::clean_victim(&self.host, &self.target),
+                true,
+            )
+        }
+    }
+
     pub fn step(&mut self) -> SmuggleStep {
         if self.pending.is_some() {
             return SmuggleStep::Wait;
@@ -248,10 +293,7 @@ impl Smuggle {
             self.requests += 1;
             return SmuggleStep::Send(SmuggleProbe {
                 id,
-                sends: vec![Send {
-                    raw: crate::technique::clean_victim(&self.host, &self.target),
-                    read_response: true,
-                }],
+                sends: vec![self.clean_send()],
                 note: "baseline".into(),
                 read_timeout_ms: self.limits.diff_timeout_ms,
             });
@@ -280,12 +322,17 @@ impl Smuggle {
                 self.requests += 1;
                 self.cur.evidence.push(id);
                 self.pending = Some(Pending::Timing);
+                let send = if technique.is_h2() {
+                    Send::h2(
+                        technique.h2_timing(&self.scheme, &self.host, &self.target, &self.canary),
+                        true,
+                    )
+                } else {
+                    Send::h1(technique.timing_request(&self.host, &self.target), true)
+                };
                 return SmuggleStep::Send(SmuggleProbe {
                     id,
-                    sends: vec![Send {
-                        raw: technique.timing_request(&self.host, &self.target),
-                        read_response: true,
-                    }],
+                    sends: vec![send],
                     note: format!("{} timing", technique.id()),
                     read_timeout_ms: self.limits.timing_timeout_ms,
                 });
@@ -299,25 +346,28 @@ impl Smuggle {
 
             // Differential rounds.
             if self.cur.rounds_done <= self.limits.verify_rounds {
-                let (attack, victim) =
-                    technique.differential(&self.host, &self.target, &self.canary);
-                self.cur.proof = attack.clone();
                 let id = self.id();
                 self.requests += 2;
                 self.cur.evidence.push(id);
                 self.pending = Some(Pending::Diff);
+                let sends = if technique.is_h2() {
+                    let (attack, victim) = technique.h2_differential(
+                        &self.scheme,
+                        &self.host,
+                        &self.target,
+                        &self.canary,
+                    );
+                    self.cur.proof = h2_proof(&attack);
+                    vec![Send::h2(attack, true), Send::h2(victim, true)]
+                } else {
+                    let (attack, victim) =
+                        technique.differential(&self.host, &self.target, &self.canary);
+                    self.cur.proof = attack.clone();
+                    vec![Send::h1(attack, true), Send::h1(victim, true)]
+                };
                 return SmuggleStep::Send(SmuggleProbe {
                     id,
-                    sends: vec![
-                        Send {
-                            raw: attack,
-                            read_response: true,
-                        },
-                        Send {
-                            raw: victim,
-                            read_response: true,
-                        },
-                    ],
+                    sends,
                     note: format!(
                         "{} differential round {}",
                         technique.id(),
@@ -476,6 +526,14 @@ impl Smuggle {
         self.cur = Cur::default();
         self.cur_timing_ran = false;
     }
+}
+
+/// A readable proof of an HTTP/2 attack request: its rendered head and body.
+fn h2_proof(req: &H2Request) -> Vec<u8> {
+    let mut out = req.render_head();
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(&req.body);
+    out
 }
 
 /// splitmix64 step, for a deterministic canary.

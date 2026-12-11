@@ -76,12 +76,16 @@ async fn the_smuggle_surface_from_the_cli() {
     };
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
 
-    // The technique catalogue lists CL.TE, TE.CL and the TE.TE obfuscations.
+    // The technique catalogue lists CL.TE, TE.CL, the TE.TE obfuscations and
+    // the HTTP/2-downgrade techniques.
     let (code, out) = run(v(&["smuggle", "techniques"])).await;
     assert_eq!(code, 0, "{out}");
     let techs = out["data"]["techniques"].as_array().unwrap();
     assert!(techs.iter().any(|t| t["id"] == "cl.te"));
     assert!(techs.iter().any(|t| t["id"] == "te.cl"));
+    assert!(techs.iter().any(|t| t["id"] == "h2.cl"));
+    assert!(techs.iter().any(|t| t["id"] == "h2.te"));
+    assert!(techs.iter().any(|t| t["id"] == "h2.crlf"));
     assert!(techs.iter().all(|t| t["cwe"] == 444));
 
     // Write a raw HTTP/1.1 request to a file and preview a scan: exercises the

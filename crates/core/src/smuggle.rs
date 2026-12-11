@@ -33,7 +33,7 @@ use oxytalon_smuggle::detect::{Limits as DetectLimits, SmuggleObs, StepObs};
 use oxytalon_smuggle::technique::{Technique, catalogue};
 use oxytalon_smuggle::{Finding, Smuggle, SmuggleProbe, SmuggleReport, SmuggleStep};
 use oxytalon_store::{FindingFlow, FlowSource, JobProgress, JobRecord, JobResult, now_ms};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 
 use crate::Engine;
@@ -145,6 +145,9 @@ pub struct PlanTarget {
     target: Target,
     host: String,
     request_target: String,
+    /// True when the base request was captured over HTTP/2: only the
+    /// HTTP/2-downgrade techniques apply (the engine speaks HTTP/2 to it).
+    is_h2: bool,
 }
 
 impl SmugglePlan {
@@ -201,19 +204,20 @@ impl Engine {
         if techniques.is_empty() {
             return Err(Error::invalid("no techniques to run"));
         }
+        let have_h1 = techniques.iter().any(|t| !t.is_h2());
+        let have_h2 = techniques.iter().any(|t| t.is_h2());
         let resolved = self.resolve_active_targets(&spec.targets)?;
         let mut targets = Vec::new();
         for t in &resolved {
             let target = target_for(&t.target);
-            if target.http_version != oxytalon_model::HttpVersion::Http11
-                && target.http_version != oxytalon_model::HttpVersion::Http10
-            {
-                // HTTP/2 downgrade smuggling is a later technique; skip h2 bases.
-                continue;
-            }
             let base = oxytalon_smuggle::BaseRequest::parse(&t.request)
                 .map_err(|e| Error::invalid(format!("base request: {e}")))?;
-            if base.is_h2 {
+            // A base captured over HTTP/2 is tested with the HTTP/2-downgrade
+            // techniques (the engine speaks HTTP/2 to the front-end); an
+            // HTTP/1.x base with the HTTP/1 techniques. Skip a target whose
+            // protocol none of the chosen techniques cover.
+            let is_h2 = base.is_h2 || target.http_version == oxytalon_model::HttpVersion::Http2;
+            if (is_h2 && !have_h2) || (!is_h2 && !have_h1) {
                 continue;
             }
             let host = if base.host().is_empty() {
@@ -225,11 +229,13 @@ impl Engine {
                 request_target: base.target.clone(),
                 host,
                 target,
+                is_h2,
             });
         }
         if targets.is_empty() {
             return Err(Error::invalid(
-                "no HTTP/1.x targets to scan (request smuggling needs an HTTP/1.1 base request)",
+                "no targets to scan: the HTTP/1 techniques need an HTTP/1.x base request and the \
+                 HTTP/2-downgrade techniques an HTTP/2 base request",
             ));
         }
         // Worst case per endpoint: baseline + per technique a timing probe and
@@ -354,10 +360,25 @@ async fn run_smuggle(
     let mut seq = 0u64;
 
     'targets: for (ti, pt) in plan.targets.iter().enumerate() {
+        // Only the techniques matching this target's protocol.
+        let techs: Vec<Technique> = plan
+            .techniques
+            .iter()
+            .filter(|t| t.is_h2() == pt.is_h2)
+            .cloned()
+            .collect();
+        if techs.is_empty() {
+            continue;
+        }
+        let scheme = match pt.target.scheme {
+            Scheme::Https => "https",
+            Scheme::Http => "http",
+        };
         let mut scan = Smuggle::new(
             &pt.host,
             &pt.request_target,
-            plan.techniques.clone(),
+            scheme,
+            techs,
             detect_limits.clone(),
             ti as u64 + 1,
         );
@@ -410,7 +431,14 @@ async fn run_smuggle(
             }
             last_send = Instant::now();
 
-            let run = run_probe(engine.connector(), &pt.target, &probe, &limits).await;
+            let run = run_probe(
+                engine.connector(),
+                &pt.target,
+                &pt.request_target,
+                &probe,
+                &limits,
+            )
+            .await;
             sent += n_sends;
 
             let flow = probe_flow(&pt.target, &live.actor, &probe, &run);
@@ -591,6 +619,8 @@ struct ProbeRun {
     duration_ms: i64,
     error: Option<String>,
     refused: bool,
+    /// The probe ran over HTTP/2 (the flow is stored as HTTP/2).
+    is_h2: bool,
 }
 
 /// Run one probe: open a fresh scope-checked connection, send each request in
@@ -599,14 +629,30 @@ struct ProbeRun {
 async fn run_probe(
     connector: &oxytalon_net::Connector,
     target: &Target,
+    request_target: &str,
     probe: &SmuggleProbe,
     limits: &oxytalon_http::DecodeLimits,
 ) -> ProbeRun {
-    let request = probe
-        .sends
-        .first()
-        .map(|s| s.raw.clone())
-        .unwrap_or_default();
+    let is_h2 = probe.sends.iter().any(|s| s.h2.is_some());
+    let request = if is_h2 {
+        probe
+            .sends
+            .first()
+            .and_then(|s| s.h2.as_ref())
+            .map(|r| {
+                let mut v = r.render_head();
+                v.extend_from_slice(b"\r\n");
+                v.extend_from_slice(&r.body);
+                v
+            })
+            .unwrap_or_default()
+    } else {
+        probe
+            .sends
+            .first()
+            .map(|s| s.raw.clone())
+            .unwrap_or_default()
+    };
     let t0 = Instant::now();
     let mut run = ProbeRun {
         obs: SmuggleObs::default(),
@@ -617,6 +663,7 @@ async fn run_probe(
         duration_ms: 0,
         error: None,
         refused: false,
+        is_h2,
     };
 
     // Connect through the one outbound path.
@@ -631,13 +678,8 @@ async fn run_probe(
     };
     run.ip = Some(addr.ip());
     // Request-level scope on the resolved IP.
-    let path = scope_path(
-        &probe
-            .sends
-            .first()
-            .map(|s| s.raw.clone())
-            .unwrap_or_default(),
-    );
+    let path = request_target.split(['?', '#']).next().unwrap_or("/");
+    let path = if path.is_empty() { "/" } else { path }.to_string();
     let mut names: Vec<&str> = vec![&target.host];
     names.extend(target.sni.as_deref());
     for name in names {
@@ -651,18 +693,22 @@ async fn run_probe(
     }
     let _ = tcp.set_nodelay(true);
 
-    let mut io: Box<dyn Io> = match target.scheme {
-        Scheme::Http => Box::new(tcp),
+    let alpn: &[u8] = if is_h2 {
+        oxytalon_proxy::tls::ALPN_H2
+    } else {
+        oxytalon_proxy::tls::ALPN_HTTP11
+    };
+    let (mut io, negotiated): (Box<dyn Io>, Option<String>) = match target.scheme {
+        Scheme::Http => (Box::new(tcp), None),
         Scheme::Https => {
-            let base =
-                match oxytalon_proxy::tls::upstream_config(&[oxytalon_proxy::tls::ALPN_HTTP11]) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        run.error = Some(e.message);
-                        run.duration_ms = t0.elapsed().as_millis() as i64;
-                        return run;
-                    }
-                };
+            let base = match oxytalon_proxy::tls::upstream_config(&[alpn]) {
+                Ok(c) => c,
+                Err(e) => {
+                    run.error = Some(e.message);
+                    run.duration_ms = t0.elapsed().as_millis() as i64;
+                    return run;
+                }
+            };
             let config = match oxytalon_proxy::tls::for_target(
                 &base,
                 connector,
@@ -678,7 +724,7 @@ async fn run_probe(
             };
             let sni = target.sni.as_deref().unwrap_or(&target.host);
             match oxytalon_proxy::tls::connect(config, tcp, sni).await {
-                Ok((s, _)) => Box::new(s),
+                Ok((s, info)) => (Box::new(s), info.alpn),
                 Err(e) => {
                     run.error = Some(e.message);
                     run.duration_ms = t0.elapsed().as_millis() as i64;
@@ -687,6 +733,20 @@ async fn run_probe(
             }
         }
     };
+
+    // HTTP/2-downgrade probes run over HTTP/2: h2c (prior knowledge) on plain
+    // HTTP, ALPN-negotiated h2 on HTTPS. A server that will not speak HTTP/2
+    // cannot be downgrade-smuggled, so report it and stop.
+    if is_h2 {
+        if target.scheme == Scheme::Https && negotiated.as_deref() != Some("h2") {
+            run.error = Some("the target did not negotiate HTTP/2 (no downgrade to test)".into());
+            run.duration_ms = t0.elapsed().as_millis() as i64;
+            return run;
+        }
+        run_h2_exchange(&mut io, probe, limits, &mut run).await;
+        run.duration_ms = t0.elapsed().as_millis() as i64;
+        return run;
+    }
 
     let head_limits = HeadLimits::default();
     let read_to = Duration::from_millis(probe.read_timeout_ms.max(1));
@@ -762,13 +822,232 @@ async fn run_probe(
     run
 }
 
+/// Per-stream state while reading an HTTP/2 connection.
+#[derive(Default)]
+struct H2Stream {
+    hdr_block: Vec<u8>,
+    headers: Vec<(Vec<u8>, Vec<u8>)>,
+    headers_done: bool,
+    data: Vec<u8>,
+    done: bool,
+}
+
+/// Run an HTTP/2-downgrade probe: open the connection with the client preface,
+/// then run each send as its own stream (attack on stream 1, follow-up on
+/// stream 3, …) on the one shared connection, reading each response.
+///
+/// Every header block is HPACK-decoded in arrival order so the dynamic table
+/// stays in sync; a read that times out is the desync hang signal, exactly as
+/// over HTTP/1.
+async fn run_h2_exchange(
+    io: &mut Box<dyn Io>,
+    probe: &SmuggleProbe,
+    limits: &oxytalon_http::DecodeLimits,
+    run: &mut ProbeRun,
+) {
+    use oxytalon_smuggle::h2;
+    // Client preface and our (empty) SETTINGS.
+    let mut preamble = h2::PREFACE.to_vec();
+    preamble.extend_from_slice(&h2::settings_empty());
+    if let Err(e) = io.write_all(&preamble).await.and(io.flush().await) {
+        run.error = Some(format!("h2 preface: {e}"));
+        return;
+    }
+
+    let mut buf: Vec<u8> = Vec::new();
+    let mut dec = h2::HpackDecoder::default();
+    let mut streams: HashMap<u32, H2Stream> = HashMap::new();
+    let mut stream_id = 1u32;
+
+    for send in &probe.sends {
+        let Some(req) = &send.h2 else {
+            run.obs.steps.push(StepObs::default());
+            stream_id += 2;
+            continue;
+        };
+        if let Err(e) = io
+            .write_all(&req.frames(stream_id))
+            .await
+            .and(io.flush().await)
+        {
+            run.error = Some(format!("sending h2 request: {e}"));
+            break;
+        }
+        if !send.read_response {
+            run.obs.steps.push(StepObs::default());
+            stream_id += 2;
+            continue;
+        }
+        let read_to = Duration::from_millis(probe.read_timeout_ms.max(1));
+        let step_t = Instant::now();
+        let timed_out =
+            await_h2_stream(io, &mut buf, &mut dec, &mut streams, stream_id, read_to).await;
+        let elapsed = step_t.elapsed().as_millis() as u64;
+        if timed_out {
+            run.obs.steps.push(StepObs {
+                elapsed_ms: elapsed,
+                timed_out: true,
+                ..Default::default()
+            });
+            break;
+        }
+        let st = streams.remove(&stream_id).unwrap_or_default();
+        let status = h2_status(&st.headers);
+        let head_raw = synth_head(status, &st.headers);
+        let wire = st.data;
+        let decoded = oxytalon_http::decode_message(&head_raw, &wire, false, limits);
+        run.status = status;
+        run.obs.steps.push(StepObs {
+            status,
+            head: head_raw.clone(),
+            body: decoded.body,
+            elapsed_ms: elapsed,
+            timed_out: false,
+        });
+        run.response = Some((head_raw, wire, false));
+        stream_id += 2;
+    }
+}
+
+/// Read frames until `want`'s stream completes (END_STREAM or RST) or the
+/// timeout elapses. Services SETTINGS/PING, decodes every HEADERS block to keep
+/// HPACK in sync, and accumulates DATA per stream. Returns `true` on timeout.
+async fn await_h2_stream(
+    io: &mut Box<dyn Io>,
+    buf: &mut Vec<u8>,
+    dec: &mut oxytalon_smuggle::h2::HpackDecoder,
+    streams: &mut HashMap<u32, H2Stream>,
+    want: u32,
+    read_to: Duration,
+) -> bool {
+    use oxytalon_smuggle::h2;
+    let deadline = Instant::now() + read_to;
+    loop {
+        // Drain whole frames already buffered.
+        while let Some(f) = h2::take_frame(buf) {
+            match f.typ {
+                h2::FRAME_SETTINGS if f.flags & h2::FLAG_ACK == 0 => {
+                    let _ = io
+                        .write_all(&h2::settings_ack())
+                        .await
+                        .and(io.flush().await);
+                }
+                h2::FRAME_PING if f.flags & h2::FLAG_ACK == 0 => {
+                    let _ = io
+                        .write_all(&h2::ping_ack(&f.payload))
+                        .await
+                        .and(io.flush().await);
+                }
+                h2::FRAME_GOAWAY => {
+                    // The connection is going away; the wanted stream will not
+                    // complete. Mark it done so we stop waiting.
+                    streams.entry(want).or_default().done = true;
+                }
+                h2::FRAME_HEADERS | h2::FRAME_CONTINUATION => {
+                    let s = streams.entry(f.stream).or_default();
+                    if f.typ == h2::FRAME_HEADERS {
+                        s.hdr_block = h2::headers_block(&f);
+                    } else {
+                        s.hdr_block.extend_from_slice(&f.payload);
+                    }
+                    if f.flags & h2::FLAG_END_HEADERS != 0 && !s.headers_done {
+                        let block = std::mem::take(&mut s.hdr_block);
+                        // Decode on the shared table in arrival order.
+                        let pairs = dec.decode(&block);
+                        let s = streams.entry(f.stream).or_default();
+                        s.headers = pairs;
+                        s.headers_done = true;
+                    }
+                    if f.flags & h2::FLAG_END_STREAM != 0 {
+                        streams.entry(f.stream).or_default().done = true;
+                    }
+                }
+                h2::FRAME_DATA => {
+                    let s = streams.entry(f.stream).or_default();
+                    if s.data.len() < BODY_CAP {
+                        let room = BODY_CAP - s.data.len();
+                        s.data
+                            .extend_from_slice(&f.payload[..f.payload.len().min(room)]);
+                    }
+                    if f.flags & h2::FLAG_END_STREAM != 0 {
+                        s.done = true;
+                    }
+                }
+                h2::FRAME_RST_STREAM => {
+                    streams.entry(f.stream).or_default().done = true;
+                }
+                _ => {} // WINDOW_UPDATE and anything else: ignore.
+            }
+            if streams.get(&want).is_some_and(|s| s.done) {
+                return false;
+            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return true;
+        }
+        let mut chunk = [0u8; 8192];
+        match tokio::time::timeout(remaining, io.read(&mut chunk)).await {
+            Err(_) => return true,
+            Ok(Ok(0)) => {
+                // Peer closed: the wanted stream either completed already or
+                // never will.
+                return !streams.get(&want).is_some_and(|s| s.done)
+                    && streams
+                        .get(&want)
+                        .map(|s| s.headers.is_empty())
+                        .unwrap_or(true);
+            }
+            Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+            Ok(Err(_)) => return true,
+        }
+    }
+}
+
+/// The numeric `:status` from decoded response headers.
+fn h2_status(headers: &[(Vec<u8>, Vec<u8>)]) -> Option<u16> {
+    headers
+        .iter()
+        .find(|(n, _)| n == b":status")
+        .and_then(|(_, v)| std::str::from_utf8(v).ok())
+        .and_then(|s| s.trim().parse().ok())
+}
+
+/// Build an HTTP/1-style response head from decoded HTTP/2 headers, so the same
+/// masked comparison as the HTTP/1 path can judge the differential.
+fn synth_head(status: Option<u16>, headers: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+    let mut out = format!("HTTP/1.1 {}\r\n", status.unwrap_or(0)).into_bytes();
+    for (n, v) in headers {
+        if n.first() == Some(&b':') {
+            continue; // skip pseudo-headers
+        }
+        out.extend_from_slice(n);
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(v);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+    out
+}
+
 /// Build a flow to store as the probe's evidence: the attack/timing request
 /// and the last response read.
 fn probe_flow(target: &Target, actor: &Origin, probe: &SmuggleProbe, run: &ProbeRun) -> NewFlow {
     let raw = &run.request;
     let (req_head, req_body) = split_message(raw);
-    let method = request_method(raw);
-    let request_target = scope_path_full(raw);
+    let (http_version, method, request_target) = if run.is_h2 {
+        (
+            oxytalon_model::HttpVersion::Http2,
+            h2_pseudo(raw, ":method").unwrap_or_else(|| "GET".into()),
+            h2_pseudo(raw, ":path").unwrap_or_else(|| "/".into()),
+        )
+    } else {
+        (
+            oxytalon_model::HttpVersion::Http11,
+            request_method(raw),
+            scope_path_full(raw),
+        )
+    };
     let response = run
         .response
         .as_ref()
@@ -783,7 +1062,7 @@ fn probe_flow(target: &Target, actor: &Origin, probe: &SmuggleProbe, run: &Probe
         host: target.host.clone(),
         port: target.port,
         ip: run.ip,
-        http_version: oxytalon_model::HttpVersion::Http11,
+        http_version,
         method,
         target: request_target,
         request: CapturedMessage {
@@ -824,14 +1103,17 @@ fn request_method(raw: &[u8]) -> String {
         .unwrap_or_else(|| "GET".into())
 }
 
-/// The request-target (path and query) for scope checks.
-fn scope_path(raw: &[u8]) -> String {
-    let full = scope_path_full(raw);
-    full.split(['?', '#']).next().unwrap_or("/").to_string()
-}
-
 fn scope_path_full(raw: &[u8]) -> String {
     let line = raw.split(|&b| b == b'\n').next().unwrap_or(raw);
     let line = std::str::from_utf8(line).unwrap_or("");
     line.split(' ').nth(1).unwrap_or("/").to_string()
+}
+
+/// Read a pseudo-header (`:method`, `:path`) from a rendered HTTP/2 head.
+fn h2_pseudo(head: &[u8], name: &str) -> Option<String> {
+    let text = std::str::from_utf8(head).ok()?;
+    text.lines()
+        .filter_map(|l| l.split_once(": "))
+        .find(|(n, _)| *n == name)
+        .map(|(_, v)| v.trim().to_string())
 }

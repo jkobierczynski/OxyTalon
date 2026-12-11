@@ -18,6 +18,7 @@
 //! agent needs approval to run a scan.
 
 pub mod detect;
+pub mod h2;
 pub mod request;
 pub mod technique;
 
@@ -27,6 +28,7 @@ mod tests;
 pub use detect::{
     Finding, Limits, Send, Smuggle, SmuggleObs, SmuggleProbe, SmuggleReport, SmuggleStep, StepObs,
 };
+pub use h2::H2Request;
 pub use request::BaseRequest;
 pub use technique::{Technique, catalogue, describe};
 

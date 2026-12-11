@@ -100,7 +100,7 @@ impl Lab {
 
 /// Run a scan to completion against the lab and return the report.
 fn run(lab: &Lab, techniques: Vec<Technique>, limits: Limits) -> crate::SmuggleReport {
-    let mut s = Smuggle::new(HOST, TARGET, techniques, limits, 42);
+    let mut s = Smuggle::new(HOST, TARGET, "http", techniques, limits, 42);
     let mut guard = 0;
     loop {
         guard += 1;
@@ -230,7 +230,14 @@ fn request_cap_stops_the_scan() {
 #[test]
 fn no_baseline_stops_the_scan() {
     struct Dead;
-    let mut s = Smuggle::new(HOST, TARGET, vec![Technique::ClTe], Limits::default(), 1);
+    let mut s = Smuggle::new(
+        HOST,
+        TARGET,
+        "http",
+        vec![Technique::ClTe],
+        Limits::default(),
+        1,
+    );
     let _ = Dead;
     loop {
         match s.step() {
@@ -257,7 +264,14 @@ fn no_baseline_stops_the_scan() {
 #[test]
 fn a_scope_refusal_is_not_a_positive() {
     // A refused differential must never be read as a desync.
-    let mut s = Smuggle::new(HOST, TARGET, vec![Technique::ClTe], Limits::default(), 1);
+    let mut s = Smuggle::new(
+        HOST,
+        TARGET,
+        "http",
+        vec![Technique::ClTe],
+        Limits::default(),
+        1,
+    );
     loop {
         match s.step() {
             SmuggleStep::Send(probe) => {
@@ -346,4 +360,139 @@ fn rendered_h2_head_is_recognised() {
     assert!(r.is_h2);
     assert_eq!(r.method, "GET");
     assert_eq!(r.target, "/");
+}
+
+// ---- HTTP/2-downgrade ----
+
+#[test]
+fn h2_cl_confirmed_through_the_stepper() {
+    // The lab keys off the probe note, so it works for h2 techniques too.
+    let lab = Lab {
+        vuln: Some("h2.cl".into()),
+        behaviour: DiffBehaviour::AlwaysDiffer,
+        slow_not_hang: false,
+    };
+    let mut s = Smuggle::new(
+        HOST,
+        TARGET,
+        "https",
+        vec![Technique::H2Cl, Technique::H2Te, Technique::H2Crlf],
+        Limits::default(),
+        7,
+    );
+    let mut guard = 0;
+    loop {
+        guard += 1;
+        assert!(guard < 10_000);
+        match s.step() {
+            SmuggleStep::Send(probe) => {
+                // Every h2 technique send carries an H2Request, not raw bytes.
+                for send in &probe.sends {
+                    assert!(send.h2.is_some(), "h2 send must carry an H2Request");
+                    assert!(send.raw.is_empty());
+                }
+                let obs = lab.handle(&probe);
+                s.record(probe.id, &obs);
+            }
+            SmuggleStep::Wait => unreachable!(),
+            SmuggleStep::Done => break,
+        }
+    }
+    let report = s.report();
+    let f = report
+        .findings
+        .iter()
+        .find(|f| f.technique == "h2.cl")
+        .expect("H2.CL confirmed");
+    assert_eq!(f.severity, Severity::High);
+    assert_eq!(f.cwe, 444);
+    assert!(
+        String::from_utf8_lossy(&f.proof_request).contains(":method"),
+        "proof renders the h2 head"
+    );
+}
+
+#[test]
+fn h2_techniques_build_malformed_requests() {
+    let cl = Technique::H2Cl.h2_timing("https", "h.example", "/a", "oxsdead");
+    assert!(
+        cl.headers
+            .iter()
+            .any(|(n, v)| n == b":method" && v == b"POST")
+    );
+    assert!(
+        cl.headers
+            .iter()
+            .any(|(n, v)| n == b"content-length" && v == b"0")
+    );
+    assert!(String::from_utf8_lossy(&cl.body).contains("__oxs=timing"));
+
+    let te = Technique::H2Te.h2_timing("https", "h.example", "/a", "oxsdead");
+    assert!(
+        te.headers
+            .iter()
+            .any(|(n, v)| n == b"transfer-encoding" && v == b"chunked")
+    );
+
+    // CRLF injection lives in a header value.
+    let (crlf, _) = Technique::H2Crlf.h2_differential("https", "h.example", "/a", "oxsdead");
+    let v = crlf
+        .headers
+        .iter()
+        .find(|(n, _)| n == b"x-oxs")
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    assert!(v.windows(2).any(|w| w == b"\r\n"), "value carries a CRLF");
+    assert!(String::from_utf8_lossy(&v).contains("__oxs=attack"));
+}
+
+#[test]
+fn hpack_round_trips_arbitrary_octets() {
+    use crate::h2::{HpackDecoder, hpack_encode_raw};
+    let headers = vec![
+        (b":method".to_vec(), b"POST".to_vec()),
+        (b":path".to_vec(), b"/x".to_vec()),
+        // Uppercase, CRLF and a forbidden name must all survive.
+        (b"X-Oxs".to_vec(), b"a\r\nContent-Length: 5".to_vec()),
+        (b"transfer-encoding".to_vec(), b"chunked".to_vec()),
+    ];
+    let block = hpack_encode_raw(&headers);
+    let decoded = HpackDecoder::default().decode(&block);
+    assert_eq!(decoded, headers);
+}
+
+#[test]
+fn hpack_decodes_a_huffman_string() {
+    // RFC 7541 C.4.1: the Huffman coding of "www.example.com" as a literal
+    // header value with the static name index for :authority (index 1).
+    // 0x41 = literal with incremental indexing, index 1 (:authority).
+    // Then 0x8c = Huffman flag + length 12, then the coded bytes.
+    let block: &[u8] = &[
+        0x41, 0x8c, 0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff,
+    ];
+    let decoded = crate::h2::HpackDecoder::default().decode(block);
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].0, b":authority");
+    assert_eq!(decoded[0].1, b"www.example.com");
+}
+
+#[test]
+fn frames_round_trip_through_take_frame() {
+    use crate::h2::{FRAME_DATA, FRAME_HEADERS, H2Request, take_frame};
+    let req = H2Request {
+        headers: vec![
+            (b":method".to_vec(), b"POST".to_vec()),
+            (b":path".to_vec(), b"/".to_vec()),
+        ],
+        body: b"hello".to_vec(),
+    };
+    let mut bytes = req.frames(1);
+    let f1 = take_frame(&mut bytes).unwrap();
+    assert_eq!(f1.typ, FRAME_HEADERS);
+    assert_eq!(f1.stream, 1);
+    let f2 = take_frame(&mut bytes).unwrap();
+    assert_eq!(f2.typ, FRAME_DATA);
+    assert_eq!(f2.payload, b"hello");
+    assert!(take_frame(&mut bytes).is_none());
+    assert!(bytes.is_empty());
 }
