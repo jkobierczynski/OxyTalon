@@ -552,6 +552,11 @@ service OxyTalon {
   rpc ListJsItems(JsJsonRequest) returns (OrganizerJsonReply);
   // Analyse a stored flow's response or a given script now.
   rpc AnalyzeJs(JsJsonRequest) returns (OrganizerJsonReply);
+  // Fetch the source maps scripts reference but nobody's browser loaded
+  // (JS Miner's one sending part): one GET per map URL through the
+  // scope-checked connector; a map that comes back is analysed like a
+  // captured one. A job of kind js_map_fetch (dry_run: preview).
+  rpc StartJsMapFetch(StartJsMapFetchRequest) returns (Job);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->
@@ -3449,6 +3454,28 @@ message AuthJsonRequest { string json = 1; }
 // Every JS Miner read takes its parameters as one JSON object; the RPC name
 // says which (see crates/core/src/jsminer.rs for each shape).
 message JsJsonRequest { string json = 1; }
+
+message StartJsMapFetchRequest {
+  // Script assets by hash or a unique prefix of 8+ hex; empty: every script
+  // whose map is referenced but not captured.
+  repeated string assets = 1;
+  // Only scripts on this host (when assets is empty).
+  optional string host = 2;
+  // Also try <script URL>.map for scripts that reference no map.
+  bool guess = 3;
+  // Requests per second (0: 5).
+  double rate_per_s = 4;
+  // The most map URLs to fetch (0: 100; at most 1000).
+  uint64 max_requests = 5;
+  // Per-request timeout in milliseconds (0: 15000).
+  uint64 timeout_ms = 6;
+  // Stop after this long (0: no limit).
+  uint64 max_duration_ms = 7;
+  // Send with this session profile.
+  optional string session_profile = 8;
+  // Preview only: nothing is sent or stored.
+  bool dry_run = 9;
+}
 
 message StartOAuthRedirectRequest {
   // The captured authorization request: a full URL (the endpoint plus its

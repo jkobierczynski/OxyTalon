@@ -1,6 +1,7 @@
 //! `oxytalon js`: what JS Miner found in the JavaScript the browser loaded
-//! (assets, items) and an on-demand analysis of a flow or a script file.
-//! Reads only: nothing is sent to a target, stored or audited.
+//! (assets, items), an on-demand analysis of a flow or a script file, and
+//! `fetch-maps`, the one command that sends: it fetches the source maps
+//! scripts reference (a job, scope-checked, audited).
 
 use std::path::PathBuf;
 
@@ -80,6 +81,42 @@ pub(crate) enum JsCmd {
         /// script, inline (an HTML page), map or source.
         #[arg(long)]
         kind: Option<String>,
+    },
+    /// Fetch the source maps scripts reference but no browser loaded (a
+    /// job: one GET per map URL through the scope-checked connector). A map
+    /// that comes back is analysed like a captured one.
+    #[command(name = "fetch-maps")]
+    FetchMaps {
+        /// Script assets by hash or prefix (8+ hex); none: every script
+        /// whose map is referenced but not captured.
+        assets: Vec<String>,
+        /// Only scripts on this host (when no assets are named).
+        #[arg(long)]
+        host: Option<String>,
+        /// Also try <script URL>.map for scripts that reference no map.
+        #[arg(long)]
+        guess: bool,
+        /// Requests per second (0: 5).
+        #[arg(long, default_value_t = 0.0)]
+        rate: f64,
+        /// The most map URLs to fetch (0: 100; at most 1000).
+        #[arg(long, default_value_t = 0)]
+        max_requests: u64,
+        /// Per-request timeout in milliseconds (0: 15000).
+        #[arg(long, default_value_t = 0)]
+        timeout_ms: u64,
+        /// Stop after this long in milliseconds (0: no limit).
+        #[arg(long, default_value_t = 0)]
+        max_duration_ms: u64,
+        /// Send under this session profile (name or id).
+        #[arg(long)]
+        session_profile: Option<String>,
+        /// List the map URLs without sending anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Return as soon as the job starts, without waiting for it.
+        #[arg(long)]
+        no_wait: bool,
     },
 }
 
@@ -163,8 +200,71 @@ pub(crate) async fn js(cmd: JsCmd, c: &mut Client, out: &Output) -> Result<(), E
             let v = call(c, Op::Analyze, req).await?;
             out.ok(&v, || analyze_text(&v));
         }
+        JsCmd::FetchMaps {
+            assets,
+            host,
+            guess,
+            rate,
+            max_requests,
+            timeout_ms,
+            max_duration_ms,
+            session_profile,
+            dry_run,
+            no_wait,
+        } => {
+            let req = pb::StartJsMapFetchRequest {
+                assets,
+                host,
+                guess,
+                rate_per_s: rate,
+                max_requests,
+                timeout_ms,
+                max_duration_ms,
+                session_profile,
+                dry_run,
+            };
+            let job = c.start_js_map_fetch(req).await.map_err(st)?.into_inner();
+            if dry_run || no_wait {
+                out.ok(&job, || human_job(&job));
+                return Ok(());
+            }
+            let job = wait_job(c, job.id).await?;
+            out.ok(&job, || {
+                format!(
+                    "{}\n\nsee the maps with `oxytalon js assets --kind map`",
+                    human_job(&job)
+                )
+            });
+        }
     }
     Ok(())
+}
+
+/// Poll a job until it leaves a running state.
+async fn wait_job(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
+    loop {
+        let j = c
+            .get_job(pb::GetJobRequest { id })
+            .await
+            .map_err(st)?
+            .into_inner();
+        if !matches!(j.state.as_str(), "queued" | "running" | "paused") {
+            return Ok(j);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+}
+
+fn human_job(j: &pb::Job) -> String {
+    let mut s = format!(
+        "job {} ({}): {} — {} sent, {} refused, {} errors",
+        j.id, j.kind, j.state, j.sent, j.refused, j.errors
+    );
+    if let Some(m) = j.message.as_deref().filter(|m| !m.is_empty()) {
+        s.push('\n');
+        s.push_str(m);
+    }
+    s
 }
 
 fn put(req: &mut Map<String, Value>, key: &str, v: Option<String>) {

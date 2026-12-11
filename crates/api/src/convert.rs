@@ -1693,6 +1693,40 @@ pub fn oauth_redirect_spec_from_pb(
     })
 }
 
+pub fn js_map_fetch_spec_from_pb(
+    r: pb::StartJsMapFetchRequest,
+) -> oxytalon_core::jsmap_fetch::JsMapFetchSpec {
+    let d = oxytalon_core::jsmap_fetch::JsMapFetchSpec::default();
+    oxytalon_core::jsmap_fetch::JsMapFetchSpec {
+        assets: r
+            .assets
+            .into_iter()
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty())
+            .collect(),
+        host: r.host.filter(|h| !h.trim().is_empty()),
+        guess: r.guess,
+        rate: if r.rate_per_s <= 0.0 {
+            d.rate
+        } else {
+            r.rate_per_s
+        },
+        max_requests: if r.max_requests == 0 {
+            d.max_requests
+        } else {
+            r.max_requests
+        },
+        timeout_ms: if r.timeout_ms == 0 {
+            d.timeout_ms
+        } else {
+            r.timeout_ms
+        },
+        max_duration_ms: r.max_duration_ms,
+        session: session_sel(r.session_profile),
+        resolved: None,
+    }
+}
+
 pub fn miner_input_to_pb(i: oxytalon_core::mine::MinerInput) -> pb::MinerInput {
     pb::MinerInput {
         id: i.id,

@@ -14,8 +14,8 @@
 //! to Param Miner's learned words while Discovery is on.
 //!
 //! Nothing here sends a request: a referenced map is only marked
-//! `referenced` until it shows up in traffic (or a map-fetch job, J4,
-//! fetches it).
+//! `referenced` until it shows up in traffic, or a map-fetch job
+//! (`crate::jsmap_fetch`) fetches it.
 
 use oxytalon_jsminer::{Asset, AssetKind, Hint, ItemKind, Limits, Report};
 use oxytalon_model::{
@@ -129,6 +129,48 @@ impl Engine {
         };
         self.mine_asset(&ff, job, &mut out);
         out
+    }
+
+    /// A source map the map-fetch job fetched (flow `ff.id`): analysed and
+    /// recorded like a captured one, its sources included. A map already
+    /// known by its bytes only links the flow. Returns the number of
+    /// application sources the map carried.
+    pub(crate) fn mine_fetched_map(
+        &self,
+        ff: &FindingFlow<'_>,
+        url: &str,
+        body: &[u8],
+        out: &mut Mined,
+    ) -> usize {
+        let hash = sha256_hex(body);
+        let linked = self.store().link_js_flow(&hash, ff.id);
+        match linked {
+            Ok(true) => {}
+            Ok(false) => {
+                let job = Job {
+                    url: url.to_string(),
+                    kind: AssetKind::Map,
+                    body,
+                    hash: hash.clone(),
+                    link: Some(ff.id),
+                    parent: None,
+                    header_map: None,
+                };
+                self.mine_asset(ff, job, out);
+            }
+            Err(e) => {
+                tracing::warn!(flow = ff.id, error = %e, "JS Miner: linking failed");
+                return 0;
+            }
+        }
+        self.reader()
+            .js_assets(&JsAssetQuery {
+                parent: Some(&hash),
+                limit: MAX_SOURCES,
+                ..Default::default()
+            })
+            .map(|v| v.len())
+            .unwrap_or(0)
     }
 
     /// Analyse one asset, record it with its items and findings, then the
