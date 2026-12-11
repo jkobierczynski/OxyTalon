@@ -532,6 +532,10 @@ service OxyTalon {
   rpc AuthMintToken(AuthJsonRequest) returns (OrganizerJsonReply);
   // The redirect-URI bypass candidates for a registered URI and a host.
   rpc AuthRedirectMutations(AuthJsonRequest) returns (OrganizerJsonReply);
+  // Start an OAuth redirect_uri validation scan: send each bypass candidate
+  // to the authorization endpoint through the scope-checked connector and
+  // flag the ones the server honours. A Send-class job.
+  rpc StartOAuthRedirect(StartOAuthRedirectRequest) returns (Job);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->
@@ -3425,3 +3429,24 @@ message WorkflowHooksSetRequest { string hooks_json = 1; }
 // Every Auth workbench op takes its parameters as one JSON object; the RPC
 // name says which op (see crates/core/src/auth.rs for each shape).
 message AuthJsonRequest { string json = 1; }
+
+message StartOAuthRedirectRequest {
+  // The captured authorization request: a full URL (the endpoint plus its
+  // query, including the registered redirect_uri).
+  string authorize_url = 1;
+  // The registered redirect_uri to mutate, when the URL carries none.
+  optional string redirect_uri = 2;
+  // A host the analyst controls, used to build the bypass candidates.
+  string attacker_host = 3;
+  // Requests per second (0: 10).
+  double rate_per_s = 4;
+  // The most probes to send (0: 200; at most 2000).
+  uint64 max_requests = 5;
+  // Per-request timeout in milliseconds (0: 15000).
+  uint64 timeout_ms = 6;
+  // Stop after this long (0: no limit).
+  uint64 max_duration_ms = 7;
+  optional string session_profile = 8;
+  // Check and describe it (id 0, state "preview"); send nothing.
+  bool dry_run = 9;
+}

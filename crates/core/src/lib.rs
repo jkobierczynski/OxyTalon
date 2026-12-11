@@ -39,6 +39,7 @@ pub mod miner;
 pub mod modules;
 pub mod network;
 pub mod oast;
+pub mod oauth_redirect;
 pub mod organizer;
 pub mod proxy;
 pub mod replay;

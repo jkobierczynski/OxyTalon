@@ -277,6 +277,32 @@ pub(super) fn tools() -> Vec<Tool> {
             idempotent: false,
             open_world: true,
         },
+        Tool {
+            name: "oauth_redirect_start",
+            title: "Scan an OAuth redirect_uri",
+            description: "OAuth redirect_uri validation scan (kind oauth_redirect, Auth workbench): take a captured authorization request and send a set of redirect_uri bypass candidates (a different host, suffix/prefix confusion, a subdomain, userinfo@, a backslash, an encoded slash, a scheme downgrade, an extra path, a loopback) to the authorization endpoint through the scope-checked connector, then judge from the server's response whether each was honoured (the server redirected the code/token to a non-registered host — an account-takeover primitive), reflected or rejected. Give authorize_url (the full captured request, endpoint + query including the registered redirect_uri) and attacker_host (a marker you control; it is never contacted). Each probe is a flow with component auth; accepted candidates become findings (findings_list source=auth, check auth/redirect-uri/<name>, CWE-601). Under policy ask a person approves it once; your budget must cover the probe count (at most max_requests). Use dry_run first. The redirect is never followed, so nothing is sent to the attacker host.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "authorize_url": { "type": "string", "description": "The captured authorization request URL: the endpoint plus its query, including the registered redirect_uri." },
+                        "attacker_host": { "type": "string", "description": "A host you control, the marker for the bypass candidates (never contacted)." },
+                        "redirect_uri": { "type": "string", "description": "The registered redirect_uri to mutate, when authorize_url carries none." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 10)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "The most probes to send (default 200)." },
+                        "timeout_ms": { "type": "integer", "minimum": 0, "description": "Per-request timeout in milliseconds (default 15000)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "dry_run": { "type": "boolean", "description": "Describe it (endpoint, candidates, marker host); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &["authorize_url", "attacker_host"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
         ro(
             "miner_inputs_list",
             "List hidden inputs found",
@@ -381,6 +407,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "sequencer_capture" => sequencer_capture(ctx, a).await,
         "discover_start" => discover_start(ctx, a).await,
         "mine_start" => mine_start(ctx, a).await,
+        "oauth_redirect_start" => oauth_redirect_start(ctx, a).await,
         "miner_inputs_list" => miner_inputs_list(ctx, a).await,
         "miner_words_list" => miner_words_list(ctx, a).await,
         "miner_auto_show" => miner_auto_show(ctx, a).await,
@@ -1206,6 +1233,40 @@ async fn mine_start(ctx: &Ctx, a: &Args<'_>) -> R {
     if let Some(id) = job_id_of(&v) {
         v["next"] = json!(format!(
             "follow it with job_status id={id} (wait_s to wait for the end); read what it found with job_results id={id} or miner_inputs_list job_id={id}; job_cancel id={id} stops it"
+        ));
+    }
+    Ok(v)
+}
+
+async fn oauth_redirect_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let req = pb::StartOAuthRedirectRequest {
+        authorize_url: a.req_str("authorize_url")?,
+        redirect_uri: a.str("redirect_uri")?,
+        attacker_host: a.req_str("attacker_host")?,
+        rate_per_s: a.num("rate_per_s")?.unwrap_or(0.0),
+        max_requests: a.uint("max_requests")?.unwrap_or(0),
+        timeout_ms: a.uint("timeout_ms")?.unwrap_or(0),
+        max_duration_ms: match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        session_profile: a.str("session_profile")?,
+        dry_run,
+    };
+    let r = ctx.client().start_o_auth_redirect(ctx.req(req)).await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call oauth_redirect_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); read what it found with findings_list source=auth or job_results id={id}; job_cancel id={id} stops it"
         ));
     }
     Ok(v)
