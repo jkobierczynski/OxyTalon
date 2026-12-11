@@ -38,6 +38,7 @@ mod oast;
 mod organizer;
 mod sequencer;
 mod session;
+mod smuggle;
 mod templates;
 mod wordlists;
 mod workflow;
@@ -250,6 +251,11 @@ enum Command {
     /// raw request; status, results, cancel, rules and policy.
     #[command(subcommand)]
     Active(active::ActiveCmd),
+    /// HTTP request smuggling: detection, differential testing and reproducible
+    /// verification over flows, a site-map subtree or a raw request; status,
+    /// results, cancel, techniques. Intrusive and opt-in.
+    #[command(subcommand)]
+    Smuggle(smuggle::SmuggleCmd),
     /// Crawl: walk a site from seed URLs through the scope-checked
     /// connector, recording each page as a flow; status, results, cancel.
     #[command(subcommand)]
@@ -1866,6 +1872,7 @@ waiting for the browser to exit..."
         Command::Fuzz(cmd) => fuzz::fuzz(cmd, &mut client().await?, out).await?,
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
+        Command::Smuggle(cmd) => smuggle::smuggle(cmd, &mut client().await?, out).await?,
         Command::Crawl(cmd) => crawl::crawl(cmd, &mut client().await?, out).await?,
         Command::Discover(cmd) => discover::discover(cmd, &mut client().await?, out).await?,
         Command::Mine(cmd) => mine::mine(cmd, &mut client().await?, out).await?,

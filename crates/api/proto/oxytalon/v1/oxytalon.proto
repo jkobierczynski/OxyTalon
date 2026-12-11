@@ -537,6 +537,15 @@ service OxyTalon {
   // flag the ones the server honours. A Send-class job.
   rpc StartOAuthRedirect(StartOAuthRedirectRequest) returns (Job);
 
+  // Request smuggling (module `smuggler`, off by default): list the technique
+  // catalogue (read-only), and start a detection scan — a Send-class,
+  // intrusive job. The scan sends crafted requests only on its own
+  // connections through the scope-checked connector; it never smuggles a
+  // state-changing request.
+  rpc ListSmuggleTechniques(ListSmuggleTechniquesRequest)
+      returns (ListSmuggleTechniquesReply);
+  rpc StartSmuggleScan(StartSmuggleScanRequest) returns (Job);
+
   // JS Miner (module `jsminer`): reads of what the passive analysis of
   // captured JavaScript stored, and an on-demand analysis. Nothing is sent,
   // stored or audited. The request is a JSON string shaped for each op (see
@@ -3496,4 +3505,47 @@ message StartOAuthRedirectRequest {
   optional string session_profile = 8;
   // Check and describe it (id 0, state "preview"); send nothing.
   bool dry_run = 9;
+}
+
+message ListSmuggleTechniquesRequest {}
+message ListSmuggleTechniquesReply {
+  repeated SmuggleTechniqueInfo techniques = 1;
+}
+message SmuggleTechniqueInfo {
+  // The id used in StartSmuggleScanRequest.techniques, e.g. "cl.te".
+  string id = 1;
+  string label = 2;
+  string description = 3;
+  // CWE-444 for every technique.
+  uint32 cwe = 4;
+}
+
+message StartSmuggleScanRequest {
+  // Where the probes go (endpoints), resolved like an active scan's targets.
+  oneof targets {
+    // Specific recorded flows.
+    FlowIds flows = 1;
+    // Every route under a site-map subtree (host and path prefix).
+    SubtreeTarget subtree = 2;
+    // A raw request with its URL.
+    RawTarget raw = 3;
+  }
+  // Techniques to try by id (empty: the whole catalogue).
+  repeated string techniques = 4;
+  // Requests per second (0: 5).
+  double rate_per_s = 5;
+  // The most probes to send (0: 1000; at most 5000).
+  uint64 max_requests = 6;
+  // Per-endpoint request cap (0: 300).
+  uint64 per_endpoint = 7;
+  // Timing-probe read timeout in milliseconds (0: a default).
+  uint64 timing_timeout_ms = 8;
+  // Differential-probe read timeout in milliseconds (0: a default).
+  uint64 diff_timeout_ms = 9;
+  // Times a positive must reproduce before it is confirmed (0: 2).
+  uint64 verify_rounds = 10;
+  // Stop after this long (0: no limit).
+  uint64 max_duration_ms = 11;
+  // Check and describe it (id 0, state "preview"); send nothing.
+  bool dry_run = 12;
 }

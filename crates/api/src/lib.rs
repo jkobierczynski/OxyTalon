@@ -1655,6 +1655,40 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn list_smuggle_techniques(
+        &self,
+        _req: Request<pb::ListSmuggleTechniquesRequest>,
+    ) -> Result<Response<pb::ListSmuggleTechniquesReply>, Status> {
+        let techniques = blocking(&self.engine, |e| e.smuggle_techniques()).await?;
+        Ok(Response::new(pb::ListSmuggleTechniquesReply {
+            techniques: techniques
+                .into_iter()
+                .map(convert::smuggle_technique_info_to_pb)
+                .collect(),
+        }))
+    }
+
+    async fn start_smuggle_scan(
+        &self,
+        req: Request<pb::StartSmuggleScanRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dry_run = r.dry_run;
+        let spec = convert::smuggle_spec_from_pb(r).map_err(to_status)?;
+        if dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_smuggle(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::SmuggleScanStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn list_miner_inputs(
         &self,
         req: Request<pb::ListMinerInputsRequest>,

@@ -304,6 +304,35 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "smuggle_scan_start",
+            title: "Scan for HTTP request smuggling",
+            description: "HTTP request smuggling scan (kind smuggle_scan): for each target endpoint try the desync techniques (smuggle_techniques_list: CL.TE, TE.CL and the TE.TE header obfuscations) through the scope-checked connector. Each technique first sends a timing probe — safe, because a desync only stalls the scanner's own connection — and, when that is delayed, a differential probe: an attack request that smuggles a benign prefix, then the scanner's own follow-up GET on the same connection; a follow-up that draws a different response than the clean baseline is the confirmation, re-checked verify_rounds more times for reproducibility (all rounds reproduce → confirmed/High). It never smuggles a state-changing request and never relies on poisoning another user. Targets: from_flows (captured flow ids), subtree (the newest flow per route under a site-map host and path prefix) or raw (url with request); HTTP/2 bases are skipped (H2 downgrade is a later technique). Each probe is a flow with component smuggle; confirmed issues become findings (findings_list source=smuggle, check smuggle/<technique>, CWE-444). Intrusive and opt-in: needs the smuggler module on (off by default). Under policy ask a person approves the whole scan once (targets, techniques, request estimate); your hourly budget must cover the estimate. Out-of-scope requests are refused, counted and never sent. Use dry_run first to see the plan and the estimate.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "from_flows": { "type": "array", "items": { "type": "integer" }, "description": "Captured flow ids to scan." },
+                        "subtree": { "type": "object", "properties": { "host": { "type": "string" }, "path": { "type": "string", "description": "Path prefix, e.g. /api (empty: the whole host)." } }, "required": ["host"], "additionalProperties": false, "description": "Scan the newest flow per route under a site-map subtree." },
+                        "raw": { "type": "object", "properties": { "url": { "type": "string" }, "request": { "type": "string" }, "encoding": { "type": "string", "enum": ["utf8", "escaped"] }, "http_version": { "type": "string", "enum": ["1.1", "1.0", "2"] } }, "required": ["url", "request"], "additionalProperties": false, "description": "Scan one raw request." },
+                        "techniques": { "type": "array", "items": { "type": "string" }, "description": "Technique ids to try (smuggle_techniques_list); empty: the whole catalogue." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 5)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Hard cap (default 1000; at most 5000)." },
+                        "per_endpoint": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Per-endpoint request cap (default 300)." },
+                        "timing_timeout_ms": { "type": "integer", "minimum": 0, "description": "Timing-probe read timeout, ms (0: a default)." },
+                        "diff_timeout_ms": { "type": "integer", "minimum": 0, "description": "Differential-probe read timeout, ms (0: a default)." },
+                        "verify_rounds": { "type": "integer", "minimum": 0, "maximum": 20, "description": "Times a positive must reproduce before it is confirmed (default 2)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "dry_run": { "type": "boolean", "description": "Describe the scan (targets, techniques, request estimate); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &[],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
             name: "js_map_fetch_start",
             title: "Fetch referenced source maps",
             description: "Fetch the source maps scripts reference but no browser loaded (kind js_map_fetch, JS Miner's one sending part): one GET per map URL through the scope-checked connector, each a flow with component jsminer. A map that comes back is analysed like a captured one (its application sources become assets; js_assets_list kind=map / kind=source, js_items_list) and may raise findings (findings_list source=jsminer, e.g. jsminer/source-map-exposed); its scripts become map_state fetched, and a referenced map that is not there marks them missing. Give assets (script hashes or 8+ hex prefixes from js_assets_list) or nothing for every script whose map is referenced; guess also tries <script URL>.map. Under policy ask a person approves it once, with the URLs fixed; your budget must cover one request per map URL. Use dry_run first to see the URLs.",
@@ -417,6 +446,12 @@ pub(super) fn tools() -> Vec<Tool> {
             "The active-scan rules and whether the project's default policy runs each: id, name, ZAP plugin id, CWE, WASC, category, scope, whether it is intrusive, and the alerts it can raise. Use the ids with active_scan_start's rules/only_rules.",
             obj(json!({}), &[]),
         ),
+        ro(
+            "smuggle_techniques_list",
+            "List request-smuggling techniques",
+            "The HTTP request-smuggling detection techniques: id, label, description and CWE (444 for every one) — CL.TE, TE.CL and the TE.TE header obfuscations. Use the ids with smuggle_scan_start's techniques.",
+            obj(json!({}), &[]),
+        ),
     ]
 }
 
@@ -434,6 +469,8 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "discover_start" => discover_start(ctx, a).await,
         "mine_start" => mine_start(ctx, a).await,
         "oauth_redirect_start" => oauth_redirect_start(ctx, a).await,
+        "smuggle_scan_start" => smuggle_scan_start(ctx, a).await,
+        "smuggle_techniques_list" => smuggle_techniques_list(ctx, a).await,
         "js_map_fetch_start" => js_map_fetch_start(ctx, a).await,
         "miner_inputs_list" => miner_inputs_list(ctx, a).await,
         "miner_words_list" => miner_words_list(ctx, a).await,
@@ -1297,6 +1334,64 @@ async fn oauth_redirect_start(ctx: &Ctx, a: &Args<'_>) -> R {
         ));
     }
     Ok(v)
+}
+
+async fn smuggle_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    use pb::start_active_scan_request::Targets as A;
+    use pb::start_smuggle_scan_request::Targets as S;
+    let targets = match active_targets(a)? {
+        A::Flows(f) => S::Flows(f),
+        A::Subtree(s) => S::Subtree(s),
+        A::Raw(r) => S::Raw(r),
+    };
+    let dry_run = a.flag("dry_run")?;
+    let req = pb::StartSmuggleScanRequest {
+        targets: Some(targets),
+        techniques: a.strs("techniques")?,
+        rate_per_s: a.num("rate_per_s")?.unwrap_or(0.0),
+        max_requests: a.uint("max_requests")?.unwrap_or(0),
+        per_endpoint: a.uint("per_endpoint")?.unwrap_or(0),
+        timing_timeout_ms: a.uint("timing_timeout_ms")?.unwrap_or(0),
+        diff_timeout_ms: a.uint("diff_timeout_ms")?.unwrap_or(0),
+        verify_rounds: a.uint("verify_rounds")?.unwrap_or(0),
+        max_duration_ms: match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        dry_run,
+    };
+    let r = ctx.client().start_smuggle_scan(ctx.req(req)).await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call smuggle_scan_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); read findings with findings_list source=smuggle; job_cancel id={id} stops it"
+        ));
+    }
+    Ok(v)
+}
+
+async fn smuggle_techniques_list(ctx: &Ctx, _a: &Args<'_>) -> R {
+    let r = ctx
+        .client()
+        .list_smuggle_techniques(ctx.req(pb::ListSmuggleTechniquesRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "techniques": r.techniques.iter().map(|t| json!({
+            "id": t.id,
+            "label": t.label,
+            "description": t.description,
+            "cwe": t.cwe,
+        })).collect::<Vec<_>>()
+    }))
 }
 
 async fn js_map_fetch_start(ctx: &Ctx, a: &Args<'_>) -> R {

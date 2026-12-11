@@ -38,7 +38,9 @@ use tokio::sync::watch;
 
 use crate::Engine;
 use crate::active::{ActiveTargetSel, target_for};
+
 use crate::jobs::{Control, LiveJob, Tracker, cancelled, progress_of, runnable};
+pub use oxytalon_smuggle::TechniqueInfo;
 
 /// A raw byte stream to a target (plain TCP or a TLS stream over it).
 trait Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
@@ -242,6 +244,13 @@ impl Engine {
             techniques,
             estimated_requests,
         })
+    }
+
+    /// The technique catalogue (CL.TE, TE.CL and the TE.TE obfuscations), for
+    /// listing. A read, gated by the `smuggler` module.
+    pub fn smuggle_techniques(&self) -> Result<Vec<oxytalon_smuggle::TechniqueInfo>, Error> {
+        self.require_module(MODULE)?;
+        Ok(oxytalon_smuggle::technique_catalogue())
     }
 
     /// Start a request-smuggling scan now, as `actor` (agents come through
