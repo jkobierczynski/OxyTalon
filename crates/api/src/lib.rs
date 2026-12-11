@@ -2093,6 +2093,33 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn delete_jobs(
+        &self,
+        req: Request<pb::DeleteJobsRequest>,
+    ) -> Result<Response<pb::DeleteJobsReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let ids = match (r.all, r.ids.is_empty()) {
+            (true, true) => None,
+            (false, false) => Some(r.ids),
+            (true, false) => {
+                return Err(to_status(Error::invalid("give job ids or all, not both")));
+            }
+            (false, true) => {
+                return Err(to_status(Error::invalid(
+                    "name the jobs to remove, or set all",
+                )));
+            }
+        };
+        match self.perform(&actor, Action::JobsDelete { ids }).await? {
+            Outcome::JobsDeleted(d) => Ok(Response::new(pb::DeleteJobsReply {
+                deleted: d.deleted,
+                skipped_live: d.skipped_live,
+            })),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn list_findings(
         &self,
         req: Request<pb::ListFindingsRequest>,

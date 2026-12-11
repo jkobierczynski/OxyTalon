@@ -229,6 +229,16 @@ pub(crate) enum FuzzCmd {
     Resume { id: i64 },
     /// Cancel a job; requests in flight are abandoned.
     Cancel { id: i64 },
+    /// Remove finished jobs and their results (the flows stay).
+    #[command(alias = "remove")]
+    Rm {
+        /// Job ids.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        ids: Vec<i64>,
+        /// Every finished job; live ones are left (cancel them first).
+        #[arg(long)]
+        all: bool,
+    },
     /// Jobs, newest first (fuzz runs and races).
     List {
         #[arg(long, default_value_t = 20)]
@@ -685,6 +695,28 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
         FuzzCmd::Pause { id } => control(c, out, id, "pause").await?,
         FuzzCmd::Resume { id } => control(c, out, id, "resume").await?,
         FuzzCmd::Cancel { id } => control(c, out, id, "cancel").await?,
+        FuzzCmd::Rm { ids, all } => {
+            let r = c
+                .delete_jobs(pb::DeleteJobsRequest { ids, all })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                let list = |v: &[i64]| v.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
+                let mut s = match r.deleted.len() {
+                    0 => "no jobs removed".to_string(),
+                    1 => format!("removed job {}", list(&r.deleted)),
+                    n => format!("removed {n} jobs: {}", list(&r.deleted)),
+                };
+                if !r.skipped_live.is_empty() {
+                    s.push_str(&format!(
+                        "\nleft live jobs {} (cancel them first)",
+                        list(&r.skipped_live)
+                    ));
+                }
+                s
+            });
+        }
         FuzzCmd::List { limit } => {
             let r = c
                 .list_jobs(pb::ListJobsRequest { limit })

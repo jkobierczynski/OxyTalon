@@ -150,6 +150,16 @@ impl TemplateDialog {
     }
 }
 
+impl SiteMapUi {
+    /// A loaded node by host and path.
+    fn node(&self, host: &str, path: &str) -> Option<&pb::SiteNode> {
+        self.hosts
+            .iter()
+            .chain(self.children.values().flatten())
+            .find(|n| n.host == host && n.path == path)
+    }
+}
+
 fn key(n: &pb::SiteNode) -> NodeKey {
     (n.host.clone(), n.path.clone())
 }
@@ -545,12 +555,17 @@ impl App {
 
     fn sitemap_select(&mut self, n: &pb::SiteNode) {
         self.sitemap.selected = Some(key(n));
-        self.filter_input = if self.sitemap.applied.is_empty() {
-            n.query.clone()
-        } else {
-            format!("({}) AND {}", self.sitemap.applied, n.query)
-        };
+        self.filter_input = self.node_query(&n.query);
         self.apply_filter();
+    }
+
+    /// A node's flow query within the site map's filter.
+    fn node_query(&self, query: &str) -> String {
+        if self.sitemap.applied.is_empty() {
+            query.to_string()
+        } else {
+            format!("({}) AND {}", self.sitemap.applied, query)
+        }
     }
 
     fn sitemap_toggle(&mut self, n: &pb::SiteNode) {
@@ -679,6 +694,14 @@ impl App {
             }
             if ui.button("Copy query").clicked() {
                 ui.ctx().copy_text(query.clone());
+                ui.close();
+            }
+            if ui
+                .button("Send to Fuzzer")
+                .on_hover_text("Load the newest request under this node into the Fuzzer")
+                .clicked()
+            {
+                self.fuzz_query(self.node_query(&query));
                 ui.close();
             }
             if self.modules.has_action("templates.run") && ui.button("Run templates…").clicked() {
@@ -892,6 +915,14 @@ impl App {
                 );
                 if ui.button("Open in History").clicked() {
                     self.view = View::History;
+                }
+                if ui
+                    .button("Send to Fuzzer")
+                    .on_hover_text("Load the newest request under this node into the Fuzzer")
+                    .clicked()
+                    && let Some(q) = self.sitemap.node(&host, &path).map(|n| n.query.clone())
+                {
+                    self.fuzz_query(self.node_query(&q));
                 }
                 if self.modules.has_action("templates.run") && ui.button("Run templates…").clicked()
                 {

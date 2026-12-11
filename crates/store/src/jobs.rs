@@ -440,6 +440,118 @@ impl Store {
     }
 }
 
+/// What [`Store::delete_jobs`] removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct JobsDeleted {
+    /// The jobs removed, with their results.
+    pub deleted: Vec<i64>,
+    /// Live jobs a "remove all" left alone (cancel them first).
+    pub skipped_live: Vec<i64>,
+}
+
+impl Store {
+    /// Remove jobs and their results, audited `job.delete` in the same
+    /// transaction. `ids` names the jobs (each must exist and be finished);
+    /// `None` removes every finished job and reports the live ones it left.
+    /// With `owner`, only jobs that actor started are touched (an agent's
+    /// own). The flows the jobs recorded stay: they are traffic records.
+    /// Organizer items filed from a result keep their flow and lose the
+    /// link to the job.
+    pub fn delete_jobs(
+        &mut self,
+        actor: &Origin,
+        ids: Option<&[i64]>,
+        owner: Option<&str>,
+    ) -> Result<JobsDeleted, Error> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let mut out = JobsDeleted::default();
+        {
+            let mut row = tx
+                .prepare("SELECT state, actor FROM jobs WHERE id = ?1")
+                .map_err(db_err)?;
+            match ids {
+                Some(ids) => {
+                    for &id in ids {
+                        let (state, by): (String, String) = row
+                            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                            .optional()
+                            .map_err(db_err)?
+                            .ok_or_else(|| not_found(id))?;
+                        if owner.is_some_and(|o| o != by) {
+                            return Err(Error::permission_denied(format!(
+                                "job {id} was started by {by}; an agent can only remove its own jobs"
+                            )));
+                        }
+                        if job_state_live(&state) {
+                            return Err(Error::new(
+                                ErrorCode::Conflict,
+                                format!("job {id} is {state}; cancel it before removing it"),
+                            ));
+                        }
+                        if !out.deleted.contains(&id) {
+                            out.deleted.push(id);
+                        }
+                    }
+                }
+                None => {
+                    let mut all = tx
+                        .prepare("SELECT id, state, actor FROM jobs ORDER BY id")
+                        .map_err(db_err)?;
+                    let rows = all
+                        .query_map([], |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                            ))
+                        })
+                        .map_err(db_err)?;
+                    for r in rows {
+                        let (id, state, by) = r.map_err(db_err)?;
+                        if owner.is_some_and(|o| o != by) {
+                            continue;
+                        }
+                        if job_state_live(&state) {
+                            out.skipped_live.push(id);
+                        } else {
+                            out.deleted.push(id);
+                        }
+                    }
+                }
+            }
+            let mut unlink = tx
+                .prepare(
+                    "UPDATE organizer_items SET job_id = NULL, job_seq = NULL WHERE job_id = ?1",
+                )
+                .map_err(db_err)?;
+            let mut results = tx
+                .prepare("DELETE FROM job_results WHERE job_id = ?1")
+                .map_err(db_err)?;
+            let mut job = tx
+                .prepare("DELETE FROM jobs WHERE id = ?1")
+                .map_err(db_err)?;
+            for &id in &out.deleted {
+                unlink.execute([id]).map_err(db_err)?;
+                results.execute([id]).map_err(db_err)?;
+                job.execute([id]).map_err(db_err)?;
+            }
+        }
+        append_audit_tx(
+            &tx,
+            actor,
+            "job.delete",
+            &serde_json::json!({
+                "all": ids.is_none(),
+                "job_ids": out.deleted,
+                "skipped_live": out.skipped_live,
+            }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        Ok(out)
+    }
+}
+
 impl FlowReader {
     /// A page of a job's results.
     pub fn job_results(&self, job_id: i64, q: &ResultQuery) -> Result<ResultPage, Error> {
@@ -766,5 +878,106 @@ mod tests {
         assert_eq!(store.jobs(10).unwrap().len(), 1);
         assert_eq!(store.job(99).unwrap_err().code, ErrorCode::NotFound);
         store.verify_audit().unwrap();
+    }
+
+    #[test]
+    fn jobs_are_removed_with_their_results_but_not_their_flows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::create(dir.path()).unwrap();
+        let me = Origin::User("t".into());
+        let agent = Origin::Agent("a".into());
+        let mk = |store: &mut Store, by: &Origin, state: &str| {
+            let j = store
+                .create_job(
+                    by,
+                    "fuzz",
+                    "http://h.test:80 HTTP/1.1",
+                    b"GET / HTTP/1.1\r\n\r\n",
+                    &serde_json::json!({}),
+                    1,
+                    "fuzz.start",
+                    &serde_json::json!({}),
+                )
+                .unwrap();
+            store
+                .update_job(
+                    j.id,
+                    &JobProgress {
+                        state: state.into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            j.id
+        };
+        let done = mk(&mut store, &me, "done");
+        let live = mk(&mut store, &me, "running");
+        let agents = mk(&mut store, &agent, "cancelled");
+        let other = mk(&mut store, &me, "failed");
+        let f = store.insert_flow(&flow(200, b"x")).unwrap().0;
+        store
+            .insert_job_result(&res(done, 0, Some(f), Some(200), 1))
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO organizer_items (created_ms, created_by, updated_ms, kind, flow_id,
+                    job_id, job_seq, title) VALUES (1, 'user:t', 1, 'result', ?1, ?2, 0, 'r')",
+                params![f, done],
+            )
+            .unwrap();
+
+        // Named jobs: a live one, an unknown one and someone else's are refused.
+        let code = |r: Result<JobsDeleted, Error>| r.unwrap_err().code;
+        assert_eq!(
+            code(store.delete_jobs(&me, Some(&[live]), None)),
+            ErrorCode::Conflict
+        );
+        assert_eq!(
+            code(store.delete_jobs(&me, Some(&[999]), None)),
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            code(store.delete_jobs(&agent, Some(&[done]), Some("agent:a"))),
+            ErrorCode::PermissionDenied
+        );
+        let r = store.delete_jobs(&me, Some(&[done]), None).unwrap();
+        assert_eq!(r.deleted, vec![done]);
+        assert_eq!(
+            code(store.job(done).map(|_| JobsDeleted::default())),
+            ErrorCode::NotFound
+        );
+        let reader = store.flow_reader().unwrap();
+        assert!(
+            reader
+                .job_results(
+                    done,
+                    &ResultQuery {
+                        limit: 10,
+                        ..Default::default()
+                    }
+                )
+                .unwrap()
+                .results
+                .is_empty()
+        );
+        // The flow and the organizer item stay; the item lost its job.
+        assert!(store.flow_reader().unwrap().flow(f).is_ok());
+        let linked: Option<i64> = store
+            .conn
+            .query_row("SELECT job_id FROM organizer_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(linked, None);
+
+        // An agent's "all" touches only its own jobs.
+        let r = store.delete_jobs(&agent, None, Some("agent:a")).unwrap();
+        assert_eq!(r.deleted, vec![agents]);
+        // "All" leaves live jobs and says so.
+        let r = store.delete_jobs(&me, None, None).unwrap();
+        assert_eq!((r.deleted, r.skipped_live), (vec![other], vec![live]));
+        assert_eq!(store.jobs(10).unwrap().len(), 1);
+        let last = store.audit_entries(100).unwrap().pop().unwrap();
+        assert_eq!(last.action, "job.delete");
+        assert_eq!(last.args["skipped_live"], serde_json::json!([live]));
     }
 }

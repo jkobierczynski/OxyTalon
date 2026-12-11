@@ -291,6 +291,11 @@ service OxyTalon {
   // Pause, resume or cancel a live job. An agent may pause or cancel its own
   // jobs without approval; resuming asks like any change.
   rpc ControlJob(ControlJobRequest) returns (Job);
+  // Remove finished jobs and their results (the flows they recorded stay).
+  // Named jobs must exist and be finished; `all` removes every finished job
+  // and lists the live ones it left. An agent removes only its own jobs.
+  // Audited `job.delete`.
+  rpc DeleteJobs(DeleteJobsRequest) returns (DeleteJobsReply);
   // A page of a job's results, sorted and filtered.
   rpc ListJobResults(ListJobResultsRequest) returns (ListJobResultsReply);
   // Group a fuzz or race job's responses by kind (status and word
@@ -1244,6 +1249,16 @@ message ControlJobRequest {
   int64 id = 1;
   // "pause", "resume" or "cancel".
   string op = 2;
+}
+message DeleteJobsRequest {
+  repeated int64 ids = 1;
+  // Every finished job instead of `ids`.
+  bool all = 2;
+}
+message DeleteJobsReply {
+  repeated int64 deleted = 1;
+  // Live jobs `all` left alone: cancel them first.
+  repeated int64 skipped_live = 2;
 }
 message ListJobResultsRequest {
   int64 job_id = 1;

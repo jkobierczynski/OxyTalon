@@ -873,7 +873,7 @@ async fn an_agent_fuzzes_and_races_under_supervision() {
                 .iter()
                 .map(|t| t["name"].as_str().unwrap().to_string())
                 .collect();
-            for t in ["fuzz_start", "race_start", "jobs_list", "job_status", "job_results", "job_cancel"] {
+            for t in ["fuzz_start", "race_start", "jobs_list", "job_status", "job_results", "job_cancel", "jobs_delete"] {
                 assert!(names.iter().any(|n| n == t), "{t} missing");
             }
             // A dry run sends nothing and needs no approval.

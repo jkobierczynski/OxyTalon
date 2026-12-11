@@ -948,3 +948,86 @@ async fn the_logger_shows_which_component_sent_each_request() {
     assert_eq!(t.steps[0].stage, "request");
     assert!(t.steps.iter().any(|s| s.stage == "response"));
 }
+
+#[tokio::test]
+async fn finished_jobs_are_removed_and_their_flows_stay() {
+    let (port, _seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let done = engine
+        .start_fuzz(
+            &me(),
+            spec(
+                raw(port, "GET /?a=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+                Attack::Sniper,
+                vec![set(&["1", "2"])],
+            ),
+        )
+        .unwrap();
+    wait_done(&engine, done.id).await;
+    let flows: Vec<i64> = engine
+        .job_results(done.id, JobResultQuery::default())
+        .unwrap()
+        .results
+        .iter()
+        .filter_map(|r| r.flow_id)
+        .collect();
+    assert_eq!(flows.len(), 2);
+
+    // A running job cannot be removed, by name or by "all".
+    let mut slow = spec(
+        raw(port, "GET /slow?n=§1§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        Attack::Sniper,
+        vec![set(&["1", "2", "3"])],
+    );
+    slow.limits.concurrency = 1;
+    let live = engine.start_fuzz(&me(), slow).unwrap();
+    assert_eq!(
+        engine
+            .delete_jobs(&me(), Some(&[live.id]))
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+
+    // An agent asks first, and may only remove its own jobs.
+    let agent = Origin::Agent("tidy".into());
+    match engine
+        .perform(
+            &agent,
+            Action::JobsDelete {
+                ids: Some(vec![done.id]),
+            },
+        )
+        .await
+        .unwrap()
+    {
+        Performed::Pending(a) => {
+            assert_eq!(a.action, "job.delete");
+            let outcome = engine.approve(&me(), a.id).await.unwrap().outcome.unwrap();
+            assert!(!outcome.ok, "{outcome:?}");
+            assert!(format!("{outcome:?}").contains("own jobs"), "{outcome:?}");
+        }
+        Performed::Done(o) => panic!("ran without approval: {o:?}"),
+    }
+    assert!(engine.get_job(done.id).is_ok());
+
+    let r = engine.delete_jobs(&me(), None).unwrap();
+    assert_eq!(r.deleted, vec![done.id]);
+    assert_eq!(r.skipped_live, vec![live.id]);
+    assert_eq!(
+        engine.get_job(done.id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    for f in flows {
+        assert!(engine.get_flow(f, 64, 0).is_ok(), "flow {f} stays");
+    }
+    engine.control_job(&me(), live.id, JobOp::Cancel).unwrap();
+    wait_done(&engine, live.id).await;
+    let r = engine.delete_jobs(&me(), Some(&[live.id])).unwrap();
+    assert_eq!(r.deleted, vec![live.id]);
+    assert!(engine.list_jobs(0).unwrap().is_empty());
+    let audit = engine.audit(500).unwrap();
+    // The refused agent attempt removed nothing and wrote no job.delete.
+    assert_eq!(audit.iter().filter(|e| e.action == "job.delete").count(), 2);
+}
