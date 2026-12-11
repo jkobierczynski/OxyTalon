@@ -652,6 +652,15 @@ impl App {
                 self.open_auth_url(node_url(n));
                 ui.close();
             }
+            if self.modules.has_action("jsminer.node")
+                && ui
+                    .button("JS Miner…")
+                    .on_hover_text("The scripts JS Miner analysed under this node")
+                    .clicked()
+            {
+                self.open_js_node(&n.host, &n.path);
+                ui.close();
+            }
             if ui.button("Crawl from here…").clicked() {
                 self.crawl_from(node_url(n));
                 ui.close();
@@ -842,6 +851,15 @@ impl App {
                     && let Some(n) = node.clone()
                 {
                     self.open_auth_url(node_url(&n));
+                }
+                if self.modules.has_action("jsminer.node")
+                    && ui
+                        .button("JS Miner…")
+                        .on_hover_text("The scripts JS Miner analysed under this node")
+                        .clicked()
+                    && let Some(n) = node.clone()
+                {
+                    self.open_js_node(&n.host, &n.path);
                 }
                 if let Some(n) = node
                     && ui
