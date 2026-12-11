@@ -1832,3 +1832,90 @@ fn extensions_through_the_client_layer() {
         views.states[&broken].error
     );
 }
+
+#[test]
+fn js_miner_through_the_client_layer() {
+    use oxytalon_desktop::client::JsKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let reply = |h: &mut Harness, what: &str| {
+        h.wait(what, |_, m| match m {
+            Msg::Reply(Reply::Js(kind, v)) => Some(Ok((*kind, (**v).clone()))),
+            Msg::Reply(Reply::JsMapFetch(j)) => Some(Err(format!("unexpected job {}", j.state))),
+            Msg::Error { op, err } if op.contains("Js") => {
+                Some(Err(format!("{op}: {}", err.message)))
+            }
+            _ => None,
+        })
+    };
+
+    // Nothing captured yet.
+    h.backend
+        .js_json(JsKind::Assets, serde_json::json!({ "limit": 10 }));
+    let (kind, v) = reply(&mut h, "assets").unwrap();
+    assert_eq!(kind, JsKind::Assets);
+    assert_eq!(v["total_assets"], 0, "{v}");
+    h.backend.js_json(JsKind::Items, serde_json::json!({}));
+    let (kind, v) = reply(&mut h, "items").unwrap();
+    assert_eq!(kind, JsKind::Items);
+    assert_eq!(v["items"].as_array().map(Vec::len), Some(0), "{v}");
+
+    // An analysis on demand finds the endpoint and its parameter.
+    h.backend.js_json(
+        JsKind::Analyze,
+        serde_json::json!({
+            "script": "fetch('/api/v2/users?role=admin', {method: 'POST'});",
+            "url": "https://app.test/app.js",
+        }),
+    );
+    let (kind, v) = reply(&mut h, "analyze").unwrap();
+    assert_eq!(kind, JsKind::Analyze);
+    let items = v["report"]["items"].as_array().cloned().unwrap_or_default();
+    assert!(
+        items.iter().any(|i| i["kind"] == "endpoint"
+            && i["value"].as_str().unwrap_or("").contains("/api/v2/users")),
+        "{v}"
+    );
+    assert!(
+        items
+            .iter()
+            .any(|i| i["kind"] == "param" && i["value"] == "role"),
+        "{v}"
+    );
+
+    // An unknown kind is refused by name.
+    h.backend
+        .js_json(JsKind::Items, serde_json::json!({ "kind": "nope" }));
+    let err = reply(&mut h, "bad kind error").unwrap_err();
+    assert!(err.contains("ListJsItems"), "{err}");
+
+    // A source-map fetch with nothing referenced has nothing to fetch.
+    h.backend
+        .js_map_fetch(oxytalon_api::pb::StartJsMapFetchRequest {
+            dry_run: true,
+            ..Default::default()
+        });
+    let err = h.wait("fetch error", |_, m| match m {
+        Msg::Error { op, err } if *op == "StartJsMapFetch" => Some(err.message.clone()),
+        Msg::Reply(Reply::JsMapFetch(j)) => Some(format!("unexpected job {}", j.state)),
+        _ => None,
+    });
+    assert!(err.contains("source map"), "{err}");
+}

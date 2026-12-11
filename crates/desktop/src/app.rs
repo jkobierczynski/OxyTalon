@@ -36,6 +36,7 @@ pub mod fuzzer;
 mod highlighter;
 mod history;
 mod imports;
+mod jsminer;
 mod logger;
 mod mine;
 mod network;
@@ -88,6 +89,8 @@ pub enum View {
     Highlighter,
     /// The Auth workbench: JWT, OAuth2/OIDC, PKCE, SAML and redirect-URI.
     Auth,
+    /// JS Miner: what the daemon found in captured JavaScript.
+    JsMiner,
     /// An extension's tool view (which one: `ExtViews::current`).
     Extension,
 }
@@ -118,6 +121,7 @@ impl View {
             "attack-surface" | "attack_surface" => View::AttackSurface,
             "highlighter" | "highlight" => View::Highlighter,
             "auth" => View::Auth,
+            "js-miner" | "jsminer" | "js" => View::JsMiner,
             _ => return None,
         })
     }
@@ -538,6 +542,7 @@ pub struct App {
     highlight: highlighter::HighlightUi,
     network: network::NetworkUi,
     auth: auth::AuthUi,
+    js: jsminer::JsUi,
 }
 
 impl App {
@@ -663,6 +668,7 @@ impl App {
             org: organizer::OrganizerUi::default(),
             highlight: highlighter::HighlightUi::default(),
             auth: auth::AuthUi::default(),
+            js: jsminer::JsUi::default(),
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -1254,6 +1260,7 @@ impl App {
             Reply::Workflow(r) => self.workflows_reply(r),
             r @ (Reply::Auth(..) | Reply::AuthRedirectScan(_)) => self.auth_reply(r),
             Reply::Flow(FlowPurpose::Auth, f) => self.auth_from_flow(*f),
+            r @ (Reply::Js(..) | Reply::JsMapFetch(_)) => self.jsminer_reply(r),
             Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
             Reply::Network(s) => self.network_reply(s),
             Reply::Extensions(l) => {
@@ -1345,6 +1352,9 @@ impl App {
             return;
         }
         if self.auth_error(op, &err) {
+            return;
+        }
+        if self.jsminer_error(op, &err) {
             return;
         }
         if self.fuzzer_error(op, &err) {
@@ -1782,6 +1792,7 @@ impl App {
             | View::AttackSurface
             | View::Highlighter
             | View::Auth
+            | View::JsMiner
             | View::Extension => {}
         }
     }
@@ -2551,6 +2562,17 @@ impl App {
                 {
                     self.open_auth_flow(id);
                 }
+                if self.modules.has_action("jsminer.analyze_flow")
+                    && ui
+                        .button("Show in JS Miner")
+                        .on_hover_text(
+                            "What JS Miner found in this response: the stored analysis, or \
+                             an analysis on demand",
+                        )
+                        .clicked()
+                {
+                    self.open_js_flow(id);
+                }
                 if ui
                     .button("Access check…")
                     .on_hover_text(
@@ -2958,6 +2980,12 @@ impl App {
                             .clicked()
                     {
                         self.open_auth_flow(id);
+                        ui.close();
+                    }
+                    if self.modules.has_action("jsminer.analyze_flow")
+                        && ui.button(format!("Show #{id} in JS Miner")).clicked()
+                    {
+                        self.open_js_flow(id);
                         ui.close();
                     }
                     if ui
@@ -4718,6 +4746,7 @@ impl App {
             View::AttackSurface => self.attack_surface_view(ui),
             View::Highlighter => self.highlighter_view(ui),
             View::Auth => self.auth_view(ui),
+            View::JsMiner => self.jsminer_view(ui),
             View::Extension => self.ext_tool_view(ui),
         }
     }

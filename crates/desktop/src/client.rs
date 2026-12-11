@@ -284,6 +284,21 @@ pub enum AuthKind {
     Redirect,
 }
 
+/// Which JS Miner read a [`Reply::Js`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsKind {
+    /// `ListJsAssets`.
+    Assets,
+    /// `GetJsAsset`.
+    Asset,
+    /// `ListJsItems`, a first page.
+    Items,
+    /// `ListJsItems`, a further page (`after` was given).
+    MoreItems,
+    /// `AnalyzeJs`.
+    Analyze,
+}
+
 /// What to put on the clipboard for flows (`Backend::flow_copy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyAs {
@@ -787,6 +802,11 @@ pub enum Reply {
     /// The redirect-URI scan's plan (dry run, state "preview") or the
     /// started `oauth_redirect` job.
     AuthRedirectScan(Box<pb::Job>),
+    /// A JS Miner read's JSON reply.
+    Js(JsKind, Box<serde_json::Value>),
+    /// The source-map fetch's plan (dry run, state "preview") or the
+    /// started `js_map_fetch` job.
+    JsMapFetch(Box<pb::Job>),
     /// Organizer items (request number, OrganizerItem list as JSON).
     OrgList(u64, Vec<serde_json::Value>),
     /// Organizer collections, tags and linked values (OrganizerOverview).
@@ -2828,6 +2848,38 @@ impl Backend {
         self.call("StartOAuthRedirect", move |mut c| async move {
             let job = c.start_o_auth_redirect(req).await?.into_inner();
             Ok(Reply::AuthRedirectScan(Box::new(job)))
+        });
+    }
+
+    /// One of the JS Miner reads (`req` is a `JsAssetsReq`, `JsAssetReq`,
+    /// `JsItemsReq` or `JsAnalyzeReq` as JSON): forward the JSON request
+    /// and tag the reply.
+    pub fn js_json(&self, kind: JsKind, req: serde_json::Value) {
+        let op = match kind {
+            JsKind::Assets => "ListJsAssets",
+            JsKind::Asset => "GetJsAsset",
+            JsKind::Items | JsKind::MoreItems => "ListJsItems",
+            JsKind::Analyze => "AnalyzeJs",
+        };
+        self.call(op, move |mut c| async move {
+            let r = pb::JsJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match kind {
+                JsKind::Assets => c.list_js_assets(r).await,
+                JsKind::Asset => c.get_js_asset(r).await,
+                JsKind::Items | JsKind::MoreItems => c.list_js_items(r).await,
+                JsKind::Analyze => c.analyze_js(r).await,
+            }?;
+            Ok(Reply::Js(kind, Box::new(json_of(reply.into_inner(), op)?)))
+        });
+    }
+
+    /// Start (or, with `dry_run`, preview) the source-map fetch job.
+    pub fn js_map_fetch(&self, req: pb::StartJsMapFetchRequest) {
+        self.call("StartJsMapFetch", move |mut c| async move {
+            let job = c.start_js_map_fetch(req).await?.into_inner();
+            Ok(Reply::JsMapFetch(Box::new(job)))
         });
     }
 
