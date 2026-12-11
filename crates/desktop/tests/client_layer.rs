@@ -875,6 +875,22 @@ fn fuzz_and_race_through_the_client_layer() {
     assert_eq!(fb.url, format!("http://127.0.0.1:{port}"));
     assert_eq!(fb.http_version, "HTTP/1.1");
     assert!(fb.request.starts_with(b"GET /item/b HTTP/1.1\r\n"));
+    // A site map node's query gives its newest flow; an empty one says so.
+    h.backend.fuzz_base_from_query("path:/item/b".into());
+    let fb = h.reply("fuzz base from query", |r| match r {
+        Reply::FuzzBase(b) => Some(b.clone()),
+        _ => None,
+    });
+    assert!(fb.request.starts_with(b"GET /item/b HTTP/1.1\r\n"));
+    h.backend.fuzz_base_from_query("path:/nothing-here".into());
+    let err = h.wait("no flow error", |_, m| match m {
+        Msg::Error {
+            op: "QueryFlows",
+            err,
+        } => Some(err.clone()),
+        _ => None,
+    });
+    assert!(err.message.contains("no recorded request"), "{err:?}");
 
     // Race: copies, with per-request timing.
     seen.lock().unwrap().clear();
@@ -940,6 +956,26 @@ fn fuzz_and_race_through_the_client_layer() {
         _ => None,
     });
     assert_eq!(err.code, "conflict");
+
+    // Remove one finished job, then every finished job.
+    h.backend.delete_jobs(vec![job.id], false);
+    let r = h.reply("jobs deleted", |r| match r {
+        Reply::JobsDeleted(d) => Some(d.clone()),
+        _ => None,
+    });
+    assert_eq!(r.deleted, vec![job.id]);
+    h.backend.delete_jobs(Vec::new(), true);
+    let r = h.reply("all deleted", |r| match r {
+        Reply::JobsDeleted(d) => Some(d.clone()),
+        _ => None,
+    });
+    assert_eq!(r.deleted.len(), 1);
+    h.backend.list_jobs();
+    let jobs = h.reply("jobs", |r| match r {
+        Reply::Jobs(j) => Some(j.clone()),
+        _ => None,
+    });
+    assert!(jobs.is_empty());
 
     h.backend.close();
     h.backend.block_on(one.finish());

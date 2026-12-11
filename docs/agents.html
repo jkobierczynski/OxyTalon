@@ -109,6 +109,7 @@ mcp_servers:
 <tr><td><code>job_results</code></td><td>read</td><td>A page of a job&#x27;s results: per request the payloads, status, length, time, words, lines, grep matches, anomaly hints (status/length differ from the baseline), errors, refusals and the flow id…</td></tr>
 <tr><td><code>job_clusters</code></td><td>read</td><td>Group a fuzz or race job&#x27;s responses by kind: same status and word similarity at or above `similarity` (default 0.9), with timestamps, ids, CSRF tokens and other dynamic values ignored</td></tr>
 <tr><td><code>job_cancel</code></td><td>change</td><td>Cancel one of your own jobs now; requests in flight are abandoned</td></tr>
+<tr><td><code>jobs_delete</code></td><td>change</td><td>Remove finished jobs of yours and their results (ids, or all); the flows stay</td></tr>
 <tr><th colspan="3">Active &amp; template scans</th></tr>
 <tr><td><code>active_rules_list</code></td><td>read</td><td>The active-scan rules and whether the project&#x27;s default policy runs each: id, name, ZAP plugin id, CWE, WASC, category, scope, whether it is intrusive, and the alerts it can raise</td></tr>
 <tr><td><code>active_scan_start</code></td><td><strong>send</strong></td><td>Start an active scan (kind active_scan): run the attack rules (active_rules_list) over the chosen targets, varying each insertion point, through the scope-checked connector; redirects are never…</td></tr>

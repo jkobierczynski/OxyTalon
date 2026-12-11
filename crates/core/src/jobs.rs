@@ -1033,6 +1033,29 @@ impl Engine {
         self.store().job(id)
     }
 
+    /// Remove finished jobs and their results (`ids`), or every finished
+    /// job (`None`; live ones are left and listed). An agent removes only
+    /// the jobs it started. Audited `job.delete`; the flows stay.
+    pub fn delete_jobs(
+        &self,
+        actor: &Origin,
+        ids: Option<&[i64]>,
+    ) -> Result<oxytalon_store::JobsDeleted, Error> {
+        if ids.is_some_and(|i| i.is_empty()) {
+            return Err(Error::invalid("name the jobs to remove, or remove all"));
+        }
+        let owner = matches!(actor, Origin::Agent(_)).then(|| actor.to_string());
+        // A job the engine still runs is live whatever its row says.
+        let running: Vec<i64> = self.live_jobs().keys().copied().collect();
+        if let Some(id) = ids.and_then(|i| i.iter().find(|id| running.contains(id))) {
+            return Err(Error::new(
+                ErrorCode::Conflict,
+                format!("job {id} is still running; cancel it before removing it"),
+            ));
+        }
+        self.store().delete_jobs(actor, ids, owner.as_deref())
+    }
+
     /// The kill switch: cancel every live agent job.
     pub(crate) fn cancel_agent_jobs(&self, reason: &str) {
         for live in self.live_jobs().values() {

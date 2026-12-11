@@ -21,8 +21,13 @@ use crate::technique::Technique;
 
 const MARK: &str = "oxs";
 
-/// A request for the engine to run. All [`sends`](Self::sends) go out on one
-/// fresh connection, in order; no connection is reused across probes.
+/// A request for the engine to run. Every [`send`](Self::sends) is written to
+/// one fresh connection, in order, **before any response is read** (a
+/// write-batch/read-batch); then one response is read per send that asked for
+/// one, in the same order. Writing the whole batch first is what makes a
+/// differential test work: the attack can leave the back-end waiting for bytes
+/// that only the follow-up supplies, so both must reach the server before the
+/// scanner blocks on a response. No connection is reused across probes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmuggleProbe {
     /// Pass it back to [`Smuggle::record`].
@@ -35,16 +40,18 @@ pub struct SmuggleProbe {
     pub read_timeout_ms: u64,
 }
 
-/// One write on the connection, optionally reading a response after it.
+/// One request written to the connection. All of a probe's sends are written
+/// first; afterwards one response is read for each send whose
+/// [`read_response`](Self::read_response) is set, in send order.
 ///
-/// An HTTP/1 send carries raw bytes in [`raw`](Self::raw). An
-/// HTTP/2-downgrade send carries an [`H2Request`](Self::h2) instead; the engine
-/// runs it on a fresh stream of the shared HTTP/2 connection and `raw` is
-/// unused.
+/// An HTTP/1 send carries raw bytes in [`raw`](Self::raw). An HTTP/2-downgrade
+/// send carries an [`H2Request`](Self::h2) instead; the engine runs it on a
+/// fresh stream of the shared HTTP/2 connection and `raw` is unused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Send {
     pub raw: Vec<u8>,
-    /// Read one response after writing, within the probe timeout.
+    /// Read one response for this send (after the whole batch is written),
+    /// within the probe timeout.
     pub read_response: bool,
     /// When set, this is an HTTP/2 request to run on its own stream.
     pub h2: Option<H2Request>,
@@ -442,6 +449,14 @@ impl Smuggle {
         };
         if victim.timed_out {
             return true;
+        }
+        // No response at all for the follow-up (the connection closed before
+        // answering it) is not a desync differential — only a hung or a
+        // genuinely different response is. Treating an empty step as
+        // "different from the baseline" would be a false positive on a server
+        // that simply closes the connection.
+        if victim.status.is_none() {
+            return false;
         }
         let Some(base) = self.baseline.as_ref() else {
             return false;
