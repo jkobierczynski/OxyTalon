@@ -60,6 +60,13 @@ pub struct Config {
     /// History shows only flows with a highlight or a comment.
     #[serde(default)]
     pub history_marked_only: bool,
+    /// Where History's match bar looks, and how it matches.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub history_match_where: crate::find::Where,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_match_regex: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_match_case: bool,
     /// The top bar's tabs by view id, as the user arranged them; empty
     /// means the daemon's order (`crate::modules::arrange`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -199,6 +206,10 @@ pub fn default_export_path_from(name: &str, env: impl Fn(&str) -> Option<String>
 
 pub fn config_path() -> Option<PathBuf> {
     config_path_from(|k| std::env::var(k).ok())
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 #[cfg(test)]

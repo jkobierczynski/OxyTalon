@@ -21,6 +21,7 @@ oxytalon-compare.workspace = true
 oxytalon-browser.workspace = true
 oxytalon-model.workspace = true
 oxytalon-sequencer.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
