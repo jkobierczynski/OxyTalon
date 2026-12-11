@@ -301,3 +301,178 @@ async fn the_module_switch_stops_js_miner() {
     assert!(e.passive_idle(Duration::from_secs(10)).await);
     assert_eq!(assets(&e, "script").len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_read_api_lists_shows_and_analyses() {
+    use oxytalon_core::jsminer::{JsAnalyzeReq, JsAssetReq, JsAssetsReq, JsItemsReq};
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let js = e
+        .record_flow(flow("www.acme.test", "/static/app.js", JS, &bundle()))
+        .unwrap()
+        .0;
+    let page = e
+        .record_flow(flow("www.acme.test", "/plain", "text/plain", "hello"))
+        .unwrap()
+        .0;
+    assert!(e.passive_idle(Duration::from_secs(10)).await);
+
+    // Lists, with totals.
+    let v = e
+        .js_assets_json(JsAssetsReq {
+            kind: Some("script".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let list = v["assets"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(v["total_items"].as_i64().unwrap() > 0);
+    let hash = list[0]["hash"].as_str().unwrap().to_string();
+
+    // One asset by a prefix: its flow and counts per kind.
+    let v = e
+        .js_asset_json(JsAssetReq {
+            hash: hash[..10].into(),
+            flows: 0,
+        })
+        .unwrap();
+    assert_eq!(v["asset"]["hash"], hash.as_str());
+    assert_eq!(v["flows"], serde_json::json!([js]));
+    assert!(v["items_by_kind"]["endpoint"].as_i64().unwrap() >= 1);
+    assert!(v["items_by_kind"]["secret"].as_i64().unwrap() >= 1);
+
+    // Items by kind, whole values (the secret too), and paging.
+    let v = e
+        .js_items_json(JsItemsReq {
+            kind: Some("secret".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let secrets: Vec<&str> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["value"].as_str().unwrap())
+        .collect();
+    assert!(secrets.contains(&webhook().as_str()), "{secrets:?}");
+    let v = e
+        .js_items_json(JsItemsReq {
+            limit: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    let after = v["next_after"].as_i64().expect("a next page");
+    let v2 = e
+        .js_items_json(JsItemsReq {
+            limit: 1,
+            after: Some(after),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_ne!(v["items"][0]["id"], v2["items"][0]["id"]);
+
+    // Bad kinds and states are refused by name.
+    for bad in [
+        e.js_items_json(JsItemsReq {
+            kind: Some("nope".into()),
+            ..Default::default()
+        }),
+        e.js_assets_json(JsAssetsReq {
+            kind: Some("nope".into()),
+            ..Default::default()
+        }),
+        e.js_assets_json(JsAssetsReq {
+            map_state: Some("nope".into()),
+            ..Default::default()
+        }),
+    ] {
+        assert_eq!(
+            bad.unwrap_err().code,
+            oxytalon_model::ErrorCode::InvalidArgument
+        );
+    }
+
+    // Analyse a stored flow: same report, says it is stored.
+    let v = e
+        .js_analyze_json(JsAnalyzeReq {
+            flow: Some(js),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(v["kind"], "script");
+    assert_eq!(v["url"], "https://www.acme.test/static/app.js");
+    assert_eq!(v["stored"]["hash"], hash.as_str());
+    assert_eq!(
+        v["report"]["map_url"],
+        "https://www.acme.test/static/app.js.map"
+    );
+
+    // Analyse text: nothing stored.
+    let before = e.js_assets_json(JsAssetsReq::default()).unwrap()["total_assets"].clone();
+    let v = e
+        .js_analyze_json(JsAnalyzeReq {
+            script: Some(r#"fetch("/api/v2/orders?page=" + p)"#.into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let endpoints: Vec<&str> = v["report"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "endpoint")
+        .map(|i| i["value"].as_str().unwrap())
+        .collect();
+    assert!(
+        endpoints.iter().any(|e| e.starts_with("/api/v2/orders")),
+        "{endpoints:?}"
+    );
+    assert!(v["stored"].is_null());
+    assert_eq!(
+        e.js_assets_json(JsAssetsReq::default()).unwrap()["total_assets"],
+        before
+    );
+
+    // Not JavaScript: refused unless a kind is given; both or neither refused.
+    let err = e
+        .js_analyze_json(JsAnalyzeReq {
+            flow: Some(page),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(err.code, oxytalon_model::ErrorCode::InvalidArgument);
+    e.js_analyze_json(JsAnalyzeReq {
+        flow: Some(page),
+        kind: Some("script".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    for r in [
+        JsAnalyzeReq::default(),
+        JsAnalyzeReq {
+            flow: Some(js),
+            script: Some("x".into()),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            e.js_analyze_json(r).unwrap_err().code,
+            oxytalon_model::ErrorCode::InvalidArgument
+        );
+    }
+
+    // The module switch refuses every read.
+    e.set_module_enabled(&me(), "jsminer", false).unwrap();
+    assert_eq!(
+        e.js_analyze_json(JsAnalyzeReq {
+            script: Some("x".into()),
+            ..Default::default()
+        })
+        .unwrap_err()
+        .code,
+        oxytalon_model::ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        e.js_items_json(JsItemsReq::default()).unwrap_err().code,
+        oxytalon_model::ErrorCode::PermissionDenied
+    );
+}

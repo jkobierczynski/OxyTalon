@@ -17,6 +17,7 @@ mod compare;
 mod highlight;
 mod imports;
 mod jobs;
+mod js;
 mod logger;
 mod oast;
 mod organizer;
@@ -119,6 +120,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(workflows::tools());
     all.extend(highlight::tools());
     all.extend(auth::tools());
+    all.extend(js::tools());
     all
 }
 
@@ -1295,9 +1297,20 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
                                                         None => {
                                                             match auth::call(ctx, other, &a).await {
                                                                 Some(r) => r,
-                                                                None => Err(ToolError::invalid(
-                                                                    format!("unknown tool {other}"),
-                                                                )),
+                                                                None => {
+                                                                    match js::call(ctx, other, &a)
+                                                                        .await
+                                                                    {
+                                                                        Some(r) => r,
+                                                                        None => {
+                                                                            Err(ToolError::invalid(
+                                                                                format!(
+                                                                                    "unknown tool {other}"
+                                                                                ),
+                                                                            ))
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     },
