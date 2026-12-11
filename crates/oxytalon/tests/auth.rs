@@ -135,7 +135,10 @@ async fn the_auth_workbench_from_the_cli() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|m| m["redirect_uri"].as_str().unwrap_or("").contains("evil.test"))
+            .any(|m| m["redirect_uri"]
+                .as_str()
+                .unwrap_or("")
+                .contains("evil.test"))
     );
 
     oxytalon_api::connect(&p)

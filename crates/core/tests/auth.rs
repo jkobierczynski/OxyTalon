@@ -50,7 +50,13 @@ fn inspect_token_reviews_and_verifies() {
     assert_eq!(v["claims"]["sub"], "1234567890");
     assert_eq!(v["verified"], true);
     // The attack catalogue is always offered.
-    assert!(v["attacks"].as_array().unwrap().iter().any(|a| a["id"] == "alg-none"));
+    assert!(
+        v["attacks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == "alg-none")
+    );
 
     // A wrong secret does not verify.
     let bad = e
@@ -184,10 +190,12 @@ fn redirect_mutations_use_the_attacker_host() {
         .unwrap();
     let muts = v["mutations"].as_array().unwrap();
     assert!(!muts.is_empty());
-    assert!(
-        muts.iter()
-            .any(|m| m["redirect_uri"].as_str().unwrap_or("").contains("evil.test"))
-    );
+    assert!(muts.iter().any(|m| {
+        m["redirect_uri"]
+            .as_str()
+            .unwrap_or("")
+            .contains("evil.test")
+    }));
 }
 
 #[test]
