@@ -1364,11 +1364,11 @@ pub fn finding_filter_from_pb(
             None | Some("") => None,
             Some(
                 s @ ("passive" | "template" | "active" | "access" | "sequencer" | "workflow"
-                | "extension" | "miner" | "highlight" | "auth" | "jsminer"),
+                | "extension" | "miner" | "highlight" | "auth" | "jsminer" | "smuggle"),
             ) => Some(s.to_string()),
             Some(other) => {
                 return Err(Error::invalid(format!(
-                    "unknown finding source {other:?}; use passive, template, active, access, sequencer, workflow, extension, miner, highlight, auth or jsminer"
+                    "unknown finding source {other:?}; use passive, template, active, access, sequencer, workflow, extension, miner, highlight, auth, jsminer or smuggle"
                 )));
             }
         },
@@ -1691,6 +1691,77 @@ pub fn oauth_redirect_spec_from_pb(
         max_duration_ms: r.max_duration_ms,
         session: session_sel(r.session_profile),
     })
+}
+
+pub fn smuggle_spec_from_pb(
+    r: pb::StartSmuggleScanRequest,
+) -> Result<oxytalon_core::smuggle::SmuggleSpec, Error> {
+    use pb::start_smuggle_scan_request::Targets;
+    let d = oxytalon_core::smuggle::SmuggleSpec::default();
+    let targets = match r.targets {
+        Some(Targets::Flows(f)) => ActiveTargetSel::Flows(f.ids),
+        Some(Targets::Subtree(s)) => ActiveTargetSel::Subtree {
+            host: s.host,
+            path: s.path,
+        },
+        Some(Targets::Raw(raw)) => raw_target(raw)?,
+        None => {
+            return Err(Error::invalid(
+                "a smuggle scan needs targets (flows, subtree or raw)",
+            ));
+        }
+    };
+    Ok(oxytalon_core::smuggle::SmuggleSpec {
+        targets,
+        techniques: r
+            .techniques
+            .into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect(),
+        rate: if r.rate_per_s <= 0.0 {
+            d.rate
+        } else {
+            r.rate_per_s
+        },
+        max_requests: if r.max_requests == 0 {
+            d.max_requests
+        } else {
+            r.max_requests
+        },
+        per_endpoint: if r.per_endpoint == 0 {
+            d.per_endpoint
+        } else {
+            usize::try_from(r.per_endpoint).unwrap_or(usize::MAX)
+        },
+        timing_timeout_ms: if r.timing_timeout_ms == 0 {
+            d.timing_timeout_ms
+        } else {
+            r.timing_timeout_ms
+        },
+        diff_timeout_ms: if r.diff_timeout_ms == 0 {
+            d.diff_timeout_ms
+        } else {
+            r.diff_timeout_ms
+        },
+        verify_rounds: if r.verify_rounds == 0 {
+            d.verify_rounds
+        } else {
+            usize::try_from(r.verify_rounds).unwrap_or(usize::MAX)
+        },
+        max_duration_ms: r.max_duration_ms,
+    })
+}
+
+pub fn smuggle_technique_info_to_pb(
+    t: oxytalon_core::smuggle::TechniqueInfo,
+) -> pb::SmuggleTechniqueInfo {
+    pb::SmuggleTechniqueInfo {
+        id: t.id,
+        label: t.label,
+        description: t.description,
+        cwe: t.cwe,
+    }
 }
 
 pub fn js_map_fetch_spec_from_pb(
