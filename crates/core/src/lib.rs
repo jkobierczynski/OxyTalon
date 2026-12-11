@@ -48,6 +48,7 @@ pub mod replay;
 pub mod scan;
 pub mod sequencer;
 pub mod session;
+pub mod smuggle;
 pub mod templates;
 pub mod wordlists;
 pub mod workflows;

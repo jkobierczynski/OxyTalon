@@ -98,6 +98,8 @@ pub const SOURCE_HIGHLIGHT: &str = "highlight";
 pub const SOURCE_AUTH: &str = "auth";
 /// The `source` of findings JS Miner raises from analysed JavaScript.
 pub const SOURCE_JSMINER: &str = "jsminer";
+/// The `source` of findings the request-smuggling scanner raises.
+pub const SOURCE_SMUGGLE: &str = "smuggle";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -557,6 +559,19 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], &[], Some(SOURCE_JSMINER), raised_by)
+    }
+
+    /// [`Self::record_issues`] for the request-smuggling scanner: `source` is
+    /// [`SOURCE_SMUGGLE`] and each issue's payload is the proof request
+    /// (`payloads` is parallel to `issues`).
+    pub fn record_smuggle_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        payloads: &[Option<String>],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_SMUGGLE), raised_by)
     }
 
     fn record_issues_from(

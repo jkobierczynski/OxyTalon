@@ -263,6 +263,10 @@ pub enum Action {
     /// budget counts its probe count; the approval shows the endpoint, the
     /// candidate set and the marker host.
     OAuthRedirectStart(Box<crate::oauth_redirect::OauthRedirectSpec>),
+    /// Start an HTTP request-smuggling scan (the `smuggler` module). A
+    /// Send-class action: its cost is the probe estimate, and the crafted
+    /// requests only ever travel on the scanner's own connection.
+    SmuggleScanStart(Box<crate::smuggle::SmuggleSpec>),
     /// Fetch the source maps scripts reference (JS Miner). A Send-class
     /// action: its cost is one request per map URL, and the URLs are fixed
     /// when it is held.
@@ -357,6 +361,7 @@ impl Action {
             | Action::RaceStart(_)
             | Action::ActiveScanStart(_)
             | Action::OAuthRedirectStart(_)
+            | Action::SmuggleScanStart(_)
             | Action::JsMapFetch(_)
             | Action::CrawlStart(_)
             | Action::DiscoverStart(_)
@@ -388,6 +393,7 @@ impl Action {
         Some(match self {
             Action::ActiveScanStart(_) => "scanner.active",
             Action::OAuthRedirectStart(_) => "auth",
+            Action::SmuggleScanStart(_) => crate::smuggle::MODULE,
             Action::JsMapFetch(_) => crate::jsminer::MODULE,
             Action::CrawlStart(_) => "crawl",
             Action::DiscoverStart(_) => "discover",
@@ -422,6 +428,7 @@ impl Action {
             Action::RaceStart(_) => "race.start",
             Action::ActiveScanStart(_) => "active.start",
             Action::OAuthRedirectStart(_) => "oauth_redirect.start",
+            Action::SmuggleScanStart(_) => "smuggle.start",
             Action::JsMapFetch(_) => "jsmap.fetch.start",
             Action::CrawlStart(_) => "crawl.start",
             Action::DiscoverStart(_) => "discover.start",
@@ -969,6 +976,7 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::SmuggleScanStart(spec) => self.smuggle_planned(spec)?,
             Action::CrawlStart(spec) => {
                 let planned = spec.max_pages.min(crate::crawl::MAX_PAGES) as u64;
                 let extra = snapshot_session(self, &mut spec.session)?
@@ -1423,6 +1431,16 @@ impl Engine {
                     preview
                         .message
                         .unwrap_or_else(|| "oauth redirect_uri scan".into()),
+                    preview.config,
+                )
+            }
+            Action::SmuggleScanStart(spec) => {
+                let preview = self.preview_smuggle(actor, spec)?;
+                target = Some(preview.target.clone());
+                (
+                    preview
+                        .message
+                        .unwrap_or_else(|| "request-smuggling scan".into()),
                     preview.config,
                 )
             }
@@ -2255,6 +2273,9 @@ impl Engine {
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::OAuthRedirectStart(spec) => self
                 .start_oauth_redirect(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::SmuggleScanStart(spec) => self
+                .start_smuggle(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::JsMapFetch(spec) => self
                 .start_js_map_fetch(&a, *spec)

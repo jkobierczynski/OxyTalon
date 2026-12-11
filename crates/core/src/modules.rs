@@ -682,6 +682,14 @@ const BUILTINS: &[Builtin] = &[
         views: &[],
         actions: &[("browser.open", "Open browser", Project, None)],
     },
+    Builtin {
+        id: "smuggler",
+        name: "Request smuggling",
+        kind: B,
+        description: "HTTP request smuggling: CL.TE, TE.CL and TE.TE desync detection, differential testing and reproducible verification (intrusive)",
+        views: &[],
+        actions: &[],
+    },
 ];
 
 fn builtin_modules() -> Vec<Box<dyn Module>> {
@@ -702,7 +710,13 @@ fn builtin_modules() -> Vec<Box<dyn Module>> {
 
 /// Built-in modules a new project starts with switched off: a person
 /// enables them during setup or later (decided 2026-12-08).
-pub const DEFAULT_OFF: [&str; 4] = ["scanner.active", "oast", "discover", "attack-surface"];
+pub const DEFAULT_OFF: [&str; 5] = [
+    "scanner.active",
+    "oast",
+    "discover",
+    "attack-surface",
+    "smuggler",
+];
 
 const SETTING_ENABLED: &str = "modules.enabled";
 const SETTING_LOADABLE: &str = "modules.loadable";
@@ -1056,6 +1070,7 @@ mod tests {
             "highlighter",
             "auth",
             "jsminer",
+            "smuggler",
         ] {
             assert_eq!(r.module(id).unwrap().kind, ModuleKind::Builtin, "{id}");
         }
