@@ -1364,11 +1364,11 @@ pub fn finding_filter_from_pb(
             None | Some("") => None,
             Some(
                 s @ ("passive" | "template" | "active" | "access" | "sequencer" | "workflow"
-                | "extension" | "miner" | "highlight" | "auth"),
+                | "extension" | "miner" | "highlight" | "auth" | "jsminer"),
             ) => Some(s.to_string()),
             Some(other) => {
                 return Err(Error::invalid(format!(
-                    "unknown finding source {other:?}; use passive, template, active, access, sequencer, workflow, extension, miner, highlight or auth"
+                    "unknown finding source {other:?}; use passive, template, active, access, sequencer, workflow, extension, miner, highlight, auth or jsminer"
                 )));
             }
         },

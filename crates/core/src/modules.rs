@@ -520,6 +520,27 @@ const BUILTINS: &[Builtin] = &[
         actions: &[],
     },
     Builtin {
+        id: "jsminer",
+        name: "JS Miner",
+        kind: B,
+        description: "Analyses captured JavaScript, inline scripts and source maps: endpoints, parameters, hosts, secrets and client-side weaknesses",
+        views: &[(
+            "js-miner",
+            "JS Miner",
+            180,
+            "What JS Miner found in the scripts the browser loaded",
+        )],
+        actions: &[
+            (
+                "jsminer.analyze_flow",
+                "Show in JS Miner",
+                Flows,
+                Some("js-miner"),
+            ),
+            ("jsminer.node", "JS Miner…", SiteNode, Some("js-miner")),
+        ],
+    },
+    Builtin {
         id: "scanner.active",
         name: "Active scanner",
         kind: B,
@@ -1034,6 +1055,7 @@ mod tests {
             "attack-surface",
             "highlighter",
             "auth",
+            "jsminer",
         ] {
             assert_eq!(r.module(id).unwrap().kind, ModuleKind::Builtin, "{id}");
         }
@@ -1053,7 +1075,7 @@ mod tests {
             .iter()
             .flat_map(|m| m.views.iter().map(|v| v.id.as_str()))
             .collect();
-        assert_eq!(views.len(), 23, "{views:?}");
+        assert_eq!(views.len(), 24, "{views:?}");
     }
 
     #[test]

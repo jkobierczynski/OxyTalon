@@ -96,6 +96,8 @@ pub const SOURCE_MINER: &str = "miner";
 pub const SOURCE_HIGHLIGHT: &str = "highlight";
 /// The `source` of findings the Auth workbench raises (the redirect-URI scan).
 pub const SOURCE_AUTH: &str = "auth";
+/// The `source` of findings JS Miner raises from analysed JavaScript.
+pub const SOURCE_JSMINER: &str = "jsminer";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -544,6 +546,17 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], &[], Some(SOURCE_HIGHLIGHT), raised_by)
+    }
+
+    /// Record JS Miner's findings for one flow (the asset it was seen in);
+    /// `source` is [`SOURCE_JSMINER`].
+    pub fn record_jsminer_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], &[], Some(SOURCE_JSMINER), raised_by)
     }
 
     fn record_issues_from(
