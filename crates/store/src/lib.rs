@@ -52,8 +52,8 @@ pub use highlight::{
 };
 pub use imports::{ImportDetail, ImportSkipped, ImportSummary, ImportedOperation, NewImport};
 pub use jobs::{
-    JOB_STATES, JobProgress, JobRecord, JobResult, ResultPage, ResultQuery, ResultSort,
-    job_state_live,
+    JOB_STATES, JobProgress, JobRecord, JobResult, JobsDeleted, ResultPage, ResultQuery,
+    ResultSort, job_state_live,
 };
 pub use jsminer::{
     JS_ITEMS_MAX, JS_MAP_STATES, JS_PAGE, JsAsset, JsAssetQuery, JsItem, JsItemQuery, NewJsAsset,

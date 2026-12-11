@@ -669,6 +669,8 @@ pub enum Reply {
     /// or vertical checks).
     AccessScan(Box<AccessReport>),
     Jobs(Vec<pb::Job>),
+    /// `DeleteJobs`: what was removed and the live jobs left.
+    JobsDeleted(pb::DeleteJobsReply),
     Job(Box<pb::Job>),
     JobResults(ResultsRequest, pb::ListJobResultsReply),
     /// Session profiles, oldest first.
@@ -1921,6 +1923,51 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::Job(Box::new(j)))
+        });
+    }
+
+    /// Remove finished jobs and their results: `ids`, or every finished
+    /// job with `all`.
+    pub fn delete_jobs(&self, ids: Vec<i64>, all: bool) {
+        self.call("DeleteJobs", move |mut c| async move {
+            let r = c
+                .delete_jobs(pb::DeleteJobsRequest { ids, all })
+                .await?
+                .into_inner();
+            Ok(Reply::JobsDeleted(r))
+        });
+    }
+
+    /// The newest flow a flow query selects (a site map node's), as the
+    /// Fuzzer's base request.
+    pub fn fuzz_base_from_query(&self, query: String) {
+        self.call("QueryFlows", move |mut c| async move {
+            let newest = c
+                .query_flows(pb::QueryFlowsRequest {
+                    query,
+                    limit: 1,
+                    after_id: None,
+                    oldest_first: false,
+                    headers: Vec::new(),
+                })
+                .await?
+                .into_inner()
+                .flows
+                .into_iter()
+                .next()
+                .ok_or_else(|| ApiError::local("no recorded request under this node"))?;
+            let f = c
+                .get_flow(pb::GetFlowRequest {
+                    id: newest.id,
+                    max_bytes: 512 << 10,
+                    offset: 0,
+                    decoded: false,
+                })
+                .await?
+                .into_inner()
+                .flow
+                .ok_or_else(|| ApiError::local("GetFlow returned no flow"))?;
+            Ok(Reply::FuzzBase(Box::new(fuzz_base_of_flow(&f)?)))
         });
     }
 

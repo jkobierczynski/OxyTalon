@@ -302,6 +302,11 @@ pub enum Action {
         status: oxytalon_model::FindingStatus,
         note: Option<String>,
     },
+    /// Remove finished jobs and their results; `None` removes every
+    /// finished job (the caller's own, for an agent).
+    JobsDelete {
+        ids: Option<Vec<i64>>,
+    },
     /// Delete an Organizer item (what it saved stays).
     OrganizerDelete {
         id: i64,
@@ -450,6 +455,7 @@ impl Action {
                 op: JobOp::Cancel, ..
             } => "job.cancel",
             Action::FindingSetStatus { .. } => "finding.set_status",
+            Action::JobsDelete { .. } => "job.delete",
             Action::OrganizerDelete { .. } => "organizer.delete",
             Action::OrganizerDeleteCollection { .. } => "organizer.collection.delete",
             Action::HighlightRulesSet(_) => "highlight.rules.set",
@@ -510,6 +516,8 @@ pub enum Outcome {
     /// A vertical privilege report.
     Vertical(Box<crate::access::VerticalReport>),
     WsReplayed(Box<crate::ws::WsReplayResult>),
+    /// Jobs removed with [`Action::JobsDelete`].
+    JobsDeleted(Box<oxytalon_store::JobsDeleted>),
     OrganizerDeleted {
         item: Option<i64>,
         collection: Option<String>,
@@ -1623,6 +1631,21 @@ impl Engine {
                 format!("{} job {id}", op.as_str()),
                 serde_json::json!({ "job_id": id, "op": op }),
             ),
+            Action::JobsDelete { ids } => (
+                match ids {
+                    Some(ids) => format!(
+                        "remove job{} {} and {} results",
+                        if ids.len() == 1 { "" } else { "s" },
+                        ids.iter()
+                            .map(i64::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        if ids.len() == 1 { "its" } else { "their" },
+                    ),
+                    None => "remove every finished job and its results".to_string(),
+                },
+                serde_json::json!({ "job_ids": ids }),
+            ),
             Action::OrganizerDelete { id } => {
                 let i = self.organizer_item(*id)?.item;
                 (
@@ -2317,6 +2340,13 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.set_finding_status(&a, id, status, note.as_deref())
                         .map(|f| Outcome::Finding(Box::new(f)))
+                }))
+                .await
+            }
+            Action::JobsDelete { ids } => {
+                blocking(Box::new(move |e| {
+                    e.delete_jobs(&a, ids.as_deref())
+                        .map(|r| Outcome::JobsDeleted(Box::new(r)))
                 }))
                 .await
             }

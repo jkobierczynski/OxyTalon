@@ -547,6 +547,7 @@ oxytalon fuzz results 3 --filter 'status>=500 OR resp.body~"syntax error"' --ano
 oxytalon fuzz clusters 3                                            # kinds of response, the odd ones out, slow ones
 oxytalon fuzz clusters 3 --similarity 0.75 --ignore-key session_id  # merge pages that reflect long payloads
 oxytalon fuzz pause 3 ; oxytalon fuzz resume 3 ; oxytalon fuzz cancel 3
+oxytalon fuzz rm 3 ; oxytalon fuzz rm --all                         # remove finished jobs (flows stay)
 oxytalon race --session redeem -n 20                                # 20 copies, arriving together
 oxytalon race --session redeem --payloads list:A1,B2,C3             # one variant per payload
 ```
@@ -627,7 +628,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Traffic | `flows_query`, `flow_get`, `flow_diff`, `sitemap`, `audit_tail`, `flows_mark` (change: highlight and comment flows) |
 | Replay | `replay_list`, `replay_get`, `replay_create` (change), `replay_edit` (change), `replay_send` (send) |
 | Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_drop` (change), `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
-| Jobs | `fuzz_start`, `race_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel` (change); `active_rules_list`, `templates_list` |
+| Jobs | `fuzz_start`, `race_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel`, `jobs_delete` (change); `active_rules_list`, `templates_list` |
 | Findings | `findings_list`, `findings_diff`, `finding_get`, `finding_set_status` (change) |
 | Access control | `access_run`, `access_horizontal`, `access_vertical` (sends) |
 | Comparer and Sequencer | `compare_flows`, `compare_identities` (send), `sequencer_analyze` |

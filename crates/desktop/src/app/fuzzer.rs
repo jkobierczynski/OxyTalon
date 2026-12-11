@@ -509,6 +509,8 @@ pub struct FuzzerUi {
     preview: Option<Result<pb::Job, String>>,
     starting: bool,
     pub jobs: Vec<pb::Job>,
+    /// "Remove finished jobs" asked; waiting for the confirm click.
+    confirm_remove_all: bool,
     pub selected_job: Option<i64>,
     /// The selected job with its request and summary.
     job: Option<pb::Job>,
@@ -555,6 +557,14 @@ impl FuzzerUi {
     }
 }
 
+/// What a job row's right-click menu chose.
+#[derive(Debug, Clone, Copy)]
+enum JobAct {
+    Cancel(i64),
+    Remove(i64),
+    RemoveAll,
+}
+
 /// Narrowest a result column can be dragged to.
 const MIN_COL_WIDTH: f32 = 30.0;
 
@@ -575,6 +585,7 @@ impl Default for FuzzerUi {
             preview: None,
             starting: false,
             jobs: Vec::new(),
+            confirm_remove_all: false,
             selected_job: None,
             job: None,
             results,
@@ -745,6 +756,14 @@ impl App {
         self.view = View::Fuzzer;
     }
 
+    /// Load the newest flow a query selects (a site map node) as the base
+    /// request and show the Fuzzer.
+    pub(super) fn fuzz_query(&mut self, query: String) {
+        self.backend.fuzz_base_from_query(query);
+        self.fuzzer.tab = Tab::Setup;
+        self.view = View::Fuzzer;
+    }
+
     /// Fuzz the WebSocket connection whose handshake is flow `id`.
     pub(super) fn fuzz_ws_connection(&mut self, id: i64) {
         self.fuzzer.form.ws = true;
@@ -877,6 +896,31 @@ impl App {
                     f.job = f.jobs.iter().find(|j| j.id == id).cloned();
                 }
             }
+            Reply::JobsDeleted(r) => {
+                f.jobs.retain(|j| !r.deleted.contains(&j.id));
+                if f.selected_job.is_some_and(|id| r.deleted.contains(&id)) {
+                    f.selected_job = None;
+                    f.job = None;
+                    f.selected_row = None;
+                    f.flow = None;
+                    f.clusters = None;
+                    f.cluster_pick = None;
+                    let _ = f.results.reset(None);
+                }
+                let mut msg = match r.deleted.len() {
+                    0 => "no jobs removed".to_string(),
+                    1 => format!("removed job #{}", r.deleted[0]),
+                    n => format!("removed {n} jobs"),
+                };
+                if !r.skipped_live.is_empty() {
+                    msg.push_str(&format!(
+                        "; {} live left (cancel them first)",
+                        r.skipped_live.len()
+                    ));
+                }
+                self.log.info(msg);
+                self.backend.list_jobs();
+            }
             Reply::Job(j) => {
                 if let Some(x) = f.jobs.iter_mut().find(|x| x.id == j.id) {
                     let mut listed = (*j).clone();
@@ -994,6 +1038,36 @@ impl App {
             if ui.small_button("Refresh").clicked() {
                 self.backend.list_jobs();
             }
+            let finished = self
+                .fuzzer
+                .jobs
+                .iter()
+                .filter(|j| !is_live(&j.state))
+                .count();
+            if self.fuzzer.confirm_remove_all {
+                if ui
+                    .small_button(RichText::new(format!("Remove {finished}?")).color(RED))
+                    .on_hover_text(
+                        "Removes every finished job and its results; flows stay in History",
+                    )
+                    .clicked()
+                {
+                    self.backend.delete_jobs(Vec::new(), true);
+                    self.fuzzer.confirm_remove_all = false;
+                }
+                if ui.small_button("Keep").clicked() {
+                    self.fuzzer.confirm_remove_all = false;
+                }
+            } else if ui
+                .add_enabled(finished > 0, egui::Button::new("Remove finished").small())
+                .on_hover_text(
+                    "Remove every finished job and its results (live jobs stay; \
+                     the flows they recorded stay in History)",
+                )
+                .clicked()
+            {
+                self.fuzzer.confirm_remove_all = true;
+            }
         });
         let keys = crate::nav::ListNav::begin(
             ui,
@@ -1001,6 +1075,7 @@ impl App {
             self.fuzzer.selected_job,
         );
         let mut pick = keys.pick;
+        let mut act = None;
         egui::ScrollArea::vertical()
             .id_salt("fuzz-jobs-scroll")
             .auto_shrink(false)
@@ -1041,10 +1116,41 @@ impl App {
                     if r.clicked() {
                         pick = Some(j.id);
                     }
+                    let live = is_live(&j.state);
+                    r.context_menu(|ui| {
+                        if ui
+                            .add_enabled(live, egui::Button::new(format!("Cancel #{}", j.id)))
+                            .clicked()
+                        {
+                            act = Some(JobAct::Cancel(j.id));
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(!live, egui::Button::new(format!("Remove #{}", j.id)))
+                            .on_disabled_hover_text("Cancel the job before removing it")
+                            .on_hover_text(
+                                "Remove the job and its results; its flows stay in History",
+                            )
+                            .clicked()
+                        {
+                            act = Some(JobAct::Remove(j.id));
+                            ui.close();
+                        }
+                        if ui.button("Remove all finished jobs").clicked() {
+                            act = Some(JobAct::RemoveAll);
+                            ui.close();
+                        }
+                    });
                 }
             });
         if let Some(id) = pick {
             self.select_job(id);
+        }
+        match act {
+            Some(JobAct::Cancel(id)) => self.backend.control_job(id, "cancel"),
+            Some(JobAct::Remove(id)) => self.backend.delete_jobs(vec![id], false),
+            Some(JobAct::RemoveAll) => self.fuzzer.confirm_remove_all = true,
+            None => {}
         }
     }
 
@@ -1511,6 +1617,14 @@ impl App {
                 .clicked()
             {
                 self.backend.control_job(id, "cancel");
+            }
+            if ui
+                .add_enabled(!live, egui::Button::new("Remove"))
+                .on_hover_text("Remove this job and its results; its flows stay in History")
+                .on_disabled_hover_text("Cancel the job before removing it")
+                .clicked()
+            {
+                self.backend.delete_jobs(vec![id], false);
             }
             if !job.request.is_empty()
                 && ui

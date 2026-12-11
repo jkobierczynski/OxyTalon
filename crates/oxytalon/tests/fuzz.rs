@@ -312,6 +312,31 @@ async fn fuzz_and_race_from_the_cli() {
         .collect();
     assert_eq!(kinds, ["race", "fuzz"]);
 
+    // Remove the fuzz job by id, then everything finished.
+    let (code, v) = blocking({
+        let (pp, j) = (pp.clone(), job_s.clone());
+        move || oxy(&pp, &["fuzz", "rm", &j])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["deleted"].as_array().unwrap().len(), 1, "{v}");
+    let (code, v) = blocking({
+        let pp = pp.clone();
+        move || oxy(&pp, &["fuzz", "rm", "--all"])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["deleted"].as_array().unwrap().len(), 1, "{v}");
+    let (_, v) = blocking({
+        let pp = pp.clone();
+        move || oxy(&pp, &["fuzz", "list"])
+    })
+    .await;
+    assert!(
+        v["data"]["jobs"].as_array().is_none_or(|j| j.is_empty()),
+        "{v}"
+    );
+
     // Bad input is an invalid-argument error, before anything is sent.
     let (code, v) = blocking({
         let (pp, req, u) = (pp.clone(), req.clone(), u.clone());

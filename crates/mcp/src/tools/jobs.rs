@@ -174,6 +174,22 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: false,
         },
         Tool {
+            name: "jobs_delete",
+            title: "Remove finished jobs",
+            description: "Remove finished jobs of yours and their results (the flows they recorded stay in the history). Give ids, or all=true for every finished job you started (live ones are left and listed in skipped_live: cancel them first). Under policy ask a person approves it first.",
+            input_schema: obj(
+                json!({
+                    "ids": { "type": "array", "items": { "type": "integer" } },
+                    "all": { "type": "boolean" }
+                }),
+                &[],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: false,
+        },
+        Tool {
             name: "active_scan_start",
             title: "Start an active scan",
             description: "Start an active scan (kind active_scan): run the attack rules (active_rules_list) over the chosen targets, varying each insertion point, through the scope-checked connector; redirects are never followed. Targets: from_flows (captured flow ids), subtree (every flow under a site-map host and path prefix, newest per route) or raw (url with request). Rules found so far: reflected XSS, SQL injection, path traversal and OS command injection. Points default to query, form, json, multipart and xml (path, cookies and parameter names are opt-in). Findings land in the findings store with source \"active\" (findings_list source=active) with the rule, ZAP alert, CWE, insertion point and the payload. Under policy ask a person approves the whole scan once (targets, policy, request estimate); your hourly budget must cover every estimated request, and a policy with intrusive rules must set include_intrusive. Out-of-scope requests are refused, counted and never sent. Use dry_run first to see the plan and the request estimate. Returns the job; follow it with job_status and read findings_list source=active.",
@@ -463,6 +479,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "job_status" => job_status(ctx, a).await,
         "job_results" => job_results(ctx, a).await,
         "job_cancel" => job_cancel(ctx, a).await,
+        "jobs_delete" => jobs_delete(ctx, a).await,
         "active_scan_start" => active_scan_start(ctx, a).await,
         "active_rules_list" => active_rules_list(ctx, a).await,
         "sequencer_capture" => sequencer_capture(ctx, a).await,
@@ -941,6 +958,27 @@ async fn job_cancel(ctx: &Ctx, a: &Args<'_>) -> R {
         .await?
         .into_inner();
     Ok(json!({ "job": job_json(&j), "result": json_or_text("\"cancel requested\"") }))
+}
+
+async fn jobs_delete(ctx: &Ctx, a: &Args<'_>) -> R {
+    let ids: Vec<i64> = match a.0.get("ids") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(v)) => v
+            .iter()
+            .map(|x| {
+                x.as_i64()
+                    .ok_or_else(|| ToolError::invalid("ids must be integers"))
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(ToolError::invalid("ids must be an array of integers")),
+    };
+    let all = a.flag("all")?;
+    let r = ctx
+        .client()
+        .delete_jobs(ctx.req(pb::DeleteJobsRequest { ids, all }))
+        .await?
+        .into_inner();
+    Ok(json!({ "deleted": r.deleted, "skipped_live": r.skipped_live }))
 }
 
 /// Decode a raw request string (with its `encoding`) from an object.

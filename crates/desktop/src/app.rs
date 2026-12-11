@@ -1221,6 +1221,7 @@ impl App {
             r @ (Reply::FuzzBase(_)
             | Reply::JobStarted(_)
             | Reply::Jobs(_)
+            | Reply::JobsDeleted(_)
             | Reply::Job(_)
             | Reply::JobResults(..)
             | Reply::Flow(FlowPurpose::JobResult, _)
@@ -2949,6 +2950,14 @@ impl App {
                     }
                     if ui.button(format!("Send #{id} to Replay")).clicked() {
                         self.backend.create_replay(id);
+                        ui.close();
+                    }
+                    if ui
+                        .button(format!("Send #{id} to Fuzzer"))
+                        .on_hover_text("Load this request into the Fuzzer as a new job's base")
+                        .clicked()
+                    {
+                        self.fuzz_flow(id);
                         ui.close();
                     }
                     if self.modules.has_action("active.scan_flows")
