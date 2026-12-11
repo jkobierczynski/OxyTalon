@@ -385,6 +385,23 @@ impl Engine {
                 );
             }
         }
+        // JS Miner analyses the scripts, inline scripts and source maps the
+        // browser fetched (never the tools' own probes).
+        let mut js = crate::jsminer::Mined::default();
+        if flow.origin == Origin::Proxy && self.module_enabled(crate::jsminer::MODULE) {
+            js = self.mine_js(&crate::jsminer::JsFlow {
+                id,
+                scheme: flow.scheme,
+                host: &flow.host,
+                port: flow.port,
+                target: &flow.target,
+                path: &flow.path,
+                status: flow.status,
+                started_ms: flow.started_ms,
+                response_head: &resp.head,
+                body: &resp_decoded.body,
+            });
+        }
         // The Highlighter's rules: colours, extracted values and the
         // findings of rules that raise them.
         let mut highlight_new = 0;
@@ -455,8 +472,8 @@ impl Engine {
             oxytalon_scan::run_checks(enabled, &ex)
         };
         let mut out = Scanned {
-            issues: issues.len() as u64 + highlight_issues,
-            new_findings: highlight_new,
+            issues: issues.len() as u64 + highlight_issues + js.issues,
+            new_findings: highlight_new + js.new_findings,
         };
         // Workflow hooks see the same exchange: the request and what the
         // target sent, both with decoded bodies.

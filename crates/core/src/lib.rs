@@ -31,6 +31,7 @@ pub mod highlight;
 mod hooks;
 pub mod import;
 pub mod jobs;
+pub mod jsminer;
 mod lockwatch;
 pub mod logger;
 pub mod mine;

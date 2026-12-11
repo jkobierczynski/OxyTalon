@@ -20,6 +20,7 @@ mod flows;
 pub mod highlight;
 mod imports;
 pub mod jobs;
+pub mod jsminer;
 mod logger;
 mod marks;
 pub mod miner;
@@ -38,7 +39,8 @@ pub use blob::BlobStore;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, Occurrence,
     Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_AUTH, SOURCE_EXTENSION, SOURCE_HIGHLIGHT,
-    SOURCE_MINER, SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_TEMPLATE, SOURCE_WORKFLOW,
+    SOURCE_JSMINER, SOURCE_MINER, SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_TEMPLATE,
+    SOURCE_WORKFLOW,
 };
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
@@ -52,6 +54,10 @@ pub use imports::{ImportDetail, ImportSkipped, ImportSummary, ImportedOperation,
 pub use jobs::{
     JOB_STATES, JobProgress, JobRecord, JobResult, ResultPage, ResultQuery, ResultSort,
     job_state_live,
+};
+pub use jsminer::{
+    JS_ITEMS_MAX, JS_MAP_STATES, JS_PAGE, JsAsset, JsAssetQuery, JsItem, JsItemQuery, NewJsAsset,
+    NewJsItem,
 };
 pub use logger::{
     FLOW_COMPONENTS, FlowSource, FlowTrace, LOG_KINDS, LogEntry, MAX_LOG_PAGE, TimelineFilter,
@@ -158,6 +164,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     miner::INPUTS_MIGRATION,
     miner::QUEUE_MIGRATION,
     highlight::MIGRATION,
+    jsminer::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

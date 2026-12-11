@@ -3699,6 +3699,7 @@ dependencies = [
  "oxytalon-highlight",
  "oxytalon-http",
  "oxytalon-import",
+ "oxytalon-jsminer",
  "oxytalon-miner",
  "oxytalon-model",
  "oxytalon-net",
