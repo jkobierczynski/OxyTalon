@@ -21,6 +21,7 @@ use oxytalon_model::target;
 
 mod access;
 mod active;
+mod auth;
 mod compare;
 mod crawl;
 mod discover;
@@ -329,6 +330,12 @@ enum Command {
     /// delete and run them on a flow or against a URL.
     #[command(subcommand)]
     Workflow(workflow::WorkflowCmd),
+    /// Auth workbench (SAML / OAuth2 / OIDC): inspect and mint JWTs, analyse
+    /// OAuth/OIDC flows, check PKCE, inspect, verify and build replay
+    /// templates for SAML, and generate redirect-URI bypass candidates. All
+    /// read-only compute — nothing is sent to a target.
+    #[command(subcommand)]
+    Auth(auth::AuthCmd),
     /// The modules the daemon runs with and what each registers.
     #[command(subcommand)]
     Modules(modules::ModulesCmd),
@@ -1869,6 +1876,7 @@ waiting for the browser to exit..."
         Command::Organizer(cmd) => organizer::organizer(cmd, &mut client().await?, out).await?,
         Command::Logger(cmd) => logger::logger(cmd, &mut client().await?, out).await?,
         Command::Workflow(cmd) => workflow::workflow(cmd, &mut client().await?, out).await?,
+        Command::Auth(cmd) => auth::auth(cmd, &mut client().await?, out).await?,
         Command::Modules(cmd) => modules::modules(cmd, &mut client().await?, out).await?,
         Command::Network(cmd) => network::network(cmd, &mut client().await?, out).await?,
         Command::Ext(cmd) => ext::ext(cmd, &mut client().await?, out).await?,

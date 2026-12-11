@@ -154,7 +154,7 @@ fn scope_list(s: Option<&str>) -> Vec<String> {
 // Authorization request
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct AuthRequest {
     pub response_type: Option<String>,
     pub client_id: Option<String>,
@@ -207,14 +207,15 @@ impl AuthRequest {
 // Authorization response
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ResponseMode {
     Query,
     Fragment,
     Unknown,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct AuthResponse {
     pub mode: Option<ResponseMode>,
     pub code: Option<String>,
@@ -265,7 +266,7 @@ impl AuthResponse {
 // Token endpoint
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct TokenRequest {
     pub grant_type: Option<String>,
     pub code: Option<String>,
@@ -293,7 +294,7 @@ impl TokenRequest {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct TokenResponse {
     pub access_token: Option<String>,
     pub token_type: Option<String>,
