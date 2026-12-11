@@ -3709,6 +3709,7 @@ dependencies = [
  "oxytalon-scan",
  "oxytalon-sequencer",
  "oxytalon-session",
+ "oxytalon-smuggle",
  "oxytalon-store",
  "oxytalon-winsec",
  "oxytalon-workflow",
