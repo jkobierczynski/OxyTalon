@@ -46,6 +46,7 @@ mod scope;
 mod sequencer;
 mod sessions;
 mod sitemap;
+mod smuggler;
 mod websockets;
 mod workflows;
 
@@ -91,6 +92,8 @@ pub enum View {
     Auth,
     /// JS Miner: what the daemon found in captured JavaScript.
     JsMiner,
+    /// Request smuggling: start scans and read the detection techniques.
+    Smuggler,
     /// An extension's tool view (which one: `ExtViews::current`).
     Extension,
 }
@@ -122,6 +125,7 @@ impl View {
             "highlighter" | "highlight" => View::Highlighter,
             "auth" => View::Auth,
             "js-miner" | "jsminer" | "js" => View::JsMiner,
+            "smuggler" | "smuggle" => View::Smuggler,
             _ => return None,
         })
     }
@@ -516,6 +520,7 @@ pub struct App {
     scope: scope::ScopeUi,
     sitemap: sitemap::SiteMapUi,
     active: active::ActiveUi,
+    smuggler: smuggler::SmugglerUi,
     mine: mine::MineUi,
     access: access::AccessUi,
     /// The last access scan's matrix, shown in the Access dialog.
@@ -646,6 +651,7 @@ impl App {
             scope: scope::ScopeUi::default(),
             sitemap: sitemap::SiteMapUi::default(),
             active: active::ActiveUi::default(),
+            smuggler: smuggler::SmugglerUi::default(),
             mine: mine::MineUi::default(),
             access: access::AccessUi::default(),
             access_matrix: None,
@@ -1202,6 +1208,7 @@ impl App {
             | Reply::Extracts(..)
             | Reply::HighlightApplied(..)) => self.highlight_reply(r),
             r @ (Reply::ActiveScan(_) | Reply::ActiveRules(..)) => self.active_reply(r),
+            r @ (Reply::SmuggleScan(_) | Reply::SmuggleTechniques(_)) => self.smuggle_reply(r),
             r @ (Reply::MineScan(_)
             | Reply::MinerInputs(_)
             | Reply::MinerQueue(..)
@@ -1346,6 +1353,9 @@ impl App {
             return;
         }
         if self.active_error(op, &err) {
+            return;
+        }
+        if self.smuggle_error(op, &err) {
             return;
         }
         if self.mine_error(op, &err) {
@@ -1775,6 +1785,7 @@ impl App {
             | View::Highlighter
             | View::Auth
             | View::JsMiner
+            | View::Smuggler
             | View::Extension => {}
         }
     }
@@ -2525,6 +2536,17 @@ impl App {
                 {
                     self.open_active_flow(id);
                 }
+                if self.modules.has_action("smuggle.scan_flows")
+                    && ui
+                        .button("Smuggle scan…")
+                        .on_hover_text(
+                            "Test this endpoint for HTTP request smuggling (CL.TE, TE.CL, \
+                             TE.TE); intrusive",
+                        )
+                        .clicked()
+                {
+                    self.open_smuggle_flow(id);
+                }
                 if self.modules.has_action("mine.flows")
                     && ui
                         .button("Mine params…")
@@ -2960,6 +2982,12 @@ impl App {
                         && ui.button(format!("Active scan #{id}…")).clicked()
                     {
                         self.open_active_flow(id);
+                        ui.close();
+                    }
+                    if self.modules.has_action("smuggle.scan_flows")
+                        && ui.button(format!("Smuggle scan #{id}…")).clicked()
+                    {
+                        self.open_smuggle_flow(id);
                         ui.close();
                     }
                     if self.modules.has_action("mine.flows")
@@ -4771,6 +4799,7 @@ impl App {
             View::Highlighter => self.highlighter_view(ui),
             View::Auth => self.auth_view(ui),
             View::JsMiner => self.jsminer_view(ui),
+            View::Smuggler => self.smuggler_view(ui),
             View::Extension => self.ext_tool_view(ui),
         }
     }
@@ -4779,6 +4808,7 @@ impl App {
         let ctx = ctx.clone();
         self.decoder_pickup();
         self.active_dialog(&ctx);
+        self.smuggle_dialog(&ctx);
         self.mine_dialog(&ctx);
         self.access_dialog(&ctx);
         self.rule_dialog(&ctx);

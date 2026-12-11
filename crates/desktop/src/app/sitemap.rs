@@ -690,6 +690,15 @@ impl App {
                 self.open_active_subtree(&n.host, &n.path);
                 ui.close();
             }
+            if self.modules.has_action("smuggle.scan_node")
+                && ui
+                    .button("Smuggle scan…")
+                    .on_hover_text("Test this subtree for HTTP request smuggling (intrusive)")
+                    .clicked()
+            {
+                self.open_smuggle_subtree(&n.host, &n.path);
+                ui.close();
+            }
             if self.modules.has_action("mine.node") && ui.button("Mine params…").clicked() {
                 self.open_mine_subtree(&n.host, &n.path);
                 ui.close();
@@ -909,6 +918,14 @@ impl App {
                         .clicked()
                 {
                     self.open_active_subtree(&host, &path);
+                }
+                if self.modules.has_action("smuggle.scan_node")
+                    && ui
+                        .button("Smuggle scan…")
+                        .on_hover_text("Test this subtree for HTTP request smuggling (intrusive)")
+                        .clicked()
+                {
+                    self.open_smuggle_subtree(&host, &path);
                 }
                 if self.modules.has_action("mine.node")
                     && ui

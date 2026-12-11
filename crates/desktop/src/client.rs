@@ -665,6 +665,10 @@ pub enum Reply {
     ActiveScan(Box<pb::Job>),
     /// The active-scan rules and the default policy.
     ActiveRules(Vec<pb::ActiveRuleInfo>, Box<pb::ActivePolicy>),
+    /// A smuggle scan's plan (dry run, state "preview") or the started scan.
+    SmuggleScan(Box<pb::Job>),
+    /// The request-smuggling detection techniques.
+    SmuggleTechniques(Vec<pb::SmuggleTechniqueInfo>),
     /// A synchronous access scan finished (identity replay, horizontal IDOR
     /// or vertical checks).
     AccessScan(Box<AccessReport>),
@@ -1776,6 +1780,24 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::ActiveRules(r.rules, Box::new(p)))
+        });
+    }
+
+    /// Start (or preview, with `dry_run`) a request-smuggling scan.
+    pub fn start_smuggle_scan(&self, req: pb::StartSmuggleScanRequest) {
+        self.call("StartSmuggleScan", move |mut c| async move {
+            let j = c.start_smuggle_scan(req).await?.into_inner();
+            Ok(Reply::SmuggleScan(Box::new(j)))
+        });
+    }
+
+    pub fn smuggle_techniques(&self) {
+        self.call("ListSmuggleTechniques", |mut c| async move {
+            let r = c
+                .list_smuggle_techniques(pb::ListSmuggleTechniquesRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::SmuggleTechniques(r.techniques))
         });
     }
 

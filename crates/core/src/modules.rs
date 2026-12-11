@@ -687,8 +687,16 @@ const BUILTINS: &[Builtin] = &[
         name: "Request smuggling",
         kind: B,
         description: "HTTP request smuggling: CL.TE, TE.CL and TE.TE desync detection, differential testing and reproducible verification (intrusive)",
-        views: &[],
-        actions: &[],
+        views: &[(
+            "smuggler",
+            "Smuggler",
+            210,
+            "HTTP request smuggling scans and techniques",
+        )],
+        actions: &[
+            ("smuggle.scan_flows", "Smuggle scan…", Flows, None),
+            ("smuggle.scan_node", "Smuggle scan…", SiteNode, None),
+        ],
     },
 ];
 
@@ -1090,7 +1098,7 @@ mod tests {
             .iter()
             .flat_map(|m| m.views.iter().map(|v| v.id.as_str()))
             .collect();
-        assert_eq!(views.len(), 24, "{views:?}");
+        assert_eq!(views.len(), 25, "{views:?}");
     }
 
     #[test]

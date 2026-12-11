@@ -1919,3 +1919,71 @@ fn js_miner_through_the_client_layer() {
     });
     assert!(err.contains("source map"), "{err}");
 }
+
+#[test]
+fn smuggler_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    // The smuggler module is off by default; enable every module.
+    let project = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    // The technique catalogue: CL.TE, TE.CL and the TE.TE obfuscations.
+    h.backend.smuggle_techniques();
+    let techs = h.wait("techniques", |_, m| match m {
+        Msg::Reply(Reply::SmuggleTechniques(t)) => Some(t.clone()),
+        Msg::Error { op, err } if op.contains("Smuggle") => {
+            panic!("{op}: {}", err.message)
+        }
+        _ => None,
+    });
+    assert!(techs.iter().any(|t| t.id == "cl.te"), "{techs:?}");
+    assert!(techs.iter().any(|t| t.id == "te.cl"), "{techs:?}");
+    assert!(techs.iter().all(|t| t.cwe == 444), "{techs:?}");
+
+    // Preview a raw scan: state "preview", id 0, nothing sent.
+    h.backend.start_smuggle_scan(pb::StartSmuggleScanRequest {
+        targets: Some(pb::start_smuggle_scan_request::Targets::Raw(
+            pb::RawTarget {
+                url: "http://127.0.0.1".into(),
+                request: b"POST /search HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n"
+                    .to_vec(),
+                sni: None,
+                http_version: String::new(),
+            },
+        )),
+        techniques: vec!["cl.te".into()],
+        dry_run: true,
+        ..Default::default()
+    });
+    let job = h
+        .wait("preview", |_, m| match m {
+            Msg::Reply(Reply::SmuggleScan(j)) => Some(Ok((**j).clone())),
+            Msg::Error { op, err } if op.contains("Smuggle") => {
+                Some(Err(format!("{op}: {}", err.message)))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(job.state, "preview", "{job:?}");
+    assert_eq!(job.id, 0, "{job:?}");
+    assert_eq!(job.kind, "smuggle_scan", "{job:?}");
+}
