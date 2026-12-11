@@ -59,6 +59,8 @@ pub struct CrawlUi {
     /// Search over the selected crawl's pages: every word must occur in the
     /// URL, status, "found by" or error (case-insensitive).
     search: String,
+    /// The page row the keys or a click selected (its `seq`).
+    row: Option<u64>,
     /// Pages fetched once the crawl was seen finished (so the last ones are read once).
     final_read: Option<i64>,
     last_poll: Option<Instant>,
@@ -87,6 +89,7 @@ impl Default for CrawlUi {
             job: None,
             pages: Vec::new(),
             search: String::new(),
+            row: None,
             final_read: None,
             last_poll: None,
         }
@@ -273,6 +276,7 @@ impl App {
             selected: None,
             job: None,
             pages: Vec::new(),
+            row: None,
             final_read: None,
             last_poll: None,
             preview: None,
@@ -680,57 +684,77 @@ impl App {
         let default = ui.visuals().text_color();
         let job = self.crawl.selected;
         let mut act = None;
+        // Up, Down, Page Up, Page Down, Home and End move the selected row.
+        let keys =
+            crate::nav::ListNav::begin(ui, shown.iter().map(|&i| pages[i].seq), self.crawl.row);
+        let mut row = keys.pick.or(self.crawl.row);
+        let sel_bg = ui.visuals().selection.bg_fill;
         let rows_keep = crate::panes::rows(ui, "pages", row_height());
-        let rows_out = rows_keep
-            .area(
-                egui::ScrollArea::both()
-                    .id_salt("crawl-rows")
-                    .auto_shrink([false, false]),
-            )
-            .show_rows(ui, row_height(), shown.len(), |ui, range| {
-                for r in shown[range].iter().map(|&i| &pages[i]) {
-                    let p = page_of(r);
-                    let status = if r.refused {
-                        "refused".to_string()
-                    } else {
-                        r.status.map_or("-".into(), |s| s.to_string())
-                    };
-                    let color = if r.refused {
-                        AMBER
-                    } else {
-                        status_color(r.status, r.error.is_some(), default)
-                    };
-                    // Only the status is coloured, so rows stay readable on every theme.
-                    let text = sections(
-                        ui,
-                        &[
-                            (format!("{:>5}  ", r.seq), None),
-                            (format!("{status:>7}"), Some(color)),
-                            (
-                                format!(
-                                    "  {:>5}  {:<8}  {}",
-                                    p.depth.map_or("-".into(), |d| d.to_string()),
-                                    p.via,
-                                    p.url
-                                ),
-                                None,
+        let mut area = rows_keep.area(
+            egui::ScrollArea::both()
+                .id_salt("crawl-rows")
+                .auto_shrink([false, false]),
+        );
+        if let Some(y) = keys.index.and_then(|i| {
+            let total = row_height() + ui.spacing().item_spacing.y;
+            crate::nav::reveal(rows_keep.offset, ui.available_height(), i, total)
+        }) {
+            area = area.vertical_scroll_offset(y);
+        }
+        let rows_out = area.show_rows(ui, row_height(), shown.len(), |ui, range| {
+            for r in shown[range].iter().map(|&i| &pages[i]) {
+                let p = page_of(r);
+                let status = if r.refused {
+                    "refused".to_string()
+                } else {
+                    r.status.map_or("-".into(), |s| s.to_string())
+                };
+                let color = if r.refused {
+                    AMBER
+                } else {
+                    status_color(r.status, r.error.is_some(), default)
+                };
+                // Only the status is coloured, so rows stay readable on every theme.
+                let text = sections(
+                    ui,
+                    &[
+                        (format!("{:>5}  ", r.seq), None),
+                        (format!("{status:>7}"), Some(color)),
+                        (
+                            format!(
+                                "  {:>5}  {:<8}  {}",
+                                p.depth.map_or("-".into(), |d| d.to_string()),
+                                p.via,
+                                p.url
                             ),
-                        ],
-                    );
-                    let resp = super::fixed_row(ui, row_height(), |ui| {
-                        ui.add(egui::Label::new(text).sense(egui::Sense::click()))
-                    });
-                    let hover = match &r.error {
-                        Some(e) => format!("{e}\n{MENU_HINT}"),
-                        None => MENU_HINT.into(),
-                    };
-                    let resp = resp.on_hover_text(hover);
-                    if let Some(a) = super::history::result_menu(&resp, job, r.seq, r.flow_id) {
-                        act = Some(a);
+                            None,
+                        ),
+                    ],
+                );
+                let resp = super::fixed_row(ui, row_height(), |ui| {
+                    if row == Some(r.seq) {
+                        ui.painter().rect_filled(ui.max_rect(), 2.0, sel_bg);
                     }
+                    ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+                });
+                if keys.pick == Some(r.seq) {
+                    resp.scroll_to_me(None);
                 }
-            });
+                if resp.clicked() || resp.secondary_clicked() {
+                    row = Some(r.seq);
+                }
+                let hover = match &r.error {
+                    Some(e) => format!("{e}\n{MENU_HINT}"),
+                    None => MENU_HINT.into(),
+                };
+                let resp = resp.on_hover_text(hover);
+                if let Some(a) = super::history::result_menu(&resp, job, r.seq, r.flow_id) {
+                    act = Some(a);
+                }
+            }
+        });
         rows_keep.shown(ui, rows_out.state.clamped_offset().y);
+        self.crawl.row = row;
         if let Some(a) = act {
             self.result_menu_act(a);
         }

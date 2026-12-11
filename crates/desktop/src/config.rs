@@ -74,6 +74,9 @@ pub struct Config {
     /// The Inspector beside them is hidden.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inspector_hidden: bool,
+    /// The Site map hides hosts out of scope.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sitemap_in_scope_only: bool,
 }
 
 /// How a flow's request and response share the detail pane.

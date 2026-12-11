@@ -20,6 +20,7 @@ use oxytalon_api::pb;
 use super::scope::{HostScope, layer_color};
 use super::{AMBER, App, BLUE, GREEN, RED, View};
 use crate::client::{ApiError, Reply, SiteMapKey};
+use crate::scope::Advice;
 
 /// Children loaded per expanded node.
 const CHILDREN: u32 = 500;
@@ -47,6 +48,8 @@ pub struct SiteMapUi {
     stale: bool,
     last_load: Option<Instant>,
     templates: Option<TemplateDialog>,
+    /// A node the keys just selected: scroll its row into view.
+    reveal: Option<NodeKey>,
 }
 
 /// The "Run templates" dialog.
@@ -560,6 +563,50 @@ impl App {
         }
     }
 
+    /// Whether the tree leaves this host out: "In scope only" is on and
+    /// the scope check says it is not in scope (or its name does not
+    /// resolve). Hosts still being checked stay until the answer comes.
+    fn sitemap_hidden(&mut self, n: &pb::SiteNode) -> bool {
+        if !self.config.sitemap_in_scope_only {
+            return false;
+        }
+        let port = n.ports.first().map_or(443, |p| *p as u16);
+        match self.host_scope(&n.host, port) {
+            HostScope::Done(a) => !matches!(a, Advice::InScope),
+            HostScope::Checking => false,
+            HostScope::Failed(_) => true,
+        }
+    }
+
+    /// The hosts the tree shows, in order.
+    fn sitemap_shown_hosts(&mut self) -> Vec<pb::SiteNode> {
+        let hosts = self.sitemap.hosts.clone();
+        hosts
+            .into_iter()
+            .filter(|h| !self.sitemap_hidden(h))
+            .collect()
+    }
+
+    /// Every row of the tree as drawn (open nodes' children included), in
+    /// order: what the arrow keys move through.
+    fn sitemap_rows(&self, hosts: &[pb::SiteNode]) -> Vec<pb::SiteNode> {
+        fn walk(s: &SiteMapUi, nodes: &[pb::SiteNode], out: &mut Vec<pb::SiteNode>) {
+            for n in nodes {
+                out.push(n.clone());
+                let k = key(n);
+                if n.has_children
+                    && s.expanded.contains(&k)
+                    && let Some(c) = s.children.get(&k)
+                {
+                    walk(s, c, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.sitemap, hosts, &mut out);
+        out
+    }
+
     fn node_row(&mut self, ui: &mut egui::Ui, n: &pb::SiteNode, depth: usize) {
         let k = key(n);
         let expandable = n.has_children;
@@ -597,6 +644,10 @@ impl App {
                 text = text.strong();
             }
             let r = ui.selectable_label(selected, text).on_hover_text(&n.query);
+            if self.sitemap.reveal.as_ref() == Some(&k) {
+                self.sitemap.reveal = None;
+                r.scroll_to_me(None);
+            }
             if r.clicked() {
                 self.sitemap_select(n);
             }
@@ -705,6 +756,8 @@ impl App {
     }
 
     pub(super) fn sitemap_view(&mut self, ui: &mut egui::Ui) {
+        let hosts = self.sitemap_shown_hosts();
+        let hidden = self.sitemap.hosts.len() - hosts.len();
         ui.horizontal(|ui| {
             ui.label("Filter");
             let r = ui.add(
@@ -725,11 +778,26 @@ impl App {
             if ui.button("Collapse all").clicked() {
                 self.sitemap.expanded.clear();
             }
+            if ui
+                .checkbox(&mut self.config.sitemap_in_scope_only, "Hide out of scope")
+                .on_hover_text(
+                    "Show only hosts in the working scope (checked per host and its first \
+                     port; path rules are not applied to the tree)",
+                )
+                .changed()
+            {
+                self.save_config();
+            }
             ui.separator();
             ui.label(
                 RichText::new(format!(
-                    "{} hosts{}",
+                    "{} hosts{}{}",
                     self.sitemap.hosts.len(),
+                    if hidden > 0 {
+                        format!(" · {hidden} out of scope hidden")
+                    } else {
+                        String::new()
+                    },
                     if self.sitemap.window_limited {
                         " · newest 100000 flows counted"
                     } else {
@@ -747,11 +815,31 @@ impl App {
             .default_size(520.0)
             .min_size(240.0)
             .show(ui, |ui| {
+                // Up, Down, Page Up, Page Down, Home and End move the
+                // selected node through the rows as drawn.
+                let rows = self.sitemap_rows(&hosts);
+                let selected = self.sitemap.selected.clone();
+                let keys = crate::nav::ListNav::begin(
+                    ui,
+                    0..rows.len(),
+                    selected.and_then(|s| rows.iter().position(|n| key(n) == s)),
+                );
+                if let Some(n) = keys.pick.and_then(|i| rows.get(i)) {
+                    self.sitemap.reveal = Some(key(n));
+                    self.sitemap_select(n);
+                }
                 egui::ScrollArea::both()
                     .id_salt("sitemap-scroll")
                     .auto_shrink(false)
                     .show(ui, |ui| {
-                        if self.sitemap.hosts.is_empty() {
+                        if hosts.is_empty() && hidden > 0 {
+                            ui.label(
+                                RichText::new(
+                                    "Every host is out of scope: untick Hide out of scope.",
+                                )
+                                .weak(),
+                            );
+                        } else if hosts.is_empty() {
                             ui.label(
                                 RichText::new(if self.sitemap.loaded {
                                     "No flows match. Browse through the proxy, or change the filter."
@@ -761,7 +849,6 @@ impl App {
                                 .weak(),
                             );
                         }
-                        let hosts = self.sitemap.hosts.clone();
                         for h in &hosts {
                             self.node_row(ui, h, 0);
                             let k = key(h);
@@ -882,6 +969,11 @@ impl App {
                 ui.set_min_size(ui.available_size());
                 self.flow_detail(ui)
             });
+        // The flows of the selected node take the keys when the pointer
+        // is over them (or the pane around them).
+        if let Some(nav) = crate::nav::take(ui, ui.available_rect_before_wrap()) {
+            self.history_nav(nav);
+        }
         self.flow_table(ui);
         self.templates_dialog(ui.ctx());
     }
