@@ -263,7 +263,12 @@ impl App {
             ui.label(RichText::new("none yet").color(Color32::GRAY));
             return;
         }
-        let mut pick = None;
+        let keys = crate::nav::ListNav::begin(
+            ui,
+            self.imports.list.iter().map(|i| i.id),
+            self.imports.selected,
+        );
+        let mut pick = keys.pick;
         egui::ScrollArea::vertical()
             .id_salt("imports-scroll")
             .show(ui, |ui| {
@@ -277,10 +282,9 @@ impl App {
                         "#{}  {}\n{}{title} · {} request(s) · {} left out",
                         i.id, i.name, i.kind, i.operations, i.skipped
                     );
-                    if ui
-                        .selectable_label(self.imports.selected == Some(i.id), text)
-                        .clicked()
-                    {
+                    let r = ui.selectable_label(self.imports.selected == Some(i.id), text);
+                    keys.row(i.id, &r);
+                    if r.clicked() {
                         pick = Some(i.id);
                     }
                 }

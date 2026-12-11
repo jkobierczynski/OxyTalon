@@ -271,8 +271,16 @@ impl App {
             }
         });
         ui.separator();
-        let mut pick = None;
-        for p in &self.profiles.list {
+        let keys = crate::nav::ListNav::begin(
+            ui,
+            0..self.profiles.list.len(),
+            self.profiles
+                .list
+                .iter()
+                .position(|p| self.profiles.selected.as_deref() == Some(p.name.as_str())),
+        );
+        let mut pick = keys.pick.map(|i| self.profiles.list[i].name.clone());
+        for (i, p) in self.profiles.list.iter().enumerate() {
             let selected = self.profiles.selected.as_deref() == Some(p.name.as_str());
             let r = ui.selectable_label(
                 selected,
@@ -284,6 +292,7 @@ impl App {
                     p.cookies.len()
                 )),
             );
+            keys.row(i, &r);
             if r.clicked() {
                 pick = Some(p.name.clone());
             }

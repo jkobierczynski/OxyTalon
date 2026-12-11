@@ -270,7 +270,22 @@ impl App {
                 self.highlight.selected = None;
             }
         });
-        let mut select = None;
+        let mut list = ui.available_rect_before_wrap();
+        list.set_height(
+            ui.available_height()
+                * if self.highlight.selected.is_some() {
+                    0.45
+                } else {
+                    0.9
+                },
+        );
+        let keys = crate::nav::ListNav::begin_in(
+            ui,
+            list,
+            0..self.highlight.rules.len(),
+            self.highlight.selected,
+        );
+        let mut select = keys.pick;
         let mut show = None;
         egui::ScrollArea::vertical()
             .id_salt("highlight-rules")
@@ -305,6 +320,7 @@ impl App {
                             let resp = ui
                                 .selectable_label(self.highlight.selected == Some(i), text)
                                 .on_hover_text(format!("{}\n/{}/", r.id, r.regex));
+                            keys.row(i, &resp);
                             if resp.clicked() {
                                 select = Some(i);
                             }

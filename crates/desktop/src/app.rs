@@ -2860,6 +2860,7 @@ impl App {
             area = area.vertical_scroll_offset(y);
         }
         let out = area.show_rows(ui, row_h(), total, |ui, range| {
+            crate::nav::note_list(ui.ctx(), ui.clip_rect());
             self.history.want_more = range.end + 50 >= total;
             let text_color = ui.visuals().text_color();
             let weak_color = ui.visuals().weak_text_color();
@@ -3247,7 +3248,12 @@ impl App {
                         .weak(),
                     );
                 }
-                let mut pick = None;
+                let keys = crate::nav::ListNav::begin(
+                    ui,
+                    self.queue.items.iter().map(|it| it.id),
+                    self.held_selected,
+                );
+                let mut pick = keys.pick;
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| {
@@ -3285,13 +3291,12 @@ impl App {
                                     path_and_query(&it.target).unwrap_or(&it.target)
                                 )
                             };
-                            if ui
-                                .selectable_label(
-                                    Some(it.id) == self.held_selected,
-                                    RichText::new(label).monospace(),
-                                )
-                                .clicked()
-                            {
+                            let r = ui.selectable_label(
+                                Some(it.id) == self.held_selected,
+                                RichText::new(label).monospace(),
+                            );
+                            keys.row(it.id, &r);
+                            if r.clicked() {
                                 pick = Some(it.id);
                             }
                         }
@@ -3925,10 +3930,22 @@ impl App {
                         self.replay_ask_delete();
                     }
                 });
-                let mut pick = None;
                 let mut ask_delete = None;
                 let (toggle, range) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
                 let order: Vec<i64> = self.sessions.iter().map(|s| s.id).collect();
+                let mut list = ui.available_rect_before_wrap();
+                list.set_height(ui.available_height() * 0.45);
+                let keys = crate::nav::ListNav::begin_in(
+                    ui,
+                    list,
+                    order.iter().copied(),
+                    self.replay_selected,
+                );
+                let mut pick = keys.pick;
+                if pick.is_some() {
+                    // A key moves the selection alone, like a plain click.
+                    self.replay_marked.clear();
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("sessions")
                     .max_height(ui.available_height() * 0.45)
@@ -3947,6 +3964,7 @@ impl App {
                                 || (self.replay_marked.is_empty()
                                     && Some(s.id) == self.replay_selected);
                             let row = ui.selectable_label(marked, RichText::new(label).monospace());
+                            keys.row(s.id, &row);
                             if row.clicked() {
                                 pick = Some(s.id);
                             }
@@ -4666,6 +4684,9 @@ impl eframe::App for App {
         while let Ok(m) = self.backend.rx.try_recv() {
             self.handle(m);
         }
+        // Navigation keys scroll the pane under the pointer, unless it holds
+        // a keyboard list (the shortcuts below move those).
+        crate::nav::scroll_hovered(&ctx);
         self.shortcuts(&ctx);
         self.findings_tick(&ctx);
         self.sitemap_tick(&ctx);

@@ -452,6 +452,7 @@ impl App {
                 }
             });
         self.findings.page = crate::nav::page_rows(out.inner_rect.height(), row_h);
+        crate::nav::note_list(ui.ctx(), out.inner_rect);
         if let Some(id) = pick {
             self.select_finding(id);
         }
