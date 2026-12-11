@@ -692,13 +692,42 @@ async fn run_probe(
     let read_to = Duration::from_millis(probe.read_timeout_ms.max(1));
     let mut buf = BytesMut::new();
 
+    // Phase 1 — write the whole batch. Every request goes onto the connection
+    // before any response is read, so an attack that leaves the back-end
+    // waiting for more bytes is completed by the follow-up on the same
+    // connection; a write-then-read loop would block on the attack's response
+    // and never send the follow-up. Flush once, after the last write.
+    let mut written = 0usize;
     for send in &probe.sends {
-        if let Err(e) = io.write_all(&send.raw).await.and(io.flush().await) {
-            run.error = Some(format!("sending request: {e}"));
+        if let Err(e) = io.write_all(&send.raw).await {
+            // The peer reset mid-batch (e.g. closed after an earlier request).
+            // What we did write may still draw responses, so read those.
+            run.error.get_or_insert(format!("sending request: {e}"));
             break;
         }
+        written += 1;
+    }
+    if written > 0 {
+        let _ = io.flush().await;
+    }
+
+    // Phase 2 — read one response per read-response send, in send order, so
+    // step `i` is the response to send `i` even when the connection is
+    // desynchronised (HTTP/1.1 keeps responses in request order). A timeout
+    // (the desync hang) or a close stops the reads; the remaining awaited
+    // sends get a marker step so the step indices stay aligned with the sends.
+    let mut stop: Option<StepObs> = None;
+    for (i, send) in probe.sends.iter().enumerate() {
         if !send.read_response {
+            continue;
+        }
+        if i >= written {
+            // This request never reached the wire: no response to expect.
             run.obs.steps.push(StepObs::default());
+            continue;
+        }
+        if let Some(pad) = &stop {
+            run.obs.steps.push(pad.clone());
             continue;
         }
         let method = request_method(&send.raw);
@@ -709,27 +738,38 @@ async fn run_probe(
                 .await
             {
                 Err(_) => {
+                    // Hung: nothing after it can arrive in order, so the rest
+                    // of the batch is hung too.
                     run.obs.steps.push(StepObs {
                         elapsed_ms: step_t.elapsed().as_millis() as u64,
                         timed_out: true,
                         ..Default::default()
                     });
-                    break;
+                    stop = Some(StepObs {
+                        timed_out: true,
+                        ..Default::default()
+                    });
+                    continue;
                 }
                 Ok(Ok(Some(h))) => h,
                 Ok(Ok(None)) => {
-                    // The peer closed without a response.
+                    // The peer closed without (another) response. This is not a
+                    // hang: mark the rest "no response" (status None), which the
+                    // detector does not count as a differential.
                     run.obs.steps.push(StepObs {
                         elapsed_ms: step_t.elapsed().as_millis() as u64,
                         ..Default::default()
                     });
-                    break;
+                    stop = Some(StepObs::default());
+                    continue;
                 }
                 Ok(Err(e)) => {
                     run.obs
                         .error
                         .get_or_insert(format!("invalid response: {e}"));
-                    break;
+                    run.obs.steps.push(StepObs::default());
+                    stop = Some(StepObs::default());
+                    continue;
                 }
             };
         let status = head.status();
@@ -747,6 +787,7 @@ async fn run_probe(
             Ok(Err(_)) | Err(_) => true,
         };
         let decoded = oxytalon_http::decode_message(&head_raw, &wire, truncated, limits);
+        // Keep the last awaited response as the stored flow's response.
         run.status = Some(status);
         run.obs.steps.push(StepObs {
             status: Some(status),
