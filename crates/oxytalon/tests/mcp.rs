@@ -2333,6 +2333,8 @@ async fn an_agent_reads_what_js_miner_found() {
             json!({ "script": "new WebSocket(\"wss://shop.test/live\")" }),
         );
         assert!(r.to_string().contains("wss://shop.test/live"), "{r}");
+        let err = m.err("js_map_fetch_start", json!({ "dry_run": true }));
+        assert!(err.to_string().contains("source map"), "{err}");
         let bad = m.err("js_items_list", json!({ "kind": "nope" }));
         assert!(bad.to_string().contains("unknown item kind"), "{bad}");
     })

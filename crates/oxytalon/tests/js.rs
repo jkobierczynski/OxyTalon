@@ -170,6 +170,14 @@ async fn js_miner_reads_from_the_cli() {
         "http://localhost:8080/app.js.map"
     );
 
+    // The map fetch, previewed: one referenced map, nothing sent.
+    let (code, text, _) = run(v(&["js", "fetch-maps", "--dry-run"])).await;
+    assert_eq!(code, 0, "{text}");
+    let out = json(&[], &text);
+    assert_eq!(out["data"]["state"], "preview", "{out}");
+    assert_eq!(out["data"]["kind"], "js_map_fetch", "{out}");
+    assert_eq!(out["data"]["total"], 1, "{out}");
+
     let file = dir.path().join("x.js");
     std::fs::write(
         &file,

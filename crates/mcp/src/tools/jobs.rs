@@ -303,6 +303,32 @@ pub(super) fn tools() -> Vec<Tool> {
             idempotent: false,
             open_world: true,
         },
+        Tool {
+            name: "js_map_fetch_start",
+            title: "Fetch referenced source maps",
+            description: "Fetch the source maps scripts reference but no browser loaded (kind js_map_fetch, JS Miner's one sending part): one GET per map URL through the scope-checked connector, each a flow with component jsminer. A map that comes back is analysed like a captured one (its application sources become assets; js_assets_list kind=map / kind=source, js_items_list) and may raise findings (findings_list source=jsminer, e.g. jsminer/source-map-exposed); its scripts become map_state fetched, and a referenced map that is not there marks them missing. Give assets (script hashes or 8+ hex prefixes from js_assets_list) or nothing for every script whose map is referenced; guess also tries <script URL>.map. Under policy ask a person approves it once, with the URLs fixed; your budget must cover one request per map URL. Use dry_run first to see the URLs.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "assets": { "type": "array", "items": { "type": "string" }, "description": "Script assets by hash or a unique prefix of 8+ hex; empty: every script whose map is referenced but not captured." },
+                        "host": { "type": "string", "description": "Only scripts on this host (when assets is empty)." },
+                        "guess": { "type": "boolean", "description": "Also try <script URL>.map for scripts that reference no map." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 5)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "The most map URLs to fetch (default 100)." },
+                        "timeout_ms": { "type": "integer", "minimum": 0, "description": "Per-request timeout in milliseconds (default 15000)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "dry_run": { "type": "boolean", "description": "List the map URLs; send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &[],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
         ro(
             "miner_inputs_list",
             "List hidden inputs found",
@@ -408,6 +434,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "discover_start" => discover_start(ctx, a).await,
         "mine_start" => mine_start(ctx, a).await,
         "oauth_redirect_start" => oauth_redirect_start(ctx, a).await,
+        "js_map_fetch_start" => js_map_fetch_start(ctx, a).await,
         "miner_inputs_list" => miner_inputs_list(ctx, a).await,
         "miner_words_list" => miner_words_list(ctx, a).await,
         "miner_auto_show" => miner_auto_show(ctx, a).await,
@@ -1267,6 +1294,40 @@ async fn oauth_redirect_start(ctx: &Ctx, a: &Args<'_>) -> R {
     if let Some(id) = job_id_of(&v) {
         v["next"] = json!(format!(
             "follow it with job_status id={id} (wait_s to wait for the end); read what it found with findings_list source=auth or job_results id={id}; job_cancel id={id} stops it"
+        ));
+    }
+    Ok(v)
+}
+
+async fn js_map_fetch_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let req = pb::StartJsMapFetchRequest {
+        assets: a.strs("assets")?,
+        host: a.str("host")?,
+        guess: a.flag("guess")?,
+        rate_per_s: a.num("rate_per_s")?.unwrap_or(0.0),
+        max_requests: a.uint("max_requests")?.unwrap_or(0),
+        timeout_ms: a.uint("timeout_ms")?.unwrap_or(0),
+        max_duration_ms: match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        session_profile: a.str("session_profile")?,
+        dry_run,
+    };
+    let r = ctx.client().start_js_map_fetch(ctx.req(req)).await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call js_map_fetch_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); then js_assets_list kind=map and kind=source, js_items_list, findings_list source=jsminer; job_cancel id={id} stops it"
         ));
     }
     Ok(v)
