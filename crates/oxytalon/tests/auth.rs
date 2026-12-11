@@ -11,7 +11,9 @@ use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{Origin, Scope};
 
 fn oxy(project: &Path, args: &[&str]) -> (i32, serde_json::Value) {
-    let out_path = project.join(format!("out-{}-{:?}.txt", std::process::id(), args.first()));
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let out_path = project.join(format!("out-{}-{n}.txt", std::process::id()));
     let stdout = std::fs::File::create(&out_path).unwrap();
     let status = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
         .arg("--project")
