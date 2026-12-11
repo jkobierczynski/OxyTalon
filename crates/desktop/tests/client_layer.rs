@@ -1338,6 +1338,109 @@ fn workflows_through_the_client_layer() {
 }
 
 #[test]
+fn auth_through_the_client_layer() {
+    use oxytalon_desktop::client::AuthKind;
+
+    // The canonical jwt.io HS256 token (secret "your-256-bit-secret").
+    const JWT: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.\
+         eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.\
+         SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let reply = |h: &mut Harness, what: &str| {
+        h.wait(what, |_, m| match m {
+            Msg::Reply(Reply::Auth(kind, v)) => Some(Ok((*kind, (**v).clone()))),
+            Msg::Error { op, err } if op.starts_with("Auth") => {
+                Some(Err(format!("{op}: {}", err.message)))
+            }
+            _ => None,
+        })
+    };
+
+    // Inspect and verify the jwt.io token.
+    h.backend.auth_inspect_token(serde_json::json!({
+        "token": JWT, "verify_key": "your-256-bit-secret",
+    }));
+    let (kind, v) = reply(&mut h, "inspect").unwrap();
+    assert_eq!(kind, AuthKind::InspectToken);
+    assert_eq!(v["alg"], "HS256", "{v}");
+    assert_eq!(v["verified"], true, "{v}");
+
+    // PKCE RFC 7636 appendix B vector.
+    h.backend.auth_check_pkce(serde_json::json!({
+        "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+        "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        "method": "S256",
+    }));
+    let (kind, v) = reply(&mut h, "pkce").unwrap();
+    assert_eq!(kind, AuthKind::Pkce);
+    assert_eq!(
+        v["computed_challenge"], "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        "{v}"
+    );
+    assert_eq!(v["check"]["matches"], true, "{v}");
+
+    // Redirect-URI candidates carry the attacker host.
+    h.backend.auth_redirect_mutations(serde_json::json!({
+        "registered": "https://app.test/callback",
+        "attacker_host": "evil.test",
+    }));
+    let (kind, v) = reply(&mut h, "redirect").unwrap();
+    assert_eq!(kind, AuthKind::Redirect);
+    let muts = v["mutations"].as_array().cloned().unwrap_or_default();
+    assert!(
+        muts.iter().any(|m| m["redirect_uri"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("evil.test")),
+        "{v}"
+    );
+
+    // A redirect-scan preview (dry run): the job is state "preview", id 0,
+    // nothing sent.
+    h.backend
+        .oauth_redirect_scan(pb::StartOAuthRedirectRequest {
+            authorize_url: "https://app.test/authorize?response_type=code\
+            &client_id=x&redirect_uri=https://app.test/callback"
+                .into(),
+            redirect_uri: None,
+            attacker_host: "evil.test".into(),
+            rate_per_s: 0.0,
+            max_requests: 0,
+            timeout_ms: 0,
+            max_duration_ms: 0,
+            session_profile: None,
+            dry_run: true,
+        });
+    let job = h.wait("scan preview", |_, m| match m {
+        Msg::Reply(Reply::AuthRedirectScan(j)) => Some(Ok((**j).clone())),
+        Msg::Error { op, err } if *op == "StartOAuthRedirect" => Some(Err(err.message.clone())),
+        _ => None,
+    });
+    let job = job.unwrap();
+    assert_eq!(job.state, "preview", "{}", job.state);
+    assert_eq!(job.id, 0);
+    assert!(job.total > 0);
+}
+
+#[test]
 fn modules_through_the_client_layer() {
     let dir = tempfile::tempdir().unwrap();
     let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
