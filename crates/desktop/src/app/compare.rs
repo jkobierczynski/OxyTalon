@@ -576,7 +576,11 @@ impl App {
             .weak(),
         );
         ui.add_space(crate::panes::z(4.0));
-        let mut pick = None;
+        let mut list = ui.available_rect_before_wrap();
+        list.set_height((ui.available_height() * 0.3).max(90.0));
+        let keys =
+            crate::nav::ListNav::begin_in(ui, list, 0..r.rows.len(), Some(self.cmp.selected));
+        let mut pick = keys.pick;
         let mut open = None;
         egui::ScrollArea::vertical()
             .id_salt("cmp-rows")
@@ -603,6 +607,7 @@ impl App {
                             };
                             ui.label(RichText::new("●").color(color));
                             let resp = ui.selectable_label(self.cmp.selected == i, &row.label);
+                            keys.row(i, &resp);
                             if resp.clicked() {
                                 pick = Some(i);
                             }

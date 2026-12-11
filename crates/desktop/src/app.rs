@@ -1740,30 +1740,21 @@ impl App {
                 {
                     self.backend.create_replay(id);
                 }
-                // Up and down move the selection when no text field has focus.
-                if ctx.memory(|m| m.focused().is_none()) {
-                    let step = if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
-                        1
-                    } else if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
-                        -1
-                    } else {
-                        0
-                    };
-                    if step != 0 {
-                        let pos = self
-                            .selected_flow
-                            .and_then(|id| self.history.rows.iter().position(|r| r.id == id));
-                        let next = match pos {
-                            Some(p) => (p as i64 + step).clamp(0, self.history.len() as i64 - 1),
-                            None => 0,
-                        };
-                        if let Some(r) = self.history.row(next as usize).map(|r| r.id) {
-                            self.hist.selection = std::collections::BTreeSet::from([r]);
-                            self.hist.anchor = Some(r);
-                            self.select_flow(r);
-                            self.scroll_to_selected = true;
-                        }
+                // Up, Down, Page Up, Page Down, Home and End move the
+                // selection when no text field has focus.
+                if let Some(nav) = crate::nav::read(ctx) {
+                    let pos = self
+                        .selected_flow
+                        .and_then(|id| self.history.rows.iter().position(|r| r.id == id));
+                    let next = nav.target(pos, self.history.len(), self.hist.page);
+                    if let Some(r) = next.and_then(|n| self.history.row(n)).map(|r| r.id) {
+                        self.hist.selection = std::collections::BTreeSet::from([r]);
+                        self.hist.anchor = Some(r);
+                        self.select_flow(r);
+                        self.scroll_to_selected = true;
                     }
+                }
+                if ctx.memory(|m| m.focused().is_none()) {
                     if pressed(cmd(Key::A)) {
                         self.hist.selection = self.history.rows.iter().map(|r| r.id).collect();
                     }
@@ -2832,6 +2823,7 @@ impl App {
                 set = Some(cur + added as f32 * row_total);
             }
         }
+        self.hist.page = crate::nav::page_rows(ui.available_height(), row_total);
         let mut page_for_reveal = false;
         if self.scroll_to_selected {
             self.scroll_to_selected = false;
@@ -2868,6 +2860,7 @@ impl App {
             area = area.vertical_scroll_offset(y);
         }
         let out = area.show_rows(ui, row_h(), total, |ui, range| {
+            crate::nav::note_list(ui.ctx(), ui.clip_rect());
             self.history.want_more = range.end + 50 >= total;
             let text_color = ui.visuals().text_color();
             let weak_color = ui.visuals().weak_text_color();
@@ -3255,7 +3248,12 @@ impl App {
                         .weak(),
                     );
                 }
-                let mut pick = None;
+                let keys = crate::nav::ListNav::begin(
+                    ui,
+                    self.queue.items.iter().map(|it| it.id),
+                    self.held_selected,
+                );
+                let mut pick = keys.pick;
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| {
@@ -3293,13 +3291,12 @@ impl App {
                                     path_and_query(&it.target).unwrap_or(&it.target)
                                 )
                             };
-                            if ui
-                                .selectable_label(
-                                    Some(it.id) == self.held_selected,
-                                    RichText::new(label).monospace(),
-                                )
-                                .clicked()
-                            {
+                            let r = ui.selectable_label(
+                                Some(it.id) == self.held_selected,
+                                RichText::new(label).monospace(),
+                            );
+                            keys.row(it.id, &r);
+                            if r.clicked() {
                                 pick = Some(it.id);
                             }
                         }
@@ -3933,10 +3930,22 @@ impl App {
                         self.replay_ask_delete();
                     }
                 });
-                let mut pick = None;
                 let mut ask_delete = None;
                 let (toggle, range) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
                 let order: Vec<i64> = self.sessions.iter().map(|s| s.id).collect();
+                let mut list = ui.available_rect_before_wrap();
+                list.set_height(ui.available_height() * 0.45);
+                let keys = crate::nav::ListNav::begin_in(
+                    ui,
+                    list,
+                    order.iter().copied(),
+                    self.replay_selected,
+                );
+                let mut pick = keys.pick;
+                if pick.is_some() {
+                    // A key moves the selection alone, like a plain click.
+                    self.replay_marked.clear();
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("sessions")
                     .max_height(ui.available_height() * 0.45)
@@ -3955,6 +3964,7 @@ impl App {
                                 || (self.replay_marked.is_empty()
                                     && Some(s.id) == self.replay_selected);
                             let row = ui.selectable_label(marked, RichText::new(label).monospace());
+                            keys.row(s.id, &row);
                             if row.clicked() {
                                 pick = Some(s.id);
                             }
@@ -4674,6 +4684,9 @@ impl eframe::App for App {
         while let Ok(m) = self.backend.rx.try_recv() {
             self.handle(m);
         }
+        // Navigation keys scroll the pane under the pointer, unless it holds
+        // a keyboard list (the shortcuts below move those).
+        crate::nav::scroll_hovered(&ctx);
         self.shortcuts(&ctx);
         self.findings_tick(&ctx);
         self.sitemap_tick(&ctx);

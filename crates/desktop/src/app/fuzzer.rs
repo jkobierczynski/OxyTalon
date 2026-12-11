@@ -995,7 +995,12 @@ impl App {
                 self.backend.list_jobs();
             }
         });
-        let mut pick = None;
+        let keys = crate::nav::ListNav::begin(
+            ui,
+            self.fuzzer.jobs.iter().map(|j| j.id),
+            self.fuzzer.selected_job,
+        );
+        let mut pick = keys.pick;
         egui::ScrollArea::vertical()
             .id_salt("fuzz-jobs-scroll")
             .auto_shrink(false)
@@ -1032,6 +1037,7 @@ impl App {
                                 String::new()
                             }
                         ));
+                    keys.row(j.id, &r);
                     if r.clicked() {
                         pick = Some(j.id);
                     }
@@ -1952,70 +1958,81 @@ impl App {
             );
             return;
         }
-        let mut clicked = None;
+        let keys = crate::nav::ListNav::begin(
+            ui,
+            0..self.fuzzer.results.rows.len(),
+            self.fuzzer
+                .selected_row
+                .and_then(|s| self.fuzzer.results.rows.iter().position(|r| r.seq == s)),
+        );
+        let mut clicked = keys.pick.map(|i| {
+            let r = &self.fuzzer.results.rows[i];
+            (r.seq, r.flow_id)
+        });
         let mut want_more = false;
         let rows_keep = crate::panes::rows(ui, "results", row_h());
-        let out = rows_keep
-            .area(
-                egui::ScrollArea::both()
-                    .id_salt("fuzz-results")
-                    .auto_shrink(false),
-            )
-            .show_rows(ui, row_h(), total, |ui, range| {
-                want_more = range.end + 50 >= total;
-                let text_color = ui.visuals().text_color();
-                let width: f32 = widths.iter().sum();
-                for i in range {
-                    let row = &self.fuzzer.results.rows[i];
-                    let (rect, resp) = ui.allocate_exact_size(
-                        Vec2::new(width.max(ui.available_width()), row_h()),
-                        Sense::click(),
+        let mut area = rows_keep.area(
+            egui::ScrollArea::both()
+                .id_salt("fuzz-results")
+                .auto_shrink(false),
+        );
+        if let Some(y) = keys.index.and_then(|i| {
+            let total = row_h() + ui.spacing().item_spacing.y;
+            crate::nav::reveal(rows_keep.offset, ui.available_height(), i, total)
+        }) {
+            area = area.vertical_scroll_offset(y);
+        }
+        let out = area.show_rows(ui, row_h(), total, |ui, range| {
+            want_more = range.end + 50 >= total;
+            let text_color = ui.visuals().text_color();
+            let width: f32 = widths.iter().sum();
+            for i in range {
+                let row = &self.fuzzer.results.rows[i];
+                let (rect, resp) = ui.allocate_exact_size(
+                    Vec2::new(width.max(ui.available_width()), row_h()),
+                    Sense::click(),
+                );
+                let painter = ui.painter();
+                if Some(row.seq) == self.fuzzer.selected_row {
+                    painter.rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
+                } else if resp.hovered() {
+                    painter.rect_filled(rect, 0.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                } else if !row.anomalies.is_empty() {
+                    painter.rect_filled(
+                        rect,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(230, 170, 60, 30),
                     );
-                    let painter = ui.painter();
-                    if Some(row.seq) == self.fuzzer.selected_row {
-                        painter.rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
-                    } else if resp.hovered() {
-                        painter.rect_filled(rect, 0.0, ui.visuals().widgets.hovered.weak_bg_fill);
-                    } else if !row.anomalies.is_empty() {
-                        painter.rect_filled(
-                            rect,
-                            0.0,
-                            Color32::from_rgba_unmultiplied(230, 170, 60, 30),
-                        );
-                    } else if i % 2 == 1 {
-                        painter.rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
-                    }
-                    if resp.clicked() {
-                        clicked = Some((row.seq, row.flow_id));
-                    }
-                    let t = timing(row);
-                    let mut x = rect.left();
-                    for (c, w) in cols.iter().zip(&widths) {
-                        let cellr = Rect::from_min_size(
-                            egui::pos2(x, rect.top()),
-                            Vec2::new(w - 4.0, row_h()),
-                        );
-                        let color = match c {
-                            Col::Status if row.refused => RED,
-                            Col::Status => {
-                                status_color(row.status, row.error.is_some(), text_color)
-                            }
-                            Col::Hints => AMBER,
-                            Col::Error => RED,
-                            Col::Matches => BLUE,
-                            _ => text_color,
-                        };
-                        painter.with_clip_rect(cellr).text(
-                            cellr.left_center() + Vec2::new(6.0, 0.0),
-                            Align2::LEFT_CENTER,
-                            c.cell(row, t),
-                            crate::fonts::code(12.5),
-                            color,
-                        );
-                        x += w;
-                    }
+                } else if i % 2 == 1 {
+                    painter.rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
                 }
-            });
+                if resp.clicked() {
+                    clicked = Some((row.seq, row.flow_id));
+                }
+                let t = timing(row);
+                let mut x = rect.left();
+                for (c, w) in cols.iter().zip(&widths) {
+                    let cellr =
+                        Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(w - 4.0, row_h()));
+                    let color = match c {
+                        Col::Status if row.refused => RED,
+                        Col::Status => status_color(row.status, row.error.is_some(), text_color),
+                        Col::Hints => AMBER,
+                        Col::Error => RED,
+                        Col::Matches => BLUE,
+                        _ => text_color,
+                    };
+                    painter.with_clip_rect(cellr).text(
+                        cellr.left_center() + Vec2::new(6.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        c.cell(row, t),
+                        crate::fonts::code(12.5),
+                        color,
+                    );
+                    x += w;
+                }
+            }
+        });
         rows_keep.shown(ui, out.state.clamped_offset().y);
         let scrolled = out.state.clamped_offset().x;
         if (scrolled - offset_x).abs() > 0.1 {

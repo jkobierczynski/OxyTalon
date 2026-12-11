@@ -329,7 +329,15 @@ impl App {
             );
             return;
         }
-        let mut pick: Option<String> = None;
+        let keys = crate::nav::ListNav::begin(
+            ui,
+            0..self.js.assets.len(),
+            self.js
+                .assets
+                .iter()
+                .position(|a| self.js.selected.as_deref() == Some(a.hash.as_str())),
+        );
+        let mut pick: Option<String> = keys.pick.map(|i| self.js.assets[i].hash.clone());
         egui::ScrollArea::both()
             .id_salt("js-assets")
             .auto_shrink([false, false])
@@ -343,17 +351,17 @@ impl App {
                             ui.label(RichText::new(h).strong().small());
                         }
                         ui.end_row();
-                        for a in &self.js.assets {
+                        for (i, a) in self.js.assets.iter().enumerate() {
                             let on = self.js.selected.as_deref() == Some(a.hash.as_str());
                             ui.label(RichText::new(&a.kind).small());
-                            if ui
+                            let r = ui
                                 .selectable_label(
                                     on,
                                     RichText::new(cut(&a.url, 80)).monospace().small(),
                                 )
-                                .on_hover_text(format!("{}\nsha256 {}", a.url, a.hash))
-                                .clicked()
-                            {
+                                .on_hover_text(format!("{}\nsha256 {}", a.url, a.hash));
+                            keys.row(i, &r);
+                            if r.clicked() {
                                 pick = Some(a.hash.clone());
                             }
                             ui.label(RichText::new(size_text(a.size)).small());

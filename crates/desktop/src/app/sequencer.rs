@@ -654,7 +654,9 @@ impl App {
             ui.label(RichText::new("none yet").color(Color32::GRAY));
             return;
         }
-        let mut pick = None;
+        let keys =
+            crate::nav::ListNav::begin(ui, self.seq.jobs.iter().map(|j| j.id), self.seq.selected);
+        let mut pick = keys.pick;
         egui::ScrollArea::vertical()
             .id_salt("seq-jobs-scroll")
             .auto_shrink(false)
@@ -669,6 +671,7 @@ impl App {
                         ui.label(RichText::new("●").color(state_color(&j.state)));
                         ui.selectable_label(selected, format!("#{} {}{result}", j.id, j.state))
                     });
+                    keys.row(j.id, &r.inner);
                     if r.inner.on_hover_text(&j.target).clicked() {
                         pick = Some(j.id);
                     }

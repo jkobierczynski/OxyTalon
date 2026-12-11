@@ -331,7 +331,6 @@ impl App {
     }
 
     fn approval_list(&mut self, ui: &mut egui::Ui) {
-        let mut pick = None;
         let pending: Vec<pb::Approval> = self.agent.state.pending().into_iter().cloned().collect();
         ui.strong(format!("Pending ({})", pending.len()));
         if pending.is_empty() {
@@ -358,26 +357,34 @@ impl App {
             );
             ui.selectable_label(selected, RichText::new(text).monospace().color(color))
                 .on_hover_text(&a.summary)
-                .clicked()
         };
+        let decided: Vec<pb::Approval> = self.agent.state.decided().take(100).cloned().collect();
+        let keys = crate::nav::ListNav::begin(
+            ui,
+            pending.iter().chain(&decided).map(|a| a.id),
+            self.agent.selected,
+        );
+        let mut pick = keys.pick;
         egui::ScrollArea::vertical()
             .id_salt("approvals-scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
                 for a in &pending {
-                    if row(ui, a, Some(a.id) == self.agent.selected) {
+                    let r = row(ui, a, Some(a.id) == self.agent.selected);
+                    keys.row(a.id, &r);
+                    if r.clicked() {
                         pick = Some(a.id);
                     }
                 }
                 ui.add_space(crate::panes::z(8.0));
                 ui.strong("Decided");
-                let decided: Vec<pb::Approval> =
-                    self.agent.state.decided().take(100).cloned().collect();
                 if decided.is_empty() {
                     ui.label(RichText::new("None yet.").weak());
                 }
                 for a in &decided {
-                    if row(ui, a, Some(a.id) == self.agent.selected) {
+                    let r = row(ui, a, Some(a.id) == self.agent.selected);
+                    keys.row(a.id, &r);
+                    if r.clicked() {
                         pick = Some(a.id);
                     }
                 }

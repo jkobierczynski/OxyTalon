@@ -404,7 +404,23 @@ impl App {
             }
         });
         ui.separator();
-        let mut open = None;
+        let mut list = ui.available_rect_before_wrap();
+        list.set_height(ui.available_height() * 0.55);
+        let names: Vec<String> = self
+            .workflows
+            .list
+            .iter()
+            .map(|i| i["name"].as_str().unwrap_or_default().to_string())
+            .collect();
+        let keys = crate::nav::ListNav::begin_in(
+            ui,
+            list,
+            0..names.len(),
+            names
+                .iter()
+                .position(|n| self.workflows.selected.as_deref() == Some(n.as_str())),
+        );
+        let mut open = keys.pick.map(|i| names[i].clone());
         egui::ScrollArea::vertical()
             .id_salt("workflows-list-scroll")
             .max_height(ui.available_height() * 0.55)
@@ -412,7 +428,7 @@ impl App {
                 if self.workflows.list.is_empty() {
                     ui.weak("No saved workflows.");
                 }
-                for item in &self.workflows.list {
+                for (i, item) in self.workflows.list.iter().enumerate() {
                     let name = item["name"].as_str().unwrap_or_default();
                     let hooked = self.workflows.hooks.iter().any(|h| h["workflow"] == name);
                     let label = if hooked {
@@ -428,6 +444,7 @@ impl App {
                     } else {
                         r.on_hover_text(desc)
                     };
+                    keys.row(i, &r);
                     if r.clicked() {
                         open = Some(name.to_string());
                     }

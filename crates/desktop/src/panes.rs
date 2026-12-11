@@ -324,6 +324,21 @@ fn note(ui: &Ui, zone: Noted) {
     });
 }
 
+/// The rect and zoom of the innermost zone under `pos`, as drawn in the
+/// last frame that drew any (at the start of a frame: the frame before).
+/// `None` over a window or popup, which are not zones.
+pub fn zone_at(ctx: &egui::Context, pos: Pos2) -> Option<(Rect, f32)> {
+    let layer = ctx.layer_id_at(pos)?;
+    let zones: Vec<Noted> = ctx.data(|d| {
+        d.get_temp::<Frame>(frame_key())
+            .map(|f| f.zones)
+            .unwrap_or_default()
+    });
+    let zones: Vec<&Noted> = zones.iter().filter(|z| z.layer == layer).collect();
+    let rects: Vec<Rect> = zones.iter().map(|z| z.rect).collect();
+    pick(&rects, pos).map(|i| (rects[i], zoom_of(ctx, &zones[i].key)))
+}
+
 /// The innermost of `rects` holding `pos`: the smallest, and of equal ones
 /// the last drawn (a zone drawn inside another).
 fn pick(rects: &[Rect], pos: Pos2) -> Option<usize> {

@@ -686,7 +686,21 @@ impl App {
         }
         let selected = self.logger.selected.clone();
         let scroll_to = std::mem::take(&mut self.logger.scroll_to_selected);
-        let mut pick = None;
+        let keys = crate::nav::ListNav::begin(
+            ui,
+            0..self.logger.entries.len(),
+            selected.as_ref().and_then(|(k, i)| {
+                self.logger
+                    .entries
+                    .iter()
+                    .position(|e| s(e, "kind") == k && e["id"].as_i64() == Some(*i))
+            }),
+        );
+        let mut pick = keys.pick.map(|i| {
+            let e = &self.logger.entries[i];
+            let id = e["id"].as_i64().unwrap_or(0);
+            ((s(e, "kind").to_string(), id), trace_target(e))
+        });
         let mut older = false;
         let entries = &self.logger.entries;
         let has_more = self.logger.next.is_some();
@@ -700,7 +714,12 @@ impl App {
                 .id_salt("logger-rows")
                 .auto_shrink(false),
         );
-        if scroll_to
+        if let Some(y) = keys.index.and_then(|i| {
+            let total = row_h() + ui.spacing().item_spacing.y;
+            crate::nav::reveal(rows_keep.offset, ui.available_height(), i, total)
+        }) {
+            area = area.vertical_scroll_offset(y);
+        } else if scroll_to
             && let Some((kind, id)) = &selected
             && let Some(pos) = entries
                 .iter()

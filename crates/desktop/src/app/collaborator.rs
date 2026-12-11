@@ -723,7 +723,12 @@ impl App {
             );
             return;
         }
-        let mut pick = None;
+        let keys = crate::nav::ListNav::begin(
+            ui,
+            rows.iter().map(|i| i["id"].as_i64().unwrap_or(0)),
+            c.selected,
+        );
+        let mut pick = keys.pick;
         egui::ScrollArea::vertical()
             .id_salt("collab-interactions-scroll")
             .auto_shrink(false)
@@ -748,10 +753,9 @@ impl App {
                         ui.end_row();
                         for i in rows {
                             let id = i["id"].as_i64().unwrap_or(0);
-                            if ui
-                                .selectable_label(c.selected == Some(id), id.to_string())
-                                .clicked()
-                            {
+                            let r = ui.selectable_label(c.selected == Some(id), id.to_string());
+                            keys.row(id, &r);
+                            if r.clicked() {
                                 pick = Some(id);
                             }
                             ui.label(clock(i["at_ms"].as_i64().unwrap_or(0)));

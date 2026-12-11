@@ -523,6 +523,8 @@ pub(super) struct HistoryUi {
     pub to_live_end: bool,
     /// Scroll to the first row on the next frame (the list started over).
     pub to_start: bool,
+    /// Rows the table showed last frame: what Page Up and Page Down move.
+    pub page: usize,
 }
 
 impl HistoryUi {
@@ -557,6 +559,7 @@ impl HistoryUi {
             ext_cols,
             remove_ext: None,
             selection: BTreeSet::new(),
+            page: 20,
             anchor: None,
             custom: Color32::from_rgb(120, 90, 200),
             comment: None,

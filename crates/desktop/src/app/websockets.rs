@@ -426,7 +426,12 @@ impl App {
             ui.label(RichText::new("none captured yet").color(Color32::GRAY));
             return;
         }
-        let mut pick = None;
+        let keys = crate::nav::ListNav::begin(
+            ui,
+            self.ws.conns.iter().map(|c| c.flow_id),
+            self.ws.selected,
+        );
+        let mut pick = keys.pick;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for c in &self.ws.conns {
                 let scheme = if c.scheme == "https" { "wss" } else { "ws" };
@@ -440,10 +445,9 @@ impl App {
                     c.flow_id, c.host, c.port, c.path, c.messages, c.to_server, c.to_client
                 );
                 let selected = self.ws.selected == Some(c.flow_id);
-                if ui
-                    .selectable_label(selected, RichText::new(text).monospace())
-                    .clicked()
-                {
+                let r = ui.selectable_label(selected, RichText::new(text).monospace());
+                keys.row(c.flow_id, &r);
+                if r.clicked() {
                     pick = Some(c.flow_id);
                 }
             }
@@ -520,52 +524,60 @@ impl App {
         ui.separator();
         let t0 = self.ws.messages.first().map_or(0, |m| m.at_ms);
         let row_h = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
-        let mut pick = None;
+        let keys = crate::nav::ListNav::begin(
+            ui,
+            shown.iter().map(|&i| self.ws.messages[i].seq),
+            self.ws.selected_msg,
+        );
+        let mut pick = keys.pick;
         let rows_keep = crate::panes::rows(ui, "messages", row_h);
-        let rows_out = rows_keep
-            .area(
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .stick_to_bottom(self.ws.follow),
-            )
-            .show_rows(ui, row_h, shown.len(), |ui, range| {
-                // One line per row: show_rows needs a fixed row height.
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                for &i in &shown[range] {
-                    let m = &self.ws.messages[i];
-                    let (arrow, color) = if m.direction == "to_server" {
-                        ("→", BLUE)
-                    } else {
-                        ("←", GREEN)
-                    };
-                    let mut kind = if m.compressed {
-                        format!("{}+z", m.opcode)
-                    } else {
-                        m.opcode.clone()
-                    };
-                    if m.hook.is_some() {
-                        // Decided by intercept: edited (✎) or let through (·).
-                        kind.push(if m.original.is_some() { '✎' } else { '·' });
-                    }
-                    let line = format!(
-                        "{:>6}  {:>9.3}s  {arrow} {kind:<9} {:>8}  {}",
-                        m.seq,
-                        (m.at_ms - t0) as f64 / 1000.0,
-                        m.length,
-                        preview(m)
-                    );
-                    let mut text = RichText::new(line).monospace().color(color);
-                    if m.decode_error.is_some() {
-                        text = text.color(RED);
-                    }
-                    let selected = self.ws.selected_msg == Some(m.seq);
-                    if super::fixed_row(ui, row_h, |ui| ui.selectable_label(selected, text))
-                        .clicked()
-                    {
-                        pick = Some(m.seq);
-                    }
+        let mut area = rows_keep.area(
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .stick_to_bottom(self.ws.follow),
+        );
+        if let Some(y) = keys.index.and_then(|i| {
+            let total = row_h + ui.spacing().item_spacing.y;
+            crate::nav::reveal(rows_keep.offset, ui.available_height(), i, total)
+        }) {
+            area = area.vertical_scroll_offset(y);
+        }
+        let rows_out = area.show_rows(ui, row_h, shown.len(), |ui, range| {
+            // One line per row: show_rows needs a fixed row height.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            for &i in &shown[range] {
+                let m = &self.ws.messages[i];
+                let (arrow, color) = if m.direction == "to_server" {
+                    ("→", BLUE)
+                } else {
+                    ("←", GREEN)
+                };
+                let mut kind = if m.compressed {
+                    format!("{}+z", m.opcode)
+                } else {
+                    m.opcode.clone()
+                };
+                if m.hook.is_some() {
+                    // Decided by intercept: edited (✎) or let through (·).
+                    kind.push(if m.original.is_some() { '✎' } else { '·' });
                 }
-            });
+                let line = format!(
+                    "{:>6}  {:>9.3}s  {arrow} {kind:<9} {:>8}  {}",
+                    m.seq,
+                    (m.at_ms - t0) as f64 / 1000.0,
+                    m.length,
+                    preview(m)
+                );
+                let mut text = RichText::new(line).monospace().color(color);
+                if m.decode_error.is_some() {
+                    text = text.color(RED);
+                }
+                let selected = self.ws.selected_msg == Some(m.seq);
+                if super::fixed_row(ui, row_h, |ui| ui.selectable_label(selected, text)).clicked() {
+                    pick = Some(m.seq);
+                }
+            }
+        });
         rows_keep.shown(ui, rows_out.state.clamped_offset().y);
         if let Some(seq) = pick {
             self.ws.selected_msg = Some(seq);

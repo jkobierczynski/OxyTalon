@@ -800,81 +800,86 @@ impl App {
         }
         let text = ui.visuals().text_color();
         let weak = ui.visuals().weak_text_color();
-        let mut pick = None;
+        let keys = crate::nav::ListNav::begin(
+            ui,
+            o.items.iter().map(|it| it["id"].as_i64().unwrap_or(0)),
+            o.selected,
+        );
+        let mut pick = keys.pick;
         let mut mark = None;
         let rows_keep = crate::panes::rows(ui, "items", row_h());
-        let rows_out = rows_keep
-            .area(
-                egui::ScrollArea::vertical()
-                    .id_salt("org-rows")
-                    .auto_shrink(false),
-            )
-            .show_rows(ui, row_h(), o.items.len(), |ui, range| {
-                for it in &o.items[range] {
-                    let id = it["id"].as_i64().unwrap_or(0);
-                    let sel = o.selected == Some(id);
-                    ui.horizontal(|ui| {
-                        ui.set_height(row_h());
-                        let mut on = o.marked.contains(&id);
-                        let tip = match o.marked.first() {
-                            Some(b) if *b == id => "Marked: the baseline of a comparison",
-                            _ => "Mark for comparison or to add to a collection",
-                        };
-                        if ui.checkbox(&mut on, "").on_hover_text(tip).changed() {
-                            mark = Some(id);
+        let mut area = rows_keep.area(
+            egui::ScrollArea::vertical()
+                .id_salt("org-rows")
+                .auto_shrink(false),
+        );
+        if let Some(y) = keys.index.and_then(|i| {
+            let total = row_h() + ui.spacing().item_spacing.y;
+            crate::nav::reveal(rows_keep.offset, ui.available_height(), i, total)
+        }) {
+            area = area.vertical_scroll_offset(y);
+        }
+        let rows_out = area.show_rows(ui, row_h(), o.items.len(), |ui, range| {
+            for it in &o.items[range] {
+                let id = it["id"].as_i64().unwrap_or(0);
+                let sel = o.selected == Some(id);
+                ui.horizontal(|ui| {
+                    ui.set_height(row_h());
+                    let mut on = o.marked.contains(&id);
+                    let tip = match o.marked.first() {
+                        Some(b) if *b == id => "Marked: the baseline of a comparison",
+                        _ => "Mark for comparison or to add to a collection",
+                    };
+                    if ui.checkbox(&mut on, "").on_hover_text(tip).changed() {
+                        mark = Some(id);
+                    }
+                    match it["highlight"].as_str().and_then(highlight_color) {
+                        Some(c) => {
+                            swatch(ui, Some(c), false).on_hover_text(s(it, "highlight"));
                         }
-                        match it["highlight"].as_str().and_then(highlight_color) {
-                            Some(c) => {
-                                swatch(ui, Some(c), false).on_hover_text(s(it, "highlight"));
-                            }
-                            None => {
-                                ui.allocate_exact_size(
-                                    egui::vec2(14.0, 14.0),
-                                    egui::Sense::hover(),
-                                );
-                            }
+                        None => {
+                            ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
                         }
-                        fixed(ui, 44.0, RichText::new(format!("#{id}")).color(weak));
-                        fixed(ui, 50.0, RichText::new(s(it, "kind")).color(weak));
-                        let st = s(it, "status");
-                        fixed(
-                            ui,
-                            80.0,
-                            RichText::new(st.replace('_', " ")).color(status_color(st, text)),
-                        );
-                        let notes = it["notes"].as_u64().unwrap_or(0);
-                        fixed(
-                            ui,
-                            60.0,
-                            RichText::new(if notes > 0 {
-                                format!("✎ {notes}")
-                            } else {
-                                String::new()
-                            })
-                            .color(weak),
-                        );
-                        fixed(
-                            ui,
-                            90.0,
-                            RichText::new(clock(it["updated_ms"].as_i64().unwrap_or(0)))
-                                .color(weak),
-                        );
-                        let tags = strs(&it["tags"]).join(" ");
-                        let title = if tags.is_empty() {
-                            s(it, "title").to_string()
+                    }
+                    fixed(ui, 44.0, RichText::new(format!("#{id}")).color(weak));
+                    fixed(ui, 50.0, RichText::new(s(it, "kind")).color(weak));
+                    let st = s(it, "status");
+                    fixed(
+                        ui,
+                        80.0,
+                        RichText::new(st.replace('_', " ")).color(status_color(st, text)),
+                    );
+                    let notes = it["notes"].as_u64().unwrap_or(0);
+                    fixed(
+                        ui,
+                        60.0,
+                        RichText::new(if notes > 0 {
+                            format!("✎ {notes}")
                         } else {
-                            format!("{}   [{tags}]", s(it, "title"))
-                        };
-                        let r = ui.add(
-                            egui::Button::selectable(sel, RichText::new(title).monospace())
-                                .truncate(),
-                        );
-                        if r.clicked() {
-                            pick = Some(id);
-                        }
-                    });
-                }
-            });
+                            String::new()
+                        })
+                        .color(weak),
+                    );
+                    fixed(
+                        ui,
+                        90.0,
+                        RichText::new(clock(it["updated_ms"].as_i64().unwrap_or(0))).color(weak),
+                    );
+                    let tags = strs(&it["tags"]).join(" ");
+                    let title = if tags.is_empty() {
+                        s(it, "title").to_string()
+                    } else {
+                        format!("{}   [{tags}]", s(it, "title"))
+                    };
+                    let r = ui.add(
+                        egui::Button::selectable(sel, RichText::new(title).monospace()).truncate(),
+                    );
+                    if r.clicked() {
+                        pick = Some(id);
+                    }
+                });
+            }
+        });
         rows_keep.shown(ui, rows_out.state.clamped_offset().y);
         if let Some(id) = mark {
             o.toggle_mark(id);
