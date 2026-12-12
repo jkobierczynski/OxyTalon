@@ -254,6 +254,28 @@ fn jwt_is_decoded_never_verified() {
 }
 
 #[test]
+fn short_padded_base64_and_a_binary_finish() {
+    // Four binary bytes: too short for the length rule, padded though.
+    let g = guess(b"3q2+7w==").unwrap();
+    assert_eq!(g.op, Op::decode(Codec::Base64));
+    assert_eq!(
+        run(g.op, b"3q2+7w==").unwrap().bytes,
+        [0xde, 0xad, 0xbe, 0xef]
+    );
+    // Ordinary short words are still left alone.
+    assert!(guess(b"test").is_none());
+    assert!(guess(b"/api/v1/").is_none());
+    // Binary ends with hex; text and compressed formats do not.
+    assert_eq!(
+        finish(&[0xde, 0xad, 0xbe, 0xef]).unwrap().op,
+        Op::encode(Codec::Hex)
+    );
+    assert!(finish(b"hello").is_none());
+    assert!(finish(b"").is_none());
+    assert!(finish(&[0x1f, 0x8b, 8, 0]).is_none());
+}
+
+#[test]
 fn smart_decode_peels_layers() {
     // base64(gzip("q=%3Cscript%3E"))
     let inner = b"q=%3Cscript%3E";
