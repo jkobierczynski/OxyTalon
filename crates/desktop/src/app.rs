@@ -862,6 +862,7 @@ impl App {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
             K::HighlightRulesChanged(_) => self.highlight_rules_changed(),
             K::InterceptRulesChanged(_) => self.intercept_rules_changed(),
+            K::CaChanged(_) => self.ca_changed(),
             K::SessionChanged(_) | K::OrganizerChanged(_) => {}
             K::ModulesChanged(_) => {
                 self.backend.get_modules();
@@ -1209,7 +1210,7 @@ impl App {
             | Reply::WorkingScopeSet(_)
             | Reply::EngagementOpened(_)) => self.scope_reply(r),
             r @ (Reply::SiteMap(..) | Reply::TemplateScan(_)) => self.sitemap_reply(r),
-            r @ Reply::InterceptRules(_) => self.proxy_settings_reply(r),
+            r @ (Reply::InterceptRules(_) | Reply::CaInfo(..)) => self.proxy_settings_reply(r),
             r @ (Reply::HighlightRules(_)
             | Reply::HighlightTest(_)
             | Reply::Extracts(..)

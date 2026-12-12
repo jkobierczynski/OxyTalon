@@ -218,6 +218,8 @@ pub enum EventKind {
     HighlightRulesChanged,
     /// The interception rule tables changed.
     InterceptRulesChanged,
+    /// The project CA was imported or regenerated.
+    CaChanged,
     /// A passive check was enabled or disabled.
     CheckChanged {
         id: String,
@@ -404,7 +406,7 @@ pub struct Engine {
     net_tx: watch::Sender<Arc<oxytalon_net::NetConfig>>,
     started_ms: i64,
     project: PathBuf,
-    ca: Mutex<Option<Arc<oxytalon_proxy::CertificateAuthority>>>,
+    ca: Mutex<Option<Arc<oxytalon_proxy::CaHandle>>>,
     proxy: Mutex<Option<proxy::Running>>,
     /// The OAST backend, started on first use (see [`oast`]).
     oast: Mutex<Option<oast::OastSession>>,

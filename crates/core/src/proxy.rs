@@ -8,10 +8,18 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Weak};
 
 use oxytalon_model::{Error, ErrorCode, NewFlow, Origin};
-use oxytalon_proxy::{CertificateAuthority, FlowSink, Proxy, ProxyConfig};
+pub use oxytalon_proxy::CaInfo;
+use oxytalon_proxy::{CaHandle, CertificateAuthority, FlowSink, Proxy, ProxyConfig};
 use tokio::sync::oneshot;
 
 use crate::{Engine, EventKind};
+
+/// The most PEM text a CA import takes, certificate and key each.
+const MAX_CA_PEM: usize = 64 * 1024;
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// Default listen address for `proxy start`.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
@@ -62,11 +70,19 @@ impl FlowSink for Sink {
 impl Engine {
     /// The project CA, created on first use.
     pub fn ca(&self) -> Result<Arc<CertificateAuthority>, Error> {
+        Ok(self.ca_handle()?.get())
+    }
+
+    /// The handle the proxy reads the CA from, so an import or a
+    /// regeneration reaches a running proxy at its next handshake.
+    pub fn ca_handle(&self) -> Result<Arc<CaHandle>, Error> {
         let mut ca = self.ca.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(ca) = ca.as_ref() {
             return Ok(ca.clone());
         }
-        let created = Arc::new(CertificateAuthority::load_or_create(&self.project)?);
+        let created = Arc::new(CaHandle::new(Arc::new(
+            CertificateAuthority::load_or_create(&self.project)?,
+        )));
         *ca = Some(created.clone());
         Ok(created)
     }
@@ -74,6 +90,84 @@ impl Engine {
     /// The CA certificate (PEM) to install in a browser or client.
     pub fn ca_cert_pem(&self) -> Result<String, Error> {
         Ok(self.ca()?.cert_pem().to_string())
+    }
+
+    /// What the project CA is (subject, hash, validity, origin). A read.
+    pub fn ca_info(&self) -> Result<CaInfo, Error> {
+        Ok(self.ca()?.info())
+    }
+
+    /// The CA certificate and its private key (PKCS#8 PEM), to reuse the CA
+    /// elsewhere. Person-only; audited `ca.export_key` with the
+    /// certificate's SHA-256, never the key.
+    pub fn export_ca_key(&self, actor: &Origin) -> Result<(String, String), Error> {
+        crate::agent::human_only(actor, "export the CA private key")?;
+        let ca = self.ca()?;
+        self.store().append_audit(
+            actor,
+            "ca.export_key",
+            &serde_json::json!({ "sha256": hex(&ca.cert_sha256()) }),
+            "ok",
+        )?;
+        Ok((ca.cert_pem().to_string(), ca.key_pem()))
+    }
+
+    /// Use an existing CA certificate and PKCS#8 key (PEM) as the project
+    /// CA. The leaf key is replaced too, so managed browsers must be
+    /// relaunched. Person-only; audited `ca.import` with the old and new
+    /// certificates' SHA-256.
+    pub fn import_ca(
+        &self,
+        actor: &Origin,
+        cert_pem: &str,
+        key_pem: &str,
+    ) -> Result<CaInfo, Error> {
+        crate::agent::human_only(actor, "import a CA")?;
+        if cert_pem.len() > MAX_CA_PEM || key_pem.len() > MAX_CA_PEM {
+            return Err(Error::invalid(format!(
+                "CA import: at most {MAX_CA_PEM} bytes of PEM each"
+            )));
+        }
+        self.swap_ca(actor, "ca.import", |project| {
+            CertificateAuthority::import(project, cert_pem, key_pem)
+        })
+    }
+
+    /// Throw away the project CA and leaf key and make new ones. Clients
+    /// must trust the new CA; managed browsers must be relaunched.
+    /// Person-only; audited `ca.regenerate`.
+    pub fn regenerate_ca(&self, actor: &Origin) -> Result<CaInfo, Error> {
+        crate::agent::human_only(actor, "regenerate the CA")?;
+        self.swap_ca(actor, "ca.regenerate", CertificateAuthority::regenerate)
+    }
+
+    fn swap_ca(
+        &self,
+        actor: &Origin,
+        action: &str,
+        make: impl FnOnce(&std::path::Path) -> Result<CertificateAuthority, Error>,
+    ) -> Result<CaInfo, Error> {
+        let handle = self.ca_handle()?;
+        // One change at a time: the slot's lock is held across the files.
+        let slot = self.ca.lock().unwrap_or_else(|p| p.into_inner());
+        let old = handle.get().cert_sha256();
+        let ca = Arc::new(make(&self.project)?);
+        let info = ca.info();
+        handle.set(ca);
+        self.store().append_audit(
+            actor,
+            action,
+            &serde_json::json!({
+                "old_sha256": hex(&old),
+                "sha256": hex(&info.sha256),
+                "subject": info.subject,
+                "leaf_spki_sha256": hex(&info.leaf_spki_sha256),
+            }),
+            "ok",
+        )?;
+        drop(slot);
+        self.publish(actor, EventKind::CaChanged);
+        Ok(info)
     }
 
     /// The proxy's listen address, if it is running.
@@ -107,8 +201,8 @@ impl Engine {
                 format!("the proxy is already listening on {addr}"),
             ));
         }
-        let proxy = Proxy::with_pipeline(
-            self.ca()?,
+        let proxy = Proxy::with_ca_handle(
+            self.ca_handle()?,
             self.connector.clone(),
             Arc::new(Sink(Arc::downgrade(self))),
             ProxyConfig::default(),

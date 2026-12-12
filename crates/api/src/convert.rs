@@ -235,6 +235,7 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         EventKind::InterceptRulesChanged => {
             Kind::InterceptRulesChanged(pb::InterceptRulesChanged {})
         }
+        EventKind::CaChanged => Kind::CaChanged(pb::CaChanged {}),
         EventKind::CheckChanged { id, enabled } => {
             Kind::CheckChanged(pb::CheckChanged { id, enabled })
         }
@@ -3166,6 +3167,17 @@ pub fn module_to_pb(m: oxytalon_core::modules::ModuleInfo) -> pb::ModuleInfo {
                 command: a.command.unwrap_or_default(),
             })
             .collect(),
+    }
+}
+
+pub fn ca_info_to_pb(i: oxytalon_core::proxy::CaInfo) -> pb::CaInfo {
+    pb::CaInfo {
+        subject: i.subject,
+        sha256: i.sha256.to_vec(),
+        not_before: i.not_before,
+        not_after: i.not_after,
+        imported: i.imported,
+        leaf_spki_sha256: i.leaf_spki_sha256.to_vec(),
     }
 }
 

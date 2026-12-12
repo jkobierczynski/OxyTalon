@@ -148,6 +148,12 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "ca_info",
+            "Show the project CA",
+            "The project CA the proxy signs intercepted certificates with: subject, SHA-256 of the certificate, validity, whether a person imported it or OxyTalon generated it, and the SHA-256 of the leaf key's SubjectPublicKeyInfo that managed browsers trust. Never key material; only a person exports, imports or regenerates the CA.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "wordlists_show",
             "Show wordlists (SecLists)",
             "Where the daemon looks for SecLists ($SECLISTS, the project's directories, then the usual install places such as /usr/share/seclists), the directory in use, and which lists it found: params, headers and content, each small, medium or large. SecLists is never downloaded; only a person sets the directories. Pass a size as seclists to discover_start.",
@@ -1222,6 +1228,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "status" => status(ctx).await,
         "modules_list" => modules_list(ctx).await,
         "network_settings" => network_settings(ctx).await,
+        "ca_info" => ca_info(ctx).await,
         "wordlists_show" => wordlists_show(ctx).await,
         "scope_check" => scope_check(ctx, &a).await,
         "flows_query" => flows_query(ctx, &a).await,
@@ -1334,6 +1341,23 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
             },
         },
     }
+}
+
+async fn ca_info(ctx: &Ctx) -> R {
+    let i = ctx
+        .client()
+        .get_ca_info(ctx.req(pb::GetCaInfoRequest {}))
+        .await?
+        .into_inner();
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    Ok(json!({
+        "subject": i.subject,
+        "sha256": hex(&i.sha256),
+        "not_before": i.not_before,
+        "not_after": i.not_after,
+        "origin": if i.imported { "imported" } else { "generated" },
+        "leaf_spki_sha256": hex(&i.leaf_spki_sha256),
+    }))
 }
 
 async fn network_settings(ctx: &Ctx) -> R {
@@ -2810,6 +2834,7 @@ mod tests {
             "scope_check",
             "modules_list",
             "network_settings",
+            "ca_info",
             "wordlists_show",
             "miner_inputs_list",
             "miner_words_list",

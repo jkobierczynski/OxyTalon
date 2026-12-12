@@ -428,6 +428,45 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn get_ca_info(
+        &self,
+        _req: Request<pb::GetCaInfoRequest>,
+    ) -> Result<Response<pb::CaInfo>, Status> {
+        let i = blocking(&self.engine, |e| e.ca_info()).await?;
+        Ok(Response::new(convert::ca_info_to_pb(i)))
+    }
+
+    async fn export_ca_key(
+        &self,
+        req: Request<pb::ExportCaKeyRequest>,
+    ) -> Result<Response<pb::ExportCaKeyReply>, Status> {
+        let actor = self.actor(&req);
+        let (cert_pem, key_pem) = blocking(&self.engine, move |e| e.export_ca_key(&actor)).await?;
+        Ok(Response::new(pb::ExportCaKeyReply { cert_pem, key_pem }))
+    }
+
+    async fn import_ca(
+        &self,
+        req: Request<pb::ImportCaRequest>,
+    ) -> Result<Response<pb::CaInfo>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let i = blocking(&self.engine, move |e| {
+            e.import_ca(&actor, &r.cert_pem, &r.key_pem)
+        })
+        .await?;
+        Ok(Response::new(convert::ca_info_to_pb(i)))
+    }
+
+    async fn regenerate_ca(
+        &self,
+        req: Request<pb::RegenerateCaRequest>,
+    ) -> Result<Response<pb::CaInfo>, Status> {
+        let actor = self.actor(&req);
+        let i = blocking(&self.engine, move |e| e.regenerate_ca(&actor)).await?;
+        Ok(Response::new(convert::ca_info_to_pb(i)))
+    }
+
     async fn record_browser_launch(
         &self,
         req: Request<pb::RecordBrowserLaunchRequest>,

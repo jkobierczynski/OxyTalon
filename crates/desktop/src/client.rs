@@ -736,6 +736,9 @@ pub enum Reply {
     MinerQueueCleared(u64),
     /// The interception rules (read or just saved).
     InterceptRules(Box<pb::InterceptRulesReply>),
+    /// The project CA (read; `true` when it was just imported or
+    /// regenerated, so managed browsers need a relaunch).
+    CaInfo(Box<pb::CaInfo>, bool),
     /// The Highlighter's rules (read or just saved).
     HighlightRules(Box<pb::HighlightRulesReply>),
     /// What rules found in one flow, without saving them.
@@ -1102,6 +1105,67 @@ impl Backend {
                 "CA certificate saved to {}",
                 path.display()
             )))
+        });
+    }
+
+    /// What the project CA is.
+    pub fn ca_info(&self) {
+        self.call("GetCaInfo", |mut c| async move {
+            let i = c.get_ca_info(pb::GetCaInfoRequest {}).await?.into_inner();
+            Ok(Reply::CaInfo(Box::new(i), false))
+        });
+    }
+
+    /// Export the CA certificate and its private key to two files on the
+    /// app's machine; the key file is created new and owner-only.
+    pub fn export_ca_key(&self, cert_path: PathBuf, key_path: PathBuf) {
+        self.call("ExportCaKey", |mut c| async move {
+            let r = c
+                .export_ca_key(pb::ExportCaKeyRequest {})
+                .await?
+                .into_inner();
+            let (cp, kp) = (cert_path.clone(), key_path.clone());
+            tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+                write_new_private(&kp, r.key_pem.as_bytes())?;
+                std::fs::write(&cp, r.cert_pem)
+                    .map_err(|e| ApiError::local(format!("{}: {e}", cp.display())))
+            })
+            .await
+            .map_err(|e| ApiError::local(e.to_string()))??;
+            Ok(Reply::Info(format!(
+                "CA certificate saved to {}, private key to {}",
+                cert_path.display(),
+                key_path.display()
+            )))
+        });
+    }
+
+    /// Import a CA from a certificate and a PKCS#8 key on the app's machine.
+    pub fn import_ca(&self, cert_path: PathBuf, key_path: PathBuf) {
+        self.call("ImportCa", |mut c| async move {
+            let read = |p: PathBuf| async move {
+                tokio::fs::read_to_string(&p)
+                    .await
+                    .map_err(|e| ApiError::local(format!("{}: {e}", p.display())))
+            };
+            let cert_pem = read(cert_path).await?;
+            let key_pem = read(key_path).await?;
+            let i = c
+                .import_ca(pb::ImportCaRequest { cert_pem, key_pem })
+                .await?
+                .into_inner();
+            Ok(Reply::CaInfo(Box::new(i), true))
+        });
+    }
+
+    /// Make a new project CA and leaf key.
+    pub fn regenerate_ca(&self) {
+        self.call("RegenerateCa", |mut c| async move {
+            let i = c
+                .regenerate_ca(pb::RegenerateCaRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::CaInfo(Box::new(i), true))
         });
     }
 
@@ -3692,6 +3756,21 @@ pub fn read_bundle(dir: &std::path::Path) -> Result<(String, Vec<u8>), ApiError>
     let bytes = std::fs::read(&cpath)
         .map_err(|e| local("not_found", format!("cannot read {}: {e}", cpath.display())))?;
     Ok((manifest, bytes))
+}
+
+/// Write a new file only the owner can read (refuses to overwrite one).
+fn write_new_private(path: &Path, data: &[u8]) -> Result<(), ApiError> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let err = |e: std::io::Error| ApiError::local(format!("{}: {e}", path.display()));
+    let mut f = opts.open(path).map_err(err)?;
+    f.write_all(data).map_err(err)
 }
 
 #[cfg(test)]

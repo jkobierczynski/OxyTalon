@@ -1012,10 +1012,33 @@ enum ProxyCmd {
 
 #[derive(Subcommand)]
 enum CaCmd {
+    /// Show the project CA: subject, SHA-256, validity, imported or generated.
+    Show,
     /// Print the CA certificate (PEM), or write it to a file.
     Export {
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Also export the CA private key (PKCS#8 PEM) to this new file,
+        /// created owner-only. Audited (by certificate hash).
+        #[arg(long, value_name = "FILE")]
+        key_out: Option<PathBuf>,
+    },
+    /// Use an existing CA instead of the project's own. Managed browsers
+    /// must be relaunched afterwards (the leaf key changes too).
+    Import {
+        /// The CA certificate (PEM).
+        #[arg(long)]
+        cert: PathBuf,
+        /// Its private key: unencrypted PKCS#8 PEM ("BEGIN PRIVATE KEY").
+        #[arg(long)]
+        key: PathBuf,
+    },
+    /// Throw away the project CA and leaf key and make new ones. Every
+    /// client that trusted the old CA must be given the new one.
+    Regenerate {
+        /// Confirm: the old CA stops being used at once.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -1664,24 +1687,97 @@ waiting for the browser to exit..."
                 }
             });
         }
-        Command::Ca(CaCmd::Export { out: file }) => {
-            let r = client()
+        Command::Ca(CaCmd::Show) => {
+            let i = client()
                 .await?
-                .ca_certificate(pb::CaCertificateRequest {})
+                .get_ca_info(pb::GetCaInfoRequest {})
                 .await
                 .map_err(st)?
                 .into_inner();
+            out.ok(&ca_info_json(&i), || ca_info_text(&i));
+        }
+        Command::Ca(CaCmd::Export { out: file, key_out }) => {
+            let mut c = client().await?;
+            let pem = match &key_out {
+                Some(key_path) => {
+                    let r = c
+                        .export_ca_key(pb::ExportCaKeyRequest {})
+                        .await
+                        .map_err(st)?
+                        .into_inner();
+                    write_new_private(key_path, r.key_pem.as_bytes())?;
+                    r.cert_pem
+                }
+                None => {
+                    c.ca_certificate(pb::CaCertificateRequest {})
+                        .await
+                        .map_err(st)?
+                        .into_inner()
+                        .pem
+                }
+            };
             match file {
                 Some(path) => {
-                    std::fs::write(&path, &r.pem)
+                    std::fs::write(&path, &pem)
                         .map_err(|e| Error::internal(format!("{}: {e}", path.display())))?;
-                    out.ok(&serde_json::json!({ "written": path }), || {
-                        format!("CA certificate written to {}", path.display())
-                    });
+                    out.ok(
+                        &serde_json::json!({ "written": path, "key_written": key_out }),
+                        || match &key_out {
+                            Some(k) => format!(
+                                "CA certificate written to {}, private key to {}",
+                                path.display(),
+                                k.display()
+                            ),
+                            None => format!("CA certificate written to {}", path.display()),
+                        },
+                    );
                 }
                 // The PEM itself, so it can be piped, even when stdout is not a terminal.
-                None => print!("{}", r.pem),
+                None => {
+                    print!("{pem}");
+                    if let Some(k) = &key_out {
+                        eprintln!("CA private key written to {}", k.display());
+                    }
+                }
             }
+        }
+        Command::Ca(CaCmd::Import { cert, key }) => {
+            let read = |p: &PathBuf| {
+                std::fs::read_to_string(p)
+                    .map_err(|e| Error::invalid(format!("{}: {e}", p.display())))
+            };
+            let (cert_pem, key_pem) = (read(&cert)?, read(&key)?);
+            let i = client()
+                .await?
+                .import_ca(pb::ImportCaRequest { cert_pem, key_pem })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&ca_info_json(&i), || {
+                format!(
+                    "{}\nRelaunch managed browsers and give clients the new CA.",
+                    ca_info_text(&i)
+                )
+            });
+        }
+        Command::Ca(CaCmd::Regenerate { yes }) => {
+            if !yes {
+                return Err(Error::invalid(
+                    "regenerating replaces the project CA at once; run again with --yes",
+                ));
+            }
+            let i = client()
+                .await?
+                .regenerate_ca(pb::RegenerateCaRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&ca_info_json(&i), || {
+                format!(
+                    "{}\nRelaunch managed browsers and give clients the new CA.",
+                    ca_info_text(&i)
+                )
+            });
         }
         Command::Events(EventsCmd::Tail) => {
             let mut c = client().await?;
@@ -4115,6 +4211,47 @@ fn human_flow(f: &pb::Flow) -> String {
         None => s += "\n--- no response ---",
     }
     s
+}
+
+fn hex_bytes(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn ca_info_json(i: &pb::CaInfo) -> serde_json::Value {
+    serde_json::json!({
+        "subject": i.subject,
+        "sha256": hex_bytes(&i.sha256),
+        "not_before": i.not_before,
+        "not_after": i.not_after,
+        "imported": i.imported,
+        "leaf_spki_sha256": hex_bytes(&i.leaf_spki_sha256),
+    })
+}
+
+fn ca_info_text(i: &pb::CaInfo) -> String {
+    format!(
+        "subject:   {}\nsha256:    {}\nvalid:     {} to {}\norigin:    {}",
+        i.subject,
+        hex_bytes(&i.sha256),
+        i.not_before,
+        i.not_after,
+        if i.imported { "imported" } else { "generated" }
+    )
+}
+
+/// Write a new file only the owner can read (refuses to overwrite).
+fn write_new_private(path: &std::path::Path, data: &[u8]) -> Result<(), Error> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let err = |e: std::io::Error| Error::invalid(format!("{}: {e}", path.display()));
+    let mut f = opts.open(path).map_err(err)?;
+    f.write_all(data).map_err(err)
 }
 
 #[cfg(test)]
