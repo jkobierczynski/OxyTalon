@@ -1,0 +1,21 @@
+[package]
+name = "oxytalon-transform"
+description = "OxyTalon transform tags: Hackvertor-style nested tags (<@base64>..</@base64>) that encode, decode, convert, hash and generate inside a request (no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxytalon-codec.workspace = true
+flate2.workspace = true
+regex.workspace = true
+serde.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
