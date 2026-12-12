@@ -16,6 +16,7 @@ mod auth;
 mod compare;
 mod highlight;
 mod imports;
+mod intercept_rules;
 mod jobs;
 mod js;
 mod logger;
@@ -119,6 +120,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(logger::tools());
     all.extend(workflows::tools());
     all.extend(highlight::tools());
+    all.extend(intercept_rules::tools());
     all.extend(auth::tools());
     all.extend(js::tools());
     all
@@ -1236,6 +1238,12 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "intercept_get" => intercept_get(ctx, &a).await,
         "intercept_forward" => intercept_forward(ctx, &a).await,
         "intercept_drop" => intercept_drop(ctx, &a).await,
+        "intercept_rules_list" | "intercept_rules_set" => {
+            match intercept_rules::call(ctx, name, &a).await {
+                Some(r) => r,
+                None => Err(ToolError::invalid(format!("unknown tool {name}"))),
+            }
+        }
         "rules_list" => rules_list(ctx).await,
         "rule_add" => rule_add(ctx, &a).await,
         "rule_set_enabled" => rule_set_enabled(ctx, &a).await,

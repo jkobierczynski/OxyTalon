@@ -29,6 +29,7 @@ mod ext;
 mod fuzz;
 mod highlight;
 mod import;
+mod intercept_rules;
 mod js;
 mod logger;
 mod mine;
@@ -739,6 +740,10 @@ enum InterceptCmd {
     },
     /// Drop a held message; the proxy answers the client itself.
     Drop { id: u64 },
+    /// Interception rules: which requests and responses are held, and
+    /// whether intercept comes back on at start.
+    #[command(subcommand)]
+    Rules(intercept_rules::RulesCmd),
 }
 
 #[derive(Subcommand)]
@@ -1962,6 +1967,7 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                 human_intercept(&r, Some(held))
             });
         }
+        InterceptCmd::Rules(cmd) => intercept_rules::rules(cmd, c, out).await?,
         InterceptCmd::List => {
             let r = c
                 .list_intercepted(pb::ListInterceptedRequest {})

@@ -398,8 +398,11 @@ pub(crate) fn without_codings(head: &[u8], h2: bool, len: usize) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 // Intercept
 
-/// Intercept settings. Off when the engine starts; not persisted.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+/// Intercept settings. Off when the engine starts, unless the interception
+/// rules say `on_start: restore` (the last settings are kept in the setting
+/// `intercept.last`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct InterceptSettings {
     pub enabled: bool,
     /// Hold only messages of flows matching this query (all when unset).
@@ -473,6 +476,8 @@ struct Entry {
 pub(crate) struct Intercept {
     settings: InterceptSettings,
     filter: Option<Query>,
+    /// The interception rule tables (see `crate::intercept_rules`).
+    rules: crate::intercept_rules::CompiledRules,
     queue: BTreeMap<u64, Entry>,
     next_id: u64,
     /// Released with "forward" whose flows are not recorded yet.
@@ -487,6 +492,10 @@ impl Intercept {
     pub(crate) fn set(&mut self, settings: InterceptSettings, filter: Option<Query>) {
         self.settings = settings;
         self.filter = filter;
+    }
+
+    pub(crate) fn set_rules(&mut self, rules: crate::intercept_rules::CompiledRules) {
+        self.rules = rules;
     }
 
     pub(crate) fn items(&self) -> Vec<HeldItem> {
@@ -703,6 +712,7 @@ impl Stage for InterceptStage {
         let held = {
             let mut state = engine.intercept();
             let matches = state.wants(msg)
+                && state.rules.holds(msg)
                 && state
                     .filter
                     .as_ref()
@@ -1134,11 +1144,14 @@ impl Engine {
             settings.filter = None;
         }
         self.intercept().set(settings.clone(), filter);
-        self.store().append_audit(
+        // Kept for `on_start: restore`; written with its audit entry.
+        let last = serde_json::to_value(&settings).map_err(|e| Error::internal(e.to_string()))?;
+        self.store().set_setting(
             actor,
+            crate::intercept_rules::LAST,
+            &last,
             "intercept.set",
             &serde_json::json!({ "settings": settings }),
-            "ok",
         )?;
         self.publish(
             actor,
@@ -1477,6 +1490,8 @@ mod tests {
             }),
             head: b"HTTP/1.1 500 Oops\r\n\r\n".to_vec(),
             body: Some(b"stack trace".to_vec()),
+            request_hooks: Vec::new(),
+            request_modified: false,
         };
         let v = flow_view(&msg);
         let q = |s: &str| Query::parse(s).unwrap().matches_flow(None, &v);
