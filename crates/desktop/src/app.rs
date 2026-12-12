@@ -1224,7 +1224,8 @@ impl App {
             | Reply::CaInfo(..)
             | Reply::ProxyListeners(_)
             | Reply::ProxyLogging(_)
-            | Reply::ResponseMods(_)) => self.proxy_settings_reply(r),
+            | Reply::ResponseMods(_)
+            | Reply::ProjectDefaults(_)) => self.proxy_settings_reply(r),
             r @ (Reply::HighlightRules(_)
             | Reply::HighlightTest(_)
             | Reply::Extracts(..)

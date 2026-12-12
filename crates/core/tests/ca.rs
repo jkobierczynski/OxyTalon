@@ -174,3 +174,104 @@ async fn agents_cannot_touch_the_ca_and_bad_imports_change_nothing() {
     let audit = serde_json::to_string(&e.audit(50).unwrap()).unwrap();
     assert!(!audit.contains("ca.import"), "{audit}");
 }
+
+/// Send `req` straight to the proxy and read until it closes.
+async fn ask(proxy: std::net::SocketAddr, req: String) -> Vec<u8> {
+    let mut c = TcpStream::connect(proxy).await.unwrap();
+    c.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(10), c.read_to_end(&mut out))
+        .await
+        .unwrap()
+        .unwrap();
+    out
+}
+
+fn split(resp: &[u8]) -> (String, Vec<u8>) {
+    let end = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    (
+        String::from_utf8_lossy(&resp[..end]).into_owned(),
+        resp[end + 4..].to_vec(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_proxy_serves_its_ca_page_to_local_browsers_unless_switched_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let proxy = e
+        .start_proxy(&me(), "127.0.0.1:0".parse().unwrap(), false)
+        .await
+        .unwrap();
+    let der = e.ca().unwrap().cert_der().to_vec();
+
+    // The magic host in absolute form: the certificate, never the key.
+    let r = ask(
+        proxy,
+        "GET http://oxytalon/cert HTTP/1.1\r\nHost: oxytalon\r\n\r\n".into(),
+    )
+    .await;
+    let (head, body) = split(&r);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.contains("application/x-x509-ca-cert"), "{head}");
+    assert_eq!(body, der);
+    // The proxy's own address in origin-form: the page.
+    let r = ask(proxy, format!("GET / HTTP/1.1\r\nHost: {proxy}\r\n\r\n")).await;
+    let (head, body) = split(&r);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let page = String::from_utf8(body).unwrap();
+    let sha: Vec<String> = e
+        .ca_info()
+        .unwrap()
+        .sha256
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
+    assert!(
+        page.contains("/cert.pem") && page.contains(&sha.join(":")),
+        "{page}"
+    );
+    let r = ask(
+        proxy,
+        "GET http://oxytalon/cert.pem HTTP/1.1\r\nHost: oxytalon\r\n\r\n".into(),
+    )
+    .await;
+    let pem = String::from_utf8(split(&r).1).unwrap();
+    assert_eq!(pem, e.ca_cert_pem().unwrap());
+    assert!(!pem.contains("PRIVATE KEY"));
+    // Nothing of it is history.
+    assert!(e.query_flows("", 0, None, false).unwrap().flows.is_empty());
+    e.stop_proxy(&me()).await.unwrap();
+
+    // A listener with the page switched off treats the name like any other:
+    // out of scope here, so refused, and no page.
+    e.set_proxy_listeners(
+        &me(),
+        vec![oxytalon_core::listeners::ListenerSpec {
+            name: "nopage".into(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            allow_remote: false,
+            start_with_daemon: false,
+            http1_only: false,
+            ca_page: false,
+        }],
+    )
+    .await
+    .unwrap();
+    e.start_listener(&me(), "nopage").await.unwrap();
+    let addr = e.proxy_listen().unwrap();
+    let r = ask(
+        addr,
+        "GET http://oxytalon/cert HTTP/1.1\r\nHost: oxytalon\r\n\r\n".into(),
+    )
+    .await;
+    let (head, body) = split(&r);
+    assert!(!head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(!head.contains("ca-page"), "{head}");
+    assert_ne!(body, der);
+    let audit = serde_json::to_string(&e.audit(100).unwrap()).unwrap();
+    assert!(
+        audit.contains(r#""ca_page":false"#),
+        "the listener's switch is audited"
+    );
+}

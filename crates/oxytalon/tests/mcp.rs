@@ -488,6 +488,10 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(rm["is_default"], true, "{rm}");
         assert!(rm["mods"].as_array().unwrap().iter().all(|m| m["enabled"] == false), "{rm}");
         assert!(rm["mods"].as_array().unwrap().iter().any(|m| m["id"] == "remove-js" && m["risky"] == true), "{rm}");
+        // Defaults for new projects: read-only.
+        assert_eq!(ann("project_defaults_show")["readOnlyHint"], true);
+        let pd = m.ok("project_defaults_show", json!({}));
+        assert!(pd["exists"].is_boolean(), "{pd}");
         // The site map: read-only, hosts then paths, each with its query.
         assert_eq!(ann("sitemap")["readOnlyHint"], true);
         let sm = m.ok("sitemap", json!({}));

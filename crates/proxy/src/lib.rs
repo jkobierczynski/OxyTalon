@@ -6,6 +6,7 @@
 
 pub mod ca;
 mod ca_der;
+pub mod ca_page;
 mod http2;
 pub mod pipeline;
 pub mod server;

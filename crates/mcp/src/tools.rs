@@ -176,6 +176,12 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "project_defaults_show",
+            "Show the defaults for new projects",
+            "The user's defaults for new projects: where the file is on the daemon's host, which proxy settings sections it holds (interception, match_replace, ws_match_replace, listeners, logging, response_mods) and their content. `oxytalon init` copies them into each new project. Only a person saves or clears them.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "wordlists_show",
             "Show wordlists (SecLists)",
             "Where the daemon looks for SecLists ($SECLISTS, the project's directories, then the usual install places such as /usr/share/seclists), the directory in use, and which lists it found: params, headers and content, each small, medium or large. SecLists is never downloaded; only a person sets the directories. Pass a size as seclists to discover_start.",
@@ -1255,6 +1261,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "proxy_listeners_list" => proxy_listeners_list(ctx).await,
         "proxy_logging_show" => proxy_logging_show(ctx).await,
         "response_mods_show" => response_mods_show(ctx).await,
+        "project_defaults_show" => project_defaults_show(ctx).await,
         "wordlists_show" => wordlists_show(ctx).await,
         "scope_check" => scope_check(ctx, &a).await,
         "flows_query" => flows_query(ctx, &a).await,
@@ -1384,6 +1391,7 @@ async fn proxy_listeners_list(ctx: &Ctx) -> R {
             "allow_remote": l.allow_remote,
             "start_with_daemon": l.start_with_daemon,
             "http1_only": l.http1_only,
+            "ca_page": l.ca_page.unwrap_or(true),
             "running": opt(&l.running),
         })).collect::<Vec<_>>(),
         "adhoc_listen": opt(&r.adhoc_listen),
@@ -1432,6 +1440,22 @@ async fn response_mods_show(ctx: &Ctx) -> R {
             })
         }).collect::<Vec<_>>(),
         "is_default": r.is_default,
+    }))
+}
+
+async fn project_defaults_show(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_project_defaults(ctx.req(pb::GetProjectDefaultsRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "path": (!r.path.is_empty()).then_some(&r.path),
+        "exists": r.exists,
+        "sections": r.sections,
+        "saved_ms": (r.saved_ms != 0).then_some(r.saved_ms),
+        "content": serde_json::from_str::<serde_json::Value>(&r.content_json)
+            .unwrap_or(serde_json::Value::Null),
     }))
 }
 
@@ -2931,6 +2955,7 @@ mod tests {
             "proxy_listeners_list",
             "proxy_logging_show",
             "response_mods_show",
+            "project_defaults_show",
             "wordlists_show",
             "miner_inputs_list",
             "miner_words_list",

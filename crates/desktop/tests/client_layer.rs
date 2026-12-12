@@ -1723,6 +1723,19 @@ fn network_settings_through_the_client_layer() {
         }
         _ => None,
     });
+    // Defaults for new projects: a read (the file is the user's own, so
+    // nothing is saved here), and an unknown section refused.
+    h.backend.project_defaults();
+    h.reply("defaults read", |r| match r {
+        Reply::ProjectDefaults(_) => Some(()),
+        _ => None,
+    });
+    h.backend.clear_project_defaults(vec!["scope".into()]);
+    let code = h.wait("unknown section refused with an error", |_, m| match m {
+        Msg::Error { op, err } if *op == "ClearProjectDefaults" => Some(err.code.clone()),
+        _ => None,
+    });
+    assert_eq!(code, "invalid_argument");
     // A refusal comes back as an error with its code.
     h.backend.set_host_overrides(vec![pb::HostOverride {
         host: "*.lab.test".into(),

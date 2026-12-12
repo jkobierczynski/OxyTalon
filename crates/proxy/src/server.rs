@@ -28,6 +28,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::ca::{CaHandle, CertificateAuthority};
+use crate::ca_page;
 use crate::http2;
 use crate::pipeline::{
     BODY_LIMIT, Buffered, Direction, Interest, Message, Pipeline, Ran, buffer_body, forward_rest,
@@ -59,6 +60,9 @@ pub struct ProxyConfig {
     pub decode: oxytalon_http::DecodeLimits,
     /// Offer clients only `http/1.1` in TLS (no HTTP/2).
     pub http1_only: bool,
+    /// Serve the CA download page (`http://oxytalon/`, or the proxy's own
+    /// address) to loopback clients.
+    pub ca_page: bool,
 }
 
 impl Default for ProxyConfig {
@@ -68,6 +72,7 @@ impl Default for ProxyConfig {
             limits: Limits::default(),
             decode: oxytalon_http::DecodeLimits::default(),
             http1_only: false,
+            ca_page: true,
         }
     }
 }
@@ -274,9 +279,10 @@ async fn handle_client(inner: Arc<Inner>, mut client: TcpStream) -> Result<(), E
             .map_err(io_err)?;
         return tunnel_target(inner, client, buf, host, port).await;
     }
-    Session::new(inner, Mode::Forward)
-        .run(client, buf, Some(head))
-        .await
+    let addrs = client.local_addr().ok().zip(client.peer_addr().ok());
+    let mut session = Session::new(inner, Mode::Forward);
+    session.addrs = addrs;
+    session.run(client, buf, Some(head)).await
 }
 
 /// Inside a CONNECT or SOCKS tunnel: intercept TLS, or proxy plain HTTP.
@@ -377,6 +383,9 @@ struct Session {
     inner: Arc<Inner>,
     mode: Mode,
     upstream: Option<Upstream>,
+    /// The listener's own address and the client's, for requests addressed
+    /// to the proxy itself (forward mode only).
+    addrs: Option<(SocketAddr, SocketAddr)>,
 }
 
 /// One request's destination.
@@ -397,6 +406,7 @@ impl Session {
             inner,
             mode,
             upstream: None,
+            addrs: None,
         }
     }
 
@@ -474,6 +484,30 @@ impl Session {
                 return Ok(Next::Close);
             }
         };
+        if let Some((local, peer)) = self.addrs
+            && inner.config.ca_page
+            && dest.scheme == Scheme::Http
+            && ca_page::is_for_proxy(&dest.host, dest.port, local)
+        {
+            // The CA page: answered here, never sent on and never recorded.
+            let path = head.target().to_vec();
+            let path = String::from_utf8_lossy(&path);
+            let path = match path.find("://") {
+                Some(i) => {
+                    let rest = &path[i + 3..];
+                    rest.find('/').map_or("/", |j| &rest[j..]).to_string()
+                }
+                None => path.to_string(),
+            };
+            let page = ca_page::respond(
+                &method,
+                &path,
+                &inner.ca.get(),
+                ca_page::is_loopback(peer.ip()),
+            );
+            client.write_all(&page).await.map_err(io_err)?;
+            return Ok(Next::Close);
+        }
         let mut f = flow(dest.scheme, &dest.host, dest.port);
         if !dest.stripped.is_empty() {
             f.hooks.push(note(

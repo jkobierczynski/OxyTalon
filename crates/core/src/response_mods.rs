@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use crate::hooks::{flow_view, without_codings};
 use crate::{Engine, EventKind};
 
-const SETTING: &str = "proxy.response_mods";
+pub(crate) const SETTING: &str = "proxy.response_mods";
 const MAX_FILTER: usize = 4096;
 
 /// One toggle of the catalogue.

@@ -1443,7 +1443,7 @@ impl Engine {
 }
 
 /// Checks the store cannot do: the pattern compiles.
-fn check_rule(spec: &oxytalon_store::RuleSpec) -> Result<(), Error> {
+pub(crate) fn check_rule(spec: &oxytalon_store::RuleSpec) -> Result<(), Error> {
     compile_rule(&MatchReplaceRule {
         id: 0,
         position: 0,
@@ -1453,7 +1453,7 @@ fn check_rule(spec: &oxytalon_store::RuleSpec) -> Result<(), Error> {
 }
 
 /// Checks the store cannot do: the pattern compiles.
-fn check_ws_rule(spec: &oxytalon_store::WsRuleSpec) -> Result<(), Error> {
+pub(crate) fn check_ws_rule(spec: &oxytalon_store::WsRuleSpec) -> Result<(), Error> {
     compile_ws_rule(&WsMatchReplaceRule {
         id: 0,
         position: 0,

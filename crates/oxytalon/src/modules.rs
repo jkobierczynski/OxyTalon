@@ -52,6 +52,10 @@ pub(crate) struct InitModules {
     /// Switch off this module (repeat).
     #[arg(long, value_name = "ID")]
     disable: Vec<String>,
+    /// Do not copy the user's defaults for new projects
+    /// (`oxytalon proxy defaults`) into this one.
+    #[arg(long)]
+    pub(crate) no_defaults: bool,
 }
 
 impl InitModules {

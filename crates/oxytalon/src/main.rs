@@ -24,6 +24,7 @@ mod active;
 mod auth;
 mod compare;
 mod crawl;
+mod defaults;
 mod discover;
 mod ext;
 mod fuzz;
@@ -1034,6 +1035,10 @@ enum ProxyCmd {
     /// drop Secure from cookies.
     #[command(subcommand, name = "response-mods")]
     ResponseMods(response_mods::ResponseModsCmd),
+    /// The user's defaults for new projects: save this project's proxy
+    /// settings there; `oxytalon init` copies them into each new project.
+    #[command(subcommand)]
+    Defaults(defaults::DefaultsCmd),
 }
 
 #[derive(Subcommand)]
@@ -1377,6 +1382,12 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 ));
             }
             Command::Init(m) => {
+                if m.no_defaults {
+                    return Err(Error::invalid(
+                        "--no-defaults is not passed over ssh: the remote host's own \
+                         defaults file (if any) is applied",
+                    ));
+                }
                 if !m.is_default() {
                     return Err(Error::invalid(
                         "module choices are not passed over ssh: run init, then \
@@ -1454,9 +1465,28 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
             }
         }
         Command::Init(m) => {
-            let store = oxytalon_core::create_project_with(&project, &m.choice())?;
-            out.ok(&serde_json::json!({ "project": store }), || {
-                format!("created project in {}", store.display())
+            let (store, applied) =
+                oxytalon_core::init_project(&project, &m.choice(), !m.no_defaults)?;
+            let mut data = serde_json::json!({ "project": store });
+            if let Some(a) = &applied {
+                data["defaults"] = serde_json::to_value(a).unwrap_or_default();
+            }
+            out.ok(&data, || {
+                let mut s = format!("created project in {}", store.display());
+                if let Some(a) = applied.as_ref().filter(|a| a.found) {
+                    let names: Vec<&str> = a.applied.iter().map(|s| s.as_str()).collect();
+                    if !names.is_empty() {
+                        s.push_str(&format!(
+                            "\ndefaults applied from {}: {}",
+                            a.file.as_deref().unwrap_or(""),
+                            names.join(", ")
+                        ));
+                    }
+                    for k in &a.skipped {
+                        s.push_str(&format!("\ndefaults: {} skipped: {}", k.section, k.reason));
+                    }
+                }
+                s
             });
         }
         Command::Daemon => {
@@ -1692,6 +1722,9 @@ waiting for the browser to exit..."
         }
         Command::Proxy(ProxyCmd::Logging(cmd)) => {
             logging::logging(cmd, &mut client().await?, out).await?
+        }
+        Command::Proxy(ProxyCmd::Defaults(cmd)) => {
+            defaults::defaults(cmd, &mut client().await?, out).await?
         }
         Command::Proxy(ProxyCmd::ResponseMods(cmd)) => {
             response_mods::response_mods(cmd, &mut client().await?, out).await?

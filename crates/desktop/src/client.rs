@@ -749,6 +749,8 @@ pub enum Reply {
     ProxyLogging(Box<pb::ProxyLogging>),
     /// Response modification settings (read or just saved).
     ResponseMods(pb::ResponseMods),
+    /// The user's defaults for new projects (read, saved or cleared).
+    ProjectDefaults(pb::ProjectDefaults),
     /// The Highlighter's rules (read or just saved).
     HighlightRules(Box<pb::HighlightRulesReply>),
     /// What rules found in one flow, without saving them.
@@ -1124,6 +1126,40 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::ResponseMods(r))
+        });
+    }
+
+    /// The user's defaults for new projects, on the daemon's host.
+    pub fn project_defaults(&self) {
+        self.call("GetProjectDefaults", |mut c| async move {
+            let r = c
+                .get_project_defaults(pb::GetProjectDefaultsRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::ProjectDefaults(r))
+        });
+    }
+
+    /// Save this project's settings of `sections` (empty: all) as the
+    /// defaults for new projects.
+    pub fn save_project_defaults(&self, sections: Vec<String>) {
+        self.call("SaveProjectDefaults", move |mut c| async move {
+            let r = c
+                .save_project_defaults(pb::ProjectDefaultsSections { sections })
+                .await?
+                .into_inner();
+            Ok(Reply::ProjectDefaults(r))
+        });
+    }
+
+    /// Remove `sections` (empty: all) from the defaults for new projects.
+    pub fn clear_project_defaults(&self, sections: Vec<String>) {
+        self.call("ClearProjectDefaults", move |mut c| async move {
+            let r = c
+                .clear_project_defaults(pb::ProjectDefaultsSections { sections })
+                .await?
+                .into_inner();
+            Ok(Reply::ProjectDefaults(r))
         });
     }
 

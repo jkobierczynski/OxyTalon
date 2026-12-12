@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Engine, EventKind};
 
-const SETTING: &str = "proxy.logging";
+pub(crate) const SETTING: &str = "proxy.logging";
 /// The default capture limit per body (as before this setting).
 pub const DEFAULT_CAPTURE_LIMIT: u64 = 10 * 1024 * 1024;
 /// The largest capture limit per body.

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Engine, EventKind};
 
-const SETTING: &str = "proxy.listeners";
+pub(crate) const SETTING: &str = "proxy.listeners";
 /// At most this many saved listeners.
 pub const MAX_LISTENERS: usize = 16;
 const MAX_NAME: usize = 32;
@@ -40,10 +40,38 @@ pub struct ListenerSpec {
     /// Offer clients only HTTP/1.1 in TLS (no HTTP/2).
     #[serde(default)]
     pub http1_only: bool,
+    /// Serve the CA download page (`http://oxytalon/`) to loopback clients.
+    #[serde(default = "yes")]
+    pub ca_page: bool,
 }
 
 fn yes() -> bool {
     true
+}
+
+/// What a running listener is started with besides its address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ListenerOptions {
+    pub http1_only: bool,
+    pub ca_page: bool,
+}
+
+impl Default for ListenerOptions {
+    fn default() -> Self {
+        Self {
+            http1_only: false,
+            ca_page: true,
+        }
+    }
+}
+
+impl ListenerSpec {
+    pub(crate) fn options(&self) -> ListenerOptions {
+        ListenerOptions {
+            http1_only: self.http1_only,
+            ca_page: self.ca_page,
+        }
+    }
 }
 
 /// A row and, when it runs, the address it is bound to.
@@ -61,7 +89,7 @@ pub struct Listeners {
     pub adhoc: Option<SocketAddr>,
 }
 
-fn check(list: &[ListenerSpec]) -> Result<(), Error> {
+pub(crate) fn check(list: &[ListenerSpec]) -> Result<(), Error> {
     if list.len() > MAX_LISTENERS {
         return Err(Error::invalid(format!("at most {MAX_LISTENERS} listeners")));
     }
@@ -106,7 +134,7 @@ fn check(list: &[ListenerSpec]) -> Result<(), Error> {
 }
 
 impl Engine {
-    fn saved_listeners(&self) -> Result<Vec<ListenerSpec>, Error> {
+    pub(crate) fn saved_listeners(&self) -> Result<Vec<ListenerSpec>, Error> {
         match self.store().setting(SETTING)? {
             None => Ok(Vec::new()),
             Some(v) => {
@@ -160,7 +188,7 @@ impl Engine {
             match (old, list.iter().find(|l| l.name == name)) {
                 (Some(o), Some(n)) => {
                     o.listen != n.listen
-                        || o.http1_only != n.http1_only
+                        || o.options() != n.options()
                         || o.allow_remote != n.allow_remote
                 }
                 _ => true,
@@ -179,7 +207,7 @@ impl Engine {
             self.stop_listeners(actor, |n| n.as_deref() == Some(name.as_str()))?;
             if let Some(n) = list.iter().find(|l| l.name == name)
                 && let Err(e) = self
-                    .listen_on(actor, Some(&n.name), n.listen, n.allow_remote, n.http1_only)
+                    .listen_on(actor, Some(&n.name), n.listen, n.allow_remote, n.options())
                     .await
             {
                 tracing::warn!(name = %n.name, error = %e, "listener not restarted");
@@ -212,7 +240,7 @@ impl Engine {
             Some(&spec.name),
             spec.listen,
             spec.allow_remote,
-            spec.http1_only,
+            spec.options(),
         )
         .await?;
         self.proxy_listeners()
@@ -259,7 +287,7 @@ impl Engine {
                     Some(&l.name),
                     l.listen,
                     l.allow_remote,
-                    l.http1_only,
+                    l.options(),
                 )
                 .await
             {
@@ -286,6 +314,7 @@ mod tests {
             allow_remote: false,
             start_with_daemon: true,
             http1_only: false,
+            ca_page: true,
         }
     }
 

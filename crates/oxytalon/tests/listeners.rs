@@ -57,6 +57,7 @@ async fn proxy_listeners_from_the_cli() {
                 allow_remote: false,
                 start_with_daemon: true,
                 http1_only: false,
+                ca_page: true,
             }],
         )
         .await
