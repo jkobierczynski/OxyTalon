@@ -34,12 +34,24 @@ How to ask for it:
 | API | `transform` on `SendReplay`, `StartFuzz`, `StartRace` | `ExpandTransform` | `ListTransformTags` |
 | CLI | `replay send --transform`, `fuzz start --transform`, `race --transform` | `oxytalon transform expand TEXT [--in FILE] [--request] [--check] [--var NAME=VALUE] [--seed N] [--raw]` | `oxytalon transform tags [NAME] [--category C]` |
 | MCP | `transform` on `replay_send`, `fuzz_start`, `race_start` | `transform_expand` | `transform_tags_list` |
+| Desktop | Replay's **expand tags** switch, the Fuzzer's **Expand transform tags** (fuzz and race) | the **Transform** view | the Transform view's tag list; **Tags ▾** in the Replay and Fuzzer editors |
 
 The preview is a read: nothing is sent, stored or audited. With `--request`
 (`request` in the API) it expands a raw request exactly as a send does, head
 and body apart with `Content-Length` following the body. A tag error comes
 back with its byte offset (`error`, `error_position`, `error_tag`; the CLI
 exits 2 with the message).
+
+In the desktop app, the **Transform** view (`--view transform`) has an input
+editor and its expansion below it, previewed as you type (or with **Expand**),
+as text or as a raw request, with variables and a seed for the generators. A
+tag error names its byte and **Go to** selects it. The tag list on the right,
+by category with a filter and each tag's example on hover, wraps the input's
+selection in the tag clicked. The Replay and Fuzzer request editors have a
+**Tags ▾** menu that does the same; required arguments are inserted as their
+names, to be replaced.
+
+![The Transform view](screenshots/desktop/transform.png)
 
 ## Syntax
 

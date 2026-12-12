@@ -48,6 +48,7 @@ mod sequencer;
 mod sessions;
 mod sitemap;
 mod smuggler;
+mod transform;
 mod websockets;
 mod workflows;
 
@@ -95,6 +96,8 @@ pub enum View {
     JsMiner,
     /// Request smuggling: start scans and read the detection techniques.
     Smuggler,
+    /// Transform tags: write tagged input and preview what it expands to.
+    Transform,
     /// An extension's tool view (which one: `ExtViews::current`).
     Extension,
 }
@@ -127,6 +130,7 @@ impl View {
             "auth" => View::Auth,
             "js-miner" | "jsminer" | "js" => View::JsMiner,
             "smuggler" | "smuggle" => View::Smuggler,
+            "transform" | "tags" => View::Transform,
             _ => return None,
         })
     }
@@ -524,6 +528,9 @@ pub struct App {
     sitemap: sitemap::SiteMapUi,
     active: active::ActiveUi,
     smuggler: smuggler::SmugglerUi,
+    transform: transform::TransformUi,
+    /// Replay: expand transform tags in the request when sending.
+    replay_transform: bool,
     mine: mine::MineUi,
     access: access::AccessUi,
     /// The last access scan's matrix, shown in the Access dialog.
@@ -626,7 +633,9 @@ impl App {
             sessions: Vec::new(),
             replay_selected: None,
             replay: None,
-            replay_editor: ByteEditor::new("replay", false).with_decoder_button(),
+            replay_editor: ByteEditor::new("replay", false)
+                .with_decoder_button()
+                .with_tags_button(),
             replay_versions: Vec::new(),
             replay_version: 0,
             replay_marked: Default::default(),
@@ -656,6 +665,8 @@ impl App {
             sitemap: sitemap::SiteMapUi::default(),
             active: active::ActiveUi::default(),
             smuggler: smuggler::SmugglerUi::default(),
+            transform: transform::TransformUi::default(),
+            replay_transform: false,
             mine: mine::MineUi::default(),
             access: access::AccessUi::default(),
             access_matrix: None,
@@ -1220,6 +1231,7 @@ impl App {
             | Reply::HighlightApplied(..)) => self.highlight_reply(r),
             r @ (Reply::ActiveScan(_) | Reply::ActiveRules(..)) => self.active_reply(r),
             r @ (Reply::SmuggleScan(_) | Reply::SmuggleTechniques(_)) => self.smuggle_reply(r),
+            r @ (Reply::TransformTags(_) | Reply::TransformExpanded(..)) => self.transform_reply(r),
             r @ (Reply::MineScan(_)
             | Reply::MinerInputs(_)
             | Reply::MinerQueue(..)
@@ -1368,6 +1380,9 @@ impl App {
             return;
         }
         if self.smuggle_error(op, &err) {
+            return;
+        }
+        if self.transform_error(op, &err) {
             return;
         }
         if self.mine_error(op, &err) {
@@ -1623,6 +1638,7 @@ impl App {
             false,
             self.replay_timeout_s.saturating_mul(1000),
             Some(self.replay_profile.clone()).filter(|p| !p.is_empty()),
+            self.replay_transform,
         );
     }
 
@@ -1798,6 +1814,7 @@ impl App {
             | View::Auth
             | View::JsMiner
             | View::Smuggler
+            | View::Transform
             | View::Extension => {}
         }
     }
@@ -4186,6 +4203,10 @@ impl App {
             ui.label("session")
                 .on_hover_text("Send with a session profile: its macros run first, its cookie jar and variables go into the request (Sessions view)");
             sessions::picker(ui, "replay-session-profile", &mut self.replay_profile, &names);
+            if self.modules.shows("transform") {
+                ui.checkbox(&mut self.replay_transform, "expand tags")
+                    .on_hover_text("Expand transform tags (<@base64>..</@base64> and the rest, Tags ▾) when sending; the tagged request is kept as the flow's original");
+            }
             ui.label("timeout");
             ui.add(
                 egui::DragValue::new(&mut self.replay_timeout_s)
@@ -4807,6 +4828,10 @@ impl App {
     }
 
     fn view_ui(&mut self, ui: &mut egui::Ui) {
+        // The Tags ▾ menu follows the transform module's switch.
+        let tags = self.modules.shows("transform");
+        self.replay_editor.tags_button = tags;
+        self.fuzzer.editor.tags_button = tags;
         match self.view {
             View::History => self.history_view(ui),
             View::Proxy => self.intercept_view(ui),
@@ -4833,6 +4858,7 @@ impl App {
             View::Auth => self.auth_view(ui),
             View::JsMiner => self.jsminer_view(ui),
             View::Smuggler => self.smuggler_view(ui),
+            View::Transform => self.transform_view(ui),
             View::Extension => self.ext_tool_view(ui),
         }
     }

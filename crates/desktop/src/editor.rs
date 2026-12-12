@@ -138,6 +138,10 @@ pub struct ByteEditor {
     pub section_signs: bool,
     /// Show a "→ Decoder" button (see [`ByteEditor::take_to_decoder`]).
     pub decoder_button: bool,
+    /// Show a **Tags** menu that wraps the selection in a transform tag
+    /// (editable editors whose bytes are sent with tags expanded). The app
+    /// turns it off while the `transform` module is.
+    pub tags_button: bool,
     /// The selection (or everything) and its range, when that button was
     /// pressed.
     to_decoder: Option<(Vec<u8>, Range<usize>)>,
@@ -181,6 +185,7 @@ impl ByteEditor {
             wrap: true,
             section_signs: false,
             decoder_button: false,
+            tags_button: false,
             to_decoder: None,
             find: FindBar {
                 open: true,
@@ -214,6 +219,26 @@ impl ByteEditor {
         self.sel = range.start..range.start + with.len();
         self.push_cursor = true;
         true
+    }
+
+    /// Offer the **Tags** menu (see [`ByteEditor::tags_button`]).
+    pub fn with_tags_button(mut self) -> Self {
+        self.tags_button = true;
+        self
+    }
+
+    /// Select `range` (clamped to the bytes) and scroll to it.
+    pub fn select(&mut self, range: Range<usize>) {
+        let n = self.buf.len();
+        self.sel = range.start.min(n)..range.end.min(n).max(range.start.min(n));
+        self.push_cursor = true;
+        self.hex_follow = true;
+    }
+
+    /// Wrap the selection in transform tag `t` (see [`crate::tags::parts`]).
+    pub fn wrap_in_tag(&mut self, t: &oxytalon_transform::TagInfo) -> bool {
+        let (before, after) = crate::tags::parts(t);
+        self.wrap_selection(&before, &after)
     }
 
     /// Draw `§` markers as one symbol (see [`ByteEditor::section_signs`]).
@@ -366,6 +391,39 @@ impl ByteEditor {
                     {
                         self.revert();
                         changed = true;
+                    }
+                }
+                if self.tags_button && !self.read_only {
+                    let mut picked = None;
+                    ui.menu_button("Tags ▾", |ui| {
+                        ui.label(
+                            egui::RichText::new("Wrap the selection in a transform tag")
+                                .small()
+                                .weak(),
+                        );
+                        for (category, tags) in crate::tags::by_category() {
+                            ui.menu_button(category, |ui| {
+                                for t in tags {
+                                    if ui
+                                        .button(egui::RichText::new(t.name).monospace())
+                                        .on_hover_text(crate::tags::hover(t))
+                                        .clicked()
+                                    {
+                                        picked = Some(t);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Wrap the selection in a transform tag such as <@base64>..</@base64>. \
+                         Tags are expanded when the request is sent with \"Expand tags\" on; \
+                         the Transform view previews them.",
+                    );
+                    if let Some(t) = picked {
+                        changed |= self.wrap_in_tag(t);
                     }
                 }
                 if self.decoder_button
