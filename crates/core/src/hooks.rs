@@ -1408,9 +1408,10 @@ impl Engine {
         }
     }
 
-    /// Bookkeeping when a flow is stored: audit edited forwards with the flow
-    /// id, and count released messages as done.
-    pub(crate) fn after_hooks(&self, flow: i64, f: &NewFlow) {
+    /// Bookkeeping when a flow is stored (or, with history logging, not
+    /// stored: `flow` is `None`): audit edited forwards with the flow id, and
+    /// count released messages as done.
+    pub(crate) fn after_hooks(&self, flow: Option<i64>, f: &NewFlow) {
         let forwards = f
             .hooks
             .iter()

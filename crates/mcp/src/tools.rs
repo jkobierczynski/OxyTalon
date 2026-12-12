@@ -160,6 +160,12 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "proxy_logging_show",
+            "Show what the proxy records",
+            "What the proxy records into History: whether recording is paused, whether out-of-scope (refused) requests are stored, whether clients hide them by default, how static assets are handled (record, heads without bodies, or skip) and by which extensions, the capture limit per body, and how many proxied flows were not recorded since the daemon started. Only a person changes these.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "wordlists_show",
             "Show wordlists (SecLists)",
             "Where the daemon looks for SecLists ($SECLISTS, the project's directories, then the usual install places such as /usr/share/seclists), the directory in use, and which lists it found: params, headers and content, each small, medium or large. SecLists is never downloaded; only a person sets the directories. Pass a size as seclists to discover_start.",
@@ -1236,6 +1242,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "network_settings" => network_settings(ctx).await,
         "ca_info" => ca_info(ctx).await,
         "proxy_listeners_list" => proxy_listeners_list(ctx).await,
+        "proxy_logging_show" => proxy_logging_show(ctx).await,
         "wordlists_show" => wordlists_show(ctx).await,
         "scope_check" => scope_check(ctx, &a).await,
         "flows_query" => flows_query(ctx, &a).await,
@@ -1367,6 +1374,29 @@ async fn proxy_listeners_list(ctx: &Ctx) -> R {
             "running": opt(&l.running),
         })).collect::<Vec<_>>(),
         "adhoc_listen": opt(&r.adhoc_listen),
+    }))
+}
+
+async fn proxy_logging_show(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_proxy_logging(ctx.req(pb::GetProxyLoggingRequest {}))
+        .await?
+        .into_inner();
+    let s = r.settings.unwrap_or_default();
+    Ok(json!({
+        "paused": s.paused,
+        "record_refused": s.record_refused,
+        "hide_refused": s.hide_refused,
+        "static_assets": s.static_assets,
+        "static_extensions": s.static_extensions,
+        "capture_limit": s.capture_limit,
+        "is_default": r.is_default,
+        "not_recorded": {
+            "paused": r.not_recorded_paused,
+            "refused": r.not_recorded_refused,
+            "static": r.not_recorded_static,
+        },
     }))
 }
 
@@ -2863,6 +2893,7 @@ mod tests {
             "network_settings",
             "ca_info",
             "proxy_listeners_list",
+            "proxy_logging_show",
             "wordlists_show",
             "miner_inputs_list",
             "miner_words_list",

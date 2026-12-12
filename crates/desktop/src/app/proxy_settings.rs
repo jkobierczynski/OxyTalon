@@ -2,7 +2,7 @@
 //! next to Intercept and the two match-and-replace tables. It starts with
 //! the interception rules (which requests and responses intercept holds,
 //! and whether intercept comes back on at start), then the proxy listeners
-//! and the CA; later sections (history logging, TLS pass-through) are added
+//! history logging and the CA; a later section (TLS pass-through) is added
 //! here too.
 //!
 //! The tables are edited as a draft and saved whole with
@@ -110,6 +110,58 @@ pub(crate) struct ProxySettingsUi {
     is_default: bool,
     ca: CaUi,
     listeners: ListenersUi,
+    logging: LoggingUi,
+}
+
+/// History logging: saved and being edited, saved whole with
+/// `SetProxyLogging`.
+#[derive(Default)]
+pub(crate) struct LoggingUi {
+    reply: Option<pb::ProxyLogging>,
+    saved: pb::ProxyLoggingSettings,
+    draft: pb::ProxyLoggingSettings,
+    /// The extensions as typed, comma-separated.
+    extensions: String,
+    /// The project's "hide refused" default was applied to History since
+    /// connecting.
+    hide_applied: bool,
+}
+
+/// Extensions typed as `png, .SVG  woff2` → `["png", "SVG", "woff2"]`
+/// (the daemon lower-cases and checks them).
+pub(crate) fn parse_extensions(text: &str) -> Vec<String> {
+    text.split([',', ' ', '\t', '\n'])
+        .map(|e| e.trim().trim_start_matches('.'))
+        .filter(|e| !e.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+impl LoggingUi {
+    fn draft_with_extensions(&self) -> pb::ProxyLoggingSettings {
+        let mut d = self.draft.clone();
+        d.static_extensions = parse_extensions(&self.extensions);
+        d
+    }
+
+    fn dirty(&self) -> bool {
+        self.reply.is_some() && self.draft_with_extensions() != self.saved
+    }
+
+    /// Take the daemon's settings, keeping edits in progress.
+    fn take(&mut self, r: pb::ProxyLogging) {
+        let editing = self.dirty();
+        let s = r.settings.clone().unwrap_or_default();
+        if !editing {
+            self.draft = s.clone();
+            self.extensions = s.static_extensions.join(", ");
+        } else {
+            // Pausing is not an edit: follow it.
+            self.draft.paused = s.paused;
+        }
+        self.saved = s;
+        self.reply = Some(r);
+    }
 }
 
 /// The listener table: saved and being edited, saved whole with
@@ -206,6 +258,17 @@ pub(crate) fn hex(b: &[u8]) -> String {
 impl ProxySettingsUi {
     fn dirty(&self) -> bool {
         self.draft != self.saved
+    }
+
+    /// A new connection: read the logging settings afresh and apply the
+    /// History default again.
+    pub(crate) fn logging_reset(&mut self) {
+        self.logging = LoggingUi::default();
+    }
+
+    /// History logging is paused in the daemon.
+    pub(crate) fn recording_paused(&self) -> bool {
+        self.logging.reply.is_some() && self.logging.saved.paused
     }
 }
 
@@ -326,6 +389,19 @@ fn table_ui(ui: &mut egui::Ui, id: &str, rows: &mut Vec<pb::InterceptRule>, resp
 
 impl App {
     pub(super) fn proxy_settings_reply(&mut self, r: Reply) {
+        if let Reply::ProxyLogging(l) = r {
+            let hide = l.settings.as_ref().is_some_and(|s| s.hide_refused);
+            let lg = &mut self.proxy_settings.logging;
+            lg.take(*l);
+            if !lg.hide_applied {
+                lg.hide_applied = true;
+                if hide && !self.config.hide_out_of_scope {
+                    self.config.hide_out_of_scope = true;
+                    self.apply_filter();
+                }
+            }
+            return;
+        }
         if let Reply::ProxyListeners(l) = r {
             self.proxy_settings.listeners.take(l);
             return;
@@ -471,10 +547,148 @@ impl App {
                      whole body of a request that declares none.",
                 );
                 ui.add_space(crate::panes::z(14.0));
+                self.logging_section(ui);
+                ui.add_space(crate::panes::z(14.0));
                 self.listeners_section(ui);
                 ui.add_space(crate::panes::z(14.0));
                 self.ca_section(ui);
             });
+    }
+
+    fn logging_section(&mut self, ui: &mut egui::Ui) {
+        let lg = &mut self.proxy_settings.logging;
+        ui.heading("History logging");
+        ui.label(
+            RichText::new(
+                "What the proxy records in History. The tools' own requests (Replay, scans, \
+                 jobs) are always recorded. Out-of-scope requests are refused either way.",
+            )
+            .weak(),
+        );
+        let Some(reply) = lg.reply.clone() else {
+            ui.label(RichText::new("loading…").weak());
+            return;
+        };
+        ui.horizontal(|ui| {
+            if lg.saved.paused {
+                ui.label(RichText::new("● recording paused").color(super::AMBER));
+                if ui
+                    .button("Resume recording")
+                    .on_hover_text("Store proxied traffic in History again")
+                    .clicked()
+                {
+                    let mut s = lg.saved.clone();
+                    s.paused = false;
+                    self.backend.set_proxy_logging(s);
+                }
+            } else {
+                ui.label(RichText::new("● recording").color(super::GREEN));
+                if ui
+                    .button("Pause recording")
+                    .on_hover_text(
+                        "The proxy keeps forwarding; nothing is stored until you resume (audited)",
+                    )
+                    .clicked()
+                {
+                    let mut s = lg.saved.clone();
+                    s.paused = true;
+                    self.backend.set_proxy_logging(s);
+                }
+            }
+        });
+        let d = &mut lg.draft;
+        ui.checkbox(
+            &mut d.record_refused,
+            "Record refused (out-of-scope) requests",
+        )
+        .on_hover_text("Off: they are still refused, and counted instead of stored");
+        ui.checkbox(
+            &mut d.hide_refused,
+            "Hide refused requests in History by default",
+        )
+        .on_hover_text(
+            "Ticks History's \"Hide out of scope\" when a client connects; nothing is deleted",
+        );
+        ui.horizontal(|ui| {
+            ui.label("Static assets");
+            for (v, label, hover) in [
+                ("record", "Record", "Record them like any other request"),
+                (
+                    "heads",
+                    "Without bodies",
+                    "Record the request and response heads, not the bodies",
+                ),
+                ("skip", "Don't record", "Count them, store nothing"),
+            ] {
+                let on = d.static_assets == v || (v == "record" && d.static_assets.is_empty());
+                if ui.radio(on, label).on_hover_text(hover).clicked() {
+                    d.static_assets = v.into();
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Extensions");
+            ui.add(
+                egui::TextEdit::singleline(&mut lg.extensions)
+                    .desired_width(crate::panes::z(420.0)),
+            )
+            .on_hover_text(
+                "A path ending in one of these, or a response typed image, font, audio, video \
+                 or CSS, is a static asset. Scripts are left out by default: JS Miner reads them.",
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label("Body bytes kept");
+            let mut kib = lg.draft.capture_limit.unwrap_or(10 * 1024 * 1024) / 1024;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut kib)
+                        .range(0..=64 * 1024)
+                        .suffix(" KiB"),
+                )
+                .on_hover_text("Of each body; the rest is forwarded, not stored (at most 64 MiB)")
+                .changed()
+            {
+                lg.draft.capture_limit = Some(kib * 1024);
+            }
+        });
+        let n = reply.not_recorded_paused + reply.not_recorded_refused + reply.not_recorded_static;
+        if n > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "Not recorded since the daemon started: {} while paused, {} refused, {} static assets",
+                    reply.not_recorded_paused, reply.not_recorded_refused, reply.not_recorded_static
+                ))
+                .weak(),
+            );
+        }
+        let dirty = lg.dirty();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(dirty, egui::Button::new("Save logging"))
+                .clicked()
+            {
+                self.backend.set_proxy_logging(lg.draft_with_extensions());
+            }
+            if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+                lg.draft = lg.saved.clone();
+                lg.extensions = lg.saved.static_extensions.join(", ");
+            }
+            if ui
+                .button("Defaults")
+                .on_hover_text("Put the defaults in the editor (Save to keep them)")
+                .clicked()
+                && let Some(def) = reply.defaults.clone()
+            {
+                let paused = lg.draft.paused;
+                lg.extensions = def.static_extensions.join(", ");
+                lg.draft = def;
+                lg.draft.paused = paused;
+            }
+            if dirty {
+                ui.label(RichText::new("unsaved changes").color(super::AMBER));
+            }
+        });
     }
 
     fn listeners_section(&mut self, ui: &mut egui::Ui) {
@@ -720,6 +934,40 @@ mod tests {
             negate,
             condition: cond.into(),
         }
+    }
+
+    #[test]
+    fn typed_extensions_are_split_on_commas_and_spaces() {
+        assert_eq!(
+            parse_extensions(" png, .SVG  woff2,,"),
+            ["png", "SVG", "woff2"]
+        );
+        assert!(parse_extensions(" , ").is_empty());
+    }
+
+    #[test]
+    fn logging_edits_survive_a_refresh_and_pausing_is_followed() {
+        let mut lg = LoggingUi::default();
+        let settings = pb::ProxyLoggingSettings {
+            record_refused: true,
+            static_assets: "record".into(),
+            static_extensions: vec!["png".into()],
+            capture_limit: Some(1024),
+            ..Default::default()
+        };
+        let reply = |s: &pb::ProxyLoggingSettings| pb::ProxyLogging {
+            settings: Some(s.clone()),
+            ..Default::default()
+        };
+        lg.take(reply(&settings));
+        assert!(!lg.dirty());
+        lg.extensions = "png, gif".into();
+        assert!(lg.dirty());
+        let mut paused = settings.clone();
+        paused.paused = true;
+        lg.take(reply(&paused));
+        assert!(lg.dirty() && lg.draft.paused);
+        assert_eq!(lg.draft_with_extensions().static_extensions, ["png", "gif"]);
     }
 
     #[test]

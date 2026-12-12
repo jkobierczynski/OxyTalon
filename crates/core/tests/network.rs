@@ -123,7 +123,7 @@ async fn overrides_reach_targets_through_the_proxy_and_persist() {
     assert!(e.check("lab.test", port, None).await.is_err());
     let body = tokio::task::spawn_blocking(get).await.unwrap();
     assert!(!body.starts_with("HTTP/1.1 200"), "{body}");
-    e.stop_proxy(&me()).unwrap();
+    e.stop_proxy(&me()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -301,7 +301,7 @@ async fn upstream_proxies_carry_proxy_traffic_to_the_checked_address() {
         .set_upstream_proxies(&Origin::Agent("bot".into()), Vec::new())
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::PermissionDenied);
-    e.stop_proxy(&me()).unwrap();
+    e.stop_proxy(&me()).await.unwrap();
 }
 
 /// A TCP echo server standing in for a TLS origin a client pins.
@@ -427,7 +427,7 @@ async fn tls_passthrough_relays_matching_tunnels_untouched_and_unrecorded() {
         .set_tls_passthrough(&Origin::Agent("bot".into()), Vec::new())
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::PermissionDenied);
-    e.stop_proxy(&me()).unwrap();
+    e.stop_proxy(&me()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -591,7 +591,7 @@ impl Connection {
         f: &mut NewFlow,
         t0: Instant,
     ) -> Result<(), String> {
-        let limit = self.inner.config.capture_limit;
+        let limit = self.inner.capture_limit();
         let mut req = Request::new(());
         *req.method_mut() = parts.method.clone();
         *req.uri_mut() = match self.upstream_uri(&parts.uri) {
@@ -790,7 +790,7 @@ impl Connection {
         f: &mut NewFlow,
         t0: Instant,
     ) -> Result<Option<H1Conn>, String> {
-        let limit = self.inner.config.capture_limit;
+        let limit = self.inner.capture_limit();
         let limits = self.inner.config.limits;
 
         // Body framing. Without END_STREAM or Content-Length, wait for the

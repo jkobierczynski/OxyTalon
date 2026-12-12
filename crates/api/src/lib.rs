@@ -399,6 +399,7 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::ProxyStatusReply>, Status> {
         self.engine
             .stop_proxy(&self.actor(&req))
+            .await
             .map_err(to_status)?;
         Ok(Response::new(proxy_status_reply(&self.engine)))
     }
@@ -408,6 +409,24 @@ impl OxyTalon for Service {
         _req: Request<pb::ProxyStatusRequest>,
     ) -> Result<Response<pb::ProxyStatusReply>, Status> {
         Ok(Response::new(proxy_status_reply(&self.engine)))
+    }
+
+    async fn get_proxy_logging(
+        &self,
+        _req: Request<pb::GetProxyLoggingRequest>,
+    ) -> Result<Response<pb::ProxyLogging>, Status> {
+        let v = blocking(&self.engine, |e| e.proxy_logging()).await?;
+        Ok(Response::new(convert::proxy_logging_to_pb(v)))
+    }
+
+    async fn set_proxy_logging(
+        &self,
+        req: Request<pb::ProxyLoggingSettings>,
+    ) -> Result<Response<pb::ProxyLogging>, Status> {
+        let actor = self.actor(&req);
+        let s = convert::proxy_logging_from_pb(req.into_inner()).map_err(to_status)?;
+        let v = blocking(&self.engine, move |e| e.set_proxy_logging(&actor, s)).await?;
+        Ok(Response::new(convert::proxy_logging_to_pb(v)))
     }
 
     async fn get_proxy_listeners(
@@ -461,6 +480,7 @@ impl OxyTalon for Service {
         let l = self
             .engine
             .stop_listener(&actor, &name)
+            .await
             .map_err(to_status)?;
         Ok(Response::new(convert::proxy_listeners_to_pb(l)))
     }

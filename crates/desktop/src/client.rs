@@ -741,6 +741,8 @@ pub enum Reply {
     CaInfo(Box<pb::CaInfo>, bool),
     /// The proxy listener table and what runs.
     ProxyListeners(pb::ProxyListeners),
+    /// History logging settings (read or just saved).
+    ProxyLogging(Box<pb::ProxyLogging>),
     /// The Highlighter's rules (read or just saved).
     HighlightRules(Box<pb::HighlightRulesReply>),
     /// What rules found in one flow, without saving them.
@@ -1086,6 +1088,25 @@ impl Backend {
             Ok(Reply::Proxy(
                 c.stop_proxy(pb::StopProxyRequest {}).await?.into_inner(),
             ))
+        });
+    }
+
+    /// History logging settings and what was not recorded.
+    pub fn proxy_logging(&self) {
+        self.call("GetProxyLogging", |mut c| async move {
+            let r = c
+                .get_proxy_logging(pb::GetProxyLoggingRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::ProxyLogging(Box::new(r)))
+        });
+    }
+
+    /// Replace the history logging settings.
+    pub fn set_proxy_logging(&self, settings: pb::ProxyLoggingSettings) {
+        self.call("SetProxyLogging", |mut c| async move {
+            let r = c.set_proxy_logging(settings).await?.into_inner();
+            Ok(Reply::ProxyLogging(Box::new(r)))
         });
     }
 

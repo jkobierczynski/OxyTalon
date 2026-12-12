@@ -125,9 +125,9 @@ async fn saved_listeners_run_together_and_follow_their_rows() {
     );
     let err = e.start_listener(&me(), "spare").await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Conflict);
-    e.stop_listener(&me(), "spare").unwrap();
+    e.stop_listener(&me(), "spare").await.unwrap();
     assert_eq!(
-        e.stop_listener(&me(), "spare").unwrap_err().code,
+        e.stop_listener(&me(), "spare").await.unwrap_err().code,
         ErrorCode::Conflict
     );
     assert_eq!(
@@ -156,7 +156,7 @@ async fn saved_listeners_run_together_and_follow_their_rows() {
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Conflict);
-    assert!(e.stop_proxy(&me()).unwrap());
+    assert!(e.stop_proxy(&me()).await.unwrap());
     assert!(e.proxy_listening().is_empty());
 
     let audit = serde_json::to_string(&e.audit(100).unwrap()).unwrap();
@@ -198,7 +198,7 @@ async fn only_a_person_changes_listeners_and_tables_are_checked() {
         .unwrap();
     for err in [
         e.start_listener(&agent, "main").await.unwrap_err(),
-        e.stop_listener(&agent, "main").unwrap_err(),
+        e.stop_listener(&agent, "main").await.unwrap_err(),
     ] {
         assert_eq!(err.code, ErrorCode::PermissionDenied, "{err}");
     }

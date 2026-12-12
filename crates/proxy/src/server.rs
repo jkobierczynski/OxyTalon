@@ -13,6 +13,7 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Instant;
 
@@ -76,6 +77,9 @@ pub(crate) struct Inner {
     pub(crate) connector: Connector,
     pub(crate) sink: Arc<dyn FlowSink>,
     pub(crate) config: ProxyConfig,
+    /// A capture limit the engine can change while the proxy runs; when
+    /// unset, `config.capture_limit`.
+    pub(crate) capture_limit: Option<Arc<AtomicUsize>>,
     pub(crate) pipeline: Pipeline,
     /// Offers only `http/1.1`: for HTTP/1.1 clients, and for extra
     /// connections once a target is known to speak only HTTP/1.1.
@@ -87,6 +91,15 @@ pub(crate) struct Inner {
 #[derive(Clone)]
 pub struct Proxy {
     inner: Arc<Inner>,
+}
+
+impl Inner {
+    /// Bytes of each body kept in history.
+    pub(crate) fn capture_limit(&self) -> usize {
+        self.capture_limit
+            .as_ref()
+            .map_or(self.config.capture_limit, |l| l.load(Ordering::Relaxed))
+    }
 }
 
 pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -140,11 +153,21 @@ impl Proxy {
                 connector,
                 sink,
                 config,
+                capture_limit: None,
                 pipeline,
                 upstream_tls,
                 upstream_tls_h2,
             }),
         })
+    }
+
+    /// Read the capture limit from `limit` for every message, so a change
+    /// applies to running connections at their next message.
+    pub fn with_capture_limit(mut self, limit: Arc<AtomicUsize>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.capture_limit = Some(limit);
+        }
+        self
     }
 
     /// Accept connections until `shutdown` completes, then close them all.
@@ -361,8 +384,11 @@ struct Dest {
     scheme: Scheme,
     host: String,
     port: u16,
-    /// The head to send: the original, or with the request line rewritten to origin-form.
+    /// The head to send: the original, or with the request line rewritten to
+    /// origin-form and the headers meant for this proxy removed.
     head: Vec<u8>,
+    /// `Proxy-*` headers removed from a request addressed to the proxy.
+    stripped: Vec<String>,
 }
 
 impl Session {
@@ -449,6 +475,17 @@ impl Session {
             }
         };
         let mut f = flow(dest.scheme, &dest.host, dest.port);
+        if !dest.stripped.is_empty() {
+            f.hooks.push(note(
+                "proxy",
+                "stripped",
+                Direction::Request,
+                &format!(
+                    "removed {} (meant for this proxy)",
+                    dest.stripped.join(", ")
+                ),
+            ));
+        }
 
         let framing = match request_framing(&head) {
             Ok(fr) => fr,
@@ -502,7 +539,7 @@ impl Session {
 
         // Request stages. What is sent: `send_head`, then a buffered body,
         // the rest of an over-limit body, or the client's body as it streams.
-        let limit = inner.config.capture_limit;
+        let limit = inner.capture_limit();
         let mut send_head = dest.head.clone();
         let mut send_body: Option<Vec<u8>> = None;
         let mut over: Option<(Vec<u8>, BodyDecoder)> = None;
@@ -853,6 +890,7 @@ impl Session {
                 host: host.clone(),
                 port: *port,
                 head: head.raw().to_vec(),
+                stripped: Vec::new(),
             }),
             Mode::Forward => {
                 if let Some(rest) = strip_prefix_ci(target, b"http://") {
@@ -876,22 +914,26 @@ impl Session {
                     out.extend_from_slice(&raw[..target_start]);
                     out.extend_from_slice(&path);
                     out.extend_from_slice(&raw[target_end.min(line_end)..]);
+                    let (head, stripped) = strip_proxy_headers(&out);
                     Ok(Dest {
                         scheme: Scheme::Http,
                         host,
                         port,
-                        head: out,
+                        head,
+                        stripped,
                     })
                 } else if target.starts_with(b"/") {
                     let h = head
                         .header_value("host")
                         .ok_or("request has no Host header")?;
                     let (host, port) = parse_authority(&h, 80).ok_or("invalid Host header")?;
+                    let (head, stripped) = strip_proxy_headers(head.raw());
                     Ok(Dest {
                         scheme: Scheme::Http,
                         host,
                         port,
-                        head: head.raw().to_vec(),
+                        head,
+                        stripped,
                     })
                 } else {
                     Err("this proxy forwards http:// requests; use CONNECT for https".into())
@@ -988,6 +1030,45 @@ fn msg_meta(f: &NewFlow) -> Message {
         request_hooks: f.hooks.clone(),
         request_modified: f.original_request.is_some(),
     }
+}
+
+/// Headers a client sends to the proxy itself, never forwarded to a target.
+const PROXY_HEADERS: [&str; 2] = ["proxy-connection", "proxy-authorization"];
+
+/// The head without the [`PROXY_HEADERS`] lines (and their obs-fold
+/// continuation lines), and the names removed as sent. Every other byte is
+/// kept as received.
+fn strip_proxy_headers(head: &[u8]) -> (Vec<u8>, Vec<String>) {
+    let mut out = Vec::with_capacity(head.len());
+    let mut removed = Vec::new();
+    let mut dropping = false;
+    for (i, line) in head.split_inclusive(|&b| b == b'\n').enumerate() {
+        if i > 0 && matches!(line.first(), Some(b' ' | b'\t')) {
+            if !dropping {
+                out.extend_from_slice(line);
+            }
+            continue;
+        }
+        let name = line
+            .iter()
+            .position(|&b| b == b':')
+            .map(|c| line[..c].trim_ascii_end());
+        dropping = i > 0
+            && name.is_some_and(|n| {
+                PROXY_HEADERS
+                    .iter()
+                    .any(|p| n.eq_ignore_ascii_case(p.as_bytes()))
+            });
+        if dropping {
+            let n = String::from_utf8_lossy(name.unwrap_or_default()).into_owned();
+            if !removed.contains(&n) {
+                removed.push(n);
+            }
+        } else {
+            out.extend_from_slice(line);
+        }
+    }
+    (out, removed)
 }
 
 fn parse_request(head: &[u8], limits: Limits) -> Result<RequestHead, String> {
@@ -1277,6 +1358,26 @@ pub async fn bind(addr: SocketAddr) -> Result<TcpListener, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_headers_are_stripped_and_the_rest_kept_exactly() {
+        let head = b"GET / HTTP/1.1\r\nHost: a.test\r\nProxy-Connection: keep-alive\r\nX-A:  1 \r\nPROXY-AUTHORIZATION : Basic dTpw\r\n  folded\r\nproxy-authorization: Basic eDp5\r\nX-Proxy-Thing: keep\r\n\r\n";
+        let (out, removed) = strip_proxy_headers(head);
+        assert_eq!(
+            out,
+            b"GET / HTTP/1.1\r\nHost: a.test\r\nX-A:  1 \r\nX-Proxy-Thing: keep\r\n\r\n"
+        );
+        assert_eq!(
+            removed,
+            [
+                "Proxy-Connection",
+                "PROXY-AUTHORIZATION",
+                "proxy-authorization"
+            ]
+        );
+        let clean = b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n";
+        assert_eq!(strip_proxy_headers(clean), (clean.to_vec(), Vec::new()));
+    }
 
     #[test]
     fn authorities() {
