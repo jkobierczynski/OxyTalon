@@ -784,6 +784,16 @@ enum RulesCmd {
     Move { id: i64, position: u32 },
     /// Delete a rule.
     Rm { id: i64 },
+    /// List the starter rules (presets) that `rules preset` adds.
+    Presets,
+    /// Add a preset at the end, switched off unless --enable.
+    Preset {
+        /// The preset's id (see `rules presets`).
+        id: String,
+        /// Switch the added rule on.
+        #[arg(long)]
+        enable: bool,
+    },
 }
 
 #[derive(Args)]
@@ -801,7 +811,9 @@ struct RuleArgs {
     /// Header name, for --part header.
     #[arg(long)]
     header: Option<String>,
-    /// The text to find.
+    /// The text to find. An empty PATTERN with --part header-line adds the
+    /// replacement (`Name: value`) as a header when the message has none of
+    /// that name.
     #[arg(long = "match", value_name = "PATTERN")]
     pattern: Option<String>,
     /// The replacement (empty when omitted on add). With --regex, `$1` and
@@ -3122,6 +3134,44 @@ async fn rules(cmd: RulesCmd, c: &mut Client, out: &Output) -> Result<(), Error>
             out.ok(&serde_json::json!({ "deleted": id }), || {
                 format!("rule {id} deleted")
             });
+        }
+        RulesCmd::Presets => {
+            let r = c
+                .list_match_replace_presets(pb::ListMatchReplacePresetsRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                r.presets
+                    .iter()
+                    .map(|p| format!("{:<26} {}\n{:<26} {}", p.id, p.title, "", p.description))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        RulesCmd::Preset { id, enable } => {
+            let mut spec = c
+                .list_match_replace_presets(pb::ListMatchReplacePresetsRequest {})
+                .await
+                .map_err(st)?
+                .into_inner()
+                .presets
+                .into_iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.rule)
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::NotFound,
+                        format!("no preset {id:?} (see `oxytalon rules presets`)"),
+                    )
+                })?;
+            spec.enabled = enable;
+            let r = c
+                .add_match_replace_rule(spec)
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || human_rules(std::slice::from_ref(&r)));
         }
     }
     Ok(())

@@ -209,6 +209,8 @@ service OxyTalon {
   rpc UpdateMatchReplaceRule(UpdateMatchReplaceRuleRequest) returns (MatchReplaceRule);
   rpc MoveMatchReplaceRule(MoveMatchReplaceRuleRequest) returns (MatchReplaceRules);
   rpc DeleteMatchReplaceRule(DeleteMatchReplaceRuleRequest) returns (DeleteMatchReplaceRuleReply);
+  // Starter rules (switched off); add one with AddMatchReplaceRule.
+  rpc ListMatchReplacePresets(ListMatchReplacePresetsRequest) returns (MatchReplacePresets);
 
   // WebSocket match-and-replace rules, applied in order to every relayed
   // WebSocket data message.
@@ -2893,6 +2895,15 @@ message UpdateMatchReplaceRuleRequest { int64 id = 1; MatchReplaceRuleSpec spec 
 message MoveMatchReplaceRuleRequest { int64 id = 1; uint32 position = 2; }
 message DeleteMatchReplaceRuleRequest { int64 id = 1; }
 message DeleteMatchReplaceRuleReply {}
+message ListMatchReplacePresetsRequest {}
+message MatchReplacePreset {
+  string id = 1;
+  string title = 2;
+  string description = 3;
+  // The rule it adds (enabled is false).
+  MatchReplaceRuleSpec rule = 4;
+}
+message MatchReplacePresets { repeated MatchReplacePreset presets = 1; }
 
 message ListWsMatchReplaceRulesRequest {}
 message WsMatchReplaceRules { repeated WsMatchReplaceRule rules = 1; }

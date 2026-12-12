@@ -425,6 +425,12 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "rule_presets_list",
+            "List match-and-replace presets",
+            "Starter match-and-replace rules (drop conditional headers, mobile User-Agent, remove Accept-Encoding, add X-Forwarded-For: 127.0.0.1, strip CSP and HSTS). Each comes with the fields rule_add takes; add one with rule_add (it may need a person's approval).",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "ws_rules_list",
             "List WebSocket match-and-replace rules",
             "WebSocket match-and-replace rules in the order they apply to every relayed WebSocket message.",
@@ -486,7 +492,7 @@ fn base_tools() -> Vec<Tool> {
         Tool {
             name: "rule_add",
             title: "Add a match-and-replace rule",
-            description: "Add a match-and-replace rule at the end of the list. It applies to every proxied message of its direction (optionally only to flows matching filter). Parts: start_line, header (the value of header_name), header_line (each 'Name: value' line; replaced by nothing it is removed), head, body. Literal unless regex (Rust regex syntax, $1 in the replacement). May need a person's approval (see wait_s).",
+            description: "Add a match-and-replace rule at the end of the list. It applies to every proxied message of its direction (optionally only to flows matching filter). Parts: start_line, header (the value of header_name), header_line (each 'Name: value' line; replaced by nothing it is removed; an empty match adds replace as a header when the message has none of that name), head, body. Literal unless regex (Rust regex syntax, $1 in the replacement). May need a person's approval (see wait_s).",
             input_schema: obj(
                 merge(
                     json!({
@@ -1285,6 +1291,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
             }
         }
         "rules_list" => rules_list(ctx).await,
+        "rule_presets_list" => rule_presets_list(ctx).await,
         "rule_add" => rule_add(ctx, &a).await,
         "rule_set_enabled" => rule_set_enabled(ctx, &a).await,
         "rule_remove" => rule_remove(ctx, &a).await,
@@ -2279,6 +2286,23 @@ async fn all_rules(ctx: &Ctx) -> Result<Vec<pb::MatchReplaceRule>, ToolError> {
 async fn rules_list(ctx: &Ctx) -> R {
     let rules = all_rules(ctx).await?;
     Ok(json!({ "rules": rules.iter().map(rule_json).collect::<Vec<_>>() }))
+}
+
+async fn rule_presets_list(ctx: &Ctx) -> R {
+    let presets = ctx
+        .client()
+        .list_match_replace_presets(ctx.req(pb::ListMatchReplacePresetsRequest {}))
+        .await?
+        .into_inner()
+        .presets;
+    Ok(json!({ "presets": presets.into_iter().map(|p| {
+        let mut rule = rule_json(&pb::MatchReplaceRule { id: 0, position: 0, spec: p.rule });
+        if let Some(o) = rule.as_object_mut() {
+            o.remove("id");
+            o.remove("position");
+        }
+        json!({ "id": p.id, "title": p.title, "description": p.description, "rule": rule })
+    }).collect::<Vec<_>>() }))
 }
 
 async fn rule_add(ctx: &Ctx, a: &Args<'_>) -> R {

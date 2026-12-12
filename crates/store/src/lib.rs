@@ -88,7 +88,7 @@ pub use replay::{
 };
 pub use rules::{
     MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec, WsMatchReplaceRule,
-    WsRuleDirection, WsRuleSpec,
+    WsRuleDirection, WsRuleSpec, added_header_name,
 };
 pub use sessions::{SessionFlowLink, StoredProfile};
 pub use sitemap::{SiteMapPage, SiteMapQuery, SiteNode, StatusCounts};
