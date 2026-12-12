@@ -1022,7 +1022,7 @@ impl App {
         if let Some(nav) = crate::nav::take(ui, ui.available_rect_before_wrap()) {
             self.history_nav(nav);
         }
-        self.flow_table(ui);
+        crate::panes::rest(ui, "flow-detail", true, |ui| self.flow_table(ui));
         self.templates_dialog(ui.ctx());
     }
 }

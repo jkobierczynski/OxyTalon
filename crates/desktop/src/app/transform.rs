@@ -308,10 +308,12 @@ impl App {
                 ui.label(RichText::new("Output").strong());
                 self.transform.output.show(ui);
             });
-        ui.label(RichText::new("Input").strong()).on_hover_text(
-            "Tags nest and run inside out. Select text and pick a tag (Tags ▾ or the list on the right) to wrap it.",
-        );
-        self.transform.input.show(ui);
+        crate::panes::rest(ui, "transform-output", true, |ui| {
+            ui.label(RichText::new("Input").strong()).on_hover_text(
+                "Tags nest and run inside out. Select text and pick a tag (Tags ▾ or the list on the right) to wrap it.",
+            );
+            self.transform.input.show(ui);
+        });
     }
 
     /// The tag list; returns the tag a click picked.

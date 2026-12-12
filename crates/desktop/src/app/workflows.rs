@@ -589,22 +589,24 @@ impl App {
                         }
                     });
             });
-        egui::ScrollArea::vertical()
-            .id_salt("workflows-editor-scroll")
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                let r = ui.add(
-                    egui::TextEdit::multiline(&mut self.workflows.text)
-                        .font(crate::fonts::code(13.0))
-                        .code_editor()
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(24),
-                );
-                if r.changed() {
-                    self.workflows.dirty = true;
-                    self.workflows.check = None;
-                }
-            });
+        crate::panes::rest(ui, "workflows-outline", true, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("workflows-editor-scroll")
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    let r = ui.add(
+                        egui::TextEdit::multiline(&mut self.workflows.text)
+                            .font(crate::fonts::code(13.0))
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(24),
+                    );
+                    if r.changed() {
+                        self.workflows.dirty = true;
+                        self.workflows.check = None;
+                    }
+                });
+        });
     }
 
     fn workflows_run_panel(&mut self, ui: &mut egui::Ui) {

@@ -232,7 +232,9 @@ impl FlowView {
                         ui.set_min_size(ui.available_size());
                         detail_pane(ui, &mut self.req, Some("Request"), f, false, offset, nav);
                     });
-                detail_pane(ui, &mut self.resp, Some("Response"), f, true, offset, nav);
+                crate::panes::rest(ui, "flow-request", true, |ui| {
+                    detail_pane(ui, &mut self.resp, Some("Response"), f, true, offset, nav)
+                });
             }
             MessageLayout::Tabs => {
                 if self.show_response {

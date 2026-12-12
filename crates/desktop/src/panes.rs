@@ -51,32 +51,39 @@ pub struct Pane {
     panel: egui::Panel,
     salt: &'static str,
     resizable: bool,
+    /// Top or bottom (its size is a height), else left or right.
+    vertical: bool,
+    min: f32,
+    max: f32,
 }
 
 impl Pane {
     pub fn left(salt: &'static str) -> Self {
-        Self::new(egui::Panel::left(salt), salt, true)
+        Self::new(egui::Panel::left(salt), salt, false, true)
     }
 
     pub fn right(salt: &'static str) -> Self {
-        Self::new(egui::Panel::right(salt), salt, true)
+        Self::new(egui::Panel::right(salt), salt, false, true)
     }
 
     /// Not resizable unless asked, like `egui::Panel::top`.
     pub fn top(salt: &'static str) -> Self {
-        Self::new(egui::Panel::top(salt), salt, false)
+        Self::new(egui::Panel::top(salt), salt, true, false)
     }
 
     /// Not resizable unless asked, like `egui::Panel::bottom`.
     pub fn bottom(salt: &'static str) -> Self {
-        Self::new(egui::Panel::bottom(salt), salt, false)
+        Self::new(egui::Panel::bottom(salt), salt, true, false)
     }
 
-    fn new(panel: egui::Panel, salt: &'static str, resizable: bool) -> Self {
+    fn new(panel: egui::Panel, salt: &'static str, vertical: bool, resizable: bool) -> Self {
         Self {
             panel,
             salt,
             resizable,
+            vertical,
+            min: 0.0,
+            max: f32::INFINITY,
         }
     }
 
@@ -93,11 +100,13 @@ impl Pane {
 
     pub fn min_size(mut self, size: f32) -> Self {
         self.panel = self.panel.min_size(size);
+        self.min = size;
         self
     }
 
     pub fn max_size(mut self, size: f32) -> Self {
         self.panel = self.panel.max_size(size);
+        self.max = size;
         self
     }
 
@@ -107,7 +116,26 @@ impl Pane {
             // Sized by its contents, as egui does.
             return self.panel.show(ui, |ui| zone(ui, salt, add_contents));
         }
-        self.panel.show(ui, |ui| {
+        // Leave the area beside the pane the room its controls need (what
+        // `rest` measured last frame), so a dragged split, or a window made
+        // smaller, never covers them. egui clamps a stored size to the cap.
+        let mut panel = self.panel;
+        let available = ui.available_rect_before_wrap();
+        let (along, across) = if self.vertical {
+            (available.height(), available.width())
+        } else {
+            (available.width(), available.height())
+        };
+        if let Some(need) = rest_need(ui.ctx(), &pane_key(salt), across) {
+            let gap = if self.vertical {
+                ui.spacing().item_spacing.y
+            } else {
+                ui.spacing().item_spacing.x
+            };
+            let cap = largest(along, need + gap, self.min).min(self.max);
+            panel = panel.max_size(cap);
+        }
+        panel.show(ui, |ui| {
             // A resizable pane keeps the size it was given: contents that
             // need more (zoomed in, or asking for the space they have plus
             // a little) are clipped instead of pushing the pane bigger,
@@ -121,6 +149,85 @@ impl Pane {
             out
         })
     }
+}
+
+/// The key of the pane `salt` in the zone being drawn.
+fn pane_key(salt: &str) -> String {
+    KEY.with(|k| {
+        let k = k.borrow();
+        if k.is_empty() {
+            salt.to_string()
+        } else {
+            format!("{k}/{salt}")
+        }
+    })
+}
+
+/// The largest size a pane may take out of `along` points so that `need`
+/// stay for the area beside it, never below the pane's own minimum.
+fn largest(along: f32, need: f32, min: f32) -> f32 {
+    (along - need).max(min).max(0.0)
+}
+
+/// What the area beside a pane needs, as `rest` measured it: the size
+/// across (the width beside a top or bottom pane) it was measured at, and
+/// the size along the split it took when it had less than that.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Need {
+    across: f32,
+    along: f32,
+}
+
+fn need_id(key: &str) -> Id {
+    Id::unique(("pane-rest", key))
+}
+
+/// The room the area beside the pane `key` needs, unless it was measured
+/// at another size across (its controls may wrap differently now).
+fn rest_need(ctx: &egui::Context, key: &str, across: f32) -> Option<f32> {
+    let n: Need = ctx.data(|d| d.get_temp(need_id(key)))?;
+    ((n.across - across).abs() < 1.0).then_some(n.along)
+}
+
+/// Draw the area beside the resizable pane `salt` (call it right after
+/// the pane's `show`, on the same `ui`). It finds out how much room the
+/// area's controls need along the split: when the pane leaves it less,
+/// its contents overflow, and what they took is remembered, so from the
+/// next frame on the pane stops short of it. The need is measured, never
+/// guessed: it is whatever the area's own controls take at their smallest
+/// (lists and editors shrink to their minimum height first).
+pub fn rest<R>(
+    ui: &mut Ui,
+    salt: &'static str,
+    vertical: bool,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let key = pane_key(salt);
+    let available = ui.available_rect_before_wrap();
+    let (along, across) = if vertical {
+        (available.height(), available.width())
+    } else {
+        (available.width(), available.height())
+    };
+    let r = ui.scope(add_contents);
+    let used = if vertical {
+        r.response.rect.height()
+    } else {
+        r.response.rect.width()
+    };
+    let id = need_id(&key);
+    let old: Option<Need> = ui.ctx().data(|d| d.get_temp(id));
+    let old = old.filter(|n| (n.across - across).abs() < 1.0);
+    if used > along + 1.0 {
+        // Squeezed: the contents took what they need.
+        let along = old.map_or(used, |n| n.along.max(used));
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(id, Need { across, along }));
+        ui.ctx().request_repaint();
+    } else if old.is_none() {
+        ui.ctx().data_mut(|d| d.remove::<Need>(id));
+    }
+    r.inner
 }
 
 /// Draw `add_contents` as a zoom zone named `name` (inside the zone being
@@ -696,6 +803,43 @@ mod tests {
             let mut out = ctx.run_ui(input, &mut f);
             out.textures_delta.clear();
         }
+    }
+
+    /// A bottom pane of `size` (as if dragged there) above an area whose
+    /// controls take `controls` points; the pane's height and the area's
+    /// rect per frame.
+    fn split(size: f32, controls: f32) -> Vec<(f32, Rect, Rect)> {
+        let ctx = egui::Context::default();
+        let mut seen = vec![];
+        frames(&ctx, 10, |ui| {
+            let pane = Pane::bottom("detail")
+                .resizable(true)
+                .default_size(size)
+                .min_size(60.0)
+                .show(ui, |ui| ui.set_min_size(ui.available_size()))
+                .response
+                .rect;
+            let area = rest(ui, "detail", true, |ui| {
+                ui.label("filter");
+                ui.allocate_space(vec2(10.0, controls))
+            });
+            seen.push((pane.height(), pane, area.1));
+        });
+        seen
+    }
+
+    #[test]
+    fn a_lower_pane_stops_short_of_the_controls_above_it() {
+        // Dragged nearly to the top: after the first frame (which measures
+        // what the controls need) the pane leaves them their room.
+        let seen = split(780.0, 200.0);
+        let (h, pane, controls) = *seen.last().unwrap();
+        assert!(h < 600.0, "{seen:?}");
+        assert!(controls.bottom() <= pane.top() + 0.5, "{seen:?}");
+        assert!(seen[2..].iter().all(|s| s.0 == h), "{seen:?}");
+        // Controls that need little room let it grow as far as asked.
+        let seen = split(700.0, 20.0);
+        assert!((seen.last().unwrap().0 - 700.0).abs() < 1.0, "{seen:?}");
     }
 
     #[test]
