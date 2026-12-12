@@ -6,7 +6,8 @@
 use egui::{Align, Layout, RichText, Sense, Vec2};
 use oxytalon_api::pb;
 
-use super::{AMBER, decoded_message, decoding_label, message_bytes, pretty_json, render_html};
+use super::render_view::{RenderEnv, RenderView};
+use super::{AMBER, decoded_message, decoding_label, message_bytes, pretty_json};
 use crate::config::MessageLayout;
 use crate::editor::{ByteEditor, Panes};
 use crate::inspector::{self, Section};
@@ -52,7 +53,9 @@ impl DetailMode {
             }
             DetailMode::Raw => "The bytes as they were sent or received",
             DetailMode::Hex => "The bytes as they were sent or received, in hex",
-            DetailMode::Render => "The HTML body as readable text (no scripts, nothing loaded)",
+            DetailMode::Render => {
+                "The page as a browser draws it (offline and without scripts unless switched on), or as text"
+            }
         }
     }
 }
@@ -66,6 +69,7 @@ pub(super) struct DetailPane {
     pub original: bool,
     pub view: ByteEditor,
     key: Option<PaneKey>,
+    render: RenderView,
 }
 
 impl DetailPane {
@@ -77,6 +81,7 @@ impl DetailPane {
             original: false,
             view,
             key: None,
+            render: RenderView::default(),
         }
     }
 }
@@ -103,7 +108,7 @@ pub(super) struct FlowView {
 pub(super) struct Shown {
     /// Fetch the flow again from this offset.
     pub nav: Option<u64>,
-    /// The layout or the Inspector switch changed: save the config.
+    /// The layout, the Inspector or a Render switch changed: save the config.
     pub settings_changed: bool,
 }
 
@@ -156,9 +161,11 @@ impl FlowView {
         f: &pb::Flow,
         layout: &mut MessageLayout,
         inspector_hidden: &mut bool,
+        mut env: RenderEnv<'_>,
     ) -> Shown {
         let mut out = Shown::default();
         let (before_layout, before_hidden) = (*layout, *inspector_hidden);
+        let before_render = (*env.scripts, *env.resources);
         ui.horizontal(|ui| {
             if *layout == MessageLayout::Tabs {
                 ui.selectable_value(&mut self.show_response, false, RichText::new("Request").strong());
@@ -211,6 +218,7 @@ impl FlowView {
                         false,
                         offset,
                         nav,
+                        &mut env,
                     );
                     detail_pane(
                         &mut cols[1],
@@ -220,6 +228,7 @@ impl FlowView {
                         true,
                         offset,
                         nav,
+                        &mut env,
                     );
                 });
             }
@@ -230,20 +239,39 @@ impl FlowView {
                     .min_size(60.0)
                     .show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
-                        detail_pane(ui, &mut self.req, Some("Request"), f, false, offset, nav);
+                        detail_pane(
+                            ui,
+                            &mut self.req,
+                            Some("Request"),
+                            f,
+                            false,
+                            offset,
+                            nav,
+                            &mut env,
+                        );
                     });
                 crate::panes::rest(ui, "flow-request", true, |ui| {
-                    detail_pane(ui, &mut self.resp, Some("Response"), f, true, offset, nav)
+                    detail_pane(
+                        ui,
+                        &mut self.resp,
+                        Some("Response"),
+                        f,
+                        true,
+                        offset,
+                        nav,
+                        &mut env,
+                    )
                 });
             }
             MessageLayout::Tabs => {
                 if self.show_response {
-                    detail_pane(ui, &mut self.resp, None, f, true, offset, nav);
+                    detail_pane(ui, &mut self.resp, None, f, true, offset, nav, &mut env);
                 } else {
-                    detail_pane(ui, &mut self.req, None, f, false, offset, nav);
+                    detail_pane(ui, &mut self.req, None, f, false, offset, nav, &mut env);
                 }
             }
         }
+        out.settings_changed |= (*env.scripts, *env.resources) != before_render;
         out
     }
 
@@ -279,6 +307,7 @@ fn side(f: &pb::Flow, response: bool, original: bool) -> Option<pb::FlowMessage>
 /// One side of the detail: view tabs, sent/original, and the content as
 /// pretty text, raw bytes, hex or (responses) rendered HTML. `offset` is the
 /// shared capture window; the pane's navigation feeds back through `nav`.
+#[allow(clippy::too_many_arguments)]
 fn detail_pane(
     ui: &mut egui::Ui,
     pane: &mut DetailPane,
@@ -287,6 +316,7 @@ fn detail_pane(
     response: bool,
     offset: u64,
     nav: &mut Option<u64>,
+    env: &mut RenderEnv<'_>,
 ) {
     ui.horizontal_wrapped(|ui| {
         if let Some(t) = title {
@@ -373,9 +403,9 @@ fn detail_pane(
     }
     match pane.mode {
         DetailMode::Render => {
-            if let Some(b) = &decoded_message(m).body {
-                render_html(ui, &b.data);
-            }
+            let decoded = decoded_message(m);
+            pane.render
+                .show(ui, f, &decoded, pane.original, offset, env.reborrow());
         }
         _ => {
             pane.view.show(ui);

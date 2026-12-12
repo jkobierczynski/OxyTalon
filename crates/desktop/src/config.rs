@@ -77,6 +77,12 @@ pub struct Config {
     /// The Site map hides hosts out of scope.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sitemap_in_scope_only: bool,
+    /// The Render tab lets a page's scripts run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub render_scripts: bool,
+    /// The Render tab loads a page's resources through the project's proxy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub render_resources: bool,
 }
 
 /// How a flow's request and response share the detail pane.

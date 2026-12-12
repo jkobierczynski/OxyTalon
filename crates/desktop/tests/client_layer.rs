@@ -2276,3 +2276,152 @@ fn match_replace_presets_through_the_client_layer() {
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].spec.as_ref().unwrap().part, "header_line");
 }
+
+/// The Render tab: a real headless browser draws a page. Offline (the
+/// default) nothing reaches the network even with scripts on; with
+/// resources on, they load through the project's proxy.
+#[test]
+fn the_render_tab_draws_pages_through_the_client_layer() {
+    use oxytalon_browser::snapshot::{Network, Options};
+    use oxytalon_desktop::client::{RenderJob, Rendered};
+
+    let browser = match oxytalon_browser::find(None) {
+        Ok(b) => b.path,
+        Err(_) if std::env::var_os("OXYTALON_REQUIRE_BROWSER").is_some() => {
+            panic!("no browser found")
+        }
+        Err(_) => {
+            eprintln!("skipped: no browser");
+            return;
+        }
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    let mut raw_client = one.client.clone();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    h.backend
+        .block_on(raw_client.new_engagement(pb::NewEngagementRequest {
+            name: "render-test".into(),
+            scope: Some(pb::Scope {
+                allow: vec![pb::Rule {
+                    cidr: Some("127.0.0.1/32".into()),
+                    ..Default::default()
+                }],
+                deny: vec![],
+            }),
+        }))
+        .unwrap();
+    let (port, seen) = origin();
+    let page = format!(
+        "<!DOCTYPE html><html><head><link rel=stylesheet href=\"/style.css\">\
+         <style>body{{margin:0;background:#ffffff}}#top{{height:100px;background:#ff0000}}</style></head>\
+         <body><div id=top></div><img src=\"http://127.0.0.1:{port}/img.png\">\
+         <script>document.body.style.background='#0000ff';\
+         fetch('http://127.0.0.1:{port}/script-fetch').catch(()=>{{}});\
+         new Image().src='/beacon';</script></body></html>"
+    );
+    let render = |h: &Harness, scripts: bool, resources: bool| -> Rendered {
+        let rx = h.backend.render_page(RenderJob {
+            body: page.clone().into_bytes(),
+            base_url: format!("http://127.0.0.1:{port}/app/page"),
+            charset: Some("utf-8".into()),
+            xhtml: false,
+            options: Options {
+                browser: browser.clone(),
+                width: 300,
+                height: 600,
+                scale: 1.0,
+                scripts,
+                network: Network::Offline,
+                timeout: Duration::from_secs(15),
+            },
+            resources,
+            daemon_is_local: true,
+            min_rows: 400,
+        });
+        rx.recv_timeout(Duration::from_secs(40))
+            .expect("render finished")
+            .unwrap_or_else(|e| panic!("render failed: {e}"))
+    };
+    let pixel = |r: &Rendered, x: usize, y: usize| -> [u8; 3] {
+        let i = (y * r.size[0] + x) * 4;
+        [r.rgba[i], r.rgba[i + 1], r.rgba[i + 2]]
+    };
+
+    // Offline, scripts off: the page as written, nothing sent anywhere.
+    let r = render(&h, false, false);
+    assert_eq!(r.size[0], 300);
+    assert!(r.size[1] >= 400 && r.size[1] <= 600, "{:?}", r.size);
+    assert_eq!(pixel(&r, 10, 50), [255, 0, 0]);
+    assert_eq!(pixel(&r, 10, 300), [255, 255, 255], "scripts must not run");
+
+    // Offline with scripts on: they run, but still reach nothing.
+    let r = render(&h, true, false);
+    assert_eq!(pixel(&r, 10, 300), [0, 0, 255], "scripts ran");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "offline rendering sent requests: {:?}",
+        seen.lock()
+            .unwrap()
+            .iter()
+            .map(|r| String::from_utf8_lossy(r)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string())
+            .collect::<Vec<_>>()
+    );
+
+    // Resources on: they load through the project's proxy (started for it).
+    let r = render(&h, false, true);
+    assert_eq!(pixel(&r, 10, 50), [255, 0, 0]);
+    std::thread::sleep(Duration::from_millis(300));
+    let lines: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            String::from_utf8_lossy(r)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.starts_with("GET /style.css ")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("GET /img.png ")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("script-fetch") || l.contains("beacon")),
+        "{lines:?}"
+    );
+    let status = h
+        .backend
+        .block_on(raw_client.proxy_status(pb::ProxyStatusRequest {}))
+        .unwrap()
+        .into_inner();
+    assert!(status.running, "the proxy was started for the resources");
+}

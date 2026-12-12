@@ -36,6 +36,7 @@ use oxytalon_model::{Error, ErrorCode};
 pub mod args;
 pub mod discover;
 pub mod profile;
+pub mod snapshot;
 pub mod spawn;
 
 pub use discover::{BROWSER_ENV, Browser, find};

@@ -2244,11 +2244,22 @@ impl App {
                     ui.spinner();
                 }
                 Some(fl) => {
+                    let browser = self.render_browser();
                     let shown = self.fuzzer.flow_view.show(
                         ui,
                         &fl,
                         &mut self.config.message_layout,
                         &mut self.config.inspector_hidden,
+                        super::render_view::RenderEnv {
+                            backend: &self.backend,
+                            browser: browser.as_deref(),
+                            daemon_is_local: self
+                                .project
+                                .as_ref()
+                                .is_some_and(|e| e.local_project().is_some()),
+                            scripts: &mut self.config.render_scripts,
+                            resources: &mut self.config.render_resources,
+                        },
                     );
                     if shown.settings_changed {
                         self.save_config();
