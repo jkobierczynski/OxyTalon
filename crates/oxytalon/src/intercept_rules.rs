@@ -99,11 +99,24 @@ pub(crate) enum RulesCmd {
         #[arg(long)]
         to: usize,
     },
-    /// Put the default tables back (the start-up behaviour is kept).
+    /// Put the default tables back (the start-up behaviour and the edit
+    /// fixes are kept).
     Reset,
     /// What intercept does when the daemon starts: off (default) or restore
     /// (the settings last set).
     OnStart { mode: String },
+    /// Queue edit fixes, applied when an edited message is forwarded (both
+    /// on by default). Without options, shows them.
+    Edits {
+        /// Set Content-Length to the new body length when it changed
+        /// (on/off).
+        #[arg(long, value_parser = clap::builder::BoolishValueParser::new())]
+        content_length: Option<bool>,
+        /// Add the empty line a hand-edited head lacks and drop CR/LF left
+        /// as the body of a request that declares none (on/off).
+        #[arg(long, value_parser = clap::builder::BoolishValueParser::new())]
+        newlines: Option<bool>,
+    },
 }
 
 pub(crate) async fn rules(cmd: RulesCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
@@ -198,9 +211,27 @@ pub(crate) async fn rules(cmd: RulesCmd, c: &mut Client, out: &Output) -> Result
             rows.insert(j, r);
         }
         RulesCmd::Reset => {
-            let on_start = rules.on_start.clone();
+            let kept = rules.clone();
             rules = reply.default_rules.clone().unwrap_or_default();
-            rules.on_start = on_start;
+            rules.on_start = kept.on_start;
+            rules.update_content_length = kept.update_content_length;
+            rules.fix_newlines = kept.fix_newlines;
+        }
+        RulesCmd::Edits {
+            content_length,
+            newlines,
+        } => {
+            if content_length.is_none() && newlines.is_none() {
+                let shown = rules.clone();
+                out.ok(&reply, || human_rules(&shown, reply.defaults));
+                return Ok(());
+            }
+            if let Some(on) = content_length {
+                rules.update_content_length = Some(on);
+            }
+            if let Some(on) = newlines {
+                rules.fix_newlines = Some(on);
+            }
         }
         RulesCmd::OnStart { mode } => rules.on_start = mode,
     }
@@ -241,7 +272,7 @@ fn human_table(name: &str, rows: &[pb::InterceptRule]) -> String {
 
 fn human_rules(r: &pb::InterceptRules, defaults: bool) -> String {
     format!(
-        "{}\n{}\nat start: intercept {}{}",
+        "{}\n{}\nat start: intercept {}\nedited forwards: Content-Length update {}, newline fix {}{}",
         human_table("requests", &r.request),
         human_table("responses", &r.response),
         if r.on_start == "restore" {
@@ -249,10 +280,16 @@ fn human_rules(r: &pb::InterceptRules, defaults: bool) -> String {
         } else {
             "is off"
         },
+        on_off(r.update_content_length.unwrap_or(true)),
+        on_off(r.fix_newlines.unwrap_or(true)),
         if defaults {
             "\n(the default rules)"
         } else {
             ""
         }
     )
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
 }

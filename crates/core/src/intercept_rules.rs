@@ -221,6 +221,32 @@ pub struct InterceptRules {
     pub response: Vec<InterceptRule>,
     #[serde(default)]
     pub on_start: OnStart,
+    /// Set `Content-Length` to the new body length when an edited message
+    /// is forwarded from the queue and its body length changed (not for
+    /// `Transfer-Encoding` bodies). On by default.
+    #[serde(default = "yes")]
+    pub update_content_length: bool,
+    /// Fix the end of a hand-edited request: add the empty line a head
+    /// without one lacks, and remove CR/LF bytes left as the whole body of
+    /// a request that declares none. On by default.
+    #[serde(default = "yes")]
+    pub fix_newlines: bool,
+}
+
+/// The queue edit fixes of [`InterceptRules`], as the intercept stage uses them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditFixes {
+    pub update_content_length: bool,
+    pub fix_newlines: bool,
+}
+
+impl Default for EditFixes {
+    fn default() -> Self {
+        Self {
+            update_content_length: true,
+            fix_newlines: true,
+        }
+    }
 }
 
 fn rule(enabled: bool, join: Join, field: RuleField, negate: bool, cond: &str) -> InterceptRule {
@@ -258,6 +284,8 @@ impl InterceptRules {
                 rule(false, Or, F::WasModified, false, ""),
             ],
             on_start: OnStart::Off,
+            update_content_length: true,
+            fix_newlines: true,
         }
     }
 
@@ -266,6 +294,10 @@ impl InterceptRules {
         Ok(CompiledRules {
             request: compile_table(&self.request, Direction::Request)?,
             response: compile_table(&self.response, Direction::Response)?,
+            fixes: EditFixes {
+                update_content_length: self.update_content_length,
+                fix_newlines: self.fix_newlines,
+            },
         })
     }
 }
@@ -283,6 +315,8 @@ struct Row {
 pub struct CompiledRules {
     request: Vec<Row>,
     response: Vec<Row>,
+    /// Applied to edited forwards.
+    pub fixes: EditFixes,
 }
 
 fn compile_table(rules: &[InterceptRule], dir: Direction) -> Result<Vec<Row>, Error> {
@@ -750,9 +784,26 @@ mod tests {
             request: rows,
             response: resp,
             on_start: OnStart::Off,
+            update_content_length: true,
+            fix_newlines: true,
         }
         .compile()
         .unwrap()
+    }
+
+    #[test]
+    fn edit_fixes_are_on_unless_switched_off() {
+        // Stored before the switches existed: both on.
+        let old: InterceptRules =
+            serde_json::from_str(r#"{"request":[],"on_start":"off"}"#).unwrap();
+        assert!(old.update_content_length && old.fix_newlines);
+        assert_eq!(old.compile().unwrap().fixes, EditFixes::default());
+        let off: InterceptRules =
+            serde_json::from_str(r#"{"update_content_length":false,"fix_newlines":false}"#)
+                .unwrap();
+        let f = off.compile().unwrap().fixes;
+        assert!(!f.update_content_length && !f.fix_newlines);
+        assert!(InterceptRules::defaults().update_content_length);
     }
 
     #[test]
@@ -862,6 +913,8 @@ mod tests {
                 request,
                 response,
                 on_start: OnStart::Off,
+                update_content_length: true,
+                fix_newlines: true,
             }
             .compile()
             .unwrap_err()

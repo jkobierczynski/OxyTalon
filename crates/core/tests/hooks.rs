@@ -1026,3 +1026,87 @@ async fn an_agent_changes_interception_rules_only_with_approval() {
     assert!(decided.outcome.unwrap().ok);
     assert_eq!(h.engine.intercept_rules().unwrap().rules, rules);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edited_forwards_get_their_length_and_head_end_fixed_unless_switched_off() {
+    let (origin, seen) = plain_origin().await;
+    let mut h = start().await;
+    let port = origin.port();
+    h.engine
+        .set_intercept(
+            &me(),
+            InterceptSettings {
+                enabled: true,
+                filter: Some("path:/held*".into()),
+                responses: false,
+                websockets: false,
+            },
+        )
+        .unwrap();
+    let proxy = h.proxy;
+    let send = |path: &str| {
+        let req = format!(
+            "POST http://localhost:{port}{path} HTTP/1.1\r\nHost: localhost:{port}\r\nContent-Length: 3\r\n\r\nabc"
+        );
+        tokio::spawn(async move {
+            let mut c = TcpStream::connect(proxy).await.unwrap();
+            c.write_all(req.as_bytes()).await.unwrap();
+            read_response(&mut c).await
+        })
+    };
+
+    // Defaults: a raw edit forwarded without asking for it still gets the
+    // new Content-Length, and the hook note says so.
+    let client = send("/held1");
+    let id = held(&mut h).await;
+    let raw = text(&h.engine.intercepted_item(id).unwrap().raw).replace("abc", "abcdefgh");
+    h.engine
+        .forward_intercepted(&me(), id, Some(raw.clone().into_bytes()), false)
+        .unwrap();
+    assert_eq!(client.await.unwrap().0, 200);
+    assert_eq!(
+        text(seen.lock().unwrap().last().unwrap()),
+        raw.replace("Content-Length: 3", "Content-Length: 8")
+    );
+    let f = flow_at(&h, "/held1").await;
+    assert!(
+        f.flow.hooks[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("Content-Length updated"),
+        "{:?}",
+        f.flow.hooks
+    );
+
+    // A head typed without its empty line is ended (and as a GET, needs no length).
+    let client = send("/held2");
+    let id = held(&mut h).await;
+    let typed = format!("GET /held2b HTTP/1.1\r\nHost: localhost:{port}");
+    h.engine
+        .forward_intercepted(&me(), id, Some(typed.clone().into_bytes()), false)
+        .unwrap();
+    assert_eq!(client.await.unwrap().0, 200);
+    assert_eq!(
+        text(seen.lock().unwrap().last().unwrap()),
+        format!("{typed}\r\n\r\n")
+    );
+
+    // Switched off: the edit goes as typed, a wrong length included.
+    let mut rules = h.engine.intercept_rules().unwrap().rules;
+    rules.update_content_length = false;
+    rules.fix_newlines = false;
+    h.engine.set_intercept_rules(&me(), rules).unwrap();
+    let client = send("/held3");
+    let id = held(&mut h).await;
+    let raw = text(&h.engine.intercepted_item(id).unwrap().raw).replace("abc", "abcd");
+    h.engine
+        .forward_intercepted(&me(), id, Some(raw.clone().into_bytes()), false)
+        .unwrap();
+    assert_eq!(client.await.unwrap().0, 200);
+    // The origin read the three bytes the head announced.
+    assert_eq!(
+        text(seen.lock().unwrap().last().unwrap()),
+        raw.replace("abcd", "abc")
+    );
+}
