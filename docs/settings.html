@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proxy settings — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler &amp; discovery</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<a href="organizer.html">23. Organizer</a>
+<a href="logger.html">24. Logger</a>
+<a class="active" href="settings.html">25. Proxy settings</a>
+<a href="tools.html">26. Transform tags</a>
+<a href="tools.html#auth">27. Auth workbench</a>
+<a href="smuggling.html">28. Request smuggling</a>
+<a href="intel.html">29. JS Miner</a>
+<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<div class="grp">Extend</div>
+<a href="extend.html">31. Modules</a>
+<a href="extend.html#workflows">32. Workflows</a>
+<a href="extend.html#extensions">33. Extensions</a>
+<div class="grp">Automate</div>
+<a href="agents.html">34. MCP &amp; AI agents</a>
+<a href="agents.html#remote">35. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">36. CLI reference</a>
+<a href="reference.html#query">37. Query language</a>
+<a href="reference.html#limits">38. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>25. Proxy settings</h1>
+<p>The proxy works with no configuration, but most engagements need some: hold only the requests you care about, trust a client's own CA, listen on a second port, keep History free of images, make forms easier to tamper with. These are OxyTalon's equivalent of Burp's <em>Proxy settings</em>. Each one is a project setting, kept in the project's database, changed by a person (interception rules are the exception: an agent may change them with approval), audited, and applied at once to a running proxy. In the desktop app they are all on one screen: <strong>Proxy &gt; Settings</strong>, next to the Intercept queue and the match-and-replace tabs.</p>
+<div class="note">None of these settings can widen scope. Every connection to a target still goes through the scope-checked connector, judged on the resolved IP address.</div>
+
+<h2 id="intercept-rules">25.1 Interception rules</h2>
+<p>With intercept on (<a href="proxy.html#intercept">chapter 7</a>), two ordered tables decide what is held: one for requests, one for responses. Each row is <code>{enabled, and|or, field, not, condition}</code>; <code>AND</code> binds tighter than <code>OR</code>; conditions are case-insensitive regular expressions. A table with no enabled row holds everything.</p>
+<table>
+<tr><th>Table</th><th>Fields</th></tr>
+<tr><td>both</td><td><code>domain</code>, <code>ip</code>, <code>protocol</code>, <code>method</code>, <code>url</code>, <code>file_extension</code>, <code>message</code>, <code>header</code>, <code>body</code>, <code>cookie_name</code>, <code>cookie_value</code></td></tr>
+<tr><td>requests only</td><td><code>param_name</code>, <code>param_value</code>, <code>has_params</code> (no condition)</td></tr>
+<tr><td>responses only</td><td><code>status</code>, <code>content_type</code>, <code>was_intercepted</code>, <code>was_modified</code> (the last two: whether its request was held or changed)</td></tr>
+</table>
+<p>The defaults skip static files (images, fonts, CSS, JS…) and hold a response only when its request was held and it is not a <code>304</code>.</p>
+<pre>oxytalon intercept rules list
+oxytalon intercept rules add --request url 'login|admin'          <span class="c"># AND with the row before</span>
+oxytalon intercept rules add --request --or method '^(PUT|DELETE)$'
+oxytalon intercept rules add --response --not content_type 'image/'
+oxytalon intercept rules disable --request 2
+oxytalon intercept rules reset                                   <span class="c"># the default tables back</span>
+oxytalon intercept rules on-start restore                        <span class="c"># intercept comes back on as last set (default: off)</span></pre>
+
+<h3>Edits in the queue</h3>
+<p>When you forward a message you edited, two fixes run (both on by default): <strong>Content-Length</strong> is set to the new body length (unless the message uses <code>Transfer-Encoding</code>), and a hand-edited head gets the empty line it lacks (a request whose body is only stray CR/LF is sent without it). The hook note names every fix applied.</p>
+<pre>oxytalon intercept rules edits                                  <span class="c"># show them</span>
+oxytalon intercept rules edits --content-length off --newlines on</pre>
+
+<h2 id="ca">25.2 The project CA</h2>
+<p>Each project has its own CA (<a href="index.html#start">chapter 4</a>). You can export it together with its key, use a CA you already have, or start over:</p>
+<pre>oxytalon ca show                                     <span class="c"># subject, SHA-256, validity, generated or imported</span>
+oxytalon ca export --out ca.pem --key-out ca.key     <span class="c"># the key file is created new and owner-only</span>
+oxytalon ca import --cert corp-ca.pem --key corp-ca.key
+oxytalon ca regenerate --yes</pre>
+<ul>
+<li>An imported CA must be a CA (<code>CA:TRUE</code>, allowed to sign certificates), not expired, with its key as unencrypted PKCS#8 (<code>openssl pkcs8 -topk8 -nocrypt</code> converts one). OxyTalon issues a test certificate with it before anything changes.</li>
+<li>A running proxy signs with the new CA at once. The leaf key changes too, so managed browsers must be relaunched.</li>
+<li>Exporting the key, importing and regenerating are for people only and audited by certificate hash; key material never appears in the audit log. The old CA is not kept: export it first if you may want it back.</li>
+</ul>
+<p><strong>The CA page.</strong> A browser using the proxy can fetch the certificate from <code>http://oxytalon/</code> (also the listener's own address, or <code>localhost</code> on a loopback listener): the page shows subject, validity and SHA-256, <code>/cert</code> gives DER, <code>/cert.pem</code> PEM. Only loopback clients get it, never the key, and nothing is recorded. Switch it off per listener with <code>--no-ca-page</code>.</p>
+
+<h2 id="listeners">25.3 Proxy listeners</h2>
+<p><code>oxytalon proxy start</code> starts one listener for this daemon run. The listener table keeps up to 16 named listeners that start with the daemon, each with its own address and options:</p>
+<pre>oxytalon proxy listeners add main --listen 127.0.0.1:8080 --start
+oxytalon proxy listeners add legacy --listen 127.0.0.1:8081 --http1-only      <span class="c"># offer only HTTP/1.1 in TLS</span>
+oxytalon proxy listeners add lab --listen 0.0.0.0:8082 --allow-remote --no-autostart
+oxytalon proxy listeners list
+oxytalon proxy listeners edit legacy --autostart off
+oxytalon proxy listeners stop lab</pre>
+<p>A non-loopback address needs <code>--allow-remote</code>: anyone who can reach it can send traffic through the project, within scope. Changing a running listener restarts it; removing one stops it. A listener that cannot bind at start-up is logged and audited, never fatal.</p>
+
+<h2 id="logging">25.4 What History records</h2>
+<pre>oxytalon proxy logging show
+oxytalon proxy logging pause                      <span class="c"># the proxy keeps forwarding, nothing is stored</span>
+oxytalon proxy logging resume
+oxytalon proxy logging set --static heads         <span class="c"># static assets: record (default), heads or skip</span>
+oxytalon proxy logging set --record-refused off   <span class="c"># don't store out-of-scope requests (they are refused either way)</span>
+oxytalon proxy logging set --capture-limit 20971520</pre>
+<p>Static assets are recognised by extension (images, fonts, media, CSS by default; not JS or source maps, which JS Miner reads) or by response content type. <code>--hide-refused</code> makes clients hide out-of-scope flows in History by default. These settings apply to proxied traffic only; the tools' own flows are always recorded. <code>show</code> counts what was not recorded since the daemon started. While recording is paused the desktop's top bar says so in amber.</p>
+<p>The proxy also strips <code>Proxy-Connection</code> and <code>Proxy-Authorization</code> from requests addressed to it in forward mode (noted as <code>proxy stripped</code>), and forwards any held intercept messages before the last listener stops.</p>
+
+<h2 id="response-mods">25.5 Response modification</h2>
+<p>Toggles that change HTML responses on their way to the browser, to make client-side controls easy to get past. Each can be narrowed by a flow-query filter.</p>
+<table>
+<tr><th>Toggle</th><th>What it does</th></tr>
+<tr><td><code>unhide-hidden</code></td><td>hidden inputs become visible text inputs, outlined in red</td></tr>
+<tr><td><code>enable-disabled</code></td><td>removes <code>disabled</code> from form controls</td></tr>
+<tr><td><code>remove-maxlength</code></td><td>removes <code>maxlength</code></td></tr>
+<tr><td><code>remove-validation</code></td><td>drops <code>onsubmit</code>, adds <code>novalidate</code>, removes <code>required</code>, <code>pattern</code>, <code>min</code>, <code>max</code>, <code>minlength</code></td></tr>
+<tr><td><code>remove-css</code></td><td>strips styles and stylesheet links</td></tr>
+<tr><td><code>remove-objects</code></td><td>strips <code>object</code>, <code>embed</code>, <code>applet</code></td></tr>
+<tr><td><code>remove-js</code> <span class="tag">risky</span></td><td>strips scripts, <code>on*</code> handlers and <code>javascript:</code> URLs (breaks most modern apps)</td></tr>
+<tr><td><code>remove-secure</code> <span class="tag">risky</span></td><td>drops <code>Secure</code> (and <code>SameSite=None</code>) from <code>Set-Cookie</code>; <code>__Secure-</code> and <code>__Host-</code> cookies are left alone</td></tr>
+</table>
+<pre>oxytalon proxy response-mods enable unhide-hidden --filter 'host:192.168.56.101'
+oxytalon proxy response-mods enable remove-js --yes     <span class="c"># risky toggles need confirming</span>
+oxytalon proxy response-mods list
+oxytalon proxy response-mods reset</pre>
+<p>Compressed pages are decoded first and sent without <code>Content-Encoding</code>; bytes a toggle does not change are copied exactly, and the response as received stays on the flow (<code>original_response</code>). There is deliberately no HTTPS-to-HTTP link rewriting.</p>
+
+<h2 id="connection">25.6 HTTP version and connections</h2>
+<p>For servers or clients that behave differently on HTTP/1.0 or without keep-alive:</p>
+<pre>oxytalon proxy connection set --http10-requests on     <span class="c"># to the server as HTTP/1.0, Connection: close</span>
+oxytalon proxy connection set --http10-responses on    <span class="c"># answer the client in HTTP/1.0</span>
+oxytalon proxy connection set --close-requests on --close-responses on
+oxytalon proxy connection reset</pre>
+<p>A chunked body going out as HTTP/1.0 is de-chunked and sent with <code>Content-Length</code>; one that cannot be stays HTTP/1.1 and is noted. HTTP/2 traffic, WebSocket upgrades and <code>CONNECT</code> are never changed.</p>
+
+<h2 id="presets">25.7 Match-and-replace presets and parameters</h2>
+<p>Six starter rules, added switched off unless you say so: <code>no-conditional-requests</code>, <code>mobile-user-agent</code>, <code>no-accept-encoding</code>, <code>x-forwarded-for-localhost</code>, <code>strip-csp</code>, <code>strip-hsts</code>.</p>
+<pre>oxytalon rules presets
+oxytalon rules preset strip-csp --enable
+<span class="c"># a header-line rule with an empty match adds the header when the message has none</span>
+oxytalon rules add --name debug --part header-line --match '' --replace 'X-Debug: 1'
+<span class="c"># parameters: match the decoded name or value of query and form parameters</span>
+oxytalon rules add --name guest --part param-value --regex --match '^guest$' --replace admin</pre>
+<p><code>param-name</code> and <code>param-value</code> apply to requests only: every query parameter and, for <code>application/x-www-form-urlencoded</code> bodies, every form parameter. The pattern sees the decoded text; a changed value is encoded again and <code>Content-Length</code> follows. A name replaced by nothing removes the parameter.</p>
+
+<h2 id="network">25.8 Network</h2>
+<p>How targets are reached: hostname overrides, upstream HTTP and SOCKS5 proxies, TLS pass-through (matched on the tunnel's destination or the ClientHello's server name) and client certificates. They are described with examples in <a href="proxy.html#network">§5.3</a>. None of them widens scope; in the desktop app they are in the Project view's <strong>Network</strong> section.</p>
+
+<h2 id="defaults">25.9 Defaults for new projects</h2>
+<p>Settings you want in every engagement can be saved once and copied into each new project by <code>oxytalon init</code>:</p>
+<pre>oxytalon proxy defaults save                          <span class="c"># all sections, or --section interception --section listeners …</span>
+oxytalon proxy defaults show
+oxytalon --project ~/engagements/next init            <span class="c"># gets them; --no-defaults to skip</span>
+oxytalon proxy defaults clear --section response_mods</pre>
+<p>Sections: <code>interception</code>, <code>match_replace</code>, <code>ws_match_replace</code>, <code>listeners</code>, <code>logging</code>, <code>response_mods</code>, <code>connection</code>. The file lives outside every project (<code>project-defaults.json</code> in the user's configuration directory on the daemon's machine, or <code>$OXYTALON_DEFAULTS</code>). Risky response toggles are saved off and a paused recording is saved as recording. A section a new project cannot use is skipped and reported, never fatal; changing the file later changes no existing project.</p>
+
+<h2 id="settings-desktop">25.10 Desktop and agents</h2>
+<p><strong>Proxy &gt; Settings</strong> has a section for each of the above: interception rules (also <strong>Rules…</strong> on the Intercept toolbar), edited messages in the queue, the CA certificate (export with key, import from files, regenerate with a second click), proxy listeners (edit as a draft, save, start and stop per row), history logging, response modification (risky rows in amber, confirmed on save), HTTP version and connections, and defaults for new projects. TLS pass-through and the other network settings are in the Project view's <strong>Network</strong> section.</p>
+<p>Agents can read every setting (<code>intercept_rules_list</code>, <code>ca_info</code>, <code>proxy_listeners_list</code>, <code>proxy_logging_show</code>, <code>response_mods_show</code>, <code>proxy_connection_show</code>, <code>project_defaults_show</code>, <code>network_settings</code>, <code>rule_presets_list</code>) and change interception rules with approval (<code>intercept_rules_set</code>); everything else here is for people only.</p>
+
+<div class="pager"><a href="logger.html">← Logger</a><a href="tools.html">Next: Transform tags &amp; Auth workbench →</a></div>
+</main>
+</div>
+</body>
+</html>

@@ -1086,7 +1086,7 @@ Every send goes through the scope-checked connector; an agent's sending run need
 
 ### Extensions (WebAssembly)
 
-Extensions are WebAssembly components (`oxytalon:extension` WIT interface) run in a sandbox with no WASI, no files and no network of their own. They can provide passive checks, payload generators, commands, traffic hooks, active scan rules and views, and get only the capabilities a person grants (`log`, `storage`, `http-send`, `probe`, `traffic`).
+Extensions are WebAssembly components (`oxytalon:extension` WIT interface) run in a sandbox with no WASI, no files and no network of their own. They can provide passive checks, payload generators, commands, traffic hooks, active scan rules and views (tool tabs, tabs on a flow or finding, settings panels), and add context actions, Decoder transforms, History columns and status-bar items to the existing views ([EXTENSION_UI.md](EXTENSION_UI.md)). They get only the capabilities a person grants (`log`, `storage`, `http-send`, `probe`, `traffic`).
 
 ```
 oxytalon modules loadable --allow-unsigned      # bundles are not signed yet
@@ -1096,7 +1096,7 @@ oxytalon ext run jwt decode --params '{"token":"eyJ..."}'
 oxytalon ext view jwt editor
 ```
 
-Limits are enforced by the host: fuel per call, memory, output sizes. A faulting extension stops alone, a traffic hook that is late or fails leaves the message unchanged, and every send goes through the connector and the agent policy. Each command is also an MCP tool. A Rust SDK and two examples (a JWT workbench and a payload library) are in `extensions/`; see [EXTENSION_SDK.md](EXTENSION_SDK.md) and [EXTENSION_UI.md](EXTENSION_UI.md).
+Limits are enforced by the host: fuel per call, memory, output sizes. A faulting extension stops alone, a traffic hook that is late or fails leaves the message unchanged, and every send goes through the connector and the agent policy. Each command is also an MCP tool. A Rust SDK and two examples (a JWT workbench and a payload library) are in `extensions/`; see [EXTENSION_SDK.md](EXTENSION_SDK.md). A TypeScript/JavaScript template is in `extensions/templates/typescript`.and [EXTENSION_UI.md](EXTENSION_UI.md).
 
 ## Desktop app
 

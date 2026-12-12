@@ -35,13 +35,23 @@
 <a href="findings.html#import">22. Imports &amp; GraphQL</a>
 <a href="organizer.html">23. Organizer</a>
 <a href="logger.html">24. Logger</a>
+<a href="settings.html">25. Proxy settings</a>
+<a href="tools.html">26. Transform tags</a>
+<a href="tools.html#auth">27. Auth workbench</a>
+<a href="smuggling.html">28. Request smuggling</a>
+<a href="intel.html">29. JS Miner</a>
+<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<div class="grp">Extend</div>
+<a href="extend.html">31. Modules</a>
+<a href="extend.html#workflows">32. Workflows</a>
+<a href="extend.html#extensions">33. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">25. MCP &amp; AI agents</a>
-<a href="agents.html#remote">26. Remote daemon</a>
+<a href="agents.html">34. MCP &amp; AI agents</a>
+<a href="agents.html#remote">35. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">27. CLI reference</a>
-<a href="reference.html#query">28. Query language</a>
-<a href="reference.html#limits">29. Limits &amp; gaps</a>
+<a href="reference.html">36. CLI reference</a>
+<a href="reference.html#query">37. Query language</a>
+<a href="reference.html#limits">38. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -78,7 +88,7 @@ curl --socks5-hostname 127.0.0.1:8080 http://192.168.56.101/mutillidae/
 oxytalon ca export --out ca.pem            <span class="c"># for HTTPS targets</span>
 curl -x http://127.0.0.1:8080 --cacert ca.pem https://www.example.test/
 oxytalon proxy stop</pre>
-<p>A client that trusts the exported CA accepts every certificate the proxy mints for it, so trust it only in a client or profile you use for testing. The proxy listens on loopback; for a daemon on another machine use <code>oxytalon --remote ... proxy forward</code> (<a href="agents.html#remote">chapter 26</a>).</p>
+<p>A client that trusts the exported CA accepts every certificate the proxy mints for it, so trust it only in a client or profile you use for testing. The proxy listens on loopback; for a daemon on another machine use <code>oxytalon --remote ... proxy forward</code> (<a href="agents.html#remote">chapter 35</a>).</p>
 
 <h3 id="network">5.3 Network settings</h3>
 <p>Network settings change how every tool reaches targets (proxy, replay, fuzzer, scanners, extensions), like Burp's <em>Network &rarr; Connections</em>. Only a person changes them, every change is audited, and none of them widens scope: every address is still checked against scope.</p>
@@ -100,7 +110,7 @@ oxytalon network upstream rm 2</pre>
 <pre>oxytalon network passthrough add '*.pinned-app.test:443' telemetry.vendor.test
 oxytalon network passthrough list
 oxytalon network passthrough rm telemetry.vendor.test</pre>
-<p>A rule is a host, <code>*.suffix</code> or <code>*</code>, optionally with <code>:port</code>, matched against the CONNECT (or SOCKS) destination. Pass-through does not open scope: the tunnel is refused at CONNECT when the destination is out of scope, and the relayed connection goes through the connector (and an upstream proxy, when a rule picks one).</p>
+<p>A rule is a host, <code>*.suffix</code> or <code>*</code>, optionally with <code>:port</code>, matched against the CONNECT (or SOCKS) destination, or, for clients that tunnel to a bare IP address, against the server name in the client's TLS ClientHello (SNI). The relay still connects to the tunnel's destination, so the name cannot redirect it. Pass-through does not open scope: the tunnel is refused at CONNECT when the destination is out of scope, and the relayed connection goes through the connector (and an upstream proxy, when a rule picks one).</p>
 <p><strong>Client TLS certificates</strong> are presented to targets that require them (mutual TLS). They are used by the proxy, replay, the fuzzer, the scanners and everything else that opens TLS to a target. Each certificate belongs to a destination pattern, and the most specific match wins: an exact host with a port over an exact host over a longer <code>*.suffix</code> over <code>*</code>.</p>
 <pre>oxytalon network certs add api.partner.test:443 --cert client.pem --key client.key
 oxytalon network certs add '*.partner.test' --cert bundle.pem          <span class="c"># chain and key in one file</span>
@@ -126,14 +136,17 @@ oxytalon network certs rm api.partner.test:443</pre>
 <h3>6.2 History in the desktop app</h3>
 <p>History (<kbd>Ctrl</kbd>+<kbd>1</kbd>) is a live, paged table: id, method, host, path, status, length, title, comment, time, duration, origin and HTTP version by default. Right-click the header to choose columns; besides those there are MIME type, extension, query parameter count, time to first byte, what sent it (<em>Sent by</em>), identity, test case, job, request type and length, the response's <code>Server</code> and <code>Location</code> headers, the cookies it sets, IP and TLS. The choice is remembered; <strong>Default columns</strong> goes back. Titles come from HTML responses and are kept for flows recorded from this version on. New flows show as they arrive only while the list is at its live end (the top when newest first, the bottom when oldest first). Scrolled elsewhere, the rows you are looking at stay put and a <strong>↑ N new</strong> button jumps to the new ones. The filter box (<kbd>Ctrl</kbd>+<kbd>F</kbd>) takes the query language below. Select a flow with <kbd>Up</kbd>/<kbd>Down</kbd> to see its detail:</p>
 <ul>
-<li><strong>Request | Response</strong>, each in <strong>Pretty</strong>, <strong>Raw</strong>, <strong>Hex</strong>, and for responses <strong>Render</strong> (an HTML preview).</li>
+<li><strong>Request | Response</strong>, each in <strong>Pretty</strong> (decoded, JSON re-indented), <strong>Raw</strong>, <strong>Hex</strong>, and for responses <strong>Render</strong>. Lay them out as columns, rows or tabs.</li>
+<li><strong>Render</strong> draws the page with a headless run of the managed browser's Chromium, at the pane's width. Nothing leaves by default: scripts are blocked and every load fails. <strong>Scripts</strong> lets inline scripts run; <strong>Load resources</strong> sends the page's loads through the project's proxy (scope applies, and they are recorded). <strong>Text</strong> is the plain view, used when no browser is found.</li>
+<li><strong>Find</strong> under each message (<kbd>Ctrl</kbd>+<kbd>F</kbd>): text or regex, case sensitive or not, ◀ ▶ through the hits, which stay on as you move through History. Searching across flows is the filter (<code>resp.body~~"…"</code>).</li>
+<li><strong>Inspector</strong> (right pane): request attributes, query, form, JSON and multipart parameters, cookies, headers, and the response's <code>Set-Cookie</code> cookies and headers, URL-decoded; click a value to copy it. Its first section lists the values the Highlighter extracted (<a href="intel.html#highlighter">chapter 30</a>).</li>
 <li><strong>Sent / Original</strong>: when a rule or an intercept edit changed the message, see both.</li>
 <li><strong>Decoded</strong>: the body with chunked framing and gzip/deflate/br/zstd undone. The stored bytes never change.</li>
 <li><strong>Copy text</strong>, <strong>Copy hex</strong>, <strong>→ Decoder</strong> on the selection.</li>
 <li><strong>Select several flows</strong> with <kbd>Ctrl</kbd>+click (<kbd>Cmd</kbd> on macOS) and <kbd>Shift</kbd>+click, or <kbd>Ctrl</kbd>+<kbd>A</kbd> for every loaded row; <kbd>Esc</kbd> clears. Right-click one of them for the bulk menu: send them all to Replay or Comparer, copy their URLs or copy them as curl, Python, PowerShell or raw (up to 50 at a time), and highlight or comment them in one go.</li>
 <li><strong>Header columns</strong>: in the header's right-click menu, add a header by name (<code>X-Powered-By</code> for the response, <code>req:Authorization</code> for the request; up to 8) to show its value as a column; ✕ removes one. The menu stays open while you tick columns or type a name; a click outside it or <kbd>Esc</kbd> closes it. <strong>Marked only</strong>, next to Hide out of scope, shows only flows with a highlight or a comment.</li>
 <li>Toolbar actions on the selected flow: <strong>Send to Replay</strong> (<kbd>Ctrl</kbd>+<kbd>R</kbd>), <strong>Fuzz</strong>, <strong>Active scan…</strong>, <strong>Access check…</strong>, and <strong>Diff A</strong> / <strong>Diff B</strong> to compare two flows.</li>
-<li>Right-click a row: send it to Replay, Sequencer or Comparer, start an active scan, make an OAST payload for it. <strong>Copy URL</strong>; <strong>Copy as curl command (bash)</strong> (the same method, URL, headers and body; <code>Content-Length</code> is left to curl, a body with NUL bytes is piped in with <code>printf</code>); <strong>Copy as</strong> Python <code>requests</code>, PowerShell 7 (<code>Invoke-WebRequest</code>), raw request or raw response; <strong>Save raw to file…</strong> writes the request, the response or both, as captured, to a file on your machine. <strong>Highlight</strong> colours the row (nine colours, or any colour with the picker) and <strong>Add comment…</strong> notes something on it. Both are stored in the project, so they survive a restart, other clients and agents see them, and the filter finds them: <code>highlight:red</code>, <code>comment~csrf</code>. <strong>Filter</strong> adds a clause to the filter: only this host (with its port), only this path, only both, or hide the host or the path. On a flow refused by scope, the menu says which layer refused it and offers <strong>New engagement with HOST added…</strong> and <strong>Show in Site map</strong>.</li>
+<li>Right-click a row: send it to Replay, the Fuzzer, Sequencer, Comparer or the Auth workbench, start an active scan, a smuggling scan or Param Miner, show it in JS Miner, make an OAST payload for it. <strong>Copy URL</strong>; <strong>Copy as curl command (bash)</strong> (the same method, URL, headers and body; <code>Content-Length</code> is left to curl, a body with NUL bytes is piped in with <code>printf</code>); <strong>Copy as</strong> Python <code>requests</code>, PowerShell 7 (<code>Invoke-WebRequest</code>), raw request or raw response; <strong>Save raw to file…</strong> writes the request, the response or both, as captured, to a file on your machine. <strong>Highlight</strong> colours the row (nine colours, or any colour with the picker) and <strong>Add comment…</strong> notes something on it. Both are stored in the project, so they survive a restart, other clients and agents see them, and the filter finds them: <code>highlight:red</code>, <code>comment~csrf</code>. <strong>Filter</strong> adds a clause to the filter: only this host (with its port), only this path, only both, or hide the host or the path. On a flow refused by scope, the menu says which layer refused it and offers <strong>New engagement with HOST added…</strong> and <strong>Show in Site map</strong>.</li>
 </ul>
 <figure>
 <img src="screenshots/history-marks.png" alt="History with extra columns, highlighted rows and the highlight menu" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
@@ -170,7 +183,7 @@ oxytalon diff 41 42                                 <span class="c"># responses 
 <p><code>flows show</code> never returns unbounded output, except with <code>--raw</code>, which writes the whole message as captured and nothing else. <code>oxytalon flows reindex</code> decodes the bodies of flows recorded by an older version so they can be searched decoded; it is resumable.</p>
 
 <h3 id="query">6.4 The query language</h3>
-<p>The same filter works in the desktop, the CLI, intercept and rule filters, and for agents. Full grammar in <a href="reference.html#query">chapter 28</a>.</p>
+<p>The same filter works in the desktop, the CLI, intercept and rule filters, and for agents. Full grammar in <a href="reference.html#query">chapter 37</a>.</p>
 <table>
 <tr><th>Field</th><th>Type</th><th>Operators</th></tr>
 <tr><td><code>id</code>, <code>port</code>, <code>status</code></td><td>integer</td><td><code>:</code> <code>=</code> <code>!=</code> <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code></td></tr>
@@ -233,7 +246,7 @@ oxytalon intercept forward 7 --raw resp.txt --decoded  <span class="c"># sent wi
 oxytalon intercept drop 7                              <span class="c"># the proxy answers the client with a 403</span>
 oxytalon intercept off                                 <span class="c"># forwards everything held, unchanged</span></pre>
 <p>Stopping the daemon also forwards everything held. Edited forwards are audited as <code>intercept.forward_edited</code> (with actor and flow id); plain forwards and drops as <code>intercept.forward</code> and <code>intercept.drop</code>.</p>
-<p><strong>Desktop.</strong> The Intercept view (<kbd>Ctrl</kbd>+<kbd>2</kbd>; <kbd>Ctrl</kbd>+<kbd>I</kbd> toggles intercept from anywhere) shows the queue and the held message in an exact-bytes editor: a paste keeps <code>CR</code>, <kbd>Enter</kbd> types <code>CR LF</code>. Keys: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> forwards (edited bytes if you changed them), <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> forwards unchanged, <kbd>Ctrl</kbd>+<kbd>D</kbd> drops, <kbd>Ctrl</kbd>+<kbd>R</kbd> sends the bytes in the editor to a new Replay session <em>while the request stays held</em>. The <strong>Decoded</strong> toggle edits a compressed body as text.</p>
+<p><strong>Desktop.</strong> The Proxy view (<kbd>Ctrl</kbd>+<kbd>2</kbd>, its Intercept tab; <kbd>Ctrl</kbd>+<kbd>I</kbd> toggles intercept from anywhere) shows the queue and the held message in an exact-bytes editor: a paste keeps <code>CR</code>, <kbd>Enter</kbd> types <code>CR LF</code>. Keys: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> forwards (edited bytes if you changed them), <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> forwards unchanged, <kbd>Ctrl</kbd>+<kbd>D</kbd> drops, <kbd>Ctrl</kbd>+<kbd>R</kbd> sends the bytes in the editor to a new Replay session <em>while the request stays held</em>. The <strong>Decoded</strong> toggle edits a compressed body as text.</p>
 <figure>
 <img src="screenshots/intercept-edit.png" alt="Editing a held request" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>Editing a held request before forwarding it.</figcaption>
@@ -241,6 +254,8 @@ oxytalon intercept off                                 <span class="c"># forward
 
 <p><strong>Lab use — authentication bypass in Mutillidae.</strong> Turn on <code>intercept on 'path~login.php AND method:POST'</code>, submit Mutillidae's login form with any user name, then in the held request change the <code>username</code> value to <code>admin' -- </code> (URL-encoded: <code>admin%27+--+</code>) and forward. On Metasploitable's Mutillidae the login query is built by string concatenation, so you are logged in as <code>admin</code> without the password. The flow keeps both the original and the sent request.</p>
 <p><strong>Lab use — tampering with hidden values.</strong> Hold the DVWA <em>SQL Injection</em> GET and change <code>id=1</code> to <code>id=1' OR '1'='1</code> to see every row, or hold a response with <code>--responses</code> and remove a <code>maxlength</code> attribute before the browser renders the form.</p>
+
+<p><strong>Which messages are held</strong> beyond the filter, whether intercept comes back on at start, and how edited messages are fixed up before they go out (<code>Content-Length</code>, the end of the head) are proxy settings: see <a href="settings.html#intercept-rules">§25.1</a>.</p>
 
 <h3>7.3 Match &amp; replace</h3>
 <p>Rules are stored in the project and apply, in order, to every proxied message of their direction (default: request).</p>
@@ -271,7 +286,9 @@ oxytalon rules rm 3</pre>
 <tr><td><code>header-line</code></td><td>Each <code>Name: value</code> line; replaced by nothing, the header is removed</td></tr>
 <tr><td><code>head</code></td><td>The whole head without its final empty line</td></tr>
 <tr><td><code>body</code></td><td>The body; if it is chunked or compressed, the decoded body</td></tr>
+<tr><td><code>param-name</code>, <code>param-value</code></td><td>Requests only: each query parameter and each form parameter of a urlencoded body, matched decoded and encoded again (<a href="settings.html#presets">§25.7</a>)</td></tr>
 </table>
+<p>An empty <code>--match</code> on a <code>header-line</code> rule adds the replacement as a header when the message has none of that name. <code>oxytalon rules presets</code> lists six starter rules and <code>oxytalon rules preset ID</code> adds one (<a href="settings.html#presets">§25.7</a>).</p>
 <ul>
 <li>Patterns are literal unless <code>--regex</code> (Rust <code>regex</code> syntax, linear time; <code>$1</code> and <code>${name}</code> in the replacement).</li>
 <li><code>--filter</code> takes a flow query, evaluated on the message in flight. <code>--disabled</code> adds a rule switched off.</li>

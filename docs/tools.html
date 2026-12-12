@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transform tags & Auth workbench — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler &amp; discovery</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<a href="organizer.html">23. Organizer</a>
+<a href="logger.html">24. Logger</a>
+<a href="settings.html">25. Proxy settings</a>
+<a class="active" href="tools.html">26. Transform tags</a>
+<a href="tools.html#auth">27. Auth workbench</a>
+<a href="smuggling.html">28. Request smuggling</a>
+<a href="intel.html">29. JS Miner</a>
+<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<div class="grp">Extend</div>
+<a href="extend.html">31. Modules</a>
+<a href="extend.html#workflows">32. Workflows</a>
+<a href="extend.html#extensions">33. Extensions</a>
+<div class="grp">Automate</div>
+<a href="agents.html">34. MCP &amp; AI agents</a>
+<a href="agents.html#remote">35. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">36. CLI reference</a>
+<a href="reference.html#query">37. Query language</a>
+<a href="reference.html#limits">38. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>26–27. Transform tags &amp; Auth workbench</h1>
+<p>Two manual-testing tools that work on the requests you write rather than on traffic you capture: <strong>transform tags</strong> encode payloads at send time, and the <strong>Auth workbench</strong> takes apart and forges the tokens and messages of JWT, OAuth&nbsp;2.0, OpenID Connect and SAML logins.</p>
+
+<h2 id="transform">26. Transform tags</h2>
+<p>Hackvertor-style tags written straight into a request. Each tag transforms the text it wraps; tags nest and run inside out, so layered encodings read in the order they are peeled off. The tags are expanded when the request is sent, so the editor keeps the readable form.</p>
+<pre>GET /dvwa/vulnerabilities/sqli/?id=&lt;@urlencode>1' OR '1'='1&lt;/@urlencode>&amp;Submit=Submit HTTP/1.1
+Host: 192.168.56.101
+
+POST /api HTTP/1.1
+Host: shop.test
+Content-Length: 0
+
+data=&lt;@urlencode>&lt;@base64>{"user":"&lt;@d_hex>61646d696e&lt;/@d_hex>","n":"&lt;@random_num(6)/>"}&lt;/@base64>&lt;/@urlencode></pre>
+<p><code>Content-Length</code> follows the expanded body. A full syntax and tag table is in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/TRANSFORM.md"><code>docs/TRANSFORM.md</code></a>.</p>
+
+<h3>26.1 The tags</h3>
+<table>
+<tr><th>Category</th><th>Examples</th></tr>
+<tr><td>encode (16)</td><td><code>base64</code>, <code>base64url</code>, <code>urlencode</code>, <code>urlencode_plus</code>, <code>urlencode_all</code>, <code>urlencode_unicode</code>, <code>hex(sep)</code>, <code>hex_escape</code>, <code>octal_escape</code>, <code>unicode_escape</code>, <code>js_string</code>, <code>html_entities</code>, <code>html_hex_entities</code>, <code>html_dec_entities</code>, <code>css_escape</code>, <code>binary(sep)</code></td></tr>
+<tr><td>decode (11)</td><td><code>d_base64</code>, <code>d_base64url</code>, <code>d_url</code>, <code>d_url_plus</code>, <code>d_hex</code>, <code>d_js</code>, <code>d_octal_escape</code>, <code>d_html</code>, <code>d_css_escape</code>, <code>d_binary</code>, <code>auto_decode(max_steps)</code></td></tr>
+<tr><td>convert (11)</td><td><code>uppercase</code>, <code>lowercase</code>, <code>random_case</code>, <code>reverse</code>, <code>length</code>, <code>dec2hex</code>, <code>hex2dec</code>, <code>to_charcodes</code>, <code>from_charcodes</code>, <code>fromcharcode</code>, <code>sql_char(dialect)</code></td></tr>
+<tr><td>string (5)</td><td><code>repeat(n)</code>, <code>substring(start,end)</code>, <code>replace(find,with)</code>, <code>regex_replace(pattern,with)</code>, <code>trim</code></td></tr>
+<tr><td>hash (6)</td><td><code>sha224</code>, <code>sha256</code>, <code>sha384</code>, <code>sha512</code>, <code>hmac_sha256(key)</code>, <code>hmac_sha512(key)</code> (no MD5 or SHA-1)</td></tr>
+<tr><td>compress (4)</td><td><code>gzip</code>, <code>d_gzip</code>, <code>deflate</code>, <code>d_deflate</code></td></tr>
+<tr><td>generate (10)</td><td><code>random_num(n)</code>, <code>random_alpha(n)</code>, <code>random_alnum(n)</code>, <code>random_hex(n)</code>, <code>random_from(chars,n)</code>, <code>uuid</code>, <code>timestamp</code>, <code>timestamp_ms</code>, <code>date(format)</code>, <code>range(from,to,sep)</code> (seeded, not for secrets)</td></tr>
+<tr><td>variables (4)</td><td><code>&lt;@set(name)&gt;…&lt;/@set&gt;</code>, <code>let(name)</code>, <code>&lt;@get(name)/&gt;</code>; <code>&lt;@raw&gt;…&lt;/@raw&gt;</code> keeps text literal</td></tr>
+</table>
+<pre>oxytalon transform tags                      <span class="c"># all 67, by category; or: transform tags base64, --category hash</span>
+oxytalon transform expand '&lt;@urlencode&gt;&lt;@base64&gt;admin:&lt;@d_hex&gt;3132&lt;/@d_hex&gt;&lt;/@base64&gt;&lt;/@urlencode&gt;'
+<span class="c"># → YWRtaW46MTI%3D</span>
+oxytalon transform expand --request --in req.txt --var user=admin --seed 7   <span class="c"># a whole request, as a send expands it</span>
+oxytalon transform expand --check --in req.txt                               <span class="c"># parse only; an error names its byte</span></pre>
+
+<h3>26.2 Sending with tags</h3>
+<p>Expansion is opt-in per send:</p>
+<pre>oxytalon replay send 3 --transform
+oxytalon fuzz start --from-flow 42 --payloads 'list:1,2,3' --transform     <span class="c"># payloads go in first: &lt;@base64&gt;§x§&lt;/@base64&gt; encodes each one</span>
+oxytalon race --from-flow 42 --count 20 --transform                       <span class="c"># each copy expanded on its own</span></pre>
+<ul>
+<li>Tags are expanded before a session profile prepares the request and before scope is checked, so scope is judged on what actually goes out.</li>
+<li>The flow keeps the request as you wrote it (<code>original_request</code>) and a hook note <code>transform expanded</code>; History shows both.</li>
+<li>A tag error sends nothing and names the byte where it is. In the Fuzzer, a payload that breaks the tags gives a result with the error and is not sent.</li>
+</ul>
+<p><strong>Desktop.</strong> The <strong>Transform</strong> view previews the expansion as you type (text or a raw request, with variables and a seed); a tag error has <strong>Go to</strong>. The tag list on the right wraps the selection in the tag you click. Replay's and the Fuzzer's request editors have a <strong>Tags ▾</strong> menu, and the send controls have <strong>expand tags</strong> switches.</p>
+<img src="screenshots/desktop/transform.png" alt="The Transform view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<p><strong>Agents.</strong> <code>transform_tags_list</code> and <code>transform_expand</code> (read-only), and <code>transform: true</code> on <code>replay_send</code>, <code>fuzz_start</code> and <code>race_start</code>. The <code>transform</code> module (on by default) switches all of it off for a project.</p>
+
+<h2 id="auth">27. Auth workbench</h2>
+<p>Token and login-flow analysis for JWT, OAuth&nbsp;2.0, OIDC, PKCE and SAML. Everything here is computed locally and sends nothing, except the <code>redirect_uri</code> scan (§27.5), which is a job like any other. Findings from that scan have source <code>auth</code>. The module <code>auth</code> is on by default.</p>
+
+<h3>27.1 JWT</h3>
+<pre>oxytalon auth token inspect "$TOKEN"                                  <span class="c"># header, claims review (exp, nbf, aud…), the attacks that apply</span>
+oxytalon auth token inspect "$TOKEN" --verify-key 'secret'             <span class="c"># HS*: the HMAC secret</span>
+oxytalon auth token inspect "$TOKEN" --verify-key @server-public.pem   <span class="c"># RS*, PS*: the public key</span>
+
+oxytalon auth token mint alg-none --token "$TOKEN" --claims-override '{"sub":"admin"}'
+oxytalon auth token mint strip --token "$TOKEN"                       <span class="c"># empty signature</span>
+oxytalon auth token mint confusion --token "$TOKEN" --key-pem server-public.pem   <span class="c"># RS→HS with the public key as HMAC secret</span>
+oxytalon auth token mint sign --token "$TOKEN" --secret 'cracked' --claims-override '{"role":"admin"}'</pre>
+<p><code>--none-case upper|title|mixed</code> varies the casing of <code>alg: none</code>. Mint a token here, then send it with Replay or put it in a session profile. ES256 and EdDSA tokens are shown but not yet verified or signed.</p>
+
+<h3>27.2 OAuth 2.0 and OpenID Connect</h3>
+<p>Give whichever legs of a login you captured; the flow is classified (authorization code, implicit, hybrid, client credentials, password…) and checked.</p>
+<pre>oxytalon auth oauth \
+  --authorize 'https://idp.test/authorize?response_type=code&amp;client_id=web&amp;redirect_uri=https://app.test/cb&amp;state=x' \
+  --redirect 'https://app.test/cb?code=abc&amp;state=x' \
+  --token-request 'grant_type=authorization_code&amp;code=abc' \
+  --id-token "$ID_TOKEN" --nonce n123</pre>
+<p>The checks: missing or weak <code>state</code>, a returned state that does not match, implicit or hybrid flows, no PKCE or PKCE <code>plain</code>, OIDC without <code>nonce</code>, a non-HTTPS <code>redirect_uri</code>, tokens in the URL, the password grant, a code exchanged without a verifier, and the <code>id_token</code> itself (<code>alg: none</code>, HMAC-signed, missing <code>iss</code>/<code>aud</code>/<code>exp</code>, expired, nonce mismatch).</p>
+<pre>oxytalon auth pkce "$VERIFIER" --challenge "$CHALLENGE"     <span class="c"># compute plain and S256, check the challenge</span></pre>
+
+<h3>27.3 SAML</h3>
+<pre>oxytalon auth saml inspect @SAMLResponse.txt           <span class="c"># POST (base64) or Redirect (deflate) binding</span>
+oxytalon auth saml verify @SAMLResponse.txt --cert idp.pem
+oxytalon auth saml replay @SAMLResponse.txt            <span class="c"># XML Signature Wrapping templates</span></pre>
+<ul>
+<li><strong>inspect</strong> lists issuer, subject, conditions, audiences and signatures, and flags unsigned messages or assertions, XSW surface, duplicate IDs, whole-document references, missing enveloped transforms, RSA-SHA1 or SHA-1 digests, inclusive c14n, and missing conditions or audience.</li>
+<li><strong>verify</strong> checks every XML signature for real: exclusive XML canonicalisation, reference digests and the RSA signature. Without <code>--cert</code> it uses the certificate in each signature, which proves only that <em>some</em> key signed it.</li>
+<li><strong>replay</strong> builds three wrapping variants that keep the signed assertion byte for byte and add a forged one, in both bindings, for you to send to an in-scope service provider with Replay.</li>
+</ul>
+
+<h3>27.4 <code>redirect_uri</code> candidates</h3>
+<pre>oxytalon auth redirect https://app.test/cb attacker.test</pre>
+<p>Loose-matching bypass candidates for a registered redirect URI: a different host, suffix and subdomain confusion, <code>userinfo@</code>, backslashes, encoded slashes, scheme-relative and downgraded schemes, path tricks, an appended open redirect, loopback. <code>attacker.test</code> is only a marker; this sends nothing.</p>
+
+<h3 id="redirect-scan">27.5 The <code>redirect_uri</code> scan</h3>
+<pre>oxytalon auth redirect-scan 'https://idp.test/authorize?response_type=code&amp;client_id=web&amp;redirect_uri=https://app.test/cb' attacker.test --dry-run
+oxytalon auth redirect-scan '…same URL…' attacker.test --rate 5</pre>
+<p>An <code>oauth_redirect</code> job sends each candidate to the authorization endpoint through the scope-checked connector and reads the answer: a redirect to the candidate's host means the server honoured it (account takeover through a stolen code or token), and that becomes a finding (<code>auth/redirect-uri/…</code>, CWE-601). Redirects are never followed, so nothing reaches the marker host. Use a logged-in session profile (<code>--session-profile</code>) when the authorization server needs one. For agents it is one approval whose cost is the number of candidates.</p>
+
+<h3>27.6 Desktop and agents</h3>
+<p>The <strong>Auth</strong> view has five panels: JWT (inspect, verify, mint), OAuth / OIDC, PKCE, SAML (inspect, verify, replay templates) and Redirect URI (candidates, then Preview and Scan). <strong>Send to Auth workbench</strong> on History rows and Site map nodes fills in the request's URL. Agents have the same as read-only tools (<code>auth_inspect_token</code>, <code>auth_mint_token</code>, <code>auth_analyze_oauth</code>, <code>auth_check_pkce</code>, <code>auth_inspect_saml</code>, <code>auth_verify_saml</code>, <code>auth_saml_replay</code>, <code>auth_redirect_mutations</code>) and <code>oauth_redirect_start</code> for the scan.</p>
+<div class="note">Metasploitable&nbsp;2 has no OAuth or SAML login. Practise on any lab identity provider you run yourself (Keycloak in a container works well) after adding it to the engagement's scope, or paste tokens from a test you are authorised to do.</div>
+
+<div class="pager"><a href="settings.html">← Proxy settings</a><a href="smuggling.html">Next: Request smuggling →</a></div>
+</main>
+</div>
+</body>
+</html>

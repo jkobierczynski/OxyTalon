@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Request smuggling — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler &amp; discovery</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<a href="organizer.html">23. Organizer</a>
+<a href="logger.html">24. Logger</a>
+<a href="settings.html">25. Proxy settings</a>
+<a href="tools.html">26. Transform tags</a>
+<a href="tools.html#auth">27. Auth workbench</a>
+<a class="active" href="smuggling.html">28. Request smuggling</a>
+<a href="intel.html">29. JS Miner</a>
+<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<div class="grp">Extend</div>
+<a href="extend.html">31. Modules</a>
+<a href="extend.html#workflows">32. Workflows</a>
+<a href="extend.html#extensions">33. Extensions</a>
+<div class="grp">Automate</div>
+<a href="agents.html">34. MCP &amp; AI agents</a>
+<a href="agents.html#remote">35. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">36. CLI reference</a>
+<a href="reference.html#query">37. Query language</a>
+<a href="reference.html#limits">38. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>28. Request smuggling</h1>
+<p>HTTP request smuggling (desync) happens when two servers on a request's path, or one server and its own connection handling, disagree about where a request ends. The rest of the bytes become the start of the next request on the connection. OxyTalon detects it with timing and differential probes, re-checks every positive before reporting it, and keeps the proof request with the finding. The module is <code>smuggler</code>; it is intrusive and off by default:</p>
+<pre>oxytalon modules enable smuggler</pre>
+
+<h2 id="techniques">28.1 Techniques</h2>
+<table>
+<tr><th>Id</th><th>What disagrees</th><th>Signal</th></tr>
+<tr><td><code>cl.te</code></td><td>front-end uses <code>Content-Length</code>, back-end <code>Transfer-Encoding: chunked</code></td><td>timing + differential</td></tr>
+<tr><td><code>te.cl</code></td><td>front-end uses chunked, back-end <code>Content-Length</code></td><td>timing + differential</td></tr>
+<tr><td><code>te.te/…</code> (16)</td><td>both honour chunked, but one is fooled by an obfuscated header: <code>space-before-colon</code>, <code>tab-before-value</code>, <code>leading-space-fold</code>, <code>vertical-tab</code>, <code>duplicate-header</code>, <code>quoted-value</code>, <code>bad-name-suffix</code>, <code>underscore-name</code>, <code>form-feed-before-value</code>, <code>cr-before-value</code>, <code>cr-after-name</code>, <code>fold-after-name</code>, <code>reversed-duplicate</code>, <code>comma-chunked-identity</code>, <code>comma-identity-chunked</code>, <code>null-in-value</code></td><td>timing + differential</td></tr>
+<tr><td><code>cl.0</code></td><td>the back-end ignores <code>Content-Length</code> (a bodiless endpoint)</td><td>differential</td></tr>
+<tr><td><code>0.cl</code></td><td>the front-end drops the body, the back-end waits for it</td><td>timing + differential</td></tr>
+<tr><td><code>client-desync</code></td><td>one server reads a body it should not have as the next request</td><td>differential</td></tr>
+<tr><td><code>conn-state</code></td><td>the first request on a connection decides how later ones are routed or checked</td><td>differential</td></tr>
+<tr><td><code>h2.cl</code>, <code>h2.te</code>, <code>h2.crlf</code></td><td>HTTP/2 downgrade: a lying <code>content-length</code>, a forbidden <code>transfer-encoding</code>, or CRLF in a header value, forwarded to an HTTP/1.1 back-end</td><td>timing + differential</td></tr>
+</table>
+<p>All findings are CWE-444. The HTTP/2 techniques are sent on a hand-written HTTP/2 layer (HPACK literals), because a normal HTTP/2 client refuses to send malformed headers; they are tried on HTTP/2 flows (HTTPS with ALPN <code>h2</code>, or cleartext h2c), the others on HTTP/1.x flows.</p>
+
+<h2 id="how">28.2 How a scan decides</h2>
+<ol>
+<li>A clean <strong>baseline</strong> request on its own connection.</li>
+<li>A <strong>timing probe</strong>: a request shaped so that a vulnerable pair of servers waits for bytes that never come. It stalls only the scanner's own connection. A hang, or a response much slower than the baseline, is a first signal.</li>
+<li><strong>Differential rounds</strong>: an attack request that smuggles a harmless prefix, followed on the same connection by the scanner's own ordinary request. If that follow-up is answered differently from the baseline (compared with dynamic values masked), the prefix was taken as part of the next request.</li>
+<li>Each positive is <strong>re-checked</strong> (<code>--verify-rounds</code>, default 2). All rounds reproduce: High, confirmed. Some: Medium. Timing alone: Low.</li>
+</ol>
+<div class="note">The scan never relies on poisoning someone else's request and never smuggles a state-changing request: the smuggled prefix is a benign <code>GET</code> read back on the scanner's own connection. Even so, desync tests can disturb a shared front-end; run them at a low rate and only where you are allowed to.</div>
+
+<h2 id="run">28.3 Run a scan</h2>
+<pre>oxytalon smuggle techniques
+oxytalon smuggle scan --from-flow 42 --dry-run                      <span class="c"># the plan and request estimate; nothing sent</span>
+oxytalon smuggle scan --from-flow 42 --rate 2
+oxytalon smuggle scan --subtree shop.test/api --technique cl.te --technique te.cl
+oxytalon smuggle scan --target https://shop.test --raw req.txt --http-version 2
+oxytalon smuggle status 9
+oxytalon smuggle results 9
+oxytalon smuggle cancel 9</pre>
+<table>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>--technique</code></td><td>all</td><td>technique ids (repeat)</td></tr>
+<tr><td><code>--rate</code></td><td>5/s</td><td>requests per second</td></tr>
+<tr><td><code>--max-requests</code>, <code>--per-endpoint</code></td><td>1000, 300</td><td>caps (at most 5000)</td></tr>
+<tr><td><code>--timing-timeout</code>, <code>--diff-timeout</code></td><td></td><td>read timeouts (ms) for the two kinds of probe</td></tr>
+<tr><td><code>--verify-rounds</code></td><td>2</td><td>how often a positive must reproduce</td></tr>
+<tr><td><code>--max-duration</code></td><td>none</td><td>stop after this long (ms)</td></tr>
+</table>
+<p>Every probe is stored as a flow (component <code>smuggle</code>, test = the probe) so you can replay it. A finding (source <code>smuggle</code>, check <code>smuggle/&lt;technique&gt;</code>) carries the proof request bytes as its payload.</p>
+
+<h2 id="smuggle-desktop">28.4 Desktop and agents</h2>
+<p><strong>Smuggle scan…</strong> on History flows and Site map nodes opens a dialog with the target, a checkbox per technique and the limits, with Preview and Start; the <strong>Smuggler</strong> view lists the techniques and takes a raw request. The job shows in the Fuzzer's job list, findings in Findings. Agents use <code>smuggle_techniques_list</code> and <code>smuggle_scan_start</code>, one approval whose cost is the planned probes.</p>
+
+<h2 id="smuggle-lab">28.5 Lab walkthrough</h2>
+<p>Metasploitable&nbsp;2 is one Apache server with no front-end in front of it, so a scan of it should come back clean, which is the expected result: run <code>oxytalon smuggle scan --subtree 192.168.56.101/dvwa --rate 2</code> and check that no finding appears and the probes are in History. To see positives, put a deliberately mismatched front-end/back-end pair in your lab (for example an old HAProxy or a hand-written proxy in front of a server that prefers chunked), add it to the engagement and scan it.</p>
+
+<div class="pager"><a href="tools.html">← Transform &amp; Auth</a><a href="intel.html">Next: JS Miner &amp; Highlighter →</a></div>
+</main>
+</div>
+</body>
+</html>

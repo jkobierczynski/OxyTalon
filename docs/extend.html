@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Modules, workflows & extensions — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler &amp; discovery</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<a href="organizer.html">23. Organizer</a>
+<a href="logger.html">24. Logger</a>
+<a href="settings.html">25. Proxy settings</a>
+<a href="tools.html">26. Transform tags</a>
+<a href="tools.html#auth">27. Auth workbench</a>
+<a href="smuggling.html">28. Request smuggling</a>
+<a href="intel.html">29. JS Miner</a>
+<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<div class="grp">Extend</div>
+<a class="active" href="extend.html">31. Modules</a>
+<a href="extend.html#workflows">32. Workflows</a>
+<a href="extend.html#extensions">33. Extensions</a>
+<div class="grp">Automate</div>
+<a href="agents.html">34. MCP &amp; AI agents</a>
+<a href="agents.html#remote">35. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">36. CLI reference</a>
+<a href="reference.html#query">37. Query language</a>
+<a href="reference.html#limits">38. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>31–33. Modules, workflows &amp; extensions</h1>
+<p>How to shape OxyTalon for an engagement: switch features on and off per project, write small checks and tools as JSON workflows, and load sandboxed WebAssembly extensions. All three go through the same scope check, agent policy and audit log as everything else.</p>
+
+<h2 id="modules">31. Modules</h2>
+<p>Every feature that has a tab or a context action belongs to a module. <strong>Core</strong> modules are always on (proxy and History, Replay, Agents, Findings, Fuzzer, Decoder, Sessions, Organizer, Workflows, Logger). <strong>Built-in</strong> modules can be switched per project; the intrusive or noisy ones start off:</p>
+<table>
+<tr><th>Module</th><th>Id</th><th>New projects</th></tr>
+<tr><td>Passive scanner</td><td><code>scanner.passive</code></td><td>on</td></tr>
+<tr><td>Highlighter &amp; Extractor</td><td><code>highlighter</code></td><td>on</td></tr>
+<tr><td>JS Miner</td><td><code>jsminer</code></td><td>on</td></tr>
+<tr><td>Templates</td><td><code>checks</code></td><td>on</td></tr>
+<tr><td>Crawler</td><td><code>crawl</code></td><td>on</td></tr>
+<tr><td>Auth workbench</td><td><code>auth</code></td><td>on</td></tr>
+<tr><td>Sequencer</td><td><code>sequencer</code></td><td>on</td></tr>
+<tr><td>Comparer</td><td><code>compare</code></td><td>on</td></tr>
+<tr><td>Importers</td><td><code>import</code></td><td>on</td></tr>
+<tr><td>Managed browser</td><td><code>browser</code></td><td>on</td></tr>
+<tr><td>Transform tags</td><td><code>transform</code></td><td>on</td></tr>
+<tr><td>Active scanner</td><td><code>scanner.active</code></td><td><strong>off</strong></td></tr>
+<tr><td>Collaborator (OAST)</td><td><code>oast</code></td><td><strong>off</strong></td></tr>
+<tr><td>Discovery</td><td><code>discover</code></td><td><strong>off</strong></td></tr>
+<tr><td>Attack surface (Param Miner; requires Discovery)</td><td><code>attack-surface</code></td><td><strong>off</strong></td></tr>
+<tr><td>Request smuggling</td><td><code>smuggler</code></td><td><strong>off</strong></td></tr>
+</table>
+<pre>oxytalon modules list
+oxytalon modules enable scanner.active           <span class="c"># enabling attack-surface enables discover with it</span>
+oxytalon modules disable jsminer                 <span class="c"># its data is kept</span>
+oxytalon init --all-modules                      <span class="c"># or: init --enable oast --disable auth</span>
+oxytalon modules loadable --deny smuggler        <span class="c"># people only: never load it in this project</span></pre>
+<p>A call into an off module is refused with a message naming the module and the command that turns it on. Turning a module off does not delete its data or findings, and does not cancel a job that is already running. Agents switch modules with approval (<code>module_set</code>); the loadable list is for people only. In the desktop app the Project view has a <strong>Modules</strong> grid, and the tab bar shows only the views of modules that are on.</p>
+
+<h2 id="workflows">32. Workflows</h2>
+<p>A workflow is a small program written as JSON steps: extract a value, decode or transform it, branch, send a request, raise a finding. It is the quickest way to turn a manual check into something repeatable, without writing Rust.</p>
+<pre>{
+  "name": "jwt-none",
+  "description": "Replay the request with an unsigned JWT",
+  "max_sends": 1,
+  "steps": [
+    {"op": "extract", "from": "request", "header": "authorization",
+     "regex": "Bearer [^.]+\\.([^.]+)\\.", "into": "claims"},
+    {"op": "branch", "when": {"var": "claims", "exists": false}, "then": "end"},
+    {"op": "set", "var": "forged", "value": "eyJhbGciOiJub25lIn0.{{claims}}."},
+    {"op": "replace", "input": "{{request}}", "regex": "Bearer \\S+",
+     "with": "Bearer {{forged}}", "into": "attack"},
+    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"op": "finding", "if": {"var": "reply.status", "equals": "200"},
+     "check": "accepted", "title": "Unsigned JWT accepted at {{request.path}}",
+     "severity": "high", "evidence": "{{forged}}"},
+    {"id": "end", "op": "stop"}
+  ]
+}</pre>
+<pre>oxytalon workflow check jwt-none.json
+oxytalon workflow save jwt-none.json
+oxytalon workflow run jwt-none --flow 42
+oxytalon workflow run --file probe.json --url https://shop.test --var id=7
+oxytalon workflow hooks add secrets-in-js --filter 'content_type~javascript'   <span class="c"># run on every scanned flow</span>
+oxytalon fuzz start --from-flow 42 --payloads file:ids.txt --payload-workflow sign-payload</pre>
+<ul>
+<li><strong>On demand</strong>, on a flow (its request, response and target) or a URL. Every send goes through the scope-checked connector and is recorded with component <code>workflow</code>; findings have source <code>workflow</code>. <code>max_sends</code> caps a run and is its cost for an agent.</li>
+<li><strong>As passive hooks</strong>: workflows that never send run on every flow the passive scanner scans, with an optional filter (people only).</li>
+<li><strong>As payload processors</strong> in the Fuzzer: each payload goes through the workflow before it is placed.</li>
+<li>A <code>command</code> step runs an extension's command (§33).</li>
+</ul>
+<p>The steps, conditions and templates are documented in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/WORKFLOWS.md"><code>docs/WORKFLOWS.md</code></a>. The desktop <strong>Workflows</strong> view has the list, a JSON editor with step templates and an outline, Check, Save, Run and the hooks.</p>
+<img src="screenshots/desktop/workflows.png" alt="The Workflows view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+
+<h2 id="extensions">33. Extensions</h2>
+<p>Extensions are WebAssembly components run in a sandbox with no files, no network and no system access of their own. They get only the capabilities a person grants: <code>log</code>, <code>storage</code> (a key-value store in the project), <code>http-send</code> (send through the connector, only inside a command of risk <code>send</code>), <code>probe</code> (for active rules) and <code>traffic</code> (to hook proxied messages). Fuel, memory and output are limited per call; a faulting extension stops alone.</p>
+<table>
+<tr><th>An extension can provide</th><th>Where it shows</th></tr>
+<tr><td>passive checks</td><td>findings on every scanned flow (check <code>ext:&lt;id&gt;</code>)</td></tr>
+<tr><td>payload generators</td><td>the Fuzzer's payload sources</td></tr>
+<tr><td>commands (risk read, change or send)</td><td><code>oxytalon ext run</code>, workflows, one MCP tool each</td></tr>
+<tr><td>traffic hooks</td><td>a proxy stage after match-and-replace; fails open if late or broken</td></tr>
+<tr><td>active rules</td><td>the active scanner's policy as <code>ext:&lt;id&gt;/&lt;rule&gt;</code></td></tr>
+<tr><td>views</td><td>tool tabs, tabs on a flow or a finding, settings panels</td></tr>
+<tr><td>context actions, Decoder transforms, History columns, status items</td><td>right-click menus, the Decoder's <strong>Transform ▾</strong>, History's column menu, the status bar</td></tr>
+</table>
+<pre>oxytalon modules loadable --allow-unsigned       <span class="c"># bundles are not signed yet</span>
+oxytalon ext install ./extensions/dist/jwt --grant
+oxytalon ext list
+oxytalon ext run jwt decode --params '{"token":"eyJ..."}'
+oxytalon ext view jwt editor
+oxytalon ext grant payloads storage &amp;&amp; oxytalon ext enable payloads
+oxytalon ext log jwt
+oxytalon ext rm payloads --purge</pre>
+<p>Installing, granting and removing are for people only; agents can load and unload (<code>extension_set</code>) and run commands under the policy. Two examples ship in <code>extensions/</code>: a JWT workbench (commands and views) and a payload library (generator, storage, status item). Build them with <code>extensions/scripts/build.sh</code>. Writing your own takes the Rust SDK (<a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/EXTENSION_SDK.md"><code>docs/EXTENSION_SDK.md</code></a>) or the TypeScript template; the UI vocabulary is in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/EXTENSION_UI.md"><code>docs/EXTENSION_UI.md</code></a>. The desktop's Project view has an <strong>Extensions</strong> section to install, grant, switch, read logs and run commands.</p>
+<img src="screenshots/desktop/jwt-workbench.png" alt="The JWT workbench extension" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+
+<div class="pager"><a href="intel.html">← JS Miner &amp; Highlighter</a><a href="agents.html">Next: MCP &amp; agents →</a></div>
+</main>
+</div>
+</body>
+</html>
