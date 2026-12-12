@@ -751,6 +751,8 @@ pub enum Reply {
     ProxyLogging(Box<pb::ProxyLogging>),
     /// Response modification settings (read or just saved).
     ResponseMods(pb::ResponseMods),
+    /// HTTP version and connection settings (read or just saved).
+    ProxyConnection(pb::ProxyConnection),
     /// The user's defaults for new projects (read, saved or cleared).
     ProjectDefaults(pb::ProjectDefaults),
     /// The Highlighter's rules (read or just saved).
@@ -1128,6 +1130,25 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::ResponseMods(r))
+        });
+    }
+
+    /// The HTTP version and connection switches.
+    pub fn proxy_connection(&self) {
+        self.call("GetProxyConnection", |mut c| async move {
+            let r = c
+                .get_proxy_connection(pb::GetProxyConnectionRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::ProxyConnection(r))
+        });
+    }
+
+    /// Replace the HTTP version and connection switches.
+    pub fn set_proxy_connection(&self, s: pb::ProxyConnectionSettings) {
+        self.call("SetProxyConnection", move |mut c| async move {
+            let r = c.set_proxy_connection(s).await?.into_inner();
+            Ok(Reply::ProxyConnection(r))
         });
     }
 

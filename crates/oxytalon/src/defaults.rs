@@ -20,7 +20,8 @@ pub(crate) enum DefaultsCmd {
     /// Save this project's settings as the defaults for new projects.
     Save {
         /// Only this section (repeat): interception, match_replace,
-        /// ws_match_replace, listeners, logging, response_mods. Default: all.
+        /// ws_match_replace, listeners, logging, response_mods, connection.
+        /// Default: all.
         #[arg(long = "section", value_name = "SECTION")]
         sections: Vec<String>,
     },

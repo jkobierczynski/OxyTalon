@@ -1252,6 +1252,8 @@ impl Engine {
             Arc::new(crate::response_mods::ResponseModStage(Arc::downgrade(self))),
             Arc::new(crate::ext_hooks::ExtHookStage(Arc::downgrade(self))),
             Arc::new(InterceptStage(Arc::downgrade(self))),
+            // Last, so the queue shows the message as the client sent it.
+            Arc::new(crate::connection::ConnectionStage(Arc::downgrade(self))),
         ])
     }
 

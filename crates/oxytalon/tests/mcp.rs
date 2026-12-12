@@ -489,6 +489,11 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(rm["is_default"], true, "{rm}");
         assert!(rm["mods"].as_array().unwrap().iter().all(|m| m["enabled"] == false), "{rm}");
         assert!(rm["mods"].as_array().unwrap().iter().any(|m| m["id"] == "remove-js" && m["risky"] == true), "{rm}");
+        // HTTP version and connection forcing: read-only, everything off.
+        assert_eq!(ann("proxy_connection_show")["readOnlyHint"], true);
+        let pc = m.ok("proxy_connection_show", json!({}));
+        assert_eq!(pc["is_default"], true, "{pc}");
+        assert_eq!(pc["http10_requests"], false, "{pc}");
         // Defaults for new projects: read-only.
         assert_eq!(ann("project_defaults_show")["readOnlyHint"], true);
         let pd = m.ok("project_defaults_show", json!({}));

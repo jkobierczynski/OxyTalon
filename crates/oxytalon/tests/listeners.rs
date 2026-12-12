@@ -1,7 +1,7 @@
 //! `oxytalon proxy listeners` against a live daemon: a saved listener
 //! starts with the daemon; add, edit, start, stop and remove rows. Also
 //! `oxytalon proxy logging` (what History records) and
-//! `oxytalon proxy response-mods`.
+//! `oxytalon proxy response-mods` and `oxytalon proxy connection`.
 
 use std::path::Path;
 use std::process::Command;
@@ -241,4 +241,37 @@ async fn proxy_listeners_from_the_cli() {
     let (code, out) = run(&["proxy", "response-mods", "reset"]).await;
     assert_eq!(code, 0, "{out}");
     assert_eq!(on(&out, "remove-js")["enabled"], false, "{out}");
+
+    // HTTP version and connections: show, set some switches, reset.
+    let (code, out) = run(&["proxy", "connection", "show"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["is_default"], true, "{out}");
+    let (code, out) = run(&[
+        "proxy",
+        "connection",
+        "set",
+        "--http10-requests",
+        "on",
+        "--close-responses",
+        "on",
+    ])
+    .await;
+    assert_eq!(code, 0, "{out}");
+    let s = &out["data"]["settings"];
+    assert_eq!(s["http10_requests"], true, "{out}");
+    assert_eq!(s["close_responses"], true, "{out}");
+    assert_eq!(s["http10_responses"], false, "{out}");
+    let (code, out) = run(&["proxy", "connection", "set", "--close-responses", "off"]).await;
+    assert_eq!(code, 0, "{out}");
+    let s = &out["data"]["settings"];
+    assert_eq!(
+        (s["http10_requests"].clone(), s["close_responses"].clone()),
+        (true.into(), false.into()),
+        "{out}"
+    );
+    let (code, _) = run(&["proxy", "connection", "set", "--close-requests", "maybe"]).await;
+    assert_ne!(code, 0);
+    let (code, out) = run(&["proxy", "connection", "reset"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["settings"]["http10_requests"], false, "{out}");
 }
