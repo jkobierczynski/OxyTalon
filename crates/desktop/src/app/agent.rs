@@ -237,7 +237,7 @@ impl App {
             .resizable(true)
             .default_size(220.0)
             .show(ui, |ui| self.feed(ui));
-        self.approval_detail(ui);
+        crate::panes::rest(ui, "agent-feed", true, |ui| self.approval_detail(ui));
     }
 
     fn policy_bar(&mut self, ui: &mut egui::Ui) {

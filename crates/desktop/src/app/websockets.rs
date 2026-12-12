@@ -417,7 +417,7 @@ impl App {
                 ui.set_min_height(crate::panes::z(220.0));
                 self.ws_detail(ui);
             });
-        self.ws_messages(ui);
+        crate::panes::rest(ui, "ws-detail", true, |ui| self.ws_messages(ui));
     }
 
     fn ws_connections(&mut self, ui: &mut egui::Ui) {

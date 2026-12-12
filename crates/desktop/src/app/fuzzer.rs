@@ -1596,7 +1596,12 @@ impl App {
                     self.result_flow(ui)
                 });
         }
-        self.results_table(ui, if race { RACE_COLS } else { FUZZ_COLS });
+        let cols = if race { RACE_COLS } else { FUZZ_COLS };
+        if has_flow {
+            crate::panes::rest(ui, "fuzz-flow", true, |ui| self.results_table(ui, cols));
+        } else {
+            self.results_table(ui, cols);
+        }
     }
 
     fn job_header(&mut self, ui: &mut egui::Ui, id: i64, job: &pb::Job) {

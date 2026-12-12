@@ -338,17 +338,27 @@ impl App {
                 .find(|i| i["id"] == id)
                 .cloned()
         });
+        let has_raw = selected.is_some();
         if let Some(i) = selected {
             crate::panes::Pane::bottom("collab-raw")
                 .resizable(true)
                 .default_size(260.0)
                 .show(ui, |ui| self.collab_raw(ui, &i));
         }
-        crate::panes::Pane::top("collab-payloads")
-            .resizable(true)
-            .default_size(250.0)
-            .show(ui, |ui| self.collab_payloads(ui));
-        self.collab_interactions(ui);
+        let rest = |this: &mut Self, ui: &mut egui::Ui| {
+            crate::panes::Pane::top("collab-payloads")
+                .resizable(true)
+                .default_size(250.0)
+                .show(ui, |ui| this.collab_payloads(ui));
+            crate::panes::rest(ui, "collab-payloads", true, |ui| {
+                this.collab_interactions(ui)
+            });
+        };
+        if has_raw {
+            crate::panes::rest(ui, "collab-raw", true, |ui| rest(self, ui));
+        } else {
+            rest(self, ui);
+        }
     }
 
     fn collab_form(&mut self, ui: &mut egui::Ui) {
