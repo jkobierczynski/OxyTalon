@@ -330,6 +330,16 @@ fn echo() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
 /// CONNECT through the proxy, send bytes that start like a TLS record and
 /// return what comes back (the proxy's 200 line stripped).
 fn connect_and_send(proxy: std::net::SocketAddr, host: &str, port: u16) -> (String, Vec<u8>) {
+    connect_and_send_bytes(proxy, host, port, b"\x16\x03\x01\x00\x05hello")
+}
+
+/// CONNECT through the proxy, send `hello` and read back as many bytes.
+fn connect_and_send_bytes(
+    proxy: std::net::SocketAddr,
+    host: &str,
+    port: u16,
+    hello: &[u8],
+) -> (String, Vec<u8>) {
     let mut s = TcpStream::connect(proxy).unwrap();
     s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
         .unwrap();
@@ -350,7 +360,6 @@ fn connect_and_send(proxy: std::net::SocketAddr, host: &str, port: u16) -> (Stri
     if !head.starts_with("HTTP/1.1 200") {
         return (head, Vec::new());
     }
-    let hello = b"\x16\x03\x01\x00\x05hello";
     s.write_all(hello).unwrap();
     let mut back = vec![0u8; hello.len()];
     let got = s.read_exact(&mut back).map(|_| back).unwrap_or_default();
@@ -427,6 +436,72 @@ async fn tls_passthrough_relays_matching_tunnels_untouched_and_unrecorded() {
         .set_tls_passthrough(&Origin::Agent("bot".into()), Vec::new())
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::PermissionDenied);
+    e.stop_proxy(&me()).await.unwrap();
+}
+
+/// A real ClientHello for `name`, as a TLS client sends it.
+fn client_hello(name: &str) -> Vec<u8> {
+    let config = oxytalon_proxy::tls::upstream_config(&[b"http/1.1"]).unwrap();
+    let name = rustls::pki_types::ServerName::try_from(name.to_string()).unwrap();
+    let mut conn = rustls::ClientConnection::new(config, name).unwrap();
+    let mut out = Vec::new();
+    while conn.wants_write() {
+        conn.write_tls(&mut out).unwrap();
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tls_passthrough_matches_the_client_hello_name_of_tunnels_by_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let (port, hits) = echo();
+    let e = open(&p);
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    e.new_engagement(&me(), "net", scope).unwrap();
+    e.set_tls_passthrough(&me(), vec!["*.pinned.test".into()])
+        .unwrap();
+    let proxy = e
+        .start_proxy(&me(), "127.0.0.1:0".parse().unwrap(), false)
+        .await
+        .unwrap();
+    let hits_now = || hits.load(std::sync::atomic::Ordering::SeqCst);
+
+    // A client tunnelling to an address, naming a pass-through host in its
+    // ClientHello: relayed to that address as sent.
+    let hello = client_hello("App.Pinned.test");
+    let sent = hello.clone();
+    let (head, back) = tokio::task::spawn_blocking(move || {
+        connect_and_send_bytes(proxy, "127.0.0.1", port, &sent)
+    })
+    .await
+    .unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(back, hello);
+    assert_eq!(hits_now(), 1);
+
+    // Another name over the same address is intercepted.
+    let other = client_hello("other.test");
+    let sent = other.clone();
+    let (head, back) = tokio::task::spawn_blocking(move || {
+        connect_and_send_bytes(proxy, "127.0.0.1", port, &sent)
+    })
+    .await
+    .unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_ne!(back, other);
+    assert_eq!(hits_now(), 1);
+
+    // No rules: the hello is not waited on or read for a name.
+    e.set_tls_passthrough(&me(), Vec::new()).unwrap();
+    let hello = client_hello("app.pinned.test");
+    tokio::task::spawn_blocking(move || connect_and_send_bytes(proxy, "127.0.0.1", port, &hello))
+        .await
+        .unwrap();
+    assert_eq!(hits_now(), 1);
     e.stop_proxy(&me()).await.unwrap();
 }
 
