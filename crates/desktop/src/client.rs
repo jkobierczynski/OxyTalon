@@ -622,6 +622,8 @@ pub enum Reply {
     Released(pb::InterceptedItem, &'static str),
     /// HTTP match-and-replace rules, in order.
     Rules(Vec<pb::MatchReplaceRule>),
+    /// Match-and-replace presets (starter rules).
+    RulePresets(Vec<pb::MatchReplacePreset>),
     /// WebSocket match-and-replace rules, in order.
     WsRules(Vec<pb::WsMatchReplaceRule>),
     /// A rule change succeeded; the pane refreshes its list.
@@ -1418,6 +1420,16 @@ impl Backend {
                 .list_match_replace_rules(pb::ListMatchReplaceRulesRequest {})
                 .await?;
             Ok(Reply::Rules(r.into_inner().rules))
+        });
+    }
+
+    /// The match-and-replace presets.
+    pub fn rule_presets(&self) {
+        self.call("ListMatchReplacePresets", |mut c| async move {
+            let r = c
+                .list_match_replace_presets(pb::ListMatchReplacePresetsRequest {})
+                .await?;
+            Ok(Reply::RulePresets(r.into_inner().presets))
         });
     }
 

@@ -2212,3 +2212,52 @@ fn transform_through_the_client_layer() {
     assert!(r.error.is_some(), "{r:?}");
     assert_eq!(r.error_position, Some(2), "{r:?}");
 }
+
+#[test]
+fn match_replace_presets_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    h.backend.rule_presets();
+    let presets = h.wait("presets", |_, m| match m {
+        Msg::Reply(Reply::RulePresets(p)) => Some(p.clone()),
+        Msg::Error { op, err } if op.contains("Preset") => panic!("{op}: {}", err.message),
+        _ => None,
+    });
+    let csp = presets
+        .iter()
+        .find(|p| p.id == "strip-csp")
+        .expect("strip-csp");
+    let spec = csp.rule.clone().unwrap();
+    assert!(!spec.enabled);
+    assert_eq!(spec.direction, "response");
+
+    // A preset is added like any rule (what the dialog's Save does).
+    h.backend.add_rule(spec);
+    h.wait("added", |_, m| {
+        matches!(m, Msg::Reply(Reply::RuleDone("added"))).then_some(())
+    });
+    h.backend.list_rules();
+    let rules = h.wait("rules", |_, m| match m {
+        Msg::Reply(Reply::Rules(r)) => Some(r.clone()),
+        _ => None,
+    });
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].spec.as_ref().unwrap().part, "header_line");
+}

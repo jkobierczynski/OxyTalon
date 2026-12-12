@@ -74,6 +74,18 @@ pub struct MatchReplaceRule {
     pub spec: RuleSpec,
 }
 
+/// For a header-line rule with an empty pattern (which adds its replacement
+/// as a header when the message has none of that name): the name of the
+/// header it adds, or `None` when the replacement is not one `Name: value`
+/// line.
+pub fn added_header_name(replacement: &str) -> Option<&str> {
+    if replacement.contains(['\r', '\n']) {
+        return None;
+    }
+    let (name, _) = replacement.split_once(':')?;
+    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_graphic() && b != b':')).then_some(name)
+}
+
 impl RuleSpec {
     /// Checks that need no regex engine.
     pub fn validate(&mut self) -> Result<(), Error> {
@@ -82,7 +94,19 @@ impl RuleSpec {
             return Err(Error::invalid("a rule needs a name"));
         }
         if self.pattern.is_empty() {
-            return Err(Error::invalid("a rule needs a pattern to match"));
+            // The one rule with nothing to match: add a header line.
+            if self.part != RulePart::HeaderLine {
+                return Err(Error::invalid(
+                    "a rule needs a pattern to match (an empty pattern only adds a header: \
+                     part header_line with a replacement `Name: value`)",
+                ));
+            }
+            if added_header_name(&self.replacement).is_none() {
+                return Err(Error::invalid(
+                    "an empty pattern adds the replacement as a header line: \
+                     it must be `Name: value` (a name without spaces, one line)",
+                ));
+            }
         }
         match (&self.part, &self.header_name) {
             (RulePart::Header, Some(h))
@@ -676,5 +700,30 @@ mod tests {
         bad.filter = Some("status>>1".into());
         assert!(s.add_ws_match_replace_rule(&me, bad).is_err());
         assert_eq!(s.ws_match_replace_rules().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_empty_pattern_only_adds_a_header_line() {
+        let mut add = spec("add");
+        add.part = RulePart::HeaderLine;
+        add.header_name = None;
+        add.pattern = String::new();
+        add.replacement = "X-Forwarded-For: 127.0.0.1".into();
+        add.validate().unwrap();
+        for bad in [
+            "X-Forwarded-For 127.0.0.1",
+            ": v",
+            "X Y: v",
+            "A: b\r\nC: d",
+            "",
+        ] {
+            let mut r = add.clone();
+            r.replacement = bad.into();
+            assert!(r.validate().is_err(), "{bad:?}");
+        }
+        let mut body = add.clone();
+        body.part = RulePart::Body;
+        assert!(body.validate().is_err());
+        assert_eq!(added_header_name("X-A:1"), Some("X-A"));
     }
 }

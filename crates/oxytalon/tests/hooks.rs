@@ -178,6 +178,62 @@ async fn rules_and_intercept_from_the_cli() {
             ],
         );
         assert_eq!(code, 2, "{v}");
+        // Presets: listed, added switched off (or on), unknown ones refused.
+        let (code, v) = oxy(p, &["--oneshot", "rules", "presets"]);
+        assert_eq!(code, 0, "{v}");
+        let ids: Vec<_> = v["data"]["presets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap().to_string())
+            .collect();
+        for id in [
+            "mobile-user-agent",
+            "x-forwarded-for-localhost",
+            "strip-csp",
+        ] {
+            assert!(ids.iter().any(|i| i == id), "{ids:?}");
+        }
+        let (code, v) = oxy(
+            p,
+            &["--oneshot", "rules", "preset", "x-forwarded-for-localhost"],
+        );
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["spec"]["enabled"], false);
+        assert_eq!(v["data"]["spec"]["pattern"], "");
+        assert_eq!(v["data"]["spec"]["part"], "header_line");
+        let added = v["data"]["id"].as_i64().unwrap().to_string();
+        let (code, v) = oxy(
+            p,
+            &["--oneshot", "rules", "preset", "strip-hsts", "--enable"],
+        );
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["spec"]["enabled"], true);
+        let hsts = v["data"]["id"].as_i64().unwrap().to_string();
+        let (code, _) = oxy(p, &["--oneshot", "rules", "preset", "nope"]);
+        assert_ne!(code, 0);
+        // The empty-match form by hand; anything but `Name: value` is refused.
+        let (code, v) = oxy(
+            p,
+            &[
+                "--oneshot",
+                "rules",
+                "add",
+                "--name",
+                "h",
+                "--part",
+                "header-line",
+                "--match",
+                "",
+                "--replace",
+                "not a header",
+            ],
+        );
+        assert_eq!(code, 2, "{v}");
+        for id in [added, hsts] {
+            let (code, _) = oxy(p, &["--oneshot", "rules", "rm", &id]);
+            assert_eq!(code, 0);
+        }
         let (_, v) = oxy(p, &["--oneshot", "rules", "list"]);
         assert_eq!(v["data"]["rules"].as_array().unwrap().len(), 1);
         let (code, _) = oxy(p, &["--oneshot", "intercept", "status"]);

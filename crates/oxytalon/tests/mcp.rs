@@ -435,6 +435,7 @@ async fn an_agent_works_under_supervision() {
         );
         assert_eq!(ann("intercept_drop")["destructiveHint"], true);
         assert_eq!(ann("rule_add")["readOnlyHint"], false);
+        assert_eq!(ann("rule_presets_list")["readOnlyHint"], true);
         assert_eq!(ann("findings_list")["readOnlyHint"], true);
         assert_eq!(ann("finding_get")["readOnlyHint"], true);
         let triage = ann("finding_set_status");
@@ -723,6 +724,22 @@ async fn an_agent_works_under_supervision() {
         let rule_id = rule["rule"]["id"].as_i64().unwrap();
         let r = m.ok("rule_set_enabled", json!({ "id": rule_id, "enabled": false }));
         assert_eq!(r["rule"]["enabled"], false);
+        // Presets carry what rule_add takes; the empty-match header form adds.
+        let p = m.ok("rule_presets_list", json!({}));
+        let xff = p["presets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "x-forwarded-for-localhost")
+            .unwrap_or_else(|| panic!("{p}"))["rule"]
+            .clone();
+        assert_eq!((xff["enabled"].clone(), xff["match"].clone()), (json!(false), json!("")));
+        let mut args = xff.clone();
+        args.as_object_mut().unwrap().remove("header_name");
+        let added = m.ok("rule_add", args);
+        let added_id = added["rule"]["id"].as_i64().unwrap();
+        assert_eq!(added["rule"]["replace"], "X-Forwarded-For: 127.0.0.1");
+        m.ok("rule_remove", json!({ "id": added_id }));
 
         // --- Kill switch: pending actions are rejected, every call refused.
         oxy(&pp, &dd, &["agent", "policy", "set", "--mode", "ask"]);

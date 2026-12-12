@@ -933,6 +933,24 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::rules_to_pb(rules)))
     }
 
+    async fn list_match_replace_presets(
+        &self,
+        _req: Request<pb::ListMatchReplacePresetsRequest>,
+    ) -> Result<Response<pb::MatchReplacePresets>, Status> {
+        let presets = blocking(&self.engine, |e| e.match_replace_presets()).await?;
+        Ok(Response::new(pb::MatchReplacePresets {
+            presets: presets
+                .into_iter()
+                .map(|p| pb::MatchReplacePreset {
+                    id: p.id.into(),
+                    title: p.title.into(),
+                    description: p.description.into(),
+                    rule: Some(convert::rule_spec_to_pb(p.rule)),
+                })
+                .collect(),
+        }))
+    }
+
     async fn add_match_replace_rule(
         &self,
         req: Request<pb::MatchReplaceRuleSpec>,

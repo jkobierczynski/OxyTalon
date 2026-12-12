@@ -192,6 +192,14 @@ impl RuleDialog {
         }
     }
 
+    /// A new rule filled in from a preset.
+    fn from_preset(s: &pb::MatchReplaceRuleSpec) -> Self {
+        Self {
+            editing: None,
+            ..Self::from_http(0, s)
+        }
+    }
+
     fn from_http(id: i64, s: &pb::MatchReplaceRuleSpec) -> Self {
         Self {
             ws: false,
@@ -480,6 +488,8 @@ pub struct App {
     // Proxy view panes and match-and-replace rules.
     proxy_pane: ProxyPane,
     rules: Vec<pb::MatchReplaceRule>,
+    /// Match-and-replace presets, fetched when the HTTP rules pane first shows.
+    rule_presets: Option<Vec<pb::MatchReplacePreset>>,
     ws_rules: Vec<pb::WsMatchReplaceRule>,
     rule_selected: Option<i64>,
     ws_rule_selected: Option<i64>,
@@ -626,6 +636,7 @@ impl App {
             held_decoded: false,
             proxy_pane: ProxyPane::Intercept,
             rules: Vec::new(),
+            rule_presets: None,
             ws_rules: Vec::new(),
             rule_selected: None,
             ws_rule_selected: None,
@@ -1041,6 +1052,7 @@ impl App {
             Reply::Rules(rules) => {
                 self.rules = rules;
             }
+            Reply::RulePresets(p) => self.rule_presets = Some(p),
             Reply::WsRules(rules) => {
                 self.ws_rules = rules;
             }
@@ -3656,6 +3668,9 @@ impl App {
             if ui.button("Add").clicked() {
                 self.rule_dialog = Some(RuleDialog::new(ws));
             }
+            if !ws {
+                self.presets_menu(ui);
+            }
             if ui
                 .add_enabled(sel.is_some(), egui::Button::new("Edit"))
                 .clicked()
@@ -3756,6 +3771,30 @@ impl App {
                 self.rule_selected = Some(id);
             }
         }
+    }
+
+    /// "Add preset ▾": a starter rule opens in the rule dialog, filled in and
+    /// switched off, to be checked and saved like any new rule.
+    fn presets_menu(&mut self, ui: &mut egui::Ui) {
+        if self.rule_presets.is_none() {
+            // Asked once; a failure shows in the log and leaves the menu empty.
+            self.rule_presets = Some(Vec::new());
+            self.backend.rule_presets();
+        }
+        let presets = self.rule_presets.clone().unwrap_or_default();
+        ui.menu_button("Add preset ▾", |ui| {
+            if presets.is_empty() {
+                ui.label(RichText::new("No presets from the daemon.").weak());
+            }
+            for p in &presets {
+                if ui.button(&p.title).on_hover_text(&p.description).clicked()
+                    && let Some(spec) = &p.rule
+                {
+                    self.rule_dialog = Some(RuleDialog::from_preset(spec));
+                    ui.close();
+                }
+            }
+        });
     }
 
     fn rules_pane(&mut self, ui: &mut egui::Ui) {
@@ -3875,11 +3914,13 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Match");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut d.pattern)
-                            .desired_width(crate::panes::z(320.0))
-                            .font(crate::fonts::code(13.0)),
-                    );
+                    let mut edit = egui::TextEdit::singleline(&mut d.pattern)
+                        .desired_width(crate::panes::z(320.0))
+                        .font(crate::fonts::code(13.0));
+                    if !d.ws && d.part == 2 {
+                        edit = edit.hint_text("empty: add Replace as a header when absent");
+                    }
+                    ui.add(edit);
                 });
                 ui.horizontal(|ui| {
                     ui.label("Replace");
@@ -3902,7 +3943,10 @@ impl App {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let ok = !d.name.trim().is_empty() && !d.pattern.is_empty();
+                    // An empty match is only for adding a header line.
+                    let ok = !d.name.trim().is_empty()
+                        && (!d.pattern.is_empty()
+                            || (!d.ws && d.part == 2 && d.replacement.contains(':')));
                     if ui
                         .add_enabled(ok, egui::Button::new(RichText::new("Save").strong()))
                         .clicked()

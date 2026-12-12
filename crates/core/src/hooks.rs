@@ -82,6 +82,9 @@ pub(crate) struct CompiledRule {
     replacement: Vec<u8>,
     filter: Option<Query>,
     update_content_length: bool,
+    /// A header-line rule with an empty pattern: the name of the header it
+    /// adds (its replacement line) when the message has none of that name.
+    adds_header: Option<Vec<u8>>,
 }
 
 pub(crate) fn compile_rule(r: &MatchReplaceRule) -> Result<CompiledRule, Error> {
@@ -105,6 +108,10 @@ pub(crate) fn compile_rule(r: &MatchReplaceRule) -> Result<CompiledRule, Error> 
         replacement: s.replacement.clone().into_bytes(),
         filter,
         update_content_length: s.update_content_length,
+        adds_header: (s.pattern.is_empty() && s.part == RulePart::HeaderLine)
+            .then(|| oxytalon_store::added_header_name(&s.replacement))
+            .flatten()
+            .map(|n| n.as_bytes().to_vec()),
     })
 }
 
@@ -153,6 +160,7 @@ impl CompiledRule {
                     None => false,
                 }
             }
+            RulePart::HeaderLine if self.adds_header.is_some() => self.add_header(h2, head),
             RulePart::StartLine | RulePart::Header | RulePart::HeaderLine => {
                 let mut lines = HeadLines::parse(head);
                 let mut changed = false;
@@ -188,6 +196,37 @@ impl CompiledRule {
                 changed
             }
         }
+    }
+
+    /// An empty-pattern header-line rule: append the replacement as a header
+    /// line unless one of that name is there (HTTP/2 heads get the name in
+    /// lower case).
+    fn add_header(&self, h2: bool, head: &mut Vec<u8>) -> bool {
+        let Some(name) = self.adds_header.as_deref() else {
+            return false;
+        };
+        let mut lines = HeadLines::parse(head);
+        let present = lines.lines.iter().enumerate().any(|(i, line)| {
+            let start = if h2 {
+                line.first() == Some(&b':')
+            } else {
+                i == 0
+            };
+            !start
+                && HeadLines::name(line)
+                    .trim_ascii()
+                    .eq_ignore_ascii_case(name)
+        });
+        if present || lines.lines.is_empty() {
+            return false;
+        }
+        let mut line = self.replacement.clone();
+        if h2 {
+            line[..name.len()].make_ascii_lowercase();
+        }
+        lines.lines.push(line);
+        *head = lines.render();
+        true
     }
 
     /// For [`RulePart::Header`]: replace in the value of a matching line.
@@ -1639,6 +1678,78 @@ mod tests {
         let odd = "GET / HTTP/1.1\nHost: a\r\n\r\n";
         let r = rule(Header, Literal, "zzz", "y");
         assert_eq!(run(&r, odd, None), (odd.to_string(), None, false));
+    }
+
+    #[test]
+    fn presets_do_what_they_say() {
+        let req = "GET / HTTP/1.1\r\nHost: a\r\nUser-Agent: curl/8\r\nIf-None-Match: \"x\"\r\n\
+                   if-modified-since: Mon\r\nAccept-Encoding: gzip\r\n\r\n";
+        let resp = "HTTP/1.1 200 OK\r\nContent-Security-Policy: default-src 'self'\r\n\
+                    Content-Security-Policy-Report-Only: x\r\nStrict-Transport-Security: max-age=1\r\n\
+                    Content-Type: text/html\r\n\r\n";
+        let applied = |id: &str| {
+            let p = crate::presets::presets()
+                .into_iter()
+                .find(|p| p.id == id)
+                .unwrap();
+            let r = compile_rule(&MatchReplaceRule {
+                id: 1,
+                position: 1,
+                spec: p.rule,
+            })
+            .unwrap();
+            let head = if r.direction == Direction::Request {
+                req
+            } else {
+                resp
+            };
+            run(&r, head, None).0
+        };
+        assert_eq!(
+            applied("no-conditional-requests"),
+            "GET / HTTP/1.1\r\nHost: a\r\nUser-Agent: curl/8\r\nAccept-Encoding: gzip\r\n\r\n"
+        );
+        let ua = applied("mobile-user-agent");
+        assert!(ua.contains("\r\nUser-Agent: Mozilla/5.0 (iPhone;"), "{ua}");
+        assert!(!ua.contains("curl"));
+        assert!(!applied("no-accept-encoding").contains("Accept-Encoding"));
+        assert!(
+            applied("x-forwarded-for-localhost")
+                .ends_with("gzip\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n")
+        );
+        assert_eq!(
+            applied("strip-csp"),
+            "HTTP/1.1 200 OK\r\nStrict-Transport-Security: max-age=1\r\nContent-Type: text/html\r\n\r\n"
+        );
+        assert!(!applied("strip-hsts").contains("Strict-Transport"));
+    }
+
+    #[test]
+    fn an_empty_header_line_pattern_adds_a_header_when_absent() {
+        let r = rule(
+            RulePart::HeaderLine,
+            MatchKind::Literal,
+            "",
+            "X-Forwarded-For: 127.0.0.1",
+        );
+        let (h, _, changed) = run(&r, HEAD, None);
+        assert!(changed);
+        assert_eq!(
+            h,
+            HEAD.replace("me\r\n\r\n", "me\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n")
+        );
+        // Already there (any case): left alone, exact bytes.
+        let with = HEAD.replace("X-Drop: me", "x-forwarded-for: 10.0.0.1");
+        assert_eq!(run(&r, &with, None), (with.clone(), None, false));
+        // HTTP/2 heads get the name in lower case.
+        let h2 = ":method: GET\r\n:path: /\r\nuser-agent: x\r\n\r\n";
+        assert_eq!(
+            run(&r, h2, None).0,
+            h2.replace("x\r\n\r\n", "x\r\nx-forwarded-for: 127.0.0.1\r\n\r\n")
+        );
+        // A pseudo-header never counts as the header being present.
+        let h2p = ":method: GET\r\n:path: /\r\n\r\n";
+        assert!(run(&r, h2p, None).2);
     }
 
     #[test]
