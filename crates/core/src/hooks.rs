@@ -766,6 +766,8 @@ impl Stage for InterceptStage {
         );
         let direction = msg.direction;
         let h2 = msg.is_h2();
+        let original_body_len = split_raw(&item.raw).1.len();
+        let fixes = engine.intercept().rules.fixes;
         let guard = Abandon {
             engine: self.0.clone(),
             id: item.id,
@@ -803,8 +805,18 @@ impl Stage for InterceptStage {
                     update_content_length,
                     decoded,
                 } => {
-                    let (mut head, body) = split_raw(&raw);
+                    let (mut head, body, notes) =
+                        fix_edit(&raw, direction, original_body_len, fixes);
                     let mut event = event("forwarded_edited");
+                    if !notes.is_empty()
+                        && let Some(e) = event.as_mut()
+                    {
+                        e.detail = Some(format!(
+                            "{}; {}",
+                            e.detail.as_deref().unwrap_or_default(),
+                            notes.join(", ")
+                        ));
+                    }
                     if decoded {
                         head = without_codings(&head, h2, body.len());
                         if let Some(e) = event.as_mut() {
@@ -843,6 +855,82 @@ impl Stage for InterceptStage {
             event: None,
         }))
     }
+}
+
+/// Apply the queue edit fixes to an edited message before it is forwarded;
+/// returns the head, the body and a note for each fix applied.
+///
+/// - `fix_newlines`: a message with no empty line after its head gets one
+///   (the whole edit is then the head), and a request whose body is only
+///   CR/LF bytes while it declares no body (no `Transfer-Encoding`, no
+///   `Content-Length` or `Content-Length: 0`) is sent without them.
+/// - `update_content_length`: when the body length differs from the held
+///   message's and the head has no `Transfer-Encoding`, `Content-Length` is
+///   set to it (added when missing and the body is not empty).
+pub(crate) fn fix_edit(
+    raw: &[u8],
+    direction: Direction,
+    original_body_len: usize,
+    fixes: crate::intercept_rules::EditFixes,
+) -> (Vec<u8>, Vec<u8>, Vec<&'static str>) {
+    let mut notes = Vec::new();
+    let has_end = raw_has_empty_line(raw);
+    let (mut head, mut body) = if fixes.fix_newlines && !has_end {
+        let trimmed = raw.trim_ascii_end();
+        let eol: &[u8] = if trimmed.contains(&b'\n') && !trimmed.windows(2).any(|w| w == b"\r\n") {
+            b"\n"
+        } else {
+            b"\r\n"
+        };
+        let mut head = trimmed.to_vec();
+        head.extend_from_slice(eol);
+        head.extend_from_slice(eol);
+        notes.push("added the empty line that ends the head");
+        (head, Vec::new())
+    } else {
+        split_raw(raw)
+    };
+    let header = |head: &[u8], name: &[u8]| -> Option<Vec<u8>> {
+        let h2 = head.first() == Some(&b':');
+        HeadLines::parse(head)
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| h2 || *i > 0)
+            .find(|(_, l)| HeadLines::name(l).trim_ascii().eq_ignore_ascii_case(name))
+            .map(|(_, l)| {
+                l[HeadLines::name(l).len()..]
+                    .iter()
+                    .skip(1)
+                    .copied()
+                    .collect::<Vec<u8>>()
+            })
+    };
+    let te = header(&head, b"transfer-encoding").is_some();
+    if fixes.fix_newlines
+        && direction == Direction::Request
+        && !body.is_empty()
+        && body.iter().all(|b| matches!(b, b'\r' | b'\n'))
+        && !te
+        && header(&head, b"content-length").is_none_or(|v| v.trim_ascii() == b"0")
+    {
+        body.clear();
+        notes.push("removed stray newlines after the head");
+    }
+    if fixes.update_content_length && !te && body.len() != original_body_len {
+        head = set_content_length(&head, body.len());
+        notes.push("Content-Length updated");
+    }
+    (head, body, notes)
+}
+
+/// Whether the bytes hold the empty line that ends a head (what
+/// [`split_raw`] splits at).
+fn raw_has_empty_line(raw: &[u8]) -> bool {
+    let mut lines = raw.split(|b| *b == b'\n');
+    // The part after the last `\n` is not a line.
+    let _ = lines.next_back();
+    lines.any(|l| l.is_empty() || l == b"\r")
 }
 
 /// Compile every stored rule that is enabled, in order.
@@ -1377,6 +1465,110 @@ mod tests {
     use super::*;
     use oxytalon_model::{HttpVersion, Scheme};
     use oxytalon_store::RuleSpec;
+
+    fn fixed(raw: &[u8], dir: Direction, orig: usize, cl: bool, nl: bool) -> (String, String) {
+        let fixes = crate::intercept_rules::EditFixes {
+            update_content_length: cl,
+            fix_newlines: nl,
+        };
+        let (h, b, _) = fix_edit(raw, dir, orig, fixes);
+        (String::from_utf8(h).unwrap(), String::from_utf8(b).unwrap())
+    }
+
+    #[test]
+    fn edit_fixes_set_content_length_when_the_body_length_changed() {
+        let raw = b"POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabcdef";
+        let (h, b) = fixed(raw, Direction::Request, 3, true, true);
+        assert!(h.contains("Content-Length: 6\r\n"), "{h}");
+        assert_eq!(b, "abcdef");
+        // Switched off: untouched, so a wrong length can be sent on purpose.
+        let (h, _) = fixed(raw, Direction::Request, 3, false, true);
+        assert!(h.contains("Content-Length: 3\r\n"), "{h}");
+        // Same length as held: the head is left byte for byte.
+        let same = b"POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\nabc";
+        let (h, _) = fixed(same, Direction::Request, 3, true, true);
+        assert!(h.contains("Content-Length: 9\r\n"), "{h}");
+        // A HEAD response keeps its length for the body it would have had.
+        let head_resp = b"HTTP/1.1 200 OK\r\nContent-Length: 1234\r\nX-A: b\r\n\r\n";
+        let (h, _) = fixed(head_resp, Direction::Response, 0, true, true);
+        assert!(h.contains("Content-Length: 1234\r\n"), "{h}");
+        // Chunked bodies are framed by themselves.
+        let chunked = b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+        let (h, _) = fixed(chunked, Direction::Request, 5, true, true);
+        assert!(!h.to_ascii_lowercase().contains("content-length"), "{h}");
+        // A body added to a message without one gets the header.
+        let grown = b"POST / HTTP/1.1\r\nHost: x\r\n\r\na=1";
+        let (h, _) = fixed(grown, Direction::Request, 0, true, true);
+        assert!(h.ends_with("Content-Length: 3\r\n\r\n"), "{h}");
+    }
+
+    #[test]
+    fn edit_fixes_end_the_head_and_drop_stray_newlines() {
+        // No empty line: one is added, with the head's line endings.
+        let (h, b) = fixed(
+            b"GET / HTTP/1.1\r\nHost: x",
+            Direction::Request,
+            0,
+            true,
+            true,
+        );
+        assert_eq!(h, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(b, "");
+        let (h, _) = fixed(
+            b"GET / HTTP/1.1\r\nHost: x\r\n",
+            Direction::Request,
+            0,
+            true,
+            true,
+        );
+        assert_eq!(h, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        let (h, _) = fixed(
+            b"GET / HTTP/1.1\nHost: x\n",
+            Direction::Request,
+            0,
+            true,
+            true,
+        );
+        assert_eq!(h, "GET / HTTP/1.1\nHost: x\n\n");
+        // Newlines after the head of a request without a body are removed.
+        let (h, b) = fixed(
+            b"GET / HTTP/1.1\r\nHost: x\r\n\r\n\r\n\r\n",
+            Direction::Request,
+            0,
+            true,
+            true,
+        );
+        assert_eq!(h, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert_eq!(b, "");
+        // A body that declares itself is kept, newlines and all.
+        let declared = b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n\r\n";
+        let (h, b) = fixed(declared, Direction::Request, 2, true, true);
+        assert_eq!(b, "\r\n");
+        assert!(h.contains("Content-Length: 2"));
+        // Responses keep their body.
+        let (_, b) = fixed(
+            b"HTTP/1.1 200 OK\r\n\r\n\r\n",
+            Direction::Response,
+            2,
+            true,
+            true,
+        );
+        assert_eq!(b, "\r\n");
+        // Switched off: the edit goes as typed.
+        let (h, b) = fixed(
+            b"GET / HTTP/1.1\r\nHost: x\r\n\r\n\r\n",
+            Direction::Request,
+            2,
+            false,
+            false,
+        );
+        assert_eq!(
+            (h.as_str(), b.as_str()),
+            ("GET / HTTP/1.1\r\nHost: x\r\n\r\n", "\r\n")
+        );
+        let (h, _) = fixed(b"GET / HTTP/1.1", Direction::Request, 0, false, false);
+        assert_eq!(h, "GET / HTTP/1.1");
+    }
 
     fn rule(part: RulePart, kind: MatchKind, pattern: &str, replacement: &str) -> CompiledRule {
         compile_rule(&MatchReplaceRule {

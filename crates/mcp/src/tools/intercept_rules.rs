@@ -48,18 +48,20 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "intercept_rules_list",
             "List interception rules",
-            "The two tables that decide which proxied requests and responses intercept holds (when intercept is on), and on_start (off, or restore the last intercept settings when the daemon starts). Each row tests one field with a case-insensitive regex, optionally negated, joined with and/or (and binds tighter). A table with no enabled row holds everything. `defaults` says whether these are the built-in tables; default_rules holds those.",
+            "The two tables that decide which proxied requests and responses intercept holds (when intercept is on), on_start (off, or restore the last intercept settings when the daemon starts), and the queue edit fixes update_content_length and fix_newlines (both on by default). Each row tests one field with a case-insensitive regex, optionally negated, joined with and/or (and binds tighter). A table with no enabled row holds everything. `defaults` says whether these are the built-in tables; default_rules holds those.",
             obj(json!({}), &[]),
         ),
         Tool {
             name: "intercept_rules_set",
             title: "Replace the interception rules",
-            description: "Replace both tables and on_start (read them with intercept_rules_list, change, send back whole). Checked first: fields valid for the table, regexes compile. Only chooses what intercept holds; never what is sent. A change: audited, may need a person's approval (see wait_s). Sends nothing.",
+            description: "Replace both tables, on_start and the edit fixes (read them with intercept_rules_list, change, send back whole). Checked first: fields valid for the table, regexes compile. Only chooses what intercept holds; never what is sent. A change: audited, may need a person's approval (see wait_s). Sends nothing.",
             input_schema: obj(
                 json!({
                     "request": { "type": "array", "items": row_schema() },
                     "response": { "type": "array", "items": row_schema() },
                     "on_start": { "type": "string", "enum": ["off", "restore"] },
+                    "update_content_length": { "type": "boolean", "description": "When an edited message is forwarded from the queue and its body length changed, set Content-Length to it (not for Transfer-Encoding bodies). Default on." },
+                    "fix_newlines": { "type": "boolean", "description": "When an edited message is forwarded: add the empty line a head lacks, and drop CR/LF left as the whole body of a request that declares none. Default on." },
                     "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
                 }),
                 &["request", "response"],
@@ -100,6 +102,8 @@ fn rules_json(r: &pb::InterceptRules) -> Value {
         "request": r.request.iter().map(row_json).collect::<Vec<_>>(),
         "response": r.response.iter().map(row_json).collect::<Vec<_>>(),
         "on_start": if r.on_start.is_empty() { "off" } else { &r.on_start },
+        "update_content_length": r.update_content_length.unwrap_or(true),
+        "fix_newlines": r.fix_newlines.unwrap_or(true),
     })
 }
 
@@ -171,6 +175,8 @@ async fn set(ctx: &Ctx, a: &Args<'_>) -> R {
         request: rows_arg(a, "request")?,
         response: rows_arg(a, "response")?,
         on_start: a.str("on_start")?.unwrap_or_default(),
+        update_content_length: a.bool("update_content_length")?,
+        fix_newlines: a.bool("fix_newlines")?,
     };
     let r = ctx.client().set_intercept_rules(ctx.req(rules)).await;
     match r {

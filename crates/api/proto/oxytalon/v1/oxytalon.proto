@@ -2589,6 +2589,13 @@ message InterceptRules {
   // "off" (default): intercept is off when the daemon starts. "restore":
   // the intercept settings last set are restored.
   string on_start = 3;
+  // Queue edit fixes, applied when an edited message is forwarded. Unset
+  // means on. update_content_length: set Content-Length to the new body
+  // length when it changed (not for Transfer-Encoding bodies). fix_newlines:
+  // add the empty line a hand-edited head lacks, and remove CR/LF bytes left
+  // as the whole body of a request that declares none.
+  optional bool update_content_length = 4;
+  optional bool fix_newlines = 5;
 }
 message InterceptRulesReply {
   InterceptRules rules = 1;

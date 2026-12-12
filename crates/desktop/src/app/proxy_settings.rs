@@ -273,9 +273,12 @@ impl App {
                 .on_hover_text("Put the default rule tables in the editor (Save to keep them)")
                 .clicked()
             {
-                let on_start = self.proxy_settings.draft.on_start.clone();
-                self.proxy_settings.draft = self.proxy_settings.defaults.clone();
-                self.proxy_settings.draft.on_start = on_start;
+                let kept = self.proxy_settings.draft.clone();
+                let d = &mut self.proxy_settings.draft;
+                *d = self.proxy_settings.defaults.clone();
+                d.on_start = kept.on_start;
+                d.update_content_length = kept.update_content_length;
+                d.fix_newlines = kept.fix_newlines;
             }
             if ui.button("Refresh").clicked() {
                 self.backend.intercept_rules();
@@ -328,7 +331,32 @@ impl App {
                 {
                     d.on_start = "restore".into();
                 }
+                ui.add_space(crate::panes::z(10.0));
+                ui.label(RichText::new("Edited messages in the queue").strong());
+                edit_switch(
+                    ui,
+                    &mut d.update_content_length,
+                    "Update Content-Length",
+                    "When an edited message is forwarded and its body length changed, set \
+                     Content-Length to it (not for Transfer-Encoding bodies). Switch off to send \
+                     a wrong length on purpose.",
+                );
+                edit_switch(
+                    ui,
+                    &mut d.fix_newlines,
+                    "Fix missing or stray newlines at the end of a request",
+                    "Add the empty line a hand-edited head lacks, and drop CR/LF left as the \
+                     whole body of a request that declares none.",
+                );
             });
+    }
+}
+
+/// A queue edit switch; unset means on.
+fn edit_switch(ui: &mut egui::Ui, value: &mut Option<bool>, label: &str, hover: &str) {
+    let mut on = value.unwrap_or(true);
+    if ui.checkbox(&mut on, label).on_hover_text(hover).changed() {
+        *value = Some(on);
     }
 }
 

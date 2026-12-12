@@ -416,6 +416,8 @@ fn intercept_rule_set_to_pb(
         request: r.request.into_iter().map(intercept_rule_to_pb).collect(),
         response: r.response.into_iter().map(intercept_rule_to_pb).collect(),
         on_start: r.on_start.as_str().into(),
+        update_content_length: Some(r.update_content_length),
+        fix_newlines: Some(r.fix_newlines),
     }
 }
 
@@ -481,6 +483,8 @@ pub fn intercept_rules_from_pb(
                 r.on_start
             ))
         })?,
+        update_content_length: r.update_content_length.unwrap_or(true),
+        fix_newlines: r.fix_newlines.unwrap_or(true),
     })
 }
 

@@ -1,6 +1,6 @@
 //! `oxytalon intercept rules` against a live daemon: the default tables,
 //! adding, editing, moving, disabling and removing rows, a bad row refused,
-//! the start-up mode, and reset.
+//! the start-up mode, the queue edit fixes, and reset.
 
 use std::path::Path;
 use std::process::Command;
@@ -127,6 +127,19 @@ async fn interception_rules_from_the_cli() {
     assert_eq!(out["data"]["rules"]["request"].as_array().unwrap().len(), 3);
     let (code, out) = run(&["intercept", "rules", "on-start", "sometimes"]).await;
     assert_ne!(code, 0, "{out}");
+
+    // Queue edit fixes: on by default, switched off, kept by reset.
+    let (code, out) = run(&["intercept", "rules", "edits"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["rules"]["update_content_length"], true);
+    assert_eq!(out["data"]["rules"]["fix_newlines"], true);
+    let (code, out) = run(&["intercept", "rules", "edits", "--content-length", "off"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["rules"]["update_content_length"], false);
+    assert_eq!(out["data"]["rules"]["fix_newlines"], true);
+    let (code, out) = run(&["intercept", "rules", "reset"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["rules"]["update_content_length"], false);
 
     // Every change is audited.
     let audit = engine.audit(100).unwrap();
