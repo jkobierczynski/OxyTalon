@@ -2426,3 +2426,68 @@ async fn an_agent_lists_smuggle_techniques_and_previews_a_scan() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_lists_and_previews_transform_tags() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let tools = m.call("tools/list", json!({}))["result"]["tools"].clone();
+        let tool = |n: &str| {
+            tools
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == n)
+                .cloned()
+                .unwrap_or_else(|| panic!("{n} missing"))
+        };
+        assert_eq!(tool("transform_expand")["annotations"]["readOnlyHint"], true);
+        for t in ["replay_send", "fuzz_start", "race_start"] {
+            assert!(
+                tool(t)["inputSchema"]["properties"]["transform"].is_object(),
+                "{t} has no transform flag"
+            );
+        }
+        let list = m.ok("transform_tags_list", json!({ "category": "encode" }));
+        let tags = list["tags"].as_array().unwrap();
+        assert!(tags.iter().any(|t| t["name"] == "base64"), "{list}");
+        assert!(tags.iter().all(|t| t["category"] == "encode"), "{list}");
+
+        let x = m.ok(
+            "transform_expand",
+            json!({ "input": "<@urlencode><@base64>a b</@base64></@urlencode>" }),
+        );
+        assert_eq!((x["ok"].clone(), x["output"].clone()), (json!(true), json!("YSBi")), "{x}");
+        let x = m.ok(
+            "transform_expand",
+            json!({ "input": "POST / HTTP/1.1\r\nContent-Length: 18\r\n\r\n<@d_hex>00ff</@d_hex>", "request": true }),
+        );
+        assert_eq!(x["encoding"], "escaped", "{x}");
+        assert!(x["output"].as_str().unwrap().ends_with("Content-Length: 2\\r\\n\\r\\n\\x00\\xff"), "{x}");
+        let x = m.ok("transform_expand", json!({ "input": "x<@nope/>" }));
+        assert_eq!((x["ok"].clone(), x["position"].clone()), (json!(false), json!(1)), "{x}");
+    })
+    .await;
+}

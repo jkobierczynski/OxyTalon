@@ -1185,7 +1185,7 @@ pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
         PointSpec::Markers(markers(r.marker_start, r.marker_end))
     };
     Ok(FuzzSpec {
-        transform: false,
+        transform: r.transform,
         source: job_source_from_pb(r.source)?,
         points,
         attack: if r.attack.is_empty() {
@@ -1229,7 +1229,7 @@ pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
 
 pub fn race_spec_from_pb(r: pb::StartRaceRequest) -> Result<RaceSpec, Error> {
     Ok(RaceSpec {
-        transform: false,
+        transform: r.transform,
         source: job_source_from_pb(r.source)?,
         count: r.count,
         markers: markers(r.marker_start, r.marker_end),
@@ -3299,6 +3299,62 @@ pub fn proxy_listeners_to_pb(l: oxytalon_core::listeners::Listeners) -> pb::Prox
             })
             .collect(),
         adhoc_listen: l.adhoc.map(|a| a.to_string()).unwrap_or_default(),
+    }
+}
+
+pub fn transform_tag_to_pb(t: &oxytalon_core::transform::TagInfo) -> pb::TransformTagInfo {
+    use oxytalon_core::transform::Form;
+    pb::TransformTagInfo {
+        name: t.name.into(),
+        category: t.category.name().into(),
+        form: match t.form {
+            Form::Wrap => "wrap",
+            Form::Empty => "empty",
+        }
+        .into(),
+        args: t
+            .args
+            .iter()
+            .map(|a| pb::TransformTagArg {
+                name: a.name.into(),
+                required: a.required,
+                default_value: a.default.into(),
+            })
+            .collect(),
+        summary: t.summary.into(),
+        example: t.example.into(),
+        example_output: t.example_output.into(),
+    }
+}
+
+pub fn expand_spec_from_pb(r: pb::ExpandTransformRequest) -> oxytalon_core::transform::ExpandSpec {
+    oxytalon_core::transform::ExpandSpec {
+        input: r.input,
+        request: r.request,
+        check_only: r.check_only,
+        vars: r.vars.into_iter().collect(),
+        seed: r.seed,
+        now_ms: r.now_ms,
+    }
+}
+
+pub fn expanded_to_pb(
+    r: Result<oxytalon_core::transform::Expanded, oxytalon_core::transform::TagError>,
+) -> pb::ExpandTransformReply {
+    match r {
+        Ok(x) => pb::ExpandTransformReply {
+            output: x.bytes,
+            tags: u32::try_from(x.tags).unwrap_or(u32::MAX),
+            vars: x.vars.into_iter().collect(),
+            notes: x.notes,
+            ..Default::default()
+        },
+        Err(e) => pb::ExpandTransformReply {
+            error: Some(e.message),
+            error_position: e.position.map(|p| p as u64),
+            error_tag: e.tag,
+            ..Default::default()
+        },
     }
 }
 

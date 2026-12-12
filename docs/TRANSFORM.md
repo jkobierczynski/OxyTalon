@@ -27,6 +27,20 @@ on what actually goes out. The flow keeps the request as written in
 A tag error sends nothing. The `transform` module (on by default) switches it
 off for a project.
 
+How to ask for it:
+
+| Client | Send with tags | Preview | Tag list |
+| --- | --- | --- | --- |
+| API | `transform` on `SendReplay`, `StartFuzz`, `StartRace` | `ExpandTransform` | `ListTransformTags` |
+| CLI | `replay send --transform`, `fuzz start --transform`, `race --transform` | `oxytalon transform expand TEXT [--in FILE] [--request] [--check] [--var NAME=VALUE] [--seed N] [--raw]` | `oxytalon transform tags [NAME] [--category C]` |
+| MCP | `transform` on `replay_send`, `fuzz_start`, `race_start` | `transform_expand` | `transform_tags_list` |
+
+The preview is a read: nothing is sent, stored or audited. With `--request`
+(`request` in the API) it expands a raw request exactly as a send does, head
+and body apart with `Content-Length` following the body. A tag error comes
+back with its byte offset (`error`, `error_position`, `error_tag`; the CLI
+exits 2 with the message).
+
 ## Syntax
 
 - `<@name>content</@name>`: a tag around content, which may hold more tags.

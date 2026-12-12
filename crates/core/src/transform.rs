@@ -15,7 +15,8 @@
 //! Gated by the `transform` module (on by default; it sends nothing itself).
 
 use oxytalon_model::{CapturedMessage, Error, HookEvent, NewFlow};
-use oxytalon_transform::{Expanded, Options};
+pub use oxytalon_transform::Expanded;
+use oxytalon_transform::Options;
 
 use crate::Engine;
 
@@ -93,3 +94,87 @@ impl Engine {
         }))
     }
 }
+
+/// Most input [`Engine::transform_expand`] takes.
+pub const MAX_EXPAND_INPUT: usize = 16 * 1024 * 1024;
+
+/// What to expand, for a preview (`ExpandTransform`).
+#[derive(Debug, Clone, Default)]
+pub struct ExpandSpec {
+    pub input: Vec<u8>,
+    /// Expand as a raw HTTP request (head and body apart, `Content-Length`
+    /// kept in step), as sends do.
+    pub request: bool,
+    /// Parse and check the tags without running any.
+    pub check_only: bool,
+    pub vars: std::collections::BTreeMap<String, Vec<u8>>,
+    pub seed: Option<u64>,
+    pub now_ms: Option<i64>,
+}
+
+impl Engine {
+    /// The tag catalogue, optionally one category. Refused while the module
+    /// is off, and for a category that does not exist.
+    pub fn transform_tags(
+        &self,
+        category: Option<&str>,
+    ) -> Result<Vec<&'static oxytalon_transform::TagInfo>, Error> {
+        self.require_module(MODULE)?;
+        let category = match category.filter(|c| !c.is_empty()) {
+            None => None,
+            Some(c) => Some(
+                oxytalon_transform::Category::ALL
+                    .into_iter()
+                    .find(|k| k.name() == c)
+                    .ok_or_else(|| {
+                        Error::invalid(format!(
+                            "unknown tag category {c:?} (one of {})",
+                            oxytalon_transform::Category::ALL
+                                .map(|k| k.name())
+                                .join(", ")
+                        ))
+                    })?,
+            ),
+        };
+        Ok(oxytalon_transform::TAGS
+            .iter()
+            .filter(|t| category.is_none_or(|c| t.category == c))
+            .collect())
+    }
+
+    /// Expand (or only check) tags for a preview: a read, nothing is sent,
+    /// stored or audited. The outer error is the API's (module off, input
+    /// too large); the inner one is the tags' own, for the caller to show
+    /// with its position. With `check_only` the result holds no bytes and
+    /// `tags` is the number of tags.
+    pub fn transform_expand(&self, spec: ExpandSpec) -> Result<Result<Expanded, TagError>, Error> {
+        self.require_module(MODULE)?;
+        if spec.input.len() > MAX_EXPAND_INPUT {
+            return Err(Error::invalid(format!(
+                "the input is larger than {MAX_EXPAND_INPUT} bytes"
+            )));
+        }
+        let options = Options {
+            vars: spec.vars,
+            now_ms: spec.now_ms,
+            seed: spec.seed,
+            ..Options::default()
+        };
+        if spec.check_only {
+            return Ok(
+                oxytalon_transform::check(&spec.input, &options.limits).map(|tags| Expanded {
+                    tags,
+                    vars: options.vars.clone(),
+                    ..Expanded::default()
+                }),
+            );
+        }
+        Ok(if spec.request {
+            oxytalon_transform::expand_request(&spec.input, &options, true)
+        } else {
+            oxytalon_transform::expand(&spec.input, &options)
+        })
+    }
+}
+
+pub use oxytalon_transform::{Form, TagError, TagInfo};

@@ -1709,6 +1709,7 @@ impl Backend {
             }
             let r = c
                 .send_replay(pb::SendReplayRequest {
+                    transform: false,
                     session: id.to_string(),
                     update_content_length,
                     timeout_ms,

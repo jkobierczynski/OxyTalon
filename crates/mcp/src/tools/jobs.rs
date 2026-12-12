@@ -86,6 +86,7 @@ pub(super) fn tools() -> Vec<Tool> {
                             "baseline": { "type": "boolean", "description": "Send the unmodified request first; results then flag status and length that differ from it." },
                             "payload_workflow": { "type": "string", "description": "A saved workflow (workflows_list) that every payload goes through after the set's processors: its `payload` variable is the payload, its `output` is what is sent. It must not send." },
                             "update_content_length": { "type": "boolean" },
+                            "transform": { "type": "boolean", "description": "Expand transform tags in every request after its payloads are placed, so a payload can sit inside tags, e.g. <@urlencode><@base64>§x§</@base64></@urlencode> (HTTP only; see transform_tags_list)." },
                             "dry_run": { "type": "boolean", "description": "Describe the job (points, request count, limits); send nothing." }
                         }),
                     ),
@@ -111,6 +112,7 @@ pub(super) fn tools() -> Vec<Tool> {
                             "variants": payload_set_schema(),
                             "timeout_s": { "type": "number", "minimum": 0.001, "maximum": 600 },
                             "update_content_length": { "type": "boolean" },
+                            "transform": { "type": "boolean", "description": super::TRANSFORM },
                             "wait_done": { "type": "boolean", "description": "Default true: wait (up to 120 s) for the race to finish and return its timing." },
                             "dry_run": { "type": "boolean" }
                         }),
@@ -814,6 +816,7 @@ async fn fuzz_start(ctx: &Ctx, a: &Args<'_>) -> R {
         session_profile: a.str("session_profile")?,
         ws,
         payload_workflow: a.str("payload_workflow")?.unwrap_or_default(),
+        transform: a.flag("transform")?,
     };
     let r = ctx.client().start_fuzz(ctx.req(req)).await;
     if dry_run {
@@ -852,6 +855,7 @@ async fn race_start(ctx: &Ctx, a: &Args<'_>) -> R {
         timeout_ms: timeout_ms(a)?,
         dry_run,
         session_profile: a.str("session_profile")?,
+        transform: a.flag("transform")?,
     };
     let r = ctx.client().start_race(ctx.req(req)).await;
     if dry_run {
