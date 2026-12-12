@@ -74,6 +74,14 @@ pub enum Technique {
     TeCl,
     /// Both support `Transfer-Encoding`; an obfuscated header splits them.
     TeTe(&'static str),
+    /// CL.0: the front-end forwards a `Content-Length` body the back-end does
+    /// not read (it treats the endpoint as bodiless), so the body is parsed as
+    /// the start of the next request. Differential only — no timing hang.
+    ClZero,
+    /// 0.CL: the front-end treats the request as bodiless and does not forward
+    /// the `Content-Length` body, but the back-end honours `Content-Length` and
+    /// waits for bytes that never arrive. Timing hang plus differential.
+    ZeroCl,
     /// HTTP/2-downgrade: a lying `content-length` on an HTTP/2 request the
     /// front-end forwards verbatim to an HTTP/1.1 back-end.
     H2Cl,
@@ -92,6 +100,8 @@ impl Technique {
             Technique::ClTe => "cl.te".into(),
             Technique::TeCl => "te.cl".into(),
             Technique::TeTe(name) => format!("te.te/{name}"),
+            Technique::ClZero => "cl.0".into(),
+            Technique::ZeroCl => "0.cl".into(),
             Technique::H2Cl => "h2.cl".into(),
             Technique::H2Te => "h2.te".into(),
             Technique::H2Crlf => "h2.crlf".into(),
@@ -103,6 +113,8 @@ impl Technique {
             Technique::ClTe => "CL.TE",
             Technique::TeCl => "TE.CL",
             Technique::TeTe(_) => "TE.TE",
+            Technique::ClZero => "CL.0",
+            Technique::ZeroCl => "0.CL",
             Technique::H2Cl => "H2.CL",
             Technique::H2Te => "H2.TE",
             Technique::H2Crlf => "H2.CRLF",
@@ -113,6 +125,26 @@ impl Technique {
     /// rather than raw HTTP/1 bytes.
     pub fn is_h2(&self) -> bool {
         matches!(self, Technique::H2Cl | Technique::H2Te | Technique::H2Crlf)
+    }
+
+    /// Whether a timing probe is meaningful for this technique. Most techniques
+    /// leave the back-end waiting for bytes, so a hang is the first signal and
+    /// the differential rounds only run if it is seen. CL.0 is the exception:
+    /// the back-end ignores the body and answers promptly, so there is no hang
+    /// and detection is differential-only.
+    pub fn probes_timing(&self) -> bool {
+        !matches!(self, Technique::ClZero)
+    }
+
+    /// The `signal` string recorded on a finding: `timing+differential` for
+    /// the techniques that also hang, `differential` for the differential-only
+    /// ones.
+    pub fn signal(&self) -> &'static str {
+        if self.probes_timing() {
+            "timing+differential"
+        } else {
+            "differential"
+        }
     }
 
     /// CWE-444: inconsistent interpretation of HTTP requests.
@@ -129,8 +161,13 @@ impl Technique {
                 .find(|o| o.name == *name)
                 .map(|o| o.lines.iter().map(|l| l.to_string()).collect())
                 .unwrap_or_else(|| vec!["Transfer-Encoding: chunked".into()]),
-            // The HTTP/2 techniques do not use HTTP/1 header lines.
-            Technique::H2Cl | Technique::H2Te | Technique::H2Crlf => Vec::new(),
+            // CL.0 / 0.CL use a plain Content-Length, no Transfer-Encoding; the
+            // HTTP/2 techniques do not use HTTP/1 header lines at all.
+            Technique::ClZero
+            | Technique::ZeroCl
+            | Technique::H2Cl
+            | Technique::H2Te
+            | Technique::H2Crlf => Vec::new(),
         }
     }
 
@@ -154,6 +191,16 @@ impl Technique {
                 lines.extend(te);
                 write_request("POST", target, &lines, b"0\r\n\r\nX")
             }
+            // 0.CL: the front-end treats the request as bodiless and forwards
+            // only the head; the `Content-Length` back-end then waits for a
+            // body that never comes, so the connection hangs.
+            Technique::ZeroCl => {
+                let lines = vec![format!("Host: {host}"), "Content-Length: 8".into()];
+                write_request("POST", target, &lines, b"")
+            }
+            // CL.0 has no timing hang (the back-end answers promptly); the
+            // stepper skips the timing probe, so this value is unused.
+            Technique::ClZero => clean_get(target, host),
             // HTTP/2 techniques build an H2Request instead; see h2_timing.
             Technique::H2Cl | Technique::H2Te | Technique::H2Crlf => clean_get(target, host),
         }
@@ -188,6 +235,23 @@ impl Technique {
                 lines.push("Content-Length: 4".into());
                 lines.extend(te);
                 write_request("POST", target, &lines, body.as_bytes())
+            }
+            // CL.0: the back-end does not read the body, so the smuggled
+            // request in the body is parsed as the next request on the
+            // connection and the attacker's own follow-up is answered oddly.
+            Technique::ClZero => {
+                let smuggled =
+                    format!("GET /{canary} HTTP/1.1\r\nHost: {host}\r\nFoo: bar\r\n\r\n");
+                let mut lines = vec![format!("Host: {host}")];
+                lines.push(format!("Content-Length: {}", smuggled.len()));
+                write_request("POST", target, &lines, smuggled.as_bytes())
+            }
+            // 0.CL: the front-end drops the body, so the back-end keeps waiting
+            // for the declared bytes and consumes the start of the follow-up as
+            // this request's body, shifting the follow-up's response.
+            Technique::ZeroCl => {
+                let lines = vec![format!("Host: {host}"), "Content-Length: 8".into()];
+                write_request("POST", target, &lines, b"")
             }
             // HTTP/2 techniques build H2Requests instead; see h2_differential.
             Technique::H2Cl | Technique::H2Te | Technique::H2Crlf => clean_get(target, host),
@@ -333,6 +397,7 @@ impl Technique {
 pub fn catalogue() -> Vec<Technique> {
     let mut v = vec![Technique::ClTe, Technique::TeCl];
     v.extend(TE_OBFUSCATIONS.iter().map(|o| Technique::TeTe(o.name)));
+    v.extend([Technique::ClZero, Technique::ZeroCl]);
     v.extend([Technique::H2Cl, Technique::H2Te, Technique::H2Crlf]);
     v
 }
@@ -348,6 +413,16 @@ pub fn describe(t: &Technique) -> String {
         }
         Technique::TeTe(name) => {
             format!("Both honour Transfer-Encoding; obfuscation {name:?} splits them")
+        }
+        Technique::ClZero => {
+            "CL.0: the front-end sends a Content-Length body the back-end does not read, so \
+             the body is parsed as the next request"
+                .into()
+        }
+        Technique::ZeroCl => {
+            "0.CL: the front-end drops the body but the back-end waits for the Content-Length \
+             bytes, consuming the start of the next request"
+                .into()
         }
         Technique::H2Cl => {
             "HTTP/2 downgrade: a lying Content-Length on an HTTP/2 request the front-end \

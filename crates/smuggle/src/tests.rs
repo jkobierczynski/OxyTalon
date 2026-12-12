@@ -362,6 +362,81 @@ fn rendered_h2_head_is_recognised() {
     assert_eq!(r.target, "/");
 }
 
+// ---- CL.0 / 0.CL ----
+
+#[test]
+fn cl_0_is_differential_only_and_confirms() {
+    // CL.0 has no timing hang; the stepper must go straight to the differential
+    // rounds and confirm from them alone.
+    let lab = Lab {
+        vuln: Some("cl.0".into()),
+        behaviour: DiffBehaviour::AlwaysDiffer,
+        slow_not_hang: false,
+    };
+    let report = run(&lab, vec![Technique::ClZero], Limits::default());
+    assert_eq!(report.findings.len(), 1);
+    let f = &report.findings[0];
+    assert_eq!(f.technique, "cl.0");
+    assert_eq!(f.severity, Severity::High);
+    assert_eq!(f.confidence, Confidence::High);
+    assert_eq!(f.signal, "differential", "CL.0 has no timing signal");
+    assert_eq!(f.verified_rounds, 3);
+}
+
+#[test]
+fn cl_0_without_a_differential_raises_nothing() {
+    // No timing fallback for a differential-only technique: if no difference
+    // reproduces, there is nothing to report.
+    let lab = Lab {
+        vuln: Some("cl.0".into()),
+        behaviour: DiffBehaviour::Never,
+        slow_not_hang: false,
+    };
+    let report = run(&lab, vec![Technique::ClZero], Limits::default());
+    assert!(
+        report.findings.is_empty(),
+        "CL.0 with no differential must stay quiet: {:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn zero_cl_confirms_from_timing_and_differential() {
+    let lab = Lab {
+        vuln: Some("0.cl".into()),
+        behaviour: DiffBehaviour::AlwaysDiffer,
+        slow_not_hang: false,
+    };
+    let report = run(&lab, vec![Technique::ZeroCl], Limits::default());
+    assert_eq!(report.findings.len(), 1);
+    let f = &report.findings[0];
+    assert_eq!(f.technique, "0.cl");
+    assert_eq!(f.severity, Severity::High);
+    assert_eq!(f.signal, "timing+differential");
+}
+
+#[test]
+fn cl_0_differential_smuggles_a_request_in_the_body() {
+    let (attack, _victim) = Technique::ClZero.differential("h.example", "/x", "oxstest");
+    let text = String::from_utf8(attack).unwrap();
+    assert!(text.starts_with("POST /x HTTP/1.1\r\n"));
+    assert!(text.contains("Content-Length: "));
+    assert!(
+        text.contains("\r\n\r\nGET /oxstest HTTP/1.1\r\n"),
+        "the body is a smuggled request: {text:?}"
+    );
+}
+
+#[test]
+fn zero_cl_timing_withholds_the_body() {
+    let bytes = Technique::ZeroCl.timing_request("h.example", "/");
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.starts_with("POST / HTTP/1.1\r\n"));
+    assert!(text.contains("Content-Length: 8\r\n"));
+    // No body is sent, so the Content-Length back-end waits.
+    assert!(text.ends_with("\r\n\r\n"));
+}
+
 // ---- HTTP/2-downgrade ----
 
 #[test]

@@ -41,6 +41,9 @@ enum Fr {
     Cl,
     /// Transfer-Encoding: chunked.
     Te,
+    /// Ignores the body framing entirely: every request is bodiless (the
+    /// "0" half of CL.0 / 0.CL).
+    Zero,
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -104,7 +107,9 @@ fn take_request(buf: &mut Vec<u8>, fr: Fr) -> Option<Vec<u8>> {
     let has_te = header_value(&head, "transfer-encoding")
         .map(|v| v.to_ascii_lowercase().contains("chunked"))
         .unwrap_or(false);
-    let body_len = if fr == Fr::Te && has_te {
+    let body_len = if fr == Fr::Zero {
+        0
+    } else if fr == Fr::Te && has_te {
         chunked_len(&buf[he..])?
     } else {
         header_value(&head, "content-length")
@@ -166,6 +171,72 @@ async fn serve_pair(mut c: TcpStream, be_fr: Fr, seen: Seen) {
                 .await
                 .is_err()
             {
+                return;
+            }
+        }
+        let mut chunk = [0u8; 4096];
+        match c.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => client_buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+}
+
+// ---- CL.0 / 0.CL lab ----
+//
+// A front-end/back-end pair that may disagree on *whether a request has a
+// body at all*. CL.0 = the front-end honours `Content-Length` but the
+// back-end ignores it (`Fr::Zero`), so a request smuggled in the body is
+// parsed as the next request. 0.CL = the front-end drops the body
+// (`Fr::Zero`) while the back-end waits for the declared bytes, so it hangs
+// and then consumes the start of the follow-up.
+
+fn zero_response(req: &[u8]) -> String {
+    let line = first_line(req);
+    let mut it = line.split(' ');
+    let method = it.next().unwrap_or("");
+    let path = it.next().unwrap_or("");
+    let (status, body) = match method {
+        "POST" => ("200 OK", "BASE"),
+        // The clean victim/baseline path.
+        "GET" if path == "/smuggle" => ("200 OK", "BASE"),
+        // A smuggled `GET /<canary>` reaches a different endpoint.
+        "GET" => ("404 Not Found", "NOPE"),
+        // A corrupted request line (e.g. `ggle HTTP/1.1` after the back-end
+        // ate the follow-up's first bytes as a body).
+        _ => ("400 Bad Request", "DESYNC"),
+    };
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\
+         Connection: keep-alive\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+async fn zero_lab(fe_fr: Fr, be_fr: Fr) -> (u16, Seen) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen: Seen = Arc::default();
+    let s = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((c, _)) = l.accept().await {
+            let seen = s.clone();
+            tokio::spawn(serve_cfg(c, fe_fr, be_fr, seen));
+        }
+    });
+    (port, seen)
+}
+
+async fn serve_cfg(mut c: TcpStream, fe_fr: Fr, be_fr: Fr, seen: Seen) {
+    let mut client_buf: Vec<u8> = Vec::new();
+    let mut be_buf: Vec<u8> = Vec::new();
+    loop {
+        while let Some(req) = take_request(&mut client_buf, fe_fr) {
+            be_buf.extend_from_slice(&req);
+        }
+        while let Some(req) = take_request(&mut be_buf, be_fr) {
+            seen.lock().unwrap().push(first_line(&req));
+            if c.write_all(zero_response(&req).as_bytes()).await.is_err() {
                 return;
             }
         }
@@ -343,6 +414,13 @@ fn spec(port: u16) -> SmuggleSpec {
     }
 }
 
+fn spec_tech(port: u16, tech: &str) -> SmuggleSpec {
+    SmuggleSpec {
+        techniques: vec![tech.into()],
+        ..spec(port)
+    }
+}
+
 async fn wait_done(engine: &Engine, id: i64) -> JobRecord {
     let start = Instant::now();
     loop {
@@ -411,6 +489,84 @@ async fn a_desync_is_confirmed_and_the_safe_twin_is_quiet() {
     let dir2 = tempfile::tempdir().unwrap();
     let engine2 = lab_engine(dir2.path(), safe);
     let j = engine2.start_smuggle(&me(), spec(safe)).unwrap();
+    assert_eq!(wait_done(&engine2, j.id).await.state, "done");
+    assert!(
+        smuggle_findings(&engine2).is_empty(),
+        "the safe twin raised a finding: {:?}",
+        smuggle_findings(&engine2)
+    );
+}
+
+/// CL.0: the front-end honours `Content-Length`, the back-end ignores it, so
+/// the request smuggled in the body is answered on its own and the attacker's
+/// follow-up draws that response (a 404, not the baseline 200). There is no
+/// timing hang, so this is a differential-only detection. The safe twin (both
+/// honour the body) reads the smuggled bytes as the POST body and stays quiet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cl_zero_desync_is_confirmed_and_the_safe_twin_is_quiet() {
+    // Front-end honours CL, back-end ignores it.
+    let (port, _seen) = zero_lab(Fr::Cl, Fr::Zero).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = lab_engine(dir.path(), port);
+
+    let j = engine
+        .start_smuggle(&me(), spec_tech(port, "cl.0"))
+        .unwrap();
+    assert_eq!(wait_done(&engine, j.id).await.state, "done");
+
+    let got = smuggle_findings(&engine);
+    assert!(
+        got.iter()
+            .any(|(c, conf)| c == "smuggle/cl.0" && *conf == Confidence::High),
+        "CL.0 must be confirmed (High): {got:?}"
+    );
+
+    // Both honour the body: the smuggled request is read as the POST body.
+    let (safe, _s) = zero_lab(Fr::Cl, Fr::Cl).await;
+    let dir2 = tempfile::tempdir().unwrap();
+    let engine2 = lab_engine(dir2.path(), safe);
+    let j = engine2
+        .start_smuggle(&me(), spec_tech(safe, "cl.0"))
+        .unwrap();
+    assert_eq!(wait_done(&engine2, j.id).await.state, "done");
+    assert!(
+        smuggle_findings(&engine2).is_empty(),
+        "the safe twin raised a finding: {:?}",
+        smuggle_findings(&engine2)
+    );
+}
+
+/// 0.CL: the front-end drops the body while the back-end waits for the
+/// declared `Content-Length`. The timing probe hangs (the back-end waits for
+/// bytes that never come) and the differential's follow-up is corrupted, so
+/// this is a timing+differential detection. The safe twin (both ignore the
+/// body) answers promptly and never desyncs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_zero_cl_desync_is_confirmed_and_the_safe_twin_is_quiet() {
+    // Front-end drops the body, back-end honours CL.
+    let (port, _seen) = zero_lab(Fr::Zero, Fr::Cl).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = lab_engine(dir.path(), port);
+
+    let j = engine
+        .start_smuggle(&me(), spec_tech(port, "0.cl"))
+        .unwrap();
+    assert_eq!(wait_done(&engine, j.id).await.state, "done");
+
+    let got = smuggle_findings(&engine);
+    assert!(
+        got.iter()
+            .any(|(c, conf)| c == "smuggle/0.cl" && *conf == Confidence::High),
+        "0.CL must be confirmed (High): {got:?}"
+    );
+
+    // Both ignore the body: no hang, no leftover, no desync.
+    let (safe, _s) = zero_lab(Fr::Zero, Fr::Zero).await;
+    let dir2 = tempfile::tempdir().unwrap();
+    let engine2 = lab_engine(dir2.path(), safe);
+    let j = engine2
+        .start_smuggle(&me(), spec_tech(safe, "0.cl"))
+        .unwrap();
     assert_eq!(wait_done(&engine2, j.id).await.state, "done");
     assert!(
         smuggle_findings(&engine2).is_empty(),
