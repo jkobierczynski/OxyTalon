@@ -157,6 +157,17 @@ enum ProxyPane {
 
 /// One rule being added or edited in the Proxy view's dialog. `ws` picks
 /// the WebSocket table (no part selector, to_server/to_client only).
+/// HTTP rule parts: wire name and label, in the dialog's order.
+const RULE_PARTS: [(&str, &str); 7] = [
+    ("start_line", "start line"),
+    ("header", "header"),
+    ("header_line", "header line"),
+    ("head", "head"),
+    ("body", "body"),
+    ("param_name", "param name"),
+    ("param_value", "param value"),
+];
+
 struct RuleDialog {
     ws: bool,
     editing: Option<i64>,
@@ -164,7 +175,7 @@ struct RuleDialog {
     name: String,
     /// 0 request / to_server, 1 response / to_client.
     direction: usize,
-    /// HTTP only: 0 start_line, 1 header, 2 header_line, 3 head, 4 body.
+    /// HTTP only: an index into [`RULE_PARTS`].
     part: usize,
     header: String,
     regex: bool,
@@ -212,6 +223,8 @@ impl RuleDialog {
                 "header_line" => 2,
                 "head" => 3,
                 "body" => 4,
+                "param_name" => 5,
+                "param_value" => 6,
                 _ => 0,
             },
             header: s.header_name.clone().unwrap_or_default(),
@@ -3889,13 +3902,26 @@ impl App {
                 if !d.ws {
                     ui.horizontal(|ui| {
                         ui.label("Where");
-                        for (i, c) in ["start line", "header", "header line", "head", "body"]
-                            .iter()
-                            .enumerate()
-                        {
+                        for (i, (_, c)) in RULE_PARTS.iter().enumerate() {
+                            // Parameter parts are request-only.
+                            if i >= 5 && d.direction == 1 {
+                                continue;
+                            }
                             ui.radio_value(&mut d.part, i, *c);
                         }
                     });
+                    if d.direction == 1 && d.part >= 5 {
+                        d.part = 0;
+                    }
+                    if d.part >= 5 {
+                        ui.label(
+                            RichText::new(
+                                "Each query and form parameter, matched decoded and \
+                                 encoded again; a name replaced by nothing removes it.",
+                            )
+                            .weak(),
+                        );
+                    }
                     if d.part == 1 {
                         ui.horizontal(|ui| {
                             ui.label("Header name");
@@ -3992,7 +4018,7 @@ impl App {
                         "request"
                     }
                     .into(),
-                    part: ["start_line", "header", "header_line", "head", "body"][d.part].into(),
+                    part: RULE_PARTS[d.part].0.into(),
                     header_name: (d.part == 1 && !d.header.trim().is_empty())
                         .then(|| d.header.trim().to_string()),
                     regex: d.regex,

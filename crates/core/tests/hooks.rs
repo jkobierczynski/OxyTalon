@@ -1110,3 +1110,56 @@ async fn edited_forwards_get_their_length_and_head_end_fixed_unless_switched_off
         raw.replace("abcd", "abc")
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parameter_rules_rewrite_query_and_form_with_the_length_following() {
+    let (origin, seen) = plain_origin().await;
+    let h = start().await;
+    let mut value = rule(
+        RuleDirection::Request,
+        RulePart::ParamValue,
+        None,
+        MatchKind::Literal,
+        "guest",
+        "admin user",
+    );
+    value.name = "role".into();
+    h.engine.add_match_replace_rule(&me(), value).unwrap();
+    let drop_debug = rule(
+        RuleDirection::Request,
+        RulePart::ParamName,
+        None,
+        MatchKind::Regex,
+        "^debug$",
+        "",
+    );
+    h.engine.add_match_replace_rule(&me(), drop_debug).unwrap();
+    let port = origin.port();
+    let body = "role=guest&debug=1&n=%41";
+    let mut c = TcpStream::connect(h.proxy).await.unwrap();
+    c.write_all(
+        format!(
+            "POST http://localhost:{port}/p?role=guest&debug=0 HTTP/1.1\r\nHost: localhost:{port}\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let (status, ..) = read_response(&mut c).await;
+    assert_eq!(status, 200);
+    let got = text(&seen.lock().unwrap()[0]);
+    let sent = "role=admin+user&n=%41";
+    assert_eq!(
+        got,
+        format!(
+            "POST /p?role=admin+user HTTP/1.1\r\nHost: localhost:{port}\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{sent}",
+            sent.len()
+        )
+    );
+    let f = flow_at(&h, "/p").await;
+    let orig = f.original_request.expect("original request kept");
+    assert_eq!(text(&orig.body.data), body);
+}

@@ -32,6 +32,21 @@ pub enum RulePart {
     Head,
     /// The body bytes as on the wire.
     Body,
+    /// Requests only: the name of each query parameter and, in an
+    /// `application/x-www-form-urlencoded` body, each form parameter. The
+    /// pattern sees the decoded name; a changed name is form-encoded again
+    /// and one replaced by nothing removes the parameter.
+    ParamName,
+    /// Requests only: the value of each query or form parameter, matched
+    /// decoded and form-encoded again when changed.
+    ParamValue,
+}
+
+impl RulePart {
+    /// A query or form parameter part.
+    pub fn is_param(self) -> bool {
+        matches!(self, Self::ParamName | Self::ParamValue)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +122,11 @@ impl RuleSpec {
                      it must be `Name: value` (a name without spaces, one line)",
                 ));
             }
+        }
+        if self.part.is_param() && self.direction != RuleDirection::Request {
+            return Err(Error::invalid(
+                "parameter parts (param_name, param_value) apply to requests only",
+            ));
         }
         match (&self.part, &self.header_name) {
             (RulePart::Header, Some(h))
@@ -725,5 +745,17 @@ mod tests {
         body.part = RulePart::Body;
         assert!(body.validate().is_err());
         assert_eq!(added_header_name("X-A:1"), Some("X-A"));
+    }
+
+    #[test]
+    fn parameter_parts_are_for_requests() {
+        let mut r = spec("p");
+        r.part = RulePart::ParamValue;
+        r.header_name = None;
+        r.validate().unwrap();
+        r.direction = RuleDirection::Response;
+        assert!(r.validate().is_err());
+        let json = serde_json::to_string(&RulePart::ParamName).unwrap();
+        assert_eq!(json, "\"param_name\"");
     }
 }

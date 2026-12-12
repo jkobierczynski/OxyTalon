@@ -160,6 +160,7 @@ impl CompiledRule {
                     None => false,
                 }
             }
+            RulePart::ParamName | RulePart::ParamValue => self.apply_params(h2, head, body),
             RulePart::HeaderLine if self.adds_header.is_some() => self.add_header(h2, head),
             RulePart::StartLine | RulePart::Header | RulePart::HeaderLine => {
                 let mut lines = HeadLines::parse(head);
@@ -229,6 +230,128 @@ impl CompiledRule {
         true
     }
 
+    /// Parameter parts: the query of the request target and, when the body
+    /// is `application/x-www-form-urlencoded`, the form parameters.
+    fn apply_params(&self, h2: bool, head: &mut Vec<u8>, body: &mut Option<Vec<u8>>) -> bool {
+        let mut lines = HeadLines::parse(head);
+        let mut changed = false;
+        let mut form = false;
+        for (i, line) in lines.lines.iter_mut().enumerate() {
+            let target = if h2 {
+                line.starts_with(b":path:")
+            } else {
+                i == 0
+            };
+            if target {
+                if let Some(new) = self.rewrite_target_line(h2, line) {
+                    *line = new;
+                    changed = true;
+                }
+                continue;
+            }
+            let name = HeadLines::name(line);
+            if !(h2 && i == 0 && line.first() == Some(&b':'))
+                && name.trim_ascii().eq_ignore_ascii_case(b"content-type")
+                && line[name.len()..]
+                    .to_ascii_lowercase()
+                    .windows(33)
+                    .any(|w| w == b"application/x-www-form-urlencoded")
+            {
+                form = true;
+            }
+        }
+        if changed {
+            *head = lines.render();
+        }
+        if form
+            && let Some(b) = body.as_mut()
+            && let Some(new) = self.rewrite_params(b)
+        {
+            *b = new;
+            changed = true;
+        }
+        changed
+    }
+
+    /// The start line (`METHOD target VERSION`) or `:path: target` with the
+    /// target's query rewritten.
+    fn rewrite_target_line(&self, h2: bool, line: &[u8]) -> Option<Vec<u8>> {
+        let (from, to) = if h2 {
+            let mut at = b":path:".len();
+            while matches!(line.get(at), Some(b' ' | b'\t')) {
+                at += 1;
+            }
+            (at, line.len())
+        } else {
+            let a = line.iter().position(|b| *b == b' ')? + 1;
+            let len = line[a..]
+                .iter()
+                .position(|b| *b == b' ')
+                .unwrap_or(line.len() - a);
+            (a, a + len)
+        };
+        let target = &line[from..to];
+        let q = target.iter().position(|b| *b == b'?')? + 1;
+        let end = target[q..]
+            .iter()
+            .position(|b| *b == b'#')
+            .map_or(target.len(), |i| q + i);
+        let query = self.rewrite_params(&target[q..end])?;
+        let mut out = line[..from + q].to_vec();
+        out.extend_from_slice(&query);
+        out.extend_from_slice(&line[from + end..]);
+        Some(out)
+    }
+
+    /// `name=value&...` with the matching names or values replaced (decoded
+    /// for the match, form-encoded again); untouched pairs keep their bytes.
+    fn rewrite_params(&self, raw: &[u8]) -> Option<Vec<u8>> {
+        use oxytalon_active::encode::{form_encode, url_decode};
+        let mut changed = false;
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        for pair in raw.split(|b| *b == b'&') {
+            let (name, value) = match pair.iter().position(|b| *b == b'=') {
+                Some(i) => (&pair[..i], Some(&pair[i + 1..])),
+                None => (pair, None),
+            };
+            let decode = |b: &[u8]| url_decode(&String::from_utf8_lossy(b));
+            let new = match self.part {
+                RulePart::ParamName if !pair.is_empty() => {
+                    self.replace(decode(name).as_bytes()).map(|n| {
+                        if n.is_empty() {
+                            return Vec::new();
+                        }
+                        let mut p = form_encode(&String::from_utf8_lossy(&n)).into_bytes();
+                        if let Some(v) = value {
+                            p.push(b'=');
+                            p.extend_from_slice(v);
+                        }
+                        p
+                    })
+                }
+                RulePart::ParamValue => value.and_then(|v| {
+                    self.replace(decode(v).as_bytes()).map(|n| {
+                        let mut p = name.to_vec();
+                        p.push(b'=');
+                        p.extend_from_slice(form_encode(&String::from_utf8_lossy(&n)).as_bytes());
+                        p
+                    })
+                }),
+                _ => None,
+            };
+            match new {
+                // A name replaced by nothing removes the parameter.
+                Some(p) if p.is_empty() => changed = true,
+                Some(p) => {
+                    changed = true;
+                    out.push(p);
+                }
+                None => out.push(pair.to_vec()),
+            }
+        }
+        changed.then(|| out.join(&b'&'))
+    }
+
     /// For [`RulePart::Header`]: replace in the value of a matching line.
     fn replace_value(&self, line: &[u8]) -> Option<Vec<u8>> {
         let name = HeadLines::name(line);
@@ -279,6 +402,7 @@ impl Stage for MatchReplaceStage {
             .filter(|r| r.direction == msg.direction)
             .map(|r| {
                 if r.part == RulePart::Body
+                    || r.part.is_param()
                     || r.update_content_length
                     || r.filter.as_ref().is_some_and(Query::needs_body)
                 {
@@ -300,7 +424,7 @@ impl Stage for MatchReplaceStage {
         // Only decode when a body rule applies to this message.
         let has_body_rule = rules.iter().any(|r| {
             r.direction == msg.direction
-                && r.part == RulePart::Body
+                && (r.part == RulePart::Body || r.part.is_param())
                 && r.filter
                     .as_ref()
                     .is_none_or(|q| q.matches_flow(None, &view))
@@ -329,8 +453,11 @@ impl Stage for MatchReplaceStage {
             {
                 continue;
             }
+            let before = body.as_ref().map(Vec::len);
             if r.apply(msg.is_h2(), &mut head, &mut body) {
-                if r.update_content_length
+                // A parameter rule re-encodes form bodies: their length follows.
+                let grown = r.part.is_param() && body.as_ref().map(Vec::len) != before;
+                if (r.update_content_length || grown)
                     && decoded.is_err()
                     && let Some(b) = &body
                 {
@@ -1678,6 +1805,40 @@ mod tests {
         let odd = "GET / HTTP/1.1\nHost: a\r\n\r\n";
         let r = rule(Header, Literal, "zzz", "y");
         assert_eq!(run(&r, odd, None), (odd.to_string(), None, false));
+    }
+
+    #[test]
+    fn parameter_rules_match_decoded_and_re_encode() {
+        use MatchKind::*;
+        use RulePart::*;
+        let head = "GET /s?q=a%20b&debug=0&x HTTP/1.1\r\nHost: a\r\n\r\n";
+        // Values are matched decoded and encoded again; other pairs keep their bytes.
+        let r = rule(ParamValue, Literal, "a b", "c&d");
+        assert_eq!(run(&r, head, None).0, head.replace("q=a%20b", "q=c%26d"));
+        let r = rule(ParamValue, Regex, "^0$", "1");
+        assert_eq!(run(&r, head, None).0, head.replace("debug=0", "debug=1"));
+        // Names: renamed, or removed when replaced by nothing.
+        let r = rule(ParamName, Literal, "debug", "dbg");
+        assert_eq!(run(&r, head, None).0, head.replace("debug=0", "dbg=0"));
+        let r = rule(ParamName, Regex, "^debug$", "");
+        assert_eq!(run(&r, head, None).0, head.replace("&debug=0", ""));
+        // A name never matches a value and the path is not a parameter.
+        let r = rule(ParamName, Literal, "s", "t");
+        assert!(!run(&r, head, None).2);
+        // Form bodies too, only when the body says it is a form.
+        let form = "POST /l HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n";
+        let r = rule(ParamValue, Literal, "admin", "root user");
+        let (_, b, changed) = run(&r, form, Some("user=admin&p=1"));
+        assert!(changed);
+        assert_eq!(b.unwrap(), "user=root+user&p=1");
+        let json = form.replace("x-www-form-urlencoded", "json");
+        assert!(!run(&r, &json, Some("user=admin")).2);
+        // HTTP/2: the :path line.
+        let h2 = ":method: GET\r\n:path: /s?q=1\r\n\r\n";
+        let r = rule(ParamValue, Literal, "1", "2");
+        assert_eq!(run(&r, h2, None).0, h2.replace("q=1", "q=2"));
+        // No query, nothing to do.
+        assert!(!run(&r, "GET / HTTP/1.1\r\n\r\n", None).2);
     }
 
     #[test]
