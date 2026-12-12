@@ -493,19 +493,11 @@ impl Smuggle {
         let done = self.cur.rounds_done;
         if positive == done && done > 0 {
             // Every round reproduced the difference: confirmed.
-            let detail = if technique.probes_timing() {
-                format!(
-                    "{} desync confirmed: the timing probe stalled and the smuggled prefix \
-                     changed the follow-up response in all {done} verification rounds",
-                    technique.label()
-                )
-            } else {
-                format!(
-                    "{} desync confirmed: the smuggled request in the body changed the \
-                     follow-up response in all {done} verification rounds",
-                    technique.label()
-                )
-            };
+            let detail = format!(
+                "{} confirmed: {} in all {done} verification rounds",
+                technique.label(),
+                technique.mechanism(),
+            );
             self.findings.push(Finding {
                 technique: technique.id(),
                 label: technique.label().into(),
@@ -527,8 +519,8 @@ impl Smuggle {
                 confidence: Confidence::Medium,
                 signal: technique.signal().into(),
                 detail: format!(
-                    "{} possible desync: a differential response appeared in {positive} of \
-                     {done} rounds but did not reproduce every time",
+                    "{} possible: a differential response appeared in {positive} of {done} \
+                     rounds but did not reproduce every time",
                     technique.label()
                 ),
                 cwe: technique.cwe(),
