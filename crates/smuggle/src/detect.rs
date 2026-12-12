@@ -323,26 +323,38 @@ impl Smuggle {
             }
             let technique = self.techniques[self.ti].clone();
 
-            // Timing probe first, once per technique.
+            // Timing probe first, once per technique. A differential-only
+            // technique (CL.0) has no timing hang, so skip straight to the
+            // differential rounds without sending or counting a timing probe.
             if !self.cur_timing_ran {
-                let id = self.id();
-                self.requests += 1;
-                self.cur.evidence.push(id);
-                self.pending = Some(Pending::Timing);
-                let send = if technique.is_h2() {
-                    Send::h2(
-                        technique.h2_timing(&self.scheme, &self.host, &self.target, &self.canary),
-                        true,
-                    )
+                if !technique.probes_timing() {
+                    self.cur_timing_ran = true;
+                    self.cur.delayed = true;
                 } else {
-                    Send::h1(technique.timing_request(&self.host, &self.target), true)
-                };
-                return SmuggleStep::Send(SmuggleProbe {
-                    id,
-                    sends: vec![send],
-                    note: format!("{} timing", technique.id()),
-                    read_timeout_ms: self.limits.timing_timeout_ms,
-                });
+                    let id = self.id();
+                    self.requests += 1;
+                    self.cur.evidence.push(id);
+                    self.pending = Some(Pending::Timing);
+                    let send = if technique.is_h2() {
+                        Send::h2(
+                            technique.h2_timing(
+                                &self.scheme,
+                                &self.host,
+                                &self.target,
+                                &self.canary,
+                            ),
+                            true,
+                        )
+                    } else {
+                        Send::h1(technique.timing_request(&self.host, &self.target), true)
+                    };
+                    return SmuggleStep::Send(SmuggleProbe {
+                        id,
+                        sends: vec![send],
+                        note: format!("{} timing", technique.id()),
+                        read_timeout_ms: self.limits.timing_timeout_ms,
+                    });
+                }
             }
 
             // Not delayed: nothing more to do for this technique.
@@ -481,17 +493,26 @@ impl Smuggle {
         let done = self.cur.rounds_done;
         if positive == done && done > 0 {
             // Every round reproduced the difference: confirmed.
+            let detail = if technique.probes_timing() {
+                format!(
+                    "{} desync confirmed: the timing probe stalled and the smuggled prefix \
+                     changed the follow-up response in all {done} verification rounds",
+                    technique.label()
+                )
+            } else {
+                format!(
+                    "{} desync confirmed: the smuggled request in the body changed the \
+                     follow-up response in all {done} verification rounds",
+                    technique.label()
+                )
+            };
             self.findings.push(Finding {
                 technique: technique.id(),
                 label: technique.label().into(),
                 severity: Severity::High,
                 confidence: Confidence::High,
-                signal: "timing+differential".into(),
-                detail: format!(
-                    "{} desync confirmed: the timing probe stalled and the smuggled prefix \
-                     changed the follow-up response in all {done} verification rounds",
-                    technique.label()
-                ),
+                signal: technique.signal().into(),
+                detail,
                 cwe: technique.cwe(),
                 evidence_probes: self.cur.evidence.clone(),
                 proof_request: self.cur.proof.clone(),
@@ -504,7 +525,7 @@ impl Smuggle {
                 label: technique.label().into(),
                 severity: Severity::Medium,
                 confidence: Confidence::Medium,
-                signal: "timing+differential".into(),
+                signal: technique.signal().into(),
                 detail: format!(
                     "{} possible desync: a differential response appeared in {positive} of \
                      {done} rounds but did not reproduce every time",
@@ -515,6 +536,9 @@ impl Smuggle {
                 proof_request: self.cur.proof.clone(),
                 verified_rounds: positive,
             });
+        } else if !technique.probes_timing() {
+            // Differential-only technique with no reproduced difference: there
+            // is no timing signal to fall back on, so raise nothing.
         } else {
             // Delayed, but no differential reproduced: timing only.
             self.findings.push(Finding {
