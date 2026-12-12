@@ -1,0 +1,1158 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="oxytalon-logo-dark.svg">
+    <img src="oxytalon-logo.svg" alt="OxyTalon" width="300">
+  </picture>
+</p>
+
+# OxyTalon features
+
+Everything OxyTalon does, grouped by area, with the commands to use it. The [README](../README.md) has the overview and installation; the [documentation site](https://jkobierczynski.github.io/OxyTalon/) walks through each feature against a lab; [CHECKS.md](CHECKS.md) lists every passive check and active rule.
+
+Every feature is available from the CLI, the desktop app and (where it makes sense for an agent) the MCP server, because they are all clients of one API. Examples use the CLI.
+
+## Contents
+
+1. [Getting started](#getting-started)
+   [First steps](#first-steps) · [Scope](#scope) · [Managed browser](#managed-browser) · [Remote daemon (Hostinger/VPS)](#remote-daemon-hostingervps) · [Windows notes](#windows-notes)
+2. [Proxy and traffic](#proxy-and-traffic)
+   [Flows](#flows) · [Query language](#query-language) · [Hook pipeline](#hook-pipeline) · [Decoded views](#decoded-views) · [Match and replace](#match-and-replace) · [Intercept](#intercept) · [Proxy settings](#proxy-settings) · [WebSockets](#websockets) · [Site map](#site-map)
+3. [Manual testing](#manual-testing)
+   [Replay](#replay) · [Decoder](#decoder) · [Transform tags](#transform-tags) · [Comparer (response differential analysis)](#comparer-response-differential-analysis) · [Sequencer (token randomness)](#sequencer-token-randomness) · [Session handling (CSRF tokens, cookie jar, macros)](#session-handling-csrf-tokens-cookie-jar-macros) · [Auth workbench (JWT, OAuth 2.0, OIDC, SAML)](#auth-workbench-jwt-oauth-20-oidc-saml)
+4. [Scanning and attacks](#scanning-and-attacks)
+   [Fuzzer and race mode](#fuzzer-and-race-mode) · [Active scanning](#active-scanning) · [Templates (Nuclei format)](#templates-nuclei-format) · [Request smuggling](#request-smuggling) · [Access-control comparison](#access-control-comparison) · [Out-of-band testing (OAST)](#out-of-band-testing-oast)
+5. [Discovery and attack surface](#discovery-and-attack-surface)
+   [Crawler](#crawler) · [Content discovery](#content-discovery) · [Param Miner (hidden inputs)](#param-miner-hidden-inputs) · [API import (OpenAPI, Swagger, HAR, Postman, GraphQL)](#api-import-openapi-swagger-har-postman-graphql) · [JS Miner](#js-miner)
+6. [Findings and evidence](#findings-and-evidence)
+   [Passive checks, findings and reports](#passive-checks-findings-and-reports) · [Highlighter & Extractor](#highlighter--extractor) · [Organizer (structured investigation)](#organizer-structured-investigation) · [Logger (traffic observability)](#logger-traffic-observability)
+7. [AI agents](#ai-agents)
+   [AI agents (MCP)](#ai-agents-mcp) · [Approvals and agent policy](#approvals-and-agent-policy)
+8. [Modules, workflows and extensions](#modules-workflows-and-extensions)
+   [Modules](#modules) · [Workflows](#workflows) · [Extensions (WebAssembly)](#extensions-webassembly)
+9. [Desktop app](#desktop-app)
+10. [Architecture](#architecture)
+
+## Getting started
+
+A project is a directory; one daemon per project owns all state; the CLI, the desktop app and the MCP server are its clients.
+
+### First steps
+
+```
+export OXYTALON_PROJECT=~/engagements/acme      # or pass --project
+oxytalon init                                   # a project is a directory
+oxytalon status                                 # starts the daemon if none is running
+oxytalon engagement new --name acme --allow '*.acme.test' --deny admin.acme.test
+oxytalon scope check https://www.acme.test/login   # per resolved address: allow or deny, and why
+oxytalon scope set-working --allow api.acme.test   # narrow focus; can never widen the engagement
+oxytalon browser --url https://www.acme.test/   # a managed browser: throwaway profile, proxy and certificates set up
+oxytalon proxy start                            # or run the proxy yourself: HTTP proxy, CONNECT and SOCKS5 on 127.0.0.1:8080
+oxytalon ca export --out ca.pem                 # trust this CA in the client you test with
+curl -x http://127.0.0.1:8080 --cacert ca.pem https://www.acme.test/
+oxytalon events tail                            # live events, one JSON object per line
+oxytalon flows query 'status>=500'              # captured flows (see Flows below)
+oxytalon audit --verify                         # the engagement record, hash chain checked
+oxytalon stop
+```
+
+
+### Scope
+
+Three layers; a target must pass every layer that is present.
+
+1. **System:** `/etc/oxytalon/scope.json`, owned by an administrator. No flag, environment variable or API call can move or override it. Present but unreadable means all traffic is refused.
+   The daemon re-reads this file every 2 seconds, so an administrator's change applies without a restart.
+2. **Engagement:** set when an engagement opens, then locked (SQLite triggers refuse edits). Widening it means opening a new engagement, which is logged.
+3. **Working:** the tester's day-to-day focus inside the engagement. Freely editable.
+
+Inside a layer, deny beats allow and anything not allowed is refused. Loopback, private, link-local (cloud metadata), CGNAT and similar ranges are refused unless an allow rule names them by `cidr`, so a host name that resolves (or rebinds) to `127.0.0.1` or `169.254.169.254` is refused. IPv4-mapped, NAT64 and 6to4 forms are judged by the IPv4 address inside.
+
+A proxied request that scope refuses is recorded as a flow with its request line only (for HTTP/2, the pseudo-headers): its other headers and its body are never stored. Traffic that reaches the proxy by accident, such as a local program that talks to the port the proxy listens on, often carries that program's own credentials.
+
+Scope file format (`--scope-file`, `-` for stdin):
+
+```json
+{
+  "allow": [
+    { "host": "*.acme.test" },
+    { "cidr": "10.20.0.0/16", "ports": ["443", "8000-8100"] }
+  ],
+  "deny": [
+    { "host": "admin.acme.test" },
+    { "host": "www.acme.test", "path": "/logout" }
+  ]
+}
+```
+
+**In the desktop app.** The Project view shows the three layers. The working scope is edited in place (allow and deny rules with host pattern, cidr, ports and path; each row's error is shown as you type, as the daemon would report it) and set with **Apply** or removed with **Clear**; it can only narrow the engagement. **New engagement…** opens a dialog with a name and rules, prefilled from the current engagement, and lists the change before **Open engagement**. **Check a URL** shows the decision for each resolved address and which layer decided. In History and the Site map, a flow's or host's context menu, and the detail of a flow that scope refused, offer what fits: **Add host to working scope** when the engagement allows the host, otherwise **New engagement with this host added…** (the same dialog, prefilled; nothing changes until you confirm). Scope is never widened without that confirmation. Screenshots: `docs/screenshots/desktop/project-scope.png`, `history-scope-menu.png`, `scope-new-engagement.png`.
+
+#### Scope for lab platforms
+
+Training platforms such as the PortSwigger Web Security Academy give every lab its own random host (`0ac5004f03a1d2e8.web-security-academy.net`). Open one engagement for the platform once, then narrow the working scope to each lab:
+
+```
+oxytalon engagement new --name academy --allow '*.web-security-academy.net' --allow '*.exploit-server.net'
+oxytalon scope set-working --allow 0ac5004f03a1d2e8.web-security-academy.net   # per lab
+```
+
+In the desktop app, right-click the lab's first flow and choose **Add host to working scope**. A host outside the engagement (a CDN the lab loads, say) is refused and recorded; **New engagement with this host added…** (or with `*.parent` added) widens only after you confirm, and the new engagement is in the audit log.
+
+### Managed browser
+
+`oxytalon browser` (or **Open browser** on the desktop app's Project view) starts a Chromium-family browser that is ready to test with: its traffic goes through the project's proxy and the proxy's certificates are accepted, with no setup and nothing changed on your machine outside one temporary directory.
+
+```
+oxytalon browser                                  # returns once the browser runs
+oxytalon browser --url https://www.acme.test/ --wait   # waits, then deletes the profile
+oxytalon browser --browser "/opt/thorium/thorium"     # or OXYTALON_BROWSER=...
+oxytalon browser --browser-arg=--auto-open-devtools-for-tabs
+```
+
+- **Browser.** Google Chrome, Chromium, Microsoft Edge or Brave, in that order, from their standard locations: `/Applications/*.app` and `~/Applications` on macOS; `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LOCALAPPDATA%` on Windows; `PATH`, `/usr/bin`, `/opt/google/chrome`, `/opt/microsoft/msedge`, `/opt/brave.com/brave` and `/snap/bin` on Linux. `--browser PATH` (or a name on `PATH`) and `$OXYTALON_BROWSER` override it. If none is found, the error lists every place it looked.
+- **Proxy.** If the project's proxy is running, the browser uses it. If not, it is started on a free loopback port (`127.0.0.1:0`; never 8080, which other local software may use). The browser gets `--proxy-server` and `--proxy-bypass-list=<-loopback>`, so `localhost` and `127.0.0.1` go through the proxy too, and scope applies to everything it sends. QUIC is off and WebRTC may not send UDP around the proxy. The address comes from the daemon (`ProxyStatus`/`StartProxy`); a proxy that is not on this machine's loopback is refused. The browser runs where the client runs, so with a remote daemon (`--remote`) the reported address is the remote host's: the browser then forwards a local loopback port to it over ssh itself and uses only that forward's local end (see [Remote daemon](#remote-daemon-hostingervps)).
+- **Profile.** Every launch gets a fresh `--user-data-dir` in the system temp directory (`oxytalon-browser-*`, owner-only on Unix; for a snap browser `~/snap/<name>/common/oxytalon`, since snaps have a private `/tmp`). With `--wait`, and in the desktop app, it is deleted when the browser exits. Without `--wait`, the command returns at once and the next `oxytalon browser` deletes profiles whose browser has exited (judged by Chromium's own profile lock), which also covers crashes. Only directories with OxyTalon's marker file are ever deleted. Your own profiles, browser settings, system proxy settings and trust stores (Windows, macOS Keychain, NSS) are never touched.
+- **Certificates.** The browser is started with `--ignore-certificate-errors-spki-list=<hash>`, where the hash is the SHA-256 of the public key that every leaf certificate of this project carries (`CaCertificate.leaf_spki_sha256`; the key is `ca/leaf.key.pem`, created with the project CA and as private as it). Chromium then accepts a certificate only if the server presents one with that key, and the TLS handshake proves the server holds its private key, which exists only in the project. Nothing else is trusted more than before: other sites get normal certificate checks, and nothing is installed anywhere. The browser shows its own bar, "You are using an unsupported command-line flag: --ignore-certificate-errors-spki-list", so the exception stays visible. The CA's key is deliberately not used: Chromium compares the list with every certificate the server sends, and the CA certificate is public, so any server could append it to its chain and pass (checked with Chromium 156 and in `crates/oxytalon/tests/browser.rs`).
+- **Quiet.** First-run pages, default-browser checks, sync, sign-in, component and extension updates, Safe Browsing, metrics and crash uploads, translate, search suggestions, password leak checks, network-time queries, network prediction and similar background traffic are turned off by switches and by preferences written into the new profile. Each is listed with its reason in `crates/browser/src/args.rs` (`QUIET_FLAGS`) and `crates/browser/src/profile.rs` (`PREFERENCES`).
+- **Audit.** Every launch is written to the audit log as `browser.launch` (browser, proxy, profile, URL, process id), through the `RecordBrowserLaunch` call. The daemon cannot see a browser on the client's machine, so this records what the client reports. If the record cannot be written, the browser is closed. A proxy started for the browser is audited as `proxy.start` as usual.
+- `--browser-arg` adds a switch after OxyTalon's (for example `--headless=new`). Switches for the profile, the proxy or certificates (`--user-data-dir`, `--proxy-*`, `--no-proxy-server`, `--ignore-certificate-errors*`) are refused.
+
+Output (JSON envelope) names the browser, its process id, the profile directory, the proxy address and whether the proxy was started for it; with `--wait`, also the exit code and whether the profile was deleted.
+
+Known gaps: a few background requests still reach the proxy and are refused by scope (and stored without headers, like any refused request): with Chromium 156, `accounts.google.com` account checks and an `update.googleapis.com` component check at start-up. Edge and Brave may have background services of their own that these switches do not cover (not measured). Browsers are found only in standard locations (no registry or Launch Services lookup; use `--browser`). Firefox is not supported yet (it would need the CA in the throwaway profile's own certificate database, which trusts the CA rather than one key). Without `--wait`, a profile stays in the temp directory until the next launch.
+
+### Remote daemon (Hostinger/VPS)
+
+The daemon can run on a VPS (a Hostinger KVM VPS, any Linux server you can ssh into) and be driven from a Windows, Linux or macOS laptop. Traffic to targets then leaves from the VPS's address. Nothing new listens on the VPS: the client runs your ssh client and speaks the API over it, to the daemon's Unix socket.
+
+```
+oxytalon --remote ssh://me@vps.example.com/home/me/acme init     # creates the project on the VPS
+export OXYTALON_REMOTE=ssh://me@vps.example.com/home/me/acme     # or pass --remote every time
+oxytalon status                                  # starts the daemon on the VPS (over ssh) if none runs
+oxytalon engagement new --name acme --allow '*.acme.test'
+oxytalon proxy forward                           # local port -> the proxy on the VPS (Ctrl-C ends it)
+oxytalon browser --url https://www.acme.test/    # a managed browser here, through its own forward
+oxytalon flows query 'status>=500'
+oxytalon --remote ssh://me@vps.example.com/home/me/acme mcp --agent-name claude   # MCP works the same
+```
+
+**On the VPS.** Install the `oxytalon` binary (build it with `cargo build --release`, there or on a machine with the same OS and architecture, and copy `target/release/oxytalon`), for example to `/usr/local/bin`. If it is somewhere that non-interactive ssh sessions do not have on their `PATH` (`~/.cargo/bin` usually is not, since `.bashrc` stops early for them), pass `--remote-bin /home/me/.cargo/bin/oxytalon` (or `OXYTALON_REMOTE_BIN`). Create the project with `--remote ... init` as above or with `oxytalon --project ~/acme init` on the VPS. The standard OpenSSH server settings work: `AllowStreamLocalForwarding` (for the API) and `AllowTcpForwarding` (for the proxy forward) are on by default; `DisableForwarding yes` turns both off. The daemon keeps running after the ssh session ends; on a system where logind is set to kill a user's processes at logout (`KillUserProcesses=yes`, not the default on Debian or Ubuntu), run `loginctl enable-linger me` once. The system scope file is the VPS's (`/etc/oxytalon/scope.json`), and so are the daemon log (`run/daemon.log` in the project) and all project files.
+
+**Keys.** OxyTalon runs ssh with `BatchMode=yes`: it never asks for a password, a key passphrase or a host key confirmation, inside the CLI or the desktop app. So:
+
+- Use a key: `ssh-keygen -t ed25519`, then `ssh-copy-id me@vps.example.com` (Windows: append `~\.ssh\id_ed25519.pub` to `~/.ssh/authorized_keys` on the VPS). A key with a passphrase must be loaded into an agent (`ssh-add`; on Windows start the `ssh-agent` service once: `Get-Service ssh-agent | Set-Service -StartupType Automatic; Start-Service ssh-agent`).
+- Accept the host key once yourself: `ssh me@vps.example.com` in a terminal, check the fingerprint (the VPS console shows it with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), answer yes. Until then OxyTalon refuses the host ("not in known_hosts yet"), and a changed key is refused with a warning.
+- Everything else comes from your `~/.ssh/config`, so a host alias works:
+
+  ```
+  Host oxy-vps
+    HostName 203.0.113.10
+    User me
+    IdentityFile ~/.ssh/id_ed25519
+  ```
+
+  and then `--remote ssh://oxy-vps/home/me/acme`.
+
+**The URL** is `ssh://[user@]host[:port]/absolute/project/path`. User and port given in the URL are passed to ssh (`-l`, `-p`); left out, your ssh config decides. Spaces in the path can be written as `%20` (the canonical form) or as is. A path with `:` is refused (ssh cannot forward to such a socket). Passwords in the URL are refused. `--remote` and `--project` exclude each other (on the command line either one wins over the other's environment variable).
+
+**Commands.** Every command works with `--remote`, including `mcp`, `events tail`, `flows tail` and the `--raw` forms, except: `daemon` (it runs only on the machine that holds the project; any other command starts it over ssh, `--no-start` refuses), `--oneshot` (the engine would run on this machine), and `bridge` (internal). `init` and the daemon start run `oxytalon --json --project P init|status` on the VPS over ssh. Files you name in commands (`--scope-file`, `--raw FILE`, `ca export --out`, `report --out`) are on your machine. Errors say what failed: ssh missing, authentication, unknown or changed host key, cannot reach the server, remote binary not found, project missing, no daemon.
+
+**ssh client.** `ssh` (`ssh.exe` on Windows) on `PATH`, or `--ssh PATH` / `OXYTALON_SSH`. With OpenSSH 9.4 or newer (for example Ubuntu 24.04's 9.6, or the 9.5 measured on GitHub's Windows runner) the control channel is `ssh -W /home/me/acme/run/daemon.sock host`. Older clients (Ubuntu 22.04's 8.9, Debian 12's 9.2) accept `-W` with a socket path but silently forward nothing, so for them OxyTalon runs `oxytalon --project P bridge` on the VPS instead, which joins ssh's standard input and output to the same socket (it needs the remote binary, like the daemon start). `--ssh-mode stdio-forward|bridge` (`OXYTALON_SSH_MODE`) overrides the choice. Each command opens one ssh connection, so connection sharing (`ControlMaster auto`, `ControlPersist 5m` in your ssh config; not on Windows) makes commands faster.
+
+**Desktop app.** `oxytalon-desktop --remote ssh://oxy-vps/home/me/acme [--remote-bin PATH]`, `OXYTALON_REMOTE`, or the Project view's **Remote (ssh)** field with **Open remote project** (and an optional "oxytalon there" path; recent remote projects are listed and the last one opened is reopened on start). The app starts the daemon over ssh like the CLI, reconnects every 3 seconds when the connection drops, and stops retrying (until **Retry**) when ssh refuses the login or the host key, so it does not hammer the server. It never touches files on the VPS: everything, the CA certificate included, comes over the API. `OXYTALON_SSH` and `OXYTALON_SSH_MODE` apply as for the CLI.
+
+**Proxy.** The proxy runs on the VPS, normally on its loopback. `oxytalon proxy forward` starts it there if needed (on `127.0.0.1:0`), runs `ssh -N -L 127.0.0.1:<free local port>:<remote proxy> host`, prints the local address and keeps the forward open until Ctrl-C (or SIGTERM). `--listen 127.0.0.1:18080` picks the local port; only loopback is accepted. Point any client at it:
+
+```
+oxytalon ca export --out ca.pem
+curl -x http://127.0.0.1:18080 --cacert ca.pem https://www.acme.test/
+```
+
+The manual equivalent: `oxytalon proxy status` shows the proxy's address on the VPS, for example `127.0.0.1:41234`, then `ssh -N -L 127.0.0.1:18080:127.0.0.1:41234 me@vps.example.com`. Do not start the proxy with `--allow-remote` on a VPS to reach it directly: anyone on the internet could then send traffic through it.
+
+**Browser.** `oxytalon --remote URL browser` (and **Open browser** in the desktop app) does the forward itself: it forwards a free local loopback port to the remote proxy, points the managed browser at that local end, and closes the forward when the browser exits. The CLI therefore waits for the browser (`--wait` is implied). The browser trusts only the project's leaf key, as for a local daemon. A proxy address the daemon reports is never used directly.
+
+**What is trusted.**
+
+- **Access control is the remote socket's permission.** `run/daemon.sock` is mode 0600 in a 0700 directory, so only the Unix user that runs the daemon (and root) can open it. Over ssh that means: **anyone who can log in over ssh as that user is the project owner**, with every right a local user has (scope within the system scope, sending traffic from the VPS, the CA key's use, approvals). Protect that account like the project: keys only, no shared logins; use one Unix user per tester or per project when several people share a VPS.
+- **The VPS and whoever administers it** can read everything: the project database with all captured traffic, the CA and leaf keys. That includes root on the VPS and the hosting provider. Keep engagements whose data must not leave your control off rented machines.
+- **Host verification is ssh's**: OxyTalon never sets `StrictHostKeyChecking=no` and never accepts a key itself. If your ssh config turns checking off for the host, that is honoured, so do not.
+- **Attribution.** Calls that arrive over ssh are recorded as `user:NAME@remote` (agents: `agent:NAME@remote`), NAME being the daemon's user. The client declares it (in its gRPC user agent), so like the agent name it is attribution for the record, not a security boundary.
+- **The forwarded proxy port** is a loopback TCP port on your machine; any local user there can use it while the forward runs, exactly as with a local proxy on `127.0.0.1`. The API itself has no local port: it runs over ssh's standard input and output.
+- ssh is run directly with an argument list, never through a shell on your machine; the remote commands (`init`, `status`, `bridge`) are quoted for the remote shell.
+
+Known gaps: one ssh login per CLI command (use `ControlMaster`); a client killed with SIGKILL (or a crashed desktop app) leaves its `ssh -L` forward running until ssh notices; on the bridge path the daemon is reached through one more process per connection; Windows CI checks only argument building and a failed connection (no sshd there); the VPS's binary must match its OS (no installer, no version check between client and daemon).
+
+### Windows notes
+
+The commands are the same; use `$env:OXYTALON_PROJECT = "$HOME\engagements\acme"` (PowerShell) or `--project`. Differences:
+
+- The control channel is a named pipe, `\\.\pipe\oxytalon-<hash>`, one per project (16 hex digits of the SHA-256 of the canonical project path). Remote (SMB) clients are rejected, and a daemon refuses to start if another process already holds the name.
+- `oxytalon status` (or any command) starts the daemon detached: no console, no window, and closing the terminal does not stop it. Stop it with `oxytalon stop`. A daemon run in the foreground (`oxytalon daemon`) stops on Ctrl-C, Ctrl-Break or when its console closes. The daemon inherits only its log file, never the command's output, so piping or capturing the command that starts it (`oxytalon status | findstr pid`, `$s = oxytalon status`, an agent reading the output) returns as soon as the command is done.
+- **Who can reach the daemon.** Every instance of the pipe is created with an explicit security descriptor: owned by the user who started the daemon, with a protected DACL that grants that user and SYSTEM full access and nobody else anything (`O:<your SID>D:P(A;;FA;;;<your SID>)(A;;FA;;;SY)`). Other local users cannot open it at all, not even read-only (Windows' default pipe security let Everyone open it for reading and hold instances open). Administrators are not listed. (On Unix root can connect; on Windows an administrator can still take ownership of the pipe or debug the daemon, but gets no access by default.) You yourself, elevated or not, always can.
+- **Pipe squatting.** If another local user creates the project's pipe name before your daemon starts, the daemon refuses to start, and the CLI, the desktop app and the MCP server refuse to talk to that pipe: on every connection the client checks that the pipe is owned by you and, where Windows lets it read the server process's token, that the server process runs as you. Otherwise it fails with `permission_denied` (exit code 1) and a message naming the squatting risk, and it does not try to start a daemon.
+- **Project files.** On Unix the project's `run/` and `ca/` directories are created mode 0700 and the CA key 0600. On Windows the project directory, `run/` and `ca/` get a protected owner-only DACL (you and SYSTEM, inherited by everything inside: the database, blobs, the CA and leaf keys, the daemon log) when they are created, wherever the project lives. A project created by an earlier version, or whose ACL was widened, is tightened when its daemon (or a `--oneshot` command) starts; `run/daemon.log` records each change with the old and new ACL. The project should be on a file system with ACLs (NTFS or ReFS).
+- The system scope file is `C:\ProgramData\OxyTalon\scope.json`.
+
+## Proxy and traffic
+
+Capture, search, intercept and rewrite traffic.
+
+### Flows
+
+Every captured request and its response is a *flow*. Heads and metadata live in `project.db`; bodies live in `blobs/`, named by SHA-256, LZ4-compressed, stored once however often they occur, and checked against their name on every read.
+
+```
+oxytalon flows query 'host:api.acme.test AND status>=500 AND resp.body~"stack trace"'
+oxytalon flows query --limit 20 --after 1234     # page on: newest first, ids below 1234
+oxytalon flows show 1234                          # metadata, heads and bodies, each cut at 64 KiB
+oxytalon flows show 1234 --raw response | file -    # exactly the captured bytes
+oxytalon flows tail 'status>=500'                 # matching new flows, one JSON object per line
+oxytalon flows mark 41 42 --highlight red --comment "IDOR?"   # --highlight none / --comment "" clears
+oxytalon flows query --header X-Powered-By --header req:Authorization   # header values per flow (up to 8)
+```
+
+**Highlights and comments.** `flows mark` (MCP `flows_mark`, API `MarkFlows`, History's right-click menu) colours flows (red, orange, yellow, green, cyan, blue, pink, magenta, gray or `#rrggbb`) and puts a comment on them. Both are stored in the project, audited as `flows.mark`, shown in History and found with `highlight:red` or `comment~csrf`.
+
+**In the desktop History.** Right-click the header to choose columns: besides the defaults (id, method, host, path, status, length, title, comment, time, ms, origin, version) there are MIME type, extension, query parameter count, TTFB, what sent it, identity, test case, job, request type and length, the response's `Server` and `Location`, the cookies it sets, IP and TLS. Page titles are kept for flows recorded from this version on. New flows show as they arrive only while the list is at its live end (top when newest first, bottom when oldest first); scrolled elsewhere, the view stays put and **↑ N new** jumps to them. A row's right-click menu adds **Copy URL**, **Copy as curl command (bash)**, **Copy as** (Python `requests`, PowerShell 7, raw request or response), **Save raw to file…** (request, response or both, as captured), **Filter** (only or hide this host or path), **Highlight** (nine colours or any colour) and **Add comment…**. Ctrl+click and Shift+click (Ctrl+A for all loaded rows, Esc to clear) select several flows; their menu sends them to Replay or Comparer, copies them (up to 50) and highlights or comments them together. The header menu also adds **header columns** (`X-Powered-By`, `req:Authorization`; up to 8; ✕ removes one) and stays open while you tick columns or type; a click outside or Esc closes it. **Marked only** shows just the flows with a highlight or comment. Screenshots: `docs/screenshots/desktop/history-marks.png`, `history-bulk-menu.png`, `history-marked-only.png`.
+
+Requests that scope refused are recorded too, with the reason, so nothing is lost. In the desktop History, **Hide out of scope** leaves them out. That covers things like a browser's background traffic before an engagement is open. The setting is remembered, and it is the same as adding `NOT error~"out of scope"` to the filter.
+
+`flows show` never returns unbounded output: each head and body is cut at `--max-bytes` (default 64 KiB) and says how many bytes it has and whether it was cut. `--raw` is the exception: it writes the whole message, as captured, and nothing else.
+
+### Query language
+
+The same filter language is used by the CLI, the API (`QueryFlows`, `Subscribe`), the desktop app and agents.
+
+| Field | Meaning | Operators |
+| --- | --- | --- |
+| `id`, `port`, `status` | integers | `:` `=` `!=` `>` `>=` `<` `<=` |
+| `host`, `scheme`, `content_type` | text, compared case-insensitively; `content_type` is the response media type (`application/json`) | `:` `=` `!=` `~` `!~` |
+| `method`, `path`, `target`, `origin`, `ip`, `error` | text; `path` is the target before `?`; `origin` is `user:NAME`, `agent:NAME` or `system` | `:` `=` `!=` `~` `!~` |
+| `component` | text, case-insensitive: what sent the flow (`proxy`, `replay`, `fuzz`, `race`, `active`, `template`, `crawl`, `discover`, `sequencer`, `access`, `compare`, `websocket`, `macro`, `import`) | `:` `=` `!=` `~` `!~` |
+| `job` | integer: the job that sent it | `:` `=` `!=` `>` `>=` `<` `<=` |
+| `identity`, `test` | text: the session profile or user it was sent as; its test case (`#7 1'`, a replay session, `login step 1`). See the [Logger](#logger-traffic-observability) | `:` `=` `!=` `~` `!~` |
+| `highlight` | text, case-insensitive: the colour set with `flows mark` (`red` … `gray`, `#rrggbb`) | `:` `=` `!=` `~` `!~` |
+| `comment`, `title` | text: the flow's comment; the `<title>` of an HTML response | `:` `=` `!=` `~` `!~` |
+| `req.head`, `resp.head`, `req.body`, `resp.body` | bytes; bodies decoded (below) | `~` `!~` |
+
+- `:` is equality where `*` matches anything (`host:*.acme.test`); `=` is exact equality.
+- `~` is "contains", case-insensitive (`path~admin`); `!~` and `!=` are the negations of `~` and `=`.
+- Integer fields (`id`, `port`, `status`, `job`) take a list of values and inclusive ranges with `:`, `=` or `!=`: `id=4161-4164,4170,4200..4300` instead of a long chain of `id=… OR id=…`, `status!=300-399`. At most 1000 items in one list. The desktop's **Show in History** buttons write their filters this way.
+- A missing value (no status, no response, no error) fails every comparison, so `status!=200` includes flows with no response.
+- Combine with `AND`, `OR`, `NOT` and parentheses. `AND` binds tighter than `OR`; terms next to each other are ANDed. Keywords are upper case.
+- Quote values with spaces or special characters: `resp.body~"stack trace"`, `target~"a \"quoted\" word"`.
+- A bare word or quoted string is a full-text search over host, target, error, heads and text bodies (text-like content type, up to 1 MiB once decoded): `password`, `"internal server error"`. Use `req.body~` or `resp.body~` to search any body, binary included.
+- Body and head searches use an SQLite FTS5 trigram index to narrow and then check the stored bytes, so results are exact.
+- Bodies are searched **decoded**: chunked framing, then the `Content-Encoding` chain (`gzip`, `x-gzip`, `deflate`, `br`, `zstd`, `identity`), are undone, so `resp.body~password` finds the word in a gzip or brotli response. A coding that cannot be undone (unknown, or corrupt data) leaves the body searched as captured. Decoding is bounded: 10 MiB of output per step, at most 4 codings undone per message (a longer chain is left in place and noted), 40 MiB of decoding work per message. The raw bytes stay what is stored, shown and sent.
+- Flows recorded before this existed are searched as captured until `oxytalon flows reindex` decodes them (in batches; safe to interrupt and run again).
+- `component`, `job`, `identity` and `test` are set when a flow is stored. Intercept and rule filters see a request before that, so there only `component:proxy` (for proxied traffic) is known.
+- A syntax error names its position: `invalid query at position 16: unknown field "hots"`.
+
+### Hook pipeline
+
+Every proxied request passes, before it is sent, and every response, before it reaches the client, through ordered stages: **match-and-replace**, then **intercept**. Scope is checked before the stages run and again on what they produce, as it is at that moment: no rule or edit can send a request to an out-of-scope host (a changed `Host` header, `:authority` or absolute-form target is refused with a 403 and recorded).
+
+Stages see HTTP/1.x messages as the exact bytes (bodies as on the wire, chunked framing and content coding in place) and HTTP/2 messages as a rendered header block (`:method: GET` lines, pseudo-headers first) plus the DATA payload; an edited HTTP/2 head is parsed back into headers. Bodies a stage needs are buffered up to 10 MiB; a larger body is forwarded unmodified and the flow notes that it was not processed. When a stage changes a message, the flow keeps both: `flows show` lists the hooks that ran, and `--raw original-request` / `--raw original-response` give the message as received.
+
+### Decoded views
+
+`oxytalon flows show 12 --decoded` shows each body with chunked framing and content codings undone, and says what was undone (or left in place, and why: an unknown coding, corrupt data, a body cut at the capture limit, the 10 MiB decode limit). `flows show 12 --raw response --decoded > resp.txt` writes the original head followed by the decoded body. Nothing is decoded by default, and the stored bytes never change. The desktop app's flow view has a **Decoded** toggle next to Sent/Original.
+
+### Match and replace
+
+Rules are stored in the project and apply in order to every message of their direction:
+
+```
+oxytalon rules add --name ua --part header --header User-Agent --regex --match '^.*$' --replace 'oxytalon'
+oxytalon rules add --name unhide --direction response --part body --match 'display:none' --replace '' \
+    --update-content-length --filter 'host:*.acme.test'
+oxytalon rules add --name drop-csp --direction response --part header-line --regex --match '(?i)^content-security-policy:.*' --replace ''
+oxytalon rules list
+oxytalon rules edit 2 --replace 'display:block'      # options not given keep their value
+oxytalon rules disable 2 / enable 2 / move 3 1 / rm 3
+```
+
+**Encoded bodies.** A `body` rule on a message with chunked framing or a content coding (`gzip`, `deflate`, `br`, `zstd`) matches against the decoded body. When it changes it, the message is sent decoded: `Content-Encoding` (and on HTTP/1.x `Transfer-Encoding`) is removed and `Content-Length` set, and the flow's hook note says so (`body decoded (gzip) to apply rules, ...`). A message no rule changes is forwarded exactly as received. If the body cannot be fully decoded (unknown coding, corrupt or cut data), rules see the raw bytes as before and the note says why.
+
+Parts: `start-line` (HTTP/2: each pseudo-header line), `header` (the value of `--header`), `header-line` (each `Name: value` line; replaced by nothing it is removed), `head` (the head without its final empty line; `--regex --match '$' --replace '\r\nX-Added: 1'` adds a header) and `body`. Patterns are literal unless `--regex` (`regex` crate syntax, linear time; `$1` and `${name}` in the replacement). `--filter` takes a flow query, evaluated on the message in flight. `--update-content-length` sets `Content-Length` to the new body length after a change.
+
+### Intercept
+
+Off when the daemon starts. When on, matching requests (and with `--responses`, responses) wait in a queue until someone forwards or drops them, from the CLI, the desktop app or an agent; every client sees the queue live through `InterceptHeld` and `InterceptReleased` events. Holding one message never blocks other connections or other HTTP/2 streams.
+
+```
+oxytalon intercept on 'host:api.acme.test AND method:POST' [--responses] [--websockets]
+oxytalon intercept list                               # held messages, oldest first
+oxytalon intercept show 7 --raw > req.txt             # exactly the bytes that would be sent
+oxytalon intercept forward 7                          # unchanged
+oxytalon intercept forward 7 --raw req.txt --update-content-length   # edited (`-` reads stdin)
+oxytalon intercept show 7 --raw --decoded > resp.txt  # head as held, body decoded (gzip, br, ... undone)
+oxytalon intercept forward 7 --raw resp.txt --decoded # sent without Content-Encoding, Content-Length set
+oxytalon intercept drop 7                             # the proxy answers the client with a 403
+oxytalon intercept off
+```
+
+Turning intercept off forwards everything held, unchanged; so does stopping the daemon (it waits up to 5 s for those exchanges to finish). A held HTTP/2 stream that its client resets leaves the queue; an HTTP/1.1 client that disconnects is noticed when its message is released. An edited forward changes what was sent, so it is recorded on the flow (original and sent request) and in the audit log as `intercept.forward_edited` with the actor and the flow id; plain forwards and drops are audited as `intercept.forward` and `intercept.drop`. Intercept settings are not saved: every daemon starts with intercept off.
+
+To work on a held request in Replay without releasing it, use **Send to Replay** (Ctrl+R) in the desktop app's Intercept view: it creates a replay session from the bytes in the editor, your edits included, while the request stays held. From the CLI: `oxytalon intercept show 7 --raw > req.txt`, then `oxytalon replay new --target https://host --raw req.txt`.
+
+### Proxy settings
+
+The desktop's **Proxy > Settings** tab (and the same calls from the CLI and the API) holds everything that shapes how the proxy behaves. All of it is person-only and audited; agents can read it through MCP.
+
+| Setting | CLI | What it does |
+| --- | --- | --- |
+| Interception rules | `oxytalon intercept rules list\|add\|edit\|rm\|move\|reset\|on-start\|edits` | Two ordered tables (requests, responses) of `{field, condition, and/or, negate}` rows decide what intercept holds. Defaults skip static files and hold a response only when its request was held. `on-start restore` brings intercept back as it was last set. Edited messages get their `Content-Length` and head ending fixed unless switched off. |
+| Proxy listeners | `oxytalon proxy listeners list\|add\|edit\|rm\|start\|stop` | Up to 16 named listeners, each with its own address, remote access, HTTP/1.1-only switch and CA page; saved rows start with the daemon. |
+| CA certificate | `oxytalon ca show\|export [--key-out]\|import\|regenerate --yes` | Export the project CA with its key, bring your own CA, or make a new one; a running proxy signs with the new CA at once. Local browsers can fetch the certificate from `http://oxytalon/`. |
+| History logging | `oxytalon proxy logging show\|set\|pause\|resume\|reset` | Pause recording, drop out-of-scope flows, store only heads (or nothing) for static assets, and set the capture limit. `Proxy-Connection` and `Proxy-Authorization` never leave the proxy. |
+| Response modification | `oxytalon proxy response-mods list\|enable\|disable\|filter\|reset` | Unhide hidden fields, enable disabled ones, remove `maxlength`, client-side validation, CSS or objects; the risky ones (remove JavaScript, strip `Secure` from cookies) need confirming. The original response stays on the flow. |
+| HTTP version and connections | `oxytalon proxy connection show\|set\|reset` | Force HTTP/1.0 or `Connection: close` towards the server or the client. |
+| Match-and-replace presets | `oxytalon rules presets`, `rules preset ID` | Starter rules: no conditional requests, mobile user agent, no `Accept-Encoding`, `X-Forwarded-For: 127.0.0.1`, strip CSP, strip HSTS. Rules can also match parameter names and values (query and form, decoded). |
+| Network | `oxytalon network hosts\|upstream\|passthrough\|certs` | Hostname overrides, upstream HTTP or SOCKS5 proxies, TLS pass-through by host (also matched on the ClientHello's server name) and client TLS certificates. None of them can widen scope. |
+| Defaults for new projects | `oxytalon proxy defaults show\|save\|clear`, `init --no-defaults` | Save this project's proxy settings as the starting point of every new project. |
+
+### WebSockets
+
+When a request through the proxy is upgraded to a WebSocket (`101 Switching Protocols` with `Upgrade: websocket`), the proxy records the handshake as a flow and then **captures every message** while relaying the bytes unchanged, both ways at once. Frames are decoded as they pass: fragments are joined, client masking is undone, and messages sent with `permessage-deflate` are decompressed (with or without context takeover). Each message is stored under its handshake flow with its sequence number, direction, kind (text, binary, close, ping, pong), length and time. Payloads are kept up to 1 MiB each, and the full length is always recorded. Capture never holds up the connection. Storage happens off the relay's path, and a frame the decoder does not understand stops capture for that connection, not the connection itself.
+
+```sh
+oxytalon ws list                                   # connections: handshake flow id, URL, messages each way
+oxytalon ws show 42                                # the messages of flow 42's connection, in order
+oxytalon ws show 42 --direction to_server --grep '"action"'   # only what the client sent, containing some text
+oxytalon ws show 42 --follow                       # tail a live connection
+oxytalon flows show 42                             # the handshake itself
+```
+
+The desktop app's **WebSockets** view lists the connections and, for the selected one, every message with its direction, kind and a one-line preview. You can filter by direction or text, and the list follows a live connection. The payload pane shows text, pretty-printed JSON or hex, and a link opens the handshake in History.
+
+![WebSockets view: a live chat's messages, decompressed, with a JSON payload](screenshots/desktop/websockets.png)
+
+Agents read the same through the MCP tools `ws_connections` and `ws_messages`.
+
+**Intercepting messages.** With `oxytalon intercept on --websockets` (or **Hold WebSockets** in the desktop Intercept view), text and binary messages to the server wait in the intercept queue next to HTTP messages. Messages to the client are held too when you add `--responses`. The intercept filter matches the connection's handshake flow, so `oxytalon intercept on --websockets 'path:/chat'` holds only that socket's messages. A held message shows its payload, decompressed. Forward it as it came, forward an edited payload, or drop it:
+
+```sh
+oxytalon intercept list                          # DIR "ws ->" or "ws <-", METHOD the opcode
+oxytalon intercept show 9 --raw > msg.json       # the payload
+oxytalon intercept forward 9 --raw msg.json      # sent with the same opcode, as one uncompressed frame
+oxytalon intercept drop 9                        # never sent
+```
+
+Control frames (ping, pong, close) are never held. A held message does stall its own direction, pings included, until you decide it; the other direction keeps flowing. If the relay fails meanwhile, the item leaves the queue; a peer that simply disconnects is noticed when the message is released, as with HTTP/1.1. A message larger than 16 MiB passes through without being held, and so does everything on a connection that negotiated an extension other than `permessage-deflate`. With `permessage-deflate` and context takeover, an edited or dropped compressed message would leave the receiver's compression state out of step. From then on the relay sends that direction's compressed messages decompressed, which the extension allows. Each decision is stored on the message: `ws show` prints it, along with the original payload of an edited message (the desktop has an **Original** toggle). Decisions are audited as `intercept.forward`, `intercept.forward_edited` and `intercept.drop`. Agents use the same `intercept_*` MCP tools, with the same approvals.
+
+**Replaying a connection.** `oxytalon ws send` opens a *new* connection with a captured handshake and sends messages on it, in order. After each message it waits until the server has been quiet for the settle time (default 1 s). It answers pings, closes with code 1000 at the end, and prints every message both ways. The new connection is recorded like a captured one, with you as its origin, so `ws list` and the desktop view show it. It is audited as `ws.replay`. The handshake goes through the same scope-checked connector as Replay. Your messages go out as uncompressed frames, and compressed replies are decoded.
+
+```sh
+oxytalon ws send 42 '{"action":"subscribe","room":"admin"}'          # one text message on a new connection
+oxytalon ws send 42 '{"auth":"..."}' '{"action":"history"}' --settle-ms 500
+oxytalon ws send 42 --file payload.bin --binary                       # binary, from a file
+oxytalon flows show 42 --raw request > hs.txt                         # edit the handshake, e.g. its Origin
+oxytalon ws send 42 --handshake hs.txt 'hello'                        # cross-site WebSocket hijacking check
+oxytalon ws send 42 --session-profile alice 'whoami'                  # handshake under a session profile
+```
+
+A handshake the target refuses, such as a 403 to a foreign `Origin`, is recorded and reported, not treated as an error. In the desktop app, **Send…** above a connection's messages, or **Resend…** on a message the client sent, opens a composer. It can first resend the client's earlier messages, such as a login or subscribe, so the server is in the same state. The new connection opens in the view, marked with who opened it.
+
+![Resending a captured chat message with the room changed: the new connection returns another room's history](screenshots/desktop/websockets-resend.png)
+
+Agents use the MCP tool `ws_send`; under the ask policy a person approves it first and sees the handshake and messages.
+
+**Fuzzing a message.** `oxytalon fuzz start --ws --from-flow 42 ...` fuzzes a WebSocket message with the usual payload sets and attack types. The template is the connection's last client message (or `--ws-message FILE`), with the insertion points marked as for HTTP. Every payload goes out on a *new* connection, after the client's earlier messages so the server is in the same state; the server's replies within `--ws-settle` seconds of quiet (default 1) are the result, with grep and length as for HTTP. Each connection is recorded like a captured one.
+
+```sh
+echo '{"action":"history","room":"§general§"}' > msg.json                   # the message, with its insertion point marked
+oxytalon fuzz start --ws --from-flow 42 --ws-message msg.json --payloads list:admin,staff,ops --dry-run
+oxytalon fuzz start --ws --from-flow 42 --ws-message msg.json --payloads file:rooms.txt --ws-settle 2
+```
+
+WebSockets over HTTP/2 (RFC 8441) are not captured yet. Browsers open them over HTTP/1.1 through the proxy.
+
+### Site map
+
+The site map is a tree of hosts, then path segments, built from recorded flows. Each node has its flow count, methods, status classes (1xx to 5xx, no response), scope refusals, errors, ports and schemes, and the query that selects its flows. The daemon computes it in SQL (`SiteMap`), one level at a time, bounded: at most `--limit` nodes in all (default 200, at most 2000), over the newest 100 000 flows by default (`window_limited` says when older flows were left out), with `next_after` to page the first level on.
+
+```
+oxytalon sitemap                                  # hosts, two levels deep
+oxytalon sitemap --host shop.acme.test --under /api --depth 3
+oxytalon sitemap --filter 'status>=500'           # only flows matching a field filter (no head or body search)
+```
+
+Agents get the same through the read-only MCP tool `sitemap`. In the desktop app's **Site map** view (Ctrl+8), hosts are coloured by scope (green in scope, amber refused by the working scope, red refused by the engagement or the system scope); clicking a node lists its flows beside the tree (**Open in History** filters History to it, **Active scan…** and **Run templates…** scan that subtree), and the tree refreshes as flows are recorded. Screenshot: `docs/screenshots/desktop/sitemap.png`.
+
+## Manual testing
+
+Tools for working on one request at a time.
+
+### Replay
+
+A replay session holds a target (scheme, host, port, optional SNI override, HTTP version) and a request as raw bytes, plus the history of its sends. With `normalize_line_endings` and `update_content_length` off, HTTP/1.x requests are sent byte for byte: malformed requests, bare LF, duplicate headers and odd spacing reach the target as written. Every send goes through the scope-checked connector (the path, the `Host` header and an SNI override are checked too), is stored as a flow with you as its origin, and is written to the audit log as `replay.send`. An out-of-scope send is refused, recorded and audited, and exits with code 4.
+
+```
+oxytalon replay new --from-flow 1234 --name login     # copy a flow's target and request bytes
+oxytalon flows show 1234 --raw request | oxytalon replay new --target https://api.acme.test --raw -
+oxytalon replay show login --raw > req.txt            # edit the bytes in any editor ...
+oxytalon replay edit login --raw req.txt              # ... and load them back
+oxytalon replay edit login --target https://staging.acme.test:8443 --sni api.acme.test
+oxytalon replay send login                            # status, timing and the response
+oxytalon replay send login --update-content-length --timeout 10
+oxytalon replay send login --raw > resp.bin           # exactly the response bytes
+oxytalon replay settings login --set follow_redirects=in_scope --set http1_reuse=true
+oxytalon replay settings --defaults                   # the options sessions follow by default
+oxytalon replay send login --set normalize_line_endings=true   # this send only
+oxytalon replay list
+oxytalon replay show login                            # target, request and send history
+oxytalon replay rm login                              # the sent flows stay in history
+oxytalon diff 1234 1240                               # responses of any two flows, line by line
+oxytalon diff 1234 1240 --request
+```
+
+- `--update-content-length` rewrites only the value of existing `Content-Length` headers to the body length; it adds nothing.
+- **Request options** (Burp Repeater's per-tab settings) are kept per session, with project defaults for sessions without their own. The keys are `update_content_length`, `unpack_compressed`, `follow_redirects` (`never`, `on_site`, `in_scope`), `redirect_cookies`, `enforce_protocol`, `normalize_line_endings`, `http1_reuse`, `http2_reuse`, `strip_http2_connection`, `http2_alpn_override` and `stream_timeout_ms`. The defaults are Burp Repeater's: `update_content_length`, `unpack_compressed`, `normalize_line_endings`, `http2_reuse` and `strip_http2_connection` on, the rest off. Turn off `update_content_length` and `normalize_line_endings` for byte-exact sends. Each redirect hop is a scope-checked, recorded and audited send, up to 10 hops. A reused connection is checked against the live scope again for every request. In the desktop app they are under **⚙ Options** next to Send.
+- A send that fails on the wire (connection refused, invalid response, `--timeout`, default 30 s) is recorded with its error and exits with code 1; the message names the flow.
+- HTTP/2 sessions (from HTTP/2 flows, or `--http-version 2`) hold the request in the capture format, `:method: POST` lines with pseudo-headers first, then a blank line and the body, and are sent with an HTTP/2 client. Header names are lower-cased and repeated names grouped, so HTTP/2 sends are not byte-exact.
+- `diff` compares heads and bodies line by line (Myers), with 3 lines of context per hunk. Bodies are decoded first (chunked framing and content codings undone, each body on its own, listed in the output); `--raw` compares the captured bytes. Binary bodies get a byte-level summary. `--json` gives hunks of `keep`, `add` and `remove` lines for other tools.
+
+In the desktop app's **Replay** view a session can hold several **versions** of its request, shown as tabs: try a variant without losing the original, and switch back. Each version has its own edit history (undo and redo). Versions live as long as the window does; every send is recorded as a flow whatever version it came from. Delete a version with **✕**, a right-click or a middle-click on its tab (the last one stays; numbers are not reused). In the session list, Ctrl+click and Shift+click mark several sessions; **Delete**, the Del key or a right-click deletes them after a confirmation (the flows they sent stay in History).
+
+### Decoder
+
+`oxytalon decode` and `oxytalon encode` run a chain of steps on bytes, on your machine, without a daemon:
+
+```
+oxytalon decode url base64 url -t 'cSUzRCUzQ3NjcmlwdCUzRQ%3D%3D'   # q=<script>
+oxytalon decode --smart --in cookie.txt           # guess each next step until nothing fits
+oxytalon decode base64 gzip --in body.b64 --raw > body.bin
+oxytalon encode url-full base64 -t 'https://acme.test/?q=a b'
+oxytalon encode sha256 --in file.bin
+```
+
+Codecs: `url` (component) and `url-full`, `base64` and `base64url` (decoding accepts either alphabet and missing padding, and says so), `hex`, `html` (entities), `js` (`\uXXXX`, `\u{...}`, `\xNN`, `\n`...; `unicode` and `js-hex` encode every character), `gzip`, `deflate`, `br` and `zstd` (decode only, at most 16 MiB out), `jwt` (decode only: header and payload as JSON, with alg, `iat`/`nbf`/`exp` as dates and whether it has expired; the signature is never verified), and the hashes `sha224`, `sha256`, `sha384`, `sha512` (encode only; MD5 and SHA-1 are not available yet). An invalid input fails with the step and the byte position. The output is JSON with each step's length and notes, and the result as text or hex; `--raw` writes only the result's bytes.
+
+The desktop app's **Decoder** view (Ctrl+9) does the same: Decode, Encode and Hash menus add steps, **Smart decode** guesses the next one, and each step's output is shown in the exact-bytes editor with its hex. **→ Decoder** in History, Intercept and Replay sends the selected bytes (or the whole message); for a held request or a replay request, **Write back** puts the result in place of the selection. Screenshot: `docs/screenshots/desktop/decoder.png`.
+
+### Transform tags
+
+Hackvertor-style tags you write inside a request, expanded when it is sent: `<@base64><@urlencode>admin'--</@urlencode></@base64>` nests encodings inside-out. 67 tags in eight groups: encode, decode, convert, string, hash (SHA-2 and HMAC), compress, generate (random values, timestamps) and variables. The full table is in [TRANSFORM.md](TRANSFORM.md).
+
+```
+oxytalon transform tags --category encode              # the catalogue
+oxytalon transform expand '<@hex><@sha256>x</@sha256></@hex>'
+oxytalon transform expand --in req.txt --request       # a whole request, Content-Length kept right
+oxytalon replay send login --transform                 # also: fuzz start --transform, race --transform
+```
+
+Expansion is opt-in per send. Scope is judged on the expanded bytes, the flow keeps the tagged request as its original, and in the Fuzzer payloads go inside the tags. A tag error names the byte and nothing is sent. The desktop has a **Transform** view (live preview, the catalogue, a click wraps the selection) and a **Tags ▾** menu in the Replay and Fuzzer editors.
+
+### Comparer (response differential analysis)
+
+The Comparer tells you how two or more responses differ, and whether the difference means anything. It is the tool behind IDOR, BOLA and privilege-escalation checks (does bob get alice's data?), username enumeration (does a valid user get a different reply?) and blind injection (does the true condition answer differently from the false one?).
+
+Each response is compared with the first (the baseline) on every level:
+
+- **Status, headers and timing:** status codes, added, removed and changed headers, and the time each took (with `--repeat`, the median; a difference of at least 1 second and 1.5 times is notable).
+- **Bytes:** identical or not, common prefix and suffix, the first differing byte and what surrounds it.
+- **Words:** a minimal word diff (Myers) and the share of words both bodies have.
+- **Structure:** JSON bodies flattened to paths (`$.order.owner`, `$.items[2].id`), XML and HTML bodies to element paths (`/html[1]/body[1]/div[2]/@class`); paths added or removed, values changed, types changed.
+
+Dynamic values are ignored, so two responses that differ only in them compare as **equivalent** rather than different: timestamps and dates, UUIDs, JWTs, Unix times, long hex ids and opaque tokens, CSRF tokens and nonces (in forms, meta tags, JSON and parameters), values under keys such as `requestId`, `timestamp`, `nonce` or `csrf_token`, and headers such as `Date`, `Age`, `ETag`, `X-Request-Id`, `CF-Ray` and CDN timing headers. Add your own with `--ignore REGEX`, `--ignore-key KEY` (a name or a JSON path) and `--ignore-header NAME`, or switch the built-ins off with `--strict`. Each comparison ends in a verdict, **identical** (byte for byte), **equivalent** (only ignored values differ) or **different**, with the aspects that differ (status, headers, body, structure, timing) and a one-line summary.
+
+```sh
+oxytalon compare flows 41 42 43                       # 42 and 43 against 41; sends nothing
+oxytalon compare flows 41 42 --detail                 # every header, path, word and byte difference
+oxytalon compare identities --from-flow 41 --identity bob --identity guest --unauthenticated
+oxytalon compare identities --from-flow 57 --baseline-profile admin --identity user --repeat 5
+oxytalon compare files a.http b.http --ignore-key '$.meta.version'   # two raw responses; no project needed
+```
+
+`compare identities` sends the request as captured (or under `--baseline-profile`) and as each identity (session profiles; `--unauthenticated` strips the session, `Cookie` and `Authorization`), `--repeat` times each, records every exchange, and compares each identity's response with the baseline's. An identity whose reply is equivalent to the owner's has the owner's data; a different status or structure means the check was enforced. Over the API: `CompareFlows` and `CompareIdentities`; for agents, the MCP tools `compare_flows` (read-only) and `compare_identities` (one approval; the budget counts every send).
+
+In the desktop app, right-click flows in History and choose **Send to Comparer**, or add them in the **Comparer** tab by number (**Add**) or from History's selection (**Add selected**). The first is the baseline; ⬆ makes another one the baseline. Under **Identities** it sends the request as the session profiles you tick and as unauthenticated. **What to ignore** holds the strict switch, extra regexes, keys and headers, and the timing threshold. The report lists each response with its status, length, time, verdict, similarity and what differs; pick one to see the overview, the word diff (inline or side by side), the structure paths, the headers (ignored ones greyed out) and the bytes.
+
+![The Comparer: two stored responses that differ only in one header, with date, age and x-timer ignored](screenshots/desktop/comparer.png)
+
+### Sequencer (token randomness)
+
+The sequencer tests how random the tokens an application issues are: session identifiers, password-reset tokens, CSRF tokens, API keys, anything that must not be guessed. Like Burp Sequencer, it captures many samples and runs statistical tests over them:
+
+- **Character level:** per position, the distinct characters, their Shannon entropy and a chi-square test against an even spread over the token's alphabet (hex, base64, base64url, decimal, base36, base62 or what was observed).
+- **Bit level:** each token becomes bits (4 per hex character, 6 per base64 character; other alphabets are read as one number). Per bit: a monobit test, a transition test between consecutive samples (catches counters and clocks) and a correlation test with the next bit, at the 1% significance level. The bits that pass all three are the **effective entropy**, the headline figure, rated predictable, very poor (< 32 bits), poor (< 64, the OWASP minimum for session ids), reasonable, good or excellent (≥ 112).
+- **Whole sample:** duplicates, values that grow from one sample to the next (counters, with the step), Unix timestamps (also behind a prefix), fixed prefixes and suffixes, the FIPS 140-2 monobit, poker, runs and long-run tests (from 20,000 bits), and how well the bits compress.
+
+A capture is a job like the fuzzer: it sends one request (a flow, a replay session or a raw request) many times through the scope-checked connector and reads the token from a cookie the response sets, a response header, or the body through a regex. By default the request's `Cookie` header is removed so each response issues a new session. Each token is a job result, in the order sent; only the first exchange (and a few without a token, to see why) are kept as flows. When the capture ends the tokens are analysed, and a weak result raises a finding (source `sequencer`, CWE-330) on the endpoint.
+
+```sh
+oxytalon sequencer capture --from-flow 42 --cookie SESSIONID --dry-run     # plan; nothing sent
+oxytalon sequencer capture --from-flow 42 --cookie SESSIONID --samples 1000
+oxytalon sequencer capture --from-flow 57 --header Location --regex 'token=([^&]+)'
+oxytalon sequencer capture --from-flow 63 --body --regex '"csrf":"([^"]+)"' --session-profile lab
+oxytalon sequencer analyze --job 9 --detail          # full report: every position and bit
+oxytalon sequencer tokens 9 > tokens.txt
+oxytalon sequencer analyze tokens.txt                # any tokens, one per line; no project needed
+```
+
+Options: `--samples` (20 to 20,000; default 200 — more samples find subtler patterns), `--rate`, `--concurrency` (tokens keep the order sent), `--keep-cookies`, `--record-all`, `--max-duration`. Over the API: `StartSequencerCapture` and `AnalyzeTokens`; for agents, the MCP tools `sequencer_capture` (one approval; the budget counts every sample) and `sequencer_analyze` (read-only).
+
+In the desktop app, right-click a flow in History and choose **Send to Sequencer**: the **Sequencer** tab opens with that request, lists the cookies its response sets so you can pick the token (or choose a header, or the body with a regex), and **Preview** or **Start capture**. The capture's progress and tokens show as they arrive; when it ends the report appears: the rating and effective bits on a meter, the issues found, a chart per character position and per bit (hover for the figures), the FIPS 140-2 results, compression and ordering. **Analyse tokens** takes pasted tokens instead. **Tokens** lists every sample, **Analyse again** re-runs the analysis and **Capture again…** refills the form.
+
+![The Sequencer: a cookie capture rated excellent, with its issues, character and bit charts and FIPS 140-2 results](screenshots/desktop/sequencer.png)
+
+Statistics find patterns, not secrets: a counter run through a keyed hash looks perfectly random. Read a good result as "no pattern found in these samples", and a bad one as a real weakness.
+
+### Session handling (CSRF tokens, cookie jar, macros)
+
+Many targets need a fresh CSRF token per request, a current session cookie, or a login first. A **session profile** holds a cookie jar, variables, extraction and injection rules and macros; `replay send`, `fuzz start` and `race` use one with `--session-profile NAME` (alias `--profile`; `--session` on `fuzz`/`race` still names the replay session the request comes from).
+
+```
+oxytalon session new lab
+oxytalon session macro add lab fetch-csrf --step replay:account-page --extract csrf=form:csrf   # before every request
+oxytalon session rule add lab --inject csrf=body:csrf
+oxytalon replay send change-email --session-profile lab          # GET the page, take the token, POST with it
+oxytalon fuzz start --session change-email --session-profile lab --payloads file:emails.txt
+oxytalon session macro add lab relogin --step flow:12 --step flow:13 --trigger on-status:401,403
+oxytalon session macro run lab fetch-csrf                        # run it now; shows what it extracted
+oxytalon session show lab        # rules, macros, variables, cookies
+oxytalon session jar show|clear|seed --from-flow ID|enable|disable lab
+oxytalon session var set lab csrf VALUE ; oxytalon session track lab '*.acme.test'
+oxytalon session flows FLOW_ID   # the macro flows sent for a request
+```
+
+- **Preparing a request**, in order: `{{name}}` placeholders are replaced by the variable (`{{name|url}}` percent-encodes; unknown names stay as written; `{{ }}` never clashes with the fuzzer's `§`). The jar's cookies for the request's host and path are **merged** into `Cookie`: a cookie the request already has gets the jar's value in place, the others are appended to the first `Cookie` header (or a new one at the end of the head); cookies the jar does not hold stay as written. Then injection rules: `query:NAME`, `body:NAME` (form-urlencoded, JSON keys at any depth, multipart parts), `param:NAME` (both), `header:NAME` (added when missing), `cookie:NAME`. Query and form values are percent-encoded unless the rule is `--raw`. Every edit replaces only the value's bytes; existing `Content-Length` values are set when the body changed (none is added; chunked bodies are never edited). Values with CR or LF never go into a header.
+- **Learning from a response**: `Set-Cookie` updates the jar after RFC 6265 (cookie-date parsing, `Max-Age` before `Expires`, host-only and `Domain` cookies, default path, path matching, `Secure` only over HTTPS, a `Secure` cookie from plain HTTP ignored, no public-suffix list: a dotless `Domain` is refused). Extraction rules then set variables: `regex:PATTERN` (group 1 when it has one, `--group N`), `form:NAME` (an `<input>`'s value), `meta:NAME`, `json:PATH` (`data.items[0].token`, `$.a`, `["a.b"]`), `header:NAME`, `cookie:NAME`. Bodies are decoded first. A rule that finds nothing leaves the variable as it was.
+- **Macros** are requests copied from flows or replay sessions when added, with their own extraction rules (applied to every step's response after the profile's). Triggers: `before` (every request), `every:N` (requests 1, N+1, ...), `on-status:403[,401]` or `on-match:REGEX` (after a matching response: record that attempt, run the macro, send once more, never more than once), `manual`. Steps go through the scope-checked connector, are prepared and learnt from like the main request, and are recorded as flows with the caller as origin, a `session` hook note and a link to the main request (`session_flows`). A step that scope refuses ends the send with `out_of_scope`; one that fails on the wire is noted and the send goes on. The main flow keeps the bytes before the profile changed them as its original request.
+- **Concurrency**: values a request's own macros extract are used for that request, so 20 concurrent fuzz requests each carry the token their own `before` macro fetched; the jar is shared. A race runs its `before` macros once and every copy gets the same values (what a single-use-token race needs).
+- **Track browser cookies**: `session track lab HOST|*.DOMAIN` makes proxied traffic to those hosts update the jar (cookies the browser sends and `Set-Cookie` it receives). `jar seed --from-flow ID` takes one flow's cookies.
+- **Storage and audit**: profiles live in the project (migration 9: `session_profiles`, `session_flows`). Definition changes are audited (`session.create`, `session.delete`, `session.rule.add|remove`, `session.macro.add|remove`, `session.jar.clear|seed|use`, `session.var.set` without the value, `session.track.set`, `session.macro.run`); the jar and variables change with traffic and are not audited, like flows. `replay.send` audit entries name the profile and the macro flows.
+- **Agents**: `sessions_list`, `session_get` and `session_flows` are read-only MCP tools; `session_macro_test` runs a macro (a send). `replay_send`, `fuzz_start` and `race_start` take `session_profile`. A send with a profile is **one approval** showing the main request and every macro request (`extra_requests`); the approved send runs the profile definition the person saw, and the budget counts the macro requests too (at most: an on-match macro and its retry are counted for every request). Changing a profile goes through the approval queue as a state change.
+
+The desktop app's **Sessions** view (Ctrl+0) lists profiles and shows their rules, macros (steps added from the History selection or the open replay session), variables with where they came from, and the cookie jar; **Test macro** runs a macro and shows each step's status and the values extracted. Replay and the Fuzzer have a session picker. Screenshots: `docs/screenshots/desktop/sessions-*.png`.
+
+### Auth workbench (JWT, OAuth 2.0, OIDC, SAML)
+
+One place for the authentication protocols, from the CLI, MCP and the desktop's **Auth** view. Everything but the redirect scan is a local computation: nothing is sent.
+
+```
+oxytalon auth token inspect "$TOKEN" --verify-key s3cr3t   # claims review, verification, the attacks that apply
+oxytalon auth token mint alg-none --token "$TOKEN"          # also strip, confusion (RS -> HS) and sign
+oxytalon auth oauth --authorize 'https://idp/authorize?...' # state, PKCE, implicit flow, nonce, tokens in URLs
+oxytalon auth pkce VERIFIER --challenge CHALLENGE
+oxytalon auth saml inspect - < response.b64                 # POST or Redirect binding, assertions, signature coverage
+oxytalon auth saml verify - < response.b64                  # real XML-DSig with exclusive c14n
+oxytalon auth saml replay - < response.b64                  # XML Signature Wrapping variants to replay
+oxytalon auth redirect https://app/callback evil.example    # redirect_uri bypass candidates
+oxytalon auth redirect-scan 'https://idp/authorize?...' evil.example --dry-run   # send them (a job)
+```
+
+The **redirect scan** sends each `redirect_uri` bypass candidate (other hosts, suffix and subdomain confusion, userinfo, backslashes, encodings, scheme tricks) to the authorization endpoint and raises a finding when the server redirects to the attacker host. Redirects are never followed, so nothing reaches that host. History and Site map menus send a flow to the workbench. ES256 and EdDSA tokens are shown but not yet signed or verified.
+
+## Scanning and attacks
+
+Jobs that send: every request goes through the scope-checked connector, with rate limits, budgets and cancel.
+
+### Fuzzer and race mode
+
+A fuzz job takes a base request (a replay session, a flow, or a raw request with a target), finds its insertion points, and sends one request per combination of payloads. Points are marked in the bytes (`§value§`; `--marker` changes the markers, `--marker '{{,}}'` for a pair) or found automatically (`--auto`: query, form and JSON values and cookies; `--auto=query,header` to choose, headers included). The marked value is the point's default. HTTP/1.x requests are sent byte for byte with only the payload changed (`--update-content-length` is opt-in); HTTP/2 requests go through the replay HTTP/2 path.
+
+| Attack | Payload sets | Requests |
+| --- | --- | --- |
+| `sniper` | 1 | each point in turn, the others keep their default: points x payloads |
+| `battering_ram` | 1 | the same payload in every point |
+| `pitchfork` | 1 per point (or 1 for all) | sets in step: the shortest set |
+| `cluster_bomb` | 1 per point (or 1 for all) | every combination (the last point changes fastest) |
+
+```
+oxytalon replay show login --raw > req.txt                         # mark points: user=§admin§
+oxytalon fuzz start --session login --payloads file:users.txt --dry-run   # points, count, limits; nothing sent
+oxytalon fuzz start --session login --payloads file:users.txt --process url --baseline --grep error
+oxytalon fuzz start --from-flow 1234 --auto --payloads "list:',\",<x>" --attack battering_ram
+oxytalon fuzz start --target https://api.acme.test --raw req.txt --attack pitchfork \
+    --payloads file:users.txt --payloads range:1000:1999 --rate 5 --stop-on-status 429 --wait
+oxytalon fuzz list                                                  # every job, races included
+oxytalon fuzz status 3 --wait
+oxytalon fuzz results 3 --sort length --desc --limit 50
+oxytalon fuzz results 3 --filter 'status>=500 OR resp.body~"syntax error"' --anomalies
+oxytalon fuzz clusters 3                                            # kinds of response, the odd ones out, slow ones
+oxytalon fuzz clusters 3 --similarity 0.75 --ignore-key session_id  # merge pages that reflect long payloads
+oxytalon fuzz pause 3 ; oxytalon fuzz resume 3 ; oxytalon fuzz cancel 3
+oxytalon fuzz rm 3 ; oxytalon fuzz rm --all                         # remove finished jobs (flows stay)
+oxytalon race --session redeem -n 20                                # 20 copies, arriving together
+oxytalon race --session redeem --payloads list:A1,B2,C3             # one variant per payload
+```
+
+- **Payloads**: `file:PATH` (one per line, read by the client), `list:a,b,c`, `range:FROM:TO[:STEP[:WIDTH]]`, `hex:...`, `-` for stdin; join sources with `+`. **Processors**, in order: `url`, `url_all`, `base64`, `hex`, `upper`, `lower`, `prefix:TEXT`, `suffix:TEXT`.
+- **Safety**: every request goes through the scope-checked connector. A payload that would take a request out of scope (in the `Host` header, the path's authority, an SNI) is refused and counted (`refused`), never sent, and gets no flow. Defaults are conservative: 4 requests in flight, 10 per second, at most 10 000 requests per job (`--max-requests`, up to 1 000 000), 15 s per request. Stop conditions: `--stop-on-status`, `--stop-error-rate` (after 20 requests), `--stop-time-ms`. Cancel stops at once: requests in flight are aborted. The agent kill switch stops agent jobs.
+- **Results** keep metadata only, linked to each request's flow (no copied bytes): payloads, status, body length, time, words, lines, grep matches (`--grep` is a case-insensitive literal; `--grep-regex` extracts its first group) and anomaly hints (`status`, `length`) against the `--baseline`. Sort on `seq`, `status`, `length`, `time`, `words` or `lines`; `--filter` takes the [query language](#query-language) and applies it to each result's flow.
+- **Clusters** (`fuzz clusters`) group a fuzz or race job's responses by kind, which works better than the length hint when payloads are reflected: same status, and at least `--similarity` (default 0.9) of their words in common once dynamic values are ignored (timestamps, ids, CSRF tokens, as in the [Comparer](#comparer-response-differential-analysis); `--ignore`, `--ignore-key`, `--ignore-header`, `--strict`). The most common kind comes first; each other kind is compared with the baseline (result 0), or with the most common kind, and says what differs (status, headers, body, structure) with a summary and example payloads. Slow responses (3 times the median and `--timing-ms`, default 1000, above it) are listed apart, for time-based injection. Reads the stored flows and sends nothing; at most the first 2 000 results and 32 KiB of each body. Over the API: `ClusterJobResults`; MCP: `job_clusters` (read-only); desktop: **Group by kind** above the results table, where clicking an example shows its request and response.
+- **Race**: HTTP/1.x targets get last-byte sync (N connections, all but the last byte sent, then the last bytes back to back); HTTP/2 targets get single-packet sync (N streams on one connection, every stream's final DATA frame released in one TCP write). The report gives the release spread, the number of writes the final frames took, and per request the release offset, time to first byte and completion, in microseconds. On loopback, measured in the tests: HTTP/2 10 streams released in 1 write, 85 µs between the first and last stream reaching the origin; HTTP/1.1 10 connections (10 variants) released within 68 µs, arriving within about 260 µs. Run `cargo test -p oxytalon-core --test jobs -- --nocapture race` to measure on your machine.
+- **Jobs** have a state: `queued`, `running`, `paused`, `done`, `cancelled`, `failed`, or `interrupted` (the daemon stopped or restarted while the job ran; it is not resumed). Every change is a `JobUpdated` event (`oxytalon events`), throttled to about four a second while running. Flows carry the job's actor as their origin. Audit: `fuzz.start`, `race.start`, `job.pause`, `job.resume`, `job.cancel`, `job.finish`, `job.interrupted`.
+
+The desktop app's **Fuzzer** view (Ctrl+7) loads a replay session or flow (or **Fuzz** in History and Replay), marks points in the exact-bytes editor (select, then **Mark §…§**), sets payloads, attack, limits and grep, previews and starts. The jobs list and the results table update live; the table is virtualised, sorted by the daemon when you click a sortable header, filtered with the query language, and selecting a row shows its request and response. **Group by kind** lists the kinds of response with how each differs from the baseline, and the slow responses. Race jobs show their timing. Screenshots: `docs/screenshots/desktop/fuzzer-*.png`.
+
+**Agents** start jobs with the MCP tools `fuzz_start` and `race_start`. Under policy `ask` the whole job is one approval showing the base request with its points marked, the payload counts, the planned request count and the limits; the budget counts the planned requests, so a job larger than what is left of the budget is refused. `jobs_list`, `job_status` (with `wait_s`), `job_results` (20 rows by default, at most 100, with `next_offset`) and `job_cancel` follow it; reading needs no approval, and an agent may pause or cancel its own jobs without asking (it cannot touch other jobs).
+
+### Active scanning
+
+The active scanner sends attack variants of requests you recorded and reports what the responses give away. **68 rules** ship, most ported from ZAP's active scan rules: SQL injection (error, boolean and time-based for MySQL, PostgreSQL, MSSQL, Oracle, SQLite and HSQLDB), NoSQL (MongoDB), LDAP, XPath, HQL, XSLT and SOAP injection; OS command injection (output- and time-based), code and expression-language injection, SSTI (in-band and blind); reflected, stored and out-of-band XSS; path traversal, remote file include, XXE (in-band and out-of-band) and SSRF (out-of-band); CRLF, host-header, open redirect, parameter pollution and tampering; CORS, JWT, GraphQL, padding oracle, 403 bypass, cross-domain policy and web cache deception; exposure checks (backup and hidden files, `.env`, `.git`/`.svn`, `WEB-INF/web.xml`, Spring Actuator, cloud metadata, ELMAH, `trace.axd`); and out-of-band CVE checks for Log4Shell, Text4Shell and httpoxy, plus Shellshock and Spring4Shell. [docs/CHECKS.md](CHECKS.md#active-scan-rules) lists what each one sends and when it reports.
+
+```sh
+oxytalon active rules                                         # the rules and whether the default policy runs them
+oxytalon active scan --from-flow 42 --dry-run                 # the plan: targets, rules, insertion points, request estimate
+oxytalon active scan --from-flow 42 --from-flow 43            # scan recorded requests and wait for the end
+oxytalon active scan --subtree app.test/api --no-wait          # every recorded route under a site-map subtree
+oxytalon active scan --target https://app.test --raw req.txt --rule active/sql-injection --strength high
+oxytalon active status 7 [--wait] | results | cancel 7
+oxytalon active policy show | set --strength low --disable-rule active/command-injection
+oxytalon findings list --source active
+```
+
+A scan is an `active_scan` job. It varies one insertion point at a time: query, form, JSON (nested, typed), multipart and XML values by default, and on request path segments (`--points path`), cookies, chosen headers (`--header User-Agent`, `--header default`) and parameter names. Each value is re-encoded for where it sits and `Content-Length` is fixed. The **policy** sets the strength (how many payloads: low, medium, high, insane), the threshold (the confidence a finding needs: low, medium, high) and which rules and categories run. The project keeps a default policy (`active policy set`, people only, audited). The request count is estimated up front, and limits apply: 4 in flight, 10 requests/s and at most 5,000 requests by default, plus an optional per-host cap and time limit. Scans can run through a session profile (`--session-profile`) to stay logged in.
+
+Findings land in the same findings store, with source `active`, the rule, ZAP alert, CWE and WASC, the insertion point (`query:id`), the payload and the flows that prove it. One finding per rule, host, path and insertion point; scanning again adds occurrences, not duplicates. Evidence and payloads are redacted like passive findings, and reports (Markdown, HTML, JSON, SARIF) include them. Only the probes that back a finding are stored as flows (tagged with the job), unless you pass `--record-all`.
+
+**Safety.** Every probe goes through the scope-checked connector, so scope is checked after DNS and an out-of-scope request is refused, counted and never sent. Redirects are never followed. Rules that change state or load the target heavily are marked intrusive and are off unless the policy opts in (`--intrusive`); 15 of the 61 are. The default payloads only read: the command-injection rule runs `cat /etc/passwd`, `type win.ini` or `get-help`, never anything that writes. Still, an active scan sends hundreds of unusual requests: run it only against systems you are authorised to test, and expect logs and alerts on the other side. Agents (MCP `active_scan_start`, with `dry_run` for the plan, and `active_rules_list`) need one approval that shows the targets, policy, request estimate and any intrusive opt-in first. Their budget counts the estimate, and the kill switch cancels their scans.
+
+The desktop app has **Active scan…** on a flow in History (button and context menu) and on every host and folder in the Site map. It opens a dialog for the rules, strength, threshold, insertion points and limits, with **Preview** and **Start scan**. The scan shows in the Fuzzer view's job list with its progress and a cancel button, and its findings in Findings, with source and payload.
+
+### Templates (Nuclei format)
+
+OxyTalon runs Nuclei-format HTTP templates natively, in Rust. It never runs the nuclei binary and never downloads anything: get the community templates yourself and point OxyTalon at them.
+
+```
+git clone https://github.com/projectdiscovery/nuclei-templates ~/nuclei-templates
+git -C ~/nuclei-templates checkout <commit>          # optional: pin a commit for repeatable scans
+oxytalon templates check ~/nuclei-templates/http     # what loads, what is skipped (by reason), errors with file:line
+oxytalon templates dirs --set ~/nuclei-templates/http   # the project's default directories (person-only, audited)
+oxytalon templates list --tags cve --severity high,critical
+oxytalon templates run --url https://app.test/ --tags exposure,misconfig --dry-run   # the plan: templates, skipped, request estimate
+oxytalon templates run --url https://app.test/ --tags exposure,misconfig --wait
+oxytalon templates run --sitemap --host '*.app.test' --severity medium,high,critical
+oxytalon templates status 7 [--wait] | results 7 [--requests] | cancel 7
+oxytalon findings list --source template
+```
+
+Templates come from `--templates PATH` (repeatable), the project's default directories and `<project>/checks/` (project-local checks). A scan is a `template_scan` job: it estimates its requests up front, runs with conservative limits (4 in flight, 4 per host, 10 requests/s, at most 10,000 requests, all adjustable), and can be paused and cancelled. Matches become findings with source `template` that carry the template id, tags, CVE/CWE/CVSS and the matched flow as evidence. They are de-duplicated, redacted, and included in every report.
+
+The supported subset covers HTTP requests (path and raw), payloads with batteringram, pitchfork and clusterbomb attacks, word, regex, status, size, binary and DSL matchers, regex, kval, JSON and DSL extractors, multi-request templates with extractor values and `req-condition`, redirects, variables and most DSL helpers. Anything outside it is **skipped with a reason, never half-run**: other protocols, headless, code, JavaScript, `flow`, workflows, interactsh/OAST, unknown DSL functions (MD5 and SHA-1 among them) and templates that need `-var` inputs. With the full library, about 8,800 of 14,655 files load. [docs/TEMPLATES.md](TEMPLATES.md) lists every feature and skip reason.
+
+**Safety.** Every template request goes through the same scope-checked connector as everything else. A redirect that leaves scope is refused and not followed, and nothing is sent to a host outside scope. Templates tagged `dos`, `intrusive`, `fuzz` or `bruteforce` are left out unless you opt in with `--include-tags`. Plans and approvals show any opt-in first. Agents (MCP `templates_list`, `template_scan_start` with `dry_run`) use only the project's template directories, and their scans need one approval that shows the targets, filters, opt-ins, template count and request estimate. Their budget counts the estimate. Template files are code you choose to run against a target: read what you opt in to.
+
+The desktop app's Site map has **Run templates…** on every host and folder (context menu, or the button above the flow list). It opens a dialog for template directories, filters, opt-ins and limits, with **Preview** (the plan) and **Start scan**. The scan shows in the Fuzzer view's job list, and its findings in Findings.
+
+### Request smuggling
+
+Detection of HTTP desync between front-end and back-end servers, off by default (`oxytalon modules enable smuggler`) because it is intrusive. 25 techniques:
+
+- **HTTP/1.x**: CL.TE, TE.CL, 16 TE.TE header obfuscations, CL.0, 0.CL, client-side desync and connection-state reuse.
+- **HTTP/2 downgrade**: H2.CL, H2.TE and CRLF injection (request splitting), sent over a hand-built HTTP/2 layer because a normal client refuses to emit them.
+
+```
+oxytalon smuggle techniques
+oxytalon smuggle scan --from-flow 12 --dry-run      # or --subtree, or --target with --raw
+oxytalon smuggle scan --from-flow 12 --technique cl.te --technique h2.cl
+oxytalon smuggle results
+```
+
+Each technique first sends a safe timing probe, then smuggles a harmless prefix and reads it back on the scanner's own follow-up request, never another user's. A finding reproduced in every verification round is High and confirmed; timing alone is Low. Findings carry the proof request (CWE-444). The desktop has a **Smuggler** view and **Smuggle scan…** on History flows and Site map nodes.
+
+### Access-control comparison
+
+Broken access control is about *who* is served a resource, not what a request contains, so it is found by replaying the same request as a different identity and seeing whether the resource still comes back. Browse the app as a privileged user so its requests are recorded, then run an access scan naming one or more **test profiles** — a lower-privilege user, or an unauthenticated one (a [session profile](#session-handling-csrf-tokens-cookie-jar-macros) each). For every selected flow OxyTalon replays the request to establish a baseline (as-is, the identity it was captured with, or under `--baseline-profile`), then once per test profile, and compares each reply to the baseline:
+
+```sh
+oxytalon access run --flow 42 --flow 43 --profile user-b --profile anon   # replay two flows as two identities
+oxytalon access run --flow 42 --profile anon --baseline-profile admin      # baseline under a named profile
+oxytalon access run --flow 42 --profile user-b --similarity 0.95           # stricter "same resource" bar
+```
+
+A test identity served an **equivalent** reply (same status class, and a 2xx body at least `--similarity` similar to the baseline's, default 0.90) means access control is not enforced for that request: a **Broken access control** finding (High, Medium confidence, CWE-285), recorded under the `access` source (`oxytalon findings --source access`) with the numbers for a person to confirm. A deny or a login redirect (401, 403, 3xx) is reported as *enforced*; same status but different content (each identity's own data) is *different* and not flagged. The replays go through the scope-checked connector like any other send, so an out-of-scope target is refused and never reached, and the scan is one audited action (`access.scan`) that counts against an agent's budget. This fits the Web Security Academy's large access-control topic.
+
+`unauthenticated` is a built-in identity: no session profile, with the `Cookie` and `Authorization` headers removed. Two more checks go beyond replaying a request as is:
+
+- **Horizontal IDOR** (`access horizontal`): OxyTalon finds the request's object-id slots (path segments, query parameters and JSON fields shaped like ids). `--swap PROFILE=FLOW[,FLOW...]` names each other identity and flows it recorded; the ids in those flows' requests are put into the matching slots, one at a time, and the request is replayed under that identity. A reply equivalent to the original user's baseline is flagged (`access/horizontal-idor`). A request with no id-shaped slot is refused with a message.
+- **Vertical privilege** (`access vertical`): an admin (or other higher-privilege) request replayed as each lower identity, as captured and with each other method (`--methods`, default GET, POST, PUT, PATCH, DELETE; the request's own method is skipped), to find functions that only hide their link from lower roles. An equivalent reply is flagged (`access/vertical-escalation`).
+
+```sh
+oxytalon access horizontal --flow 42 --swap user-b=51 --swap user-c=60,61   # alice's order, as bob and carol with their own ids
+oxytalon access vertical --flow 77 --profile user-b --profile unauthenticated
+oxytalon access vertical --flow 77 --profile user-b --methods GET,DELETE
+```
+
+Both use the same verdicts and similarity bar as `access run`, record findings under the `access` source, and are one audited, budgeted action each. Agents use the MCP tools `access_run`, `access_horizontal` and `access_vertical` (held for approval under `ask`). In the desktop app, **Access check…** on a History flow opens a dialog for all three checks, and the result is a matrix of identities against requests with each verdict.
+
+### Out-of-band testing (OAST)
+
+Blind vulnerabilities (SSRF, blind XXE, out-of-band command, SQL or template injection) show up as a callback: the payload makes the target contact a URL we watch. OAST is **off** for every project until you choose a provider. The core (callback URLs, polling, `oast` commands), the [Collaborator](#collaborator) and the active-scan wiring are in place: a rule mints a probe, sends it, the scan sweeps for callbacks that land after the rule finishes, and the Collaborator keeps watching after the scan ends. The first out-of-band rule, `active/ssrf`, ships; more rules and the Nuclei templates that need interactsh come next.
+
+```sh
+oxytalon oast configure --provider interactsh                        # ProjectDiscovery's public servers (oast.fun, oast.pro, ...)
+oxytalon oast configure --provider interactsh --server oast.example.com --token ...   # your own interactsh server
+oxytalon oast configure --provider self-hosted --public-url http://203.0.113.7:8099 \
+    --listen 0.0.0.0:8099 --allow-remote                             # a listener the daemon runs, e.g. on your VPS
+oxytalon oast configure --provider off
+oxytalon oast status                                                 # provider, server, listener, a sample callback URL
+oxytalon oast test                                                   # prints a URL; curl it and see the callback land
+```
+
+- **interactsh.** A client of an [interactsh](https://github.com/projectdiscovery/interactsh) server, public or your own: callbacks over HTTP, DNS, SMTP and more. The daemon registers an RSA-2048 key; the server encrypts every interaction to it (RSA-OAEP and AES-256-CFB), so only the daemon can read them. Still, a public server sees that a callback happened, from where, when and what was sent, and `oast status` says so: *with a public interactsh server, callback data passes through a third-party server; a self-hosted listener is preferable for client engagements.* That is a note, not a gate: choose what fits the engagement. A token (`--token` or `OXYTALON_OAST_TOKEN`) is stored in the project and never printed or audited. Servers are reached over HTTPS, verified against the operating system's trust store (the Windows certificate store, the macOS keychain, the Linux and BSD bundles), or against the PEM file in `SSL_CERT_FILE` when it is set.
+- **self-hosted.** An HTTP listener in the daemon, for example on the [VPS](#remote-daemon-hostingervps) that runs it. `--public-url` is the address payloads carry and must reach `--listen`. With only an IP, the callback id goes in the path (`http://203.0.113.7:8099/{id}`). With a wildcard DNS record (`*.oast.example.com` to the VPS) and `--wildcard`, it goes in the host name (`http://{id}.oast.example.com`), which also catches payloads that only control a host. The listener binds loopback unless `--allow-remote`; it only receives, and answers every request with the same empty `200`. DNS callbacks need a DNS listener, which is not built yet; use interactsh for DNS-only payloads.
+- **Scope.** Traffic to an interactsh server does not go through the scope-checked connector: the OAST server is infrastructure you chose, not a target. Everything sent to targets still does.
+- The backend starts on first use and stops when you reconfigure or the daemon stops (an interactsh registration is removed). `oast.configure` is audited (people only).
+
+#### Collaborator
+
+OAST is also a tool of its own, not only something the scanner uses. Mint a payload, put it anywhere (a profile field for blind XSS, a webhook or avatar URL for SSRF, an e-mail field, a DNS name in an XXE entity), and every callback it causes is recorded with what it belongs to:
+
+```sh
+oxytalon oast new --label "blind XSS: support form" --flow 812      # url, dns name and (interactsh) e-mail address
+oxytalon oast interactions --follow                                  # callbacks as they arrive: kind, caller, delay, payload, job, rule
+oxytalon oast interactions --job 14 --full                           # one scan's callbacks with the raw DNS question, HTTP request or SMTP conversation
+oxytalon oast payloads --hit                                         # payloads that got a callback (minted by hand and by active scans)
+oxytalon oast show ID                                                # one payload: its forms, associations and every callback in full
+```
+
+- **Payloads.** Each is a unique id under the backend's domain, in up to three forms: a URL, a bare DNS name (when the host carries the id) and an e-mail address (interactsh, which receives SMTP). A payload can be tied to a flow, a job or a finding (they must exist) and carries a label and a note. Minting sends nothing to any target; it is audited as `oast.payload`.
+- **Watched, and stored.** A watcher in the daemon polls every watched payload every 2 s, stores each callback (kind, caller, time, the raw request, capped) and publishes it as an event: the desktop's **Collaborator** tab and `--follow` show it at once. Payloads and callbacks live in the project, so they stay after a restart. A self-hosted listener with the same public URL takes its payloads back when it starts again; an interactsh registration ends with its session, so its payloads stop receiving then (say so in a report rather than assume silence).
+- **Active scans.** Every payload an out-of-band rule mints is stored with the job, the rule, the request (`GET https://shop.example/avatar?url=…`) and the insertion point that carried it, and linked to the finding its callback confirmed. A check still waiting when the scan's end-of-scan sweep (about 6 s) is over is handed to the watcher: a callback that arrives minutes or days later is recorded as **late**, with its delay, and raises the finding then, backed by the attack request that carried the payload.
+- **API, MCP, desktop.** `OastNewPayload`, `OastGetPayload`, `OastListPayloads`, `OastListInteractions` and an `oast_interaction` event; MCP `oast_new_payload` (no approval: it sends nothing) and the read-only `oast_payloads` and `oast_interactions` (raw text marked untrusted). The desktop's **Collaborator** tab sets the provider, mints payloads (copy URL, DNS name, e-mail), lists payloads and callbacks live with the raw text, and **OAST payload for #N…** in History ties one to a request. The callback's raw text is what the caller sent: it is shown as plain text and never interpreted.
+
+## Discovery and attack surface
+
+Find what the application exposes beyond what the browser showed.
+
+### Crawler
+
+A crawl walks a site from one or more seed URLs, following links and GET forms, reading `robots.txt` and the `Sitemap:` URLs it names. It is a job like the fuzzer and active scanner: progress, pause and cancel, a request estimate on `--dry-run`, and every request goes through the scope-checked connector — a page outside the engagement is refused, counted and listed, never fetched. URLs are canonicalised and de-duplicated so each resource is visited once. Each page becomes a seed flow (stored, with its response); replay, the fuzzer, active scans and access scans start from them by flow id, exactly as with an import.
+
+```
+oxytalon crawl start https://acme.test/ --dry-run                  # plan: seeds, limits; nothing sent
+oxytalon crawl start https://acme.test/ --max-depth 4 --max-pages 300
+oxytalon crawl start https://acme.test/ --session-profile lab      # authenticated crawl
+oxytalon crawl start https://acme.test/ --submit-forms --ignore-robots --rate 5
+oxytalon crawl status 7 --wait
+oxytalon crawl results 7                                           # each page: status, depth, how it was found, URL
+oxytalon crawl cancel 7
+```
+
+By default a crawl stays on the seed hosts (`--cross-host` and `--host NAME` widen it, always inside scope), follows GET forms but not POST (`--submit-forms` opts in, since a POST can change state), obeys `robots.txt` (`--ignore-robots` turns it off), and stops at depth 3, 500 pages or `--max-duration` ms. Limits: `--max-depth`, `--max-pages`, `--per-host`, `--rate`. Over the API: `StartCrawl`.
+
+In the desktop app, the **Crawler** tab does the same: type seed URLs (or use **Crawl from here…** on a Site map node), set the limits, session profile and options, then **Preview** the plan or **Start crawl**. The crawl's pages appear as they are fetched, with their status, depth and how each was found (seed, link, form, sitemap); click one to open it in History. **Pause**, **Resume** and **Cancel** control a running crawl, **Active scan…** scans every page it fetched (you review the plan first), **Show in History** filters History to them, and **Crawl again…** puts a crawl's settings back in the form.
+
+There is no MCP tool for the crawler yet: agents work with the pages a crawl recorded, through `flows_query` and the other flow tools.
+
+### Content discovery
+
+The crawler finds what is linked; content discovery finds what is not: forgotten directories and pages, backups (`index.php.bak`, `index.php~`, `.index.php.swp`), configuration files and exposed artifacts (`.env`, `.git/HEAD`, `web.config`, `WEB-INF/web.xml`, dumps, logs), API descriptions and framework endpoints (`swagger.json`, `openapi.json`, `actuator/env`, `graphql`), routes quoted in JavaScript, JSON and HTML, and the parameters an endpoint reads. It is the counterpart of Burp's Content discovery, and most useful on older or poorly documented applications.
+
+```
+oxytalon discover start https://acme.test/ --dry-run                     # plan; nothing sent
+oxytalon discover start https://acme.test/ --exclude /logout
+oxytalon discover start https://acme.test/app/ --list config --list backups --wordlist words.txt --ext php
+oxytalon discover status 9 --wait
+oxytalon discover results 9                                              # status, class, kind, URL
+oxytalon discover results 9 --all                                        # likely false positives too
+oxytalon discover cancel 9
+```
+
+- **Wordlists.** Five built-in lists (`dirs`, `files`, `config`, `api`, `backups`; all by default), your own words (`--word`, `--wordlist FILE`), file names tried bare and with each extension (`--ext`; default php, asp, aspx, jsp, html, js, json, txt), and names already recorded on the host (directories, files and parameters from its flows; `--no-observed` turns that off).
+- **Not-found fingerprints.** Before the first name of a kind in a directory (a bare name, `name/`, `name.php`, `.name`, `name~`…) a random name of that kind is requested there. A candidate is reported only if it answers differently: another status, another redirect target, or a body less than 90% alike once dynamic values and the requested name are masked. So a catch-all `200`, a redirect to login or a custom error page reports nothing; a directory that answers 200 names alike with no hit is left as a catch-all.
+- **Follow-ups first.** Backups of every file found, routes quoted in what was found, and the directories found (searched in turn up to `--max-depth`, default 3) go before the rest of the wordlists.
+- **Parameters.** Up to 20 endpoints that answer HTML, JSON or text are probed, taking turns with the wordlists: two controls check the endpoint is stable, then names go in batches of 40 with random values. An echoed value names its parameter; a batch that changes the response is halved until one name is left.
+- **Lookalike clustering.** When the run ends, hits are clustered by status and body; a large group of identical successful answers is flagged as likely false positives (`summary.likely_false_positives`), hidden in `results` and the desktop unless asked for.
+- **Scope and rate.** GET only, through the scope-checked connector: out-of-scope requests are refused and counted, routes to other hosts ignored. `--rate` (default 20/s), `--max-requests` (default 5000, at most 100,000), `--max-duration` and `--exclude PREFIX` bound the run; `429` and `503` are waited out (honouring `Retry-After`, at most 60 s) and halve the rate.
+
+Every request is a flow with component `discover`; the job's results are the hits, each with a class (`found`, `directory`, `redirect`, `auth`, `forbidden`, `method`, `server_error`, `reflected`, `changes_response`) and the reason. Over the API: `StartDiscovery`; for agents: the `discover_start` MCP tool (a send action: one approval under policy ask, the budget counts `max_requests`).
+
+In the desktop app, the **Discovery** tab (between Collaborator and Organizer) holds the form (URLs, lists, your words or a wordlist file, extensions, limits, excluded paths, session profile, options) with **Preview** and **Start discovery**, and the hits as they are found, coloured by class; hover one for the reason, click it to open its flow. **Hide likely false positives** is on by default; **Active scan…**, **Show in History** and **Discover again…** work as in the Crawler.
+
+![The Discovery view](screenshots/desktop/discovery.png)
+
+### Param Miner (hidden inputs)
+
+Param Miner finds the inputs an endpoint reads but nothing advertises: hidden query parameters, form and JSON keys (in every object of the body), headers and cookies. Debug switches, legacy flags, internal overrides (`X-Original-URL`, `X-Forwarded-Host`) and role fields are the usual catch; they are rarely tested, so they are worth an active scan.
+
+```
+oxytalon mine start --from-flow 812 --dry-run                           # plan; nothing sent
+oxytalon mine start --from-flow 812 --from-flow 815
+oxytalon mine start --subtree acme.test/api --locations query,json,header
+oxytalon mine start --target https://acme.test --raw req.txt --params-file names.txt --seclists small
+oxytalon mine status 12 --wait
+oxytalon mine results 12                                                # place, name, signal, endpoint
+oxytalon mine inputs --host acme.test                                   # every input found so far
+oxytalon mine words --kind header                                       # names learned from traffic
+```
+
+- **How.** Per endpoint and place, a baseline and two controls (random names) tell what changes by itself; then names go in batches with random values. A value that comes back names its input at once; a batch that changes the status, the response headers or the body is halved until one name is left, then confirmed twice. Names not found with random values get a pass with fixed values (`--value`, default `1`). Endpoints that echo every name are compared with the echoes left out.
+- **Names, in order.** Those you give (`--param`, `--header`, `--cookie`, `--params-file`, `--headers-file`), names learned from the engagement's own traffic on that host (`--no-learned` to skip; see `mine words`), SecLists when you pass `--seclists small|medium|large` (found where it is installed, never downloaded; `oxytalon wordlists show`), then the built-in lists (`--no-builtin` to skip). Names the request already carries are left out.
+- **Targets.** Recorded flows (`--from-flow`), the newest flow per route under a site-map subtree (`--subtree host/path`), or a raw request (`--target URL --raw FILE`). `--session-profile` mines logged in.
+- **Limits.** `--per-endpoint` (default 300, at most 20,000), `--max-requests` for the job (default 5000, at most 100,000), `--rate` (default 10/s), `--max-duration`. Requests go one at a time through the scope-checked connector; `429` and `503` are waited out, halve the rate and are asked again, so throttling is never mistaken for a hidden input.
+
+Every probe is a flow with component `miner`. Each input found is a job result, a row of the inventory (`mine inputs`, the API's `ListMinerInputs`) and an informational finding (`findings list --source miner`). Param Miner is part of the `discover` module. Over the API: `StartMine`; for agents: the `mine_start` MCP tool (a send action: one approval under policy ask, the budget counts the planned requests), `miner_inputs_list` and `miner_words_list`.
+
+**Automatic mining** (off by default; only a person can switch it on): while on, every new endpoint seen in proxied in-scope traffic is queued once per route and mined by a `param_mine` job the daemon starts itself, gently, within a daily request cap.
+
+```
+oxytalon mine auto on                                                   # GET pages and data, 5/s, 20,000 requests a day
+oxytalon mine auto set --rate 2 --daily-cap 5000 --seclists small --remine-days 14
+oxytalon mine auto show                                                 # settings, queue, today's requests, the job mining now
+oxytalon mine queue                                                     # endpoints waiting, running and mined
+oxytalon mine queue --clear                                             # forget the endpoints waiting
+oxytalon mine auto off                                                  # cancels the job mining now; the queue stays
+```
+
+Only GET is queued by default (`--methods` adds more; mining sends hundreds of requests, and a POST may change state on each). Static files, errors (404) and redirects are skipped; an endpoint is mined again only after `--remine-days` (default 7). What the jobs find goes to the same inventory and findings. API: `GetMinerAuto`, `SetMinerAuto`, `ListMinerQueue`, `ClearMinerQueue`; MCP `miner_auto_show` (read-only).
+
+### API import (OpenAPI, Swagger, HAR, Postman, GraphQL)
+
+`oxytalon import add FILE` records an API description or a capture as flows, so you can replay and scan an API before any browser traffic exists.
+
+- **OpenAPI 3.x and Swagger 2.0, JSON or YAML.** Each operation becomes one request with example values: the schema's `example`, `default` or `enum` when it has one, otherwise a value built from its type and format. `$ref`s are followed and `allOf` is merged. Path, query, header and cookie parameters are all filled in. A JSON, form, multipart or XML body is built, and `readOnly` properties are left out.
+- **HAR 1.2** (browser developer tools, other proxies). Each entry becomes the request it recorded, with its response when the capture has one. Recorded responses go through the passive checks like proxied traffic.
+
+The requests are stored but never sent ("seed flows"): no status, and a hook note naming the file and operation (`pets.yaml: getPet: GET /pets/{petId}`). Seed flows appear in History and the site map. Replay, the fuzzer, active scans and access scans start from them by flow id. Importing sends nothing, needs no approval, and is audited as `import.create`.
+
+```
+oxytalon import add openapi.yaml --dry-run                                  # preview: requests, left out, hosts outside scope
+oxytalon import add openapi.yaml --base-url https://LAB.web-security-academy.net
+oxytalon import add swagger.json --base-url http://127.0.0.1:8000/api      # the path replaces the API's base path
+oxytalon import add session.har --base-url https://NEW-LAB.web-security-academy.net   # point a capture at a new lab
+oxytalon import add openapi.yaml --include-unsafe                           # also PUT, PATCH and DELETE
+oxytalon import list
+oxytalon import show 3                                                      # each request with its flow id
+oxytalon active scan --from-flow 41 --from-flow 42
+```
+
+- **Unsafe methods.** PUT, PATCH and DELETE operations are left out unless `--include-unsafe`, so a scan over an import does not change or delete data by accident. HAR entries were already sent, so they are all kept.
+- **Base URL.** `--base-url` replaces the file's scheme, host and port. A path in it replaces the API's base path. You need it when the description names no server or a relative one (`/api/v3`).
+- **Scope.** Hosts outside scope are listed. Their requests are still recorded, but sending them is refused.
+![Imports tab: the Swagger Petstore imported against a local lab, each request with its flow id and operation](screenshots/desktop/imports.png)
+
+- **Desktop.** The **Imports** tab does the same. Type the file's path or drop the file on the window, optionally set a base URL, then press **Preview** or **Import**. The file is read on your machine, so this works with a remote daemon too. Each import lists its requests: click one to open it in History. **Show in History** filters History to the import's requests, and **Active scan…** plans a scan over all of them. You review the plan before anything is sent.
+- **Agents.** Agents use the MCP tool `api_import`, giving the file as `path` or `content`, plus `imports_list` and `import_get`. All five formats work there too.
+
+- **Postman collections (v2.x).** Each request in the collection, folders included, becomes a stored request. `{{variables}}` are filled from the collection's `variable` entries, and `--env FILE` (a Postman environment export) overrides them with its enabled values. Auth settings and bodies (raw, URL-encoded, form-data) are kept.
+- **GraphQL introspection.** Save the JSON an introspection query returns (`data.__schema` or a bare `__schema`) and import it with `--base-url` set to the endpoint (`/graphql` when the URL has no path). Each query root field becomes a `POST` with a generated document that selects scalar and enum fields a few levels deep, with example arguments built from the schema. Mutations are left out unless `--include-unsafe`; subscriptions are not imported.
+
+```
+oxytalon import add collection.postman_collection.json --env staging.postman_environment.json
+oxytalon import add introspection.json --base-url https://api.example.test/graphql --include-unsafe
+```
+
+The file's kind is recognised from its content (`log`, `openapi`, `swagger`, `item` or `__schema` at the top).
+
+### JS Miner
+
+Every in-scope script, inline `<script>` block and source map the proxy sees is analysed once (by its SHA-256) for what it gives away:
+
+- **Endpoints and parameters**: `fetch`, axios, `$.ajax`, `XMLHttpRequest`, WebSockets and literal paths, with request bodies and query names. Learned parameter names feed Param Miner's wordlists.
+- **Hosts**: internal names and private addresses, staging hosts, cloud storage buckets.
+- **Secrets**: Sentry DSNs, Mapbox, Twilio, SendGrid, Slack and Discord webhooks, npm tokens, hard-coded bearer and basic credentials, Firebase configs.
+- **Weaknesses**: DOM XSS and open redirects where a source reaches a sink in the same statement, `message` handlers without an origin check, tokens in web storage, prototype pollution writes.
+- **GraphQL operations** and **source maps**, whose application sources are analysed in turn.
+
+```
+oxytalon js assets --host app.acme.test
+oxytalon js items --kind endpoint --values > endpoints.txt   # a wordlist
+oxytalon js analyze --flow 42                                 # or --file bundle.js
+oxytalon js fetch-maps --guess --dry-run                      # the one sending part: fetch referenced source maps
+```
+
+Values are kept whole in the project and redacted in findings and reports. The desktop's **JS Miner** view lists assets and items; **Show in JS Miner** on a flow analyses it on demand.
+
+## Findings and evidence
+
+What the tools found, and the record of how.
+
+### Passive checks, findings and reports
+
+Every recorded flow is checked by the passive scanner after it is stored, off the proxy's path: the flow's id goes on a bounded queue (4096) and one worker thread runs the checks. A full queue never slows the proxy; the flow is not scanned, a `dropped` counter goes up and a warning is logged (`oxytalon scan passive` and the desktop show it), and `oxytalon scan passive --rescan --restart` catches up. Only flows with a response (refused flows have none) whose resolved address the current scope allows are checked. Checks see the decoded body (chunked framing and content codings undone, first 1 MiB) of the response the target sent (before match-and-replace or intercept edits).
+
+64 built-in checks (`oxytalon checks list` shows each with its ZAP rule, `oxytalon checks show ID` what it looks at; the full list is [docs/CHECKS.md](CHECKS.md)). 58 of them are ports of 59 ZAP passive scan rules (`csp` runs two): all of the `pscanrules` add-on except two, five of the six `pscanrulesBeta` rules (the three not ported are listed with the reason in CHECKS.md) and the `retire` add-on's vulnerable JavaScript library check, with ZAP's data files (application errors, debug messages, sensitive URL parameter names, dangerous JavaScript functions, the Retire.js database, PHP/Apache/nginx advisories) embedded. They cover security headers (HSTS, CSP, X-Content-Type-Options, clickjacking, Permissions-Policy, site isolation), cookie flags and scope, version banners and known-vulnerable server versions, error and debug pages, source code, comments, PII, hashes and timestamps in responses, ViewState and Java serialisation, charsets and content types, cross-domain and unpinned scripts, polyfill.io, vulnerable libraries, reverse tabnabbing, mixed content and insecure forms, missing CSRF tokens, parameters reflected into attributes, events, charsets, cookies and redirects, sensitive data in URLs and Referer headers, session ids in URLs, oversized redirects and CORS. Their findings keep ZAP's alert id (`10035-1`), CWE, WASC and references, shown by `findings show`, the desktop, MCP's `finding_get` and every report format (SARIF as `external/cwe/cwe-N` tags). OxyTalon's own checks are `referrer-policy`, `stack-trace` (Java, .NET, Python, PHP, Node.js, Ruby, Go), `debug-page`, `secret-in-response` (private keys; AWS, GitHub, GitLab, Slack, Stripe, Google, Anthropic and OpenAI key formats), `jwt-in-response` and `cacheable-credentials`. Where an OxyTalon check existed before the port for the same thing, the two were merged into one check with the old id and the ZAP rule, so nothing is reported twice. [docs/RULE_UPDATES.md](RULE_UPDATES.md) explains how upstream ZAP changes are tracked (`zap-sync.json`, `scripts/zap_drift.py`, a weekly drift issue).
+
+**Findings** are de-duplicated: one per check and host for host-wide problems (a missing header), one per check, host and path (and parameter, such as the cookie name or secret kind) for the rest, with every flow that showed it counted and linked (evidence is kept for the first 20). Evidence is the flow id, the part and byte range, and an excerpt of at most 512 bytes; secrets, cookie values, URL tokens, session ids, password hashes and card numbers appear only as a short prefix and their length (`AKIA...[redacted, 20 chars]`), in the excerpt of any check. Status is `open`, `confirmed`, `false_positive` or `fixed`, with who changed it, when and a note; each change is audited (`finding.set_status`). A finding marked fixed is reopened (audited `finding.reopen`) when a flow recorded after that shows it again.
+
+```
+oxytalon findings list [--severity high,critical | --min-severity medium] [--status open] [--host '*.acme.test'] [--check cors]
+oxytalon findings show 12                              # description, evidence, remediation, the flows
+oxytalon findings set-status 12 false-positive --note "test key, revoked"   # open|confirmed|false-positive|fixed
+oxytalon checks list | show ID | enable ID | disable ID   # per project, audited
+oxytalon scan passive                                  # scanner counters since the daemon started
+oxytalon scan passive --rescan [--restart] [--batch 500]   # run the enabled checks over stored flows
+oxytalon findings diff --was 14 --now 22 [--min-severity medium]   # scan-to-scan: new, still present, not seen again, reopened
+oxytalon report --format html --out report.html [filters as for findings list]
+oxytalon report --format sarif --out oxytalon.sarif --min-severity low
+```
+
+A rescan works through stored flows in batches from a cursor kept in the project, so an interrupted rescan resumes where it stopped (`--restart` starts from the first flow). It is idempotent: a flow already counted for a finding is not counted again.
+
+**Reports** cover the findings matching the filters, most severe first, with the engagement name and dates, the scope (system, engagement and working layers), the filters, who generated it, the audit-log verification result, and each finding's description, remediation, evidence excerpt (redacted again on output) and flows. Formats: `md` (Markdown; target-controlled text is escaped or fenced), `html` (one self-contained file with inline styles only, a Content-Security-Policy that forbids scripts and remote loads, and every value escaped), `json`, and `sarif` (SARIF 2.1.0 for code-scanning tools; false positives are marked as suppressed). Generating a report is audited (`report.generate`).
+
+The desktop app's **Findings** view (Ctrl+6) lists findings with severity checkboxes, counts and a status filter; the detail shows the evidence with **Open flow in History**, every flow it was seen in, and Confirm, False positive, Fixed and Reopen with a note. It shows the scanner's counters (and a red warning if flows were dropped) and a **Rescan flows** button. Screenshots: `docs/screenshots/desktop/findings-*.png`.
+
+A **scan-to-scan diff** compares the findings two finished scans (active, template or access jobs) saw: *new* in the later one, *still present*, *not seen again* (fixed or not reached) and *reopened* (marked fixed but seen again). Use it to retest after a fix or to see what changed between releases.
+
+Agents read findings with `findings_list`, `findings_diff` and `finding_get`; `finding_set_status` is a change, held for approval under `ask`.
+
+### Highlighter & Extractor
+
+Regex rules run over every scanned flow (in the spirit of Burp's HaE): a match colours the row in History and keeps the value it matched. 22 default rules cover private keys, cloud and API keys, JWTs, credentials in URLs and bodies, emails, internal IPs, cloud storage URLs, debug parameters and server versions.
+
+```
+oxytalon highlight list
+oxytalon highlight add ticket --name "Ticket id" --part response --regex 'TCK-[0-9]{6}' --color cyan
+oxytalon highlight test --flow 12
+oxytalon highlight apply                        # run changed rules over older flows
+oxytalon extracts --rule jwt                    # every value found, with its flows
+oxytalon flows query 'extract~",jwt,"'
+```
+
+Rules can be limited with a flow query and can raise informational findings. The desktop shows the rule colour under your own highlight, an **Extracted** column and Inspector section, and a **Highlighter** view with the rule editor and the board of values found.
+
+### Organizer (structured investigation)
+
+A test produces a lot of interesting but disconnected evidence. The Organizer turns it into a structured investigation: save a flow (a request and its response), a finding or a job result (one fuzz or scan test case) as an **item**; sort items into **collections**; give each **tags**, a **status** (`new`, `in_progress`, `done`, `postponed`, `ignored`), a **highlight** colour and a log of **notes**; and **link** it to the endpoint, identities, findings and vulnerabilities (a class, check id, CWE or CVE) it is evidence for. Items point at what they saved and never copy it; deleting an item or a collection leaves the flows, findings and other items alone.
+
+```
+oxytalon organizer save --flow 1432 --collection orders --tag idor --identity bob --vuln CWE-639 --note "bob reads alice's order"
+oxytalon organizer save --finding 17 --collection orders          # the finding and its check are linked as well
+oxytalon organizer save --job 12 --seq 37 --highlight red         # one fuzz result
+oxytalon organizer list [--collection C] [--tag T] [--status S] [--kind flow|finding|result] [--endpoint TEXT] [--identity NAME] [--finding ID] [--vuln NAME] [--text TEXT]
+oxytalon organizer show 4 | edit 4 --status done | tag 4 confirmed | note 4 "retest Monday" | link 4 --identity admin | rm 4
+oxytalon organizer collection new|list|edit|add|remove|rm ...
+oxytalon organizer overview                                       # collections, tags and linked values with counts
+oxytalon organizer compare 4 5 [--detail]                         # the Comparer on items: the first is the baseline
+oxytalon organizer export orders -o orders.md                     # or --format json; --no-exchanges; --max-body N
+```
+
+Saving the same flow, finding or result again adds to its item instead of making another. Every item that shows a flow is linked to its endpoint (`scheme://host[:port]/path`). Exports hold each item's metadata, links, tags, notes and (unless `--no-exchanges`) its request and response, bodies decoded and cut at 16 KiB by default; Markdown fences and escapes target text. Exports contain raw evidence (cookies, tokens) as captured: the redacted client document is `oxytalon report`.
+
+Saving and annotating send nothing and are audited (`organizer.save`, `organizer.update`, `organizer.collection.*`; a note's text is not copied into the audit log). Agents use nine MCP tools; their deletes are held for approval under `ask`.
+
+The desktop app's **Organizer** view lists collections (create, rename, delete, add the marked items), tags, identities, vulnerabilities and endpoints with their counts on the left; the items they select in the middle, filtered by status, kind and text; and the selected item on the right, where you edit its title, status, highlight, tags, collections, links and notes, open its flow, trace it in the Logger or send it to Replay. Mark items with their checkbox and **Compare marked** opens the Comparer (the first marked is the baseline). **Export** writes what the filters select as Markdown or JSON. **Save to Organizer…** in History's right-click menu, a finding's detail, a Fuzzer result and a Logger trace files the flow, finding or result with a collection, tags, a highlight and a note. Deleting asks first. Screenshot: `docs/screenshots/desktop/organizer.png`.
+
+### Logger (traffic observability)
+
+Everything that talks to a target goes through the daemon, so the daemon can say who sent what. Every flow records the **component** that sent it (`proxy`, `replay`, `fuzz`, `race`, `active`, `template`, `crawl`, `discover`, `sequencer`, `access`, `compare`, `websocket`, `macro`, `import`), its **job**, the **identity** (session profile or user) it was sent as and its **test** case (`#7 1'` for a job result, the replay session, `login step 1`, the imported operation). Flows from older versions are filled in when the project is opened, from the job results, replay sends, macros and imports that link them. The four are query-language fields: `component:fuzz AND job=12 AND status>=500`.
+
+The Logger reads one **timeline** from what the project already holds (no second event store): requests, findings, OAST callbacks, jobs and audited actions (every change by a person, an agent through MCP or the system), newest first.
+
+```
+oxytalon logger timeline [--kind request|finding|callback|job|action]... [--origin proxy|system|user|agent|agent:NAME]
+                         [--component C] [--identity NAME] [--test TEXT] [--job ID] [--endpoint TEXT]
+                         [--result 5xx|refused|error|high|running|late|...] [--since 2h] [--until WHEN] [--limit N] [--cursor C]
+oxytalon logger tail [filters] [--last 20] [--interval-ms 1000]   # follow: past entries, then new ones; --json for one entry per line
+oxytalon logger trace 812                                          # a flow from request to finding
+oxytalon logger trace --finding 31                                 # a finding, its flows, the trace of the flow that raised it
+```
+
+Every filter given must match; a filter a kind does not have leaves that kind out (`--identity` shows requests and jobs). A **trace** lists time-ordered steps: *request* (component, origin, job and result number, replay session, import, identity, test), *session* (macro flows sent first), *pipeline* (each hook that changed it), *response*, *analysis* (a job result's anomalies, OAST payloads it carried and their callbacks), *finding* (each finding it raised or showed again), *evidence* (Organizer items) and *action* (audited actions naming it). Agents use `logger_timeline` and `logger_trace` (read-only, never held). It sends nothing.
+
+The desktop app's **Logger** view has the same timeline, live: kind toggles, a time range and filter fields (origin, component, identity, test, job, endpoint, result) that apply as you type, and **Follow** to add new entries as they come. Selecting an entry shows its trace beside the list: who sent the request (click the job or identity to filter by it), each step, the job result's payloads and the findings on the flow, with **Open in History**, **Send to Replay**, **Open** (in Findings) and **Trace** (a finding with every flow that showed it). **Trace in Logger** in History's right-click menu and in a finding's detail opens it there. Screenshot: `docs/screenshots/desktop/logger.png`.
+
+## AI agents
+
+Agents are clients like any other, under the same scope and a policy a person controls.
+
+### AI agents (MCP)
+
+`oxytalon mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin/stdout. Like the CLI and the desktop app it is only a client of the daemon's API (it starts the daemon if none runs; `--no-start` to refuse), so an agent gets the same capabilities and the same limits as a person: scope is enforced on every send, and everything it sends is recorded and audited under its name.
+
+Claude Code:
+
+```
+claude mcp add oxytalon -- oxytalon --project ~/engagements/acme mcp
+claude mcp add oxytalon -- oxytalon --project ~/engagements/acme mcp --agent-name recon-1   # a fixed name
+```
+
+Hermes Agent (`~/.hermes/config.yaml`; Hermes passes a filtered environment to MCP servers, so give the project as an argument, and allow for approvals in `timeout`):
+
+```yaml
+mcp_servers:
+  oxytalon:
+    command: oxytalon
+    args: ["--project", "/home/me/engagements/acme", "mcp", "--agent-name", "hermes"]
+    timeout: 180
+```
+
+Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServers` form:
+
+```json
+{ "mcpServers": { "oxytalon": { "command": "oxytalon", "args": ["--project", "/home/me/engagements/acme", "mcp"] } } }
+```
+
+The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
+
+**Tools.** 126 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+
+| Area | Tools |
+|---|---|
+| Start here | `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check` |
+| Traffic | `flows_query`, `flow_get`, `flow_diff`, `sitemap`, `audit_tail`, `flows_mark` (change: highlight and comment flows) |
+| Replay | `replay_list`, `replay_get`, `replay_create` (change), `replay_edit` (change), `replay_send` (send) |
+| Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_drop` (change), `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
+| Jobs | `fuzz_start`, `race_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel`, `jobs_delete` (change); `active_rules_list`, `templates_list` |
+| Findings | `findings_list`, `findings_diff`, `finding_get`, `finding_set_status` (change) |
+| Access control | `access_run`, `access_horizontal`, `access_vertical` (sends) |
+| Comparer and Sequencer | `compare_flows`, `compare_identities` (send), `sequencer_analyze` |
+| Sessions | `sessions_list`, `session_get`, `session_flows`, `session_macro_test` (send) |
+| WebSockets | `ws_connections`, `ws_messages`, `ws_send` (send) |
+| API import | `api_import` (change; sends nothing), `imports_list`, `import_get` |
+| OAST | `oast_new_payload` (change; sends nothing), `oast_payloads`, `oast_interactions` |
+| Organizer | `organizer_save`, `organizer_update`, `organizer_collection` (changes; send nothing, not held), `organizer_delete` (change), `organizer_list`, `organizer_get`, `organizer_overview`, `organizer_compare`, `organizer_export` |
+| Logger | `logger_timeline` (requests with component, job, identity and test; findings, callbacks, jobs and audited actions; filtered and paged), `logger_trace` (a flow from request to finding, or a finding back to its flows) |
+| Discovery | `discover_start`, `mine_start` (sends); `miner_inputs_list`, `miner_words_list`, `miner_auto_show`, `wordlists_show` |
+| Highlighter | `highlight_rules_list`, `extracts_list`, `highlight_rule_test`, `highlight_rules_set` (change) |
+| Auth workbench | `auth_inspect_token`, `auth_analyze_oauth`, `auth_check_pkce`, `auth_inspect_saml`, `auth_verify_saml`, `auth_saml_replay`, `auth_mint_token`, `auth_redirect_mutations`; `oauth_redirect_start` (send) |
+| JS Miner | `js_assets_list`, `js_asset_get`, `js_items_list`, `js_analyze`; `js_map_fetch_start` (send) |
+| Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
+| Transform tags | `transform_tags_list`, `transform_expand` |
+| Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`; `workflow_save`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
+| Modules and extensions | `modules_list`, `module_set` (change); `extensions_list`, `extension_set` (change), `extension_generate`, `extension_view`, `extension_command` |
+| Proxy settings | `intercept_rules_list`, `intercept_rules_set` (change), `ca_info`, `proxy_listeners_list`, `proxy_logging_show`, `response_mods_show`, `proxy_connection_show`, `project_defaults_show`, `rule_presets_list`, `network_settings`, `ws_rules_list` |
+| Approvals | `approval_status` |
+
+Each tool carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`; exactly the *send* tools are open-world. Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
+
+**Sizes.** No result is unbounded. A tool result is at most 24 KiB of JSON text; long strings and lists are cut with explicit markers (`...[cut: N bytes in all]`, `{"truncated": "N more items not shown; ..."}`). Heads and bodies come in slices of 4 KiB by default (`max_bytes` up to 16 KiB), each saying `truncated`, which bytes are shown and the call that reads on (`flow_get with id=12, part=response, offset=4096`). Flow pages hold 20 rows by default (`limit` up to 100), audit tails 20 (up to 100), diffs up to 300 lines. Message bytes are marked as untrusted data from the target.
+
+**Errors** are tool results with `isError: true` and the OxyTalon error code: `{"error":{"code":"out_of_scope","message":"...","hint":"..."}}`. Codes: `invalid_argument`, `not_found`, `out_of_scope`, `permission_denied` (kill switch, budget, or a person-only action), `conflict`, `internal`, and `rejected` (a person rejected the action; the result carries the reason).
+
+### Approvals and agent policy
+
+Every API call can name its caller an agent (`x-oxytalon-actor: agent:NAME`; the MCP server always does, with `--agent-name` or the MCP client's own name). The daemon records that actor: flows the agent sends have origin `agent:NAME` (`oxytalon flows query 'origin~"agent:"'`), and its calls appear under that actor in the audit log.
+
+Calls by an agent that send traffic or change state pass the project's agent policy: replay sends and deletes; intercept forward, drop and on/off; every match-and-replace change; finding status changes; enabling or disabling a passive check; starting any job (fuzz, race, crawl, content discovery, Sequencer capture, active scan, template scan) and resuming one; access checks (run, horizontal, vertical); comparing identities; WebSocket sends; session profile changes and macro runs. Importing an API and minting an OAST payload send nothing to a target and are not held.
+
+- **ask** (the default): the action is held as a *pending approval* until a person approves or rejects it. Sends are held with a copy of the exact bytes and target; the approved send uses that copy, whatever happened to the session since.
+- **auto**: allowed without asking, within scope and budget.
+- **Budget**: at most N requests (sends) per agent name per rolling hour (default 100; 0 is no limit). An exhausted budget refuses further sends with `permission_denied` in both modes. Counts are kept in memory and reset when the daemon restarts.
+- **Kill switch**: refuses every agent call, reads included, and rejects everything pending. It is stored in the project, so a restarted daemon keeps agents stopped.
+
+Reads never need approval. Creating and editing replay sessions do not either: they send nothing, and the send that follows shows the bytes for approval. Agents can never open engagements, change scope, start or stop the proxy, stop the daemon, change the policy or decide approvals. An approval never widens scope: an approved out-of-scope send is still refused by the connector, recorded as a flow and audited.
+
+While an action waits, the MCP tool call blocks (with progress notifications when the client sent a `progressToken`) for up to `--approval-wait` seconds (default 60; a call's `wait_s` can shorten it), then returns `{"status":"pending","approval_id":7,...}`; the agent polls with `approval_status`. When approved, the call returns the action's result (for a send, the response); when rejected, an error with code `rejected` and the person's reason.
+
+```
+oxytalon approvals list [--all]                     # pending (and decided) approvals
+oxytalon approvals show 7                           # summary, arguments and the exact bytes
+oxytalon approvals show 7 --raw > req.bin           # exactly the bytes it would send
+oxytalon approvals approve 7                        # runs it now, as the agent; prints the outcome
+oxytalon approvals reject 7 --reason "too noisy, use HEAD"
+oxytalon agent policy show
+oxytalon agent policy set --mode auto --max-requests-per-hour 30
+oxytalon agent stop --reason "client asked to pause"   # kill switch
+oxytalon agent resume
+```
+
+The desktop app's **Agent** view (Ctrl+5) shows the same: pending approvals with the exact bytes in the hex view, Approve (Ctrl+Enter) and Reject with a reason (Ctrl+D), the policy and budget with each agent's use, the kill switch (Ctrl+Shift+K from any view) and a live feed of the flows agents sent and the audit entries by or about agents. Screenshots: `docs/screenshots/desktop/agent-*.png`.
+
+Every decision is audited: `approval.request` (by the agent, with the bytes' SHA-256), `approval.approve` or `approval.reject` (by the person, with the reason), the action itself (by the agent, for example `replay.send`), `approval.result`, and `agent.policy.set`, `agent.stop`, `agent.resume`, `agent.refused`. Pending approvals live in the daemon's memory; stopping the daemon rejects them (audited).
+
+> **Attribution is for the record, not a security boundary.** On the local socket the actor is self-declared: anything that can open the socket already has the owner's rights, and could leave the header out or approve its own actions with the CLI. The policy, approvals and kill switch keep an honest agent (and its prompt-injected instructions, which cannot reach the socket by themselves) under supervision; they do not contain a hostile local process. Tokens with roles (phase 6) make the actor authenticated.
+
+For CI and containers, `--oneshot` runs the engine inside the CLI process for one command and exits, with the same API and the same checks: `oxytalon --oneshot scope check https://www.acme.test`. Only one engine (daemon or one-shot) can own a project at a time.
+
+Every command prints a JSON envelope when stdout is not a terminal (or with `--json`): `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. Exit codes: `0` success, `1` error, `2` invalid arguments, `3` not found, `4` out of scope, `5` held for approval (`pending_approval`).
+
+## Modules, workflows and extensions
+
+Switch features per project and add your own.
+
+### Modules
+
+Every feature with a tab or a context action belongs to a module, switched per project. The intrusive or noisy ones start off: the active scanner, OAST, discovery, Attack surface (Param Miner) and request smuggling.
+
+```
+oxytalon modules list
+oxytalon modules enable scanner.active          # also enables what it requires
+oxytalon init --all-modules                     # or --enable ID / --disable ID
+oxytalon modules loadable --deny oast            # a module nobody may switch on in this project
+```
+
+A module that is off is refused at every entry point, with the command to enable it; its stored data stays. The desktop's Project view has the module grid, and its tabs follow the switches.
+
+### Workflows
+
+Small JSON programs of steps (send, extract, decode with the Decoder's codecs, compare, branch, raise a finding, call an extension command) that run on a flow or a URL. See [WORKFLOWS.md](WORKFLOWS.md).
+
+```
+oxytalon workflow check jwt-none.json
+oxytalon workflow save jwt-none.json
+oxytalon workflow run jwt-none --flow 42          # or --url
+oxytalon workflow hooks add jwt-none            # run on every scanned flow (workflows that never send)
+oxytalon fuzz start ... --payload-workflow wrap   # process every Fuzzer payload
+```
+
+Every send goes through the scope-checked connector; an agent's sending run needs approval, with the definition fixed. The desktop's **Workflows** view has an editor with step templates, an outline, and runs with their report.
+
+### Extensions (WebAssembly)
+
+Extensions are WebAssembly components (`oxytalon:extension` WIT interface) run in a sandbox with no WASI, no files and no network of their own. They can provide passive checks, payload generators, commands, traffic hooks, active scan rules and views, and get only the capabilities a person grants (`log`, `storage`, `http-send`, `probe`, `traffic`).
+
+```
+oxytalon modules loadable --allow-unsigned      # bundles are not signed yet
+oxytalon ext install ./dist/jwt --grant
+oxytalon ext list
+oxytalon ext run jwt decode --params '{"token":"eyJ..."}'
+oxytalon ext view jwt editor
+```
+
+Limits are enforced by the host: fuel per call, memory, output sizes. A faulting extension stops alone, a traffic hook that is late or fails leaves the message unchanged, and every send goes through the connector and the agent policy. Each command is also an MCP tool. A Rust SDK and two examples (a JWT workbench and a payload library) are in `extensions/`; see [EXTENSION_SDK.md](EXTENSION_SDK.md) and [EXTENSION_UI.md](EXTENSION_UI.md).
+
+## Desktop app
+
+### The desktop app
+
+`oxytalon-desktop --project DIR` (or `--remote ssh://...`) is a gRPC client of the daemon with no engine logic of its own: it starts the daemon if needed and reconnects when it goes away. Each module adds its tab: History, Proxy, Replay, Project, Agent, Findings, Fuzzer, Site map, Decoder, Transform, Sessions, WebSockets, Imports, Crawler, Discovery, Attack surface, Sequencer, Comparer, Auth, JS Miner, Smuggler, Collaborator, Organizer, Highlighter, Workflows, Logger, and one per extension view. Right-click a tab to move it.
+
+- **Message editor**: exact bytes with text and hex panes, CR LF kept on paste; Pretty (JSON re-indented), Raw, Hex and **Render** (the page drawn by a headless browser, offline and without scripts unless you allow them); a **find bar** with regex and case options in every editor (Ctrl+F).
+- **Inspector**: request and response attributes, query, body and JSON parameters, cookies and headers as name/value rows, URL-decoded.
+- **History**: 27 columns to choose from plus header columns, highlights and comments, multi-select with a bulk menu, copy as curl, Python or PowerShell, follow at the live end.
+- **Appearance** (the **Aa** button, Ctrl+,): grouped themes, colour overrides per pane, a font and size per kind of text, whole-UI zoom; the Windows title bar follows the theme.
+- **Pane zoom**: Ctrl+wheel over a pane zooms only that pane (50% to 300%); Ctrl+middle-click resets it.
+- **Keyboard**: arrows, Page Up/Down and Home/End move through every list or scroll the pane under the pointer.
+
+Screenshots of every view are in [screenshots/desktop/](screenshots/desktop/).
+
+## Architecture
+
+The full design and the reasons behind it are in [design.md](design.md).
+
+### Crate layout
+
+| Crate | Role |
+| --- | --- |
+| `crates/model` | Scope, origin and error types. No I/O. |
+| `crates/net` | The one outbound connector: resolve, check scope per address, dial only checked addresses. |
+| `crates/store` | Project directory: SQLite (WAL), migrations, engagement record, audit log, flows, blob store, full-text index, query language (in SQL and in memory), match-and-replace rules, findings. |
+| `crates/http` | HTTP/1.x as seen on the wire, no I/O: lenient parsing that keeps the raw bytes, parser-differential anomalies (bare LF, folding, conflicting `Content-Length`, ...), body framing and decoding, and the WebSocket frame codec. |
+| `crates/proxy` | The proxy engine: the per-project CA, TLS interception (HTTP/1.1 and HTTP/2), the listener (HTTP proxy, CONNECT, SOCKS5 on one port), the hook pipeline and the WebSocket relay. |
+| `crates/replay` | Replay: byte-exact resend through the connector, HTTP/2 sends, message diff, race mode (last-byte and single-packet sync). |
+| `crates/session` | Session handling building blocks, no I/O: RFC 6265 cookie jar, extractors (regex, form input, meta, JSON path, header, cookie), byte-exact injectors, placeholders, rule and macro definitions. |
+| `crates/fuzz` | Fuzzer building blocks, no I/O: insertion points (marked and automatic), attack plans, payload sources and processors, grep, rate limiter. |
+| `crates/codec` | The Decoder: URL, base64, hex, HTML, JS escapes, decompression, JWT and SHA-2, as a chain of steps with smart decode. No I/O. Used by the CLI and the desktop app. |
+| `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
+| `crates/active` | The active scanner, no I/O: insertion points (query, path, form, JSON, XML, multipart, cookies, headers, names) with injection and re-encoding, the `ActiveRule` trait over a `Probe`, the scan policy, comparison, timing and canary helpers, and the rules (ZAP ports by way of brainproxy). The engine sends. |
+| `crates/crawl` | The crawler's decisions, no I/O: URL canonicalisation, link, form, `robots.txt` and sitemap extraction, the frontier and its limits. The engine fetches. |
+| `crates/discover` | Content discovery's decisions, no I/O: the built-in wordlists, not-found fingerprints, recursion, backups, routes from responses, parameter batches and bisection, lookalike clustering. The engine sends. |
+| `crates/sequencer` | Token randomness analysis, no I/O: character- and bit-level tests, FIPS 140-2, compression, sequences and duplicates, and token extraction from responses. The engine captures. |
+| `crates/compare` | The Comparer, no I/O: byte, word (Myers) and structure (JSON, XML, HTML paths) comparison of responses, dynamic values (timestamps, ids, tokens, CSRF tokens, dynamic headers) masked, verdicts and summaries. The engine loads and sends. |
+| `crates/import` | API import, no I/O: OpenAPI 3 and Swagger 2 (JSON or YAML), HAR, Postman collections (v2.x, with environments) and GraphQL introspection results turned into HTTP/1.1 requests with example values. The engine records them as flows. |
+| `crates/checks` | The Nuclei-format template engine, no I/O: parsing (serde-saphyr) with skip reasons, the DSL, matchers, extractors and request building; requests go out through a `Transport` the engine provides. Adapted from brainproxy. |
+| `crates/oast` | Out-of-band callbacks: the `Oast` trait (with batched polling and re-adoption of a listener's ids), the interactsh client (registration, polling, RSA-OAEP and AES-CFB decryption) and the self-hosted HTTP listener. Talks to OAST servers directly, not through the scope-checked connector (they are not targets). |
+| `crates/scan` | Passive checks (the `Check` trait, the ZAP rule ports in `zap/` with their data files in `data/`, OxyTalon's own checks in `checks/`), secret detection and redaction, report rendering (Markdown, HTML, JSON, SARIF). No I/O. |
+| `crates/miner` | Param Miner, no I/O: the batch-and-bisect search for hidden inputs, request editing per location, names harvested from traffic, SecLists lookup, cache-key analysis. The engine sends. |
+| `crates/highlight` | Highlighter & Extractor rules, no I/O: checking, compiling and running regex rules over an exchange, the default rule set. |
+| `crates/auth` | The Auth workbench, no I/O: JWT parsing, verification and attacks, PKCE, OAuth 2.0/OIDC flow checks, SAML decoding, XML-DSig verification with exclusive c14n and XSW templates, `redirect_uri` mutations. |
+| `crates/jsminer` | JS Miner, no I/O: a JavaScript lexer, endpoint, parameter, host, secret and weakness extraction, GraphQL operations, source maps. |
+| `crates/smuggle` | Request smuggling detection, no I/O: techniques and payloads, a minimal HTTP/2 frame and HPACK layer, the timing and differential stepper. The engine sends. |
+| `crates/transform` | Transform tags, no I/O: the tag syntax, the catalogue and expansion of text and requests. |
+| `crates/workflow` | Workflows, no I/O: the JSON step language, its checker and interpreter; sends go through a host the engine provides. |
+| `crates/ext` | The extension host: the WIT interface, wasmtime with fuel and memory limits and no WASI, manifests, capability grants. |
+| `crates/core` | The engine: live scope, event bus, audit, flow recording and queries, the hook stages (match-and-replace, extension hooks, intercept, response modification), agent policy and the approval queue, the passive scanner and findings, the job manager (fuzz, race, template, active, crawl, discovery, mining, smuggling and other jobs), session profiles and macros, modules, workflows and extensions. Knows nothing about interfaces. |
+| `crates/api` | gRPC schema (`proto/`), server on a Unix socket (named pipe on Windows), client, and the remote client over ssh (`remote.rs`). Translation only. |
+| `crates/winsec` | Windows security calls (owner-only pipe and file ACLs, the pipe server check, starting processes without inherited handles). The only crate with `unsafe`; empty of it on other platforms. |
+| `crates/mcp` | The MCP server (`oxytalon mcp`): JSON-RPC over stdio, tools mapped onto the API. Translation only. |
+| `crates/desktop` | The desktop app (egui): a gRPC client of the daemon. |
+| `crates/oxytalon` | The binary: daemon and CLI. |
+
+The full design and the reasons behind the crate boundaries are in [docs/design.md](design.md).
