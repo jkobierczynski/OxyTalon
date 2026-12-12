@@ -1342,6 +1342,24 @@ impl Backend {
         });
     }
 
+    /// Draw a response body as a webpage with a headless browser on this
+    /// machine (`oxytalon_browser::snapshot`), off the UI thread. With
+    /// `resources`, the page's loads go through the project's proxy
+    /// (started on a free loopback port if it is not running, as for the
+    /// managed browser). The picture comes back decoded, with the rows
+    /// under the page's end cut.
+    pub fn render_page(&self, job: RenderJob) -> Receiver<Result<Rendered, String>> {
+        let (tx, rx) = channel();
+        let wake = self.wake.clone();
+        let client = self.client.lock().ok().and_then(|c| c.clone());
+        self.rt.spawn(async move {
+            let r = render_job(client, job).await;
+            let _ = tx.send(r);
+            wake();
+        });
+        rx
+    }
+
     pub fn query(&self, req: PageRequest) {
         self.call("QueryFlows", |mut c| async move {
             let r = c
@@ -4125,4 +4143,80 @@ fn org_json(json: &str, what: &str) -> Result<serde_json::Value, ApiError> {
 
 fn compare_report(r: &pb::CompareReply) -> Result<oxytalon_compare::Report, ApiError> {
     serde_json::from_str(&r.report_json).map_err(|e| ApiError::local(format!("report: {e}")))
+}
+
+/// A page for [`Backend::render_page`].
+pub struct RenderJob {
+    pub body: Vec<u8>,
+    pub base_url: String,
+    pub charset: Option<String>,
+    pub xhtml: bool,
+    /// `network` is set from `resources`.
+    pub options: oxytalon_browser::snapshot::Options,
+    /// Load resources through the project's proxy.
+    pub resources: bool,
+    pub daemon_is_local: bool,
+    /// Keep at least this many rows (the pane's height).
+    pub min_rows: usize,
+}
+
+/// A drawn page: RGBA pixels, `[width, height]`, and whether the page went
+/// on below the picture.
+pub struct Rendered {
+    pub size: [usize; 2],
+    pub rgba: Vec<u8>,
+    pub cut: bool,
+}
+
+async fn render_job(client: Option<Client>, mut job: RenderJob) -> Result<Rendered, String> {
+    use oxytalon_browser::snapshot;
+    if job.resources {
+        let mut c = client.ok_or("loading resources needs the daemon's proxy: not connected")?;
+        let (reported, _) = oxytalon_browser::ensure_proxy(&mut c)
+            .await
+            .map_err(|e| e.message)?;
+        let addr = oxytalon_browser::proxy_addr(&reported, job.daemon_is_local).map_err(|e| {
+            format!(
+                "{} (resources load only through a proxy on this machine; switch Load resources off)",
+                e.message
+            )
+        })?;
+        let ca = c
+            .ca_certificate(pb::CaCertificateRequest {})
+            .await
+            .map_err(|s| ApiError::from(s).message)?
+            .into_inner();
+        let key: [u8; 32] = ca
+            .leaf_spki_sha256
+            .as_slice()
+            .try_into()
+            .map_err(|_| "the daemon did not send its leaf key hash".to_string())?;
+        job.options.network = snapshot::Network::Proxy {
+            addr,
+            leaf_spki_sha256: key,
+        };
+    }
+    tokio::task::spawn_blocking(move || {
+        let page = snapshot::Page {
+            body: &job.body,
+            base_url: Some(&job.base_url),
+            charset: job.charset.as_deref(),
+            xhtml: job.xhtml,
+        };
+        let png = snapshot::render(&page, &job.options).map_err(|e| e.message)?;
+        let icon = eframe::icon_data::from_png_bytes(&png)
+            .map_err(|e| format!("the browser's picture does not decode: {e}"))?;
+        let (w, h) = (icon.width as usize, icon.height as usize);
+        let mut rgba = icon.rgba;
+        let rows = snapshot::content_rows(&rgba, w, job.min_rows.min(h));
+        rgba.truncate(w * rows * 4);
+        Ok(Rendered {
+            size: [w, rows],
+            rgba,
+            // Content down to the last row: the page probably goes on.
+            cut: rows == h && h > job.min_rows,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

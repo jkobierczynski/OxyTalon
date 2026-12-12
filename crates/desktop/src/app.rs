@@ -42,6 +42,7 @@ mod mine;
 mod network;
 mod organizer;
 mod proxy_settings;
+mod render_view;
 mod replay_options;
 mod scope;
 mod sequencer;
@@ -3241,11 +3242,22 @@ impl App {
         if self.ext_flow_tabs(ui, f.id) {
             return;
         }
+        let browser = self.render_browser();
         let shown = self.flow_view.show(
             ui,
             &f,
             &mut self.config.message_layout,
             &mut self.config.inspector_hidden,
+            render_view::RenderEnv {
+                backend: &self.backend,
+                browser: browser.as_deref(),
+                daemon_is_local: self
+                    .project
+                    .as_ref()
+                    .is_some_and(|e| e.local_project().is_some()),
+                scripts: &mut self.config.render_scripts,
+                resources: &mut self.config.render_resources,
+            },
         );
         if shown.settings_changed {
             self.save_config();
@@ -3255,6 +3267,16 @@ impl App {
             self.backend
                 .get_flow(f.id, off, VIEW_BYTES, FlowPurpose::Detail);
         }
+    }
+
+    /// The browser the Render tab draws pages with: the one given in the
+    /// Project view, else the one found.
+    pub(super) fn render_browser(&self) -> Option<PathBuf> {
+        let given = self.browser_input.trim();
+        if !given.is_empty() {
+            return Some(PathBuf::from(given));
+        }
+        self.browser_found.as_ref().ok().map(|b| b.path.clone())
     }
 
     // ---- Intercept view -------------------------------------------------
