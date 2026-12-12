@@ -1677,6 +1677,20 @@ fn network_settings_through_the_client_layer() {
         Reply::ProxyListeners(l) if l.listeners[0].running.is_empty() => Some(()),
         _ => None,
     });
+    // History logging: read, pause, and the reply says so.
+    h.backend.proxy_logging();
+    let lg = h.reply("logging read", |r| match r {
+        Reply::ProxyLogging(l) => Some(l.clone()),
+        _ => None,
+    });
+    assert!(lg.is_default);
+    let mut s = lg.settings.clone().unwrap();
+    s.paused = true;
+    h.backend.set_proxy_logging(s);
+    h.reply("recording paused", |r| match r {
+        Reply::ProxyLogging(l) if l.settings.as_ref().is_some_and(|s| s.paused) => Some(()),
+        _ => None,
+    });
     // A refusal comes back as an error with its code.
     h.backend.set_host_overrides(vec![pb::HostOverride {
         host: "*.lab.test".into(),

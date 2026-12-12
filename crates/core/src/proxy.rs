@@ -55,6 +55,10 @@ impl FlowSink for Sink {
         let Some(engine) = self.0.upgrade() else {
             return;
         };
+        let mut flow = flow;
+        if !engine.keep_proxy_flow(&mut flow) {
+            return;
+        }
         tokio::task::spawn_blocking(move || {
             if let Err(e) = engine.record_flow(flow) {
                 tracing::warn!(error = %e, "could not record flow");
@@ -63,8 +67,12 @@ impl FlowSink for Sink {
     }
 
     /// The handshake is recorded and the messages stored off the relay's path.
+    /// Not recorded under history logging: relayed without capture.
     fn record_websocket(&self, flow: NewFlow) -> Option<Box<dyn oxytalon_proxy::WsSink>> {
-        self.0.upgrade()?;
+        let mut flow = flow;
+        if !self.0.upgrade()?.keep_proxy_flow(&mut flow) {
+            return None;
+        }
         Some(crate::ws::capture(self.0.clone(), flow))
     }
 }
@@ -237,7 +245,8 @@ impl Engine {
                 ..ProxyConfig::default()
             },
             self.stages(),
-        )?;
+        )?
+        .with_capture_limit(self.capture_limit_handle());
         let listener = oxytalon_proxy::bind(listen).await?;
         let addr = listener
             .local_addr()
@@ -318,16 +327,36 @@ impl Engine {
         Ok(())
     }
 
-    /// Stop every proxy listener and close their connections. Returns
-    /// whether any was running.
-    pub fn stop_proxy(&self, actor: &Origin) -> Result<bool, Error> {
+    /// Stop every proxy listener and close their connections. Messages
+    /// intercept holds are forwarded unchanged first (and given up to
+    /// [`crate::hooks::DRAIN_TIMEOUT`] to complete), so none is lost.
+    /// Returns whether any was running.
+    pub async fn stop_proxy(&self, actor: &Origin) -> Result<bool, Error> {
         crate::agent::human_only(actor, "stop the proxy")?;
-        let running = std::mem::take(&mut *self.proxy.lock().unwrap_or_else(|p| p.into_inner()));
-        let any = !running.is_empty();
-        for r in running {
-            self.stopped(actor, r)?;
+        self.forward_held_if_none_left(actor, |_| true).await;
+        Ok(self.stop_listeners(actor, |_| true)? > 0)
+    }
+
+    /// When stopping the listeners `pick` chooses leaves none running,
+    /// forward every held message unchanged and wait (at most
+    /// [`crate::hooks::DRAIN_TIMEOUT`]) for those exchanges to complete,
+    /// while their connections are still open. Intercept stays as it is.
+    pub(crate) async fn forward_held_if_none_left(
+        &self,
+        actor: &Origin,
+        pick: impl Fn(&Option<String>) -> bool,
+    ) {
+        let running = self.proxy_listening();
+        if running.is_empty() || !running.iter().all(|(n, _)| pick(n)) {
+            return;
         }
-        Ok(any)
+        if self.release_held(actor, "the proxy is stopping") == 0 {
+            return;
+        }
+        let deadline = tokio::time::Instant::now() + crate::hooks::DRAIN_TIMEOUT;
+        while self.intercept().in_flight > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     /// Stop the listeners `pick` chooses. Returns how many stopped.

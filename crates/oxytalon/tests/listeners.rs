@@ -1,5 +1,6 @@
 //! `oxytalon proxy listeners` against a live daemon: a saved listener
-//! starts with the daemon; add, edit, start, stop and remove rows.
+//! starts with the daemon; add, edit, start, stop and remove rows. Also
+//! `oxytalon proxy logging` (what History records).
 
 use std::path::Path;
 use std::process::Command;
@@ -142,4 +143,46 @@ async fn proxy_listeners_from_the_cli() {
         "the removed listener stopped: {out}"
     );
     assert_eq!(code, 0);
+
+    // History logging: show, set, pause, resume, reset.
+    let (code, out) = run(&["proxy", "logging", "show"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["is_default"], true, "{out}");
+    assert_eq!(out["data"]["settings"]["record_refused"], true, "{out}");
+    let (code, out) = run(&[
+        "proxy",
+        "logging",
+        "set",
+        "--record-refused",
+        "off",
+        "--static",
+        "heads",
+        "--static-ext",
+        ".PNG, svg",
+        "--capture-limit",
+        "4096",
+    ])
+    .await;
+    assert_eq!(code, 0, "{out}");
+    let s = &out["data"]["settings"];
+    assert_eq!(s["record_refused"], false, "{out}");
+    assert_eq!(s["static_assets"], "heads", "{out}");
+    assert_eq!(
+        s["static_extensions"],
+        serde_json::json!(["png", "svg"]),
+        "{out}"
+    );
+    assert_eq!(s["capture_limit"], 4096, "{out}");
+    let (code, out) = run(&["proxy", "logging", "pause"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["settings"]["paused"], true, "{out}");
+    assert_eq!(out["data"]["settings"]["static_assets"], "heads", "{out}");
+    let (code, out) = run(&["proxy", "logging", "resume"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["settings"]["paused"], false, "{out}");
+    let (code, _) = run(&["proxy", "logging", "set", "--static", "sometimes"]).await;
+    assert_ne!(code, 0, "an unknown static-asset mode is refused");
+    let (code, out) = run(&["proxy", "logging", "reset"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["settings"]["record_refused"], true, "{out}");
 }

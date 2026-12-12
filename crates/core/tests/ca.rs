@@ -146,7 +146,7 @@ async fn a_running_proxy_signs_with_an_imported_and_then_a_regenerated_ca() {
     assert!(!audit.contains(&body(&key)));
     assert!(!audit.contains(&body(&key_pem)));
 
-    e.stop_proxy(&me()).ok();
+    e.stop_proxy(&me()).await.ok();
     drop(e);
 }
 

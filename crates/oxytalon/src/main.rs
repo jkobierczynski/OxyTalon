@@ -33,6 +33,7 @@ mod intercept_rules;
 mod js;
 mod listeners;
 mod logger;
+mod logging;
 mod mine;
 mod modules;
 mod network;
@@ -1012,6 +1013,10 @@ enum ProxyCmd {
     /// The saved listener table: several listeners, started with the daemon.
     #[command(subcommand)]
     Listeners(listeners::ListenersCmd),
+    /// What the proxy records into History: pause, refused requests,
+    /// static assets, the capture limit.
+    #[command(subcommand)]
+    Logging(logging::LoggingCmd),
 }
 
 #[derive(Subcommand)]
@@ -1666,6 +1671,9 @@ waiting for the browser to exit..."
                     Some(e) => format!("browser exited; profile not removed yet ({e})"),
                 },
             );
+        }
+        Command::Proxy(ProxyCmd::Logging(cmd)) => {
+            logging::logging(cmd, &mut client().await?, out).await?
         }
         Command::Proxy(ProxyCmd::Listeners(cmd)) => {
             listeners::listeners(cmd, &mut client().await?, out).await?

@@ -37,6 +37,7 @@ pub mod jsminer;
 pub mod listeners;
 mod lockwatch;
 pub mod logger;
+pub mod logging;
 pub mod mine;
 pub mod mine_auto;
 pub mod miner;
@@ -223,6 +224,8 @@ pub enum EventKind {
     CaChanged,
     /// The saved proxy listener table changed.
     ProxyListenersChanged,
+    /// The history logging settings changed (`proxy.logging`).
+    ProxyLoggingChanged,
     /// A passive check was enabled or disabled.
     CheckChanged {
         id: String,
@@ -441,6 +444,8 @@ pub struct Engine {
     workflow_hooks: Mutex<Arc<Vec<workflows::LiveHook>>>,
     /// The Highlighter's rules, compiled.
     highlight: Mutex<Arc<highlight::LiveRules>>,
+    /// History logging settings, live, and what was not recorded.
+    logging: logging::LoggingState,
     /// Session profiles in use: live state and tracked hosts.
     sessions: Mutex<session::Sessions>,
     /// Connections replay sessions keep open for reuse.
@@ -614,6 +619,7 @@ impl Engine {
             passive: scan::Passive::new(disabled_checks),
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
             highlight: Mutex::new(Arc::new(highlight::LiveRules::default())),
+            logging: logging::LoggingState::default(),
             registry: modules::Registry::builtin(),
             module_state: Mutex::new(module_state),
             extensions: Mutex::new(extensions::ExtRuntime::default()),
@@ -628,6 +634,7 @@ impl Engine {
         engine.load_workflow_hooks()?;
         engine.load_highlight_rules()?;
         engine.load_intercept_rules()?;
+        engine.load_logging()?;
         engine.sync_extensions();
         scan::start(&engine)?;
         engine.load_miner_auto()?;
@@ -769,7 +776,7 @@ impl Engine {
         flow: oxytalon_model::NewFlow,
     ) -> Result<oxytalon_model::FlowId, Error> {
         let id = self.store().insert_flow(&flow)?;
-        self.after_hooks(id.0, &flow);
+        self.after_hooks(Some(id.0), &flow);
         self.track_session_cookies(&flow);
         // After storage, off this thread: never slows the producer.
         self.passive.submit(id.0);
@@ -989,7 +996,7 @@ impl Engine {
         self.release_held(actor, "the daemon is stopping");
         self.reject_all_pending(actor, "the daemon stopped before a person decided");
         self.interrupt_jobs();
-        let _ = self.stop_proxy(actor);
+        let _ = self.stop_listeners(actor, |_| true);
         // Normally closed already (see `close_oast`); never leave it running.
         self.stop_oast();
         self.drain_passive();
