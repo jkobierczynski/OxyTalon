@@ -26,9 +26,10 @@ pub(crate) enum NetworkCmd {
     #[command(subcommand)]
     Upstream(UpstreamCmd),
     /// TLS pass-through: the proxy relays TLS in CONNECT and SOCKS tunnels
-    /// to these destinations without interception (for certificate-pinned
-    /// clients and noisy services). Nothing is recorded; scope still
-    /// applies.
+    /// to these destinations, or whose ClientHello names one of them (SNI,
+    /// for clients that tunnel to an address), without interception (for
+    /// certificate-pinned clients and noisy services). Nothing is recorded;
+    /// scope still applies to the tunnel's destination.
     #[command(subcommand)]
     Passthrough(PassthroughCmd),
     /// Client TLS certificates: presented in TLS handshakes with matching

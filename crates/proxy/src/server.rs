@@ -296,8 +296,18 @@ async fn tunnel_target(
     if buf.is_empty() && client.read_buf(&mut buf).await.map_err(io_err)? == 0 {
         return Ok(());
     }
-    if buf[0] == 0x16 && inner.connector.net().passes_through(&host, port) {
-        return pass_through(&inner, client, buf, &host, port).await;
+    if buf[0] == 0x16 {
+        let net = inner.connector.net();
+        if net.passes_through(&host, port) {
+            return pass_through(&inner, client, buf, &host, port, None).await;
+        }
+        if !net.passthrough.is_empty()
+            && let Some(sni) = read_sni(&mut client, &mut buf).await
+            && sni != host
+            && net.passes_through(&sni, port)
+        {
+            return pass_through(&inner, client, buf, &host, port, Some(&sni)).await;
+        }
     }
     if buf[0] == 0x16 {
         let stream = Prefixed {
@@ -334,15 +344,38 @@ async fn tunnel_target(
     }
 }
 
+/// How long a client may take to finish its ClientHello once it started it.
+const HELLO_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The server name of the ClientHello that starts `buf`, reading more of
+/// it from the client as needed (up to [`tls::MAX_HELLO`] bytes and
+/// [`HELLO_WAIT`]). Everything read stays in `buf`. `None` without one.
+async fn read_sni(client: &mut TcpStream, buf: &mut BytesMut) -> Option<String> {
+    loop {
+        match tls::peek_sni(buf) {
+            tls::SniPeek::Done(sni) => return sni,
+            tls::SniPeek::More if buf.len() >= tls::MAX_HELLO => return None,
+            tls::SniPeek::More => {}
+        }
+        match tokio::time::timeout(HELLO_WAIT, client.read_buf(buf)).await {
+            Ok(Ok(n)) if n > 0 => {}
+            _ => return None,
+        }
+    }
+}
+
 /// TLS pass-through: relay the tunnel's bytes to the target without
 /// interception or capture. The connector checks scope (and picks the
-/// upstream proxy) as for every connection.
+/// upstream proxy) as for every connection. `sni` is the ClientHello's
+/// server name when that, not the tunnel's destination, matched a rule:
+/// the bytes still go to the destination, never to the name.
 async fn pass_through(
     inner: &Inner,
     mut client: TcpStream,
     buf: BytesMut,
     host: &str,
     port: u16,
+    sni: Option<&str>,
 ) -> Result<(), Error> {
     let (mut up, addr) = match inner.connector.connect(host, port).await {
         Ok(c) => c,
@@ -351,7 +384,7 @@ async fn pass_through(
             return Ok(());
         }
     };
-    tracing::debug!(%host, port, %addr, "TLS pass-through");
+    tracing::debug!(%host, port, %addr, ?sni, "TLS pass-through");
     let _ = up.set_nodelay(true);
     up.write_all(&buf).await.map_err(io_err)?;
     let _ = tokio::io::copy_bidirectional(&mut client, &mut up).await;

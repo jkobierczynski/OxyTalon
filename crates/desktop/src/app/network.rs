@@ -282,7 +282,8 @@ impl App {
         ui.label(RichText::new("TLS pass-through").strong()).on_hover_text(
             "One per line: host, *.suffix or *, optionally :port. The proxy relays TLS to these \
              destinations without interception, so certificate-pinned clients keep working; \
-             their traffic is not recorded. Scope still applies.",
+             their traffic is not recorded. A rule also matches the name a client sends in its \
+             TLS ClientHello (SNI), for clients that tunnel to an address. Scope still applies.",
         );
         let r = ui.add(
             egui::TextEdit::multiline(&mut self.network.passthrough_text)

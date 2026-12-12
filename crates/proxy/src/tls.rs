@@ -50,6 +50,47 @@ impl ResolvesServerCert for Fixed {
     }
 }
 
+/// The most ClientHello bytes [`peek_sni`] is given before giving up.
+pub const MAX_HELLO: usize = 32 * 1024;
+
+/// What the first bytes of a TLS connection say about its server name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SniPeek {
+    /// The ClientHello is not complete yet: read more.
+    More,
+    /// A complete ClientHello, with its server name (lower case, no
+    /// trailing dot), or none. Also `Done(None)` for bytes that are not a
+    /// ClientHello at all.
+    Done(Option<String>),
+}
+
+/// Read the server name from a client's first TLS bytes without answering
+/// them: the bytes stay the caller's, to relay or to hand to [`accept`].
+pub fn peek_sni(buf: &[u8]) -> SniPeek {
+    if buf.len() > MAX_HELLO {
+        return SniPeek::Done(None);
+    }
+    let mut acceptor = rustls::server::Acceptor::default();
+    let mut cursor = std::io::Cursor::new(buf);
+    while (cursor.position() as usize) < buf.len() {
+        match acceptor.read_tls(&mut cursor) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => return SniPeek::Done(None),
+        }
+    }
+    match acceptor.accept() {
+        Ok(Some(accepted)) => SniPeek::Done(
+            accepted
+                .client_hello()
+                .server_name()
+                .map(|n| n.trim_end_matches('.').to_ascii_lowercase()),
+        ),
+        Ok(None) => SniPeek::More,
+        Err(_) => SniPeek::Done(None),
+    }
+}
+
 /// Complete a TLS handshake with a client, impersonating the host it asked for.
 /// `supported_alpn` lists the protocols this proxy can speak, in preference order;
 /// the client's offer is intersected with it.
@@ -290,6 +331,36 @@ where
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// The first bytes a rustls client sends to `name` (a ClientHello).
+    fn hello_for(name: &str) -> Vec<u8> {
+        let config = upstream_config(&[ALPN_HTTP11]).unwrap();
+        let name = ServerName::try_from(name.to_string()).unwrap();
+        let mut conn = rustls::ClientConnection::new(config, name).unwrap();
+        let mut out = Vec::new();
+        while conn.wants_write() {
+            conn.write_tls(&mut out).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn the_server_name_is_read_from_a_client_hello_in_pieces() {
+        let hello = hello_for("App.Pinned.Test");
+        assert_eq!(
+            peek_sni(&hello),
+            SniPeek::Done(Some("app.pinned.test".into()))
+        );
+        // Cut anywhere, the hello asks for more until it is whole.
+        for cut in [1, 5, 6, hello.len() / 2, hello.len() - 1] {
+            assert_eq!(peek_sni(&hello[..cut]), SniPeek::More, "cut at {cut}");
+        }
+        // A client connecting by address sends no name.
+        assert_eq!(peek_sni(&hello_for("127.0.0.1")), SniPeek::Done(None));
+        // Bytes that only look like a TLS record are not a ClientHello.
+        assert_eq!(peek_sni(b"\x16\x03\x01\x00\x05hello"), SniPeek::Done(None));
+        assert_eq!(peek_sni(&vec![0x16; MAX_HELLO + 1]), SniPeek::Done(None));
+    }
 
     /// A client that trusts only the project CA, as a managed browser would.
     fn trusting_client(ca: &CertificateAuthority, alpn: &[&[u8]]) -> TlsConnector {
