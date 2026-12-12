@@ -1125,7 +1125,7 @@ impl OxyTalon for Service {
         let actor = self.actor(&req);
         let r = req.into_inner();
         let opts = ReplaySendOptions {
-            transform: false,
+            transform: r.transform,
             update_content_length: r.update_content_length,
             timeout: (r.timeout_ms != 0).then(|| Duration::from_millis(r.timeout_ms.into())),
             max_bytes: r.max_bytes as usize,
@@ -1797,6 +1797,28 @@ impl OxyTalon for Service {
                 .map(convert::smuggle_technique_info_to_pb)
                 .collect(),
         }))
+    }
+
+    async fn list_transform_tags(
+        &self,
+        req: Request<pb::ListTransformTagsRequest>,
+    ) -> Result<Response<pb::ListTransformTagsReply>, Status> {
+        let category = req.into_inner().category;
+        let tags = blocking(&self.engine, move |e| {
+            e.transform_tags(Some(&category))
+                .map(|t| t.into_iter().map(convert::transform_tag_to_pb).collect())
+        })
+        .await?;
+        Ok(Response::new(pb::ListTransformTagsReply { tags }))
+    }
+
+    async fn expand_transform(
+        &self,
+        req: Request<pb::ExpandTransformRequest>,
+    ) -> Result<Response<pb::ExpandTransformReply>, Status> {
+        let spec = convert::expand_spec_from_pb(req.into_inner());
+        let r = blocking(&self.engine, move |e| e.transform_expand(spec)).await?;
+        Ok(Response::new(convert::expanded_to_pb(r)))
     }
 
     async fn start_smuggle_scan(

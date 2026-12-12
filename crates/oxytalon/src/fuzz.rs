@@ -147,6 +147,10 @@ pub(crate) enum FuzzCmd {
         /// Rewrite Content-Length values to each request's body length.
         #[arg(long)]
         update_content_length: bool,
+        /// Expand transform tags in every request after its payloads are
+        /// placed, so payloads can sit inside tags (HTTP only).
+        #[arg(long)]
+        transform: bool,
         /// Send the base request first; results flag status and length that differ from it.
         #[arg(long)]
         baseline: bool,
@@ -266,6 +270,9 @@ pub(crate) struct RaceArgs {
     timeout: f64,
     #[arg(long)]
     update_content_length: bool,
+    /// Expand transform tags in every copy before the race.
+    #[arg(long)]
+    transform: bool,
     /// Show what would be sent; send nothing.
     #[arg(long)]
     dry_run: bool,
@@ -558,6 +565,7 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
             grep,
             grep_regex,
             update_content_length,
+            transform,
             baseline,
             payload_workflow,
             ws,
@@ -612,6 +620,7 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                 }),
                 grep,
                 update_content_length,
+                transform,
                 baseline,
                 dry_run,
                 session_profile: source.session_profile.clone(),
@@ -781,6 +790,7 @@ pub(crate) async fn race(a: RaceArgs, c: &mut Client, out: &Output) -> Result<()
         timeout_ms: timeout_ms(a.timeout)?,
         dry_run: a.dry_run,
         session_profile: a.source.session_profile.clone(),
+        transform: a.transform,
     };
     let job = c.start_race(req).await.map_err(st)?.into_inner();
     if a.dry_run || a.no_wait {

@@ -43,6 +43,7 @@ mod sequencer;
 mod session;
 mod smuggle;
 mod templates;
+mod transform;
 mod wordlists;
 mod workflow;
 mod ws;
@@ -351,6 +352,12 @@ enum Command {
     /// on-demand analysis. Reads only.
     #[command(subcommand)]
     Js(js::JsCmd),
+    /// Transform tags (Hackvertor-style `<@base64>..</@base64>`, nested
+    /// layers of URL, base64, HTML, hex and more): the tag list and an
+    /// expansion preview. Sends expand them with `--transform` on `replay
+    /// send`, `fuzz start` and `race`.
+    #[command(subcommand)]
+    Transform(transform::TransformCmd),
     /// The modules the daemon runs with and what each registers.
     #[command(subcommand)]
     Modules(modules::ModulesCmd),
@@ -651,6 +658,10 @@ enum ReplayCmd {
         /// Rewrite the value of each Content-Length header to the body length.
         #[arg(long)]
         update_content_length: bool,
+        /// Expand transform tags (`<@base64>..</@base64>`, see `oxytalon
+        /// transform tags`) before sending; Content-Length follows.
+        #[arg(long)]
+        transform: bool,
         /// Seconds to wait for the whole exchange.
         #[arg(long, default_value_t = 30.0)]
         timeout: f64,
@@ -1212,6 +1223,7 @@ fn cli_main() -> ExitCode {
             | Command::Approvals(ApprovalsCmd::Show { raw: true, .. })
             | Command::Decode(CodecArgs { raw: true, .. })
             | Command::Encode(CodecArgs { raw: true, .. })
+            | Command::Transform(transform::TransformCmd::Expand { raw: true, .. })
             // stdout carries the MCP protocol only.
             | Command::Mcp { .. }
             // stdout carries the daemon's bytes only.
@@ -2009,6 +2021,7 @@ waiting for the browser to exit..."
         Command::Workflow(cmd) => workflow::workflow(cmd, &mut client().await?, out).await?,
         Command::Auth(cmd) => auth::auth(cmd, &mut client().await?, out).await?,
         Command::Js(cmd) => js::js(cmd, &mut client().await?, out).await?,
+        Command::Transform(cmd) => transform::transform(cmd, &mut client().await?, out).await?,
         Command::Modules(cmd) => modules::modules(cmd, &mut client().await?, out).await?,
         Command::Network(cmd) => network::network(cmd, &mut client().await?, out).await?,
         Command::Ext(cmd) => ext::ext(cmd, &mut client().await?, out).await?,
@@ -3395,6 +3408,7 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
         ReplayCmd::Send {
             session,
             update_content_length,
+            transform,
             timeout,
             raw,
             session_profile,
@@ -3419,6 +3433,7 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                     max_bytes: 0,
                     session_profile,
                     settings,
+                    transform,
                 })
                 .await
                 .map_err(st)?

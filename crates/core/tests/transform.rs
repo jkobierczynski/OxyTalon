@@ -378,3 +378,101 @@ async fn the_module_switch_turns_tags_off() {
     e.send_replay(&me(), &name, opts(false)).await.unwrap();
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn the_preview_reads_list_tags_and_expand_without_sending() {
+    use oxytalon_core::transform::ExpandSpec;
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    let all = e.transform_tags(None).unwrap();
+    assert!(all.iter().any(|t| t.name == "base64"));
+    assert!(all.iter().any(|t| t.name == "d_url"));
+    let decode = e.transform_tags(Some("decode")).unwrap();
+    assert!(decode.iter().any(|t| t.name == "d_base64"));
+    assert!(
+        decode
+            .iter()
+            .all(|t| t.name.starts_with("d_") || t.name == "auto_decode")
+    );
+    let err = e.transform_tags(Some("crypto")).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+
+    // Nested layers, inside out.
+    let x = e
+        .transform_expand(ExpandSpec {
+            input: b"q=<@urlencode><@base64>a b</@base64></@urlencode>".to_vec(),
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(x.bytes, b"q=YSBi");
+    assert_eq!(x.tags, 2);
+
+    // A request: Content-Length follows, as sends do.
+    let x = e
+        .transform_expand(ExpandSpec {
+            input: b"POST / HTTP/1.1\r\nContent-Length: 27\r\n\r\n<@base64>hello</@base64>!!"
+                .to_vec(),
+            request: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert!(
+        x.bytes.ends_with(b"Content-Length: 10\r\n\r\naGVsbG8=!!"),
+        "{:?}",
+        String::from_utf8_lossy(&x.bytes)
+    );
+    assert!(!x.notes.is_empty());
+
+    // Variables given in and a check that runs nothing.
+    let x = e
+        .transform_expand(ExpandSpec {
+            input: b"<@get(user)/>".to_vec(),
+            vars: [("user".to_string(), b"admin".to_vec())].into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(x.bytes, b"admin");
+    let x = e
+        .transform_expand(ExpandSpec {
+            input: b"<@hex><@base64>x</@base64></@hex>".to_vec(),
+            check_only: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!((x.tags, x.bytes.len()), (2, 0));
+
+    // A tag error is the tags' own, with its position.
+    let err = e
+        .transform_expand(ExpandSpec {
+            input: b"ab<@nope>x</@nope>".to_vec(),
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.position, Some(2));
+
+    // Too much input, and the module switch.
+    let err = e
+        .transform_expand(ExpandSpec {
+            input: vec![b'a'; oxytalon_core::transform::MAX_EXPAND_INPUT + 1],
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    e.set_module_enabled(&me(), "transform", false).unwrap();
+    assert_eq!(
+        e.transform_tags(None).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        e.transform_expand(ExpandSpec::default()).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    assert!(seen.lock().unwrap().is_empty());
+}

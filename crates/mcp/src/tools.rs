@@ -24,6 +24,9 @@ mod oast;
 mod organizer;
 mod sessions;
 mod templates;
+mod transform;
+
+pub(crate) use transform::TRANSFORM;
 mod workflows;
 mod ws;
 
@@ -123,6 +126,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(intercept_rules::tools());
     all.extend(auth::tools());
     all.extend(js::tools());
+    all.extend(transform::tools());
     all
 }
 
@@ -316,7 +320,8 @@ fn base_tools() -> Vec<Tool> {
                         "timeout_s": { "type": "number", "minimum": 0.001, "maximum": 600, "description": "Seconds for the whole exchange (default 30)." },
                         "max_bytes": { "type": "integer", "minimum": 1, "maximum": MAX_PART_BYTES, "description": "Response head and body bytes to return (default 4096)." },
                         "session_profile": { "type": "string", "description": SESSION_PROFILE },
-                        "settings": { "type": "object", "description": "Request options for this send only, on top of the session's (see replay_settings), e.g. {\"follow_redirects\": \"in_scope\"}." }
+                        "settings": { "type": "object", "description": "Request options for this send only, on top of the session's (see replay_settings), e.g. {\"follow_redirects\": \"in_scope\"}." },
+                        "transform": { "type": "boolean", "description": TRANSFORM }
                     }),
                     wait.clone(),
                 ),
@@ -1296,6 +1301,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
             extension_command(ctx, &a, id.to_string(), command.to_string()).await
         }
         "flows_mark" => flows_mark(ctx, &a).await,
+        n if transform::handles(n) => transform::call(ctx, n, &a).await,
         other => match access::call(ctx, other, &a).await {
             Some(r) => r,
             None => match jobs::call(ctx, other, &a).await {
@@ -1936,6 +1942,7 @@ async fn replay_send(ctx: &Ctx, a: &Args<'_>) -> R {
             max_bytes,
             session_profile: a.str("session_profile")?,
             settings,
+            transform: a.flag("transform")?,
         }))
         .await;
     match r {

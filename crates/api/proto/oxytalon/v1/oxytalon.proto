@@ -581,6 +581,14 @@ service OxyTalon {
       returns (ListSmuggleTechniquesReply);
   rpc StartSmuggleScan(StartSmuggleScanRequest) returns (Job);
 
+  // Transform tags (module `transform`, docs/TRANSFORM.md): the tag
+  // catalogue and an expansion preview. Reads: nothing is sent, stored or
+  // audited. Sends expand tags with `transform` on SendReplay, StartFuzz and
+  // StartRace.
+  rpc ListTransformTags(ListTransformTagsRequest)
+      returns (ListTransformTagsReply);
+  rpc ExpandTransform(ExpandTransformRequest) returns (ExpandTransformReply);
+
   // JS Miner (module `jsminer`): reads of what the passive analysis of
   // captured JavaScript stored, and an on-demand analysis. Nothing is sent,
   // stored or audited. The request is a JSON string shaped for each op (see
@@ -842,6 +850,9 @@ message StartFuzzRequest {
   // processors): `payload` in, its `output` goes in. It must not send.
   // Empty means none.
   string payload_workflow = 15;
+  // Expand transform tags in every request after its payloads are placed
+  // (payloads can sit inside tags). HTTP only.
+  bool transform = 16;
 }
 message WsFuzz {
   // Quiet time to wait for the server's replies after the payload message;
@@ -868,6 +879,8 @@ message StartRaceRequest {
   // Prepare the copies with this session profile (its before macros run
   // once; every copy gets the same values).
   optional string session_profile = 9;
+  // Expand transform tags in every copy before the race.
+  bool transform = 10;
 }
 // Which insertion points an active scan varies. Unset booleans take the
 // defaults: query, form, json, multipart and xml on; path, cookies and
@@ -2964,6 +2977,9 @@ message SendReplayRequest {
   optional string session_profile = 5;
   // Request options for this send only, instead of the session's.
   optional ReplaySettings settings = 6;
+  // Expand transform tags (`<@base64>..</@base64>`) before sending; the
+  // flow keeps the request as written in its original request.
+  bool transform = 7;
 }
 message SendReplayReply {
   int64 session_id = 1;
@@ -3695,6 +3711,62 @@ message SmuggleTechniqueInfo {
   string description = 3;
   // CWE-444 for every technique.
   uint32 cwe = 4;
+}
+
+message ListTransformTagsRequest {
+  // Only this category (encode, decode, convert, string, hash, compress,
+  // generate, variables); empty means all.
+  string category = 1;
+}
+message ListTransformTagsReply {
+  repeated TransformTagInfo tags = 1;
+}
+message TransformTagInfo {
+  string name = 1;
+  string category = 2;
+  // "wrap" (`<@tag>..</@tag>`) or "empty" (`<@tag/>`).
+  string form = 3;
+  repeated TransformTagArg args = 4;
+  string summary = 5;
+  // An example and what it gives.
+  string example = 6;
+  string example_output = 7;
+}
+message TransformTagArg {
+  string name = 1;
+  bool required = 2;
+  // What an optional argument is when left out.
+  string default_value = 3;
+}
+message ExpandTransformRequest {
+  // Text with tags, at most 16 MiB.
+  bytes input = 1;
+  // Treat the input as a raw HTTP request: head and body are expanded
+  // apart and Content-Length follows a changed body, as sends do.
+  bool request = 2;
+  // Parse and check every tag without running any.
+  bool check_only = 3;
+  // Variables set before expansion (`<@get(name)/>`).
+  map<string, bytes> vars = 4;
+  // Seed for the random tags (unset: random).
+  optional uint64 seed = 5;
+  // The clock for time tags, ms since the epoch (unset: now).
+  optional int64 now_ms = 6;
+}
+message ExpandTransformReply {
+  // The expanded bytes (empty with check_only or an error).
+  bytes output = 1;
+  // How many tags ran (with check_only: how many there are).
+  uint32 tags = 2;
+  // Variables after expansion.
+  map<string, bytes> vars = 3;
+  // What else happened (e.g. Content-Length set).
+  repeated string notes = 4;
+  // A tag error: nothing was expanded. The position is a byte offset into
+  // the input, when known.
+  optional string error = 5;
+  optional uint64 error_position = 6;
+  optional string error_tag = 7;
 }
 
 message StartSmuggleScanRequest {

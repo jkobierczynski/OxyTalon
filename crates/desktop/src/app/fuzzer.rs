@@ -273,6 +273,7 @@ impl Form {
             .map(|s| s.parse().map_err(|_| format!("stop on status: {s:?}")))
             .collect::<Result<Vec<u32>, _>>()?;
         Ok(pb::StartFuzzRequest {
+            transform: false,
             source: Some(self.source(request.clone())?),
             marker_start,
             marker_end,
@@ -344,6 +345,7 @@ impl Form {
             None
         };
         Ok(pb::StartRaceRequest {
+            transform: false,
             source: Some(self.source(request)?),
             count: num(&self.race_count, "copies")?.unwrap_or(0),
             marker_start,
