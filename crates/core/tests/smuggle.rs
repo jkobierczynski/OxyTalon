@@ -248,6 +248,59 @@ async fn serve_cfg(mut c: TcpStream, fe_fr: Fr, be_fr: Fr, seen: Seen) {
     }
 }
 
+// ---- Connection-state / first-request routing lab ----
+//
+// A single server whose answer depends on the *position* of a request on the
+// connection, not its content: the first request on a connection is answered
+// from one backend (200 BASE), and when `vulnerable` every later request on
+// the same connection is routed to a different backend (404 ROUTED) regardless
+// of its own target — first-request routing / connection locking. The safe
+// twin answers identically whatever the position.
+
+async fn conn_state_lab(vulnerable: bool) -> (u16, Seen) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen: Seen = Arc::default();
+    let s = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((c, _)) = l.accept().await {
+            let seen = s.clone();
+            tokio::spawn(serve_conn_state(c, vulnerable, seen));
+        }
+    });
+    (port, seen)
+}
+
+async fn serve_conn_state(mut c: TcpStream, vulnerable: bool, seen: Seen) {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut nth = 0usize;
+    loop {
+        // Bodiless GETs: each request is just its head.
+        while let Some(req) = take_request(&mut buf, Fr::Zero) {
+            seen.lock().unwrap().push(first_line(&req));
+            let (status, body) = if vulnerable && nth > 0 {
+                ("404 Not Found", "ROUTED")
+            } else {
+                ("200 OK", "BASE")
+            };
+            nth += 1;
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\
+                 Connection: keep-alive\r\n\r\n{body}",
+                body.len()
+            );
+            if c.write_all(resp.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+        let mut chunk = [0u8; 4096];
+        match c.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+}
+
 // ---- HTTP/2-downgrade lab (cleartext h2c, so the test needs no TLS) ----
 
 fn h2_frame(typ: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
@@ -605,6 +658,46 @@ async fn a_client_desync_is_confirmed_and_the_safe_twin_is_quiet() {
     let engine2 = lab_engine(dir2.path(), safe);
     let j = engine2
         .start_smuggle(&me(), spec_tech(safe, "client-desync"))
+        .unwrap();
+    assert_eq!(wait_done(&engine2, j.id).await.state, "done");
+    assert!(
+        smuggle_findings(&engine2).is_empty(),
+        "the safe twin raised a finding: {:?}",
+        smuggle_findings(&engine2)
+    );
+}
+
+/// Connection-state / first-request routing: a server that routes every
+/// request after the first on a connection to a different backend. The clean
+/// follow-up (second on the connection, after a benign `GET /`) is answered
+/// `404 ROUTED` while the same request sent first is `200 BASE`, so the
+/// follow-up differs from the baseline. There is no smuggled payload and no
+/// timing hang, so this is a differential-only detection. The safe twin
+/// answers identically whatever the position and stays quiet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_state_reuse_is_confirmed_and_the_safe_twin_is_quiet() {
+    let (port, _seen) = conn_state_lab(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = lab_engine(dir.path(), port);
+
+    let j = engine
+        .start_smuggle(&me(), spec_tech(port, "conn-state"))
+        .unwrap();
+    assert_eq!(wait_done(&engine, j.id).await.state, "done");
+
+    let got = smuggle_findings(&engine);
+    assert!(
+        got.iter()
+            .any(|(c, conf)| c == "smuggle/conn-state" && *conf == Confidence::High),
+        "connection-state reuse must be confirmed (High): {got:?}"
+    );
+
+    // A server that answers the same whatever the position stays quiet.
+    let (safe, _s) = conn_state_lab(false).await;
+    let dir2 = tempfile::tempdir().unwrap();
+    let engine2 = lab_engine(dir2.path(), safe);
+    let j = engine2
+        .start_smuggle(&me(), spec_tech(safe, "conn-state"))
         .unwrap();
     assert_eq!(wait_done(&engine2, j.id).await.state, "done");
     assert!(

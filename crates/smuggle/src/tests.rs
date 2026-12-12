@@ -543,6 +543,71 @@ fn client_desync_smuggles_a_request_in_the_body() {
     );
 }
 
+// ---- Connection-state / first-request routing ----
+
+#[test]
+fn conn_state_is_differential_only_and_confirms() {
+    // Connection-state reuse has no timing hang (the server answers the first
+    // request promptly); the follow-up differs only because an earlier request
+    // was seen on the connection, so detection is differential-only.
+    let lab = Lab {
+        vuln: Some("conn-state".into()),
+        behaviour: DiffBehaviour::AlwaysDiffer,
+        slow_not_hang: false,
+    };
+    let report = run(&lab, vec![Technique::ConnState], Limits::default());
+    assert_eq!(report.findings.len(), 1);
+    let f = &report.findings[0];
+    assert_eq!(f.technique, "conn-state");
+    assert_eq!(f.label, "Connection-state reuse");
+    assert_eq!(f.severity, Severity::High);
+    assert_eq!(f.confidence, Confidence::High);
+    assert_eq!(
+        f.signal, "differential",
+        "connection-state reuse has no timing signal"
+    );
+    assert_eq!(f.cwe, 444);
+    assert_eq!(f.verified_rounds, 3);
+}
+
+#[test]
+fn conn_state_without_a_difference_raises_nothing() {
+    // Differential-only: a server that answers the follow-up the same whether
+    // or not a request preceded it is quiet (no timing fallback).
+    let lab = Lab {
+        vuln: Some("conn-state".into()),
+        behaviour: DiffBehaviour::Never,
+        slow_not_hang: false,
+    };
+    let report = run(&lab, vec![Technique::ConnState], Limits::default());
+    assert!(
+        report.findings.is_empty(),
+        "connection-state reuse with no difference must stay quiet: {:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn conn_state_probes_with_a_benign_first_request() {
+    // No payload is smuggled: the probe is a plain GET to the site root (which
+    // only reuses the connection), and the follow-up is the clean request to
+    // the real target.
+    let (attack, victim) = Technique::ConnState.differential("h.example", "/account", "oxstest");
+    let attack = String::from_utf8(attack).unwrap();
+    assert!(attack.starts_with("GET / HTTP/1.1\r\n"), "{attack:?}");
+    assert!(attack.contains("X-Oxs-Probe: oxstest\r\n"));
+    assert!(
+        !attack.contains("Content-Length"),
+        "no body is smuggled: {attack:?}"
+    );
+    assert!(attack.ends_with("\r\n\r\n"), "{attack:?}");
+    let victim = String::from_utf8(victim).unwrap();
+    assert!(
+        victim.starts_with("GET /account HTTP/1.1\r\n"),
+        "the follow-up is the clean target request: {victim:?}"
+    );
+}
+
 // ---- HTTP/2-downgrade ----
 
 #[test]

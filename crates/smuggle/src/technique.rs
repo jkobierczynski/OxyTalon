@@ -120,6 +120,13 @@ pub enum Technique {
     /// only — the smuggled prefix is benign and read back on the scanner's own
     /// connection, never a victim's. Differential only, like CL.0.
     ClientDesync,
+    /// Connection-state / first-request routing: the first request on a
+    /// connection governs how later requests on the same connection are routed
+    /// or validated, so a benign prior request changes how the follow-up is
+    /// answered. Detection only — no payload is smuggled; the probe merely
+    /// reuses the connection and compares the follow-up to the same request
+    /// sent first. Differential only (the server answers promptly).
+    ConnState,
     /// HTTP/2-downgrade: a lying `content-length` on an HTTP/2 request the
     /// front-end forwards verbatim to an HTTP/1.1 back-end.
     H2Cl,
@@ -141,6 +148,7 @@ impl Technique {
             Technique::ClZero => "cl.0".into(),
             Technique::ZeroCl => "0.cl".into(),
             Technique::ClientDesync => "client-desync".into(),
+            Technique::ConnState => "conn-state".into(),
             Technique::H2Cl => "h2.cl".into(),
             Technique::H2Te => "h2.te".into(),
             Technique::H2Crlf => "h2.crlf".into(),
@@ -155,6 +163,7 @@ impl Technique {
             Technique::ClZero => "CL.0",
             Technique::ZeroCl => "0.CL",
             Technique::ClientDesync => "Client-side desync",
+            Technique::ConnState => "Connection-state reuse",
             Technique::H2Cl => "H2.CL",
             Technique::H2Te => "H2.TE",
             Technique::H2Crlf => "H2.CRLF",
@@ -169,12 +178,30 @@ impl Technique {
 
     /// Whether a timing probe is meaningful for this technique. Most techniques
     /// leave the back-end waiting for bytes, so a hang is the first signal and
-    /// the differential rounds only run if it is seen. CL.0 and client-side
-    /// desync are the exceptions: the server answers the first request promptly
-    /// and the desync shows only in the follow-up, so there is no hang and
-    /// detection is differential-only.
+    /// the differential rounds only run if it is seen. CL.0, client-side desync
+    /// and connection-state reuse are the exceptions: the server answers the
+    /// first request promptly and the effect shows only in the follow-up, so
+    /// there is no hang and detection is differential-only.
     pub fn probes_timing(&self) -> bool {
-        !matches!(self, Technique::ClZero | Technique::ClientDesync)
+        !matches!(
+            self,
+            Technique::ClZero | Technique::ClientDesync | Technique::ConnState
+        )
+    }
+
+    /// A short phrase naming what changed the follow-up, for the finding
+    /// detail. Connection-state reuse smuggles nothing — the follow-up changes
+    /// because a benign earlier request was seen on the connection.
+    pub fn mechanism(&self) -> &'static str {
+        match self {
+            Technique::ConnState => {
+                "a benign earlier request on the connection changed how the follow-up was answered"
+            }
+            _ if self.probes_timing() => {
+                "the timing probe stalled and the smuggled prefix changed the follow-up response"
+            }
+            _ => "the smuggled request in the body changed the follow-up response",
+        }
     }
 
     /// The `signal` string recorded on a finding: `timing+differential` for
@@ -203,11 +230,12 @@ impl Technique {
                 .map(|o| o.lines.iter().map(|l| l.to_string()).collect())
                 .unwrap_or_else(|| vec!["Transfer-Encoding: chunked".into()]),
             // CL.0 / 0.CL / client-side desync use a plain Content-Length, no
-            // Transfer-Encoding; the HTTP/2 techniques do not use HTTP/1 header
-            // lines at all.
+            // Transfer-Encoding; connection-state reuse smuggles nothing; the
+            // HTTP/2 techniques do not use HTTP/1 header lines at all.
             Technique::ClZero
             | Technique::ZeroCl
             | Technique::ClientDesync
+            | Technique::ConnState
             | Technique::H2Cl
             | Technique::H2Te
             | Technique::H2Crlf => Vec::new(),
@@ -241,10 +269,12 @@ impl Technique {
                 let lines = vec![format!("Host: {host}"), "Content-Length: 8".into()];
                 write_request("POST", target, &lines, b"")
             }
-            // CL.0 and client-side desync have no timing hang (the server
-            // answers promptly); the stepper skips the timing probe, so this
-            // value is unused.
-            Technique::ClZero | Technique::ClientDesync => clean_get(target, host),
+            // CL.0, client-side desync and connection-state reuse have no
+            // timing hang (the server answers promptly); the stepper skips the
+            // timing probe, so this value is unused.
+            Technique::ClZero | Technique::ClientDesync | Technique::ConnState => {
+                clean_get(target, host)
+            }
             // HTTP/2 techniques build an H2Request instead; see h2_timing.
             Technique::H2Cl | Technique::H2Te | Technique::H2Crlf => clean_get(target, host),
         }
@@ -308,6 +338,16 @@ impl Technique {
                 let mut lines = vec![format!("Host: {host}")];
                 lines.push(format!("Content-Length: {}", smuggled.len()));
                 write_request("POST", target, &lines, smuggled.as_bytes())
+            }
+            // Connection-state / first-request routing: a benign first request
+            // to the site root (nothing smuggled), then the clean follow-up to
+            // the real target. If a prior request on the connection changes how
+            // the target is routed or validated, the follow-up differs from the
+            // same request sent first on its own connection. The canary marks
+            // the probe without altering routing.
+            Technique::ConnState => {
+                let lines = vec![format!("Host: {host}"), format!("X-Oxs-Probe: {canary}")];
+                write_request("GET", "/", &lines, b"")
             }
             // HTTP/2 techniques build H2Requests instead; see h2_differential.
             Technique::H2Cl | Technique::H2Te | Technique::H2Crlf => clean_get(target, host),
@@ -455,6 +495,7 @@ pub fn catalogue() -> Vec<Technique> {
     v.extend(TE_OBFUSCATIONS.iter().map(|o| Technique::TeTe(o.name)));
     v.extend([Technique::ClZero, Technique::ZeroCl]);
     v.push(Technique::ClientDesync);
+    v.push(Technique::ConnState);
     v.extend([Technique::H2Cl, Technique::H2Te, Technique::H2Crlf]);
     v
 }
@@ -484,6 +525,12 @@ pub fn describe(t: &Technique) -> String {
         Technique::ClientDesync => {
             "Client-side desync: a single server parses the request body as a second request \
              on the same connection, poisoning the scanner's own follow-up (detection only)"
+                .into()
+        }
+        Technique::ConnState => {
+            "Connection-state reuse: the first request on a connection governs routing or \
+             validation for later requests on it, so a benign earlier request changes the \
+             follow-up (first-request routing / connection locking; detection only)"
                 .into()
         }
         Technique::H2Cl => {

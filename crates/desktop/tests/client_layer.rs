@@ -1996,6 +1996,7 @@ fn smuggler_through_the_client_layer() {
     assert!(techs.iter().any(|t| t.id == "cl.0"), "{techs:?}");
     assert!(techs.iter().any(|t| t.id == "0.cl"), "{techs:?}");
     assert!(techs.iter().any(|t| t.id == "client-desync"), "{techs:?}");
+    assert!(techs.iter().any(|t| t.id == "conn-state"), "{techs:?}");
     assert!(techs.iter().any(|t| t.id == "h2.cl"), "{techs:?}");
     assert!(techs.iter().all(|t| t.cwe == 444), "{techs:?}");
 
