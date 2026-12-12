@@ -39,6 +39,8 @@ pub struct BrowserLaunch {
 const LAUNCH_FIELD_MAX: usize = 1024;
 
 pub(crate) struct Running {
+    /// The saved listener's name; `None` for the one `start_proxy` starts.
+    pub(crate) name: Option<String>,
     pub(crate) listen: SocketAddr,
     stop: oneshot::Sender<()>,
 }
@@ -170,13 +172,25 @@ impl Engine {
         Ok(info)
     }
 
-    /// The proxy's listen address, if it is running.
+    /// The proxy's listen address, if it is running: the first listener
+    /// started (several can run, see [`crate::listeners`]).
     pub fn proxy_listen(&self) -> Option<SocketAddr> {
         self.proxy
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
+            .first()
             .map(|r| r.listen)
+    }
+
+    /// Every running listener: its name (`None` for the one `start_proxy`
+    /// started) and address.
+    pub fn proxy_listening(&self) -> Vec<(Option<String>, SocketAddr)> {
+        self.proxy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|r| (r.name.clone(), r.listen))
+            .collect()
     }
 
     /// Start the proxy listener. Must be called inside a Tokio runtime.
@@ -187,6 +201,25 @@ impl Engine {
         allow_remote: bool,
     ) -> Result<SocketAddr, Error> {
         crate::agent::human_only(actor, "start the proxy")?;
+        if let Some(addr) = self.proxy_listen() {
+            return Err(Error::new(
+                ErrorCode::Conflict,
+                format!("the proxy is already listening on {addr}"),
+            ));
+        }
+        self.listen_on(actor, None, listen, allow_remote, false)
+            .await
+    }
+
+    /// Bind and serve one listener, recorded under `name`.
+    pub(crate) async fn listen_on(
+        self: &Arc<Self>,
+        actor: &Origin,
+        name: Option<&str>,
+        listen: SocketAddr,
+        allow_remote: bool,
+        http1_only: bool,
+    ) -> Result<SocketAddr, Error> {
         if !listen.ip().is_loopback() && !allow_remote {
             return Err(Error::new(
                 ErrorCode::PermissionDenied,
@@ -195,17 +228,14 @@ impl Engine {
                 ),
             ));
         }
-        if let Some(addr) = self.proxy_listen() {
-            return Err(Error::new(
-                ErrorCode::Conflict,
-                format!("the proxy is already listening on {addr}"),
-            ));
-        }
         let proxy = Proxy::with_ca_handle(
             self.ca_handle()?,
             self.connector.clone(),
             Arc::new(Sink(Arc::downgrade(self))),
-            ProxyConfig::default(),
+            ProxyConfig {
+                http1_only,
+                ..ProxyConfig::default()
+            },
             self.stages(),
         )?;
         let listener = oxytalon_proxy::bind(listen).await?;
@@ -215,13 +245,21 @@ impl Engine {
         let (stop, stopped) = oneshot::channel::<()>();
         {
             let mut slot = self.proxy.lock().unwrap_or_else(|p| p.into_inner());
-            if slot.is_some() {
+            let taken = match name {
+                None => !slot.is_empty(),
+                Some(n) => slot.iter().any(|r| r.name.as_deref() == Some(n)),
+            };
+            if taken {
                 return Err(Error::new(
                     ErrorCode::Conflict,
-                    "the proxy was started concurrently",
+                    "the listener was started concurrently",
                 ));
             }
-            *slot = Some(Running { listen: addr, stop });
+            slot.push(Running {
+                name: name.map(str::to_string),
+                listen: addr,
+                stop,
+            });
         }
         tokio::spawn(async move {
             proxy
@@ -230,13 +268,15 @@ impl Engine {
                 })
                 .await;
         });
-        self.store().append_audit(
-            actor,
-            "proxy.start",
-            &serde_json::json!({ "listen": addr.to_string(), "allow_remote": allow_remote }),
-            "ok",
-        )?;
-        tracing::info!(%addr, "proxy listening");
+        let mut args =
+            serde_json::json!({ "listen": addr.to_string(), "allow_remote": allow_remote });
+        if let Some(n) = name {
+            args["name"] = n.into();
+            args["http1_only"] = http1_only.into();
+        }
+        self.store()
+            .append_audit(actor, "proxy.start", &args, "ok")?;
+        tracing::info!(%addr, name = name.unwrap_or(""), "proxy listening");
         self.publish(
             actor,
             EventKind::ProxyStarted {
@@ -278,21 +318,48 @@ impl Engine {
         Ok(())
     }
 
-    /// Stop the proxy listener and close its connections. Returns whether it was running.
+    /// Stop every proxy listener and close their connections. Returns
+    /// whether any was running.
     pub fn stop_proxy(&self, actor: &Origin) -> Result<bool, Error> {
         crate::agent::human_only(actor, "stop the proxy")?;
-        let running = self.proxy.lock().unwrap_or_else(|p| p.into_inner()).take();
-        let Some(running) = running else {
-            return Ok(false);
+        let running = std::mem::take(&mut *self.proxy.lock().unwrap_or_else(|p| p.into_inner()));
+        let any = !running.is_empty();
+        for r in running {
+            self.stopped(actor, r)?;
+        }
+        Ok(any)
+    }
+
+    /// Stop the listeners `pick` chooses. Returns how many stopped.
+    pub(crate) fn stop_listeners(
+        &self,
+        actor: &Origin,
+        pick: impl Fn(&Option<String>) -> bool,
+    ) -> Result<usize, Error> {
+        let picked: Vec<Running> = {
+            let mut slot = self.proxy.lock().unwrap_or_else(|p| p.into_inner());
+            let (picked, kept) = std::mem::take(&mut *slot)
+                .into_iter()
+                .partition(|r| pick(&r.name));
+            *slot = kept;
+            picked
         };
+        let n = picked.len();
+        for r in picked {
+            self.stopped(actor, r)?;
+        }
+        Ok(n)
+    }
+
+    fn stopped(&self, actor: &Origin, running: Running) -> Result<(), Error> {
         let _ = running.stop.send(());
-        self.store().append_audit(
-            actor,
-            "proxy.stop",
-            &serde_json::json!({ "listen": running.listen.to_string() }),
-            "ok",
-        )?;
+        let mut args = serde_json::json!({ "listen": running.listen.to_string() });
+        if let Some(n) = &running.name {
+            args["name"] = n.as_str().into();
+        }
+        self.store()
+            .append_audit(actor, "proxy.stop", &args, "ok")?;
         self.publish(actor, EventKind::ProxyStopped);
-        Ok(true)
+        Ok(())
     }
 }

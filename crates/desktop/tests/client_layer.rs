@@ -1652,6 +1652,31 @@ fn network_settings_through_the_client_layer() {
     });
     assert!(!fresh.imported);
     assert_ne!(fresh.sha256, imported.sha256);
+    // Proxy listeners: save a row, start and stop it by name.
+    h.backend.set_proxy_listeners(vec![pb::ProxyListener {
+        name: "side".into(),
+        listen: "127.0.0.1:0".into(),
+        start_with_daemon: false,
+        http1_only: true,
+        ..Default::default()
+    }]);
+    let l = h.reply("listeners saved", |r| match r {
+        Reply::ProxyListeners(l) => Some(l.clone()),
+        _ => None,
+    });
+    assert_eq!(l.listeners.len(), 1);
+    assert!(l.listeners[0].http1_only && l.listeners[0].running.is_empty());
+    h.backend.run_proxy_listener("side".into(), true);
+    let l = h.reply("listener started", |r| match r {
+        Reply::ProxyListeners(l) if !l.listeners[0].running.is_empty() => Some(l.clone()),
+        _ => None,
+    });
+    assert!(l.listeners[0].running.starts_with("127.0.0.1:"));
+    h.backend.run_proxy_listener("side".into(), false);
+    h.reply("listener stopped", |r| match r {
+        Reply::ProxyListeners(l) if l.listeners[0].running.is_empty() => Some(()),
+        _ => None,
+    });
     // A refusal comes back as an error with its code.
     h.backend.set_host_overrides(vec![pb::HostOverride {
         host: "*.lab.test".into(),

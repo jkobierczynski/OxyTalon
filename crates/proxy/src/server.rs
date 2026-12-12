@@ -56,6 +56,8 @@ pub struct ProxyConfig {
     /// Caps decoded (decompressed) bodies: for search, decoded views and
     /// body rules on encoded messages.
     pub decode: oxytalon_http::DecodeLimits,
+    /// Offer clients only `http/1.1` in TLS (no HTTP/2).
+    pub http1_only: bool,
 }
 
 impl Default for ProxyConfig {
@@ -64,6 +66,7 @@ impl Default for ProxyConfig {
             capture_limit: 10 * 1024 * 1024,
             limits: Limits::default(),
             decode: oxytalon_http::DecodeLimits::default(),
+            http1_only: false,
         }
     }
 }
@@ -272,8 +275,12 @@ async fn tunnel_target(
             prefix: buf,
             inner: client,
         };
-        let (tls, hello) =
-            tls::accept(&inner.ca.get(), stream, &host, &[ALPN_H2, ALPN_HTTP11]).await?;
+        let alpn: &[&[u8]] = if inner.config.http1_only {
+            &[ALPN_HTTP11]
+        } else {
+            &[ALPN_H2, ALPN_HTTP11]
+        };
+        let (tls, hello) = tls::accept(&inner.ca.get(), stream, &host, alpn).await?;
         let sni = hello.sni.clone().unwrap_or_else(|| host.clone());
         if tls.get_ref().1.alpn_protocol() == Some(ALPN_H2) {
             return http2::serve(inner, tls, host, port, sni).await;

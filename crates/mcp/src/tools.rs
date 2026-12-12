@@ -154,6 +154,12 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "proxy_listeners_list",
+            "List proxy listeners",
+            "The project's saved proxy listeners (name, address, whether remote clients are allowed, whether it starts with the daemon, whether it offers clients only HTTP/1.1) with the address each is bound to while it runs, and the listener `proxy start` started, if any. Only a person changes, starts or stops them.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "wordlists_show",
             "Show wordlists (SecLists)",
             "Where the daemon looks for SecLists ($SECLISTS, the project's directories, then the usual install places such as /usr/share/seclists), the directory in use, and which lists it found: params, headers and content, each small, medium or large. SecLists is never downloaded; only a person sets the directories. Pass a size as seclists to discover_start.",
@@ -1229,6 +1235,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "modules_list" => modules_list(ctx).await,
         "network_settings" => network_settings(ctx).await,
         "ca_info" => ca_info(ctx).await,
+        "proxy_listeners_list" => proxy_listeners_list(ctx).await,
         "wordlists_show" => wordlists_show(ctx).await,
         "scope_check" => scope_check(ctx, &a).await,
         "flows_query" => flows_query(ctx, &a).await,
@@ -1341,6 +1348,26 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
             },
         },
     }
+}
+
+async fn proxy_listeners_list(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_proxy_listeners(ctx.req(pb::GetProxyListenersRequest {}))
+        .await?
+        .into_inner();
+    let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    Ok(json!({
+        "listeners": r.listeners.iter().map(|l| json!({
+            "name": l.name,
+            "listen": l.listen,
+            "allow_remote": l.allow_remote,
+            "start_with_daemon": l.start_with_daemon,
+            "http1_only": l.http1_only,
+            "running": opt(&l.running),
+        })).collect::<Vec<_>>(),
+        "adhoc_listen": opt(&r.adhoc_listen),
+    }))
 }
 
 async fn ca_info(ctx: &Ctx) -> R {
@@ -2835,6 +2862,7 @@ mod tests {
             "modules_list",
             "network_settings",
             "ca_info",
+            "proxy_listeners_list",
             "wordlists_show",
             "miner_inputs_list",
             "miner_words_list",

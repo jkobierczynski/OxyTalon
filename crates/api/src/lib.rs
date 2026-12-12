@@ -387,10 +387,10 @@ impl OxyTalon for Service {
             .start_proxy(&actor, listen, r.allow_remote)
             .await
             .map_err(to_status)?;
-        Ok(Response::new(pb::ProxyStatusReply {
-            running: true,
-            listen: addr.to_string(),
-        }))
+        let mut reply = proxy_status_reply(&self.engine);
+        reply.running = true;
+        reply.listen = addr.to_string();
+        Ok(Response::new(reply))
     }
 
     async fn stop_proxy(
@@ -400,21 +400,69 @@ impl OxyTalon for Service {
         self.engine
             .stop_proxy(&self.actor(&req))
             .map_err(to_status)?;
-        Ok(Response::new(pb::ProxyStatusReply {
-            running: false,
-            listen: String::new(),
-        }))
+        Ok(Response::new(proxy_status_reply(&self.engine)))
     }
 
     async fn proxy_status(
         &self,
         _req: Request<pb::ProxyStatusRequest>,
     ) -> Result<Response<pb::ProxyStatusReply>, Status> {
-        let listen = self.engine.proxy_listen();
-        Ok(Response::new(pb::ProxyStatusReply {
-            running: listen.is_some(),
-            listen: listen.map(|a| a.to_string()).unwrap_or_default(),
-        }))
+        Ok(Response::new(proxy_status_reply(&self.engine)))
+    }
+
+    async fn get_proxy_listeners(
+        &self,
+        _req: Request<pb::GetProxyListenersRequest>,
+    ) -> Result<Response<pb::ProxyListeners>, Status> {
+        let l = blocking(&self.engine, |e| e.proxy_listeners()).await?;
+        Ok(Response::new(convert::proxy_listeners_to_pb(l)))
+    }
+
+    async fn set_proxy_listeners(
+        &self,
+        req: Request<pb::SetProxyListenersRequest>,
+    ) -> Result<Response<pb::ProxyListeners>, Status> {
+        let actor = self.actor(&req);
+        let list = req
+            .into_inner()
+            .listeners
+            .into_iter()
+            .map(convert::proxy_listener_from_pb)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(to_status)?;
+        let l = self
+            .engine
+            .set_proxy_listeners(&actor, list)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(convert::proxy_listeners_to_pb(l)))
+    }
+
+    async fn start_proxy_listener(
+        &self,
+        req: Request<pb::ProxyListenerName>,
+    ) -> Result<Response<pb::ProxyListeners>, Status> {
+        let actor = self.actor(&req);
+        let name = req.into_inner().name;
+        let l = self
+            .engine
+            .start_listener(&actor, &name)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(convert::proxy_listeners_to_pb(l)))
+    }
+
+    async fn stop_proxy_listener(
+        &self,
+        req: Request<pb::ProxyListenerName>,
+    ) -> Result<Response<pb::ProxyListeners>, Status> {
+        let actor = self.actor(&req);
+        let name = req.into_inner().name;
+        let l = self
+            .engine
+            .stop_listener(&actor, &name)
+            .map_err(to_status)?;
+        Ok(Response::new(convert::proxy_listeners_to_pb(l)))
     }
 
     async fn ca_certificate(
@@ -2980,9 +3028,23 @@ pub async fn serve(project: &Path, system: SystemScopeSource) -> Result<(), Erro
 /// Serve an already open engine on its project's socket (named pipe on
 /// Windows) until a stop signal or a Shutdown call. For embedding (and tests
 /// that drive the engine directly while clients use the socket).
+fn proxy_status_reply(engine: &Engine) -> pb::ProxyStatusReply {
+    let listening = engine.proxy_listening();
+    pb::ProxyStatusReply {
+        running: !listening.is_empty(),
+        listen: listening
+            .first()
+            .map(|(_, a)| a.to_string())
+            .unwrap_or_default(),
+        listening: listening.iter().map(|(_, a)| a.to_string()).collect(),
+    }
+}
+
 pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
     let project = engine.status()?.project;
     let listener = transport::bind(&project)?;
+    // Saved proxy listeners marked to start with the daemon.
+    engine.start_saved_listeners().await;
 
     let shutdown = Arc::new(Notify::new());
     let service = Service {

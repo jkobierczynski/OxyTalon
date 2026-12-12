@@ -472,6 +472,10 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(ca["origin"], "generated", "{ca}");
         assert_eq!(ca["sha256"].as_str().unwrap().len(), 64, "{ca}");
         assert!(!ca.to_string().contains("PRIVATE"), "{ca}");
+        // Proxy listeners: read-only.
+        assert_eq!(ann("proxy_listeners_list")["readOnlyHint"], true);
+        let pl = m.ok("proxy_listeners_list", json!({}));
+        assert_eq!(pl["listeners"], json!([]), "{pl}");
         // The site map: read-only, hosts then paths, each with its query.
         assert_eq!(ann("sitemap")["readOnlyHint"], true);
         let sm = m.ok("sitemap", json!({}));
