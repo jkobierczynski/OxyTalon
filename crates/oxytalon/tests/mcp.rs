@@ -476,6 +476,12 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(ann("proxy_listeners_list")["readOnlyHint"], true);
         let pl = m.ok("proxy_listeners_list", json!({}));
         assert_eq!(pl["listeners"], json!([]), "{pl}");
+        // History logging: read-only, the defaults.
+        assert_eq!(ann("proxy_logging_show")["readOnlyHint"], true);
+        let lg = m.ok("proxy_logging_show", json!({}));
+        assert_eq!(lg["paused"], false, "{lg}");
+        assert_eq!(lg["record_refused"], true, "{lg}");
+        assert_eq!(lg["is_default"], true, "{lg}");
         // The site map: read-only, hosts then paths, each with its query.
         assert_eq!(ann("sitemap")["readOnlyHint"], true);
         let sm = m.ok("sitemap", json!({}));

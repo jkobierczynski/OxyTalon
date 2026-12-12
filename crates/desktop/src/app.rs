@@ -827,6 +827,10 @@ impl App {
         self.ext_cells.clear();
         self.backend.status();
         self.backend.proxy_status();
+        // Whether recording is paused (top bar), and the project's History
+        // default for refused flows.
+        self.proxy_settings.logging_reset();
+        self.backend.proxy_logging();
         self.restart_history(self.history.oldest_first);
         self.queue.clear();
         self.backend.get_intercept();
@@ -912,6 +916,7 @@ impl App {
                 self.proxy_listeners_changed();
             }
             K::ProxyListenersChanged(_) => self.proxy_listeners_changed(),
+            K::ProxyLoggingChanged(_) => self.backend.proxy_logging(),
             K::EngagementOpened(_) | K::WorkingScopeChanged(_) | K::SystemScopeChanged(_) => {
                 self.backend.status();
                 self.scope_changed();
@@ -1203,9 +1208,10 @@ impl App {
             | Reply::WorkingScopeSet(_)
             | Reply::EngagementOpened(_)) => self.scope_reply(r),
             r @ (Reply::SiteMap(..) | Reply::TemplateScan(_)) => self.sitemap_reply(r),
-            r @ (Reply::InterceptRules(_) | Reply::CaInfo(..) | Reply::ProxyListeners(_)) => {
-                self.proxy_settings_reply(r)
-            }
+            r @ (Reply::InterceptRules(_)
+            | Reply::CaInfo(..)
+            | Reply::ProxyListeners(_)
+            | Reply::ProxyLogging(_)) => self.proxy_settings_reply(r),
             r @ (Reply::HighlightRules(_)
             | Reply::HighlightTest(_)
             | Reply::Extracts(..)
@@ -1972,6 +1978,10 @@ impl App {
             self.set_intercept(!icpt);
         }
         ui.separator();
+        if self.proxy_settings.recording_paused() {
+            ui.label(RichText::new("recording paused").color(AMBER))
+                .on_hover_text("History logging is paused: the proxy forwards, nothing is stored (Proxy > Settings)");
+        }
         match &self.proxy {
             Some(p) if p.running => {
                 ui.label(RichText::new(format!("proxy {}", listening(p))).color(GREEN));

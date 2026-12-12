@@ -155,28 +155,29 @@ impl Engine {
             "proxy.listeners.set",
             &serde_json::json!({ "listeners": list }),
         )?;
-        let running: Vec<String> = self
-            .proxy_listening()
-            .into_iter()
-            .filter_map(|(n, _)| n)
-            .collect();
-        for name in running {
+        let changed = |name: &str| {
             let old = before.iter().find(|l| l.name == name);
-            let new = list.iter().find(|l| l.name == name);
-            let changed = match (old, new) {
-                (_, None) => true,
+            match (old, list.iter().find(|l| l.name == name)) {
                 (Some(o), Some(n)) => {
                     o.listen != n.listen
                         || o.http1_only != n.http1_only
                         || o.allow_remote != n.allow_remote
                 }
-                (None, Some(_)) => true,
-            };
-            if !changed {
-                continue;
+                _ => true,
             }
+        };
+        let restart: Vec<String> = self
+            .proxy_listening()
+            .into_iter()
+            .filter_map(|(n, _)| n)
+            .filter(|n| changed(n))
+            .collect();
+        // Held messages are forwarded when every listener goes down at once.
+        self.forward_held_if_none_left(actor, |n| n.as_ref().is_some_and(|n| restart.contains(n)))
+            .await;
+        for name in restart {
             self.stop_listeners(actor, |n| n.as_deref() == Some(name.as_str()))?;
-            if let Some(n) = new
+            if let Some(n) = list.iter().find(|l| l.name == name)
                 && let Err(e) = self
                     .listen_on(actor, Some(&n.name), n.listen, n.allow_remote, n.http1_only)
                     .await
@@ -218,9 +219,13 @@ impl Engine {
     }
 
     /// Stop a saved listener (person-only).
-    pub fn stop_listener(&self, actor: &Origin, name: &str) -> Result<Listeners, Error> {
+    /// Messages intercept holds are forwarded first when it is the last
+    /// listener running.
+    pub async fn stop_listener(&self, actor: &Origin, name: &str) -> Result<Listeners, Error> {
         crate::agent::human_only(actor, "stop a proxy listener")?;
         self.named(name)?;
+        self.forward_held_if_none_left(actor, |n| n.as_deref() == Some(name))
+            .await;
         if self.stop_listeners(actor, |n| n.as_deref() == Some(name))? == 0 {
             return Err(Error::new(
                 ErrorCode::Conflict,

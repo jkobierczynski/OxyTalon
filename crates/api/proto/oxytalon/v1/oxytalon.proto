@@ -74,6 +74,11 @@ service OxyTalon {
   // Start or stop one saved listener by name. Person-only.
   rpc StartProxyListener(ProxyListenerName) returns (ProxyListeners);
   rpc StopProxyListener(ProxyListenerName) returns (ProxyListeners);
+  // History logging: what the proxy records (setting proxy.logging).
+  rpc GetProxyLogging(GetProxyLoggingRequest) returns (ProxyLogging);
+  // Replace the history logging settings. Person-only, audited
+  // proxy.logging.set.
+  rpc SetProxyLogging(ProxyLoggingSettings) returns (ProxyLogging);
   // The project's network settings: how targets are reached (hostname
   // resolution overrides, ...). None of them widens scope: every address
   // is still checked. Setting them is person-only and audited.
@@ -2090,6 +2095,7 @@ message Event {
     InterceptRulesChanged intercept_rules_changed = 59;
     CaChanged ca_changed = 60;
     ProxyListenersChanged proxy_listeners_changed = 61;
+    ProxyLoggingChanged proxy_logging_changed = 62;
   }
 }
 // The project CA was imported or regenerated: call GetCaInfo again, and
@@ -2097,6 +2103,8 @@ message Event {
 message CaChanged {}
 // The proxy listener table changed: call GetProxyListeners again.
 message ProxyListenersChanged {}
+// The history logging settings changed: call GetProxyLogging again.
+message ProxyLoggingChanged {}
 // The interception rules changed: call GetInterceptRules again.
 message InterceptRulesChanged {}
 // The Highlighter's rules changed: call GetHighlightRules again.
@@ -2242,6 +2250,33 @@ message SetProxyListenersRequest {
 }
 message ProxyListenerName {
   string name = 1;
+}
+message GetProxyLoggingRequest {}
+// History logging. These apply to traffic through the proxy only; the
+// tools' own flows are always recorded.
+message ProxyLoggingSettings {
+  // Store out-of-scope requests (refused either way); off counts them.
+  bool record_refused = 1;
+  // Clients hide refused flows in History by default.
+  bool hide_refused = 2;
+  // record, heads (no bodies) or skip.
+  string static_assets = 3;
+  // Lower-case, without the dot.
+  repeated string static_extensions = 4;
+  // Bytes of each body kept (at most 64 MiB); unset = 10 MiB.
+  optional uint64 capture_limit = 5;
+  // The proxy forwards, nothing is stored.
+  bool paused = 6;
+}
+message ProxyLogging {
+  ProxyLoggingSettings settings = 1;
+  // No setting is stored: these are the defaults.
+  bool is_default = 2;
+  ProxyLoggingSettings defaults = 3;
+  // Proxied flows not recorded since the daemon started.
+  uint64 not_recorded_paused = 4;
+  uint64 not_recorded_refused = 5;
+  uint64 not_recorded_static = 6;
 }
 message ProxyListeners {
   repeated ProxyListener listeners = 1;

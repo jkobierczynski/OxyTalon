@@ -239,6 +239,7 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         EventKind::ProxyListenersChanged => {
             Kind::ProxyListenersChanged(pb::ProxyListenersChanged {})
         }
+        EventKind::ProxyLoggingChanged => Kind::ProxyLoggingChanged(pb::ProxyLoggingChanged {}),
         EventKind::CheckChanged { id, enabled } => {
             Kind::CheckChanged(pb::CheckChanged { id, enabled })
         }
@@ -3181,6 +3182,44 @@ pub fn ca_info_to_pb(i: oxytalon_core::proxy::CaInfo) -> pb::CaInfo {
         not_after: i.not_after,
         imported: i.imported,
         leaf_spki_sha256: i.leaf_spki_sha256.to_vec(),
+    }
+}
+
+pub fn proxy_logging_from_pb(
+    p: pb::ProxyLoggingSettings,
+) -> Result<oxytalon_core::logging::HistoryLogging, Error> {
+    use oxytalon_core::logging::{DEFAULT_CAPTURE_LIMIT, HistoryLogging, StaticAssets};
+    Ok(HistoryLogging {
+        record_refused: p.record_refused,
+        hide_refused: p.hide_refused,
+        static_assets: StaticAssets::parse(&p.static_assets)?,
+        static_extensions: p.static_extensions,
+        capture_limit: p.capture_limit.unwrap_or(DEFAULT_CAPTURE_LIMIT),
+        paused: p.paused,
+    })
+}
+
+fn proxy_logging_settings_to_pb(
+    s: oxytalon_core::logging::HistoryLogging,
+) -> pb::ProxyLoggingSettings {
+    pb::ProxyLoggingSettings {
+        record_refused: s.record_refused,
+        hide_refused: s.hide_refused,
+        static_assets: s.static_assets.as_str().into(),
+        static_extensions: s.static_extensions,
+        capture_limit: Some(s.capture_limit),
+        paused: s.paused,
+    }
+}
+
+pub fn proxy_logging_to_pb(v: oxytalon_core::logging::LoggingView) -> pb::ProxyLogging {
+    pb::ProxyLogging {
+        settings: Some(proxy_logging_settings_to_pb(v.settings)),
+        is_default: v.is_default,
+        defaults: Some(proxy_logging_settings_to_pb(Default::default())),
+        not_recorded_paused: v.not_recorded.paused,
+        not_recorded_refused: v.not_recorded.refused,
+        not_recorded_static: v.not_recorded.static_assets,
     }
 }
 
