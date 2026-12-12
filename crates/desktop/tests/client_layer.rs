@@ -1993,6 +1993,7 @@ fn smuggler_through_the_client_layer() {
     });
     assert!(techs.iter().any(|t| t.id == "cl.te"), "{techs:?}");
     assert!(techs.iter().any(|t| t.id == "te.cl"), "{techs:?}");
+    assert!(techs.iter().any(|t| t.id == "h2.cl"), "{techs:?}");
     assert!(techs.iter().all(|t| t.cwe == 444), "{techs:?}");
 
     // Preview a raw scan: state "preview", id 0, nothing sent.

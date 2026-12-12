@@ -177,6 +177,132 @@ async fn serve_pair(mut c: TcpStream, be_fr: Fr, seen: Seen) {
     }
 }
 
+// ---- HTTP/2-downgrade lab (cleartext h2c, so the test needs no TLS) ----
+
+fn h2_frame(typ: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+    let len = payload.len();
+    let mut out = vec![(len >> 16) as u8, (len >> 8) as u8, len as u8, typ, flags];
+    out.extend_from_slice(&(stream & 0x7fff_ffff).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Take one frame off the front of `buf` as `(typ, flags, stream, payload)`.
+fn h2_take(buf: &mut Vec<u8>) -> Option<(u8, u8, u32, Vec<u8>)> {
+    if buf.len() < 9 {
+        return None;
+    }
+    let len = ((buf[0] as usize) << 16) | ((buf[1] as usize) << 8) | buf[2] as usize;
+    if buf.len() < 9 + len {
+        return None;
+    }
+    let typ = buf[3];
+    let flags = buf[4];
+    let stream = u32::from_be_bytes([buf[5], buf[6], buf[7], buf[8]]) & 0x7fff_ffff;
+    let payload = buf[9..9 + len].to_vec();
+    buf.drain(..9 + len);
+    Some((typ, flags, stream, payload))
+}
+
+/// An HTTP/2 lab origin speaking cleartext h2c. It recognises the scanner's
+/// plaintext HPACK markers in the raw frames (no HPACK decode needed): a
+/// request carrying `__oxs=timing` hangs (the downgrade desync stalls the
+/// back-end), one carrying `__oxs=attack` poisons the connection, and the next
+/// plain GET on a poisoned connection gets `400` instead of `200`.
+async fn h2_origin(vulnerable: bool) -> (u16, Seen) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen: Seen = Arc::default();
+    let s = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            let seen = s.clone();
+            tokio::spawn(async move {
+                let mut buf: Vec<u8> = Vec::new();
+                let mut got_preface = false;
+                let mut poisoned = false;
+                // Per-stream accumulated raw bytes (HEADERS + DATA payloads).
+                let mut acc: std::collections::HashMap<u32, Vec<u8>> = Default::default();
+                // Our (empty) SETTINGS.
+                let _ = c.write_all(&h2_frame(0x4, 0, 0, &[])).await;
+                let mut chunk = [0u8; 8192];
+                loop {
+                    let n = match c.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&chunk[..n]);
+                    if !got_preface {
+                        if buf.len() < 24 {
+                            continue;
+                        }
+                        buf.drain(..24);
+                        got_preface = true;
+                    }
+                    while let Some((typ, flags, stream, payload)) = h2_take(&mut buf) {
+                        match typ {
+                            0x4 if flags & 0x1 == 0 => {
+                                // Client SETTINGS: ACK it.
+                                let _ = c.write_all(&h2_frame(0x4, 0x1, 0, &[])).await;
+                            }
+                            0x6 if flags & 0x1 == 0 => {
+                                let _ = c.write_all(&h2_frame(0x6, 0x1, 0, &payload)).await;
+                            }
+                            0x1 | 0x9 | 0x0 if stream % 2 == 1 => {
+                                acc.entry(stream).or_default().extend_from_slice(&payload);
+                                if flags & 0x1 != 0 {
+                                    // END_STREAM: the request is complete.
+                                    let blob = acc.remove(&stream).unwrap_or_default();
+                                    seen.lock().unwrap().push(
+                                        String::from_utf8_lossy(&blob[..blob.len().min(60)])
+                                            .into_owned(),
+                                    );
+                                    if vulnerable && contains(&blob, b"__oxs=timing") {
+                                        // Hang: never respond on this stream.
+                                        continue;
+                                    }
+                                    let (status, body): (u8, &[u8]) =
+                                        if vulnerable && contains(&blob, b"__oxs=attack") {
+                                            poisoned = true;
+                                            (0x88, b"OK") // :status 200
+                                        } else if vulnerable && poisoned {
+                                            (0x8c, b"DESYNC") // :status 400
+                                        } else {
+                                            (0x88, b"BASE")
+                                        };
+                                    let _ =
+                                        c.write_all(&h2_frame(0x1, 0x4, stream, &[status])).await;
+                                    let _ = c.write_all(&h2_frame(0x0, 0x1, stream, body)).await;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (port, seen)
+}
+
+fn h2_spec(port: u16) -> SmuggleSpec {
+    let request =
+        format!(":method: GET\r\n:path: /\r\n:authority: 127.0.0.1:{port}\r\n\r\n").into_bytes();
+    SmuggleSpec {
+        targets: ActiveTargetSel::Raw {
+            url: format!("http://127.0.0.1:{port}/"),
+            request,
+            sni: None,
+            http_version: Some(HttpVersion::Http2),
+        },
+        techniques: vec!["h2.cl".into()],
+        rate: 1000.0,
+        timing_timeout_ms: 400,
+        diff_timeout_ms: 2000,
+        ..SmuggleSpec::default()
+    }
+}
+
 fn lab_engine(dir: &Path, port: u16) -> Arc<Engine> {
     drop(Store::create(dir).unwrap());
     let e = Engine::open(
@@ -430,6 +556,44 @@ async fn a_connection_close_during_the_differential_is_not_confirmed() {
     assert!(
         !got.iter().any(|(_, conf)| *conf == Confidence::High),
         "a plain connection close must not confirm a desync: {got:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_http2_downgrade_desync_is_confirmed() {
+    let (port, _seen) = h2_origin(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = lab_engine(dir.path(), port);
+
+    let j = engine.start_smuggle(&me(), h2_spec(port)).unwrap();
+    let done = wait_done(&engine, j.id).await;
+    assert_eq!(done.state, "done", "{done:?}");
+
+    let got = smuggle_findings(&engine);
+    assert!(
+        got.iter().any(|(c, _)| c == "smuggle/h2.cl"),
+        "H2.CL downgrade must be confirmed: {got:?}"
+    );
+
+    // The probes are stored as HTTP/2 flows of the module.
+    let flows = engine
+        .query_flows("component:smuggle", 10_000, None, false)
+        .unwrap();
+    assert!(
+        flows.flows.iter().any(|f| f.http_version == "HTTP/2"),
+        "h2 probes are recorded as HTTP/2 flows"
+    );
+
+    // The safe twin answers uniformly: no desync.
+    let (safe, _s) = h2_origin(false).await;
+    let dir2 = tempfile::tempdir().unwrap();
+    let engine2 = lab_engine(dir2.path(), safe);
+    let j = engine2.start_smuggle(&me(), h2_spec(safe)).unwrap();
+    assert_eq!(wait_done(&engine2, j.id).await.state, "done");
+    assert!(
+        smuggle_findings(&engine2).is_empty(),
+        "the safe h2 twin raised a finding: {:?}",
+        smuggle_findings(&engine2)
     );
 }
 
