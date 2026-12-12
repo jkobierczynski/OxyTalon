@@ -252,6 +252,7 @@ fn same_row(a: &pb::ProxyListener, b: &pb::ProxyListener) -> bool {
         && a.allow_remote == b.allow_remote
         && a.start_with_daemon == b.start_with_daemon
         && a.http1_only == b.http1_only
+        && a.ca_page.unwrap_or(true) == b.ca_page.unwrap_or(true)
 }
 
 /// A new row: a free name and the next port after the table's highest.
@@ -273,6 +274,7 @@ pub(crate) fn new_listener(rows: &[pb::ProxyListener]) -> pb::ProxyListener {
         allow_remote: false,
         start_with_daemon: true,
         http1_only: false,
+        ca_page: Some(true),
         running: String::new(),
     }
 }
@@ -873,10 +875,10 @@ impl App {
         let mut remove = None;
         let mut run: Option<(String, bool)> = None;
         egui::Grid::new("proxy-listeners")
-            .num_columns(7)
+            .num_columns(8)
             .striped(true)
             .show(ui, |ui| {
-                for h in ["Name", "Address", "Remote", "With daemon", "HTTP/1.1 only", "State", ""] {
+                for h in ["Name", "Address", "Remote", "With daemon", "HTTP/1.1 only", "CA page", "State", ""] {
                     ui.label(RichText::new(h).strong());
                 }
                 ui.end_row();
@@ -890,6 +892,14 @@ impl App {
                         .on_hover_text("Start this listener when the daemon starts");
                     ui.checkbox(&mut row.http1_only, "")
                         .on_hover_text("Offer clients only HTTP/1.1 in TLS (no HTTP/2)");
+                    let mut page = row.ca_page.unwrap_or(true);
+                    if ui
+                        .checkbox(&mut page, "")
+                        .on_hover_text("Serve the CA download page (http://oxytalon/) to browsers on this machine")
+                        .changed()
+                    {
+                        row.ca_page = Some(page);
+                    }
                     if row.running.is_empty() {
                         ui.label(RichText::new("stopped").weak());
                     } else {

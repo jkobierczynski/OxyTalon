@@ -5,6 +5,7 @@
 //! `oxytalon-core` owns it and stores what it captures.
 
 pub mod ca;
+pub mod ca_page;
 mod ca_der;
 mod http2;
 pub mod pipeline;

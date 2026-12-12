@@ -2253,6 +2253,9 @@ message ProxyListener {
   bool http1_only = 5;
   // The bound address while it runs, else empty. Ignored when set.
   string running = 6;
+  // Serve the CA download page (http://oxytalon/) to loopback clients.
+  // Unset = on.
+  optional bool ca_page = 7;
 }
 message GetProxyListenersRequest {}
 message SetProxyListenersRequest {

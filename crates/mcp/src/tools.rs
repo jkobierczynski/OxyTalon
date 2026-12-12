@@ -1378,6 +1378,7 @@ async fn proxy_listeners_list(ctx: &Ctx) -> R {
             "allow_remote": l.allow_remote,
             "start_with_daemon": l.start_with_daemon,
             "http1_only": l.http1_only,
+            "ca_page": l.ca_page.unwrap_or(true),
             "running": opt(&l.running),
         })).collect::<Vec<_>>(),
         "adhoc_listen": opt(&r.adhoc_listen),

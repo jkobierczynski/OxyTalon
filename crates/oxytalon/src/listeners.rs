@@ -28,6 +28,9 @@ pub(crate) enum ListenersCmd {
         /// Offer clients only HTTP/1.1 in TLS (no HTTP/2).
         #[arg(long)]
         http1_only: bool,
+        /// Do not serve the CA download page (http://oxytalon/) on it.
+        #[arg(long)]
+        no_ca_page: bool,
         /// Start it now as well.
         #[arg(long)]
         start: bool,
@@ -43,6 +46,9 @@ pub(crate) enum ListenersCmd {
         autostart: Option<bool>,
         #[arg(long, value_parser = on_off)]
         http1_only: Option<bool>,
+        /// Serve the CA download page to loopback clients.
+        #[arg(long, value_parser = on_off)]
+        ca_page: Option<bool>,
         /// Rename it.
         #[arg(long)]
         rename: Option<String>,
@@ -87,6 +93,7 @@ pub(crate) async fn listeners(
             allow_remote,
             no_autostart,
             http1_only,
+            no_ca_page,
             start,
         } => {
             rows.push(pb::ProxyListener {
@@ -95,6 +102,7 @@ pub(crate) async fn listeners(
                 allow_remote,
                 start_with_daemon: !no_autostart,
                 http1_only,
+                ca_page: Some(!no_ca_page),
                 running: String::new(),
             });
             let r = set(c, rows).await?;
@@ -113,6 +121,7 @@ pub(crate) async fn listeners(
             allow_remote,
             autostart,
             http1_only,
+            ca_page,
             rename,
         } => {
             let i = find(&rows, &name)?;
@@ -128,6 +137,9 @@ pub(crate) async fn listeners(
             }
             if let Some(v) = http1_only {
                 r.http1_only = v;
+            }
+            if let Some(v) = ca_page {
+                r.ca_page = Some(v);
             }
             if let Some(v) = rename {
                 r.name = v;
@@ -180,6 +192,9 @@ fn text(r: &pb::ProxyListeners) -> String {
             }
             if l.http1_only {
                 flags.push("http/1.1 only");
+            }
+            if l.ca_page == Some(false) {
+                flags.push("no CA page");
             }
             let state = if l.running.is_empty() {
                 "stopped".to_string()

@@ -3281,6 +3281,7 @@ pub fn proxy_listener_from_pb(
         allow_remote: l.allow_remote,
         start_with_daemon: l.start_with_daemon,
         http1_only: l.http1_only,
+        ca_page: l.ca_page.unwrap_or(true),
     })
 }
 
@@ -3295,6 +3296,7 @@ pub fn proxy_listeners_to_pb(l: oxytalon_core::listeners::Listeners) -> pb::Prox
                 allow_remote: v.spec.allow_remote,
                 start_with_daemon: v.spec.start_with_daemon,
                 http1_only: v.spec.http1_only,
+                ca_page: Some(v.spec.ca_page),
                 running: v.running.map(|a| a.to_string()).unwrap_or_default(),
             })
             .collect(),

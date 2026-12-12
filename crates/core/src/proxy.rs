@@ -215,7 +215,13 @@ impl Engine {
                 format!("the proxy is already listening on {addr}"),
             ));
         }
-        self.listen_on(actor, None, listen, allow_remote, false)
+        self.listen_on(
+            actor,
+            None,
+            listen,
+            allow_remote,
+            crate::listeners::ListenerOptions::default(),
+        )
             .await
     }
 
@@ -226,7 +232,7 @@ impl Engine {
         name: Option<&str>,
         listen: SocketAddr,
         allow_remote: bool,
-        http1_only: bool,
+        opts: crate::listeners::ListenerOptions,
     ) -> Result<SocketAddr, Error> {
         if !listen.ip().is_loopback() && !allow_remote {
             return Err(Error::new(
@@ -241,7 +247,8 @@ impl Engine {
             self.connector.clone(),
             Arc::new(Sink(Arc::downgrade(self))),
             ProxyConfig {
-                http1_only,
+                http1_only: opts.http1_only,
+                ca_page: opts.ca_page,
                 ..ProxyConfig::default()
             },
             self.stages(),
@@ -281,7 +288,8 @@ impl Engine {
             serde_json::json!({ "listen": addr.to_string(), "allow_remote": allow_remote });
         if let Some(n) = name {
             args["name"] = n.into();
-            args["http1_only"] = http1_only.into();
+            args["http1_only"] = opts.http1_only.into();
+            args["ca_page"] = opts.ca_page.into();
         }
         self.store()
             .append_audit(actor, "proxy.start", &args, "ok")?;
