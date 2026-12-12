@@ -905,20 +905,13 @@ impl App {
                 self.icpt_responses = c.responses;
                 self.icpt_websockets = c.websockets;
             }
-            K::ProxyStarted(p) => {
-                self.proxy = Some(pb::ProxyStatusReply {
-                    running: true,
-                    listen: p.listen,
-                });
+            // Several listeners can run: ask for the whole picture.
+            K::ProxyStarted(_) | K::ProxyStopped(_) => {
+                self.backend.proxy_status();
                 self.backend.status();
+                self.proxy_listeners_changed();
             }
-            K::ProxyStopped(_) => {
-                self.proxy = Some(pb::ProxyStatusReply {
-                    running: false,
-                    listen: String::new(),
-                });
-                self.backend.status();
-            }
+            K::ProxyListenersChanged(_) => self.proxy_listeners_changed(),
             K::EngagementOpened(_) | K::WorkingScopeChanged(_) | K::SystemScopeChanged(_) => {
                 self.backend.status();
                 self.scope_changed();
@@ -1210,7 +1203,9 @@ impl App {
             | Reply::WorkingScopeSet(_)
             | Reply::EngagementOpened(_)) => self.scope_reply(r),
             r @ (Reply::SiteMap(..) | Reply::TemplateScan(_)) => self.sitemap_reply(r),
-            r @ (Reply::InterceptRules(_) | Reply::CaInfo(..)) => self.proxy_settings_reply(r),
+            r @ (Reply::InterceptRules(_) | Reply::CaInfo(..) | Reply::ProxyListeners(_)) => {
+                self.proxy_settings_reply(r)
+            }
             r @ (Reply::HighlightRules(_)
             | Reply::HighlightTest(_)
             | Reply::Extracts(..)
@@ -1979,7 +1974,7 @@ impl App {
         ui.separator();
         match &self.proxy {
             Some(p) if p.running => {
-                ui.label(RichText::new(format!("proxy {}", p.listen)).color(GREEN));
+                ui.label(RichText::new(format!("proxy {}", listening(p))).color(GREEN));
             }
             Some(_) => {
                 ui.label(RichText::new("proxy stopped").weak());
@@ -2239,7 +2234,7 @@ impl App {
             ui.horizontal(|ui| {
                 let running = self.proxy.as_ref().is_some_and(|p| p.running);
                 if running {
-                    ui.label(RichText::new(format!("● listening on {}", self.proxy.as_ref().map(|p| p.listen.as_str()).unwrap_or(""))).color(GREEN));
+                    ui.label(RichText::new(format!("● listening on {}", self.proxy.as_ref().map(listening).unwrap_or_default())).color(GREEN));
                     if ui.button("Stop proxy").clicked() {
                         self.backend.stop_proxy();
                     }
@@ -4861,6 +4856,15 @@ impl App {
 }
 
 /// A host for a URL: IPv6 literals in brackets.
+/// Every running listener's address (older daemons send only `listen`).
+fn listening(p: &pb::ProxyStatusReply) -> String {
+    if p.listening.is_empty() {
+        p.listen.clone()
+    } else {
+        p.listening.join(", ")
+    }
+}
+
 fn url_host(host: &str) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]")

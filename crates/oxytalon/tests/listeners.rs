@@ -1,0 +1,145 @@
+//! `oxytalon proxy listeners` against a live daemon: a saved listener
+//! starts with the daemon; add, edit, start, stop and remove rows.
+
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use oxytalon_core::{Engine, SystemScopeSource};
+use oxytalon_model::scope::SystemScope;
+
+/// Run the CLI with stdout in a file, not a pipe (see cli.rs).
+fn oxy(project: &Path, args: &[&str]) -> (i32, serde_json::Value) {
+    let out_path = project.join(format!("out-{}.txt", std::process::id()));
+    let stdout = std::fs::File::create(&out_path).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+        .arg("--project")
+        .arg(project)
+        .arg("--no-start")
+        .args(args)
+        .env("OXYTALON_LOG", "warn")
+        .stdout(stdout)
+        .status()
+        .expect("run oxytalon");
+    let text = std::fs::read_to_string(&out_path).unwrap();
+    let json = serde_json::from_str(text.lines().last().unwrap_or("null"))
+        .unwrap_or_else(|e| panic!("{args:?}: not JSON ({e}): {text}"));
+    (status.code().unwrap_or(-1), json)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proxy_listeners_from_the_cli() {
+    // Short: Unix socket paths are limited to about 100 bytes.
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    // A saved row marked to start with the daemon: serving starts it.
+    let me = oxytalon_model::Origin::User("tester".into());
+    engine
+        .set_proxy_listeners(
+            &me,
+            vec![oxytalon_core::listeners::ListenerSpec {
+                name: "boot".into(),
+                listen: "127.0.0.1:0".parse().unwrap(),
+                allow_remote: false,
+                start_with_daemon: true,
+                http1_only: false,
+            }],
+        )
+        .await
+        .unwrap();
+    let _server = tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+    for _ in 0..100 {
+        if oxytalon_api::connect(&p).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let run = |args: &[&str]| {
+        let p = p.clone();
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                oxy(&p, &args)
+            })
+            .await
+            .unwrap()
+        }
+    };
+
+    let (code, out) = run(&["proxy", "listeners", "list"]).await;
+    assert_eq!(code, 0, "{out}");
+    let boot = &out["data"]["listeners"][0];
+    assert_eq!(boot["name"], "boot", "{out}");
+    assert!(
+        !boot["running"].as_str().unwrap().is_empty(),
+        "started with the daemon: {out}"
+    );
+
+    let (code, out) = run(&[
+        "proxy",
+        "listeners",
+        "add",
+        "h1",
+        "--listen",
+        "127.0.0.1:0",
+        "--http1-only",
+        "--no-autostart",
+        "--start",
+    ])
+    .await;
+    assert_eq!(code, 0, "{out}");
+    let h1 = &out["data"]["listeners"][1];
+    assert_eq!(h1["http1_only"], true, "{out}");
+    assert_eq!(h1["start_with_daemon"], false, "{out}");
+    assert!(!h1["running"].as_str().unwrap().is_empty(), "{out}");
+
+    let (code, out) = run(&["proxy", "status"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out["data"]["listening"].as_array().unwrap().len(),
+        2,
+        "{out}"
+    );
+
+    let (code, out) = run(&["proxy", "listeners", "edit", "h1", "--http1-only", "off"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["listeners"][1]["http1_only"], false, "{out}");
+    let (code, out) = run(&["proxy", "listeners", "stop", "h1"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["listeners"][1]["running"], "", "{out}");
+    let (code, _) = run(&["proxy", "listeners", "stop", "h1"]).await;
+    assert_ne!(code, 0, "stopping a stopped listener is refused");
+
+    let (code, out) = run(&["proxy", "listeners", "add", "lan", "--listen", "0.0.0.0:0"]).await;
+    assert_ne!(
+        code, 0,
+        "a non-loopback address needs --allow-remote: {out}"
+    );
+
+    let (code, out) = run(&["proxy", "listeners", "rm", "boot"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out["data"]["listeners"].as_array().unwrap().len(),
+        1,
+        "{out}"
+    );
+    let (code, out) = run(&["proxy", "status"]).await;
+    assert_eq!(
+        out["data"]["running"], false,
+        "the removed listener stopped: {out}"
+    );
+    assert_eq!(code, 0);
+}

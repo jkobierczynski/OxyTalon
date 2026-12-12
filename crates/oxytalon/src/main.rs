@@ -31,6 +31,7 @@ mod highlight;
 mod import;
 mod intercept_rules;
 mod js;
+mod listeners;
 mod logger;
 mod mine;
 mod modules;
@@ -1008,6 +1009,9 @@ enum ProxyCmd {
         #[arg(long)]
         listen: Option<std::net::SocketAddr>,
     },
+    /// The saved listener table: several listeners, started with the daemon.
+    #[command(subcommand)]
+    Listeners(listeners::ListenersCmd),
 }
 
 #[derive(Subcommand)]
@@ -1663,6 +1667,9 @@ waiting for the browser to exit..."
                 },
             );
         }
+        Command::Proxy(ProxyCmd::Listeners(cmd)) => {
+            listeners::listeners(cmd, &mut client().await?, out).await?
+        }
         Command::Proxy(ProxyCmd::Stop) => {
             let r = client()
                 .await?
@@ -1680,7 +1687,9 @@ waiting for the browser to exit..."
                 .map_err(st)?
                 .into_inner();
             out.ok(&r, || {
-                if r.running {
+                if r.running && r.listening.len() > 1 {
+                    format!("proxy listening on {}", r.listening.join(", "))
+                } else if r.running {
                     format!("proxy listening on {}", r.listen)
                 } else {
                     "proxy not running".into()

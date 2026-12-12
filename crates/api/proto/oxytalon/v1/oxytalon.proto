@@ -66,6 +66,14 @@ service OxyTalon {
   rpc StartProxy(StartProxyRequest) returns (ProxyStatusReply);
   rpc StopProxy(StopProxyRequest) returns (ProxyStatusReply);
   rpc ProxyStatus(ProxyStatusRequest) returns (ProxyStatusReply);
+  // The saved listener table (setting proxy.listeners) and what runs.
+  rpc GetProxyListeners(GetProxyListenersRequest) returns (ProxyListeners);
+  // Replace the table. Running listeners follow it: a removed row stops,
+  // a changed row restarts. Person-only, audited proxy.listeners.set.
+  rpc SetProxyListeners(SetProxyListenersRequest) returns (ProxyListeners);
+  // Start or stop one saved listener by name. Person-only.
+  rpc StartProxyListener(ProxyListenerName) returns (ProxyListeners);
+  rpc StopProxyListener(ProxyListenerName) returns (ProxyListeners);
   // The project's network settings: how targets are reached (hostname
   // resolution overrides, ...). None of them widens scope: every address
   // is still checked. Setting them is person-only and audited.
@@ -2081,11 +2089,14 @@ message Event {
     HighlightRulesChanged highlight_rules_changed = 58;
     InterceptRulesChanged intercept_rules_changed = 59;
     CaChanged ca_changed = 60;
+    ProxyListenersChanged proxy_listeners_changed = 61;
   }
 }
 // The project CA was imported or regenerated: call GetCaInfo again, and
 // relaunch managed browsers (the leaf key changed).
 message CaChanged {}
+// The proxy listener table changed: call GetProxyListeners again.
+message ProxyListenersChanged {}
 // The interception rules changed: call GetInterceptRules again.
 message InterceptRulesChanged {}
 // The Highlighter's rules changed: call GetHighlightRules again.
@@ -2207,7 +2218,35 @@ message SetTlsPassthroughRequest {
 message ProxyStatusRequest {}
 message ProxyStatusReply {
   bool running = 1;
+  // The first listener (the one browsers are pointed at).
   string listen = 2;
+  // Every running listener's address.
+  repeated string listening = 3;
+}
+message ProxyListener {
+  // [a-z0-9-], 1 to 32 characters, unique.
+  string name = 1;
+  // ip:port; port 0 picks a free one.
+  string listen = 2;
+  // Required for an address that is not loopback.
+  bool allow_remote = 3;
+  bool start_with_daemon = 4;
+  // Offer clients only HTTP/1.1 in TLS (no HTTP/2).
+  bool http1_only = 5;
+  // The bound address while it runs, else empty. Ignored when set.
+  string running = 6;
+}
+message GetProxyListenersRequest {}
+message SetProxyListenersRequest {
+  repeated ProxyListener listeners = 1;
+}
+message ProxyListenerName {
+  string name = 1;
+}
+message ProxyListeners {
+  repeated ProxyListener listeners = 1;
+  // The unnamed listener StartProxy started, while it runs.
+  string adhoc_listen = 2;
 }
 message CaCertificateRequest {}
 message CaCertificateReply {

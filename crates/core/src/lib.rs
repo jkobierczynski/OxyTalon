@@ -34,6 +34,7 @@ pub mod intercept_rules;
 pub mod jobs;
 pub mod jsmap_fetch;
 pub mod jsminer;
+pub mod listeners;
 mod lockwatch;
 pub mod logger;
 pub mod mine;
@@ -220,6 +221,8 @@ pub enum EventKind {
     InterceptRulesChanged,
     /// The project CA was imported or regenerated.
     CaChanged,
+    /// The saved proxy listener table changed.
+    ProxyListenersChanged,
     /// A passive check was enabled or disabled.
     CheckChanged {
         id: String,
@@ -407,7 +410,9 @@ pub struct Engine {
     started_ms: i64,
     project: PathBuf,
     ca: Mutex<Option<Arc<oxytalon_proxy::CaHandle>>>,
-    proxy: Mutex<Option<proxy::Running>>,
+    /// Running proxy listeners: the one `start_proxy` starts (no name) and
+    /// saved ones from the listener table (see [`listeners`]).
+    proxy: Mutex<Vec<proxy::Running>>,
     /// The OAST backend, started on first use (see [`oast`]).
     oast: Mutex<Option<oast::OastSession>>,
     /// Serializes starting the OAST backend.
@@ -597,7 +602,7 @@ impl Engine {
             started_ms: now_ms(),
             project: project.to_path_buf(),
             ca: Mutex::new(None),
-            proxy: Mutex::new(None),
+            proxy: Mutex::new(Vec::new()),
             oast: Mutex::new(None),
             oast_start: tokio::sync::Mutex::new(()),
             oast_generation: AtomicU64::new(0),

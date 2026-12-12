@@ -739,6 +739,8 @@ pub enum Reply {
     /// The project CA (read; `true` when it was just imported or
     /// regenerated, so managed browsers need a relaunch).
     CaInfo(Box<pb::CaInfo>, bool),
+    /// The proxy listener table and what runs.
+    ProxyListeners(pb::ProxyListeners),
     /// The Highlighter's rules (read or just saved).
     HighlightRules(Box<pb::HighlightRulesReply>),
     /// What rules found in one flow, without saving them.
@@ -1084,6 +1086,46 @@ impl Backend {
             Ok(Reply::Proxy(
                 c.stop_proxy(pb::StopProxyRequest {}).await?.into_inner(),
             ))
+        });
+    }
+
+    /// The saved proxy listeners and what runs.
+    pub fn proxy_listeners(&self) {
+        self.call("GetProxyListeners", |mut c| async move {
+            Ok(Reply::ProxyListeners(
+                c.get_proxy_listeners(pb::GetProxyListenersRequest {})
+                    .await?
+                    .into_inner(),
+            ))
+        });
+    }
+
+    /// Replace the listener table; running listeners follow it.
+    pub fn set_proxy_listeners(&self, listeners: Vec<pb::ProxyListener>) {
+        self.call("SetProxyListeners", |mut c| async move {
+            Ok(Reply::ProxyListeners(
+                c.set_proxy_listeners(pb::SetProxyListenersRequest { listeners })
+                    .await?
+                    .into_inner(),
+            ))
+        });
+    }
+
+    /// Start (`true`) or stop one saved listener.
+    pub fn run_proxy_listener(&self, name: String, start: bool) {
+        let what = if start {
+            "StartProxyListener"
+        } else {
+            "StopProxyListener"
+        };
+        self.call(what, move |mut c| async move {
+            let req = pb::ProxyListenerName { name };
+            let r = if start {
+                c.start_proxy_listener(req).await?
+            } else {
+                c.stop_proxy_listener(req).await?
+            };
+            Ok(Reply::ProxyListeners(r.into_inner()))
         });
     }
 

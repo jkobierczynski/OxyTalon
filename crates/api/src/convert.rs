@@ -236,6 +236,9 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             Kind::InterceptRulesChanged(pb::InterceptRulesChanged {})
         }
         EventKind::CaChanged => Kind::CaChanged(pb::CaChanged {}),
+        EventKind::ProxyListenersChanged => {
+            Kind::ProxyListenersChanged(pb::ProxyListenersChanged {})
+        }
         EventKind::CheckChanged { id, enabled } => {
             Kind::CheckChanged(pb::CheckChanged { id, enabled })
         }
@@ -3178,6 +3181,42 @@ pub fn ca_info_to_pb(i: oxytalon_core::proxy::CaInfo) -> pb::CaInfo {
         not_after: i.not_after,
         imported: i.imported,
         leaf_spki_sha256: i.leaf_spki_sha256.to_vec(),
+    }
+}
+
+pub fn proxy_listener_from_pb(
+    l: pb::ProxyListener,
+) -> Result<oxytalon_core::listeners::ListenerSpec, Error> {
+    let listen = l.listen.parse().map_err(|_| {
+        Error::invalid(format!(
+            "listener {}: invalid listen address {:?}; use ip:port",
+            l.name, l.listen
+        ))
+    })?;
+    Ok(oxytalon_core::listeners::ListenerSpec {
+        name: l.name,
+        listen,
+        allow_remote: l.allow_remote,
+        start_with_daemon: l.start_with_daemon,
+        http1_only: l.http1_only,
+    })
+}
+
+pub fn proxy_listeners_to_pb(l: oxytalon_core::listeners::Listeners) -> pb::ProxyListeners {
+    pb::ProxyListeners {
+        listeners: l
+            .listeners
+            .into_iter()
+            .map(|v| pb::ProxyListener {
+                name: v.spec.name,
+                listen: v.spec.listen.to_string(),
+                allow_remote: v.spec.allow_remote,
+                start_with_daemon: v.spec.start_with_daemon,
+                http1_only: v.spec.http1_only,
+                running: v.running.map(|a| a.to_string()).unwrap_or_default(),
+            })
+            .collect(),
+        adhoc_listen: l.adhoc.map(|a| a.to_string()).unwrap_or_default(),
     }
 }
 

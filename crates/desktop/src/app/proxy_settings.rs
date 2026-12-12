@@ -1,8 +1,9 @@
 //! The Proxy view's **Settings** tab: one screen for the proxy's settings,
 //! next to Intercept and the two match-and-replace tables. It starts with
 //! the interception rules (which requests and responses intercept holds,
-//! and whether intercept comes back on at start); later sections (listeners,
-//! CA, history logging, TLS pass-through) are added here too.
+//! and whether intercept comes back on at start), then the proxy listeners
+//! and the CA; later sections (history logging, TLS pass-through) are added
+//! here too.
 //!
 //! The tables are edited as a draft and saved whole with
 //! `SetInterceptRules`; the daemon checks them (fields per table, regexes).
@@ -108,6 +109,80 @@ pub(crate) struct ProxySettingsUi {
     defaults: pb::InterceptRules,
     is_default: bool,
     ca: CaUi,
+    listeners: ListenersUi,
+}
+
+/// The listener table: saved and being edited, saved whole with
+/// `SetProxyListeners`.
+#[derive(Default)]
+pub(crate) struct ListenersUi {
+    saved: Vec<pb::ProxyListener>,
+    draft: Vec<pb::ProxyListener>,
+    /// The unnamed listener `Start proxy` started, while it runs.
+    adhoc: String,
+}
+
+impl ListenersUi {
+    fn dirty(&self) -> bool {
+        // `running` is the daemon's, not an edit.
+        self.draft.len() != self.saved.len()
+            || self
+                .draft
+                .iter()
+                .zip(&self.saved)
+                .any(|(a, b)| !same_row(a, b))
+    }
+
+    /// Take the daemon's table, keeping edits in progress.
+    fn take(&mut self, l: pb::ProxyListeners) {
+        let editing = self.dirty();
+        self.adhoc = l.adhoc_listen;
+        if !editing {
+            self.draft = l.listeners.clone();
+        } else {
+            // Keep the edits; refresh what runs.
+            for d in &mut self.draft {
+                d.running = l
+                    .listeners
+                    .iter()
+                    .find(|r| r.name == d.name)
+                    .map(|r| r.running.clone())
+                    .unwrap_or_default();
+            }
+        }
+        self.saved = l.listeners;
+    }
+}
+
+fn same_row(a: &pb::ProxyListener, b: &pb::ProxyListener) -> bool {
+    a.name == b.name
+        && a.listen == b.listen
+        && a.allow_remote == b.allow_remote
+        && a.start_with_daemon == b.start_with_daemon
+        && a.http1_only == b.http1_only
+}
+
+/// A new row: a free name and the next port after the table's highest.
+pub(crate) fn new_listener(rows: &[pb::ProxyListener]) -> pb::ProxyListener {
+    let name = (1..)
+        .map(|i| format!("listener-{i}"))
+        .find(|n| rows.iter().all(|r| &r.name != n))
+        .unwrap_or_default();
+    let port = rows
+        .iter()
+        .filter_map(|r| r.listen.parse::<std::net::SocketAddr>().ok())
+        .map(|a| a.port())
+        .filter(|p| *p != 0)
+        .max()
+        .map_or(8080, |p| p.saturating_add(1));
+    pb::ProxyListener {
+        name,
+        listen: format!("127.0.0.1:{port}"),
+        allow_remote: false,
+        start_with_daemon: true,
+        http1_only: false,
+        running: String::new(),
+    }
 }
 
 /// The CA section: what the CA is, and the paths typed for export and import.
@@ -251,6 +326,10 @@ fn table_ui(ui: &mut egui::Ui, id: &str, rows: &mut Vec<pb::InterceptRule>, resp
 
 impl App {
     pub(super) fn proxy_settings_reply(&mut self, r: Reply) {
+        if let Reply::ProxyListeners(l) = r {
+            self.proxy_settings.listeners.take(l);
+            return;
+        }
         if let Reply::CaInfo(i, changed) = r {
             let ca = &mut self.proxy_settings.ca;
             ca.info = Some(*i);
@@ -280,6 +359,13 @@ impl App {
         }
     }
 
+    /// The listener table changed or a listener started or stopped.
+    pub(super) fn proxy_listeners_changed(&mut self) {
+        if self.proxy_settings.loaded {
+            self.backend.proxy_listeners();
+        }
+    }
+
     /// The CA was imported or regenerated (here or by another client).
     pub(super) fn ca_changed(&mut self) {
         self.proxy_settings.ca.relaunch = true;
@@ -293,6 +379,7 @@ impl App {
             self.proxy_settings.loaded = true;
             self.backend.intercept_rules();
             self.backend.ca_info();
+            self.backend.proxy_listeners();
         }
         let dirty = self.proxy_settings.dirty();
         ui.horizontal(|ui| {
@@ -384,8 +471,101 @@ impl App {
                      whole body of a request that declares none.",
                 );
                 ui.add_space(crate::panes::z(14.0));
+                self.listeners_section(ui);
+                ui.add_space(crate::panes::z(14.0));
                 self.ca_section(ui);
             });
+    }
+
+    fn listeners_section(&mut self, ui: &mut egui::Ui) {
+        let l = &mut self.proxy_settings.listeners;
+        ui.heading("Proxy listeners");
+        ui.label(
+            RichText::new(
+                "Saved listeners, on the daemon's machine. Those marked to start with the daemon \
+                 start when it does. An address that is not loopback needs Remote. HTTP/1.1 only \
+                 stops offering clients HTTP/2. Saving restarts a running listener whose row \
+                 changed and stops one whose row is removed.",
+            )
+            .weak(),
+        );
+        if !l.adhoc.is_empty() {
+            ui.label(
+                RichText::new(format!(
+                    "Also running: the listener started from the Project view, on {}",
+                    l.adhoc
+                ))
+                .weak(),
+            );
+        }
+        let mut remove = None;
+        let mut run: Option<(String, bool)> = None;
+        egui::Grid::new("proxy-listeners")
+            .num_columns(7)
+            .striped(true)
+            .show(ui, |ui| {
+                for h in ["Name", "Address", "Remote", "With daemon", "HTTP/1.1 only", "State", ""] {
+                    ui.label(RichText::new(h).strong());
+                }
+                ui.end_row();
+                for (i, row) in l.draft.iter_mut().enumerate() {
+                    let saved = l.saved.iter().find(|s| s.name == row.name);
+                    ui.add(egui::TextEdit::singleline(&mut row.name).desired_width(crate::panes::z(120.0)));
+                    ui.add(egui::TextEdit::singleline(&mut row.listen).desired_width(crate::panes::z(170.0)));
+                    ui.checkbox(&mut row.allow_remote, "")
+                        .on_hover_text("Accept clients from other machines (needed for an address that is not loopback)");
+                    ui.checkbox(&mut row.start_with_daemon, "")
+                        .on_hover_text("Start this listener when the daemon starts");
+                    ui.checkbox(&mut row.http1_only, "")
+                        .on_hover_text("Offer clients only HTTP/1.1 in TLS (no HTTP/2)");
+                    if row.running.is_empty() {
+                        ui.label(RichText::new("stopped").weak());
+                    } else {
+                        ui.label(RichText::new(format!("● {}", row.running)).color(super::GREEN));
+                    }
+                    ui.horizontal(|ui| {
+                        // Start and stop act on the saved row.
+                        if let Some(s) = saved {
+                            if s.running.is_empty() {
+                                if ui.button("Start").clicked() {
+                                    run = Some((s.name.clone(), true));
+                                }
+                            } else if ui.button("Stop").clicked() {
+                                run = Some((s.name.clone(), false));
+                            }
+                        }
+                        if ui.button("✕").on_hover_text("Remove (Save to keep)").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        if let Some(i) = remove {
+            l.draft.remove(i);
+        }
+        if let Some((name, start)) = run {
+            self.backend.run_proxy_listener(name, start);
+        }
+        let dirty = l.dirty();
+        ui.horizontal(|ui| {
+            if ui.button("Add listener").clicked() {
+                let row = new_listener(&l.draft);
+                l.draft.push(row);
+            }
+            if ui
+                .add_enabled(dirty, egui::Button::new("Save listeners"))
+                .clicked()
+            {
+                self.backend.set_proxy_listeners(l.draft.clone());
+            }
+            if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+                l.draft = l.saved.clone();
+            }
+            if dirty {
+                ui.label(RichText::new("unsaved changes").color(super::AMBER));
+            }
+        });
     }
 
     fn ca_section(&mut self, ui: &mut egui::Ui) {
@@ -540,6 +720,42 @@ mod tests {
             negate,
             condition: cond.into(),
         }
+    }
+
+    #[test]
+    fn new_listeners_get_a_free_name_and_the_next_port() {
+        let first = new_listener(&[]);
+        assert_eq!(
+            (first.name.as_str(), first.listen.as_str()),
+            ("listener-1", "127.0.0.1:8080")
+        );
+        assert!(first.start_with_daemon && !first.allow_remote && !first.http1_only);
+        let second = new_listener(std::slice::from_ref(&first));
+        assert_eq!(
+            (second.name.as_str(), second.listen.as_str()),
+            ("listener-2", "127.0.0.1:8081")
+        );
+    }
+
+    #[test]
+    fn listener_edits_survive_a_refresh_of_what_runs() {
+        let mut l = ListenersUi::default();
+        let row = new_listener(&[]);
+        l.take(pb::ProxyListeners {
+            listeners: vec![row.clone()],
+            adhoc_listen: String::new(),
+        });
+        assert!(!l.dirty());
+        l.draft[0].http1_only = true;
+        assert!(l.dirty());
+        let mut running = row.clone();
+        running.running = "127.0.0.1:8080".into();
+        l.take(pb::ProxyListeners {
+            listeners: vec![running],
+            adhoc_listen: String::new(),
+        });
+        assert!(l.dirty() && l.draft[0].http1_only);
+        assert_eq!(l.draft[0].running, "127.0.0.1:8080");
     }
 
     #[test]
