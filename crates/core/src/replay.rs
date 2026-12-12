@@ -69,6 +69,9 @@ pub struct ReplaySendOptions {
     /// Request options for this send only; `None` uses the session's.
     /// `update_content_length` above turns that option on either way.
     pub settings: Option<ReplaySettings>,
+    /// Expand transform tags (`<@base64>..</@base64>`) in the request before
+    /// it is sent; the flow keeps the tagged request as `original_request`.
+    pub transform: bool,
 }
 
 /// The outcome of a send that reached the wire (or failed on it).
@@ -426,8 +429,32 @@ impl Engine {
             }
             send_opts.timeout = t;
         }
+        let mut session = session;
+        let transformed = if opts.transform {
+            match self.transform_request(&session.request) {
+                Ok(t) => t,
+                Err(e) => {
+                    let _ = self.store().append_audit(
+                        actor,
+                        "replay.send",
+                        &serde_json::json!({
+                            "session_id": session.id,
+                            "name": session.name,
+                            "error": e.message,
+                        }),
+                        e.code.as_str(),
+                    );
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(t) = &transformed {
+            session.request = t.sent.clone();
+        }
         let target = target_of(&session.target);
-        let (sent, links) = match &opts.session {
+        let (mut sent, links) = match &opts.session {
             Some(sel) => {
                 let u = self.session_use(sel)?;
                 let s = match self
@@ -468,9 +495,18 @@ impl Engine {
             .as_ref()
             .map(|(_, l)| l.iter().map(|l| l.flow_id).collect())
             .unwrap_or_default();
-        let extra = links.as_ref().map(
+        if let Some(t) = &transformed {
+            t.mark(&mut sent.flow, send_opts.capture_limit);
+        }
+        let mut extra = links.as_ref().map(
             |(name, _)| serde_json::json!({ "profile": name, "session_flows": session_flows }),
         );
+        if let Some(t) = &transformed {
+            extra
+                .get_or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+                .map(|o| o.insert("transform_tags".into(), t.tags.into()));
+        }
         let mut last = redirect_of(&sent.flow);
         let first = self
             .record_replay_hop(
@@ -772,6 +808,7 @@ mod tests {
         assert!(s.request.ends_with(b"\r\n\r\nhi"));
 
         let opts = || ReplaySendOptions {
+            transform: false,
             update_content_length: false,
             timeout: Some(Duration::from_secs(5)),
             max_bytes: 0,
@@ -957,6 +994,7 @@ mod tests {
             .unwrap();
         assert_eq!(s.settings, None);
         let opts = || ReplaySendOptions {
+            transform: false,
             update_content_length: false,
             timeout: Some(Duration::from_secs(5)),
             max_bytes: 0,

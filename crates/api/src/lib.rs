@@ -1125,6 +1125,7 @@ impl OxyTalon for Service {
         let actor = self.actor(&req);
         let r = req.into_inner();
         let opts = ReplaySendOptions {
+            transform: false,
             update_content_length: r.update_content_length,
             timeout: (r.timeout_ms != 0).then(|| Duration::from_millis(r.timeout_ms.into())),
             max_bytes: r.max_bytes as usize,

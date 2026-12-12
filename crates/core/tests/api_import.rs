@@ -165,6 +165,7 @@ async fn openapi_operations_become_seed_flows_that_replay() {
             &me(),
             &session.name,
             ReplaySendOptions {
+                transform: false,
                 update_content_length: false,
                 timeout: None,
                 max_bytes: 0,

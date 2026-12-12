@@ -232,6 +232,7 @@ fn csrf_profile(e: &Engine, name: &str, login: &str, trigger: Trigger) {
 
 fn opts(session: Option<&str>) -> ReplaySendOptions {
     ReplaySendOptions {
+        transform: false,
         update_content_length: false,
         timeout: Some(Duration::from_secs(5)),
         max_bytes: 0,
@@ -366,6 +367,7 @@ async fn fuzz_job_requests_each_get_a_fresh_token() {
     csrf_profile(&e, "lab", &login, Trigger::Before);
     let payloads: Vec<Vec<u8>> = (0..20).map(|i| format!("u{i}").into_bytes()).collect();
     let spec = FuzzSpec {
+        transform: false,
         source: JobSource::Raw {
             url: format!("http://127.0.0.1:{port}"),
             request: "POST /change-email HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\n\r\nemail=§x§&csrf=OLDTOKEN"
@@ -538,6 +540,7 @@ async fn a_race_with_a_session_shares_one_token() {
     );
     csrf_profile(&e, "lab", &login, Trigger::Before);
     let race = RaceSpec {
+        transform: false,
         source: JobSource::Raw {
             url: format!("http://127.0.0.1:{port}"),
             request: CHANGE.as_bytes().to_vec(),
@@ -639,6 +642,7 @@ async fn agents_see_the_macro_in_one_approval_and_pay_for_it() {
     e.set_agent_policy(&me(), Some(PolicyMode::Auto), Some(29))
         .unwrap();
     let spec = FuzzSpec {
+        transform: false,
         source: JobSource::Session(change.clone()),
         points: PointSpec::Auto(Vec::new()),
         attack: Attack::Sniper,

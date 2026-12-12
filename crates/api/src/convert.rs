@@ -1184,6 +1184,7 @@ pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
         PointSpec::Markers(markers(r.marker_start, r.marker_end))
     };
     Ok(FuzzSpec {
+        transform: false,
         source: job_source_from_pb(r.source)?,
         points,
         attack: if r.attack.is_empty() {
@@ -1227,6 +1228,7 @@ pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
 
 pub fn race_spec_from_pb(r: pb::StartRaceRequest) -> Result<RaceSpec, Error> {
     Ok(RaceSpec {
+        transform: false,
         source: job_source_from_pb(r.source)?,
         count: r.count,
         markers: markers(r.marker_start, r.marker_end),

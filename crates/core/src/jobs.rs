@@ -211,6 +211,10 @@ pub struct FuzzSpec {
     /// is what goes in. It must not send. A run that fails or sets no
     /// output means that request is not sent (its result says why).
     pub payload_workflow: Option<PayloadWorkflow>,
+    /// Expand transform tags (`<@base64>..</@base64>`) in every request after
+    /// its payloads are placed; the flow keeps the tagged request as
+    /// `original_request`. HTTP only.
+    pub transform: bool,
 }
 
 /// A workflow as a fuzzer payload processor.
@@ -248,6 +252,9 @@ pub struct RaceSpec {
     /// Prepare the requests with this session profile: the macros due run
     /// once before the race and every copy gets the same values.
     pub session: Option<SessionSel>,
+    /// Expand transform tags in each copy before the race (every copy is
+    /// expanded on its own, so random tags differ between copies).
+    pub transform: bool,
 }
 
 /// A fuzz spec resolved against the project: what the job will send.
@@ -388,6 +395,7 @@ impl PreparedFuzz {
             "limits": spec.limits,
             "grep": spec.grep,
             "update_content_length": spec.update_content_length,
+            "transform": spec.transform,
             "session": spec.session.as_ref().map(|s| &s.profile),
             "markers": [String::from_utf8_lossy(&self.markers.start), String::from_utf8_lossy(&self.markers.end)],
             "websocket": self.ws.as_ref().map(|w| serde_json::json!({
@@ -530,6 +538,14 @@ impl Engine {
     /// Check a fuzz spec and work out what it will send, without sending.
     pub fn prepare_fuzz(&self, spec: &FuzzSpec) -> Result<PreparedFuzz, Error> {
         spec.limits.validate()?;
+        if spec.transform {
+            self.require_module(crate::transform::MODULE)?;
+            if spec.ws.is_some() {
+                return Err(Error::invalid(
+                    "transform tags apply to HTTP requests, not WebSocket messages",
+                ));
+            }
+        }
         if spec.grep.len() > MAX_GREPS {
             return Err(Error::invalid(format!("at most {MAX_GREPS} grep rules")));
         }
@@ -714,6 +730,23 @@ impl Engine {
                 }
                 vec![template.base(); n]
             }
+        };
+        let requests = if spec.transform {
+            self.require_module(crate::transform::MODULE)?;
+            requests
+                .into_iter()
+                .map(|r| {
+                    oxytalon_transform::expand_request(
+                        &r,
+                        &oxytalon_transform::Options::default(),
+                        true,
+                    )
+                    .map(|e| e.bytes)
+                    .map_err(crate::transform::tag_error)
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            requests
         };
         Ok(PreparedRace {
             target,
@@ -1603,6 +1636,7 @@ async fn run_fuzz(
                 session.clone(),
             );
             let stop = spec.limits.stop.clone();
+            let transform = spec.transform;
             async move {
                 let _permit = permit;
                 let payloads = match &prep.payload_workflow {
@@ -1634,12 +1668,34 @@ async fn run_fuzz(
                     None => payloads,
                 };
                 let refs: Vec<Option<&[u8]>> = payloads.iter().map(|p| p.as_deref()).collect();
-                let bytes = prep.template.render(&refs);
+                let mut bytes = prep.template.render(&refs);
                 let texts: Vec<Option<String>> = payloads
                     .iter()
                     .map(|p| p.as_deref().map(payload_text))
                     .collect();
                 let mut result = empty_result(id, seq, texts);
+                let transformed = if transform {
+                    match engine.transform_request(&bytes) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            // A payload made the tags invalid: not sent.
+                            result.error = Some(e.message);
+                            let (engine2, r) = (engine.clone(), result.clone());
+                            tokio::task::spawn_blocking(move || {
+                                engine2.store().insert_job_result(&r)
+                            })
+                            .await
+                            .map_err(|e| Error::internal(e.to_string()))??;
+                            account(&t, &result, &stop);
+                            return Ok(());
+                        }
+                    }
+                } else {
+                    None
+                };
+                if let Some(x) = &transformed {
+                    bytes = x.sent.clone();
+                }
                 let result = if let Some(ws) = &prep.ws {
                     // One WebSocket connection per payload: the handshake,
                     // the client's earlier messages, then the payload.
@@ -1680,7 +1736,10 @@ async fn run_fuzz(
                         _ = cancelled(ctl) => return Ok::<(), Error>(()),
                     };
                     match sent {
-                        Ok((sent, links)) => {
+                        Ok((mut sent, links)) => {
+                            if let Some(x) = &transformed {
+                                x.mark(&mut sent.flow, opts.capture_limit);
+                            }
                             let base = *baseline.lock().unwrap_or_else(|p| p.into_inner());
                             let r = record(&engine, sent, result, &prep.matchers, base).await?;
                             if !links.is_empty() {
