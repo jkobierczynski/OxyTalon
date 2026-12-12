@@ -579,6 +579,8 @@ impl Session {
         let mut over: Option<(Vec<u8>, BodyDecoder)> = None;
         let mut req_method = head.method().to_vec();
         let mut close_after = false;
+        // Whether the request as sent lets the upstream connection stay open.
+        let mut sent_keeps = head.keeps_alive();
         let mut msg = Message {
             direction: Direction::Request,
             version: model_version(head.version()),
@@ -663,6 +665,7 @@ impl Session {
                         return fail(&inner, client, f, 403, "Forbidden", "refused", e).await;
                     }
                     req_method = parsed.method().to_vec();
+                    sent_keeps = parsed.keeps_alive();
                     send_head = msg.head;
                     send_body = msg.body;
                 }
@@ -724,6 +727,8 @@ impl Session {
 
         // Response stages (not for upgraded connections).
         let mut out_head = resp.raw().to_vec();
+        // Whether the response as sent to the client lets its connection stay open.
+        let mut out_keeps = resp.keeps_alive();
         let mut out_body: Option<Vec<u8>> = None;
         let mut rover: Option<(Vec<u8>, BodyDecoder)> = None;
         let mut rmsg = Message {
@@ -777,12 +782,12 @@ impl Session {
                         match parse_response(&rmsg.head, inner.config.limits) {
                             Ok(h) => {
                                 f.status = Some(h.status());
-                                close_after |= h.header_has_token("connection", "close")
-                                    || !consistent(
-                                        response_framing(&h, &req_method).ok(),
-                                        rmsg.body.as_deref(),
-                                        rframing,
-                                    );
+                                out_keeps = h.keeps_alive();
+                                close_after |= !consistent(
+                                    response_framing(&h, &req_method).ok(),
+                                    rmsg.body.as_deref(),
+                                    rframing,
+                                );
                             }
                             Err(_) => close_after = true,
                         }
@@ -848,11 +853,17 @@ impl Session {
                     Next::Close
                 } else if close_after
                     || rframing == Framing::CloseDelimited
-                    || resp.header_has_token("connection", "close")
-                    || head.header_has_token("connection", "close")
+                    || !out_keeps
+                    || !head.keeps_alive()
                 {
                     Next::Close
                 } else {
+                    // The client's connection stays; the target's only when
+                    // both the request sent and its response allow it (an
+                    // HTTP/1.0 exchange without keep-alive ends it).
+                    if !sent_keeps || !resp.keeps_alive() {
+                        self.upstream = None;
+                    }
                     Next::Continue
                 }
             }

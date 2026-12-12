@@ -176,9 +176,15 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "proxy_connection_show",
+            "Show HTTP version and connection forcing",
+            "Whether the proxy sends HTTP/1.x requests to the server as HTTP/1.0 (chunked bodies sent with Content-Length), answers the client in HTTP/1.0, or sets Connection: close on requests or responses. All off by default; HTTP/2 traffic is never changed. Only a person changes these.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "project_defaults_show",
             "Show the defaults for new projects",
-            "The user's defaults for new projects: where the file is on the daemon's host, which proxy settings sections it holds (interception, match_replace, ws_match_replace, listeners, logging, response_mods) and their content. `oxytalon init` copies them into each new project. Only a person saves or clears them.",
+            "The user's defaults for new projects: where the file is on the daemon's host, which proxy settings sections it holds (interception, match_replace, ws_match_replace, listeners, logging, response_mods, connection) and their content. `oxytalon init` copies them into each new project. Only a person saves or clears them.",
             obj(json!({}), &[]),
         ),
         ro(
@@ -1267,6 +1273,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "proxy_listeners_list" => proxy_listeners_list(ctx).await,
         "proxy_logging_show" => proxy_logging_show(ctx).await,
         "response_mods_show" => response_mods_show(ctx).await,
+        "proxy_connection_show" => proxy_connection_show(ctx).await,
         "project_defaults_show" => project_defaults_show(ctx).await,
         "wordlists_show" => wordlists_show(ctx).await,
         "scope_check" => scope_check(ctx, &a).await,
@@ -1425,6 +1432,22 @@ async fn proxy_logging_show(ctx: &Ctx) -> R {
             "refused": r.not_recorded_refused,
             "static": r.not_recorded_static,
         },
+    }))
+}
+
+async fn proxy_connection_show(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_proxy_connection(ctx.req(pb::GetProxyConnectionRequest {}))
+        .await?
+        .into_inner();
+    let s = r.settings.unwrap_or_default();
+    Ok(json!({
+        "http10_requests": s.http10_requests,
+        "http10_responses": s.http10_responses,
+        "close_requests": s.close_requests,
+        "close_responses": s.close_responses,
+        "is_default": r.is_default,
     }))
 }
 
@@ -2979,6 +3002,7 @@ mod tests {
             "proxy_listeners_list",
             "proxy_logging_show",
             "response_mods_show",
+            "proxy_connection_show",
             "project_defaults_show",
             "wordlists_show",
             "miner_inputs_list",

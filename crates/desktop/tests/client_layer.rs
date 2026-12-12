@@ -1723,6 +1723,21 @@ fn network_settings_through_the_client_layer() {
         }
         _ => None,
     });
+    // HTTP version and connections: read (all off), then saved.
+    h.backend.proxy_connection();
+    let pc = h.reply("connection settings read", |r| match r {
+        Reply::ProxyConnection(c) => Some(*c),
+        _ => None,
+    });
+    assert!(pc.is_default && !pc.settings.unwrap().http10_requests);
+    h.backend.set_proxy_connection(pb::ProxyConnectionSettings {
+        http10_requests: true,
+        ..Default::default()
+    });
+    h.reply("connection settings saved", |r| match r {
+        Reply::ProxyConnection(c) if c.settings.is_some_and(|s| s.http10_requests) => Some(()),
+        _ => None,
+    });
     // Defaults for new projects: a read (the file is the user's own, so
     // nothing is saved here), and an unknown section refused.
     h.backend.project_defaults();

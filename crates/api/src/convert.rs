@@ -241,6 +241,9 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         }
         EventKind::ProxyLoggingChanged => Kind::ProxyLoggingChanged(pb::ProxyLoggingChanged {}),
         EventKind::ResponseModsChanged => Kind::ResponseModsChanged(pb::ResponseModsChanged {}),
+        EventKind::ProxyConnectionChanged => {
+            Kind::ProxyConnectionChanged(pb::ProxyConnectionChanged {})
+        }
         EventKind::CheckChanged { id, enabled } => {
             Kind::CheckChanged(pb::CheckChanged { id, enabled })
         }
@@ -3262,6 +3265,30 @@ pub fn defaults_sections_from_pb(
     s.iter()
         .map(|s| oxytalon_core::defaults::Section::parse(s))
         .collect()
+}
+
+pub fn proxy_connection_from_pb(
+    s: pb::ProxyConnectionSettings,
+) -> oxytalon_core::connection::ConnectionSettings {
+    oxytalon_core::connection::ConnectionSettings {
+        http10_requests: s.http10_requests,
+        http10_responses: s.http10_responses,
+        close_requests: s.close_requests,
+        close_responses: s.close_responses,
+    }
+}
+
+pub fn proxy_connection_to_pb(v: oxytalon_core::connection::ConnectionView) -> pb::ProxyConnection {
+    let s = v.settings;
+    pb::ProxyConnection {
+        settings: Some(pb::ProxyConnectionSettings {
+            http10_requests: s.http10_requests,
+            http10_responses: s.http10_responses,
+            close_requests: s.close_requests,
+            close_responses: s.close_responses,
+        }),
+        is_default: v.is_default,
+    }
 }
 
 pub fn response_mods_to_pb(v: oxytalon_core::response_mods::ResponseModsView) -> pb::ResponseMods {

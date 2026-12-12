@@ -44,16 +44,18 @@ pub enum Section {
     Listeners,
     Logging,
     ResponseMods,
+    Connection,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::Interception,
         Section::MatchReplace,
         Section::WsMatchReplace,
         Section::Listeners,
         Section::Logging,
         Section::ResponseMods,
+        Section::Connection,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -64,6 +66,7 @@ impl Section {
             Section::Listeners => "listeners",
             Section::Logging => "logging",
             Section::ResponseMods => "response_mods",
+            Section::Connection => "connection",
         }
     }
 
@@ -101,6 +104,8 @@ pub struct DefaultsFile {
     pub logging: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_mods: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<serde_json::Value>,
 }
 
 impl DefaultsFile {
@@ -112,6 +117,7 @@ impl DefaultsFile {
             Section::Listeners => &mut self.listeners,
             Section::Logging => &mut self.logging,
             Section::ResponseMods => &mut self.response_mods,
+            Section::Connection => &mut self.connection,
         }
     }
 
@@ -123,6 +129,7 @@ impl DefaultsFile {
             Section::Listeners => self.listeners.as_ref(),
             Section::Logging => self.logging.as_ref(),
             Section::ResponseMods => self.response_mods.as_ref(),
+            Section::Connection => self.connection.as_ref(),
         }
     }
 
@@ -342,6 +349,7 @@ impl Engine {
                     }
                     to_json(&m)?
                 }
+                Section::Connection => to_json(&self.proxy_connection()?.settings)?,
             };
             *d.slot(*s) = Some(value);
         }
@@ -503,6 +511,10 @@ fn apply_one(
             l.paused = false;
             let l = l.checked()?;
             set(store, crate::logging::SETTING, to_json(&l)?)
+        }
+        Section::Connection => {
+            let c: crate::connection::ConnectionSettings = parse(s, v)?;
+            set(store, crate::connection::SETTING, to_json(&c)?)
         }
         Section::ResponseMods => {
             let m: ResponseMods = parse(s, v)?;

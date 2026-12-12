@@ -21,6 +21,7 @@ pub mod agent;
 pub mod auth;
 pub mod collaborator;
 pub mod compare;
+pub mod connection;
 pub mod crawl;
 pub mod defaults;
 pub mod discover;
@@ -249,6 +250,8 @@ pub enum EventKind {
     ProxyLoggingChanged,
     /// The response modification settings changed (`proxy.response_mods`).
     ResponseModsChanged,
+    /// The HTTP version and connection settings changed (`proxy.connection`).
+    ProxyConnectionChanged,
     /// A passive check was enabled or disabled.
     CheckChanged {
         id: String,
@@ -470,6 +473,8 @@ pub struct Engine {
     /// History logging settings, live, and what was not recorded.
     logging: logging::LoggingState,
     response_mods: response_mods::ModsState,
+    /// HTTP version and connection forcing, live.
+    connection: connection::ConnectionState,
     /// Session profiles in use: live state and tracked hosts.
     sessions: Mutex<session::Sessions>,
     /// Connections replay sessions keep open for reuse.
@@ -645,6 +650,7 @@ impl Engine {
             highlight: Mutex::new(Arc::new(highlight::LiveRules::default())),
             logging: logging::LoggingState::default(),
             response_mods: response_mods::ModsState::default(),
+            connection: connection::ConnectionState::default(),
             registry: modules::Registry::builtin(),
             module_state: Mutex::new(module_state),
             extensions: Mutex::new(extensions::ExtRuntime::default()),
@@ -661,6 +667,7 @@ impl Engine {
         engine.load_intercept_rules()?;
         engine.load_logging()?;
         engine.load_response_mods()?;
+        engine.load_connection()?;
         engine.sync_extensions();
         scan::start(&engine)?;
         engine.load_miner_auto()?;

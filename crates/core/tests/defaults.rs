@@ -89,6 +89,13 @@ async fn a_saved_project_becomes_the_defaults_of_the_next() {
     )
     .unwrap();
 
+    let conn = oxytalon_core::connection::ConnectionSettings {
+        http10_requests: true,
+        close_responses: true,
+        ..Default::default()
+    };
+    e.set_proxy_connection(&me(), conn).unwrap();
+
     // Agents may read, never save or clear.
     let agent = Origin::Agent("bot".into());
     let err = e.save_project_defaults_at(&agent, &file, &[]).unwrap_err();
@@ -137,6 +144,7 @@ async fn a_saved_project_becomes_the_defaults_of_the_next() {
     let enabled = |id: &str| mods.iter().any(|m| m.id == id && m.enabled);
     assert!(enabled("unhide-hidden"));
     assert!(!enabled("remove-js"), "risky toggles never travel");
+    assert_eq!(n.proxy_connection().unwrap().settings, conn);
     let audit = serde_json::to_string(&n.audit(100).unwrap()).unwrap();
     assert!(audit.contains("defaults.apply"), "{audit}");
     // Changing the defaults later changes no project.

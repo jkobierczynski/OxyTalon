@@ -23,6 +23,7 @@ mod access;
 mod active;
 mod auth;
 mod compare;
+mod connection;
 mod crawl;
 mod defaults;
 mod discover;
@@ -1054,6 +1055,10 @@ enum ProxyCmd {
     /// drop Secure from cookies.
     #[command(subcommand, name = "response-mods")]
     ResponseMods(response_mods::ResponseModsCmd),
+    /// HTTP version and connections for HTTP/1.x traffic: HTTP/1.0 to the
+    /// server or the client, and `Connection: close` on either side.
+    #[command(subcommand)]
+    Connection(connection::ConnectionCmd),
     /// The user's defaults for new projects: save this project's proxy
     /// settings there; `oxytalon init` copies them into each new project.
     #[command(subcommand)]
@@ -1744,6 +1749,9 @@ waiting for the browser to exit..."
         }
         Command::Proxy(ProxyCmd::Defaults(cmd)) => {
             defaults::defaults(cmd, &mut client().await?, out).await?
+        }
+        Command::Proxy(ProxyCmd::Connection(cmd)) => {
+            connection::connection(cmd, &mut client().await?, out).await?
         }
         Command::Proxy(ProxyCmd::ResponseMods(cmd)) => {
             response_mods::response_mods(cmd, &mut client().await?, out).await?

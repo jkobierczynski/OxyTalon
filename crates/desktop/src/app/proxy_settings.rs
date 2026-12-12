@@ -112,17 +112,50 @@ pub(crate) struct ProxySettingsUi {
     listeners: ListenersUi,
     logging: LoggingUi,
     mods: ModsUi,
+    connection: ConnectionUi,
     user_defaults: DefaultsUi,
 }
 
+impl ProxySettingsUi {
+    /// Whether the settings tab was shown (and so follows changes).
+    pub(crate) fn loaded(&self) -> bool {
+        self.loaded
+    }
+}
+
+/// HTTP version and connection forcing: saved and being edited.
+#[derive(Default)]
+pub(crate) struct ConnectionUi {
+    reply: Option<pb::ProxyConnection>,
+    saved: pb::ProxyConnectionSettings,
+    draft: pb::ProxyConnectionSettings,
+}
+
+impl ConnectionUi {
+    fn dirty(&self) -> bool {
+        self.reply.is_some() && self.draft != self.saved
+    }
+
+    /// Take the daemon's settings, keeping edits in progress.
+    fn take(&mut self, r: pb::ProxyConnection) {
+        let s = r.settings.unwrap_or_default();
+        if !self.dirty() || self.draft == s {
+            self.draft = s;
+        }
+        self.saved = s;
+        self.reply = Some(r);
+    }
+}
+
 /// The sections of the defaults file, with their labels.
-pub(crate) const DEFAULT_SECTIONS: [(&str, &str); 6] = [
+pub(crate) const DEFAULT_SECTIONS: [(&str, &str); 7] = [
     ("interception", "Interception rules"),
     ("match_replace", "HTTP match and replace"),
     ("ws_match_replace", "WebSocket match and replace"),
     ("listeners", "Proxy listeners"),
     ("logging", "History logging"),
     ("response_mods", "Response modification"),
+    ("connection", "HTTP version and connections"),
 ];
 
 /// The user's defaults for new projects: what the file holds and which
@@ -511,6 +544,10 @@ impl App {
             self.proxy_settings.mods.take(m);
             return;
         }
+        if let Reply::ProxyConnection(c) = r {
+            self.proxy_settings.connection.take(c);
+            return;
+        }
         if let Reply::ProjectDefaults(d) = r {
             let u = &mut self.proxy_settings.user_defaults;
             u.reply = Some(d);
@@ -575,6 +612,7 @@ impl App {
             self.backend.ca_info();
             self.backend.proxy_listeners();
             self.backend.response_mods();
+            self.backend.proxy_connection();
             self.backend.project_defaults();
         }
         let dirty = self.proxy_settings.dirty();
@@ -670,6 +708,8 @@ impl App {
                 self.logging_section(ui);
                 ui.add_space(crate::panes::z(14.0));
                 self.mods_section(ui);
+                ui.add_space(crate::panes::z(14.0));
+                self.connection_section(ui);
                 ui.add_space(crate::panes::z(14.0));
                 self.listeners_section(ui);
                 ui.add_space(crate::panes::z(14.0));
@@ -1010,6 +1050,52 @@ impl App {
             m.armed = false;
             let draft = m.draft.clone();
             self.backend.set_response_mods(draft, confirm);
+        }
+    }
+
+    fn connection_section(&mut self, ui: &mut egui::Ui) {
+        let c = &mut self.proxy_settings.connection;
+        ui.heading("HTTP version and connections");
+        ui.label(
+            RichText::new(
+                "For HTTP/1.x traffic (HTTP/2 is never changed). HTTP/1.0 sends a chunked body \
+                 with Content-Length and ends the connection after the message; Connection: \
+                 close ends it on that side only. History keeps what the client sent.",
+            )
+            .weak(),
+        );
+        if c.reply.is_none() {
+            ui.label(RichText::new("loading…").weak());
+            return;
+        }
+        let d = &mut c.draft;
+        ui.checkbox(
+            &mut d.http10_requests,
+            "Use HTTP/1.0 in requests to the server",
+        )
+        .on_hover_text("Downgrade the request line and drop keep-alive upstream");
+        ui.checkbox(
+            &mut d.http10_responses,
+            "Use HTTP/1.0 in responses to the client",
+        );
+        ui.checkbox(&mut d.close_requests, "Set Connection: close on requests");
+        ui.checkbox(&mut d.close_responses, "Set Connection: close on responses");
+        let dirty = c.dirty();
+        let mut save = false;
+        ui.horizontal(|ui| {
+            save = ui
+                .add_enabled(dirty, egui::Button::new("Save connection settings"))
+                .clicked();
+            if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+                c.draft = c.saved;
+            }
+            if dirty {
+                ui.label(RichText::new("unsaved changes").color(super::AMBER));
+            }
+        });
+        if save {
+            let draft = c.draft;
+            self.backend.set_proxy_connection(draft);
         }
     }
 
@@ -1354,6 +1440,33 @@ mod tests {
         lg.take(reply(&paused));
         assert!(lg.dirty() && lg.draft.paused);
         assert_eq!(lg.draft_with_extensions().static_extensions, ["png", "gif"]);
+    }
+
+    #[test]
+    fn connection_edits_survive_a_refresh() {
+        let reply = |on: bool| pb::ProxyConnection {
+            settings: Some(pb::ProxyConnectionSettings {
+                close_requests: on,
+                ..Default::default()
+            }),
+            is_default: !on,
+        };
+        let mut c = ConnectionUi::default();
+        c.take(reply(false));
+        assert!(!c.dirty());
+        c.draft.http10_requests = true;
+        assert!(c.dirty());
+        // Another client switches close_requests on: the edit stays.
+        c.take(reply(true));
+        assert!(c.draft.http10_requests && !c.draft.close_requests);
+        assert!(c.saved.close_requests);
+        // Saved as edited: the draft follows.
+        c.draft.close_requests = true;
+        c.take(pb::ProxyConnection {
+            settings: Some(c.draft),
+            is_default: false,
+        });
+        assert!(!c.dirty());
     }
 
     #[test]

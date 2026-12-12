@@ -452,6 +452,24 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::response_mods_to_pb(v)))
     }
 
+    async fn get_proxy_connection(
+        &self,
+        _req: Request<pb::GetProxyConnectionRequest>,
+    ) -> Result<Response<pb::ProxyConnection>, Status> {
+        let v = blocking(&self.engine, |e| e.proxy_connection()).await?;
+        Ok(Response::new(convert::proxy_connection_to_pb(v)))
+    }
+
+    async fn set_proxy_connection(
+        &self,
+        req: Request<pb::ProxyConnectionSettings>,
+    ) -> Result<Response<pb::ProxyConnection>, Status> {
+        let actor = self.actor(&req);
+        let s = convert::proxy_connection_from_pb(req.into_inner());
+        let v = blocking(&self.engine, move |e| e.set_proxy_connection(&actor, s)).await?;
+        Ok(Response::new(convert::proxy_connection_to_pb(v)))
+    }
+
     async fn get_project_defaults(
         &self,
         _req: Request<pb::GetProjectDefaultsRequest>,

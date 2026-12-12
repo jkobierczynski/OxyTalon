@@ -404,6 +404,16 @@ macro_rules! common_accessors {
             &self.common.anomalies
         }
 
+        /// Whether the connection stays open after this message, as far as
+        /// this head says (RFC 9112 9.3): HTTP/1.1 unless `Connection: close`,
+        /// HTTP/1.0 only with `Connection: keep-alive` (and no `close`).
+        pub fn keeps_alive(&self) -> bool {
+            if self.header_has_token("connection", "close") {
+                return false;
+            }
+            self.version() != Version::Http10 || self.header_has_token("connection", "keep-alive")
+        }
+
         /// True when a comma-separated header contains `token` (case-insensitive).
         pub fn header_has_token(&self, name: &str, token: &str) -> bool {
             self.header_values(name).iter().any(|v| {
@@ -636,6 +646,10 @@ mod tests {
         );
         assert_eq!(req("OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n").target(), b"*");
         assert_eq!(req("PURGE /x HTTP/1.0\r\n\r\n").version(), Version::Http10);
+        assert!(!req("GET / HTTP/1.0\r\n\r\n").keeps_alive());
+        assert!(req("GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n").keeps_alive());
+        assert!(req("GET / HTTP/1.1\r\n\r\n").keeps_alive());
+        assert!(!req("GET / HTTP/1.1\r\nConnection: x, close\r\n\r\n").keeps_alive());
     }
 
     #[test]
