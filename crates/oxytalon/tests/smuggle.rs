@@ -85,6 +85,7 @@ async fn the_smuggle_surface_from_the_cli() {
     assert!(techs.iter().any(|t| t["id"] == "te.cl"));
     assert!(techs.iter().any(|t| t["id"] == "cl.0"));
     assert!(techs.iter().any(|t| t["id"] == "0.cl"));
+    assert!(techs.iter().any(|t| t["id"] == "client-desync"));
     assert!(techs.iter().any(|t| t["id"] == "h2.cl"));
     assert!(techs.iter().any(|t| t["id"] == "h2.te"));
     assert!(techs.iter().any(|t| t["id"] == "h2.crlf"));

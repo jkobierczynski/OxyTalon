@@ -575,6 +575,45 @@ async fn a_zero_cl_desync_is_confirmed_and_the_safe_twin_is_quiet() {
     );
 }
 
+/// Client-side desync: a single server treats the request body as the start of
+/// a second request on the same keep-alive connection, so the attacker's own
+/// follow-up draws the smuggled response (a 404, not the baseline 200). The
+/// wire behaviour is the same as CL.0 — one server, the body ignored and
+/// re-parsed — so the same `zero_lab(Fr::Cl, Fr::Zero)` shape drives it; it is
+/// differential-only (no timing hang) and the agreeing twin stays quiet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_desync_is_confirmed_and_the_safe_twin_is_quiet() {
+    let (port, _seen) = zero_lab(Fr::Cl, Fr::Zero).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = lab_engine(dir.path(), port);
+
+    let j = engine
+        .start_smuggle(&me(), spec_tech(port, "client-desync"))
+        .unwrap();
+    assert_eq!(wait_done(&engine, j.id).await.state, "done");
+
+    let got = smuggle_findings(&engine);
+    assert!(
+        got.iter()
+            .any(|(c, conf)| c == "smuggle/client-desync" && *conf == Confidence::High),
+        "client-side desync must be confirmed (High): {got:?}"
+    );
+
+    // A server that reads the body as the POST body (no desync) stays quiet.
+    let (safe, _s) = zero_lab(Fr::Cl, Fr::Cl).await;
+    let dir2 = tempfile::tempdir().unwrap();
+    let engine2 = lab_engine(dir2.path(), safe);
+    let j = engine2
+        .start_smuggle(&me(), spec_tech(safe, "client-desync"))
+        .unwrap();
+    assert_eq!(wait_done(&engine2, j.id).await.state, "done");
+    assert!(
+        smuggle_findings(&engine2).is_empty(),
+        "the safe twin raised a finding: {:?}",
+        smuggle_findings(&engine2)
+    );
+}
+
 /// The core of the fix. A server that withholds the attack's response until a
 /// second request arrives on the same connection — i.e. the attack has left
 /// the back-end waiting and only the follow-up completes the desync. The scan
