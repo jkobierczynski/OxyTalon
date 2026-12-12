@@ -482,6 +482,12 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(lg["paused"], false, "{lg}");
         assert_eq!(lg["record_refused"], true, "{lg}");
         assert_eq!(lg["is_default"], true, "{lg}");
+        // Response modification: read-only, everything off.
+        assert_eq!(ann("response_mods_show")["readOnlyHint"], true);
+        let rm = m.ok("response_mods_show", json!({}));
+        assert_eq!(rm["is_default"], true, "{rm}");
+        assert!(rm["mods"].as_array().unwrap().iter().all(|m| m["enabled"] == false), "{rm}");
+        assert!(rm["mods"].as_array().unwrap().iter().any(|m| m["id"] == "remove-js" && m["risky"] == true), "{rm}");
         // The site map: read-only, hosts then paths, each with its query.
         assert_eq!(ann("sitemap")["readOnlyHint"], true);
         let sm = m.ok("sitemap", json!({}));

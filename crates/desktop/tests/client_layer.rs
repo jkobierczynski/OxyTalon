@@ -1691,6 +1691,38 @@ fn network_settings_through_the_client_layer() {
         Reply::ProxyLogging(l) if l.settings.as_ref().is_some_and(|s| s.paused) => Some(()),
         _ => None,
     });
+    // Response modification: read, then a risky toggle refused without
+    // the confirmation and saved with it.
+    h.backend.response_mods();
+    let rm = h.reply("response mods read", |r| match r {
+        Reply::ResponseMods(m) => Some(m.clone()),
+        _ => None,
+    });
+    assert!(
+        rm.is_default
+            && rm
+                .catalogue
+                .iter()
+                .any(|i| i.id == "remove-secure" && i.risky)
+    );
+    let mut mods = rm.mods.clone();
+    mods.iter_mut()
+        .find(|m| m.id == "remove-secure")
+        .unwrap()
+        .enabled = true;
+    h.backend.set_response_mods(mods.clone(), false);
+    let code = h.wait("risky refused with an error", |_, m| match m {
+        Msg::Error { op, err } if *op == "SetResponseMods" => Some(err.code.clone()),
+        _ => None,
+    });
+    assert_eq!(code, "invalid_argument");
+    h.backend.set_response_mods(mods, true);
+    h.reply("risky confirmed", |r| match r {
+        Reply::ResponseMods(m) if m.mods.iter().any(|m| m.id == "remove-secure" && m.enabled) => {
+            Some(())
+        }
+        _ => None,
+    });
     // A refusal comes back as an error with its code.
     h.backend.set_host_overrides(vec![pb::HostOverride {
         host: "*.lab.test".into(),

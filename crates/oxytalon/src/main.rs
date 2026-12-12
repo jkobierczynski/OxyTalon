@@ -39,6 +39,7 @@ mod modules;
 mod network;
 mod oast;
 mod organizer;
+mod response_mods;
 mod sequencer;
 mod session;
 mod smuggle;
@@ -1017,6 +1018,11 @@ enum ProxyCmd {
     /// static assets, the capture limit.
     #[command(subcommand)]
     Logging(logging::LoggingCmd),
+    /// Changes made to responses on their way to the client: unhide and
+    /// enable form fields, drop limits, strip CSS, objects or JavaScript,
+    /// drop Secure from cookies.
+    #[command(subcommand, name = "response-mods")]
+    ResponseMods(response_mods::ResponseModsCmd),
 }
 
 #[derive(Subcommand)]
@@ -1674,6 +1680,9 @@ waiting for the browser to exit..."
         }
         Command::Proxy(ProxyCmd::Logging(cmd)) => {
             logging::logging(cmd, &mut client().await?, out).await?
+        }
+        Command::Proxy(ProxyCmd::ResponseMods(cmd)) => {
+            response_mods::response_mods(cmd, &mut client().await?, out).await?
         }
         Command::Proxy(ProxyCmd::Listeners(cmd)) => {
             listeners::listeners(cmd, &mut client().await?, out).await?

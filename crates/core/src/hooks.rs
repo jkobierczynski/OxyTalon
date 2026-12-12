@@ -1083,6 +1083,7 @@ impl Engine {
     pub(crate) fn stages(self: &Arc<Self>) -> oxytalon_proxy::Pipeline {
         oxytalon_proxy::Pipeline::new(vec![
             Arc::new(MatchReplaceStage(Arc::downgrade(self))),
+            Arc::new(crate::response_mods::ResponseModStage(Arc::downgrade(self))),
             Arc::new(crate::ext_hooks::ExtHookStage(Arc::downgrade(self))),
             Arc::new(InterceptStage(Arc::downgrade(self))),
         ])

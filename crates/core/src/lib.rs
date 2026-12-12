@@ -48,6 +48,7 @@ pub mod oauth_redirect;
 pub mod organizer;
 pub mod proxy;
 pub mod replay;
+pub mod response_mods;
 pub mod scan;
 pub mod sequencer;
 pub mod session;
@@ -227,6 +228,8 @@ pub enum EventKind {
     ProxyListenersChanged,
     /// The history logging settings changed (`proxy.logging`).
     ProxyLoggingChanged,
+    /// The response modification settings changed (`proxy.response_mods`).
+    ResponseModsChanged,
     /// A passive check was enabled or disabled.
     CheckChanged {
         id: String,
@@ -447,6 +450,7 @@ pub struct Engine {
     highlight: Mutex<Arc<highlight::LiveRules>>,
     /// History logging settings, live, and what was not recorded.
     logging: logging::LoggingState,
+    response_mods: response_mods::ModsState,
     /// Session profiles in use: live state and tracked hosts.
     sessions: Mutex<session::Sessions>,
     /// Connections replay sessions keep open for reuse.
@@ -621,6 +625,7 @@ impl Engine {
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
             highlight: Mutex::new(Arc::new(highlight::LiveRules::default())),
             logging: logging::LoggingState::default(),
+            response_mods: response_mods::ModsState::default(),
             registry: modules::Registry::builtin(),
             module_state: Mutex::new(module_state),
             extensions: Mutex::new(extensions::ExtRuntime::default()),
@@ -636,6 +641,7 @@ impl Engine {
         engine.load_highlight_rules()?;
         engine.load_intercept_rules()?;
         engine.load_logging()?;
+        engine.load_response_mods()?;
         engine.sync_extensions();
         scan::start(&engine)?;
         engine.load_miner_auto()?;
