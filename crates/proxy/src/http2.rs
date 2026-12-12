@@ -339,6 +339,8 @@ impl Connection {
             request: None,
             head: render_request(&parts.method, &parts.uri, &parts.headers),
             body: None,
+            request_hooks: Vec::new(),
+            request_modified: false,
         };
         let interest = self.inner.pipeline.interest(&msg);
         if interest != Interest::None {
@@ -633,6 +635,8 @@ impl Connection {
                 head: f.request.head.clone(),
                 ..Default::default()
             },
+            f.hooks.clone(),
+            f.original_request.is_some(),
         );
         let response_side = async {
             let resp = tokio::select! {
@@ -667,6 +671,8 @@ impl Connection {
                 request: Some(meta.3),
                 head: render_response(status, &headers),
                 body: None,
+                request_hooks: meta.4,
+                request_modified: meta.5,
             };
             let interest = self.inner.pipeline.interest(&rmsg);
             let mut complete = true;
@@ -893,6 +899,8 @@ impl Connection {
             request: Some(f.request.clone()),
             head: render_response(out.status(), out.headers()),
             body: None,
+            request_hooks: f.hooks.clone(),
+            request_modified: f.original_request.is_some(),
         };
         let interest = self.inner.pipeline.interest(&rmsg);
         let mut complete = true;

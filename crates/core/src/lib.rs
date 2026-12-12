@@ -30,6 +30,7 @@ pub mod extensions;
 pub mod highlight;
 mod hooks;
 pub mod import;
+pub mod intercept_rules;
 pub mod jobs;
 pub mod jsmap_fetch;
 pub mod jsminer;
@@ -215,6 +216,8 @@ pub enum EventKind {
     ModulesChanged,
     /// The Highlighter's rules changed.
     HighlightRulesChanged,
+    /// The interception rule tables changed.
+    InterceptRulesChanged,
     /// A passive check was enabled or disabled.
     CheckChanged {
         id: String,
@@ -617,6 +620,7 @@ impl Engine {
         engine.load_session_tracking()?;
         engine.load_workflow_hooks()?;
         engine.load_highlight_rules()?;
+        engine.load_intercept_rules()?;
         engine.sync_extensions();
         scan::start(&engine)?;
         engine.load_miner_auto()?;

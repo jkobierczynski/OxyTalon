@@ -1,0 +1,180 @@
+//! The interception rule tools: read the tables that decide which proxied
+//! requests and responses the intercept queue holds, and replace them (a
+//! change: may need a person's approval). Thin mappings onto the gRPC API.
+
+use oxytalon_api::pb;
+use serde_json::{Value, json};
+
+use super::{Args, R, Tool, ToolError, WAIT_S, obj, ro};
+use crate::Ctx;
+
+const FIELDS: [&str; 18] = [
+    "domain",
+    "ip",
+    "protocol",
+    "method",
+    "url",
+    "file_extension",
+    "message",
+    "header",
+    "body",
+    "cookie_name",
+    "cookie_value",
+    "param_name",
+    "param_value",
+    "has_params",
+    "status",
+    "content_type",
+    "was_intercepted",
+    "was_modified",
+];
+
+fn row_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "enabled": { "type": "boolean", "description": "Default true." },
+            "join": { "type": "string", "enum": ["and", "or"], "description": "How the row joins the one before (default and; and binds tighter than or)." },
+            "field": { "type": "string", "enum": FIELDS, "description": "param_name and param_value: requests only. status, content_type, was_intercepted, was_modified: responses only." },
+            "negate": { "type": "boolean", "description": "Does not match." },
+            "condition": { "type": "string", "description": "Case-insensitive Rust regex; empty for has_params, was_intercepted and was_modified." }
+        },
+        "required": ["field"]
+    })
+}
+
+pub(super) fn tools() -> Vec<Tool> {
+    vec![
+        ro(
+            "intercept_rules_list",
+            "List interception rules",
+            "The two tables that decide which proxied requests and responses intercept holds (when intercept is on), and on_start (off, or restore the last intercept settings when the daemon starts). Each row tests one field with a case-insensitive regex, optionally negated, joined with and/or (and binds tighter). A table with no enabled row holds everything. `defaults` says whether these are the built-in tables; default_rules holds those.",
+            obj(json!({}), &[]),
+        ),
+        Tool {
+            name: "intercept_rules_set",
+            title: "Replace the interception rules",
+            description: "Replace both tables and on_start (read them with intercept_rules_list, change, send back whole). Checked first: fields valid for the table, regexes compile. Only chooses what intercept holds; never what is sent. A change: audited, may need a person's approval (see wait_s). Sends nothing.",
+            input_schema: obj(
+                json!({
+                    "request": { "type": "array", "items": row_schema() },
+                    "response": { "type": "array", "items": row_schema() },
+                    "on_start": { "type": "string", "enum": ["off", "restore"] },
+                    "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
+                }),
+                &["request", "response"],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+        },
+    ]
+}
+
+pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
+    Some(match name {
+        "intercept_rules_list" => list(ctx).await,
+        "intercept_rules_set" => set(ctx, a).await,
+        _ => return None,
+    })
+}
+
+fn row_json(r: &pb::InterceptRule) -> Value {
+    let mut v = json!({
+        "enabled": r.enabled,
+        "join": if r.join.is_empty() { "and" } else { &r.join },
+        "field": r.field,
+    });
+    if r.negate {
+        v["negate"] = json!(true);
+    }
+    if !r.condition.is_empty() {
+        v["condition"] = json!(r.condition);
+    }
+    v
+}
+
+fn rules_json(r: &pb::InterceptRules) -> Value {
+    json!({
+        "request": r.request.iter().map(row_json).collect::<Vec<_>>(),
+        "response": r.response.iter().map(row_json).collect::<Vec<_>>(),
+        "on_start": if r.on_start.is_empty() { "off" } else { &r.on_start },
+    })
+}
+
+fn rows_arg(a: &Args<'_>, key: &str) -> Result<Vec<pb::InterceptRule>, ToolError> {
+    let Some(v) = a.0.get(key).filter(|v| !v.is_null()) else {
+        return Err(ToolError::invalid(format!("{key} is required")));
+    };
+    let rows = v
+        .as_array()
+        .ok_or_else(|| ToolError::invalid(format!("{key} must be an array")))?;
+    rows.iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let at = || format!("{key}[{i}]");
+            let o = r
+                .as_object()
+                .ok_or_else(|| ToolError::invalid(format!("{} must be an object", at())))?;
+            if let Some(k) = o.keys().find(|k| {
+                !["enabled", "join", "field", "negate", "condition"].contains(&k.as_str())
+            }) {
+                return Err(ToolError::invalid(format!("{}: unknown key {k:?}", at())));
+            }
+            let s = |k: &str| -> Result<String, ToolError> {
+                match o.get(k) {
+                    None | Some(Value::Null) => Ok(String::new()),
+                    Some(Value::String(s)) => Ok(s.clone()),
+                    Some(_) => Err(ToolError::invalid(format!("{}.{k} must be a string", at()))),
+                }
+            };
+            let b = |k: &str, d: bool| -> Result<bool, ToolError> {
+                match o.get(k) {
+                    None | Some(Value::Null) => Ok(d),
+                    Some(Value::Bool(b)) => Ok(*b),
+                    Some(_) => Err(ToolError::invalid(format!(
+                        "{}.{k} must be a boolean",
+                        at()
+                    ))),
+                }
+            };
+            let field = s("field")?;
+            if field.is_empty() {
+                return Err(ToolError::invalid(format!("{}.field is required", at())));
+            }
+            Ok(pb::InterceptRule {
+                enabled: b("enabled", true)?,
+                join: s("join")?,
+                field,
+                negate: b("negate", false)?,
+                condition: s("condition")?,
+            })
+        })
+        .collect()
+}
+
+async fn list(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_intercept_rules(ctx.req(pb::GetInterceptRulesRequest {}))
+        .await?
+        .into_inner();
+    let mut v = rules_json(&r.rules.unwrap_or_default());
+    v["defaults"] = json!(r.defaults);
+    v["default_rules"] = rules_json(&r.default_rules.unwrap_or_default());
+    Ok(v)
+}
+
+async fn set(ctx: &Ctx, a: &Args<'_>) -> R {
+    let rules = pb::InterceptRules {
+        request: rows_arg(a, "request")?,
+        response: rows_arg(a, "response")?,
+        on_start: a.str("on_start")?.unwrap_or_default(),
+    };
+    let r = ctx.client().set_intercept_rules(ctx.req(rules)).await;
+    match r {
+        Ok(r) => Ok(rules_json(&r.into_inner().rules.unwrap_or_default())),
+        Err(s) => super::pending_or(ctx, a, s, super::DEFAULT_PART_BYTES).await,
+    }
+}

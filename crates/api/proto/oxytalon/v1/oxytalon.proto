@@ -154,6 +154,13 @@ service OxyTalon {
   rpc ForwardIntercepted(ForwardInterceptedRequest) returns (InterceptedItem);
   // Drop a held message; the proxy answers the client itself.
   rpc DropIntercepted(DropInterceptedRequest) returns (InterceptedItem);
+  // Interception rules: which requests and responses intercept holds (Burp's
+  // request/response interception rules), and whether intercept comes back
+  // on at start. A project setting; the defaults until changed.
+  rpc GetInterceptRules(GetInterceptRulesRequest) returns (InterceptRulesReply);
+  // Replace both tables (checked first). Audited `intercept.rules.set`;
+  // agents need approval (class Change).
+  rpc SetInterceptRules(InterceptRules) returns (InterceptRulesReply);
 
   // Match-and-replace rules, applied in order to every proxied message.
   rpc ListMatchReplaceRules(ListMatchReplaceRulesRequest) returns (MatchReplaceRules);
@@ -2062,8 +2069,11 @@ message Event {
     OrganizerChanged organizer_changed = 56;
     ModulesChanged modules_changed = 57;
     HighlightRulesChanged highlight_rules_changed = 58;
+    InterceptRulesChanged intercept_rules_changed = 59;
   }
 }
+// The interception rules changed: call GetInterceptRules again.
+message InterceptRulesChanged {}
 // The Highlighter's rules changed: call GetHighlightRules again.
 message HighlightRulesChanged {}
 // The set of modules, or what one registers, changed: call GetModules again.
@@ -2554,6 +2564,39 @@ message Part {
 }
 
 message GetInterceptRequest {}
+message GetInterceptRulesRequest {}
+// One row of an interception rule table.
+message InterceptRule {
+  bool enabled = 1;
+  // "and" (default) or "or": how the row joins the one before it. "and"
+  // binds tighter than "or"; the first enabled row's join is ignored.
+  string join = 2;
+  // domain, ip, protocol, method, url, file_extension, message, header,
+  // body, cookie_name, cookie_value, param_name (requests), param_value
+  // (requests), has_params, status (responses), content_type (responses),
+  // was_intercepted (responses), was_modified (responses).
+  string field = 3;
+  // "Does not match".
+  bool negate = 4;
+  // A case-insensitive regular expression; empty for has_params,
+  // was_intercepted and was_modified.
+  string condition = 5;
+}
+message InterceptRules {
+  // A table with no enabled row holds every message.
+  repeated InterceptRule request = 1;
+  repeated InterceptRule response = 2;
+  // "off" (default): intercept is off when the daemon starts. "restore":
+  // the intercept settings last set are restored.
+  string on_start = 3;
+}
+message InterceptRulesReply {
+  InterceptRules rules = 1;
+  // The project has not changed the rules: these are the defaults.
+  bool defaults = 2;
+  // The default tables, for a "reset" in clients.
+  InterceptRules default_rules = 3;
+}
 message InterceptSettings {
   bool enabled = 1;
   // A flow query; only matching messages are held. Unset holds everything.

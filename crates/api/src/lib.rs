@@ -562,6 +562,29 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn get_intercept_rules(
+        &self,
+        _req: Request<pb::GetInterceptRulesRequest>,
+    ) -> Result<Response<pb::InterceptRulesReply>, Status> {
+        let r = blocking(&self.engine, |e| e.intercept_rules()).await?;
+        Ok(Response::new(convert::intercept_rules_to_pb(r)))
+    }
+
+    async fn set_intercept_rules(
+        &self,
+        req: Request<pb::InterceptRules>,
+    ) -> Result<Response<pb::InterceptRulesReply>, Status> {
+        let actor = self.actor(&req);
+        let rules = convert::intercept_rules_from_pb(req.into_inner()).map_err(to_status)?;
+        match self
+            .perform(&actor, Action::InterceptRulesSet(rules))
+            .await?
+        {
+            Outcome::InterceptRules(r) => Ok(Response::new(convert::intercept_rules_to_pb(*r))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn test_highlight_rules(
         &self,
         req: Request<pb::TestHighlightRulesRequest>,

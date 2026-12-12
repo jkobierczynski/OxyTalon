@@ -232,6 +232,9 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         EventKind::HighlightRulesChanged => {
             Kind::HighlightRulesChanged(pb::HighlightRulesChanged {})
         }
+        EventKind::InterceptRulesChanged => {
+            Kind::InterceptRulesChanged(pb::InterceptRulesChanged {})
+        }
         EventKind::CheckChanged { id, enabled } => {
             Kind::CheckChanged(pb::CheckChanged { id, enabled })
         }
@@ -389,6 +392,96 @@ pub fn highlight_rules_to_pb(
             .map(highlight_rule_to_pb)
             .collect(),
     }
+}
+
+fn intercept_rule_to_pb(r: oxytalon_core::intercept_rules::InterceptRule) -> pb::InterceptRule {
+    use oxytalon_core::intercept_rules::Join;
+    pb::InterceptRule {
+        enabled: r.enabled,
+        join: match r.join {
+            Join::And => "and",
+            Join::Or => "or",
+        }
+        .into(),
+        field: r.field.as_str().into(),
+        negate: r.negate,
+        condition: r.condition,
+    }
+}
+
+fn intercept_rule_set_to_pb(
+    r: oxytalon_core::intercept_rules::InterceptRules,
+) -> pb::InterceptRules {
+    pb::InterceptRules {
+        request: r.request.into_iter().map(intercept_rule_to_pb).collect(),
+        response: r.response.into_iter().map(intercept_rule_to_pb).collect(),
+        on_start: r.on_start.as_str().into(),
+    }
+}
+
+pub fn intercept_rules_to_pb(
+    r: oxytalon_core::intercept_rules::InterceptRulesView,
+) -> pb::InterceptRulesReply {
+    pb::InterceptRulesReply {
+        rules: Some(intercept_rule_set_to_pb(r.rules)),
+        defaults: r.defaults,
+        default_rules: Some(intercept_rule_set_to_pb(
+            oxytalon_core::intercept_rules::InterceptRules::defaults(),
+        )),
+    }
+}
+
+fn intercept_rule_from_pb(
+    r: pb::InterceptRule,
+    table: &str,
+    n: usize,
+) -> Result<oxytalon_core::intercept_rules::InterceptRule, Error> {
+    use oxytalon_core::intercept_rules::{InterceptRule, Join, RuleField};
+    let join = match r.join.as_str() {
+        "" | "and" => Join::And,
+        "or" => Join::Or,
+        other => {
+            return Err(Error::invalid(format!(
+                "{table} rule {n}: join must be \"and\" or \"or\", not {other:?}"
+            )));
+        }
+    };
+    let field = RuleField::parse(&r.field).ok_or_else(|| {
+        Error::invalid(format!(
+            "{table} rule {n}: unknown field {:?} (one of {})",
+            r.field,
+            RuleField::ALL.map(RuleField::as_str).join(", ")
+        ))
+    })?;
+    Ok(InterceptRule {
+        enabled: r.enabled,
+        join,
+        field,
+        negate: r.negate,
+        condition: r.condition,
+    })
+}
+
+pub fn intercept_rules_from_pb(
+    r: pb::InterceptRules,
+) -> Result<oxytalon_core::intercept_rules::InterceptRules, Error> {
+    use oxytalon_core::intercept_rules::{InterceptRules, OnStart};
+    let table = |rows: Vec<pb::InterceptRule>, name: &str| {
+        rows.into_iter()
+            .enumerate()
+            .map(|(i, r)| intercept_rule_from_pb(r, name, i + 1))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(InterceptRules {
+        request: table(r.request, "request")?,
+        response: table(r.response, "response")?,
+        on_start: OnStart::parse(&r.on_start).ok_or_else(|| {
+            Error::invalid(format!(
+                "on_start must be \"off\" or \"restore\", not {:?}",
+                r.on_start
+            ))
+        })?,
+    })
 }
 
 pub fn highlight_test_to_pb(

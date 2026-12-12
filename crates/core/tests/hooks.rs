@@ -825,3 +825,204 @@ async fn responses_can_be_held_and_a_stopping_daemon_forwards_held_messages() {
     assert_eq!((status, body.as_str()), (200, "hello secret world /r2"));
     assert!(!h.engine.intercept_settings().enabled);
 }
+
+/// Wait until something is held, or `quiet` passes with nothing held.
+async fn held_within(h: &mut Harness, quiet: Duration) -> Option<u64> {
+    let deadline = tokio::time::Instant::now() + quiet;
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, h.events.recv()).await {
+            Err(_) => return None,
+            Ok(Ok(e)) => {
+                if let EventKind::InterceptHeld { id, .. } = e.kind {
+                    return Some(id);
+                }
+            }
+            Ok(Err(_)) => return None,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interception_rules_choose_what_is_held() {
+    use oxytalon_core::intercept_rules::{InterceptRule, InterceptRules, Join, RuleField};
+    let (origin, _) = plain_origin().await;
+    let mut h = start().await;
+    let port = origin.port();
+    let rules = h.engine.intercept_rules().unwrap();
+    assert!(rules.defaults);
+    h.engine
+        .set_intercept(
+            &me(),
+            InterceptSettings {
+                enabled: true,
+                filter: None,
+                responses: true,
+                websockets: false,
+            },
+        )
+        .unwrap();
+    let proxy = h.proxy;
+    let send = move |path: &'static str| {
+        tokio::spawn(async move {
+            let mut c = TcpStream::connect(proxy).await.unwrap();
+            c.write_all(
+                format!(
+                    "GET http://localhost:{port}{path} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            read_response(&mut c).await
+        })
+    };
+    let quiet = Duration::from_millis(600);
+
+    // Defaults: a static file is neither held nor is its response.
+    let (status, _, _) = tokio::time::timeout(WAIT, send("/logo.png"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, 200);
+    assert!(held_within(&mut h, quiet).await.is_none());
+
+    // A page is held, then its response (its request was held).
+    let client = send("/page");
+    let id = held(&mut h).await;
+    assert_eq!(h.engine.intercepted_item(id).unwrap().direction, "request");
+    h.engine
+        .forward_intercepted(&me(), id, None, false)
+        .unwrap();
+    let id = held(&mut h).await;
+    assert_eq!(h.engine.intercepted_item(id).unwrap().direction, "response");
+    h.engine
+        .forward_intercepted(&me(), id, None, false)
+        .unwrap();
+    assert_eq!(client.await.unwrap().0, 200);
+
+    // New tables: hold only requests with parameters, every response; the
+    // change applies at once.
+    let row = |join, field, negate, cond: &str| InterceptRule {
+        enabled: true,
+        join,
+        field,
+        negate,
+        condition: cond.into(),
+    };
+    let mut next = InterceptRules::defaults();
+    next.request = vec![row(Join::And, RuleField::HasParams, false, "")];
+    next.response = vec![row(Join::And, RuleField::Status, false, "^2")];
+    h.engine.set_intercept_rules(&me(), next.clone()).unwrap();
+    assert_eq!(h.engine.intercept_rules().unwrap().rules, next);
+    // `/plain` has no parameters: only its response is held.
+    let client = send("/plain");
+    let id = held(&mut h).await;
+    assert_eq!(h.engine.intercepted_item(id).unwrap().direction, "response");
+    h.engine
+        .forward_intercepted(&me(), id, None, false)
+        .unwrap();
+    assert_eq!(client.await.unwrap().0, 200);
+    // `/q?a=1` has: request, then response.
+    let client = send("/q?a=1");
+    let id = held(&mut h).await;
+    assert_eq!(h.engine.intercepted_item(id).unwrap().direction, "request");
+    h.engine
+        .forward_intercepted(&me(), id, None, false)
+        .unwrap();
+    let id = held(&mut h).await;
+    h.engine
+        .forward_intercepted(&me(), id, None, false)
+        .unwrap();
+    assert_eq!(client.await.unwrap().0, 200);
+
+    // A bad table is refused and changes nothing.
+    let mut bad = next.clone();
+    bad.request
+        .push(row(Join::Or, RuleField::Status, false, "200"));
+    let err = h.engine.set_intercept_rules(&me(), bad).unwrap_err();
+    assert!(err.message.contains("request rule 2"), "{}", err.message);
+    assert_eq!(h.engine.intercept_rules().unwrap().rules, next);
+
+    // Audited, with the rules.
+    let audit = h.engine.audit(50).unwrap();
+    assert!(
+        audit.iter().any(|a| a.action == "intercept.rules.set"),
+        "{audit:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn interception_rules_persist_and_restore_intercept_at_start() {
+    use oxytalon_core::intercept_rules::{InterceptRules, OnStart};
+    let dir = tempfile::tempdir().unwrap();
+    let project: &Path = dir.path();
+    drop(Store::create(project).unwrap());
+    let open = || {
+        Engine::open(
+            project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+            Resolver::System,
+            "test",
+        )
+        .unwrap()
+    };
+    let on = InterceptSettings {
+        enabled: true,
+        filter: Some("host:localhost".into()),
+        responses: true,
+        websockets: false,
+    };
+
+    // Off at start by default, even after it was on.
+    let e = open();
+    e.set_intercept(&me(), on.clone()).unwrap();
+    drop(e);
+    let e = open();
+    assert!(!e.intercept_settings().enabled);
+
+    // With on_start restore, the last settings come back; the rules persist.
+    let mut rules = InterceptRules::defaults();
+    rules.on_start = OnStart::Restore;
+    rules.request.truncate(1);
+    e.set_intercept_rules(&me(), rules.clone()).unwrap();
+    e.set_intercept(&me(), on.clone()).unwrap();
+    drop(e);
+    let e = open();
+    assert_eq!(e.intercept_settings(), on);
+    let stored = e.intercept_rules().unwrap();
+    assert!(!stored.defaults);
+    assert_eq!(stored.rules, rules);
+    let audit = e.audit(50).unwrap();
+    assert!(
+        audit.iter().any(|a| a.action == "intercept.restore"),
+        "{audit:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_changes_interception_rules_only_with_approval() {
+    use oxytalon_core::agent::{Action, Performed};
+    use oxytalon_core::intercept_rules::InterceptRules;
+    let h = start().await;
+    let agent = Origin::Agent("icpt".into());
+    let mut rules = InterceptRules::defaults();
+    rules.request.clear();
+    let r = h
+        .engine
+        .perform(&agent, Action::InterceptRulesSet(rules.clone()))
+        .await
+        .unwrap();
+    let Performed::Pending(a) = r else {
+        panic!("expected approval")
+    };
+    assert_eq!(a.action, "intercept.rules.set");
+    assert!(a.summary.contains("requests: none"), "{}", a.summary);
+    assert!(
+        h.engine.intercept_rules().unwrap().defaults,
+        "nothing changed yet"
+    );
+    let decided = h.engine.approve(&me(), a.id).await.unwrap();
+    assert!(decided.outcome.unwrap().ok);
+    assert_eq!(h.engine.intercept_rules().unwrap().rules, rules);
+}

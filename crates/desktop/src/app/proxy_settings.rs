@@ -1,0 +1,376 @@
+//! The Proxy view's **Settings** tab: one screen for the proxy's settings,
+//! next to Intercept and the two match-and-replace tables. It starts with
+//! the interception rules (which requests and responses intercept holds,
+//! and whether intercept comes back on at start); later sections (listeners,
+//! CA, history logging, TLS pass-through) are added here too.
+//!
+//! The tables are edited as a draft and saved whole with
+//! `SetInterceptRules`; the daemon checks them (fields per table, regexes).
+
+use eframe::egui::{self, RichText};
+use oxytalon_api::pb;
+
+use super::App;
+use crate::client::Reply;
+
+/// Every field, with whether the request and the response table take it,
+/// and whether it is a yes/no field (no condition).
+pub(crate) const FIELDS: &[(&str, &str, bool, bool, bool)] = &[
+    ("domain", "Domain name", true, true, false),
+    ("ip", "IP address", true, true, false),
+    ("protocol", "Protocol", true, true, false),
+    ("method", "HTTP method", true, true, false),
+    ("url", "URL", true, true, false),
+    ("file_extension", "File extension", true, true, false),
+    ("message", "Whole message", true, true, false),
+    ("header", "Any header", true, true, false),
+    ("body", "Body", true, true, false),
+    ("cookie_name", "Cookie name", true, true, false),
+    ("cookie_value", "Cookie value", true, true, false),
+    ("param_name", "Parameter name", true, false, false),
+    ("param_value", "Parameter value", true, false, false),
+    ("has_params", "Has parameters", true, true, true),
+    ("status", "Status code", false, true, false),
+    ("content_type", "Content type", false, true, false),
+    (
+        "was_intercepted",
+        "Request was intercepted",
+        false,
+        true,
+        true,
+    ),
+    ("was_modified", "Request was modified", false, true, true),
+];
+
+/// The field ids a table offers.
+pub(crate) fn fields_for(response: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
+    FIELDS
+        .iter()
+        .filter(move |f| if response { f.3 } else { f.2 })
+        .map(|f| (f.0, f.1))
+}
+
+pub(crate) fn field_label(id: &str) -> &str {
+    FIELDS.iter().find(|f| f.0 == id).map_or(id, |f| f.1)
+}
+
+pub(crate) fn is_flag(id: &str) -> bool {
+    FIELDS.iter().any(|f| f.0 == id && f.4)
+}
+
+/// A new row for a table: the first field it offers.
+pub(crate) fn new_row(response: bool) -> pb::InterceptRule {
+    pb::InterceptRule {
+        enabled: true,
+        join: "or".into(),
+        field: if response { "status" } else { "domain" }.into(),
+        negate: false,
+        condition: String::new(),
+    }
+}
+
+/// A short reading of a table for the summary line: `domain ~ /acme/ or
+/// not method ~ /^get$/`.
+pub(crate) fn describe(rows: &[pb::InterceptRule]) -> String {
+    let on: Vec<_> = rows.iter().filter(|r| r.enabled).collect();
+    if on.is_empty() {
+        return "every message".into();
+    }
+    on.iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let join = if i == 0 {
+                ""
+            } else if r.join == "or" {
+                "or "
+            } else {
+                "and "
+            };
+            let not = if r.negate { "not " } else { "" };
+            let cond = if is_flag(&r.field) {
+                String::new()
+            } else {
+                format!(" ~ /{}/", r.condition)
+            };
+            format!("{join}{not}{}{cond}", field_label(&r.field).to_lowercase())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[derive(Default)]
+pub(crate) struct ProxySettingsUi {
+    loaded: bool,
+    /// As saved in the daemon.
+    saved: pb::InterceptRules,
+    /// Being edited.
+    draft: pb::InterceptRules,
+    defaults: pb::InterceptRules,
+    is_default: bool,
+}
+
+impl ProxySettingsUi {
+    fn dirty(&self) -> bool {
+        self.draft != self.saved
+    }
+}
+
+/// What a row's buttons asked for.
+enum RowAction {
+    Up(usize),
+    Down(usize),
+    Remove(usize),
+}
+
+fn table_ui(ui: &mut egui::Ui, id: &str, rows: &mut Vec<pb::InterceptRule>, response: bool) {
+    let mut action = None;
+    let row_h = crate::panes::z(22.0);
+    egui::Grid::new(id)
+        .num_columns(7)
+        .spacing([crate::panes::z(8.0), crate::panes::z(4.0)])
+        .min_row_height(row_h)
+        .striped(true)
+        .show(ui, |ui| {
+            ui.label(RichText::new("On").strong());
+            ui.label(RichText::new("Join").strong());
+            ui.label(RichText::new("Match type").strong());
+            ui.label(RichText::new("Relationship").strong());
+            ui.label(RichText::new("Condition").strong());
+            ui.label("");
+            ui.end_row();
+            let n = rows.len();
+            for (i, r) in rows.iter_mut().enumerate() {
+                ui.checkbox(&mut r.enabled, "");
+                if i == 0 {
+                    ui.label("");
+                } else {
+                    let or = r.join == "or";
+                    egui::ComboBox::from_id_salt((id, "join", i))
+                        .width(crate::panes::z(56.0))
+                        .selected_text(if or { "Or" } else { "And" })
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(!or, "And").clicked() {
+                                r.join = "and".into();
+                            }
+                            if ui.selectable_label(or, "Or").clicked() {
+                                r.join = "or".into();
+                            }
+                        });
+                }
+                egui::ComboBox::from_id_salt((id, "field", i))
+                    .width(crate::panes::z(170.0))
+                    .selected_text(field_label(&r.field))
+                    .show_ui(ui, |ui| {
+                        for (f, label) in fields_for(response) {
+                            if ui.selectable_label(r.field == f, label).clicked() {
+                                r.field = f.into();
+                                if is_flag(f) {
+                                    r.condition.clear();
+                                }
+                            }
+                        }
+                    });
+                let flag = is_flag(&r.field);
+                let (yes, no) = if flag {
+                    ("Is true", "Is false")
+                } else {
+                    ("Matches", "Does not match")
+                };
+                egui::ComboBox::from_id_salt((id, "rel", i))
+                    .width(crate::panes::z(120.0))
+                    .selected_text(if r.negate { no } else { yes })
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(!r.negate, yes).clicked() {
+                            r.negate = false;
+                        }
+                        if ui.selectable_label(r.negate, no).clicked() {
+                            r.negate = true;
+                        }
+                    });
+                ui.add_enabled(
+                    !flag,
+                    egui::TextEdit::singleline(&mut r.condition)
+                        .id_salt((id, "cond", i))
+                        .desired_width(crate::panes::z(320.0))
+                        .font(crate::fonts::code(13.0))
+                        .hint_text(if flag {
+                            "(no condition)"
+                        } else {
+                            "regular expression, case-insensitive"
+                        }),
+                );
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(i > 0, egui::Button::new("↑")).clicked() {
+                        action = Some(RowAction::Up(i));
+                    }
+                    if ui.add_enabled(i + 1 < n, egui::Button::new("↓")).clicked() {
+                        action = Some(RowAction::Down(i));
+                    }
+                    if ui.button("✕").on_hover_text("Remove the row").clicked() {
+                        action = Some(RowAction::Remove(i));
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    match action {
+        Some(RowAction::Up(i)) => rows.swap(i, i - 1),
+        Some(RowAction::Down(i)) => rows.swap(i, i + 1),
+        Some(RowAction::Remove(i)) => {
+            rows.remove(i);
+        }
+        None => {}
+    }
+    if ui.button("+ Add row").clicked() {
+        let mut row = new_row(response);
+        if rows.is_empty() {
+            row.join = "and".into();
+        }
+        rows.push(row);
+    }
+}
+
+impl App {
+    pub(super) fn proxy_settings_reply(&mut self, r: Reply) {
+        if let Reply::InterceptRules(r) = r {
+            let s = &mut self.proxy_settings;
+            let rules = r.rules.unwrap_or_default();
+            // Keep edits in progress when another client changed the rules.
+            let editing = s.dirty();
+            s.saved = rules.clone();
+            s.defaults = r.default_rules.unwrap_or_default();
+            s.is_default = r.defaults;
+            if !editing || s.draft == rules {
+                s.draft = rules;
+            }
+            s.loaded = true;
+        }
+    }
+
+    /// The rules changed elsewhere: read them again if shown.
+    pub(super) fn intercept_rules_changed(&mut self) {
+        if self.proxy_settings.loaded {
+            self.backend.intercept_rules();
+        }
+    }
+
+    pub(super) fn proxy_settings_pane(&mut self, ui: &mut egui::Ui) {
+        if !self.proxy_settings.loaded && self.backend.is_connected() {
+            self.proxy_settings.loaded = true;
+            self.backend.intercept_rules();
+        }
+        let dirty = self.proxy_settings.dirty();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(dirty, egui::Button::new("Save")).clicked() {
+                self.backend
+                    .set_intercept_rules(self.proxy_settings.draft.clone());
+            }
+            if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+                self.proxy_settings.draft = self.proxy_settings.saved.clone();
+            }
+            if ui
+                .button("Defaults")
+                .on_hover_text("Put the default rule tables in the editor (Save to keep them)")
+                .clicked()
+            {
+                let on_start = self.proxy_settings.draft.on_start.clone();
+                self.proxy_settings.draft = self.proxy_settings.defaults.clone();
+                self.proxy_settings.draft.on_start = on_start;
+            }
+            if ui.button("Refresh").clicked() {
+                self.backend.intercept_rules();
+            }
+            if dirty {
+                ui.label(RichText::new("unsaved changes").color(super::AMBER));
+            } else if self.proxy_settings.is_default {
+                ui.label(RichText::new("default rules").weak());
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let d = &mut self.proxy_settings.draft;
+                ui.heading("Interception");
+                ui.label(
+                    RichText::new(
+                        "When intercept is on, a message is held if its table says so (and the \
+                         Intercept tab's filter, when set, matches). Rows are read in order; And \
+                         binds tighter than Or. A table with no enabled row holds everything. \
+                         Conditions are case-insensitive regular expressions.",
+                    )
+                    .weak(),
+                );
+                ui.add_space(crate::panes::z(6.0));
+                ui.label(RichText::new("Intercept requests").strong());
+                table_ui(ui, "icpt-req-rules", &mut d.request, false);
+                ui.label(RichText::new(format!("Holds: {}", describe(&d.request))).weak());
+                ui.add_space(crate::panes::z(10.0));
+                ui.label(RichText::new("Intercept responses").strong());
+                ui.label(
+                    RichText::new("Only when \"Hold responses\" is ticked on the Intercept tab.")
+                        .weak(),
+                );
+                table_ui(ui, "icpt-resp-rules", &mut d.response, true);
+                ui.label(RichText::new(format!("Holds: {}", describe(&d.response))).weak());
+                ui.add_space(crate::panes::z(10.0));
+                ui.label(RichText::new("When the daemon starts").strong());
+                let restore = d.on_start == "restore";
+                if ui.radio(!restore, "Intercept is off").clicked() {
+                    d.on_start = "off".into();
+                }
+                if ui
+                    .radio(
+                        restore,
+                        "Restore the intercept settings last set (on or off)",
+                    )
+                    .clicked()
+                {
+                    d.on_start = "restore".into();
+                }
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(join: &str, field: &str, negate: bool, cond: &str) -> pb::InterceptRule {
+        pb::InterceptRule {
+            enabled: true,
+            join: join.into(),
+            field: field.into(),
+            negate,
+            condition: cond.into(),
+        }
+    }
+
+    #[test]
+    fn tables_offer_their_own_fields() {
+        let req: Vec<_> = fields_for(false).map(|f| f.0).collect();
+        let resp: Vec<_> = fields_for(true).map(|f| f.0).collect();
+        assert!(req.contains(&"param_name") && !req.contains(&"status"));
+        assert!(resp.contains(&"was_intercepted") && !resp.contains(&"param_value"));
+        assert!(is_flag("has_params") && !is_flag("url"));
+        assert_eq!(field_label("file_extension"), "File extension");
+        assert_eq!(field_label("unknown"), "unknown");
+    }
+
+    #[test]
+    fn describes_a_table() {
+        assert_eq!(describe(&[]), "every message");
+        let rows = vec![
+            row("and", "file_extension", true, "^(js|css)$"),
+            row("or", "has_params", false, ""),
+        ];
+        assert_eq!(
+            describe(&rows),
+            "not file extension ~ /^(js|css)$/ or has parameters"
+        );
+        let mut off = rows.clone();
+        off[0].enabled = false;
+        off[1].enabled = false;
+        assert_eq!(describe(&off), "every message");
+    }
+}

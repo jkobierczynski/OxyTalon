@@ -86,6 +86,11 @@ pub struct Message {
     pub head: Vec<u8>,
     /// `None` while the body is not buffered (no stage asked for it).
     pub body: Option<Vec<u8>>,
+    /// For responses: what the stages did to the request (its hook notes),
+    /// so response stages can tell whether it was held or changed.
+    pub request_hooks: Vec<HookEvent>,
+    /// For responses: whether the stages changed the request.
+    pub request_modified: bool,
 }
 
 impl Message {
@@ -507,6 +512,8 @@ mod tests {
             request: None,
             head: b"HTTP/1.1 404 Not Found\r\n\r\n".to_vec(),
             body: None,
+            request_hooks: Vec::new(),
+            request_modified: false,
         };
         assert_eq!(m.status(), Some(404));
         m.head = b":status: 201\r\nx: y\r\n\r\n".to_vec();

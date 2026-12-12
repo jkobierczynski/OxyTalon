@@ -734,6 +734,8 @@ pub enum Reply {
     MinerAutoSet(Box<pb::MinerAutoStatus>),
     /// The waiting endpoints were forgotten (how many).
     MinerQueueCleared(u64),
+    /// The interception rules (read or just saved).
+    InterceptRules(Box<pb::InterceptRulesReply>),
     /// The Highlighter's rules (read or just saved).
     HighlightRules(Box<pb::HighlightRulesReply>),
     /// What rules found in one flow, without saving them.
@@ -1847,6 +1849,24 @@ impl Backend {
 
     /// Forget the endpoints waiting to be mined (person-only, audited).
     /// The Highlighter's rules.
+    pub fn intercept_rules(&self) {
+        self.call("GetInterceptRules", |mut c| async move {
+            let r = c
+                .get_intercept_rules(pb::GetInterceptRulesRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::InterceptRules(Box::new(r)))
+        });
+    }
+
+    /// Replace the interception rule tables.
+    pub fn set_intercept_rules(&self, rules: pb::InterceptRules) {
+        self.call("SetInterceptRules", move |mut c| async move {
+            let r = c.set_intercept_rules(rules).await?.into_inner();
+            Ok(Reply::InterceptRules(Box::new(r)))
+        });
+    }
+
     pub fn highlight_rules(&self) {
         self.call("GetHighlightRules", |mut c| async move {
             let r = c

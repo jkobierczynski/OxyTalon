@@ -41,6 +41,7 @@ mod logger;
 mod mine;
 mod network;
 mod organizer;
+mod proxy_settings;
 mod replay_options;
 mod scope;
 mod sequencer;
@@ -146,6 +147,8 @@ enum ProxyPane {
     Intercept,
     HttpRules,
     WsRules,
+    /// The proxy's settings (interception rules first).
+    Settings,
 }
 
 /// One rule being added or edited in the Proxy view's dialog. `ws` picks
@@ -545,6 +548,7 @@ pub struct App {
     modules: crate::modules::Modules,
     org: organizer::OrganizerUi,
     highlight: highlighter::HighlightUi,
+    proxy_settings: proxy_settings::ProxySettingsUi,
     network: network::NetworkUi,
     auth: auth::AuthUi,
     js: jsminer::JsUi,
@@ -673,6 +677,7 @@ impl App {
             network: network::NetworkUi::default(),
             org: organizer::OrganizerUi::default(),
             highlight: highlighter::HighlightUi::default(),
+            proxy_settings: proxy_settings::ProxySettingsUi::default(),
             auth: auth::AuthUi::default(),
             js: jsminer::JsUi::default(),
         };
@@ -856,6 +861,7 @@ impl App {
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
             K::HighlightRulesChanged(_) => self.highlight_rules_changed(),
+            K::InterceptRulesChanged(_) => self.intercept_rules_changed(),
             K::SessionChanged(_) | K::OrganizerChanged(_) => {}
             K::ModulesChanged(_) => {
                 self.backend.get_modules();
@@ -1203,6 +1209,7 @@ impl App {
             | Reply::WorkingScopeSet(_)
             | Reply::EngagementOpened(_)) => self.scope_reply(r),
             r @ (Reply::SiteMap(..) | Reply::TemplateScan(_)) => self.sitemap_reply(r),
+            r @ Reply::InterceptRules(_) => self.proxy_settings_reply(r),
             r @ (Reply::HighlightRules(_)
             | Reply::HighlightTest(_)
             | Reply::Extracts(..)
@@ -3215,12 +3222,14 @@ impl App {
                 ProxyPane::WsRules,
                 "WebSocket match and replace",
             );
+            ui.selectable_value(&mut self.proxy_pane, ProxyPane::Settings, "Settings");
         });
         ui.separator();
         match self.proxy_pane {
             ProxyPane::Intercept => self.intercept_pane(ui),
             ProxyPane::HttpRules => self.rules_pane(ui),
             ProxyPane::WsRules => self.ws_rules_pane(ui),
+            ProxyPane::Settings => self.proxy_settings_pane(ui),
         }
     }
 
@@ -3270,6 +3279,13 @@ impl App {
                 .changed();
             if ui.button("Apply").clicked() || enter || resp_changed || ws_changed {
                 self.set_intercept(on);
+            }
+            if ui
+                .button("Rules…")
+                .on_hover_text("Which requests and responses are held: the interception rules in Settings")
+                .clicked()
+            {
+                self.proxy_pane = ProxyPane::Settings;
             }
             ui.separator();
             ui.label(format!("{} held", self.queue.items.len()));

@@ -317,6 +317,8 @@ pub enum Action {
     },
     /// Replace the Highlighter's rules.
     HighlightRulesSet(Vec<oxytalon_highlight::Rule>),
+    /// Replace the interception rule tables.
+    InterceptRulesSet(crate::intercept_rules::InterceptRules),
     /// Enable or disable a passive check.
     CheckSet {
         id: String,
@@ -459,6 +461,7 @@ impl Action {
             Action::OrganizerDelete { .. } => "organizer.delete",
             Action::OrganizerDeleteCollection { .. } => "organizer.collection.delete",
             Action::HighlightRulesSet(_) => "highlight.rules.set",
+            Action::InterceptRulesSet(_) => "intercept.rules.set",
             Action::CheckSet { enabled: true, .. } => "scan.check.enable",
             Action::CheckSet { .. } => "scan.check.disable",
             Action::ModuleSet { .. } => "modules.set",
@@ -502,6 +505,7 @@ pub enum Outcome {
     Finding(Box<oxytalon_store::Finding>),
     Check(Box<crate::scan::CheckView>),
     Highlight(Box<crate::highlight::HighlightRules>),
+    InterceptRules(Box<crate::intercept_rules::InterceptRulesView>),
     Module(Box<crate::modules::ModuleInfo>),
     Extension(Box<crate::extensions::ExtensionView>),
     ExtensionCommand(Box<crate::extensions::CommandRun>),
@@ -1725,6 +1729,15 @@ impl Engine {
                 ),
                 serde_json::json!({ "module": id, "enabled": enabled }),
             ),
+            Action::InterceptRulesSet(rules) => (
+                format!(
+                    "replace the interception rules (requests: {}; responses: {}; at start: {})",
+                    describe_rows(&rules.request),
+                    describe_rows(&rules.response),
+                    rules.on_start.as_str()
+                ),
+                serde_json::json!({ "rules": rules }),
+            ),
             Action::HighlightRulesSet(rules) => (
                 format!(
                     "replace the Highlighter rules ({} rules: {})",
@@ -2394,6 +2407,13 @@ impl Engine {
                 }))
                 .await
             }
+            Action::InterceptRulesSet(rules) => {
+                blocking(Box::new(move |e| {
+                    e.set_intercept_rules(&a, rules)
+                        .map(|r| Outcome::InterceptRules(Box::new(r)))
+                }))
+                .await
+            }
             Action::HighlightRulesSet(rules) => {
                 blocking(Box::new(move |e| {
                     e.set_highlight_rules(&a, rules)
@@ -2443,6 +2463,34 @@ impl Engine {
             }
         }
     }
+}
+
+/// Interception rule rows in one line for an approval: `domain ~ /acme/,
+/// or not method ~ /^get$/` (off rows marked, at most 20).
+fn describe_rows(rows: &[crate::intercept_rules::InterceptRule]) -> String {
+    if rows.is_empty() {
+        return "none".into();
+    }
+    rows.iter()
+        .take(20)
+        .enumerate()
+        .map(|(i, r)| {
+            let join = match (i, r.join) {
+                (0, _) => "",
+                (_, crate::intercept_rules::Join::And) => "and ",
+                (_, crate::intercept_rules::Join::Or) => "or ",
+            };
+            let not = if r.negate { "not " } else { "" };
+            let cond = if r.field.is_flag() {
+                String::new()
+            } else {
+                format!(" ~ /{}/", r.condition.chars().take(80).collect::<String>())
+            };
+            let off = if r.enabled { "" } else { " (off)" };
+            format!("{join}{not}{}{cond}{off}", r.field.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]
