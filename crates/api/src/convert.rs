@@ -3241,6 +3241,29 @@ pub fn response_mods_from_pb(
     }
 }
 
+pub fn project_defaults_to_pb(v: oxytalon_core::defaults::DefaultsView) -> pb::ProjectDefaults {
+    pb::ProjectDefaults {
+        path: v.path.unwrap_or_default(),
+        exists: v.exists,
+        sections: v.sections.iter().map(|s| s.as_str().to_string()).collect(),
+        saved_ms: v.saved_ms.unwrap_or(0),
+        content_json: if v.content.is_null() {
+            String::new()
+        } else {
+            v.content.to_string()
+        },
+        notes: v.notes,
+    }
+}
+
+pub fn defaults_sections_from_pb(
+    s: &[String],
+) -> Result<Vec<oxytalon_core::defaults::Section>, Error> {
+    s.iter()
+        .map(|s| oxytalon_core::defaults::Section::parse(s))
+        .collect()
+}
+
 pub fn response_mods_to_pb(v: oxytalon_core::response_mods::ResponseModsView) -> pb::ResponseMods {
     pb::ResponseMods {
         mods: v

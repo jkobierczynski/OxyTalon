@@ -222,7 +222,7 @@ impl Engine {
             allow_remote,
             crate::listeners::ListenerOptions::default(),
         )
-            .await
+        .await
     }
 
     /// Bind and serve one listener, recorded under `name`.

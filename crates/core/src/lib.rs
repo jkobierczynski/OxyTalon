@@ -22,6 +22,7 @@ pub mod auth;
 pub mod collaborator;
 pub mod compare;
 pub mod crawl;
+pub mod defaults;
 pub mod discover;
 pub mod ext_hooks;
 pub mod ext_rules;
@@ -96,6 +97,18 @@ pub fn create_project(dir: &Path) -> Result<PathBuf, Error> {
 /// the agreed defaults, or every module on, or the defaults with changes.
 /// Opening an existing project keeps its choice.
 pub fn create_project_with(dir: &Path, choice: &modules::ModuleChoice) -> Result<PathBuf, Error> {
+    init_project(dir, choice, false).map(|(p, _)| p)
+}
+
+/// Create a project as `oxytalon init` does: the module choice, then, with
+/// `use_defaults`, the user's defaults for new projects
+/// ([`defaults::path`]). A defaults section that does not apply is skipped
+/// and reported in the second value, never fatal.
+pub fn init_project(
+    dir: &Path,
+    choice: &modules::ModuleChoice,
+    use_defaults: bool,
+) -> Result<(PathBuf, Option<defaults::Applied>), Error> {
     #[cfg(windows)]
     if !dir.join(PROJECT_MARKER).exists() {
         // Owner-only before anything is written into it.
@@ -105,7 +118,12 @@ pub fn create_project_with(dir: &Path, choice: &modules::ModuleChoice) -> Result
     }
     let mut store = Store::create(dir)?;
     modules::write_initial_choice(&mut store, choice)?;
-    std::fs::canonicalize(store.dir()).map_err(|e| Error::internal(e.to_string()))
+    let applied = use_defaults
+        .then(defaults::path)
+        .flatten()
+        .map(|file| defaults::apply(&mut store, &file));
+    let path = std::fs::canonicalize(store.dir()).map_err(|e| Error::internal(e.to_string()))?;
+    Ok((path, applied))
 }
 
 #[derive(Debug, Clone, Serialize)]

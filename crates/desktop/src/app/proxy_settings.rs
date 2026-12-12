@@ -112,6 +112,65 @@ pub(crate) struct ProxySettingsUi {
     listeners: ListenersUi,
     logging: LoggingUi,
     mods: ModsUi,
+    user_defaults: DefaultsUi,
+}
+
+/// The sections of the defaults file, with their labels.
+pub(crate) const DEFAULT_SECTIONS: [(&str, &str); 6] = [
+    ("interception", "Interception rules"),
+    ("match_replace", "HTTP match and replace"),
+    ("ws_match_replace", "WebSocket match and replace"),
+    ("listeners", "Proxy listeners"),
+    ("logging", "History logging"),
+    ("response_mods", "Response modification"),
+];
+
+/// The user's defaults for new projects: what the file holds and which
+/// sections Save or Clear act on.
+pub(crate) struct DefaultsUi {
+    reply: Option<pb::ProjectDefaults>,
+    /// Ticked sections, in [`DEFAULT_SECTIONS`] order.
+    picked: [bool; 6],
+    /// Clear was pressed once: the next click clears.
+    clear_armed: bool,
+}
+
+impl Default for DefaultsUi {
+    fn default() -> Self {
+        Self {
+            reply: None,
+            picked: [true; 6],
+            clear_armed: false,
+        }
+    }
+}
+
+impl DefaultsUi {
+    /// The ticked sections to send: empty when all are ticked (the daemon
+    /// reads that as every section), `None` when none is.
+    pub(crate) fn sections(&self) -> Option<Vec<String>> {
+        if self.picked.iter().all(|p| *p) {
+            return Some(Vec::new());
+        }
+        let s: Vec<String> = DEFAULT_SECTIONS
+            .iter()
+            .zip(self.picked)
+            .filter(|(_, p)| *p)
+            .map(|((id, _), _)| id.to_string())
+            .collect();
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+/// `5 min ago` style ages.
+fn ago(ms: i64) -> String {
+    let s = (crate::state::now_ms() - ms).max(0) / 1000;
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", s / 60),
+        3600..86_400 => format!("{} h ago", s / 3600),
+        _ => format!("{} days ago", s / 86_400),
+    }
 }
 
 /// Response modification: saved and being edited, saved whole with
@@ -452,6 +511,12 @@ impl App {
             self.proxy_settings.mods.take(m);
             return;
         }
+        if let Reply::ProjectDefaults(d) = r {
+            let u = &mut self.proxy_settings.user_defaults;
+            u.reply = Some(d);
+            u.clear_armed = false;
+            return;
+        }
         if let Reply::CaInfo(i, changed) = r {
             let ca = &mut self.proxy_settings.ca;
             ca.info = Some(*i);
@@ -510,6 +575,7 @@ impl App {
             self.backend.ca_info();
             self.backend.proxy_listeners();
             self.backend.response_mods();
+            self.backend.project_defaults();
         }
         let dirty = self.proxy_settings.dirty();
         ui.horizontal(|ui| {
@@ -608,7 +674,103 @@ impl App {
                 self.listeners_section(ui);
                 ui.add_space(crate::panes::z(14.0));
                 self.ca_section(ui);
+                ui.add_space(crate::panes::z(14.0));
+                self.user_defaults_section(ui);
             });
+    }
+
+    fn user_defaults_section(&mut self, ui: &mut egui::Ui) {
+        let u = &mut self.proxy_settings.user_defaults;
+        ui.heading("Defaults for new projects");
+        ui.label(
+            RichText::new(
+                "Save this project's settings as the defaults `oxytalon init` copies into \
+                 every new project (each project then keeps its own copy). Saved settings are \
+                 those stored in the daemon: save the sections above first. Risky response \
+                 modifications and a paused recording are not carried over.",
+            )
+            .weak(),
+        );
+        let Some(reply) = u.reply.clone() else {
+            ui.label(RichText::new("loading…").weak());
+            return;
+        };
+        ui.label(if reply.path.is_empty() {
+            RichText::new(
+                "The daemon has no place for a defaults file (set OXYTALON_DEFAULTS or HOME).",
+            )
+            .color(super::AMBER)
+        } else if reply.exists {
+            let when = if reply.saved_ms > 0 {
+                format!(", saved {}", ago(reply.saved_ms))
+            } else {
+                String::new()
+            };
+            RichText::new(format!("File: {}{when}", reply.path))
+        } else {
+            RichText::new(format!(
+                "No defaults yet (the file would be {}).",
+                reply.path
+            ))
+            .weak()
+        });
+        ui.horizontal_wrapped(|ui| {
+            for ((id, label), picked) in DEFAULT_SECTIONS.iter().zip(u.picked.iter_mut()) {
+                let held = reply.sections.iter().any(|s| s == id);
+                let mut text = RichText::new(*label);
+                if held {
+                    text = text.strong();
+                }
+                ui.checkbox(picked, text).on_hover_text(if held {
+                    "In the defaults file"
+                } else {
+                    "Not in the defaults file"
+                });
+            }
+        });
+        let sections = u.sections();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    sections.is_some() && !reply.path.is_empty(),
+                    egui::Button::new("Save as defaults"),
+                )
+                .on_hover_text(
+                    "Write the ticked sections of this project's settings to the defaults file",
+                )
+                .clicked()
+            {
+                u.clear_armed = false;
+                self.backend
+                    .save_project_defaults(sections.clone().unwrap_or_default());
+            }
+            let clear = if u.clear_armed {
+                "Click again to clear"
+            } else {
+                "Clear"
+            };
+            if ui
+                .add_enabled(sections.is_some() && reply.exists, egui::Button::new(clear))
+                .on_hover_text(
+                    "Remove the ticked sections from the defaults file (all ticked: the file goes)",
+                )
+                .clicked()
+            {
+                if u.clear_armed {
+                    u.clear_armed = false;
+                    self.backend
+                        .clear_project_defaults(sections.clone().unwrap_or_default());
+                } else {
+                    u.clear_armed = true;
+                }
+            }
+            if ui.button("Refresh").clicked() {
+                self.backend.project_defaults();
+            }
+        });
+        for n in &reply.notes {
+            ui.label(RichText::new(n).color(super::AMBER));
+        }
     }
 
     fn logging_section(&mut self, ui: &mut egui::Ui) {
@@ -965,7 +1127,9 @@ impl App {
             RichText::new(
                 "The proxy signs the certificates it shows clients with this project's CA. \
                  Only a person can export its key, import another CA or make a new one; each \
-                 is recorded in the audit log by the certificate's SHA-256.",
+                 is recorded in the audit log by the certificate's SHA-256. A browser on this \
+                 machine that uses the proxy can download the certificate from \
+                 http://oxytalon/ (switch it off per listener).",
             )
             .weak(),
         );
@@ -1093,6 +1257,20 @@ fn edit_switch(ui: &mut egui::Ui, value: &mut Option<bool>, label: &str, hover: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_sections_send_all_as_empty_and_none_as_nothing() {
+        let mut u = DefaultsUi::default();
+        assert_eq!(u.sections(), Some(Vec::new()));
+        u.picked = [false; 6];
+        assert_eq!(u.sections(), None);
+        u.picked[1] = true;
+        u.picked[3] = true;
+        assert_eq!(
+            u.sections(),
+            Some(vec!["match_replace".to_string(), "listeners".to_string()])
+        );
+    }
 
     fn row(join: &str, field: &str, negate: bool, cond: &str) -> pb::InterceptRule {
         pb::InterceptRule {

@@ -86,6 +86,16 @@ service OxyTalon {
   // proxy.response_mods.set. Switching a risky toggle on (remove-js,
   // remove-secure) is refused unless confirm_risky is set.
   rpc SetResponseMods(SetResponseModsRequest) returns (ResponseMods);
+  // The user's defaults for new projects (a file outside every project, on
+  // the daemon's host): which sections it holds and their content. A read.
+  rpc GetProjectDefaults(GetProjectDefaultsRequest) returns (ProjectDefaults);
+  // Save this project's proxy settings of the sections named (none: all) as
+  // the defaults `oxytalon init` copies into new projects. Person-only,
+  // audited defaults.save.
+  rpc SaveProjectDefaults(ProjectDefaultsSections) returns (ProjectDefaults);
+  // Remove the sections named (none: the whole file). Person-only, audited
+  // defaults.clear.
+  rpc ClearProjectDefaults(ProjectDefaultsSections) returns (ProjectDefaults);
   // The project's network settings: how targets are reached (hostname
   // resolution overrides, ...). None of them widens scope: every address
   // is still checked. Setting them is person-only and audited.
@@ -2319,6 +2329,24 @@ message SetResponseModsRequest {
   repeated ResponseMod mods = 1;
   // Confirms switching on a risky toggle.
   bool confirm_risky = 2;
+}
+message GetProjectDefaultsRequest {}
+// Sections: interception, match_replace, ws_match_replace, listeners,
+// logging, response_mods.
+message ProjectDefaultsSections {
+  repeated string sections = 1;
+}
+message ProjectDefaults {
+  // Where the file is (or would be); empty when there is no place for it.
+  string path = 1;
+  bool exists = 2;
+  repeated string sections = 3;
+  // When it was last saved (ms since the epoch), else 0.
+  int64 saved_ms = 4;
+  // The file's content as JSON, empty when there is none.
+  string content_json = 5;
+  // What a save changed on the way (risky toggles saved off, ...).
+  repeated string notes = 6;
 }
 message ProxyListeners {
   repeated ProxyListener listeners = 1;

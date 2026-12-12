@@ -196,8 +196,17 @@ mod tests {
         assert!(text(respond("POST", "/", &ca, true)).starts_with("HTTP/1.1 405"));
         assert!(text(respond("GET", "/key", &ca, true)).starts_with("HTTP/1.1 404"));
         // Never the key, whatever the path.
-        for p in ["/", "/cert", "/cert.pem", "/ca.key.pem", "/../ca/ca.key.pem"] {
-            assert!(!text(respond("GET", p, &ca, true)).contains("PRIVATE KEY"), "{p}");
+        for p in [
+            "/",
+            "/cert",
+            "/cert.pem",
+            "/ca.key.pem",
+            "/../ca/ca.key.pem",
+        ] {
+            assert!(
+                !text(respond("GET", p, &ca, true)).contains("PRIVATE KEY"),
+                "{p}"
+            );
         }
     }
 

@@ -216,11 +216,7 @@ async fn the_proxy_serves_its_ca_page_to_local_browsers_unless_switched_off() {
     assert!(head.contains("application/x-x509-ca-cert"), "{head}");
     assert_eq!(body, der);
     // The proxy's own address in origin-form: the page.
-    let r = ask(
-        proxy,
-        format!("GET / HTTP/1.1\r\nHost: {proxy}\r\n\r\n"),
-    )
-    .await;
+    let r = ask(proxy, format!("GET / HTTP/1.1\r\nHost: {proxy}\r\n\r\n")).await;
     let (head, body) = split(&r);
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     let page = String::from_utf8(body).unwrap();
@@ -231,7 +227,10 @@ async fn the_proxy_serves_its_ca_page_to_local_browsers_unless_switched_off() {
         .iter()
         .map(|b| format!("{b:02X}"))
         .collect();
-    assert!(page.contains("/cert.pem") && page.contains(&sha.join(":")), "{page}");
+    assert!(
+        page.contains("/cert.pem") && page.contains(&sha.join(":")),
+        "{page}"
+    );
     let r = ask(
         proxy,
         "GET http://oxytalon/cert.pem HTTP/1.1\r\nHost: oxytalon\r\n\r\n".into(),

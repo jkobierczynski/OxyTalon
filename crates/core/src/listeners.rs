@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Engine, EventKind};
 
-const SETTING: &str = "proxy.listeners";
+pub(crate) const SETTING: &str = "proxy.listeners";
 /// At most this many saved listeners.
 pub const MAX_LISTENERS: usize = 16;
 const MAX_NAME: usize = 32;
@@ -89,7 +89,7 @@ pub struct Listeners {
     pub adhoc: Option<SocketAddr>,
 }
 
-fn check(list: &[ListenerSpec]) -> Result<(), Error> {
+pub(crate) fn check(list: &[ListenerSpec]) -> Result<(), Error> {
     if list.len() > MAX_LISTENERS {
         return Err(Error::invalid(format!("at most {MAX_LISTENERS} listeners")));
     }
@@ -134,7 +134,7 @@ fn check(list: &[ListenerSpec]) -> Result<(), Error> {
 }
 
 impl Engine {
-    fn saved_listeners(&self) -> Result<Vec<ListenerSpec>, Error> {
+    pub(crate) fn saved_listeners(&self) -> Result<Vec<ListenerSpec>, Error> {
         match self.store().setting(SETTING)? {
             None => Ok(Vec::new()),
             Some(v) => {

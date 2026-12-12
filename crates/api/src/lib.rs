@@ -452,6 +452,36 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::response_mods_to_pb(v)))
     }
 
+    async fn get_project_defaults(
+        &self,
+        _req: Request<pb::GetProjectDefaultsRequest>,
+    ) -> Result<Response<pb::ProjectDefaults>, Status> {
+        let v = blocking(&self.engine, |e| e.project_defaults()).await?;
+        Ok(Response::new(convert::project_defaults_to_pb(v)))
+    }
+
+    async fn save_project_defaults(
+        &self,
+        req: Request<pb::ProjectDefaultsSections>,
+    ) -> Result<Response<pb::ProjectDefaults>, Status> {
+        let actor = self.actor(&req);
+        let s =
+            convert::defaults_sections_from_pb(&req.into_inner().sections).map_err(to_status)?;
+        let v = blocking(&self.engine, move |e| e.save_project_defaults(&actor, &s)).await?;
+        Ok(Response::new(convert::project_defaults_to_pb(v)))
+    }
+
+    async fn clear_project_defaults(
+        &self,
+        req: Request<pb::ProjectDefaultsSections>,
+    ) -> Result<Response<pb::ProjectDefaults>, Status> {
+        let actor = self.actor(&req);
+        let s =
+            convert::defaults_sections_from_pb(&req.into_inner().sections).map_err(to_status)?;
+        let v = blocking(&self.engine, move |e| e.clear_project_defaults(&actor, &s)).await?;
+        Ok(Response::new(convert::project_defaults_to_pb(v)))
+    }
+
     async fn get_proxy_listeners(
         &self,
         _req: Request<pb::GetProxyListenersRequest>,
