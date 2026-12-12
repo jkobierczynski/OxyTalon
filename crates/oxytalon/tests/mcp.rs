@@ -466,6 +466,12 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(ann("module_set")["readOnlyHint"], false);
         let ml = m.ok("modules_list", json!({}));
         assert!(ml["modules"].as_array().unwrap().iter().any(|x| x["id"] == "workflows"), "{ml}");
+        // The project CA: read-only, never key material.
+        assert_eq!(ann("ca_info")["readOnlyHint"], true);
+        let ca = m.ok("ca_info", json!({}));
+        assert_eq!(ca["origin"], "generated", "{ca}");
+        assert_eq!(ca["sha256"].as_str().unwrap().len(), 64, "{ca}");
+        assert!(!ca.to_string().contains("PRIVATE"), "{ca}");
         // The site map: read-only, hosts then paths, each with its query.
         assert_eq!(ann("sitemap")["readOnlyHint"], true);
         let sm = m.ok("sitemap", json!({}));

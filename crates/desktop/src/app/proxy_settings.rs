@@ -107,6 +107,25 @@ pub(crate) struct ProxySettingsUi {
     draft: pb::InterceptRules,
     defaults: pb::InterceptRules,
     is_default: bool,
+    ca: CaUi,
+}
+
+/// The CA section: what the CA is, and the paths typed for export and import.
+#[derive(Default)]
+pub(crate) struct CaUi {
+    info: Option<pb::CaInfo>,
+    /// The CA changed since this app last launched a browser.
+    relaunch: bool,
+    export_cert: String,
+    export_key: String,
+    import_cert: String,
+    import_key: String,
+    /// Regenerate was clicked once; the second click does it.
+    regen_armed: bool,
+}
+
+pub(crate) fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl ProxySettingsUi {
@@ -232,6 +251,13 @@ fn table_ui(ui: &mut egui::Ui, id: &str, rows: &mut Vec<pb::InterceptRule>, resp
 
 impl App {
     pub(super) fn proxy_settings_reply(&mut self, r: Reply) {
+        if let Reply::CaInfo(i, changed) = r {
+            let ca = &mut self.proxy_settings.ca;
+            ca.info = Some(*i);
+            ca.relaunch |= changed;
+            ca.regen_armed = false;
+            return;
+        }
         if let Reply::InterceptRules(r) = r {
             let s = &mut self.proxy_settings;
             let rules = r.rules.unwrap_or_default();
@@ -254,10 +280,19 @@ impl App {
         }
     }
 
+    /// The CA was imported or regenerated (here or by another client).
+    pub(super) fn ca_changed(&mut self) {
+        self.proxy_settings.ca.relaunch = true;
+        if self.proxy_settings.loaded {
+            self.backend.ca_info();
+        }
+    }
+
     pub(super) fn proxy_settings_pane(&mut self, ui: &mut egui::Ui) {
         if !self.proxy_settings.loaded && self.backend.is_connected() {
             self.proxy_settings.loaded = true;
             self.backend.intercept_rules();
+            self.backend.ca_info();
         }
         let dirty = self.proxy_settings.dirty();
         ui.horizontal(|ui| {
@@ -348,7 +383,140 @@ impl App {
                     "Add the empty line a hand-edited head lacks, and drop CR/LF left as the \
                      whole body of a request that declares none.",
                 );
+                ui.add_space(crate::panes::z(14.0));
+                self.ca_section(ui);
             });
+    }
+
+    fn ca_section(&mut self, ui: &mut egui::Ui) {
+        let ca = &mut self.proxy_settings.ca;
+        if ca.export_cert.is_empty() {
+            ca.export_cert = crate::config::default_export_path("oxytalon-ca.pem")
+                .display()
+                .to_string();
+            ca.export_key = crate::config::default_export_path("oxytalon-ca.key.pem")
+                .display()
+                .to_string();
+        }
+        ui.heading("CA certificate");
+        ui.label(
+            RichText::new(
+                "The proxy signs the certificates it shows clients with this project's CA. \
+                 Only a person can export its key, import another CA or make a new one; each \
+                 is recorded in the audit log by the certificate's SHA-256.",
+            )
+            .weak(),
+        );
+        match &ca.info {
+            Some(i) => {
+                egui::Grid::new("ca-info").num_columns(2).show(ui, |ui| {
+                    ui.label("Subject");
+                    ui.label(&i.subject);
+                    ui.end_row();
+                    ui.label("SHA-256");
+                    ui.label(RichText::new(hex(&i.sha256)).monospace());
+                    ui.end_row();
+                    ui.label("Valid");
+                    ui.label(format!("{} to {}", i.not_before, i.not_after));
+                    ui.end_row();
+                    ui.label("Origin");
+                    ui.label(if i.imported { "imported" } else { "generated" });
+                    ui.end_row();
+                });
+            }
+            None => {
+                ui.label(RichText::new("loading…").weak());
+            }
+        }
+        if ca.relaunch {
+            ui.label(
+                RichText::new(
+                    "The CA changed: relaunch managed browsers (they trust the old leaf key) and \
+                     give other clients the new CA certificate.",
+                )
+                .color(super::AMBER),
+            );
+        }
+        ui.add_space(crate::panes::z(6.0));
+        ui.label(RichText::new("Export with private key").strong());
+        let w = crate::panes::z(380.0);
+        ui.horizontal(|ui| {
+            ui.label("Certificate");
+            ui.add(egui::TextEdit::singleline(&mut ca.export_cert).desired_width(w));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Key (PKCS#8)");
+            ui.add(egui::TextEdit::singleline(&mut ca.export_key).desired_width(w));
+            if ui
+                .button("Export")
+                .on_hover_text(
+                    "Write the certificate and its private key to these files on this machine \
+                     (the key file must not exist yet; it is created owner-only)",
+                )
+                .clicked()
+                && !ca.export_cert.trim().is_empty()
+                && !ca.export_key.trim().is_empty()
+            {
+                self.backend
+                    .export_ca_key(ca.export_cert.trim().into(), ca.export_key.trim().into());
+            }
+        });
+        ui.add_space(crate::panes::z(6.0));
+        ui.label(RichText::new("Import a CA").strong());
+        ui.horizontal(|ui| {
+            ui.label("Certificate");
+            ui.add(
+                egui::TextEdit::singleline(&mut ca.import_cert)
+                    .hint_text("PEM file")
+                    .desired_width(w),
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label("Key (PKCS#8)");
+            ui.add(
+                egui::TextEdit::singleline(&mut ca.import_key)
+                    .hint_text("unencrypted \"BEGIN PRIVATE KEY\" file")
+                    .desired_width(w),
+            );
+            let ready = !ca.import_cert.trim().is_empty() && !ca.import_key.trim().is_empty();
+            if ui
+                .add_enabled(ready, egui::Button::new("Import"))
+                .on_hover_text(
+                    "Use this CA instead of the project's own (read from this machine). The key \
+                     must belong to the certificate, which must be a CA.",
+                )
+                .clicked()
+            {
+                self.backend
+                    .import_ca(ca.import_cert.trim().into(), ca.import_key.trim().into());
+            }
+        });
+        ui.add_space(crate::panes::z(6.0));
+        ui.horizontal(|ui| {
+            let label = if ca.regen_armed {
+                "Click again to regenerate"
+            } else {
+                "Regenerate CA…"
+            };
+            if ui
+                .button(label)
+                .on_hover_text(
+                    "Throw away the CA and the leaf key and make new ones. Clients that trusted \
+                     the old CA must be given the new one.",
+                )
+                .clicked()
+            {
+                if ca.regen_armed {
+                    self.backend.regenerate_ca();
+                    ca.regen_armed = false;
+                } else {
+                    ca.regen_armed = true;
+                }
+            }
+            if ca.regen_armed && ui.button("Cancel").clicked() {
+                ca.regen_armed = false;
+            }
+        });
     }
 }
 

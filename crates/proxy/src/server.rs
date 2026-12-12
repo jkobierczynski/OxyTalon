@@ -26,7 +26,7 @@ use oxytalon_net::Connector;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::ca::CertificateAuthority;
+use crate::ca::{CaHandle, CertificateAuthority};
 use crate::http2;
 use crate::pipeline::{
     BODY_LIMIT, Buffered, Direction, Interest, Message, Pipeline, Ran, buffer_body, forward_rest,
@@ -69,7 +69,7 @@ impl Default for ProxyConfig {
 }
 
 pub(crate) struct Inner {
-    pub(crate) ca: Arc<CertificateAuthority>,
+    pub(crate) ca: Arc<CaHandle>,
     pub(crate) connector: Connector,
     pub(crate) sink: Arc<dyn FlowSink>,
     pub(crate) config: ProxyConfig,
@@ -109,6 +109,19 @@ impl Proxy {
     /// A proxy whose messages pass through `pipeline` (see [`crate::pipeline`]).
     pub fn with_pipeline(
         ca: Arc<CertificateAuthority>,
+        connector: Connector,
+        sink: Arc<dyn FlowSink>,
+        config: ProxyConfig,
+        pipeline: Pipeline,
+    ) -> Result<Self, Error> {
+        let ca = Arc::new(CaHandle::new(ca));
+        Self::with_ca_handle(ca, connector, sink, config, pipeline)
+    }
+
+    /// Like [`Proxy::with_pipeline`], with a CA that can be swapped while the
+    /// proxy runs (new handshakes use the CA in the handle at that moment).
+    pub fn with_ca_handle(
+        ca: Arc<CaHandle>,
         connector: Connector,
         sink: Arc<dyn FlowSink>,
         config: ProxyConfig,
@@ -259,7 +272,8 @@ async fn tunnel_target(
             prefix: buf,
             inner: client,
         };
-        let (tls, hello) = tls::accept(&inner.ca, stream, &host, &[ALPN_H2, ALPN_HTTP11]).await?;
+        let (tls, hello) =
+            tls::accept(&inner.ca.get(), stream, &host, &[ALPN_H2, ALPN_HTTP11]).await?;
         let sni = hello.sni.clone().unwrap_or_else(|| host.clone());
         if tls.get_ref().1.alpn_protocol() == Some(ALPN_H2) {
             return http2::serve(inner, tls, host, port, sni).await;

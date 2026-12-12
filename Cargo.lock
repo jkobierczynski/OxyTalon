@@ -3713,6 +3713,7 @@ dependencies = [
  "oxytalon-store",
  "oxytalon-winsec",
  "oxytalon-workflow",
+ "rcgen",
  "regex",
  "rustls",
  "serde",

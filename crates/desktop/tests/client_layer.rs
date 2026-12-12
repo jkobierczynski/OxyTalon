@@ -1618,6 +1618,40 @@ fn network_settings_through_the_client_layer() {
         _ => None,
     });
     assert!(s.client_certs.is_empty());
+    // The project CA: read, export with the key, import, regenerate.
+    h.backend.ca_info();
+    let first = h.reply("ca info", |r| match r {
+        Reply::CaInfo(i, false) => Some(i.clone()),
+        _ => None,
+    });
+    assert!(!first.imported);
+    let cert_out = dir.path().join("exp.pem");
+    let key_out = dir.path().join("exp.key.pem");
+    h.backend.export_ca_key(cert_out.clone(), key_out.clone());
+    h.reply("ca exported", |r| match r {
+        Reply::Info(t) if t.contains("private key") => Some(()),
+        _ => None,
+    });
+    assert!(
+        std::fs::read_to_string(&key_out)
+            .unwrap()
+            .starts_with("-----BEGIN PRIVATE KEY-----")
+    );
+    h.backend
+        .import_ca(ca.path().join("ca/ca.pem"), ca.path().join("ca/ca.key.pem"));
+    let imported = h.reply("ca imported", |r| match r {
+        Reply::CaInfo(i, true) => Some(i.clone()),
+        _ => None,
+    });
+    assert!(imported.imported);
+    assert_ne!(imported.sha256, first.sha256);
+    h.backend.regenerate_ca();
+    let fresh = h.reply("ca regenerated", |r| match r {
+        Reply::CaInfo(i, true) => Some(i.clone()),
+        _ => None,
+    });
+    assert!(!fresh.imported);
+    assert_ne!(fresh.sha256, imported.sha256);
     // A refusal comes back as an error with its code.
     h.backend.set_host_overrides(vec![pb::HostOverride {
         host: "*.lab.test".into(),
