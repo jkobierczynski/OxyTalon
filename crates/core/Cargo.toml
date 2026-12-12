@@ -32,6 +32,7 @@ oxytalon-workflow.workspace = true
 oxytalon-ext.workspace = true
 oxytalon-highlight.workspace = true
 oxytalon-jsminer.workspace = true
+oxytalon-transform.workspace = true
 bytes.workspace = true
 regex.workspace = true
 serde.workspace = true

@@ -3711,6 +3711,7 @@ dependencies = [
  "oxytalon-session",
  "oxytalon-smuggle",
  "oxytalon-store",
+ "oxytalon-transform",
  "oxytalon-winsec",
  "oxytalon-workflow",
  "rcgen",

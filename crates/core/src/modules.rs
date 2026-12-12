@@ -683,6 +683,14 @@ const BUILTINS: &[Builtin] = &[
         actions: &[("browser.open", "Open browser", Project, None)],
     },
     Builtin {
+        id: "transform",
+        name: "Transform tags",
+        kind: B,
+        description: "Hackvertor-style tags (<@base64>..</@base64>) expanded in requests Replay, the Fuzzer and races send: nested URL, base64, HTML, hex and more",
+        views: &[],
+        actions: &[],
+    },
+    Builtin {
         id: "smuggler",
         name: "Request smuggling",
         kind: B,

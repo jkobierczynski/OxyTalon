@@ -505,6 +505,7 @@ async fn a_workflow_processes_fuzzer_payloads() {
     e.save_workflow(&me(), &jwt).unwrap();
 
     let spec = |name: &str| FuzzSpec {
+        transform: false,
         source: JobSource::Raw {
             url: format!("http://127.0.0.1:{port}"),
             request: b"GET /?q=\xc2\xa7a\xc2\xa7 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec(),

@@ -53,6 +53,7 @@ pub mod sequencer;
 pub mod session;
 pub mod smuggle;
 pub mod templates;
+pub mod transform;
 pub mod wordlists;
 pub mod workflows;
 pub mod ws;

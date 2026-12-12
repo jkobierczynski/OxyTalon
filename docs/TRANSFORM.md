@@ -16,6 +16,17 @@ The tag engine is `crates/transform` (`oxytalon-transform`, pure, no I/O).
 Tag names follow Hackvertor's where one exists, so tags people already know
 work as written.
 
+## Where tags are expanded
+
+Opt-in per send: Replay (`transform` on a send), the Fuzzer (`transform` on a
+job: payloads are placed first, so `<@base64>§x§</@base64>` encodes each
+payload) and races (each copy on its own). Tags run before a session
+profile prepares the request and before scope is checked, so scope is judged
+on what actually goes out. The flow keeps the request as written in
+`original_request` and a hook note `transform expanded` with the tag count.
+A tag error sends nothing. The `transform` module (on by default) switches it
+off for a project.
+
 ## Syntax
 
 - `<@name>content</@name>`: a tag around content, which may hold more tags.

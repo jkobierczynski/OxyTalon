@@ -132,6 +132,7 @@ fn fast() -> JobLimits {
 
 fn spec(source: JobSource, attack: Attack, sets: Vec<PayloadSet>) -> FuzzSpec {
     FuzzSpec {
+        transform: false,
         source,
         points: PointSpec::Markers(Markers::default()),
         attack,
@@ -685,6 +686,7 @@ async fn http1_race_arrives_together() {
     let dir = tempfile::tempdir().unwrap();
     let engine = engine(dir.path(), port);
     let race = RaceSpec {
+        transform: false,
         source: raw(
             port,
             "POST /redeem HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 9\r\n\r\ncode=§A§1",
@@ -776,6 +778,7 @@ async fn http2_race_is_a_single_packet() {
             format!(":method: POST\r\n:path: /race\r\ncontent-length: 3\r\n\r\n{body}")
         };
         let race = RaceSpec {
+            transform: false,
             source: JobSource::Raw {
                 url: format!("http://127.0.0.1:{}", addr.port()),
                 request: request.into_bytes(),
