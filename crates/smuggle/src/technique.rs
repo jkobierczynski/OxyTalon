@@ -63,6 +63,38 @@ pub const TE_OBFUSCATIONS: &[TeObfuscation] = &[
         name: "underscore-name",
         lines: &["Transfer_Encoding: chunked"],
     },
+    TeObfuscation {
+        name: "form-feed-before-value",
+        lines: &["Transfer-Encoding:\x0cchunked"],
+    },
+    TeObfuscation {
+        name: "cr-before-value",
+        lines: &["Transfer-Encoding:\rchunked"],
+    },
+    TeObfuscation {
+        name: "cr-after-name",
+        lines: &["Transfer-Encoding\r: chunked"],
+    },
+    TeObfuscation {
+        name: "fold-after-name",
+        lines: &["Transfer-Encoding\n : chunked"],
+    },
+    TeObfuscation {
+        name: "reversed-duplicate",
+        lines: &["Transfer-Encoding: identity", "Transfer-Encoding: chunked"],
+    },
+    TeObfuscation {
+        name: "comma-chunked-identity",
+        lines: &["Transfer-Encoding: chunked, identity"],
+    },
+    TeObfuscation {
+        name: "comma-identity-chunked",
+        lines: &["Transfer-Encoding: identity, chunked"],
+    },
+    TeObfuscation {
+        name: "null-in-value",
+        lines: &["Transfer-Encoding: chunked\x00"],
+    },
 ];
 
 /// Which desync a technique targets.

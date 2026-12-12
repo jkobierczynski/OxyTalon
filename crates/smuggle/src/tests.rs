@@ -343,6 +343,59 @@ fn obfuscated_te_lands_in_the_timing_request() {
 }
 
 #[test]
+fn the_te_te_catalogue_covers_the_broader_obfuscation_set() {
+    use crate::technique::TE_OBFUSCATIONS;
+    // Every obfuscation becomes a TE.TE technique in the catalogue.
+    let ids: std::collections::HashSet<String> = catalogue().iter().map(|t| t.id()).collect();
+    for o in TE_OBFUSCATIONS {
+        assert!(
+            ids.contains(&format!("te.te/{}", o.name)),
+            "obfuscation {:?} is missing from the catalogue",
+            o.name
+        );
+    }
+    // The S8 additions are present and distinct from the original eight.
+    for name in [
+        "form-feed-before-value",
+        "cr-before-value",
+        "cr-after-name",
+        "fold-after-name",
+        "reversed-duplicate",
+        "comma-chunked-identity",
+        "comma-identity-chunked",
+        "null-in-value",
+    ] {
+        assert!(
+            ids.contains(&format!("te.te/{name}")),
+            "new obfuscation {name:?} is missing"
+        );
+    }
+}
+
+#[test]
+fn new_obfuscations_land_their_raw_lines_in_the_probe() {
+    // A list-value form the front- and back-end can split differently.
+    let bytes = Technique::TeTe("comma-chunked-identity").timing_request("h", "/");
+    assert!(String::from_utf8_lossy(&bytes).contains("Transfer-Encoding: chunked, identity\r\n"));
+    // A reversed duplicate writes both header lines, in order.
+    let bytes = Technique::TeTe("reversed-duplicate").timing_request("h", "/");
+    let text = String::from_utf8_lossy(&bytes);
+    let a = text
+        .find("Transfer-Encoding: identity\r\n")
+        .expect("identity line");
+    let b = text
+        .find("Transfer-Encoding: chunked\r\n")
+        .expect("chunked line");
+    assert!(a < b, "the identity line comes before the chunked line");
+    // A raw byte obfuscation survives verbatim (a NUL in the value).
+    let bytes = Technique::TeTe("null-in-value").timing_request("h", "/");
+    assert!(
+        bytes.windows(2).any(|w| w == [b'd', 0]),
+        "the NUL byte follows the value"
+    );
+}
+
+#[test]
 fn base_request_parses_method_target_and_host() {
     let raw = b"POST /login?x=1 HTTP/1.1\r\nHost: a.example\r\nContent-Length: 3\r\n\r\nabc";
     let r = BaseRequest::parse(raw).unwrap();
