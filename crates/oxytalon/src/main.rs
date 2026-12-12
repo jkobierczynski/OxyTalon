@@ -805,7 +805,10 @@ struct RuleArgs {
     direction: Option<RuleDirectionArg>,
     /// Where to match: start-line (HTTP/2: each pseudo-header line), header
     /// (the value of --header), header-line (each header line; replaced by
-    /// nothing it is removed), head (without its final empty line) or body.
+    /// nothing it is removed), head (without its final empty line), body,
+    /// or, for requests, param-name / param-value (each query and form
+    /// parameter, matched decoded and encoded again; a name replaced by
+    /// nothing removes the parameter).
     #[arg(long, value_enum)]
     part: Option<RulePartArg>,
     /// Header name, for --part header.
@@ -850,6 +853,8 @@ enum RulePartArg {
     HeaderLine,
     Head,
     Body,
+    ParamName,
+    ParamValue,
 }
 
 impl RuleArgs {
@@ -872,6 +877,8 @@ impl RuleArgs {
                 RulePartArg::HeaderLine => "header_line",
                 RulePartArg::Head => "head",
                 RulePartArg::Body => "body",
+                RulePartArg::ParamName => "param_name",
+                RulePartArg::ParamValue => "param_value",
             }
             .into();
             if spec.part != "header" {

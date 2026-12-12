@@ -492,13 +492,13 @@ fn base_tools() -> Vec<Tool> {
         Tool {
             name: "rule_add",
             title: "Add a match-and-replace rule",
-            description: "Add a match-and-replace rule at the end of the list. It applies to every proxied message of its direction (optionally only to flows matching filter). Parts: start_line, header (the value of header_name), header_line (each 'Name: value' line; replaced by nothing it is removed; an empty match adds replace as a header when the message has none of that name), head, body. Literal unless regex (Rust regex syntax, $1 in the replacement). May need a person's approval (see wait_s).",
+            description: "Add a match-and-replace rule at the end of the list. It applies to every proxied message of its direction (optionally only to flows matching filter). Parts: start_line, header (the value of header_name), header_line (each 'Name: value' line; replaced by nothing it is removed; an empty match adds replace as a header when the message has none of that name), head, body, and for requests param_name / param_value (each query and urlencoded form parameter, matched decoded and form-encoded again; a name replaced by nothing removes the parameter). Literal unless regex (Rust regex syntax, $1 in the replacement). May need a person's approval (see wait_s).",
             input_schema: obj(
                 merge(
                     json!({
                         "name": { "type": "string" },
                         "direction": { "type": "string", "enum": ["request", "response"] },
-                        "part": { "type": "string", "enum": ["start_line", "header", "header_line", "head", "body"] },
+                        "part": { "type": "string", "enum": ["start_line", "header", "header_line", "head", "body", "param_name", "param_value"] },
                         "header_name": { "type": "string", "description": "For part header." },
                         "match": { "type": "string", "description": "The pattern." },
                         "replace": { "type": "string", "description": "The replacement (may be empty)." },

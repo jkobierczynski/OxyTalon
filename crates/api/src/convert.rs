@@ -676,7 +676,7 @@ pub fn rule_spec_from_pb(s: pb::MatchReplaceRuleSpec) -> Result<RuleSpec, Error>
         part: enum_from::<RulePart>(
             "part",
             &s.part,
-            "start_line, header, header_line, head, body",
+            "start_line, header, header_line, head, body, param_name, param_value",
         )?,
         header_name: s.header_name,
         match_kind: if s.regex {

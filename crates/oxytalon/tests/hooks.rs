@@ -178,6 +178,45 @@ async fn rules_and_intercept_from_the_cli() {
             ],
         );
         assert_eq!(code, 2, "{v}");
+        // Parameter parts: requests only.
+        let (code, v) = oxy(
+            p,
+            &[
+                "--oneshot",
+                "rules",
+                "add",
+                "--name",
+                "pv",
+                "--part",
+                "param-value",
+                "--match",
+                "guest",
+                "--replace",
+                "admin",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["spec"]["part"], "param_value");
+        let pv = v["data"]["id"].as_i64().unwrap().to_string();
+        let (code, _) = oxy(
+            p,
+            &[
+                "--oneshot",
+                "rules",
+                "add",
+                "--name",
+                "pr",
+                "--part",
+                "param-name",
+                "--direction",
+                "response",
+                "--match",
+                "a",
+            ],
+        );
+        assert_eq!(code, 2);
+        let (code, _) = oxy(p, &["--oneshot", "rules", "rm", &pv]);
+        assert_eq!(code, 0);
         // Presets: listed, added switched off (or on), unknown ones refused.
         let (code, v) = oxy(p, &["--oneshot", "rules", "presets"]);
         assert_eq!(code, 0, "{v}");
