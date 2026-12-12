@@ -466,7 +466,10 @@ pub fn guess(input: &[u8]) -> Option<Guess> {
             // A long, well-formed base64 string is base64 even when it
             // holds binary; a short word like "test" is not.
             let long = compact.len() >= 16 && (url || compact.len().is_multiple_of(4));
-            if looks || long {
+            // Padding is base64's own mark: a short padded string such as
+            // `3q2+7w==` (four binary bytes) is base64 too.
+            let padded = compact.ends_with(b"=") && compact.len().is_multiple_of(4);
+            if looks || long || padded {
                 return g(
                     codec,
                     if url {
@@ -479,6 +482,19 @@ pub fn guess(input: &[u8]) -> Option<Guess> {
         }
     }
     None
+}
+
+/// The step that ends a decode whose result is binary: hex encoding, so
+/// the bytes read as hex (`deadbeef`) instead of unprintable characters.
+/// `None` for readable text, a known compressed format or nothing.
+pub fn finish(output: &[u8]) -> Option<Guess> {
+    if output.is_empty() || readable(output) || known_format(output) {
+        return None;
+    }
+    Some(Guess {
+        op: Op::encode(Codec::Hex),
+        reason: "binary result, shown as hex".to_string(),
+    })
 }
 
 /// Mostly printable UTF-8 text.

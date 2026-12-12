@@ -111,6 +111,9 @@ pub struct SelfHostedListener {
     local_addr: SocketAddr,
     state: Shared,
     stop: Mutex<Option<oneshot::Sender<()>>>,
+    /// Fires once the serving task has ended and dropped the socket, so
+    /// `close` returns only when the port can be bound again.
+    done: Mutex<Option<oneshot::Receiver<()>>>,
     closed: AtomicBool,
 }
 
@@ -134,7 +137,12 @@ impl SelfHostedListener {
             .map_err(|e| Error::internal(e.to_string()))?;
         let state = Shared::default();
         let (stop, stopped) = oneshot::channel();
-        tokio::spawn(serve(listener, state.clone(), config.wildcard, stopped));
+        let (done_tx, done) = oneshot::channel();
+        let serving = serve(listener, state.clone(), config.wildcard, stopped);
+        tokio::spawn(async move {
+            serving.await;
+            let _ = done_tx.send(());
+        });
         tracing::info!(%local_addr, public = %config.public_url, "OAST listener started");
         Ok(Self {
             provider: format!("self-hosted ({})", config.public_url),
@@ -142,6 +150,7 @@ impl SelfHostedListener {
             local_addr,
             state,
             stop: Mutex::new(Some(stop)),
+            done: Mutex::new(Some(done)),
             closed: AtomicBool::new(false),
         })
     }
@@ -245,7 +254,13 @@ impl Oast for SelfHostedListener {
     }
 
     fn close(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async move { self.stop() })
+        Box::pin(async move {
+            self.stop();
+            let done = self.done.lock().unwrap_or_else(|p| p.into_inner()).take();
+            if let Some(done) = done {
+                let _ = done.await;
+            }
+        })
     }
 }
 

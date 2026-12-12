@@ -210,10 +210,18 @@ impl DecoderUi {
                 self.message = None;
                 self.push(g.op, Some(g.reason))
             }
-            None => {
-                self.message = Some("Smart decode: nothing recognised".into());
-                false
-            }
+            None => match oxytalon_codec::finish(self.output()) {
+                // Decoded down to binary: show it as hex, which is also what
+                // `<@d_hex>` took in when the value was built.
+                Some(g) if !self.steps.is_empty() => {
+                    self.message = None;
+                    self.push(g.op, Some(g.reason))
+                }
+                _ => {
+                    self.message = Some("Smart decode: nothing recognised".into());
+                    false
+                }
+            },
         }
     }
 
@@ -690,6 +698,25 @@ mod tests {
         d.push(Op::encode(Codec::Hex), None);
         assert_eq!(d.output(), b"000102ff");
         // Hex of binary bytes is not guessed as anything more readable.
+        assert!(!d.smart());
+    }
+
+    #[test]
+    fn smart_decode_reverses_nested_transform_tags_to_hex() {
+        // <@urlencode><@base64><@d_hex>DEADBEEF</@d_hex></@base64></@urlencode>
+        let mut d = DecoderUi::default();
+        d.load(b"3q2%2B7w%3D%3D".to_vec(), None);
+        assert_eq!(d.smart_all(), 3);
+        assert_eq!(
+            d.ops(),
+            [
+                Op::decode(Codec::Url),
+                Op::decode(Codec::Base64),
+                Op::encode(Codec::Hex)
+            ]
+        );
+        assert_eq!(d.output(), b"deadbeef");
+        // Nothing more after the hex step.
         assert!(!d.smart());
     }
 
