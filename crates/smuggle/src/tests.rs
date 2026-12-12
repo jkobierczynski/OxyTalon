@@ -437,6 +437,59 @@ fn zero_cl_timing_withholds_the_body() {
     assert!(text.ends_with("\r\n\r\n"));
 }
 
+#[test]
+fn client_desync_is_differential_only_and_confirms() {
+    // Client-side desync has no timing hang (the server answers the first
+    // request promptly); detection is from the follow-up differential alone.
+    let lab = Lab {
+        vuln: Some("client-desync".into()),
+        behaviour: DiffBehaviour::AlwaysDiffer,
+        slow_not_hang: false,
+    };
+    let report = run(&lab, vec![Technique::ClientDesync], Limits::default());
+    assert_eq!(report.findings.len(), 1);
+    let f = &report.findings[0];
+    assert_eq!(f.technique, "client-desync");
+    assert_eq!(f.label, "Client-side desync");
+    assert_eq!(f.severity, Severity::High);
+    assert_eq!(f.confidence, Confidence::High);
+    assert_eq!(
+        f.signal, "differential",
+        "client-side desync has no timing signal"
+    );
+    assert_eq!(f.cwe, 444);
+    assert_eq!(f.verified_rounds, 3);
+}
+
+#[test]
+fn client_desync_without_a_differential_raises_nothing() {
+    // Differential-only: no timing fallback, so a server that never corrupts
+    // the follow-up is reported quiet.
+    let lab = Lab {
+        vuln: Some("client-desync".into()),
+        behaviour: DiffBehaviour::Never,
+        slow_not_hang: false,
+    };
+    let report = run(&lab, vec![Technique::ClientDesync], Limits::default());
+    assert!(
+        report.findings.is_empty(),
+        "client-side desync with no differential must stay quiet: {:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn client_desync_smuggles_a_request_in_the_body() {
+    let (attack, _victim) = Technique::ClientDesync.differential("h.example", "/x", "oxstest");
+    let text = String::from_utf8(attack).unwrap();
+    assert!(text.starts_with("POST /x HTTP/1.1\r\n"));
+    assert!(text.contains("Content-Length: "));
+    assert!(
+        text.contains("\r\n\r\nGET /oxstest HTTP/1.1\r\n"),
+        "the body is a benign smuggled request: {text:?}"
+    );
+}
+
 // ---- HTTP/2-downgrade ----
 
 #[test]

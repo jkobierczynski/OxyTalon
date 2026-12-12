@@ -82,6 +82,12 @@ pub enum Technique {
     /// the `Content-Length` body, but the back-end honours `Content-Length` and
     /// waits for bytes that never arrive. Timing hang plus differential.
     ZeroCl,
+    /// Client-side desync: a single server treats a request body it should not
+    /// have as the start of a second request on the same keep-alive connection,
+    /// so the attacker's own follow-up draws a smuggled response. Detection
+    /// only — the smuggled prefix is benign and read back on the scanner's own
+    /// connection, never a victim's. Differential only, like CL.0.
+    ClientDesync,
     /// HTTP/2-downgrade: a lying `content-length` on an HTTP/2 request the
     /// front-end forwards verbatim to an HTTP/1.1 back-end.
     H2Cl,
@@ -102,6 +108,7 @@ impl Technique {
             Technique::TeTe(name) => format!("te.te/{name}"),
             Technique::ClZero => "cl.0".into(),
             Technique::ZeroCl => "0.cl".into(),
+            Technique::ClientDesync => "client-desync".into(),
             Technique::H2Cl => "h2.cl".into(),
             Technique::H2Te => "h2.te".into(),
             Technique::H2Crlf => "h2.crlf".into(),
@@ -115,6 +122,7 @@ impl Technique {
             Technique::TeTe(_) => "TE.TE",
             Technique::ClZero => "CL.0",
             Technique::ZeroCl => "0.CL",
+            Technique::ClientDesync => "Client-side desync",
             Technique::H2Cl => "H2.CL",
             Technique::H2Te => "H2.TE",
             Technique::H2Crlf => "H2.CRLF",
@@ -129,11 +137,12 @@ impl Technique {
 
     /// Whether a timing probe is meaningful for this technique. Most techniques
     /// leave the back-end waiting for bytes, so a hang is the first signal and
-    /// the differential rounds only run if it is seen. CL.0 is the exception:
-    /// the back-end ignores the body and answers promptly, so there is no hang
-    /// and detection is differential-only.
+    /// the differential rounds only run if it is seen. CL.0 and client-side
+    /// desync are the exceptions: the server answers the first request promptly
+    /// and the desync shows only in the follow-up, so there is no hang and
+    /// detection is differential-only.
     pub fn probes_timing(&self) -> bool {
-        !matches!(self, Technique::ClZero)
+        !matches!(self, Technique::ClZero | Technique::ClientDesync)
     }
 
     /// The `signal` string recorded on a finding: `timing+differential` for
@@ -161,10 +170,12 @@ impl Technique {
                 .find(|o| o.name == *name)
                 .map(|o| o.lines.iter().map(|l| l.to_string()).collect())
                 .unwrap_or_else(|| vec!["Transfer-Encoding: chunked".into()]),
-            // CL.0 / 0.CL use a plain Content-Length, no Transfer-Encoding; the
-            // HTTP/2 techniques do not use HTTP/1 header lines at all.
+            // CL.0 / 0.CL / client-side desync use a plain Content-Length, no
+            // Transfer-Encoding; the HTTP/2 techniques do not use HTTP/1 header
+            // lines at all.
             Technique::ClZero
             | Technique::ZeroCl
+            | Technique::ClientDesync
             | Technique::H2Cl
             | Technique::H2Te
             | Technique::H2Crlf => Vec::new(),
@@ -198,9 +209,10 @@ impl Technique {
                 let lines = vec![format!("Host: {host}"), "Content-Length: 8".into()];
                 write_request("POST", target, &lines, b"")
             }
-            // CL.0 has no timing hang (the back-end answers promptly); the
-            // stepper skips the timing probe, so this value is unused.
-            Technique::ClZero => clean_get(target, host),
+            // CL.0 and client-side desync have no timing hang (the server
+            // answers promptly); the stepper skips the timing probe, so this
+            // value is unused.
+            Technique::ClZero | Technique::ClientDesync => clean_get(target, host),
             // HTTP/2 techniques build an H2Request instead; see h2_timing.
             Technique::H2Cl | Technique::H2Te | Technique::H2Crlf => clean_get(target, host),
         }
@@ -252,6 +264,18 @@ impl Technique {
             Technique::ZeroCl => {
                 let lines = vec![format!("Host: {host}"), "Content-Length: 8".into()];
                 write_request("POST", target, &lines, b"")
+            }
+            // Client-side desync: one server treats the request body as a second
+            // request on the same connection, so the smuggled `GET /<canary>` is
+            // answered oddly on the attacker's own follow-up. Wire-identical to
+            // CL.0 (a single server, body ignored and re-parsed), but kept a
+            // technique of its own for the distinct finding text and reference.
+            Technique::ClientDesync => {
+                let smuggled =
+                    format!("GET /{canary} HTTP/1.1\r\nHost: {host}\r\nFoo: bar\r\n\r\n");
+                let mut lines = vec![format!("Host: {host}")];
+                lines.push(format!("Content-Length: {}", smuggled.len()));
+                write_request("POST", target, &lines, smuggled.as_bytes())
             }
             // HTTP/2 techniques build H2Requests instead; see h2_differential.
             Technique::H2Cl | Technique::H2Te | Technique::H2Crlf => clean_get(target, host),
@@ -398,6 +422,7 @@ pub fn catalogue() -> Vec<Technique> {
     let mut v = vec![Technique::ClTe, Technique::TeCl];
     v.extend(TE_OBFUSCATIONS.iter().map(|o| Technique::TeTe(o.name)));
     v.extend([Technique::ClZero, Technique::ZeroCl]);
+    v.push(Technique::ClientDesync);
     v.extend([Technique::H2Cl, Technique::H2Te, Technique::H2Crlf]);
     v
 }
@@ -422,6 +447,11 @@ pub fn describe(t: &Technique) -> String {
         Technique::ZeroCl => {
             "0.CL: the front-end drops the body but the back-end waits for the Content-Length \
              bytes, consuming the start of the next request"
+                .into()
+        }
+        Technique::ClientDesync => {
+            "Client-side desync: a single server parses the request body as a second request \
+             on the same connection, poisoning the scanner's own follow-up (detection only)"
                 .into()
         }
         Technique::H2Cl => {
