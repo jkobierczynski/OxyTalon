@@ -45,6 +45,7 @@ oxytalon-highlight = { path = "crates/highlight" }
 oxytalon-auth = { path = "crates/auth" }
 oxytalon-jsminer = { path = "crates/jsminer" }
 oxytalon-smuggle = { path = "crates/smuggle" }
+oxytalon-transform = { path = "crates/transform" }
 
 anyhow = "1"
 # Extension host (approved 2026-12-08): WebAssembly components, compiled with

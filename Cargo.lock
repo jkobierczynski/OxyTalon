@@ -4013,6 +4013,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-transform"
+version = "0.4.0"
+dependencies = [
+ "flate2",
+ "oxytalon-codec",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "oxytalon-winsec"
 version = "0.4.0"
 dependencies = [
