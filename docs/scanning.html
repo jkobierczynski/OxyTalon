@@ -35,13 +35,23 @@
 <a href="findings.html#import">22. Imports &amp; GraphQL</a>
 <a href="organizer.html">23. Organizer</a>
 <a href="logger.html">24. Logger</a>
+<a href="settings.html">25. Proxy settings</a>
+<a href="tools.html">26. Transform tags</a>
+<a href="tools.html#auth">27. Auth workbench</a>
+<a href="smuggling.html">28. Request smuggling</a>
+<a href="intel.html">29. JS Miner</a>
+<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<div class="grp">Extend</div>
+<a href="extend.html">31. Modules</a>
+<a href="extend.html#workflows">32. Workflows</a>
+<a href="extend.html#extensions">33. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">25. MCP &amp; AI agents</a>
-<a href="agents.html#remote">26. Remote daemon</a>
+<a href="agents.html">34. MCP &amp; AI agents</a>
+<a href="agents.html#remote">35. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">27. CLI reference</a>
-<a href="reference.html#query">28. Query language</a>
-<a href="reference.html#limits">29. Limits &amp; gaps</a>
+<a href="reference.html">36. CLI reference</a>
+<a href="reference.html#query">37. Query language</a>
+<a href="reference.html#limits">38. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -227,12 +237,15 @@ oxytalon discover cancel 3</pre>
 </figure>
 <p><strong>Lab walkthrough.</strong> Crawl Metasploitable first (above), then start discovery at <code>http://192.168.56.101/</code> with <code>--exclude /dvwa/logout.php</code>. The names the crawl recorded (<code>dvwa</code>, <code>mutillidae</code>, <code>twiki</code> and the files under them) are tried in every directory, and the built-in lists try <code>/phpMyAdmin/</code>, <code>/dav/</code>, <code>/test/</code>, <code>phpinfo.php</code> and the backup and configuration names old applications leave behind. Then select its hits and start an active scan over them.</p>
 
-<h3>Param Miner: hidden inputs</h3>
+<h3 id="miner">Param Miner: hidden inputs</h3>
 <p>Discovery finds what is not linked; Param Miner finds what an endpoint reads but does not advertise: hidden query parameters, form and JSON keys (each object of the body), headers and cookies. Start it on recorded flows, a site-map subtree or a raw request: <code>oxytalon mine start --from-flow 812</code>, <code>--subtree acme.test/api</code>, or <code>--target URL --raw FILE</code>; <code>--dry-run</code> describes the job and sends nothing.</p>
 <p><strong>How it decides.</strong> For each place (query, form, each JSON object, headers, cookies) it sends a baseline and two controls with random names to learn what changes by itself, then batches of names, each with its own random value. A value that comes back names its input at once; a batch that changes the status, the response headers or the body (dynamic values masked) is split in half until one name is left, which is confirmed twice. Names that random values did not show get a pass with fixed values (<code>--value</code>, default <code>1</code>). An endpoint that echoes every name is compared with the echoes left out.</p>
 <p><strong>Which names.</strong> Those you give, then names learned from the engagement's own proxied traffic on that host (<code>oxytalon mine words</code>), SecLists with <code>--seclists small|medium|large</code> (found where it is installed), then the built-in lists. Requests go one at a time through the scope-checked connector at <code>--rate</code> (default 10/s), at most <code>--per-endpoint</code> (300) per endpoint and <code>--max-requests</code> (5000) per job; <code>429</code> and <code>503</code> are waited out and asked again.</p>
 <p><strong>What you get.</strong> Every probe is a flow with component <code>miner</code>. Each input found is a job result (<code>oxytalon mine results ID</code>), a row of the inventory (<code>oxytalon mine inputs</code>) and an informational finding (source <code>miner</code>), so it is in reports. Agents use <code>mine_start</code>, <code>miner_inputs_list</code> and <code>miner_words_list</code>.</p>
 <p><strong>Automatic mining.</strong> <code>oxytalon mine auto on</code> (a person only; off by default) queues every new endpoint of proxied in-scope traffic, once per route, and mines it with a job the daemon starts as <code>system</code>: GET pages and data by default (<code>--methods</code>; static files, 404s and redirects are skipped), 5 requests a second, at most 20,000 a day (<code>--rate</code>, <code>--daily-cap</code>), again only after 7 days (<code>--remine-days</code>). <code>oxytalon mine auto show</code> and <code>oxytalon mine queue</code> show what waits and what was mined; <code>mine auto off</code> cancels the job mining now and keeps the queue. Agents can read it with <code>miner_auto_show</code>.</p>
+<p><strong>Cache-key analysis (web cache poisoning).</strong> <code>oxytalon mine start --from-flow 8 --cache</code> also checks, after mining an endpoint, whether a shared cache fronts it and whether any input (those just found, plus the usual unkeyed suspects such as <code>X-Forwarded-Host</code>) changes the response without being part of the cache key. Each test uses its own random cache buster, so a poisoned response is stored only under a URL nobody else asks for; the bare URL is never written to. An unkeyed input is a finding (<code>miner/unkeyed-input</code>, High when reflected).</p>
+<p><strong>Then attack them.</strong> <code>oxytalon active scan --from-flow 8 --found-inputs</code> adds the hidden inputs mining found on that route as insertion points, so the active rules test parameters the request never carried.</p>
+<p><strong>Desktop.</strong> <strong>Mine params…</strong> on History flows and Site map nodes opens a dialog (locations, lists, SecLists size, values, cache analysis, limits, session profile) with Preview and Start. The <strong>Attack surface</strong> view shows the inventory, the automatic miner's switch and its queue. Param Miner is the <code>attack-surface</code> module, off by default; enabling it enables <code>discover</code> too.</p>
 
 <div class="pager"><a href="replay.html">← Replay &amp; fuzzing</a><a href="oast.html">Next: Collaborator (OAST) →</a></div>
 </main>

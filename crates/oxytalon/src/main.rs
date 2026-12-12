@@ -116,8 +116,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Create a project directory (with --remote: on the remote host, over ssh).
-    /// Every built-in module starts on except the active scanner, OAST and
-    /// discovery; change that here or later with `oxytalon modules`.
+    /// Every built-in module starts on except the active scanner, OAST,
+    /// discovery, Attack surface (Param Miner) and request smuggling; change
+    /// that here or later with `oxytalon modules`.
     Init(modules::InitModules),
     /// Run the daemon in the foreground.
     Daemon,

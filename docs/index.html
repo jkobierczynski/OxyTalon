@@ -35,13 +35,23 @@
 <a href="findings.html#import">22. Imports &amp; GraphQL</a>
 <a href="organizer.html">23. Organizer</a>
 <a href="logger.html">24. Logger</a>
+<a href="settings.html">25. Proxy settings</a>
+<a href="tools.html">26. Transform tags</a>
+<a href="tools.html#auth">27. Auth workbench</a>
+<a href="smuggling.html">28. Request smuggling</a>
+<a href="intel.html">29. JS Miner</a>
+<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<div class="grp">Extend</div>
+<a href="extend.html">31. Modules</a>
+<a href="extend.html#workflows">32. Workflows</a>
+<a href="extend.html#extensions">33. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">25. MCP &amp; AI agents</a>
-<a href="agents.html#remote">26. Remote daemon</a>
+<a href="agents.html">34. MCP &amp; AI agents</a>
+<a href="agents.html#remote">35. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">27. CLI reference</a>
-<a href="reference.html#query">28. Query language</a>
-<a href="reference.html#limits">29. Limits &amp; gaps</a>
+<a href="reference.html">36. CLI reference</a>
+<a href="reference.html#query">37. Query language</a>
+<a href="reference.html#limits">38. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -49,7 +59,7 @@
 <p class="tag">worked examples against Metasploitable&nbsp;2</p>
 
 <h2 id="intro">1. What OxyTalon is</h2>
-<p>OxyTalon is a <strong>policy-governed web security testing platform</strong> in the tradition of Burp&nbsp;Suite, Caido and OWASP&nbsp;ZAP, written in Rust. It gives you an intercepting proxy, a searchable flow history, request replay and fuzzing, an active scanner with 68 rules ported from ZAP's attack rules, 70 passive checks, Nuclei-format template scans, a crawler, WebSocket tooling, access-control checks, a token Sequencer, a response Comparer and an out-of-band Collaborator. It also has something Burp does not: a first-class <strong>AI-agent surface</strong>.</p>
+<p>OxyTalon is a <strong>policy-governed web security testing platform</strong> in the tradition of Burp&nbsp;Suite, Caido and OWASP&nbsp;ZAP, written in Rust. It gives you an intercepting proxy, a searchable flow history, request replay and fuzzing, an active scanner with 68 rules ported from ZAP's attack rules, 70 passive checks, Nuclei-format template scans, request-smuggling detection, a crawler, content discovery and Param Miner, JS Miner, a Highlighter, WebSocket tooling, access-control checks, an Auth workbench for JWT, OAuth, OIDC and SAML, transform tags, a token Sequencer, a response Comparer and an out-of-band Collaborator, with workflows and WebAssembly extensions to add your own. It also has something Burp does not: a first-class <strong>AI-agent surface</strong>.</p>
 <p>Every capability exists once, behind one gRPC API, and is exposed the same way to three clients: the desktop app, the command line and an MCP server for AI agents (Claude Code, Claude Desktop, Cursor, Codex, Hermes, ...). Nothing a person can do is unavailable to a script or an agent, and nothing an agent does bypasses the limits a person sees: agents work under the same scope, the same budgets, an approval queue and the same audit trail.</p>
 
 <h3 id="tools">1.1 The tools at a glance</h3>
@@ -58,15 +68,22 @@
 <tr><td>Proxy and History</td><td>HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port; HTTP/1.1 and HTTP/2; every exchange stored and searchable</td><td>Proxy, HTTP history</td><td><a href="proxy.html">5–6</a></td></tr>
 <tr><td>Site map</td><td>Hosts and path segments built from recorded flows, with counts, methods, status classes and scope refusals</td><td>Target → Site map</td><td><a href="proxy.html#history">6</a></td></tr>
 <tr><td>Intercept, Match &amp; replace</td><td>Hold requests, responses and WebSocket messages; edit, forward or drop; rewrite rules applied to every proxied message</td><td>Intercept, Match and replace</td><td><a href="proxy.html#intercept">7</a></td></tr>
+<tr><td>Proxy settings</td><td>Interception rule tables, CA import/export, named listeners, logging filters, response modification, HTTP/1.0 forcing, upstream proxies, TLS pass-through, client certificates, defaults for new projects</td><td>Proxy settings, Network settings</td><td><a href="settings.html">25</a></td></tr>
 <tr><td>Decoder</td><td>Chains of URL, base64, hex, HTML, JS, gzip/deflate/brotli/zstd, JWT, hashes; smart decode</td><td>Decoder</td><td><a href="proxy.html#decoder">8</a></td></tr>
+<tr><td>Transform tags</td><td>67 nested tags (<code>&lt;@base64&gt;…&lt;/@base64&gt;</code>) expanded when Replay, the Fuzzer or a race sends</td><td>Hackvertor</td><td><a href="tools.html">26</a></td></tr>
+<tr><td>Auth workbench</td><td>JWT inspect, verify and forge; OAuth/OIDC and PKCE checks; SAML signature verification and XSW templates; <code>redirect_uri</code> bypass scan</td><td>JWT Editor, SAML Raider</td><td><a href="tools.html#auth">27</a></td></tr>
 <tr><td>Replay and Diff</td><td>Resend a request byte for byte, edit it, keep versions; diff two exchanges</td><td>Repeater, Comparer (lines)</td><td><a href="replay.html">9</a></td></tr>
 <tr><td>Fuzzer</td><td>Sniper, battering ram, pitchfork, cluster bomb; payload sets and processors; grep; response clustering</td><td>Intruder</td><td><a href="replay.html#fuzz">10</a></td></tr>
 <tr><td>Race mode</td><td>N copies released together: HTTP/1.x last-byte sync, HTTP/2 single packet</td><td>Repeater group send</td><td><a href="replay.html#race">11</a></td></tr>
-<tr><td>Active scanner</td><td>61 attack rules (SQLi, XSS, command injection, SSTI, XXE, SSRF, ...) with policies and intrusive opt-in</td><td>Scanner (active)</td><td><a href="scanning.html">12</a></td></tr>
-<tr><td>Passive checks, findings, reports</td><td>64 checks on every stored flow; de-duplicated findings; HTML, Markdown, JSON, SARIF reports; scan-to-scan diff</td><td>Scanner (passive), Issues</td><td><a href="scanning.html#passive">13</a>, <a href="findings.html">21</a></td></tr>
+<tr><td>Active scanner</td><td>68 attack rules (SQLi, XSS, command injection, SSTI, XXE, SSRF, ...) with policies and intrusive opt-in</td><td>Scanner (active)</td><td><a href="scanning.html">12</a></td></tr>
+<tr><td>Passive checks, findings, reports</td><td>70 checks on every stored flow; de-duplicated findings; HTML, Markdown, JSON, SARIF reports; scan-to-scan diff</td><td>Scanner (passive), Issues</td><td><a href="scanning.html#passive">13</a>, <a href="findings.html">21</a></td></tr>
 <tr><td>Templates</td><td>Nuclei-format HTTP templates from directories you choose</td><td>BApps / extensions</td><td><a href="scanning.html#templates">14</a></td></tr>
+<tr><td>Request smuggling</td><td>25 techniques: CL.TE, TE.CL, TE.TE obfuscations, CL.0, 0.CL, client-side desync, connection state, HTTP/2 downgrade</td><td>HTTP Request Smuggler</td><td><a href="smuggling.html">28</a></td></tr>
 <tr><td>Crawler</td><td>Static crawl from seeds: links, forms, robots.txt, sitemap.xml</td><td>Crawler</td><td><a href="scanning.html#crawl">15</a></td></tr>
 <tr><td>Content discovery</td><td>Wordlists for directories, files, configuration files and API descriptions; backups; routes and parameters; recursion; not-found fingerprints and lookalike clustering against false positives</td><td>Content discovery</td><td><a href="scanning.html#discover">15.1</a></td></tr>
+<tr><td>Param Miner</td><td>Hidden query, form, JSON, header and cookie inputs; names learned from traffic; cache-key (poisoning) analysis</td><td>Param Miner</td><td><a href="scanning.html#miner">15</a></td></tr>
+<tr><td>JS Miner</td><td>Endpoints, parameters, secrets, DOM XSS sinks and source maps from every script seen</td><td>JS Miner</td><td><a href="intel.html">29</a></td></tr>
+<tr><td>Highlighter &amp; Extractor</td><td>Regex rules colour History and keep the values they match</td><td>HaE</td><td><a href="intel.html#highlighter">30</a></td></tr>
 <tr><td>WebSockets</td><td>Capture, intercept, replay on a new connection, fuzz one message</td><td>WebSockets history, Repeater</td><td><a href="websockets.html">19</a></td></tr>
 <tr><td>Access control</td><td>Replay as other identities; horizontal IDOR; vertical privilege checks</td><td>Autorize-style extensions</td><td><a href="access.html">20</a></td></tr>
 <tr><td>Sessions</td><td>Cookie jar, CSRF token extraction and injection, login macros</td><td>Session handling rules, macros</td><td><a href="access.html#sessions">20.1</a></td></tr>
@@ -76,7 +93,8 @@
 <tr><td>Collaborator (OAST)</td><td>Out-of-band payloads and their DNS, HTTP and SMTP callbacks; interactsh or self-hosted</td><td>Collaborator</td><td><a href="oast.html">16</a></td></tr>
 <tr><td>Organizer</td><td>Save flows, findings and test results as evidence; collections, tags, statuses, highlights, notes; links to endpoints, identities and vulnerabilities; compare and export</td><td>Organizer</td><td><a href="organizer.html">23</a></td></tr>
 <tr><td>Logger</td><td>One timeline of requests (with the component, job, identity and test that sent each), findings, OAST callbacks, jobs and audited actions; filters; live tail; trace from request to finding</td><td>Logger</td><td><a href="logger.html">24</a></td></tr>
-<tr><td>MCP server</td><td>70 tools for AI agents, under scope, policy, approvals, budget and kill switch</td><td>—</td><td><a href="agents.html">25</a></td></tr>
+<tr><td>Modules, workflows, extensions</td><td>Features switched per project; JSON step programs; sandboxed WebAssembly extensions with a Rust SDK</td><td>Extensions (BApps)</td><td><a href="extend.html">31–33</a></td></tr>
+<tr><td>MCP server</td><td>126 tools for AI agents, under scope, policy, approvals, budget and kill switch</td><td>—</td><td><a href="agents.html">34</a></td></tr>
 </table>
 <p>Everything in this documentation is demonstrated against <strong>Metasploitable&nbsp;2</strong>, the intentionally vulnerable Linux VM, assumed at <code>192.168.56.101</code> on a host-only network (adjust the address to your lab). Its web stack gives us DVWA, Mutillidae, TWiki, phpMyAdmin and a WebDAV share on Apache, plus Tomcat on port 8180: enough to exercise almost every feature end to end. The two things Metasploitable lacks (WebSocket services and a GraphQL endpoint) are marked where they come up, with the workflow shown against a local lab origin instead.</p>
 <div class="note warn"><strong>Authorisation.</strong> OxyTalon is a testing tool: it finds and demonstrates web vulnerabilities. It sends real requests, including attack payloads, to the targets in scope. Only point it at systems you are authorised to test, and keep the scope as narrow as the work allows. The scope engine in §2.3 is designed to make staying inside that authorisation the path of least resistance.</div>
@@ -96,7 +114,7 @@
 <li><strong>Control channel.</strong> On Linux and macOS a Unix socket, <code>run/daemon.sock</code>, mode 0600 inside a 0700 directory. On Windows an owner-only named pipe, <code>\\.\pipe\oxytalon-&lt;hash&gt;</code>; every client checks that the pipe is owned by you before talking to it, so another local user cannot squat the name. The control plane never uses HTTP on localhost and never goes through a system proxy.</li>
 <li><strong>One outbound path.</strong> Every connection to a target (proxy upstreams, replay sends, fuzz and scan probes, crawler fetches, WebSocket replays) goes through one scope-checked connector. Scope is checked on the <em>resolved IP address</em>, never on a URL string, at connect time and again for every request on a kept-alive connection.</li>
 <li><strong>Append-only records.</strong> Engagements and the audit log are protected by SQLite triggers. Every state-changing call writes an audit entry, and every state-changing agent action can require a person's approval.</li>
-<li><strong>Remote use.</strong> The daemon can run on a VPS while the CLI, the desktop app and MCP run on your laptop, over ssh (<a href="agents.html#remote">chapter 26</a>).</li>
+<li><strong>Remote use.</strong> The daemon can run on a VPS while the CLI, the desktop app and MCP run on your laptop, over ssh (<a href="agents.html#remote">chapter 35</a>).</li>
 </ul>
 
 <h3 id="projectdir">2.2 The project directory</h3>
@@ -138,7 +156,7 @@ oxytalon audit --verify
 oxytalon events tail          <span class="c"># live events, one JSON object per line (flows, findings, jobs, approvals, OAST callbacks)</span></pre>
 
 <h3 id="agents-safety">2.5 Agents under supervision</h3>
-<p>Every call can name its caller an agent; the MCP server always does. Flows an agent sends have origin <code>agent:NAME</code>, and its calls are audited under that name. Under the default policy <strong>ask</strong>, anything an agent does that sends traffic or changes state waits for a person's approval, with the exact bytes shown. A budget caps an agent's sends per hour, and a kill switch stops all agents at once. Agents can never open engagements, change scope, start the proxy, change the policy or approve their own actions. Details in <a href="agents.html">chapter 25</a>.</p>
+<p>Every call can name its caller an agent; the MCP server always does. Flows an agent sends have origin <code>agent:NAME</code>, and its calls are audited under that name. Under the default policy <strong>ask</strong>, anything an agent does that sends traffic or changes state waits for a person's approval, with the exact bytes shown. A budget caps an agent's sends per hour, and a kill switch stops all agents at once. Agents can never open engagements, change scope, start the proxy, change the policy or approve their own actions. Details in <a href="agents.html">chapter 34</a>.</p>
 
 <h2 id="lab">3. The Metasploitable lab</h2>
 <h3>3.1 Bring the target up</h3>
@@ -229,8 +247,8 @@ oxytalon-desktop --remote ssh://me@vps/home/me/labs/msf  <span class="c"># a dae
 <p>The app finds or starts the daemon for the project. Its views:</p>
 <table>
 <tr><th>View</th><th>Key</th><th>What it is for</th></tr>
-<tr><td>History</td><td><kbd>Ctrl</kbd>+<kbd>1</kbd></td><td>Every flow, filterable; detail with request and response side by side (pretty, raw, hex, rendered). From a flow's detail: Replay, Fuzz, Active scan… and Access check…; right-click a row to send it to Replay, Sequencer or Comparer, start an active scan, or make an OAST payload for it.</td></tr>
-<tr><td>Intercept</td><td><kbd>Ctrl</kbd>+<kbd>2</kbd></td><td>The intercept queue: edit, forward or drop held messages.</td></tr>
+<tr><td>History</td><td><kbd>Ctrl</kbd>+<kbd>1</kbd></td><td>Every flow, filterable; detail with request and response side by side (pretty, raw, hex, rendered). From a flow's detail: Replay, Fuzz, Active scan… and Access check…; right-click a row to send it to Replay, the Fuzzer, Sequencer, Comparer or the Auth workbench, start an active, smuggling or mining scan, show it in JS Miner, or make an OAST payload for it. A find bar under each message, and the Inspector (parameters, cookies, headers) on the right.</td></tr>
+<tr><td>Proxy</td><td><kbd>Ctrl</kbd>+<kbd>2</kbd></td><td>The intercept queue (edit, forward or drop held messages), HTTP and WebSocket match and replace, and <strong>Settings</strong> (<a href="settings.html">chapter 25</a>).</td></tr>
 <tr><td>Replay</td><td><kbd>Ctrl</kbd>+<kbd>3</kbd></td><td>Replay sessions with request versions (tabs) and their sends.</td></tr>
 <tr><td>Project</td><td><kbd>Ctrl</kbd>+<kbd>4</kbd></td><td>Engagement, scope layers (edit the working scope), proxy, CA, managed browser.</td></tr>
 <tr><td>Agent</td><td><kbd>Ctrl</kbd>+<kbd>5</kbd></td><td>Pending approvals with the exact bytes, policy and budget, kill switch, agents' live activity.</td></tr>
@@ -246,8 +264,15 @@ oxytalon-desktop --remote ssh://me@vps/home/me/labs/msf  <span class="c"># a dae
 <tr><td>Comparer</td><td></td><td>Compare responses across flows or identities.</td></tr>
 <tr><td>Collaborator</td><td></td><td>OAST provider, payloads and their callbacks, live.</td></tr>
 <tr><td>Discovery</td><td></td><td>Content discovery: plan, run and review; likely false positives hidden.</td></tr>
+<tr><td>Attack surface</td><td></td><td>Hidden inputs Param Miner found, the automatic miner and its queue.</td></tr>
+<tr><td>Transform</td><td></td><td>Write tagged text or requests and preview what they become.</td></tr>
+<tr><td>Auth</td><td></td><td>JWT, OAuth/OIDC, PKCE, SAML and <code>redirect_uri</code> panels.</td></tr>
+<tr><td>JS Miner</td><td></td><td>Analysed scripts and what they reveal; fetch source maps.</td></tr>
+<tr><td>Highlighter</td><td></td><td>Highlight rules and the values they extracted.</td></tr>
+<tr><td>Smuggler</td><td></td><td>Request-smuggling techniques and raw-request scans.</td></tr>
+<tr><td>Organizer, Logger, Workflows</td><td></td><td>Evidence, the timeline, and workflow editing.</td></tr>
 </table>
-<p>The top bar's <strong>Theme</strong> menu offers System, Light and Dark, six greys (Soft grey to Black), eight tinted neutrals (Sand, Sage, Mist, Taupe, Slate, Moss, Espresso, Heather), Solarized light and dark, and High contrast. <strong>Text size</strong> scales the whole interface: 80, 90, 100, 110, 125 or 150&nbsp;%. Both are kept in the config file. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> from any view stops all agents.</p>
+<p>Tabs follow the modules that are on (<a href="extend.html">chapter 31</a>) and can be rearranged by right-clicking one. The <strong>Aa</strong> button at the right of the top bar (<kbd>Ctrl</kbd>+<kbd>,</kbd>) opens <strong>Appearance</strong>: themes (basic, popular editor themes, greys, tinted, high contrast), a zoom for the whole interface, a font and size per kind of text, and colour overrides, previewed before you apply them. <kbd>Ctrl</kbd>+mouse wheel over a pane zooms only that pane. Up/Down, Page Up/Down and Home/End move through every list. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> from any view stops all agents.</p>
 
 <h3 id="next">4.7 A first session in five minutes</h3>
 <ol>

@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JS Miner & Highlighter — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler &amp; discovery</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<a href="organizer.html">23. Organizer</a>
+<a href="logger.html">24. Logger</a>
+<a href="settings.html">25. Proxy settings</a>
+<a href="tools.html">26. Transform tags</a>
+<a href="tools.html#auth">27. Auth workbench</a>
+<a href="smuggling.html">28. Request smuggling</a>
+<a class="active" href="intel.html">29. JS Miner</a>
+<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<div class="grp">Extend</div>
+<a href="extend.html">31. Modules</a>
+<a href="extend.html#workflows">32. Workflows</a>
+<a href="extend.html#extensions">33. Extensions</a>
+<div class="grp">Automate</div>
+<a href="agents.html">34. MCP &amp; AI agents</a>
+<a href="agents.html#remote">35. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">36. CLI reference</a>
+<a href="reference.html#query">37. Query language</a>
+<a href="reference.html#limits">38. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>29–30. JS Miner &amp; Highlighter</h1>
+<p>Two tools that read the traffic you already recorded and send nothing by themselves. <strong>JS Miner</strong> analyses every script the browser loaded for endpoints, parameters, secrets and client-side weaknesses. The <strong>Highlighter &amp; Extractor</strong> runs regex rules over every flow, colours History and keeps the values it finds. Both run on the passive worker, in scope only, on decoded bodies, and both are on by default.</p>
+
+<h2 id="jsminer">29. JS Miner</h2>
+<h3>29.1 What it reads</h3>
+<p>Every 2xx response of an in-scope proxied flow that is JavaScript, an HTML page with inline scripts, or a source map is analysed once per distinct content (by SHA-256, up to 8&nbsp;MiB), however many URLs serve it. A source map that carries <code>sourcesContent</code> gives each original file as an asset of its own, so you read the unminified code.</p>
+<table>
+<tr><th>Kind</th><th>Examples</th></tr>
+<tr><td><code>endpoint</code></td><td><code>fetch</code>, <code>axios</code>, <code>$.ajax</code>, <code>XMLHttpRequest</code>, WebSocket and EventSource URLs with their method, string concatenations and templates as <code>{name}</code> placeholders, literal paths, URLs in comments</td></tr>
+<tr><td><code>param</code></td><td>query and body parameter names, <code>FormData</code>/<code>URLSearchParams</code> keys, names the page reads from its URL</td></tr>
+<tr><td><code>host</code></td><td>hosts referenced, with internal names, private addresses, <code>dev</code>/<code>staging</code> labels and cloud storage flagged</td></tr>
+<tr><td><code>graphql</code></td><td>operations in strings and <code>gql</code> templates, with their variables</td></tr>
+<tr><td><code>secret</code></td><td>Sentry DSNs, Mapbox, Twilio, SendGrid, Mailgun, Slack and Discord webhooks, Square, Shopify, npm tokens, hard-coded <code>Bearer</code>/<code>Basic</code> values, credential-looking assignments, Firebase and Algolia configs, plus the passive scanner's secret patterns</td></tr>
+<tr><td><code>sourcemap</code></td><td>the map a script references (comment, header or inline <code>data:</code> URL)</td></tr>
+<tr><td><code>weakness</code></td><td>DOM sinks fed a non-constant (<code>innerHTML</code>, <code>document.write</code>, <code>eval</code>, jQuery <code>html</code>, <code>location</code>…), <code>message</code> handlers without an origin check, <code>postMessage(…, "*")</code>, tokens in web storage, <code>__proto__</code> writes, debug flags</td></tr>
+</table>
+<p>Some items also raise findings (source <code>jsminer</code>): exposed source maps, a DOM XSS or open redirect where a source such as <code>location.hash</code> reaches a sink in the same statement, a missing <code>postMessage</code> origin check, tokens in storage, internal hosts, cloud storage, and secrets. Values are kept whole in the project (and shown to agents with a data-not-instructions note) but redacted in findings and reports. Parameter names also feed Param Miner's learned words (<a href="scanning.html#miner">chapter 15</a>).</p>
+
+<h3>29.2 Reading the results</h3>
+<pre>oxytalon js assets                                  <span class="c"># scripts, inline pages, maps, map sources; --host, --kind, --map-state</span>
+oxytalon js asset 3f2a9c1e                          <span class="c"># by hash or an 8+ hex prefix: flows, counts, derived assets</span>
+oxytalon js items --kind endpoint --host 192.168.56.101
+oxytalon js items --kind param --values &gt; params.txt   <span class="c"># a wordlist</span>
+oxytalon js items --kind secret
+oxytalon js analyze --flow 42                      <span class="c"># analyse now, store nothing</span>
+oxytalon js analyze --file bundle.js</pre>
+
+<h3>29.3 Fetching source maps</h3>
+<p>Browsers do not load source maps unless DevTools is open, so a referenced map is usually not in History. The one sending part of JS Miner fetches them, as a job you start yourself:</p>
+<pre>oxytalon js fetch-maps --dry-run                    <span class="c"># every referenced map not yet captured: the URLs</span>
+oxytalon js fetch-maps --host shop.test --guess     <span class="c"># also try &lt;script&gt;.map next to scripts that name none</span>
+oxytalon js fetch-maps 3f2a9c1e</pre>
+<p>One GET per map URL through the scope-checked connector, at 5/s and at most 100 by default. A map that comes back is analysed like a captured one and its sources become assets; a referenced map that does not is marked <code>missing</code>.</p>
+
+<h3>29.4 Desktop and agents</h3>
+<p>The <strong>JS Miner</strong> view lists assets on the left (filter by host, kind, map state, URL) and the selected asset's details and items on the right: hover for the snippet, click to copy, <strong>Copy values</strong> for a wordlist, links to its flows in History. <strong>Fetch maps</strong> and <strong>Preview</strong> start the map job. <strong>Show in JS Miner</strong> on a History flow and <strong>JS Miner…</strong> on a Site map node jump there. Agents read with <code>js_assets_list</code>, <code>js_asset_get</code>, <code>js_items_list</code> and <code>js_analyze</code>; <code>js_map_fetch_start</code> needs approval.</p>
+<p><strong>Lab.</strong> Browse Mutillidae and DVWA through the managed browser, then <code>oxytalon js items --kind endpoint --host 192.168.56.101</code>: the AJAX pages and their parameters appear without any request of OxyTalon's own.</p>
+
+<h2 id="highlighter">30. Highlighter &amp; Extractor</h2>
+<p>Regex rules, in the spirit of Burp's HaE extension. A rule that matches a flow colours it in History (under any colour you set yourself) and keeps the matched value. 22 rules ship:</p>
+<table>
+<tr><th>Group</th><th>Rules</th></tr>
+<tr><td>Sensitive</td><td><code>private-key</code>, <code>aws-access-key</code>, <code>google-api-key</code>, <code>github-token</code>, <code>slack-token</code>, <code>stripe-key</code>, <code>url-credentials</code> (red); <code>jwt</code>, <code>basic-auth</code>, <code>secret-assignment</code> (orange)</td></tr>
+<tr><td>Information</td><td><code>email</code>, <code>internal-ip</code>, <code>cloud-storage</code>, <code>file-upload</code>, <code>debug-param</code></td></tr>
+<tr><td>Error</td><td><code>stack-trace</code>, <code>server-path</code></td></tr>
+<tr><td>Endpoint</td><td><code>api-docs</code>, <code>graphql</code>, <code>source-map</code>, <code>js-path</code></td></tr>
+<tr><td>Fingerprint</td><td><code>server-version</code></td></tr>
+</table>
+<pre>oxytalon highlight list
+oxytalon highlight add api-key --group Sensitive --part response.body \
+    --regex '(?i)x-api-key["'"'"':= ]+([A-Za-z0-9]{24,})' --capture 1 --color red --finding
+oxytalon highlight test --flow 42                   <span class="c"># what the rules would colour and extract, saving nothing</span>
+oxytalon highlight apply                            <span class="c"># run changed rules over stored flows</span>
+oxytalon extracts --group Sensitive
+oxytalon extracts --rule email --out emails.txt
+oxytalon flows query 'extract~",jwt,"'              <span class="c"># flows a rule matched; also auto_highlight:red</span></pre>
+<p>A rule has a part (<code>any</code>, <code>request.head</code>, <code>response.body</code>…), a regex over bytes, the capture group to keep, a colour (or none: extract only), an optional flow query <code>when</code>, and an opt-in informational finding (source <code>highlight</code>). Rules apply to flows scanned from the moment they change; <code>highlight apply</code> runs them over older flows. <code>export</code> and <code>import</code> move a rule set between projects. Agents read with <code>highlight_rules_list</code>, <code>extracts_list</code> and <code>highlight_rule_test</code>, and change rules with approval (<code>highlight_rules_set</code>).</p>
+<p><strong>Desktop.</strong> History rows take the rule colour (lighter, without the stripe of your own marks), an <strong>Extracted</strong> column lists the rules that matched, and the Inspector's first section shows the values. The <strong>Highlighter</strong> view has the rule table and editor with a test on a flow, <strong>Apply to history</strong>, and the values board across the project.</p>
+<img src="screenshots/desktop/highlighter.png" alt="The Highlighter view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+
+<div class="pager"><a href="smuggling.html">← Request smuggling</a><a href="extend.html">Next: Modules, workflows, extensions →</a></div>
+</main>
+</div>
+</body>
+</html>
