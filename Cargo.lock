@@ -3751,6 +3751,7 @@ dependencies = [
  "oxytalon-model",
  "oxytalon-proxy",
  "oxytalon-sequencer",
+ "oxytalon-transform",
  "oxytalon-winsec",
  "regex",
  "serde",

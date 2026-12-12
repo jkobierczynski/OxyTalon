@@ -687,7 +687,12 @@ const BUILTINS: &[Builtin] = &[
         name: "Transform tags",
         kind: B,
         description: "Hackvertor-style tags (<@base64>..</@base64>) expanded in requests Replay, the Fuzzer and races send: nested URL, base64, HTML, hex and more",
-        views: &[],
+        views: &[(
+            "transform",
+            "Transform",
+            95,
+            "Write requests with transform tags and preview what they become",
+        )],
         actions: &[],
     },
     Builtin {
@@ -1106,7 +1111,7 @@ mod tests {
             .iter()
             .flat_map(|m| m.views.iter().map(|v| v.id.as_str()))
             .collect();
-        assert_eq!(views.len(), 25, "{views:?}");
+        assert_eq!(views.len(), 26, "{views:?}");
     }
 
     #[test]

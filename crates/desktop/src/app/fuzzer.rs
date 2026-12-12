@@ -99,6 +99,8 @@ pub struct Form {
     pub grep: String,
     pub grep_regex: bool,
     pub update_cl: bool,
+    /// Expand transform tags in every request (after the payloads).
+    pub transform: bool,
     pub baseline: bool,
     /// Fuzz a WebSocket message instead of an HTTP request.
     pub ws: bool,
@@ -138,6 +140,7 @@ impl Default for Form {
             grep: String::new(),
             grep_regex: false,
             update_cl: false,
+            transform: false,
             baseline: true,
             ws: false,
             ws_settle_s: "1".into(),
@@ -273,7 +276,7 @@ impl Form {
             .map(|s| s.parse().map_err(|_| format!("stop on status: {s:?}")))
             .collect::<Result<Vec<u32>, _>>()?;
         Ok(pb::StartFuzzRequest {
-            transform: false,
+            transform: self.transform,
             source: Some(self.source(request.clone())?),
             marker_start,
             marker_end,
@@ -345,7 +348,7 @@ impl Form {
             None
         };
         Ok(pb::StartRaceRequest {
-            transform: false,
+            transform: self.transform,
             source: Some(self.source(request)?),
             count: num(&self.race_count, "copies")?.unwrap_or(0),
             marker_start,
@@ -580,7 +583,9 @@ impl Default for FuzzerUi {
             mode: Mode::Fuzz,
             tab: Tab::Setup,
             form: Form::default(),
-            editor: ByteEditor::new("fuzz-base", false).with_section_signs(),
+            editor: ByteEditor::new("fuzz-base", false)
+                .with_section_signs()
+                .with_tags_button(),
             base_label: String::new(),
             session_pick: None,
             flow_input: String::new(),
@@ -1452,6 +1457,14 @@ impl App {
         }
         changed |= ui
             .checkbox(&mut form.update_cl, "Update Content-Length (HTTP/1.x)")
+            .changed();
+        changed |= ui
+            .checkbox(&mut form.transform, "Expand transform tags")
+            .on_hover_text(
+                "Expand <@tag>..</@tag> transform tags in every request after its payloads are placed, \
+                 so a payload can sit inside tags, e.g. <@urlencode><@base64>§x§</@base64></@urlencode> \
+                 (HTTP only; see the Transform view)",
+            )
             .changed();
         if mode == Mode::Fuzz {
             changed |= ui

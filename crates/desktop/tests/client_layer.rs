@@ -2133,3 +2133,69 @@ fn smuggler_through_the_client_layer() {
     assert_eq!(job.id, 0, "{job:?}");
     assert_eq!(job.kind, "smuggle_scan", "{job:?}");
 }
+
+#[test]
+fn transform_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    // The catalogue the Transform view lists.
+    h.backend.transform_tags();
+    let tags = h.wait("tags", |_, m| match m {
+        Msg::Reply(Reply::TransformTags(t)) => Some(t.clone()),
+        Msg::Error { op, err } if op.contains("Transform") => panic!("{op}: {}", err.message),
+        _ => None,
+    });
+    assert!(tags.iter().any(|t| t.name == "base64"), "{tags:?}");
+    assert!(tags.iter().any(|t| t.name == "d_url"), "{tags:?}");
+
+    // A nested preview: inside out, the reply carries its sequence number.
+    h.backend.transform_expand(
+        7,
+        pb::ExpandTransformRequest {
+            input: b"<@base64><@urlencode>a b</@urlencode></@base64>".to_vec(),
+            ..Default::default()
+        },
+    );
+    let (seq, r) = h.wait("expand", |_, m| match m {
+        Msg::Reply(Reply::TransformExpanded(seq, r)) => Some((*seq, (**r).clone())),
+        Msg::Error { op, err } if op.contains("Transform") => panic!("{op}: {}", err.message),
+        _ => None,
+    });
+    assert_eq!(seq, 7);
+    assert_eq!(r.output, b"YSUyMGI=", "{r:?}");
+    assert_eq!(r.tags, 2);
+    assert!(r.error.is_none(), "{r:?}");
+
+    // A tag error comes back in the reply with its byte, not as a failure.
+    h.backend.transform_expand(
+        8,
+        pb::ExpandTransformRequest {
+            input: b"ab<@nosuchtag>x</@nosuchtag>".to_vec(),
+            ..Default::default()
+        },
+    );
+    let r = h.wait("error", |_, m| match m {
+        Msg::Reply(Reply::TransformExpanded(8, r)) => Some((**r).clone()),
+        Msg::Error { op, err } if op.contains("Transform") => panic!("{op}: {}", err.message),
+        _ => None,
+    });
+    assert!(r.error.is_some(), "{r:?}");
+    assert_eq!(r.error_position, Some(2), "{r:?}");
+}

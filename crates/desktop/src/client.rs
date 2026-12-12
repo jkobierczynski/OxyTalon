@@ -669,6 +669,10 @@ pub enum Reply {
     SmuggleScan(Box<pb::Job>),
     /// The request-smuggling detection techniques.
     SmuggleTechniques(Vec<pb::SmuggleTechniqueInfo>),
+    /// The transform tag catalogue.
+    TransformTags(Vec<pb::TransformTagInfo>),
+    /// A transform preview, for the run numbered `seq` (a later run wins).
+    TransformExpanded(u64, Box<pb::ExpandTransformReply>),
     /// A synchronous access scan finished (identity replay, horizontal IDOR
     /// or vertical checks).
     AccessScan(Box<AccessReport>),
@@ -1691,10 +1695,11 @@ impl Backend {
         update_content_length: bool,
         timeout_ms: u32,
     ) {
-        self.send_replay_with(id, request, update_content_length, timeout_ms, None);
+        self.send_replay_with(id, request, update_content_length, timeout_ms, None, false);
     }
 
-    /// [`Self::send_replay`] with a session profile (jar, rules, macros).
+    /// [`Self::send_replay`] with a session profile (jar, rules, macros),
+    /// and with transform tags expanded when `transform` is set.
     pub fn send_replay_with(
         &self,
         id: i64,
@@ -1702,6 +1707,7 @@ impl Backend {
         update_content_length: bool,
         timeout_ms: u32,
         session_profile: Option<String>,
+        transform: bool,
     ) {
         self.call("SendReplay", move |mut c| async move {
             if let Some(req) = request {
@@ -1709,7 +1715,7 @@ impl Backend {
             }
             let r = c
                 .send_replay(pb::SendReplayRequest {
-                    transform: false,
+                    transform,
                     session: id.to_string(),
                     update_content_length,
                     timeout_ms,
@@ -1948,6 +1954,26 @@ impl Backend {
         self.call("StartSmuggleScan", move |mut c| async move {
             let j = c.start_smuggle_scan(req).await?.into_inner();
             Ok(Reply::SmuggleScan(Box::new(j)))
+        });
+    }
+
+    /// The transform tag catalogue.
+    pub fn transform_tags(&self) {
+        self.call("ListTransformTags", |mut c| async move {
+            let r = c
+                .list_transform_tags(pb::ListTransformTagsRequest::default())
+                .await?
+                .into_inner();
+            Ok(Reply::TransformTags(r.tags))
+        });
+    }
+
+    /// Expand (or check) transform tags without sending anything. `seq`
+    /// numbers the run so a late reply can be told from the current one.
+    pub fn transform_expand(&self, seq: u64, req: pb::ExpandTransformRequest) {
+        self.call("ExpandTransform", move |mut c| async move {
+            let r = c.expand_transform(req).await?.into_inner();
+            Ok(Reply::TransformExpanded(seq, Box::new(r)))
         });
     }
 
