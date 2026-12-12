@@ -79,6 +79,13 @@ service OxyTalon {
   // Replace the history logging settings. Person-only, audited
   // proxy.logging.set.
   rpc SetProxyLogging(ProxyLoggingSettings) returns (ProxyLogging);
+  // Response modification: HTML toggles and Secure removal applied to
+  // proxied responses (setting proxy.response_mods). A read.
+  rpc GetResponseMods(GetResponseModsRequest) returns (ResponseMods);
+  // Replace the response modification settings. Person-only, audited
+  // proxy.response_mods.set. Switching a risky toggle on (remove-js,
+  // remove-secure) is refused unless confirm_risky is set.
+  rpc SetResponseMods(SetResponseModsRequest) returns (ResponseMods);
   // The project's network settings: how targets are reached (hostname
   // resolution overrides, ...). None of them widens scope: every address
   // is still checked. Setting them is person-only and audited.
@@ -2096,6 +2103,7 @@ message Event {
     CaChanged ca_changed = 60;
     ProxyListenersChanged proxy_listeners_changed = 61;
     ProxyLoggingChanged proxy_logging_changed = 62;
+    ResponseModsChanged response_mods_changed = 63;
   }
 }
 // The project CA was imported or regenerated: call GetCaInfo again, and
@@ -2105,6 +2113,8 @@ message CaChanged {}
 message ProxyListenersChanged {}
 // The history logging settings changed: call GetProxyLogging again.
 message ProxyLoggingChanged {}
+// The response modification settings changed: call GetResponseMods again.
+message ResponseModsChanged {}
 // The interception rules changed: call GetInterceptRules again.
 message InterceptRulesChanged {}
 // The Highlighter's rules changed: call GetHighlightRules again.
@@ -2277,6 +2287,35 @@ message ProxyLogging {
   uint64 not_recorded_paused = 4;
   uint64 not_recorded_refused = 5;
   uint64 not_recorded_static = 6;
+}
+message GetResponseModsRequest {}
+// One response modification toggle the daemon knows.
+message ResponseModInfo {
+  string id = 1;
+  string title = 2;
+  string description = 3;
+  // Switching it on needs confirm_risky.
+  bool risky = 4;
+}
+message ResponseMod {
+  string id = 1;
+  bool enabled = 2;
+  // A flow query narrowing where it applies; empty = every response it fits
+  // (HTML responses for the HTML toggles, Set-Cookie for remove-secure).
+  string filter = 3;
+}
+message ResponseMods {
+  // Every toggle, in catalogue order.
+  repeated ResponseMod mods = 1;
+  repeated ResponseModInfo catalogue = 2;
+  // No setting is stored: everything is off.
+  bool is_default = 3;
+}
+message SetResponseModsRequest {
+  // Toggles not named are off.
+  repeated ResponseMod mods = 1;
+  // Confirms switching on a risky toggle.
+  bool confirm_risky = 2;
 }
 message ProxyListeners {
   repeated ProxyListener listeners = 1;

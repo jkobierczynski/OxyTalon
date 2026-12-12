@@ -240,6 +240,7 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             Kind::ProxyListenersChanged(pb::ProxyListenersChanged {})
         }
         EventKind::ProxyLoggingChanged => Kind::ProxyLoggingChanged(pb::ProxyLoggingChanged {}),
+        EventKind::ResponseModsChanged => Kind::ResponseModsChanged(pb::ResponseModsChanged {}),
         EventKind::CheckChanged { id, enabled } => {
             Kind::CheckChanged(pb::CheckChanged { id, enabled })
         }
@@ -3220,6 +3221,46 @@ pub fn proxy_logging_to_pb(v: oxytalon_core::logging::LoggingView) -> pb::ProxyL
         not_recorded_paused: v.not_recorded.paused,
         not_recorded_refused: v.not_recorded.refused,
         not_recorded_static: v.not_recorded.static_assets,
+    }
+}
+
+pub fn response_mods_from_pb(
+    p: Vec<pb::ResponseMod>,
+) -> oxytalon_core::response_mods::ResponseMods {
+    oxytalon_core::response_mods::ResponseMods {
+        mods: p
+            .into_iter()
+            .map(|m| oxytalon_core::response_mods::ResponseMod {
+                id: m.id,
+                enabled: m.enabled,
+                filter: Some(m.filter).filter(|f| !f.trim().is_empty()),
+            })
+            .collect(),
+    }
+}
+
+pub fn response_mods_to_pb(v: oxytalon_core::response_mods::ResponseModsView) -> pb::ResponseMods {
+    pb::ResponseMods {
+        mods: v
+            .mods
+            .into_iter()
+            .map(|m| pb::ResponseMod {
+                id: m.id,
+                enabled: m.enabled,
+                filter: m.filter.unwrap_or_default(),
+            })
+            .collect(),
+        catalogue: v
+            .catalogue
+            .iter()
+            .map(|i| pb::ResponseModInfo {
+                id: i.id.into(),
+                title: i.title.into(),
+                description: i.description.into(),
+                risky: i.risky,
+            })
+            .collect(),
+        is_default: v.is_default,
     }
 }
 

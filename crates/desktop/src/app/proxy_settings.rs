@@ -111,6 +111,46 @@ pub(crate) struct ProxySettingsUi {
     ca: CaUi,
     listeners: ListenersUi,
     logging: LoggingUi,
+    mods: ModsUi,
+}
+
+/// Response modification: saved and being edited, saved whole with
+/// `SetResponseMods`.
+#[derive(Default)]
+pub(crate) struct ModsUi {
+    reply: Option<pb::ResponseMods>,
+    saved: Vec<pb::ResponseMod>,
+    draft: Vec<pb::ResponseMod>,
+    /// Save was pressed with a risky toggle newly on: the next click
+    /// confirms it.
+    armed: bool,
+}
+
+impl ModsUi {
+    fn dirty(&self) -> bool {
+        self.reply.is_some() && self.draft != self.saved
+    }
+
+    /// Take the daemon's settings, keeping edits in progress.
+    fn take(&mut self, r: pb::ResponseMods) {
+        if !self.dirty() || self.draft == r.mods {
+            self.draft = r.mods.clone();
+            self.armed = false;
+        }
+        self.saved = r.mods.clone();
+        self.reply = Some(r);
+    }
+
+    /// Risky toggles the draft switches on that are off in the daemon:
+    /// saving them needs a confirmation.
+    pub(crate) fn needs_confirm(&self) -> Vec<&pb::ResponseModInfo> {
+        let on = |rows: &[pb::ResponseMod], id: &str| rows.iter().any(|m| m.id == id && m.enabled);
+        self.reply
+            .iter()
+            .flat_map(|r| &r.catalogue)
+            .filter(|i| i.risky && on(&self.draft, &i.id) && !on(&self.saved, &i.id))
+            .collect()
+    }
 }
 
 /// History logging: saved and being edited, saved whole with
@@ -406,6 +446,10 @@ impl App {
             self.proxy_settings.listeners.take(l);
             return;
         }
+        if let Reply::ResponseMods(m) = r {
+            self.proxy_settings.mods.take(m);
+            return;
+        }
         if let Reply::CaInfo(i, changed) = r {
             let ca = &mut self.proxy_settings.ca;
             ca.info = Some(*i);
@@ -442,6 +486,13 @@ impl App {
         }
     }
 
+    /// The response modification settings changed: read them again if shown.
+    pub(super) fn response_mods_changed(&mut self) {
+        if self.proxy_settings.loaded {
+            self.backend.response_mods();
+        }
+    }
+
     /// The CA was imported or regenerated (here or by another client).
     pub(super) fn ca_changed(&mut self) {
         self.proxy_settings.ca.relaunch = true;
@@ -456,6 +507,7 @@ impl App {
             self.backend.intercept_rules();
             self.backend.ca_info();
             self.backend.proxy_listeners();
+            self.backend.response_mods();
         }
         let dirty = self.proxy_settings.dirty();
         ui.horizontal(|ui| {
@@ -548,6 +600,8 @@ impl App {
                 );
                 ui.add_space(crate::panes::z(14.0));
                 self.logging_section(ui);
+                ui.add_space(crate::panes::z(14.0));
+                self.mods_section(ui);
                 ui.add_space(crate::panes::z(14.0));
                 self.listeners_section(ui);
                 ui.add_space(crate::panes::z(14.0));
@@ -689,6 +743,110 @@ impl App {
                 ui.label(RichText::new("unsaved changes").color(super::AMBER));
             }
         });
+    }
+
+    fn mods_section(&mut self, ui: &mut egui::Ui) {
+        let m = &mut self.proxy_settings.mods;
+        ui.heading("Response modification");
+        ui.label(
+            RichText::new(
+                "Changes made to responses on their way to the browser. Each is off until \
+                 ticked; the HTML ones apply to HTML responses, Remove Secure to any response \
+                 setting cookies. A filter (flow query) narrows where one applies. History \
+                 keeps the response as the server sent it.",
+            )
+            .weak(),
+        );
+        let Some(reply) = m.reply.clone() else {
+            ui.label(RichText::new("loading…").weak());
+            return;
+        };
+        egui::Grid::new("response-mods")
+            .num_columns(3)
+            .spacing([crate::panes::z(8.0), crate::panes::z(4.0)])
+            .min_row_height(crate::panes::z(22.0))
+            .striped(true)
+            .show(ui, |ui| {
+                ui.label(RichText::new("On").strong());
+                ui.label(RichText::new("Change").strong());
+                ui.label(RichText::new("Only where (flow query)").strong());
+                ui.end_row();
+                for info in &reply.catalogue {
+                    let Some(row) = m.draft.iter_mut().find(|r| r.id == info.id) else {
+                        continue;
+                    };
+                    ui.checkbox(&mut row.enabled, "");
+                    let mut title = RichText::new(&info.title);
+                    if info.risky {
+                        title = title.color(super::AMBER);
+                    }
+                    let label = ui.label(title).on_hover_text(&info.description);
+                    if info.risky {
+                        label.on_hover_text("Risky: switching it on asks for a confirmation");
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut row.filter)
+                            .hint_text("every response it fits")
+                            .desired_width(crate::panes::z(320.0)),
+                    );
+                    ui.end_row();
+                }
+            });
+        let dirty = m.dirty();
+        let risky: Vec<pb::ResponseModInfo> = m.needs_confirm().into_iter().cloned().collect();
+        if !dirty {
+            m.armed = false;
+        }
+        if m.armed && !risky.is_empty() {
+            let what = risky
+                .iter()
+                .map(|i| format!("{}: {}", i.title, i.description))
+                .collect::<Vec<_>>()
+                .join("\n");
+            ui.label(RichText::new(format!("Confirm switching on:\n{what}")).color(super::AMBER));
+        }
+        let save_label = if m.armed && !risky.is_empty() {
+            "Confirm and save"
+        } else {
+            "Save response changes"
+        };
+        let mut save = None;
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(dirty, egui::Button::new(save_label))
+                .clicked()
+            {
+                if risky.is_empty() {
+                    save = Some(false);
+                } else if m.armed {
+                    save = Some(true);
+                } else {
+                    m.armed = true;
+                }
+            }
+            if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+                m.draft = m.saved.clone();
+                m.armed = false;
+            }
+            if ui
+                .button("All off")
+                .on_hover_text("Switch every change off and clear the filters (Save to keep it)")
+                .clicked()
+            {
+                for r in &mut m.draft {
+                    r.enabled = false;
+                    r.filter.clear();
+                }
+            }
+            if dirty {
+                ui.label(RichText::new("unsaved changes").color(super::AMBER));
+            }
+        });
+        if let Some(confirm) = save {
+            m.armed = false;
+            let draft = m.draft.clone();
+            self.backend.set_response_mods(draft, confirm);
+        }
     }
 
     fn listeners_section(&mut self, ui: &mut egui::Ui) {
@@ -943,6 +1101,46 @@ mod tests {
             ["png", "SVG", "woff2"]
         );
         assert!(parse_extensions(" , ").is_empty());
+    }
+
+    #[test]
+    fn risky_response_mods_need_a_confirmation_and_edits_survive_a_refresh() {
+        let info = |id: &str, risky| pb::ResponseModInfo {
+            id: id.into(),
+            title: id.into(),
+            description: String::new(),
+            risky,
+        };
+        let row = |id: &str, enabled| pb::ResponseMod {
+            id: id.into(),
+            enabled,
+            filter: String::new(),
+        };
+        let reply = |mods: Vec<pb::ResponseMod>| pb::ResponseMods {
+            mods,
+            catalogue: vec![info("remove-css", false), info("remove-js", true)],
+            is_default: false,
+        };
+        let mut m = ModsUi::default();
+        m.take(reply(vec![
+            row("remove-css", false),
+            row("remove-js", false),
+        ]));
+        assert!(!m.dirty() && m.needs_confirm().is_empty());
+        m.draft[0].enabled = true;
+        assert!(m.dirty() && m.needs_confirm().is_empty());
+        m.draft[1].enabled = true;
+        let ids: Vec<&str> = m.needs_confirm().iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["remove-js"]);
+        // Another client's change keeps the edits.
+        m.take(reply(vec![
+            row("remove-css", false),
+            row("remove-js", false),
+        ]));
+        assert!(m.draft[1].enabled);
+        // Once saved on, it is no longer newly risky.
+        m.take(reply(vec![row("remove-css", true), row("remove-js", true)]));
+        assert!(!m.dirty() && m.needs_confirm().is_empty());
     }
 
     #[test]

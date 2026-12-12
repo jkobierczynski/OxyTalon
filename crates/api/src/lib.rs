@@ -429,6 +429,29 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::proxy_logging_to_pb(v)))
     }
 
+    async fn get_response_mods(
+        &self,
+        _req: Request<pb::GetResponseModsRequest>,
+    ) -> Result<Response<pb::ResponseMods>, Status> {
+        let v = blocking(&self.engine, |e| e.response_mods()).await?;
+        Ok(Response::new(convert::response_mods_to_pb(v)))
+    }
+
+    async fn set_response_mods(
+        &self,
+        req: Request<pb::SetResponseModsRequest>,
+    ) -> Result<Response<pb::ResponseMods>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let s = convert::response_mods_from_pb(r.mods);
+        let confirm = r.confirm_risky;
+        let v = blocking(&self.engine, move |e| {
+            e.set_response_mods(&actor, s, confirm)
+        })
+        .await?;
+        Ok(Response::new(convert::response_mods_to_pb(v)))
+    }
+
     async fn get_proxy_listeners(
         &self,
         _req: Request<pb::GetProxyListenersRequest>,

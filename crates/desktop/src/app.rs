@@ -917,6 +917,7 @@ impl App {
             }
             K::ProxyListenersChanged(_) => self.proxy_listeners_changed(),
             K::ProxyLoggingChanged(_) => self.backend.proxy_logging(),
+            K::ResponseModsChanged(_) => self.response_mods_changed(),
             K::EngagementOpened(_) | K::WorkingScopeChanged(_) | K::SystemScopeChanged(_) => {
                 self.backend.status();
                 self.scope_changed();
@@ -1211,7 +1212,8 @@ impl App {
             r @ (Reply::InterceptRules(_)
             | Reply::CaInfo(..)
             | Reply::ProxyListeners(_)
-            | Reply::ProxyLogging(_)) => self.proxy_settings_reply(r),
+            | Reply::ProxyLogging(_)
+            | Reply::ResponseMods(_)) => self.proxy_settings_reply(r),
             r @ (Reply::HighlightRules(_)
             | Reply::HighlightTest(_)
             | Reply::Extracts(..)

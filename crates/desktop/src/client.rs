@@ -743,6 +743,8 @@ pub enum Reply {
     ProxyListeners(pb::ProxyListeners),
     /// History logging settings (read or just saved).
     ProxyLogging(Box<pb::ProxyLogging>),
+    /// Response modification settings (read or just saved).
+    ResponseMods(pb::ResponseMods),
     /// The Highlighter's rules (read or just saved).
     HighlightRules(Box<pb::HighlightRulesReply>),
     /// What rules found in one flow, without saving them.
@@ -1107,6 +1109,32 @@ impl Backend {
         self.call("SetProxyLogging", |mut c| async move {
             let r = c.set_proxy_logging(settings).await?.into_inner();
             Ok(Reply::ProxyLogging(Box::new(r)))
+        });
+    }
+
+    /// The response modification toggles.
+    pub fn response_mods(&self) {
+        self.call("GetResponseMods", |mut c| async move {
+            let r = c
+                .get_response_mods(pb::GetResponseModsRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::ResponseMods(r))
+        });
+    }
+
+    /// Replace the response modification toggles; `confirm_risky` switches
+    /// on a risky one.
+    pub fn set_response_mods(&self, mods: Vec<pb::ResponseMod>, confirm_risky: bool) {
+        self.call("SetResponseMods", move |mut c| async move {
+            let r = c
+                .set_response_mods(pb::SetResponseModsRequest {
+                    mods,
+                    confirm_risky,
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::ResponseMods(r))
         });
     }
 

@@ -1,6 +1,7 @@
 //! `oxytalon proxy listeners` against a live daemon: a saved listener
 //! starts with the daemon; add, edit, start, stop and remove rows. Also
-//! `oxytalon proxy logging` (what History records).
+//! `oxytalon proxy logging` (what History records) and
+//! `oxytalon proxy response-mods`.
 
 use std::path::Path;
 use std::process::Command;
@@ -185,4 +186,58 @@ async fn proxy_listeners_from_the_cli() {
     let (code, out) = run(&["proxy", "logging", "reset"]).await;
     assert_eq!(code, 0, "{out}");
     assert_eq!(out["data"]["settings"]["record_refused"], true, "{out}");
+
+    // Response modification: list, enable with a filter, risky needs --yes.
+    let on = |out: &serde_json::Value, id: &str| {
+        out["data"]["mods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let (code, out) = run(&["proxy", "response-mods", "list"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["is_default"], true, "{out}");
+    let (code, out) = run(&[
+        "proxy",
+        "response-mods",
+        "enable",
+        "unhide-hidden",
+        "--filter",
+        "host=localhost",
+    ])
+    .await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(on(&out, "unhide-hidden")["enabled"], true, "{out}");
+    assert_eq!(
+        on(&out, "unhide-hidden")["filter"],
+        "host=localhost",
+        "{out}"
+    );
+    let (code, out) = run(&["proxy", "response-mods", "enable", "remove-js"]).await;
+    assert_ne!(code, 0, "a risky toggle needs --yes: {out}");
+    let (code, out) = run(&["proxy", "response-mods", "enable", "remove-js", "--yes"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(on(&out, "remove-js")["enabled"], true, "{out}");
+    let (code, out) = run(&[
+        "proxy",
+        "response-mods",
+        "filter",
+        "unhide-hidden",
+        "--clear",
+    ])
+    .await;
+    assert_eq!(code, 0, "{out}");
+    assert_ne!(
+        on(&out, "unhide-hidden")["filter"],
+        "host=localhost",
+        "{out}"
+    );
+    let (code, _) = run(&["proxy", "response-mods", "enable", "no-such-mod"]).await;
+    assert_ne!(code, 0, "an unknown toggle is refused");
+    let (code, out) = run(&["proxy", "response-mods", "reset"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(on(&out, "remove-js")["enabled"], false, "{out}");
 }

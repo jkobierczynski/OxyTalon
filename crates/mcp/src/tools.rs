@@ -166,6 +166,12 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "response_mods_show",
+            "Show response modification",
+            "The changes the proxy makes to responses on their way to the client: each toggle (unhide hidden fields, enable disabled fields, remove maxlength, remove form validation, remove CSS, remove objects, remove all JavaScript, remove Secure from cookies), whether it is on, its optional flow-query filter, and whether it is risky. The original response stays in the flow's original_response. Only a person changes these.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "wordlists_show",
             "Show wordlists (SecLists)",
             "Where the daemon looks for SecLists ($SECLISTS, the project's directories, then the usual install places such as /usr/share/seclists), the directory in use, and which lists it found: params, headers and content, each small, medium or large. SecLists is never downloaded; only a person sets the directories. Pass a size as seclists to discover_start.",
@@ -1243,6 +1249,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "ca_info" => ca_info(ctx).await,
         "proxy_listeners_list" => proxy_listeners_list(ctx).await,
         "proxy_logging_show" => proxy_logging_show(ctx).await,
+        "response_mods_show" => response_mods_show(ctx).await,
         "wordlists_show" => wordlists_show(ctx).await,
         "scope_check" => scope_check(ctx, &a).await,
         "flows_query" => flows_query(ctx, &a).await,
@@ -1397,6 +1404,28 @@ async fn proxy_logging_show(ctx: &Ctx) -> R {
             "refused": r.not_recorded_refused,
             "static": r.not_recorded_static,
         },
+    }))
+}
+
+async fn response_mods_show(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_response_mods(ctx.req(pb::GetResponseModsRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "mods": r.catalogue.iter().map(|i| {
+            let m = r.mods.iter().find(|m| m.id == i.id);
+            json!({
+                "id": i.id,
+                "title": i.title,
+                "description": i.description,
+                "risky": i.risky,
+                "enabled": m.is_some_and(|m| m.enabled),
+                "filter": m.map(|m| m.filter.clone()).filter(|f| !f.is_empty()),
+            })
+        }).collect::<Vec<_>>(),
+        "is_default": r.is_default,
     }))
 }
 
@@ -2894,6 +2923,7 @@ mod tests {
             "ca_info",
             "proxy_listeners_list",
             "proxy_logging_show",
+            "response_mods_show",
             "wordlists_show",
             "miner_inputs_list",
             "miner_words_list",
