@@ -14,6 +14,7 @@
 //! - finds where a body ends without changing its bytes ([`body`]);
 //! - forwards heads and bodies between async streams, capturing up to a
 //!   limit ([`io`]);
+//! - tells connection failures apart (closed, reset, TLS, ...) ([`failure`]);
 //! - undoes chunked framing and content codings for reading and search,
 //!   bounded and without touching the captured bytes ([`decode`]);
 //! - builds uncompressed but valid gzip/deflate/br/zstd streams for test
@@ -23,6 +24,7 @@
 pub mod body;
 pub mod capture;
 pub mod decode;
+pub mod failure;
 pub mod framing;
 pub mod head;
 pub mod io;

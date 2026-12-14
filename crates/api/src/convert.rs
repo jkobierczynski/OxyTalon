@@ -1000,6 +1000,7 @@ pub fn approval_to_pb(a: oxytalon_core::agent::Approval) -> pb::Approval {
         }
         .into(),
         cost: a.cost,
+        budget_warning: a.budget_warning,
         extra_requests: a
             .extra_requests
             .into_iter()
@@ -1440,6 +1441,24 @@ fn name<T: serde::Serialize>(v: &T) -> String {
     }
 }
 
+/// Every source a finding can have (`findings.source`), in the order clients
+/// list them. The CLI's `--source`, the MCP `findings_list` schema and the
+/// API's filter all take exactly these; a test checks them against the store.
+pub const FINDING_SOURCES: &[&str] = &[
+    "passive",
+    "template",
+    "active",
+    "access",
+    "sequencer",
+    "workflow",
+    "extension",
+    "miner",
+    "highlight",
+    "auth",
+    "jsminer",
+    "smuggle",
+];
+
 pub fn finding_filter_from_pb(
     f: Option<pb::FindingFilter>,
     limit: u32,
@@ -1470,13 +1489,11 @@ pub fn finding_filter_from_pb(
         check_id: f.check_id.filter(|c| !c.is_empty()),
         source: match f.source.as_deref().map(str::trim) {
             None | Some("") => None,
-            Some(
-                s @ ("passive" | "template" | "active" | "access" | "sequencer" | "workflow"
-                | "extension" | "miner" | "highlight" | "auth" | "jsminer" | "smuggle"),
-            ) => Some(s.to_string()),
+            Some(s) if FINDING_SOURCES.contains(&s) => Some(s.to_string()),
             Some(other) => {
                 return Err(Error::invalid(format!(
-                    "unknown finding source {other:?}; use passive, template, active, access, sequencer, workflow, extension, miner, highlight, auth, jsminer or smuggle"
+                    "unknown finding source {other:?}; use one of {}",
+                    FINDING_SOURCES.join(", ")
                 )));
             }
         },
@@ -3424,5 +3441,38 @@ mod tests {
         assert_eq!(json["data"]["base64"], "/wBhYg==");
         assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(super::base64(b"f"), "Zg==");
+    }
+
+    #[test]
+    fn every_stored_finding_source_can_be_filtered_on() {
+        use oxytalon_store as s;
+        let stored = [
+            s::SOURCE_PASSIVE,
+            s::SOURCE_TEMPLATE,
+            s::SOURCE_ACTIVE,
+            s::SOURCE_ACCESS,
+            s::SOURCE_SEQUENCER,
+            s::SOURCE_WORKFLOW,
+            s::SOURCE_EXTENSION,
+            s::SOURCE_MINER,
+            s::SOURCE_HIGHLIGHT,
+            s::SOURCE_AUTH,
+            s::SOURCE_JSMINER,
+            s::SOURCE_SMUGGLE,
+        ];
+        assert_eq!(stored.len(), super::FINDING_SOURCES.len());
+        for src in stored {
+            assert!(super::FINDING_SOURCES.contains(&src), "{src} missing");
+            let f = super::finding_filter_from_pb(
+                Some(crate::pb::FindingFilter {
+                    source: Some(src.to_string()),
+                    ..Default::default()
+                }),
+                20,
+                0,
+            )
+            .unwrap();
+            assert_eq!(f.source.as_deref(), Some(src));
+        }
     }
 }

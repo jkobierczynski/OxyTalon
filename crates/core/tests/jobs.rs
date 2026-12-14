@@ -533,6 +533,56 @@ async fn caps_rate_stop_conditions_and_pause() {
 }
 
 #[tokio::test]
+async fn an_approval_that_no_longer_fits_the_budget_stays_pending() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let agent = Origin::Agent("fuzzy".into());
+    engine
+        .set_agent_policy(&me(), Some(PolicyMode::Ask), Some(5))
+        .unwrap();
+    let s = spec(
+        raw(port, "GET /?a=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        Attack::Sniper,
+        vec![set(&["1", "2", "3"])],
+    );
+    let held = match engine
+        .perform(&agent, Action::FuzzStart(Box::new(s)))
+        .await
+        .unwrap()
+    {
+        Performed::Pending(a) => a,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(held.cost, 3);
+    assert!(engine.approvals(true)[0].budget_warning.is_none());
+
+    // The budget shrinks while it waits: the listing warns before anyone
+    // approves, and approving is refused without using up the approval.
+    engine
+        .set_agent_policy(&me(), Some(PolicyMode::Ask), Some(2))
+        .unwrap();
+    let listed = engine.approval(held.id).unwrap();
+    let warning = listed.budget_warning.expect("over budget is flagged");
+    assert!(warning.contains("plans 3 requests"), "{warning}");
+    let e = engine.approve(&me(), held.id).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::PermissionDenied);
+    assert!(e.message.contains("stays pending"), "{}", e.message);
+    assert_eq!(engine.approval(held.id).unwrap().state.as_str(), "pending");
+    assert!(engine.list_jobs(0).unwrap().is_empty());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(seen.lock().unwrap().is_empty(), "nothing was sent");
+
+    // Raised again, the same approval runs.
+    engine
+        .set_agent_policy(&me(), Some(PolicyMode::Ask), Some(10))
+        .unwrap();
+    assert!(engine.approval(held.id).unwrap().budget_warning.is_none());
+    let decided = engine.approve(&me(), held.id).await.unwrap();
+    assert!(decided.outcome.unwrap().ok);
+}
+
+#[tokio::test]
 async fn an_agent_job_waits_for_approval_and_counts_its_budget() {
     let (port, seen) = origin().await;
     let dir = tempfile::tempdir().unwrap();

@@ -571,7 +571,7 @@ fn base_tools() -> Vec<Tool> {
                     "statuses": { "type": "array", "items": { "type": "string", "enum": ["open", "confirmed", "false_positive", "fixed"] } },
                     "host": { "type": "string", "description": "example.com or *.example.com" },
                     "check_id": { "type": "string", "description": "A passive check id, or template:<template id>." },
-                    "source": { "type": "string", "enum": ["passive", "template", "active", "access", "sequencer", "workflow", "extension", "miner", "highlight"], "description": "passive checks, template scans, active scans, access-control comparisons, sequencer captures, workflows, extensions, Param Miner (hidden inputs found) or Highlighter rules." },
+                    "source": { "type": "string", "enum": oxytalon_api::convert::FINDING_SOURCES, "description": "passive checks, template scans, active scans, access-control comparisons, sequencer captures, workflows, extensions, Param Miner (hidden inputs found), Highlighter rules, the Auth workbench, JS Miner or the request smuggler." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": render::MAX_FINDINGS, "description": "Rows (default 20, max 100)." },
                     "offset": { "type": "integer", "minimum": 0 }
                 }),
@@ -1242,6 +1242,10 @@ fn approval_json(a: &pb::Approval) -> Value {
                 .collect::<Vec<_>>()
         );
         v["cost"] = json!(a.cost);
+    }
+    if let Some(w) = &a.budget_warning {
+        v["cost"] = json!(a.cost);
+        v["budget_warning"] = json!(w);
     }
     if let Some(by) = &a.decided_by {
         v["decided_by"] = json!(by);

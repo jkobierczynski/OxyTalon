@@ -457,8 +457,9 @@ struct FindingFilterArgs {
     #[arg(long)]
     check: Option<String>,
     /// Only findings from this source: passive, template, active, access,
-    /// sequencer, workflow, extension or miner.
-    #[arg(long, value_parser = ["passive", "template", "active", "access", "sequencer", "workflow", "extension", "miner", "highlight"])]
+    /// sequencer, workflow, extension, miner, highlight, auth, jsminer or
+    /// smuggle.
+    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(oxytalon_api::convert::FINDING_SOURCES.iter().copied()))]
     source: Option<String>,
 }
 
@@ -2310,14 +2311,18 @@ async fn approvals(cmd: ApprovalsCmd, c: &mut Client, out: &Output) -> Result<()
                 r.approvals
                     .iter()
                     .map(|a| {
-                        format!(
+                        let mut line = format!(
                             "{:>4}  {:<8} {:<16} {:<24} {}",
                             a.id,
                             a.state,
                             clip(&a.actor, 16),
                             a.action,
                             clip(&a.summary, 100)
-                        )
+                        );
+                        if let Some(w) = &a.budget_warning {
+                            line.push_str(&format!("\n        ! {w}"));
+                        }
+                        line
                     })
                     .collect::<Vec<_>>()
                     .join("\n")
@@ -2339,6 +2344,9 @@ async fn approvals(cmd: ApprovalsCmd, c: &mut Client, out: &Output) -> Result<()
             }
             out.ok(&a, || {
                 let mut s = human_approval(&a);
+                if let Some(w) = &a.budget_warning {
+                    s.push_str(&format!("\n  budget: {w}"));
+                }
                 s.push_str(&format!("\n  args: {}", a.args_json));
                 if !a.request.is_empty() {
                     s.push_str(&format!(

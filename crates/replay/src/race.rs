@@ -35,6 +35,7 @@ use crate::{
     H1Request, Io, Prepared, Progress, SendOptions, Target, base_flow, check_request, connect,
     finish_flow, now_ms, receive_h1, scope_path,
 };
+use oxytalon_http::failure;
 
 /// Most requests in one race.
 pub const MAX_RACE: usize = 100;
@@ -166,7 +167,13 @@ async fn race_h1(
                     &mut p,
                 )
                 .await?;
-                let io_err = |e: std::io::Error| Error::internal(format!("sending request: {e}"));
+                let io_err = |e: std::io::Error| {
+                    Error::internal(failure::io_failure(
+                        "sending the request",
+                        &e,
+                        failure::When::default(),
+                    ))
+                };
                 io.write_all(&head).await.map_err(io_err)?;
                 io.flush().await.map_err(io_err)?;
                 Ok::<_, Error>(io)
@@ -214,7 +221,11 @@ async fn race_h1(
             }
             Err(e) => {
                 let p = std::mem::take(&mut progress[i]);
-                let e = Error::internal(format!("sending request: {e}"));
+                let e = Error::internal(failure::io_failure(
+                    "sending the request",
+                    &e,
+                    failure::When::default(),
+                ));
                 done[i] = Some(finish_flow(&mut flows[i], Ok(Err(e)), p, opts, t0));
                 conns[i] = None;
             }
@@ -571,9 +582,13 @@ async fn race_h2(
             tokio::time::sleep(Duration::from_millis(1)).await;
         };
         let release = Instant::now();
-        gate.release()
-            .await
-            .map_err(|e| Error::internal(format!("sending request: {e}")))?;
+        gate.release().await.map_err(|e| {
+            Error::internal(failure::io_failure(
+                "sending the request",
+                &e,
+                failure::When::default(),
+            ))
+        })?;
         let writes = gate.lock().release_writes;
         if ends < want {
             tracing::warn!(
