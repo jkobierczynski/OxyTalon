@@ -1000,6 +1000,7 @@ pub fn approval_to_pb(a: oxytalon_core::agent::Approval) -> pb::Approval {
         }
         .into(),
         cost: a.cost,
+        budget_warning: a.budget_warning,
         extra_requests: a
             .extra_requests
             .into_iter()

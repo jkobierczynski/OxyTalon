@@ -2311,14 +2311,18 @@ async fn approvals(cmd: ApprovalsCmd, c: &mut Client, out: &Output) -> Result<()
                 r.approvals
                     .iter()
                     .map(|a| {
-                        format!(
+                        let mut line = format!(
                             "{:>4}  {:<8} {:<16} {:<24} {}",
                             a.id,
                             a.state,
                             clip(&a.actor, 16),
                             a.action,
                             clip(&a.summary, 100)
-                        )
+                        );
+                        if let Some(w) = &a.budget_warning {
+                            line.push_str(&format!("\n        ! {w}"));
+                        }
+                        line
                     })
                     .collect::<Vec<_>>()
                     .join("\n")
@@ -2340,6 +2344,9 @@ async fn approvals(cmd: ApprovalsCmd, c: &mut Client, out: &Output) -> Result<()
             }
             out.ok(&a, || {
                 let mut s = human_approval(&a);
+                if let Some(w) = &a.budget_warning {
+                    s.push_str(&format!("\n  budget: {w}"));
+                }
                 s.push_str(&format!("\n  args: {}", a.args_json));
                 if !a.request.is_empty() {
                     s.push_str(&format!(

@@ -605,6 +605,12 @@ pub struct Approval {
     /// The rejection reason, shown to the agent.
     pub reason: Option<String>,
     pub outcome: Option<ApprovalOutcome>,
+    /// Set on a pending send whose `cost` does not fit the agent's hourly
+    /// budget right now (other sends used it while this one waited):
+    /// approving it now is refused and leaves it pending. Filled when the
+    /// approval is read, so it is always current.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_warning: Option<String>,
 }
 
 /// A further request an approval shows (a macro step).
@@ -655,6 +661,22 @@ impl AgentState {
             times.pop_front();
         }
         times.len() as u32
+    }
+
+    /// Why a pending send would be refused by the budget if approved now,
+    /// or `None` when it fits (the kill switch is reported elsewhere).
+    fn budget_warning(&mut self, approval: &Approval) -> Option<String> {
+        if approval.state != ApprovalState::Pending || approval.class != ActionClass::Send {
+            return None;
+        }
+        let used = self.used(&approval.actor, now_ms());
+        let mut policy = self.policy.clone();
+        policy.stopped = false;
+        policy.mode = PolicyMode::Auto;
+        match verdict_for(&policy, approval.class, used, approval.cost) {
+            Verdict::Refuse(m) => Some(m),
+            _ => None,
+        }
     }
 
     /// Check the policy for an action that runs now, and take a budget slot
@@ -1933,6 +1955,7 @@ impl Engine {
             request_len: request.as_ref().map_or(0, |r| r.len() as u64),
             request,
             cost: u64::from(action.class() == ActionClass::Send),
+            budget_warning: None,
             extra_requests,
             state: ApprovalState::Pending,
             created_ms: now_ms(),
@@ -1992,7 +2015,8 @@ impl Engine {
     /// Approvals, newest first, without request bytes. `pending_only`
     /// leaves out decided ones (the last [`KEEP_DECIDED`] are kept).
     pub fn approvals(&self, pending_only: bool) -> Vec<Approval> {
-        self.agents()
+        let mut state = self.agents();
+        let mut out: Vec<Approval> = state
             .queue
             .values()
             .rev()
@@ -2005,16 +2029,23 @@ impl Engine {
                 }
                 a
             })
-            .collect()
+            .collect();
+        for a in &mut out {
+            a.budget_warning = state.budget_warning(a);
+        }
+        out
     }
 
     /// One approval with its request bytes.
     pub fn approval(&self, id: u64) -> Result<Approval, Error> {
-        self.agents()
+        let mut state = self.agents();
+        let mut a = state
             .queue
             .get(&id)
             .map(|e| e.approval.clone())
-            .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("no approval {id}")))
+            .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("no approval {id}")))?;
+        a.budget_warning = state.budget_warning(&a);
+        Ok(a)
     }
 
     /// Approve a pending action and run it exactly as requested, as its
@@ -2036,6 +2067,18 @@ impl Engine {
                     format!("approval {id} is already {}", e.approval.state.as_str()),
                 ));
             }
+            // Take the budget before the approval is decided: a send that no
+            // longer fits (other sends used the budget while it waited, or
+            // the kill switch is on) is refused and stays pending, so the
+            // person can raise the budget, wait, or reject it.
+            let (who, class, cost) = (e.approval.actor.clone(), e.approval.class, e.approval.cost);
+            if let Err(err) = a.admit_run(&who, class, cost) {
+                return Err(Error::permission_denied(format!(
+                    "approval {id} stays pending: {}",
+                    err.message
+                )));
+            }
+            let e = a.queue.get_mut(&id).expect("checked above");
             e.approval.state = ApprovalState::Approved;
             e.approval.decided_ms = Some(now_ms());
             e.approval.decided_by = Some(actor.to_string());
@@ -2058,13 +2101,7 @@ impl Engine {
             }),
             "ok",
         )?;
-        let admitted = self
-            .agents()
-            .admit_run(&approval.actor, approval.class, approval.cost);
-        let result = match admitted {
-            Ok(()) => self.execute(&agent, action).await,
-            Err(e) => Err(e),
-        };
+        let result = self.execute(&agent, action).await;
         let outcome = outcome_of(&result);
         let _ = self.store().append_audit(
             &agent,

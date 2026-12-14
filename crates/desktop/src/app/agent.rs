@@ -430,6 +430,9 @@ impl App {
             );
         });
         ui.label(&a.summary);
+        if let Some(w) = &a.budget_warning {
+            ui.label(RichText::new(format!("Over budget now: {w}")).color(AMBER));
+        }
         match a.state.as_str() {
             "pending" => {
                 let busy = self.agent.deciding == Some(id);

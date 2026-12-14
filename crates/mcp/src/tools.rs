@@ -1243,6 +1243,10 @@ fn approval_json(a: &pb::Approval) -> Value {
         );
         v["cost"] = json!(a.cost);
     }
+    if let Some(w) = &a.budget_warning {
+        v["cost"] = json!(a.cost);
+        v["budget_warning"] = json!(w);
+    }
     if let Some(by) = &a.decided_by {
         v["decided_by"] = json!(by);
     }

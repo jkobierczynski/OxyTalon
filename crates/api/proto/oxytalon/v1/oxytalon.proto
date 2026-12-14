@@ -1964,6 +1964,10 @@ message Approval {
   // A session profile's macro requests the action may send, in order.
   // Bytes are empty in listings.
   repeated ApprovalRequest extra_requests = 17;
+  // Set on a pending send whose cost no longer fits the agent's hourly
+  // budget (other sends used it while this one waited). Approving it now is
+  // refused and leaves it pending; raise the budget, wait, or reject it.
+  optional string budget_warning = 18;
 }
 message ApprovalOutcome {
   bool ok = 1;
