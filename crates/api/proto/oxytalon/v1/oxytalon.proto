@@ -308,6 +308,20 @@ service OxyTalon {
   // Crawl from seed URLs: fetch pages through the scope-checked connector,
   // follow links and forms, record each page as a flow. dry_run previews.
   rpc StartCrawl(StartCrawlRequest) returns (Job);
+  // Crawl a single-page app in a headless browser on the daemon's host
+  // (module crawl.browser): clicks, client routes and forms, one action at a
+  // time, with the path that reaches each screen. Every request the browser
+  // makes goes through a loopback listener of the job's own on the
+  // scope-checked connector, which enforces max_requests and the rate; each
+  // is recorded as a flow (component crawler, labelled with its action).
+  // The screens, their paths and the endpoints (script-only ones marked
+  // dynamic) are in the job's summary. dry_run previews and starts nothing.
+  rpc StartBrowserCrawl(StartBrowserCrawlRequest) returns (Job);
+  // The project's do-not-click list for browser crawls (a read).
+  rpc GetBrowserCrawlSettings(GetBrowserCrawlSettingsRequest) returns (BrowserCrawlSettings);
+  // Replace the do-not-click list, or reset it to the defaults. Person-only;
+  // audited crawl.browser.do_not_click.set.
+  rpc SetBrowserCrawlSettings(SetBrowserCrawlSettingsRequest) returns (BrowserCrawlSettings);
   // Content discovery: wordlists, not-found fingerprints, recursion,
   // backups, configuration files, routes and parameters (a Send action).
   rpc StartDiscovery(StartDiscoveryRequest) returns (Job);
@@ -1020,6 +1034,57 @@ message StartCrawlRequest {
   optional string session_profile = 12;
   // Check and describe the crawl (id 0, state "preview"); send nothing.
   bool dry_run = 13;
+}
+message StartBrowserCrawlRequest {
+  // Absolute http(s) seed URLs.
+  repeated string seeds = 1;
+  // Screens to find at most (0 uses the default, 300).
+  uint64 max_states = 2;
+  // Actions from a seed to follow at most (0 uses the default, 5).
+  uint32 max_depth = 3;
+  // Actions queued per screen at most (0 uses the default, 40).
+  uint64 max_actions_per_state = 4;
+  // Stay on the seed hosts (and extra_hosts).
+  bool same_host = 5;
+  repeated string extra_hosts = 6;
+  // Fill and submit GET forms.
+  bool fill_forms = 7;
+  // Also submit POST forms (off by default; a POST can change state).
+  bool submit_posts = 8;
+  // Values for fields whose name or id contains `name` (before the
+  // built-in guesses). Only the names are audited.
+  repeated CrawlFormValue form_values = 9;
+  // Requests the browser may make, all actions together (0 uses the
+  // default, 2000; at most 100000). The agent budget counts it.
+  uint64 max_requests = 10;
+  // Requests per second (0 uses the default, 10).
+  double rate_per_s = 11;
+  // Longest one action may take (0 uses the default, 15 s).
+  uint64 action_timeout_ms = 12;
+  // Quiet network after an action (0 uses the default, 500 ms).
+  uint64 quiet_ms = 13;
+  // Stop after this long (0: no limit).
+  uint64 max_duration_ms = 14;
+  // Crawl logged in with this session profile.
+  optional string session_profile = 15;
+  bool dry_run = 16;
+}
+message CrawlFormValue {
+  string name = 1;
+  string value = 2;
+}
+message GetBrowserCrawlSettingsRequest {}
+message SetBrowserCrawlSettingsRequest {
+  // Lower-cased and trimmed; matched as whole words in an element's text,
+  // id, name and link, and a form's button, id, name and action.
+  repeated string do_not_click = 1;
+  // Back to the defaults (do_not_click is ignored).
+  bool reset = 2;
+}
+message BrowserCrawlSettings {
+  repeated string do_not_click = 1;
+  // The built-in list, for reference.
+  repeated string default_do_not_click = 2;
 }
 message StartDiscoveryRequest {
   // Absolute http(s) URLs; each one's directory is searched.

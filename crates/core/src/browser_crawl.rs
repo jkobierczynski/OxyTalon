@@ -26,9 +26,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use oxytalon_cdp::{Event, Events, Headless, HeadlessOptions, Network, Page};
-use oxytalon_crawl::spa::{
-    self, Action, DoNotClick, FillValue, FormValue, Kind, Next, Outcome, Snapshot, Spa,
-};
+use oxytalon_crawl::spa::{self, Action, FillValue, Kind, Next, Outcome, Snapshot, Spa};
+pub use oxytalon_crawl::spa::{DoNotClick, FormValue};
 use oxytalon_model::{Error, ErrorCode, HookEvent, NewFlow, Origin, Scheme};
 use oxytalon_proxy::{
     BoxFuture, Direction, Interest, Message, Outcome as StageOutcome, Stage, Verdict,
@@ -38,6 +37,8 @@ use oxytalon_replay::{SendOptions, Target};
 use oxytalon_store::{FlowSource, JobRecord, JobResult, now_ms};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
+
+pub use oxytalon_crawl::spa::DEFAULT_WORDS as DEFAULT_DO_NOT_CLICK;
 
 use crate::Engine;
 use crate::jobs::{Control, LiveJob, Tracker, cancelled, progress_of, runnable};
@@ -177,7 +178,14 @@ impl BrowserCrawlSpec {
                 .collect(),
             fill_forms: self.fill_forms,
             submit_posts: self.submit_posts,
-            form_values: self.form_values.clone(),
+            form_values: self
+                .form_values
+                .iter()
+                .map(|v| FormValue {
+                    name: v.name.trim().to_lowercase(),
+                    value: v.value.clone(),
+                })
+                .collect(),
             do_not_click,
         }
     }

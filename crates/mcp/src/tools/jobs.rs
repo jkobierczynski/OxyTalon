@@ -322,6 +322,39 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "browser_crawl_start",
+            title: "Crawl a JavaScript app in a browser",
+            description: "Browser crawl (kind browser_crawl, module crawl.browser, off by default): the daemon runs a headless Chromium-family browser behind a private proxy listener of this job, so every request is scope-checked on its resolved address, recorded as a flow (component crawler, test = the action that caused it) and counted against max_requests. Starting from the seeds it runs JavaScript, follows links and client-side routes (pushState, #/ routes), clicks buttons, menus and other clickable elements, and fills and submits GET forms (POST forms only with submit_posts), one action at a time, waiting for the network to go quiet, so each request belongs to the action that caused it. Screens (states) are told apart by route and page structure; each state keeps the path of actions that reaches it, replayable from the start. Elements and forms whose text, id, name or link holds a word of the project's do-not-click list (browser_crawl_settings: logout, delete, checkout, pay, ...) are never touched. The job summary (job_status) lists states with their paths, endpoints (method and route, parameter names, kinds; dynamic = only scripts asked for it, e.g. XHR/fetch APIs no link points to), skipped and failed actions. With session_profile the crawl is logged in (the profile's macros run once, its cookies and rules apply to every request). Under policy ask a person approves it once; the cost is max_requests. Use dry_run first.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "seeds": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 100, "description": "Absolute http(s) URLs to start from." },
+                        "max_states": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Screens to find at most (default 300)." },
+                        "max_depth": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Actions from a seed at most (default 5)." },
+                        "max_actions_per_state": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Actions queued per screen at most (default 40)." },
+                        "same_host": { "type": "boolean", "description": "Stay on the seed hosts and extra_hosts (default true)." },
+                        "extra_hosts": { "type": "array", "items": { "type": "string" }, "description": "More hosts to follow when same_host is on." },
+                        "fill_forms": { "type": "boolean", "description": "Fill and submit GET forms (default true)." },
+                        "submit_posts": { "type": "boolean", "description": "Also submit POST forms (default false; a POST can change state)." },
+                        "form_values": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Values for fields whose name or id contains the key, e.g. {\"email\": \"a@example.test\"}. Only the names are audited." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Requests the browser may make, all actions together (default 2000); the approval cost." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 10)." },
+                        "action_timeout_ms": { "type": "integer", "minimum": 1, "description": "Longest one action may take (default 15000)." },
+                        "quiet_ms": { "type": "integer", "minimum": 1, "description": "Quiet network after an action before reading the page (default 500)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "dry_run": { "type": "boolean", "description": "Describe it (seeds, limits, the browser found); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &["seeds"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
             name: "smuggle_scan_start",
             title: "Scan for HTTP request smuggling",
             description: "HTTP request smuggling scan (kind smuggle_scan): for each target endpoint try the desync techniques (smuggle_techniques_list: CL.TE, TE.CL and the TE.TE header obfuscations) through the scope-checked connector. Each technique first sends a timing probe — safe, because a desync only stalls the scanner's own connection — and, when that is delayed, a differential probe: an attack request that smuggles a benign prefix, then the scanner's own follow-up GET on the same connection; a follow-up that draws a different response than the clean baseline is the confirmation, re-checked verify_rounds more times for reproducibility (all rounds reproduce → confirmed/High). It never smuggles a state-changing request and never relies on poisoning another user. Targets: from_flows (captured flow ids), subtree (the newest flow per route under a site-map host and path prefix) or raw (url with request); HTTP/2 bases are skipped (H2 downgrade is a later technique). Each probe is a flow with component smuggle; confirmed issues become findings (findings_list source=smuggle, check smuggle/<technique>, CWE-444). Intrusive and opt-in: needs the smuggler module on (off by default). Under policy ask a person approves the whole scan once (targets, techniques, request estimate); your hourly budget must cover the estimate. Out-of-scope requests are refused, counted and never sent. Use dry_run first to see the plan and the estimate.",
@@ -465,6 +498,12 @@ pub(super) fn tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "browser_crawl_settings",
+            "Show the browser crawler's do-not-click list",
+            "The project's do-not-click list for browser crawls (words; an element, link or form whose text, id, name or link holds one as a whole word is never clicked or submitted) and the built-in default list. Changing it is for a person (CLI crawl do-not-click, desktop).",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "smuggle_techniques_list",
             "List request-smuggling techniques",
             "The HTTP request-smuggling detection techniques: id, label, description and CWE (444 for every one) — CL.TE, TE.CL and the TE.TE header obfuscations. Use the ids with smuggle_scan_start's techniques.",
@@ -489,6 +528,8 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "mine_start" => mine_start(ctx, a).await,
         "oauth_redirect_start" => oauth_redirect_start(ctx, a).await,
         "smuggle_scan_start" => smuggle_scan_start(ctx, a).await,
+        "browser_crawl_start" => browser_crawl_start(ctx, a).await,
+        "browser_crawl_settings" => browser_crawl_settings(ctx, a).await,
         "smuggle_techniques_list" => smuggle_techniques_list(ctx, a).await,
         "js_map_fetch_start" => js_map_fetch_start(ctx, a).await,
         "miner_inputs_list" => miner_inputs_list(ctx, a).await,
@@ -1418,6 +1459,74 @@ async fn smuggle_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
         ));
     }
     Ok(v)
+}
+
+async fn browser_crawl_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let form_values = match a.0.get("form_values") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Object(m)) => m
+            .iter()
+            .map(|(k, v)| {
+                v.as_str()
+                    .map(|v| pb::CrawlFormValue {
+                        name: k.clone(),
+                        value: v.to_string(),
+                    })
+                    .ok_or_else(|| ToolError::invalid("form_values must map names to strings"))
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(ToolError::invalid("form_values must be an object")),
+    };
+    let req = pb::StartBrowserCrawlRequest {
+        seeds: a.strs("seeds")?,
+        max_states: a.uint("max_states")?.unwrap_or(0),
+        max_depth: a.uint("max_depth")?.unwrap_or(0).min(u32::MAX as u64) as u32,
+        max_actions_per_state: a.uint("max_actions_per_state")?.unwrap_or(0),
+        same_host: a.bool("same_host")?.unwrap_or(true),
+        extra_hosts: a.strs("extra_hosts")?,
+        fill_forms: a.bool("fill_forms")?.unwrap_or(true),
+        submit_posts: a.flag("submit_posts")?,
+        form_values,
+        max_requests: a.uint("max_requests")?.unwrap_or(0),
+        rate_per_s: a.num("rate_per_s")?.unwrap_or(0.0),
+        action_timeout_ms: a.uint("action_timeout_ms")?.unwrap_or(0),
+        quiet_ms: a.uint("quiet_ms")?.unwrap_or(0),
+        max_duration_ms: match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        session_profile: a.str("session_profile")?,
+        dry_run,
+    };
+    let r = ctx.client().start_browser_crawl(ctx.req(req)).await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call browser_crawl_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end; its summary lists states with their paths and the endpoints found); the requests are flows with component crawler (flows_query); job_cancel id={id} stops it"
+        ));
+    }
+    Ok(v)
+}
+
+async fn browser_crawl_settings(ctx: &Ctx, _a: &Args<'_>) -> R {
+    let r = ctx
+        .client()
+        .get_browser_crawl_settings(ctx.req(pb::GetBrowserCrawlSettingsRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "do_not_click": r.do_not_click,
+        "default_do_not_click": r.default_do_not_click,
+    }))
 }
 
 async fn smuggle_techniques_list(ctx: &Ctx, _a: &Args<'_>) -> R {
