@@ -678,3 +678,106 @@ mod seclists {
         assert_eq!(out, ["a", "b", "d"]);
     }
 }
+
+#[test]
+fn framing_headers_are_not_a_signal() {
+    // A name that only flips the answer to chunked framing (and the
+    // connection header) changes nothing the application decided.
+    let mut m = Miner::new(SEARCH, &Options::default()).unwrap();
+    run(&mut m, |s| {
+        let mut a = ok("<h1>static</h1>".into());
+        if s.cookies.contains_key("beta") {
+            a.headers
+                .push(("Transfer-Encoding".into(), "chunked".into()));
+            a.headers.push(("Connection".into(), "close".into()));
+        }
+        a
+    });
+    assert_eq!(found(&m), []);
+}
+
+fn find(location: &str, name: &str, signal: Signal) -> Find {
+    let location = match location {
+        "cookie" => Location::Cookie,
+        "header" => Location::Header,
+        _ => Location::Query,
+    };
+    Find {
+        reason: signal.reason(name),
+        location,
+        name: name.into(),
+        value: "1".into(),
+        signal,
+        probe: 1,
+    }
+}
+
+fn report_with(location: &str, found: usize, flaky: usize) -> Report {
+    Report {
+        found,
+        locations: vec![LocationReport {
+            location: location.into(),
+            stats: Stats {
+                found,
+                flaky,
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn flaky_places_and_shared_effects_make_weak_finds() {
+    let hdr = || Signal::Headers {
+        added: vec!["x-cache".into()],
+        removed: vec![],
+    };
+    // Ten names with one effect at a place where seven more did not
+    // reproduce: every one is weak, for both reasons.
+    let finds: Vec<Find> = (0..10)
+        .map(|i| find("cookie", &format!("c{i}"), hdr()))
+        .collect();
+    let weak = weak_finds(&finds, &report_with("cookie", 10, 7));
+    assert!(weak.iter().all(Option::is_some), "{weak:?}");
+    let why = weak[0].as_deref().unwrap();
+    assert!(why.contains("7 of 17") && why.contains("10 names"), "{why}");
+
+    // Flaky alone.
+    let finds = vec![
+        find("cookie", "a", Signal::Body),
+        find("cookie", "b", hdr()),
+    ];
+    let weak = weak_finds(&finds, &report_with("cookie", 2, 2));
+    assert!(
+        weak.iter()
+            .all(|w| w.as_deref().is_some_and(|w| w.contains("flaky")))
+    );
+
+    // A clean place: a few distinct finds, one flaky name, reflected values.
+    let finds = vec![
+        find("query", "debug", Signal::Body),
+        find("query", "test", Signal::Status { from: 200, to: 500 }),
+        find("query", "cb", Signal::Reflected { in_headers: false }),
+    ];
+    assert_eq!(
+        weak_finds(&finds, &report_with("query", 3, 1)),
+        [None, None, None]
+    );
+
+    // Reflected values are never weak, even in a flaky place.
+    let finds: Vec<Find> = (0..6)
+        .map(|i| {
+            find(
+                "query",
+                &format!("r{i}"),
+                Signal::Reflected { in_headers: false },
+            )
+        })
+        .collect();
+    assert!(
+        weak_finds(&finds, &report_with("query", 6, 6))
+            .iter()
+            .all(Option::is_none)
+    );
+}

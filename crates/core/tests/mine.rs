@@ -17,7 +17,9 @@ use oxytalon_core::mine::MineSpec;
 use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_miner::LocationKind;
 use oxytalon_model::scope::SystemScope;
-use oxytalon_model::{CapturedMessage, ErrorCode, HttpVersion, NewFlow, Origin, Scheme, Scope};
+use oxytalon_model::{
+    CapturedMessage, Confidence, ErrorCode, HttpVersion, NewFlow, Origin, Scheme, Scope,
+};
 use oxytalon_net::Resolver;
 use oxytalon_store::{FindingFilter, JobRecord, MinerInputQuery, ResultQuery, Store};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -85,6 +87,21 @@ fn site(r: &Req, throttle: &mut u32) -> (u16, String, String) {
             (200, String::new(), body)
         }
         "/twin" => (200, String::new(), "items: apple pear plum".into()),
+        // Any of six cookie names adds the same header: an effect not about
+        // the name.
+        "/noisy" => {
+            let hit = (1..=6).any(|i| r.cookie(&format!("c{i}")).is_some());
+            let mut body = String::from("items: apple pear plum");
+            if let Some(b) = r.cookie("beta") {
+                body.push_str(&format!(" beta-channel={b}"));
+            }
+            let headers = if hit {
+                "X-Legacy-Mode: on\r\n".into()
+            } else {
+                String::new()
+            };
+            (200, headers, body)
+        }
         _ => (404, String::new(), "nope".into()),
     }
 }
@@ -515,5 +532,72 @@ async fn out_of_scope_bad_specs_module_off_and_agents() {
     assert_eq!(
         engine.start_mine(&me(), s).unwrap_err().code,
         ErrorCode::PermissionDenied
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn many_names_with_one_effect_are_recorded_as_weak() {
+    let (port, _seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let mut s = spec(raw(port, "GET", "/noisy?x=1", ""));
+    s.params = Vec::new();
+    s.headers = Vec::new();
+    s.cookies = names(&["c1", "c2", "c3", "c4", "c5", "c6", "theme"]);
+    let j = engine.start_mine(&me(), s).unwrap();
+    let done = wait_done(&engine, j.id).await;
+    assert_eq!(done.state, "done", "{done:?}");
+    let summary = done.summary.unwrap();
+    assert_eq!(summary["found"], 6, "{summary}");
+    assert_eq!(summary["weak"], 6, "{summary}");
+
+    let findings = engine
+        .findings(&FindingFilter {
+            source: Some(oxytalon_store::SOURCE_MINER.into()),
+            ..Default::default()
+        })
+        .unwrap();
+    for f in &findings {
+        let p = f.param.as_deref().unwrap();
+        assert!(p.starts_with("cookie:c"), "{p}");
+        assert_eq!(f.confidence, Confidence::Low, "{f:?}");
+        assert!(f.title.contains("weak signal"), "{}", f.title);
+        assert!(
+            f.description.contains("6 names at cookie"),
+            "{}",
+            f.description
+        );
+    }
+    assert_eq!(findings.len(), 6);
+
+    // The job results and the inventory say so too.
+    let rows = engine
+        .job_results(
+            j.id,
+            ResultQuery {
+                limit: 100,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .results;
+    let weak = rows
+        .iter()
+        .filter_map(|r| r.extra.as_ref())
+        .filter(|e| e["weak"].is_string())
+        .count();
+    assert_eq!(weak, 6);
+    let inv = engine
+        .miner_inputs(&MinerInputQuery {
+            path: Some("/noisy"),
+            limit: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        inv.iter()
+            .filter(|i| i.name.starts_with('c'))
+            .all(|i| i.reason.contains("weak signal")),
+        "{inv:?}"
     );
 }

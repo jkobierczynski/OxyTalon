@@ -507,11 +507,15 @@ async fn run_mine(
     let mut reports: Vec<EndpointSummary> = Vec::new();
     let mut stop_all: Option<String> = None;
 
-    let summary = |reports: &[EndpointSummary], done: usize, found: u64, rate: f64| {
+    let mut weak_total = 0u64;
+    let summary = |reports: &[EndpointSummary], done: usize, found: u64, weak: u64, rate: f64| {
         serde_json::json!({
             "endpoints": targets.len(),
             "endpoints_done": done,
             "found": found,
+            // Finds that are likely noise: flaky places, or many names with
+            // one effect. Recorded with low confidence.
+            "weak": weak,
             "rate_per_s": rate,
             "reports": reports.iter().take(SUMMARY_ENDPOINTS).collect::<Vec<_>>(),
         })
@@ -549,10 +553,13 @@ async fn run_mine(
         let mut flows: HashMap<u64, i64> = HashMap::new();
         let mut here = 0usize;
 
-        loop {
+        // Finds of this endpoint, recorded once its mining is over: whether a
+        // find is a weak signal depends on what the rest of the place did.
+        let mut pending: Vec<(Find, Option<i64>)> = Vec::new();
+        'mining: loop {
             if !runnable(&mut ctl, &t).await {
                 was_cancelled = true;
-                break 'endpoints;
+                break 'mining;
             }
             if let Some(dl) = deadline
                 && Instant::now() >= dl
@@ -562,7 +569,7 @@ async fn run_mine(
             }
             if matches!(live.actor, Origin::Agent(_)) && engine.agents_stopped() {
                 was_cancelled = true;
-                break 'endpoints;
+                break 'mining;
             }
             let probe: Probe = match miner.step() {
                 Step::Done => break,
@@ -578,7 +585,7 @@ async fn run_mine(
                 if !wait.is_zero() {
                     tokio::select! {
                         _ = tokio::time::sleep(wait) => {}
-                        _ = cancelled(ctl.clone()) => { was_cancelled = true; break 'endpoints; }
+                        _ = cancelled(ctl.clone()) => { was_cancelled = true; break 'mining; }
                     }
                 }
                 last_send = Instant::now();
@@ -653,7 +660,7 @@ async fn run_mine(
                     );
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
-                        _ = cancelled(ctl.clone()) => { was_cancelled = true; break 'endpoints; }
+                        _ = cancelled(ctl.clone()) => { was_cancelled = true; break 'mining; }
                     }
                     if (sent as usize) < budget {
                         continue;
@@ -681,28 +688,17 @@ async fn run_mine(
                     },
                 ),
             };
-            for f in &finds {
+            for f in finds {
                 found += 1;
-                seq += 1;
                 let flow_id = flows.get(&f.probe).copied();
-                record_find(
-                    &engine,
-                    id,
-                    seq,
-                    &live.actor,
-                    base,
-                    &method,
-                    &path,
-                    f,
-                    flow_id,
-                );
+                pending.push((f, flow_id));
             }
             {
                 let mut p = t.lock();
                 p.sent = sent;
                 p.refused = refused;
                 p.errors = errors;
-                let mut s = summary(&reports, ei, found, rate);
+                let mut s = summary(&reports, ei, found, weak_total, rate);
                 s["current"] = serde_json::json!({ "endpoint": endpoint, "requests": here });
                 p.summary = Some(s);
             }
@@ -710,6 +706,29 @@ async fn run_mine(
             if sent as usize >= budget {
                 miner.stop(&format!("request budget reached ({budget})"));
             }
+        }
+        let all: Vec<Find> = pending.iter().map(|(f, _)| f.clone()).collect();
+        let weak = oxytalon_miner::weak_finds(&all, &miner.report());
+        for ((f, flow_id), why) in pending.iter().zip(&weak) {
+            seq += 1;
+            if why.is_some() {
+                weak_total += 1;
+            }
+            record_find(
+                &engine,
+                id,
+                seq,
+                &live.actor,
+                base,
+                &method,
+                &path,
+                f,
+                flow_id.to_owned(),
+                why.as_deref(),
+            );
+        }
+        if was_cancelled {
+            break 'endpoints;
         }
         // Cache-key analysis on this endpoint, if asked for: is it cached,
         // and is any input (those just found, plus the built-in suspects)
@@ -862,7 +881,7 @@ async fn run_mine(
         p.sent = sent;
         p.refused = refused;
         p.errors = errors;
-        p.summary = Some(summary(&reports, done, found, rate));
+        p.summary = Some(summary(&reports, done, found, weak_total, rate));
     }
     t.finish(&live, was_cancelled, None);
 }
@@ -879,9 +898,14 @@ fn record_find(
     path: &str,
     f: &Find,
     flow_id: Option<i64>,
+    weak: Option<&str>,
 ) {
     let location = f.location.label();
     let signal = signal_name(f);
+    let reason = match weak {
+        Some(w) => format!("{} (weak signal: {w})", f.reason),
+        None => f.reason.clone(),
+    };
     let _ = engine.store().insert_job_result(&JobResult {
         job_id: job,
         seq,
@@ -903,6 +927,7 @@ fn record_find(
             "value": f.value,
             "signal": f.signal,
             "reason": f.reason,
+            "weak": weak,
         })),
     });
     let scheme = base.target.scheme.as_str();
@@ -916,7 +941,7 @@ fn record_find(
         name: &f.name,
         value: &f.value,
         signal,
-        reason: &f.reason,
+        reason: &reason,
         flow_id,
         job_id: Some(job),
     }) {
@@ -925,7 +950,7 @@ fn record_find(
     let Some(fid) = flow_id else {
         return;
     };
-    let issue = input_issue(&location, f, fid);
+    let issue = input_issue(&location, f, fid, weak);
     let _ = engine.store().record_miner_issues(
         &FindingFlow {
             id: fid,
@@ -1071,7 +1096,7 @@ pub fn check_id(kind: LocationKind) -> &'static str {
     }
 }
 
-fn input_issue(location: &str, f: &Find, flow_id: i64) -> Issue {
+fn input_issue(location: &str, f: &Find, flow_id: i64, weak: Option<&str>) -> Issue {
     let kind = f.location.kind();
     let what = match kind {
         LocationKind::Header => "header",
@@ -1080,9 +1105,14 @@ fn input_issue(location: &str, f: &Find, flow_id: i64) -> Issue {
     };
     Issue {
         check_id: check_id(kind).to_string(),
-        title: format!("Hidden {what}"),
+        title: match weak {
+            Some(_) => format!("Hidden {what} (weak signal, likely noise)"),
+            None => format!("Hidden {what}"),
+        },
         severity: Severity::Info,
-        confidence: if matches!(f.signal, oxytalon_miner::Signal::Reflected { .. }) {
+        confidence: if weak.is_some() {
+            Confidence::Low
+        } else if matches!(f.signal, oxytalon_miner::Signal::Reflected { .. }) {
             Confidence::High
         } else {
             Confidence::Medium
@@ -1092,8 +1122,11 @@ fn input_issue(location: &str, f: &Find, flow_id: i64) -> Issue {
         description: format!(
             "Param Miner found an input the endpoint does not advertise: {what} `{}` ({location}). \
              Adding it changes the answer: {}.\n\nHidden inputs often switch on debugging, \
-             internal or legacy behaviour and are rarely tested; they are worth an active scan.",
-            f.name, f.reason
+             internal or legacy behaviour and are rarely tested; they are worth an active scan.{}",
+            f.name,
+            f.reason,
+            weak.map(|w| format!("\n\nWeak signal: {w}. Confirm it by hand before reporting it."))
+                .unwrap_or_default()
         ),
         remediation: "Remove inputs the application does not need, and treat every input the \
              endpoint accepts as untrusted, documented or not."

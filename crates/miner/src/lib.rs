@@ -321,5 +321,56 @@ impl Miner {
     }
 }
 
+/// Names that changed the answer at one place, at or above which a shared
+/// effect is taken for one that is not about the names at all.
+pub const SAME_EFFECT: usize = 5;
+
+/// For each of `finds`, why it is a weak signal, if it is: it was found at a
+/// place where many names that changed a batch did not reproduce (flaky, at
+/// least two and a third of the names that changed the answer), or where at
+/// least [`SAME_EFFECT`] names had exactly the same effect (not reflected),
+/// which points at the request growing rather than at a name. Reflected
+/// values are never weak: the value itself came back.
+pub fn weak_finds(finds: &[Find], report: &Report) -> Vec<Option<String>> {
+    let flaky: HashMap<String, (usize, usize)> = report
+        .locations
+        .iter()
+        .map(|l| (l.location.clone(), (l.stats.flaky, l.stats.found)))
+        .collect();
+    let mut same: HashMap<(String, &Signal), usize> = HashMap::new();
+    for f in finds {
+        if !matches!(f.signal, Signal::Reflected { .. }) {
+            *same.entry((f.location.label(), &f.signal)).or_default() += 1;
+        }
+    }
+    finds
+        .iter()
+        .map(|f| {
+            if matches!(f.signal, Signal::Reflected { .. }) {
+                return None;
+            }
+            let label = f.location.label();
+            let mut why = Vec::new();
+            if let Some(&(flaky, found)) = flaky.get(&label)
+                && flaky >= 2
+                && flaky * 3 >= flaky + found
+            {
+                why.push(format!(
+                    "{flaky} of {} names that changed the answer at {label} did not reproduce (flaky)",
+                    flaky + found
+                ));
+            }
+            let n = same.get(&(label.clone(), &f.signal)).copied().unwrap_or(0);
+            if n >= SAME_EFFECT {
+                why.push(format!(
+                    "{n} names at {label} had the same effect ({}), so it is likely not about the name",
+                    f.signal.as_str()
+                ));
+            }
+            (!why.is_empty()).then(|| why.join("; "))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;
