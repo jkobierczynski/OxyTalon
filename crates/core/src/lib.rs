@@ -17,6 +17,7 @@ use tokio::sync::{broadcast, watch};
 
 pub mod access;
 pub mod active;
+mod active_forms;
 pub mod agent;
 pub mod auth;
 pub mod browser_crawl;

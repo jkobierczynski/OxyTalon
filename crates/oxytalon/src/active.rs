@@ -169,6 +169,10 @@ pub(crate) struct ScanArgs {
     /// then scan"): query, form, header and cookie inputs it added.
     #[arg(long = "found-inputs", visible_alias = "with-found")]
     found_inputs: bool,
+    /// Do not scan the HTML forms found on each recorded page as extra
+    /// targets (on by default, so form-body parameters are probed).
+    #[arg(long = "no-scan-forms")]
+    no_scan_forms: bool,
 }
 
 impl ScanArgs {
@@ -359,6 +363,7 @@ pub(crate) async fn active(cmd: ActiveCmd, c: &mut Client, out: &Output) -> Resu
                 session_profile: args.session_profile.clone(),
                 dry_run,
                 found_inputs: args.found_inputs,
+                scan_forms: Some(!args.no_scan_forms),
             };
             let job = c.start_active_scan(req).await.map_err(st)?.into_inner();
             if dry_run || no_wait {

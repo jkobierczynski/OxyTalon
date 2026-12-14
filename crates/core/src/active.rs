@@ -89,7 +89,16 @@ pub struct ActiveSpec {
     /// Also attack the hidden inputs Param Miner found on each target (added
     /// as insertion points): "mine, then scan".
     pub found_inputs: bool,
+    /// Also scan the HTML forms found on each recorded page as extra targets,
+    /// so form-body parameters are probed even when only the page (not the
+    /// submitted form) was recorded. On by default.
+    pub scan_forms: bool,
 }
+
+/// At most this many form targets are derived from one page.
+const MAX_FORMS_PER_PAGE: usize = 20;
+/// At most this many form targets are derived across a whole scan.
+const MAX_FORM_TARGETS: usize = 200;
 
 /// One unit of scanning work: a rule run at one insertion point of one target.
 #[derive(Debug, Clone, Copy)]
@@ -669,7 +678,7 @@ impl Engine {
     pub fn prepare_active(&self, spec: &ActiveSpec) -> Result<PreparedActive, Error> {
         self.require_module("scanner.active")?;
         validate_active_limits(&spec.limits)?;
-        let targets = self.resolve_active_targets(&spec.targets)?;
+        let mut targets = self.resolve_active_targets(&spec.targets)?;
         let policy = spec.policy.clone();
         let rules: Vec<Box<dyn ActiveRule>> = self
             .all_active_rules()
@@ -678,6 +687,9 @@ impl Engine {
             .collect();
         if rules.is_empty() {
             return Err(Error::invalid("the policy enables no active rules"));
+        }
+        if spec.scan_forms {
+            self.add_form_targets(&spec.targets, &mut targets);
         }
         let mut points: Vec<Vec<av::InsertionPoint>> = targets
             .iter()
@@ -725,6 +737,56 @@ impl Engine {
             estimated_requests: estimated,
             has_intrusive,
         })
+    }
+
+    /// Add the hidden inputs Param Miner found on each target as extra
+    /// insertion points, so the scan attacks inputs the request does not
+    /// Append targets built from the HTML forms on each recorded page of the
+    /// scan. Only flow-based targets (Flows and Subtree) have a recorded
+    /// response to read forms from; a raw request has none. Bounded per page
+    /// and across the scan; same-origin forms only. Errors reading one flow
+    /// are skipped, never fatal.
+    fn add_form_targets(&self, sel: &ActiveTargetSel, targets: &mut Vec<ActiveTarget>) {
+        let ids: Vec<i64> = match sel {
+            ActiveTargetSel::Flows(ids) => ids.clone(),
+            ActiveTargetSel::Subtree { host, path } => {
+                self.subtree_flow_ids(host, path).unwrap_or_default()
+            }
+            ActiveTargetSel::Raw { .. } => return,
+        };
+        let dnc = oxytalon_crawl::spa::DoNotClick::default();
+        let decode = self.decode_limits();
+        let mut seen = std::collections::HashSet::new();
+        let mut extra = Vec::new();
+        for id in ids {
+            if extra.len() >= crate::active::MAX_FORM_TARGETS {
+                break;
+            }
+            // replay_source takes the reader lock, so resolve the base request
+            // before holding the reader for the form derivation below.
+            let Ok((target, request, _, _)) = self.replay_source(ReplaySource::Flow(id)) else {
+                continue;
+            };
+            let room = crate::active::MAX_FORM_TARGETS - extra.len();
+            let reader = self.reader();
+            let Ok(flow) = reader.flow(id) else { continue };
+            let scan = crate::active_forms::FormScan {
+                reader: &reader,
+                decode: &decode,
+                dnc: &dnc,
+            };
+            let got = crate::active_forms::form_targets(
+                &scan,
+                &flow,
+                &request,
+                &target,
+                &mut seen,
+                MAX_FORMS_PER_PAGE.min(room),
+            );
+            drop(reader);
+            extra.extend(got);
+        }
+        targets.extend(extra);
     }
 
     /// Add the hidden inputs Param Miner found on each target as extra

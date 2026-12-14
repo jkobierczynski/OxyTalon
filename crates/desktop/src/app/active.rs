@@ -79,6 +79,7 @@ pub struct ActiveDialog {
     max_minutes: u64,
     record_all: bool,
     found_inputs: bool,
+    scan_forms: bool,
     session_profile: String,
     busy: bool,
     plan: Option<Result<pb::Job, String>>,
@@ -101,6 +102,7 @@ impl ActiveDialog {
             max_minutes: 0,
             record_all: false,
             found_inputs: false,
+            scan_forms: true,
             session_profile: String::new(),
             busy: false,
             plan: None,
@@ -186,6 +188,7 @@ impl ActiveDialog {
             max_duration_ms: self.max_minutes * 60_000,
             record_all: self.record_all,
             found_inputs: self.found_inputs,
+            scan_forms: Some(self.scan_forms),
             session_profile: Some(self.session_profile.trim().to_string())
                 .filter(|s| !s.is_empty()),
             dry_run,
@@ -431,6 +434,12 @@ impl App {
                     ui.checkbox(
                         &mut d.found_inputs,
                         "also attack hidden inputs Param Miner found here",
+                    );
+                    ui.end_row();
+                    ui.label("Page forms");
+                    ui.checkbox(
+                        &mut d.scan_forms,
+                        "also scan the HTML forms found on each page",
                     );
                     ui.end_row();
                 });

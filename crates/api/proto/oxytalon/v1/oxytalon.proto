@@ -1006,6 +1006,10 @@ message StartActiveScanRequest {
   // insertion points ("mine, then scan"). Query, form, header and cookie
   // inputs, on HTTP/1.x targets.
   bool found_inputs = 12;
+  // Also scan the HTML forms found on each recorded page as extra targets
+  // (so form-body parameters are probed even when only the page was recorded).
+  // Unset means on.
+  optional bool scan_forms = 13;
 }
 message StartCrawlRequest {
   // Absolute http(s) seed URLs.

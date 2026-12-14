@@ -143,6 +143,16 @@ fn app(target: &str) -> (u16, &'static str, String) {
             }
             (200, "text/plain", body)
         }
+        // A page carrying a POST form whose body parameter feeds /ping. The
+        // page itself is harmless; the form body is the attack surface.
+        "/formpage" => (
+            200,
+            "text/html; charset=utf-8",
+            "<html><body><form method=\"POST\" action=\"/vuln/ping\">\
+             <input name=\"host\" value=\"127.0.0.1\">\
+             <input type=\"submit\" name=\"go\" value=\"Ping\"></form></body></html>"
+                .into(),
+        ),
         _ => (404, "text/plain", "not found\n".into()),
     }
 }
@@ -185,12 +195,23 @@ async fn origin() -> (u16, Seen) {
                 }
                 let line = String::from_utf8_lossy(buf.split(|b| *b == b'\r').next().unwrap())
                     .into_owned();
-                let target = line.split(' ').nth(1).unwrap_or("/").to_string();
+                let mut parts = line.split(' ');
+                let method = parts.next().unwrap_or("GET").to_string();
+                let target = parts.next().unwrap_or("/").to_string();
                 seen.lock().unwrap().push(target.clone());
+                // A POST body's fields are merged into the target's query, so
+                // the handler reads form-body parameters the same way.
+                let body_bytes = &buf[head_end..(head_end + len).min(buf.len())];
+                let effective = if method == "POST" && !body_bytes.is_empty() {
+                    let sep = if target.contains('?') { '&' } else { '?' };
+                    format!("{target}{sep}{}", String::from_utf8_lossy(body_bytes))
+                } else {
+                    target.clone()
+                };
                 if target.contains("slow") {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
-                let (status, ct, body) = app(&target);
+                let (status, ct, body) = app(&effective);
                 let resp = format!(
                     "HTTP/1.1 {status} X\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -276,6 +297,7 @@ fn spec_for(url: String, target: &str) -> ActiveSpec {
         record_all: false,
         session: None,
         found_inputs: false,
+        scan_forms: false,
     }
 }
 
@@ -715,5 +737,91 @@ async fn found_inputs_are_scanned_as_added_points() {
             .iter()
             .any(|f| f.check_id == "active/xss-reflected" && f.param.as_deref() == Some("query:q")),
         "the hidden input q should be actively scanned: {finds:?}"
+    );
+}
+
+#[tokio::test]
+async fn forms_on_a_page_are_scanned_as_extra_targets() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+
+    // Record a GET page whose HTML carries a POST form to /vuln/ping. The
+    // scanner was only ever given this page, not the form submission.
+    let body = app("/formpage").2;
+    let id = engine
+        .record_flow(oxytalon_model::NewFlow {
+            origin: Origin::Proxy,
+            scheme: oxytalon_model::Scheme::Http,
+            host: "127.0.0.1".into(),
+            port,
+            ip: Some("127.0.0.1".parse().unwrap()),
+            http_version: oxytalon_model::HttpVersion::Http11,
+            method: "GET".into(),
+            target: "/formpage".into(),
+            request: oxytalon_model::CapturedMessage {
+                head: format!("GET /formpage HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                    .into_bytes(),
+                body: Vec::new(),
+                body_truncated: false,
+            },
+            response: Some(oxytalon_model::CapturedMessage {
+                head: format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes(),
+                body: body.into_bytes(),
+                body_truncated: false,
+            }),
+            status: Some(200),
+            started_ms: oxytalon_store::now_ms(),
+            ttfb_ms: Some(1),
+            duration_ms: Some(2),
+            tls: None,
+            error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
+        })
+        .unwrap()
+        .0;
+
+    let flow_spec = |scan_forms| ActiveSpec {
+        targets: ActiveTargetSel::Flows(vec![id]),
+        policy: engine_policy(),
+        points: PointOptions::default(),
+        limits: limits(),
+        record_all: false,
+        session: None,
+        found_inputs: false,
+        scan_forms,
+    };
+
+    // Off: the GET page has only static HTML, no injectable point: no finding.
+    let j = scan(&engine, flow_spec(false)).await;
+    assert_eq!(j.state, "done", "{:?}", j.message);
+    assert!(
+        active_findings(&engine).is_empty(),
+        "without scan_forms the page's form is never submitted"
+    );
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|t| !t.starts_with("/vuln/ping")),
+        "the form's POST target was reached with scan_forms off"
+    );
+
+    // On: the form becomes a POST /vuln/ping target and command injection on
+    // the `host` body parameter is found.
+    let j = scan(&engine, flow_spec(true)).await;
+    assert_eq!(j.state, "done", "{:?}", j.message);
+    let finds = active_findings(&engine);
+    assert!(
+        finds
+            .iter()
+            .any(|f| f.check_id == "active/command-injection"),
+        "the form-body parameter should be actively scanned: {finds:?}"
     );
 }

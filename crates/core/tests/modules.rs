@@ -44,6 +44,7 @@ fn active_spec() -> ActiveSpec {
         record_all: false,
         session: None,
         found_inputs: false,
+        scan_forms: false,
     }
 }
 
