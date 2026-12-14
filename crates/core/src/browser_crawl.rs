@@ -541,13 +541,7 @@ impl FlowSink for Sink {
             let length = flow.response.as_ref().map(|r| r.body.len() as u64);
             let time_ms = flow.duration_ms;
             let error = flow.error.clone();
-            let url = format!(
-                "{}://{}:{}{}",
-                flow.scheme.as_str(),
-                flow.host,
-                flow.port,
-                flow.target
-            );
+            let url = result_url(flow.scheme.as_str(), &flow.host, flow.port, &flow.target);
             let method = flow.method.clone();
             let id = match engine.record_flow(flow) {
                 Ok(id) => id.0,
@@ -584,6 +578,21 @@ impl FlowSink for Sink {
                 extra: Some(json!({ "method": method, "url": url, "state": state })),
             });
         });
+    }
+}
+
+/// A captured request's URL: a plain-HTTP request through the listener
+/// carries the absolute form already; one inside a tunnel the origin form.
+fn result_url(scheme: &str, host: &str, port: u16, target: &str) -> String {
+    let lower = target.get(..8).unwrap_or(target).to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return target.to_string();
+    }
+    let default = matches!((scheme, port), ("http", 80) | ("https", 443));
+    if default {
+        format!("{scheme}://{host}{target}")
+    } else {
+        format!("{scheme}://{host}:{port}{target}")
     }
 }
 
@@ -1075,4 +1084,25 @@ async fn drive(
     tokio::time::sleep(Duration::from_millis(100)).await;
     let _ = b.close().await;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::result_url;
+
+    #[test]
+    fn result_urls_are_whole_once() {
+        assert_eq!(
+            result_url("http", "127.0.0.1", 8765, "http://127.0.0.1:8765/a?b=1"),
+            "http://127.0.0.1:8765/a?b=1"
+        );
+        assert_eq!(
+            result_url("https", "app.test", 443, "/x"),
+            "https://app.test/x"
+        );
+        assert_eq!(
+            result_url("http", "app.test", 8080, "/x"),
+            "http://app.test:8080/x"
+        );
+    }
 }
