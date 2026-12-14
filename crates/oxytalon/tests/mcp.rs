@@ -1420,6 +1420,101 @@ http:
 "#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_points_template_scans_at_a_directory_with_approval() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    // Templates outside the project, as a tester's nuclei-templates clone.
+    let tpl = dir.path().join("tpl");
+    std::fs::create_dir_all(&tpl).unwrap();
+    std::fs::write(tpl.join("dotenv.yaml"), DOTENV).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+    let tpl_s = tpl.to_string_lossy().into_owned();
+
+    let (m, call) = blocking({
+        let (p, d, tpl_s) = (p.clone(), d.clone(), tpl_s.clone());
+        move || {
+            let mut m = Mcp::start(&p, &d.join("mcp.log"));
+            m.call(
+                "initialize",
+                json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+            );
+            m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            // Nothing configured: the agent is told what to do.
+            let s = m.ok("templates_dirs", json!({}));
+            assert_eq!(s["dirs"], json!([]), "{s}");
+            assert!(s["next"].as_str().unwrap().contains("templates_dirs_set"), "{s}");
+            let e = m.err("templates_list", json!({}));
+            assert!(e.to_string().contains("no template directories"), "{e}");
+            // A missing path is refused at once, never held.
+            let e = m.err(
+                "templates_dirs_set",
+                json!({ "dirs": [format!("{tpl_s}-missing")] }),
+            );
+            assert!(e.to_string().contains("does not exist"), "{e}");
+            let id = m.request(
+                "tools/call",
+                json!({ "name": "templates_dirs_set", "arguments": { "dirs": [tpl_s], "wait_s": 30 } }),
+            );
+            (m, id)
+        }
+    })
+    .await;
+    let pending = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || wait_pending(&p, &d)
+    })
+    .await;
+    assert_eq!(pending["action"], "templates.dirs.set", "{pending}");
+    assert!(
+        pending["summary"].as_str().unwrap().contains(&tpl_s),
+        "the approval shows the path: {pending}"
+    );
+    let aid = pending["id"].as_u64().unwrap();
+    let (code, v) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["approvals", "approve", &aid.to_string()])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+
+    blocking(move || {
+        let mut m = m;
+        let r = m.response(call);
+        let set: Value =
+            serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(set["result"]["dirs"], json!([tpl_s]), "{set}");
+        let l = m.ok("templates_list", json!({}));
+        assert_eq!(l["total"], 1, "{l}");
+        assert_eq!(l["templates"][0]["id"], "dotenv-exposed");
+    })
+    .await;
+    let audit = engine.audit(50).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|a| a.action == "templates.dirs.set" && a.actor.starts_with("agent:")),
+        "{audit:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_runs_templates_under_supervision() {
     let dir = if cfg!(unix) {
         tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
