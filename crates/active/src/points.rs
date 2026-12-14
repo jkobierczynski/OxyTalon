@@ -282,6 +282,34 @@ pub fn route(target: &str) -> String {
     segments.join("/")
 }
 
+/// A route key that also keeps query "pages" apart: the [`route`] plus the
+/// query's parameters with ID-like values collapsed to `{id}`, sorted by
+/// name. So `index.php?page=login` and `index.php?page=dns-lookup` are
+/// distinct (a router query picks the page), while `/users?id=1` and
+/// `/users?id=2` are one (an ID value). Used to pick subtree scan targets so
+/// router-style apps are not folded into a single target.
+pub fn route_with_query(target: &str) -> String {
+    let base = route(target);
+    let Some((_, query)) = target.split_once('?') else {
+        return base;
+    };
+    let query = query.split('#').next().unwrap_or(query);
+    if query.is_empty() {
+        return base;
+    }
+    let mut params: Vec<String> = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (name, value) = p.split_once('=').unwrap_or((p, ""));
+            let value = if is_id_segment(value) { "{id}" } else { value };
+            format!("{name}={value}")
+        })
+        .collect();
+    params.sort();
+    format!("{base}?{}", params.join("&"))
+}
+
 /// All insertion points of a raw request.
 pub fn points(raw: &[u8], opts: &PointOptions) -> Vec<InsertionPoint> {
     let mut out = Vec::new();
