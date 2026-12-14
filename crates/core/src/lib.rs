@@ -19,6 +19,7 @@ pub mod access;
 pub mod active;
 pub mod agent;
 pub mod auth;
+pub mod browser_crawl;
 pub mod collaborator;
 pub mod compare;
 pub mod connection;

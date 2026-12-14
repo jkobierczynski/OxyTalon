@@ -59,6 +59,7 @@
   const listed = new Set(clickable);
   for (const el of document.querySelectorAll('div, span, li, td, img, svg, i')) {
     if (listed.size >= MAX * 2) break;
+    if (listed.has(el)) continue;
     if (getComputedStyle(el).cursor === 'pointer' && !el.closest('a, button') && !(el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer')) {
       listed.add(el);
       clickable.push(el);
