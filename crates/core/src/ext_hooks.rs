@@ -207,7 +207,15 @@ fn hook_message(
             Direction::Response => traffic_hook::Direction::Response,
         },
         method: msg.method.clone(),
-        url: format!("{scheme}://{}:{}{}", msg.host, msg.port, msg.target),
+        // Plain-HTTP proxy requests carry the absolute form: the whole URL.
+        url: if msg.target.get(..8).is_some_and(|h| {
+            let h = h.to_ascii_lowercase();
+            h.starts_with("http://") || h.starts_with("https://")
+        }) {
+            msg.target.clone()
+        } else {
+            format!("{scheme}://{}:{}{}", msg.host, msg.port, msg.target)
+        },
         status: msg.status().unwrap_or(0),
         head: head.to_vec(),
         body: if cfg.body { body.cloned() } else { None },
