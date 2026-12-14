@@ -20,6 +20,7 @@
 
 pub mod cluster;
 pub mod mask;
+pub mod notfound;
 pub mod structure;
 pub mod words;
 

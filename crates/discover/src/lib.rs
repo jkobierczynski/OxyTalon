@@ -24,6 +24,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use oxytalon_compare::notfound::norm_location;
 use oxytalon_compare::{Comparer, Masker};
 use oxytalon_crawl::Url;
 use oxytalon_miner::{Limits, Next, Observation, Search, Signal};
@@ -51,10 +52,8 @@ pub const MAX_WORDS: usize = 100_000;
 pub const HIT_BODY: usize = 8 << 10;
 /// Most hits kept.
 pub const MAX_HITS: usize = 10_000;
-/// Body bytes compared against a fingerprint.
-const COMPARE_BODY: usize = 64 << 10;
 /// Word similarity at or above which an answer looks like "not found".
-pub const SIMILARITY: f64 = 0.9;
+pub const SIMILARITY: f64 = oxytalon_compare::notfound::SIMILARITY;
 /// Endpoints probed for parameters.
 pub const MAX_PARAM_ENDPOINTS: usize = 20;
 /// Parameter names per request.
@@ -339,27 +338,6 @@ fn dir_of(path: &str) -> &str {
         Some(i) => &path[..=i],
         None => "/",
     }
-}
-
-/// A `Location` with the requested path and name masked, so redirects of
-/// unknown names (`/login?next=/xyz`) compare equal.
-fn norm_location(loc: &str, path: &str, name: &str) -> String {
-    let mut l = loc.to_string();
-    let rel = path.trim_start_matches('/');
-    for p in [
-        rel.replace('/', "%2F"),
-        rel.replace('/', "%2f"),
-        rel.to_string(),
-    ] {
-        if p.len() >= 2 {
-            l = l.replace(&p, "⟪path⟫");
-        }
-    }
-    let name = name.trim_end_matches('/');
-    if name.len() >= 2 {
-        l = l.replace(name, "⟪name⟫");
-    }
-    l
 }
 
 /// The class of a name: which fingerprint judges it.
@@ -724,24 +702,11 @@ impl Discovery {
     }
 
     fn masked(&self, body: &[u8], names: &[&str]) -> String {
-        let mut text = String::from_utf8_lossy(&body[..body.len().min(COMPARE_BODY)]).into_owned();
-        for n in names {
-            if n.len() >= 4 {
-                text = text.replace(n, "⟪name⟫");
-            }
-        }
-        self.masker.mask(&text).text
+        oxytalon_compare::notfound::mask_body(&self.masker, body, names)
     }
 
     fn alike(a: &str, b: &str) -> bool {
-        if a == b {
-            return true;
-        }
-        let (la, lb) = (a.len().max(1) as f64, b.len().max(1) as f64);
-        if la / lb > 2.0 || lb / la > 2.0 {
-            return false;
-        }
-        oxytalon_compare::words::diff(a, b).similarity >= SIMILARITY
+        oxytalon_compare::notfound::alike(a, b)
     }
 
     /// Record the response to request `id`.

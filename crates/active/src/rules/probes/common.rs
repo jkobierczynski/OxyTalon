@@ -14,6 +14,7 @@
 
 use std::sync::LazyLock;
 
+use oxytalon_compare::{Masker, notfound};
 use regex::Regex;
 
 use crate::probe::Response;
@@ -155,32 +156,83 @@ pub(crate) fn is_success(resp: &Response) -> bool {
     (200..300).contains(&resp.status)
 }
 
-/// Length bucket plus the first 64 bytes: robust to small dynamic parts.
-fn signature(r: &Response) -> String {
-    format!(
-        "{}:{}",
-        r.body.len() / 64,
-        String::from_utf8_lossy(&r.body[..r.body.len().min(64)])
-    )
+/// The built-in masks for dynamic values (dates, tokens, ids), compiled once.
+static MASKER: LazyLock<Masker> =
+    LazyLock::new(|| Masker::new(true, &[], &[]).expect("the built-in masks compile"));
+
+/// `resp`'s body with dynamic values and the path it was requested at masked
+/// (content discovery's not-found comparison, `oxytalon_compare::notfound`).
+pub(crate) fn masked_body(resp: &Response) -> String {
+    let names = notfound::target_names(&target(&resp.request));
+    notfound::mask_body(&MASKER, &resp.body, &names)
 }
 
-/// A host's "not found" answer, learnt by requesting a random path once per
-/// rule run (ZAP's custom-page / soft-404 detection, simplified).
-pub(crate) struct NotFound(Option<(u16, String)>);
+/// One answer to a name that does not exist.
+struct Print {
+    status: u16,
+    location: Option<String>,
+    body: String,
+}
+
+impl Print {
+    fn of(resp: &Response) -> Self {
+        let t = target(&resp.request);
+        let path = t.split('?').next().unwrap_or("");
+        let name = path.rsplit('/').next().unwrap_or("");
+        Self {
+            status: resp.status,
+            location: header_value(resp, "location")
+                .map(|l| notfound::norm_location(&l, path, name)),
+            body: masked_body(resp),
+        }
+    }
+
+    fn matches(&self, resp: &Response) -> bool {
+        if self.status != resp.status {
+            return false;
+        }
+        if (300..400).contains(&resp.status) {
+            let other = Self::of(resp);
+            return other.location == self.location;
+        }
+        notfound::alike(&masked_body(resp), &self.body)
+    }
+}
+
+fn header_value(resp: &Response, name: &str) -> Option<String> {
+    resp.headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+}
+
+/// A host's "not found" answers, learnt by requesting random paths once per
+/// rule run (ZAP's custom-page / soft-404 detection, with content discovery's
+/// comparison: dynamic values and the requested name masked, then word
+/// similarity). A catch-all that answers every path with 200, echoing the
+/// path or a timestamp, is recognised.
+pub(crate) struct NotFound(Vec<Print>);
 
 impl NotFound {
     pub(crate) async fn learn(cx: &Cx<'_>) -> Self {
         let probe = format!("/oxytalon-{:x}/{:x}.html", rand_u64(), rand_u64());
-        Self(match cx.send(request_for(cx, "GET", &probe)).await {
-            Ok(r) if r.status != 404 => Some((r.status, signature(&r))),
-            _ => None,
-        })
+        let mut out = Self(Vec::new());
+        if let Ok(r) = cx.send(request_for(cx, "GET", &probe)).await {
+            out.add(&r);
+        }
+        out
     }
 
-    /// Whether `resp` is a 404 or looks like the host's soft-404 page.
+    /// Also take `resp` (the answer to a random name) as a not-found answer.
+    pub(crate) fn add(&mut self, resp: &Response) {
+        if resp.status != 404 {
+            self.0.push(Print::of(resp));
+        }
+    }
+
+    /// Whether `resp` is a 404 or looks like one of the host's not-found answers.
     pub(crate) fn is(&self, resp: &Response) -> bool {
-        resp.status == 404
-            || matches!(&self.0, Some((status, sig)) if *status == resp.status && *sig == signature(resp))
+        resp.status == 404 || self.0.iter().any(|p| p.matches(resp))
     }
 
     /// ZAP `isPage200`: a 200 that is not this host's soft-404 page.
@@ -188,6 +240,24 @@ impl NotFound {
         resp.status == 200 && !self.is(resp)
     }
 }
+
+/// Of the findings a probe rule would raise on content it could not verify
+/// (no signature matched), the indexes to drop: every member of a group of
+/// at least [`LOOKALIKE_GROUP`] responses that are alike once masked, the
+/// signature of a catch-all the not-found answers missed (content
+/// discovery's lookalike groups).
+pub(crate) fn lookalikes(responses: &[&Response]) -> Vec<usize> {
+    let bodies: Vec<String> = responses.iter().map(|r| masked_body(r)).collect();
+    notfound::groups(&bodies)
+        .into_iter()
+        .filter(|g| g.len() >= LOOKALIKE_GROUP)
+        .flatten()
+        .collect()
+}
+
+/// Unverified hits alike to each other, at or above which they are taken
+/// for a catch-all.
+pub(crate) const LOOKALIKE_GROUP: usize = 3;
 
 /// commonlib `AbstractAppFilePlugin.scan` up to the status check: GET `filename`
 /// in the base request's directory; the response when it is a 200. (ZAP's

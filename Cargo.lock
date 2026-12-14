@@ -3584,6 +3584,7 @@ name = "oxytalon-active"
 version = "0.5.0"
 dependencies = [
  "flate2",
+ "oxytalon-compare",
  "oxytalon-model",
  "regex",
  "rusqlite",
