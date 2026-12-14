@@ -270,6 +270,24 @@ async fn js_miner_endpoints_seed_the_crawl_and_assets_are_blocked() {
         "{seen:?}"
     );
     assert!(s["js_seeds"].as_u64().unwrap() >= 1, "{s}");
+    // The crawler's plain-HTTP flows carry absolute targets; the assets
+    // JS Miner records from them name their URL once.
+    let assets = e
+        .js_assets(&oxytalon_store::JsAssetQuery {
+            limit: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        assets
+            .iter()
+            .any(|a| a.url == format!("http://127.0.0.1:{port}/app.js")),
+        "{assets:?}"
+    );
+    assert!(
+        assets.iter().all(|a| a.url.matches("://").count() == 1),
+        "{assets:?}"
+    );
     // Images are blocked in the browser by default.
     assert!(!seen.iter().any(|t| t == "/logo.png"), "{seen:?}");
 }

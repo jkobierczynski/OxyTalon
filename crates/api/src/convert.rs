@@ -1479,6 +1479,7 @@ pub fn active_spec_from_pb(r: pb::StartActiveScanRequest) -> Result<ActiveSpec, 
         record_all: r.record_all,
         session: session_sel(r.session_profile),
         found_inputs: r.found_inputs,
+        scan_forms: r.scan_forms.unwrap_or(true),
     })
 }
 

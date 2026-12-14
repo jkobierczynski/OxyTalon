@@ -6,9 +6,15 @@
   const MAX = 2000;
   const cut = (s, n) => (s || '').replace(/\s+/g, ' ').trim().slice(0, n);
   const esc = (v) => (window.CSS && CSS.escape) ? CSS.escape(v) : String(v).replace(/[^\w-]/g, '\\$&');
+  // Read attributes, never properties that a page can shadow: a form's
+  // `action` or `id` is its <input name="action"> when it has one, and an
+  // SVG anchor's `href` is an object. Every string field is a string.
+  const attr = (el, n) => Element.prototype.getAttribute.call(el, n);
+  const idOf = (el) => attr(el, 'id') || '';
+  const abs = (h) => { try { return new URL(h, document.baseURI).href; } catch (e) { return h; } };
   const unique = (sel) => { try { return document.querySelectorAll(sel).length === 1; } catch (e) { return false; } };
   const selector = (el) => {
-    if (el.id && unique('#' + esc(el.id))) return '#' + esc(el.id);
+    if (idOf(el) && unique('#' + esc(idOf(el)))) return '#' + esc(idOf(el));
     for (const a of ['data-testid', 'data-test', 'data-cy', 'name', 'aria-label']) {
       const v = el.getAttribute(a);
       if (v) {
@@ -20,7 +26,7 @@
     let e = el;
     while (e && e.nodeType === 1 && e !== document.documentElement && parts.length < 8) {
       let p = e.tagName.toLowerCase();
-      if (e.id && unique('#' + esc(e.id))) { parts.unshift('#' + esc(e.id)); break; }
+      if (idOf(e) && unique('#' + esc(idOf(e)))) { parts.unshift('#' + esc(idOf(e))); break; }
       const parent = e.parentElement;
       if (parent) {
         const same = Array.from(parent.children).filter((c) => c.tagName === e.tagName);
@@ -76,11 +82,11 @@
       kind: kindOf(el),
       role: el.getAttribute('role') || '',
       text: cut(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('alt'), 120),
-      href: href === null ? null : (el.tagName === 'A' ? el.href : href),
-      id: el.id || '',
+      href: href === null ? null : (el.tagName.toLowerCase() === 'a' ? abs(href) : href),
+      id: idOf(el),
       name: el.getAttribute('name') || '',
       visible: visible(el),
-      disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+      disabled: el.disabled === true || el.getAttribute('aria-disabled') === 'true',
     });
   }
   const forms = [];
@@ -96,7 +102,7 @@
         tag: i.tagName.toLowerCase(),
         input_type: type,
         name: i.getAttribute('name') || '',
-        id: i.id || '',
+        id: idOf(i),
         required: !!i.required,
         value: type === 'password' ? '' : cut(i.value, 200),
         placeholder: cut(i.getAttribute('placeholder'), 80),
@@ -110,11 +116,11 @@
     forms.push({
       selector: selector(f),
       method: (f.getAttribute('method') || 'get').toLowerCase(),
-      action: f.action || location.href,
+      action: abs(attr(f, 'action') || location.href),
       fields,
       submit: submit ? selector(submit) : null,
       submit_text: submit ? cut(submit.innerText || submit.value, 80) : '',
-      id: f.id || '',
+      id: idOf(f),
       name: f.getAttribute('name') || '',
     });
   }

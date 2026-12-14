@@ -278,6 +278,7 @@ fn spec(port: u16, target: &str, rule: &str) -> ActiveSpec {
         record_all: false,
         session: None,
         found_inputs: false,
+        scan_forms: false,
     }
 }
 

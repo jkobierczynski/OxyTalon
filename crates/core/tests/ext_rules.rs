@@ -146,6 +146,7 @@ fn spec(host: &str, port: u16, target: &str) -> ActiveSpec {
         record_all: false,
         session: None,
         found_inputs: false,
+        scan_forms: false,
     }
 }
 
