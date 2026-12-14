@@ -3,6 +3,9 @@
 //! fetched. Each page is a flow in History: click one to open it there,
 //! filter History to all of them, or scan them with **Active scan…**.
 //!
+//! With the `crawl.browser` module on, **Browser** mode crawls a
+//! single-page app in a headless browser instead (`crawl_browser.rs`).
+//!
 //! Every request goes through the daemon's scope check: a page outside the
 //! engagement is refused and counted, never fetched. **Preview** shows the
 //! plan without sending anything.
@@ -12,6 +15,7 @@ use std::time::{Duration, Instant};
 use egui::{Color32, RichText};
 use oxytalon_api::pb;
 
+use super::crawl_browser::{self, BrowserForm};
 use super::fuzzer::is_live;
 use super::{AMBER, App, BLUE, GREEN, RED, View, sessions, status_color};
 use crate::client::{ApiError, Reply};
@@ -33,6 +37,10 @@ const MAX_ROWS: u32 = 1000;
 
 pub struct CrawlUi {
     // The form.
+    /// Browser mode (module `crawl.browser`): a headless browser runs the app.
+    browser: bool,
+    /// The browser crawl's own fields.
+    pub(super) b: BrowserForm,
     /// Seed URLs, one per line.
     seeds: String,
     max_depth: u32,
@@ -69,6 +77,8 @@ pub struct CrawlUi {
 impl Default for CrawlUi {
     fn default() -> Self {
         CrawlUi {
+            browser: false,
+            b: BrowserForm::default(),
             seeds: String::new(),
             max_depth: 3,
             max_pages: 500,
@@ -123,13 +133,40 @@ impl CrawlUi {
         }
         let d = CrawlUi::default();
         self.seeds = seeds.join("\n");
+        self.browser = cfg.get("max_states").is_some();
+        if self.browser {
+            let b = &mut self.b;
+            let db = BrowserForm::default();
+            b.max_states = cfg["max_states"].as_u64().unwrap_or(db.max_states);
+            b.max_actions = cfg["max_actions_per_state"]
+                .as_u64()
+                .unwrap_or(db.max_actions);
+            b.max_requests = cfg["max_requests"].as_u64().unwrap_or(db.max_requests);
+            b.action_timeout_s = cfg["action_timeout_ms"]
+                .as_u64()
+                .map_or(db.action_timeout_s, |v| v.div_ceil(1000));
+            b.quiet_ms = cfg["quiet_ms"].as_u64().unwrap_or(db.quiet_ms);
+            // Only the names were kept: the values are typed again.
+            b.form_values = cfg["form_values"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|n| n.as_str())
+                .map(|n| format!("{n}="))
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.forms = cfg["fill_forms"].as_bool().unwrap_or(true);
+            self.submit_forms = cfg["submit_posts"].as_bool().unwrap_or(false);
+        }
         self.extra_hosts = strings(&cfg["extra_hosts"]).join(", ");
         self.max_depth = cfg["max_depth"].as_u64().map_or(d.max_depth, |v| v as u32);
         self.max_pages = cfg["max_pages"].as_u64().unwrap_or(d.max_pages);
         self.per_host = cfg["per_host"].as_u64().unwrap_or(0);
         self.cross_host = !cfg["same_host"].as_bool().unwrap_or(true);
-        self.forms = cfg["include_forms"].as_bool().unwrap_or(true);
-        self.submit_forms = cfg["submit_forms"].as_bool().unwrap_or(false);
+        if !self.browser {
+            self.forms = cfg["include_forms"].as_bool().unwrap_or(true);
+            self.submit_forms = cfg["submit_forms"].as_bool().unwrap_or(false);
+        }
         self.robots = cfg["follow_robots"].as_bool().unwrap_or(true);
         self.rate = cfg["rate_per_s"].as_f64().unwrap_or(d.rate);
         self.max_minutes = cfg["max_duration_ms"]
@@ -140,6 +177,37 @@ impl CrawlUi {
         self.preview = None;
     }
 
+    fn hosts(&self) -> Vec<String> {
+        self.extra_hosts
+            .split([',', ' ', '\n'])
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn browser_request(&self, dry_run: bool) -> pb::StartBrowserCrawlRequest {
+        pb::StartBrowserCrawlRequest {
+            seeds: self.seed_list(),
+            max_states: self.b.max_states,
+            max_depth: self.max_depth,
+            max_actions_per_state: self.b.max_actions,
+            same_host: !self.cross_host,
+            extra_hosts: self.hosts(),
+            fill_forms: self.forms,
+            submit_posts: self.submit_forms,
+            form_values: crawl_browser::form_values(&self.b.form_values),
+            max_requests: self.b.max_requests,
+            rate_per_s: self.rate,
+            action_timeout_ms: self.b.action_timeout_s * 1000,
+            quiet_ms: self.b.quiet_ms,
+            max_duration_ms: self.max_minutes * 60_000,
+            session_profile: Some(self.session_profile.trim().to_string())
+                .filter(|p| !p.is_empty()),
+            dry_run,
+        }
+    }
+
     fn request(&self, dry_run: bool) -> pb::StartCrawlRequest {
         pb::StartCrawlRequest {
             seeds: self.seed_list(),
@@ -147,13 +215,7 @@ impl CrawlUi {
             max_pages: self.max_pages,
             per_host: self.per_host,
             same_host: !self.cross_host,
-            extra_hosts: self
-                .extra_hosts
-                .split([',', ' ', '\n'])
-                .map(str::trim)
-                .filter(|h| !h.is_empty())
-                .map(str::to_string)
-                .collect(),
+            extra_hosts: self.hosts(),
             include_forms: self.forms,
             submit_forms: self.submit_forms,
             follow_robots: self.robots,
@@ -170,6 +232,7 @@ impl CrawlUi {
 /// result's `extra_json` and payload.
 struct Page<'a> {
     url: String,
+    method: String,
     depth: Option<u64>,
     via: &'a str,
 }
@@ -182,6 +245,7 @@ fn page_of(r: &pb::JobResult) -> Page<'_> {
         .unwrap_or_default();
     Page {
         url: e["url"].as_str().unwrap_or("-").to_string(),
+        method: e["method"].as_str().unwrap_or("").to_string(),
         depth: e["depth"].as_u64(),
         via: r
             .payloads
@@ -331,12 +395,13 @@ impl App {
             Reply::CrawlPages(id, reply) if self.crawl.selected == Some(id) => {
                 self.crawl.pages = reply.results;
             }
+            Reply::BrowserCrawlSettings(s) => self.browser_crawl_settings_reply(s),
             _ => {}
         }
     }
 
     pub(super) fn crawl_error(&mut self, op: &str, err: &ApiError) -> bool {
-        if op == "StartCrawl" {
+        if op == "StartCrawl" || op == "StartBrowserCrawl" {
             self.crawl.busy = false;
             self.crawl.preview = Some(Err(format!("[{}] {}", err.code, err.message)));
             return true;
@@ -377,8 +442,9 @@ impl App {
             ui.centered_and_justified(|ui| {
                 ui.label(
                     "Crawl a site from one or more seed URLs: links, GET forms, robots.txt and \
-                     its sitemaps. Each page becomes a flow in History that you can replay, \
-                     fuzz or scan. Requests outside scope are refused, never sent.",
+                     its sitemaps, or (Browser mode) run a JavaScript app in a headless browser \
+                     and click through it. Each request becomes a flow in History that you can \
+                     replay, fuzz or scan. Requests outside scope are refused, never sent.",
                 );
             });
         }
@@ -386,6 +452,28 @@ impl App {
 
     fn crawl_form(&mut self, ui: &mut egui::Ui) {
         ui.heading("New crawl");
+        let browser_on = self.modules.enabled("crawl.browser");
+        if !browser_on {
+            self.crawl.browser = false;
+        }
+        if browser_on {
+            ui.horizontal(|ui| {
+                let c = &mut self.crawl;
+                if ui
+                    .selectable_value(&mut c.browser, false, "Links")
+                    .on_hover_text("Fetch pages and follow links, forms, robots.txt and sitemaps")
+                    .changed()
+                    | ui.selectable_value(&mut c.browser, true, "Browser (JavaScript)")
+                        .on_hover_text(
+                            "Run the app in a headless browser: client routes, clicks, menus, \
+                             forms and the API calls scripts make",
+                        )
+                        .changed()
+                {
+                    c.preview = None;
+                }
+            });
+        }
         let names = self.profiles.names();
         let c = &mut self.crawl;
         ui.label("Seed URLs, one per line");
@@ -399,17 +487,24 @@ impl App {
             .num_columns(2)
             .spacing([8.0, 6.0])
             .show(ui, |ui| {
-                ui.label("Max depth")
-                    .on_hover_text("Links followed from a seed (the seed is depth 0)");
-                ui.add(egui::DragValue::new(&mut c.max_depth).range(0..=50));
-                ui.end_row();
-                ui.label("Max pages");
-                ui.add(egui::DragValue::new(&mut c.max_pages).range(1..=100_000));
-                ui.end_row();
-                ui.label("Per host")
-                    .on_hover_text("Page cap per host (0: none)");
-                ui.add(egui::DragValue::new(&mut c.per_host).range(0..=100_000));
-                ui.end_row();
+                if c.browser {
+                    ui.label("Max depth")
+                        .on_hover_text("Actions in a row from a seed (clicks, links, forms)");
+                    ui.add(egui::DragValue::new(&mut c.max_depth).range(1..=50));
+                    ui.end_row();
+                } else {
+                    ui.label("Max depth")
+                        .on_hover_text("Links followed from a seed (the seed is depth 0)");
+                    ui.add(egui::DragValue::new(&mut c.max_depth).range(0..=50));
+                    ui.end_row();
+                    ui.label("Max pages");
+                    ui.add(egui::DragValue::new(&mut c.max_pages).range(1..=100_000));
+                    ui.end_row();
+                    ui.label("Per host")
+                        .on_hover_text("Page cap per host (0: none)");
+                    ui.add(egui::DragValue::new(&mut c.per_host).range(0..=100_000));
+                    ui.end_row();
+                }
                 ui.label("Rate").on_hover_text("Requests per second");
                 ui.add(
                     egui::DragValue::new(&mut c.rate)
@@ -441,12 +536,22 @@ impl App {
             });
         ui.checkbox(&mut c.cross_host, "Follow links to other hosts")
             .on_hover_text("Off: stay on the seed hosts (and 'Also allow'). Scope still applies.");
-        ui.checkbox(&mut c.forms, "Turn GET forms into requests");
+        if c.browser {
+            ui.checkbox(&mut c.forms, "Fill and submit GET forms");
+        } else {
+            ui.checkbox(&mut c.forms, "Turn GET forms into requests");
+        }
         ui.checkbox(&mut c.submit_forms, "Also submit POST forms")
             .on_hover_text("Off by default: a POST can change data on the site");
-        ui.checkbox(&mut c.robots, "Obey robots.txt and read its sitemaps");
+        if !c.browser {
+            ui.checkbox(&mut c.robots, "Obey robots.txt and read its sitemaps");
+        }
+        if self.crawl.browser {
+            self.crawl_browser_form(ui);
+        }
 
-        let ready = !c.seed_list().is_empty() && !c.busy && self.backend.is_connected();
+        let ready =
+            !self.crawl.seed_list().is_empty() && !self.crawl.busy && self.backend.is_connected();
         let mut go = None;
         ui.horizontal(|ui| {
             if ui
@@ -458,7 +563,11 @@ impl App {
             }
             if ui
                 .add_enabled(ready, egui::Button::new("Start crawl"))
-                .on_hover_text("Fetch the pages, each recorded as a flow")
+                .on_hover_text(if self.crawl.browser {
+                    "Start the browser on the daemon's host; every request it makes is recorded as a flow"
+                } else {
+                    "Fetch the pages, each recorded as a flow"
+                })
                 .clicked()
             {
                 go = Some(false);
@@ -485,7 +594,12 @@ impl App {
         if let Some(dry_run) = go {
             self.crawl.busy = true;
             self.crawl.preview = None;
-            self.backend.start_crawl(self.crawl.request(dry_run));
+            if self.crawl.browser {
+                self.backend
+                    .start_browser_crawl(self.crawl.browser_request(dry_run));
+            } else {
+                self.backend.start_crawl(self.crawl.request(dry_run));
+            }
         }
     }
 
@@ -515,12 +629,21 @@ impl App {
                         ui,
                         &[
                             ("● ".into(), Some(state_color(&j.state))),
+                            match crawl_browser::kind_tag(&j.kind) {
+                                Some((t, c)) => (t.into(), Some(c)),
+                                None => (String::new(), None),
+                            },
                             (
                                 format!(
-                                    "#{} {} · {} page(s){}",
+                                    "#{} {} · {} {}{}",
                                     j.id,
                                     j.state,
                                     j.sent,
+                                    if j.kind == "browser_crawl" {
+                                        "request(s)"
+                                    } else {
+                                        "page(s)"
+                                    },
                                     if j.refused > 0 {
                                         format!(" · {} refused", j.refused)
                                     } else {
@@ -569,12 +692,15 @@ impl App {
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default();
-        let discovered = summary["discovered"].as_u64().unwrap_or(0);
-        let excluded = summary["excluded"].as_u64().unwrap_or(0);
-        ui.label(format!(
-            "{} page(s) fetched · {} discovered · {} left out (other hosts, robots.txt or limits) · {} refused by scope · {} error(s)",
-            j.sent, discovered, excluded, j.refused, j.errors
-        ));
+        let browser = j.kind == "browser_crawl";
+        if !browser {
+            let discovered = summary["discovered"].as_u64().unwrap_or(0);
+            let excluded = summary["excluded"].as_u64().unwrap_or(0);
+            ui.label(format!(
+                "{} page(s) fetched · {} discovered · {} left out (other hosts, robots.txt or limits) · {} refused by scope · {} error(s)",
+                j.sent, discovered, excluded, j.refused, j.errors
+            ));
+        }
         if let Some(m) = &j.message {
             ui.label(RichText::new(m).color(AMBER));
         }
@@ -632,6 +758,9 @@ impl App {
                 self.crawl.load(&cfg);
             }
         });
+        if browser && !self.crawl_browser_detail(ui, &summary) {
+            return;
+        }
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Search");
@@ -673,14 +802,23 @@ impl App {
             ui.label(RichText::new("No page matches the search.").weak());
             return;
         }
-        ui.label(
-            RichText::new(format!(
+        let browser = self
+            .crawl
+            .job
+            .as_ref()
+            .is_some_and(|j| j.kind == "browser_crawl");
+        let header = if browser {
+            format!(
+                "{:>5}  {:>7}  {:<7}  {}",
+                "#", "STATUS", "METHOD", "URL  (ACTION)"
+            )
+        } else {
+            format!(
                 "{:>5}  {:>7}  {:>5}  {:<8}  {}",
                 "#", "STATUS", "DEPTH", "FOUND BY", "URL"
-            ))
-            .monospace()
-            .strong(),
-        );
+            )
+        };
+        ui.label(RichText::new(header).monospace().strong());
         let default = ui.visuals().text_color();
         let job = self.crawl.selected;
         let mut act = None;
@@ -721,12 +859,16 @@ impl App {
                         (format!("{:>5}  ", r.seq), None),
                         (format!("{status:>7}"), Some(color)),
                         (
-                            format!(
-                                "  {:>5}  {:<8}  {}",
-                                p.depth.map_or("-".into(), |d| d.to_string()),
-                                p.via,
-                                p.url
-                            ),
+                            if browser {
+                                format!("  {:<7}  {}  ({})", p.method, p.url, p.via)
+                            } else {
+                                format!(
+                                    "  {:>5}  {:<8}  {}",
+                                    p.depth.map_or("-".into(), |d| d.to_string()),
+                                    p.via,
+                                    p.url
+                                )
+                            },
                             None,
                         ),
                     ],
@@ -831,6 +973,41 @@ mod tests {
         assert_eq!(p.url, "https://a.test/search?q=x");
         assert_eq!(p.depth, Some(2));
         assert_eq!(p.via, "form");
+    }
+
+    #[test]
+    fn browser_request_and_crawl_again() {
+        let mut c = CrawlUi {
+            seeds: "https://app.test/".into(),
+            browser: true,
+            max_depth: 4,
+            ..CrawlUi::default()
+        };
+        c.b.form_values = "Email=a@b.test".into();
+        let r = c.browser_request(true);
+        assert_eq!(r.seeds, ["https://app.test/"]);
+        assert_eq!((r.max_states, r.max_depth, r.max_requests), (300, 4, 2000));
+        assert!(r.same_host && r.fill_forms && !r.submit_posts && r.dry_run);
+        assert_eq!(r.form_values[0].name, "email");
+        assert_eq!(r.action_timeout_ms, 15_000);
+        let mut again = CrawlUi::default();
+        again.load(&serde_json::json!({
+            "seeds": ["https://app.test/"], "max_states": 20, "max_depth": 3,
+            "max_actions_per_state": 9, "max_requests": 150, "same_host": true,
+            "fill_forms": false, "submit_posts": true, "form_values": ["email"],
+            "rate_per_s": 2.0, "action_timeout_ms": 9000, "quiet_ms": 300
+        }));
+        assert!(again.browser && !again.forms && again.submit_forms);
+        assert_eq!(
+            (
+                again.b.max_states,
+                again.b.max_actions,
+                again.b.max_requests
+            ),
+            (20, 9, 150)
+        );
+        assert_eq!((again.b.action_timeout_s, again.b.quiet_ms), (9, 300));
+        assert_eq!(again.b.form_values, "email=");
     }
 
     #[test]

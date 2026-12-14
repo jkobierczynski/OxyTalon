@@ -720,6 +720,8 @@ pub enum Reply {
     CrawlJob(Box<pb::Job>),
     /// The pages one crawl fetched (job id, results in order).
     CrawlPages(i64, pb::ListJobResultsReply),
+    /// The browser crawler's do-not-click list (and the built-in one).
+    BrowserCrawlSettings(pb::BrowserCrawlSettings),
     /// A discovery's plan (dry run, state "preview") or the started one.
     DiscoverStarted(Box<pb::Job>),
     /// Content discovery jobs, newest first.
@@ -2289,7 +2291,40 @@ impl Backend {
         });
     }
 
-    /// The crawl jobs among the recent jobs.
+    /// A browser crawl's plan (dry run) or the started one; the reply is
+    /// the crawler's.
+    pub fn start_browser_crawl(&self, req: pb::StartBrowserCrawlRequest) {
+        self.call("StartBrowserCrawl", move |mut c| async move {
+            let j = c.start_browser_crawl(req).await?.into_inner();
+            Ok(Reply::CrawlStarted(Box::new(j)))
+        });
+    }
+
+    pub fn browser_crawl_settings(&self) {
+        self.call("GetBrowserCrawlSettings", |mut c| async move {
+            let r = c
+                .get_browser_crawl_settings(pb::GetBrowserCrawlSettingsRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::BrowserCrawlSettings(r))
+        });
+    }
+
+    /// Replace the do-not-click list (`None`: back to the defaults).
+    pub fn set_browser_crawl_settings(&self, words: Option<Vec<String>>) {
+        self.call("SetBrowserCrawlSettings", move |mut c| async move {
+            let r = c
+                .set_browser_crawl_settings(pb::SetBrowserCrawlSettingsRequest {
+                    reset: words.is_none(),
+                    do_not_click: words.unwrap_or_default(),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::BrowserCrawlSettings(r))
+        });
+    }
+
+    /// The crawl jobs (links and browser) among the recent jobs.
     pub fn list_crawl_jobs(&self) {
         self.call("ListCrawlJobs", |mut c| async move {
             let r = c.list_jobs(pb::ListJobsRequest { limit: 200 }).await?;
@@ -2297,7 +2332,7 @@ impl Backend {
                 .into_inner()
                 .jobs
                 .into_iter()
-                .filter(|j| j.kind == "crawl")
+                .filter(|j| j.kind == "crawl" || j.kind == "browser_crawl")
                 .collect();
             Ok(Reply::CrawlJobs(jobs))
         });

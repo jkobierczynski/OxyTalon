@@ -218,6 +218,14 @@ impl Modules {
         self.tabs().iter().any(|t| t.id == id)
     }
 
+    /// Whether module `id` is on (always, until the daemon has said).
+    pub fn enabled(&self, id: &str) -> bool {
+        match &self.known {
+            None => true,
+            Some(modules) => modules.iter().any(|m| m.id == id && m.enabled),
+        }
+    }
+
     /// Whether an enabled module offers action `id` (always, until the
     /// daemon has said).
     pub fn has_action(&self, id: &str) -> bool {
