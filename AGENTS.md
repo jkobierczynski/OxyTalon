@@ -48,7 +48,7 @@ Linux, macOS and Windows are all supported and all in CI (`check (ubuntu-latest)
 
 - Rust 2024 edition, toolchain pinned in `rust-toolchain.toml`.
 - Errors cross crate boundaries as `oxytalon_model::Error` with an `ErrorCode`; the code maps to the CLI exit code and the gRPC status the same way everywhere.
-- CLI output: JSON envelope when stdout is not a terminal; streams are JSON lines.
+- CLI output: JSON envelope when stdout is not a terminal, naming the project it reached (`project`); streams are JSON lines. A project not named on the command line is reported on stderr; `--expect-engagement` guards against reaching the wrong one.
 - Tests live next to the code (`#[cfg(test)]`); the binary has an end-to-end test in `crates/oxytalon/tests/`. Every safety rule (scope, append-only, audit) needs a test that tries to break it.
 - Short commits, one topic each. Work on a branch and open a pull request into `main`.
 

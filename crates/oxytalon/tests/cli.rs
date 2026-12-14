@@ -594,3 +594,104 @@ fn cli_refuses_a_squatted_pipe() {
         "{v}"
     );
 }
+
+/// Run the CLI in `cwd` without `--project`, with `env` set: returns the exit
+/// code, the envelope and stderr.
+fn oxy_in(cwd: &Path, env: &[(&str, &Path)], args: &[&str]) -> (i32, serde_json::Value, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxytalon"));
+    cmd.current_dir(cwd)
+        .args(args)
+        .env("OXYTALON_LOG", "warn")
+        .env_remove("OXYTALON_PROJECT")
+        .env_remove("OXYTALON_REMOTE")
+        .env_remove("OXYTALON_ENGAGEMENT")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("run oxytalon");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let json = serde_json::from_str(stdout.lines().last().unwrap_or("null"))
+        .unwrap_or_else(|e| panic!("{args:?}: not JSON ({e}): {stdout}"));
+    (
+        out.status.code().unwrap_or(-1),
+        json,
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// A command that finds its project in the current directory or the
+/// environment says which one, and `--expect-engagement` refuses to act on
+/// a project whose daemon has another engagement open (the U-1 mix-up: a
+/// policy change landing on another project than the one under test).
+#[test]
+fn the_project_a_command_reaches_is_never_silent() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    let (code, v) = oxy(
+        &p,
+        &[
+            "engagement",
+            "new",
+            "--name",
+            "lab2",
+            "--allow",
+            "x.example",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    let id = v["data"]["id"].as_i64().unwrap();
+    let label = std::path::absolute(&p).unwrap().display().to_string();
+
+    // Named on the command line: the envelope says which, nothing on stderr.
+    let (code, v) = oxy(&p, &["scope", "show"]);
+    assert_eq!((code, v["project"].as_str()), (0, Some(label.as_str())));
+
+    // From the current directory: the envelope and a notice on stderr.
+    let (code, v, err) = oxy_in(&p, &[], &["scope", "show"]);
+    assert_eq!(
+        (code, v["project"].as_str()),
+        (0, Some(label.as_str())),
+        "{v}"
+    );
+    assert!(
+        err.contains(&label) && err.contains("current directory"),
+        "{err}"
+    );
+
+    // From OXYTALON_PROJECT, run elsewhere.
+    let (code, v, err) = oxy_in(dir.path(), &[("OXYTALON_PROJECT", &p)], &["scope", "show"]);
+    assert_eq!(
+        (code, v["project"].as_str()),
+        (0, Some(label.as_str())),
+        "{v}"
+    );
+    assert!(err.contains("OXYTALON_PROJECT"), "{err}");
+
+    // The engagement guard: by name or id it passes, otherwise it refuses
+    // before the command runs, naming the project and what it has open.
+    for want in ["lab2", &id.to_string()] {
+        let (code, v) = oxy(&p, &["--expect-engagement", want, "scope", "show"]);
+        assert_eq!(code, 0, "{want}: {v}");
+    }
+    let (code, v) = oxy(
+        &p,
+        &["--expect-engagement", "metasploitable2", "agent", "stop"],
+    );
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (1, Some("conflict")),
+        "{v}"
+    );
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(msg.contains(&label) && msg.contains("lab2"), "{msg}");
+    let (_, v) = oxy(&p, &["agent", "policy", "show"]);
+    assert_eq!(
+        v["data"]["stopped"], false,
+        "the refused command did not run: {v}"
+    );
+}

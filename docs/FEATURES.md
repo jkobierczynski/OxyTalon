@@ -1055,7 +1055,14 @@ Every decision is audited: `approval.request` (by the agent, with the bytes' SHA
 
 For CI and containers, `--oneshot` runs the engine inside the CLI process for one command and exits, with the same API and the same checks: `oxytalon --oneshot scope check https://www.acme.test`. Only one engine (daemon or one-shot) can own a project at a time.
 
-Every command prints a JSON envelope when stdout is not a terminal (or with `--json`): `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":"...","message":"..."}}`. Exit codes: `0` success, `1` error, `2` invalid arguments, `3` not found, `4` out of scope, `5` held for approval (`pending_approval`).
+Every command prints a JSON envelope when stdout is not a terminal (or with `--json`): `{"ok":true,"data":...,"project":"..."}` or `{"ok":false,"error":{"code":"...","message":"..."},"project":"..."}`. `project` is the project the command reached (its absolute path, or the `ssh://` URL of a remote one; absent for commands that use none, such as `decode`). Exit codes: `0` success, `1` error, `2` invalid arguments, `3` not found, `4` out of scope, `5` held for approval (`pending_approval`).
+
+**Which project.** `--project` (or `--remote`) names it; without one, `OXYTALON_PROJECT` (or `OXYTALON_REMOTE`), else the current directory. When the project was not named on the command line, the CLI says on stderr which one it reached and where that came from (`oxytalon: using project ... (from the current directory)`), unless a person runs it at a terminal from the current directory. To make sure a command lands on the project under test, give the engagement you expect: `--expect-engagement NAME|ID` (or `OXYTALON_ENGAGEMENT`) refuses to run (`conflict`, exit 1) unless that project's daemon has that engagement open, and names the project and the engagement it has.
+
+```
+export OXYTALON_PROJECT=~/work/oxy-demo2 OXYTALON_ENGAGEMENT=metasploitable2
+oxytalon agent policy set --mode ask        # refused if it would reach another engagement
+```
 
 ## Modules, workflows and extensions
 
