@@ -10,6 +10,11 @@ publish.workspace = true
 [dependencies]
 oxytalon-model.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+oxytalon-cdp.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

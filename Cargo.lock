@@ -3744,8 +3744,11 @@ dependencies = [
 name = "oxytalon-crawl"
 version = "0.5.0"
 dependencies = [
+ "oxytalon-cdp",
  "oxytalon-model",
  "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
