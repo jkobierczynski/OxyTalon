@@ -1097,6 +1097,25 @@ impl Engine {
         ))
     }
 
+    /// Prepare a request the browser crawler's proxy is forwarding: the
+    /// profile's placeholders, jar cookies and injection rules, with no
+    /// macros (they ran when the crawl started).
+    pub(crate) fn session_prepare_proxied(
+        &self,
+        u: &SessionUse,
+        raw: &[u8],
+        host: &str,
+        https: bool,
+    ) -> oxytalon_session::Prepared {
+        let view = u.live.lock().clone();
+        let p = u.compiled.prepare(raw, host, https, &view, now_ms());
+        {
+            let mut st = u.live.lock();
+            st.requests += 1;
+        }
+        p
+    }
+
     /// Learn from one race response (cookies and extraction rules).
     pub(crate) fn session_learn_response(
         &self,

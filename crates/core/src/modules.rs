@@ -355,6 +355,7 @@ use ModuleKind::{Builtin as B, Core as C};
 fn builtin_requires(id: &str) -> &'static [&'static str] {
     match id {
         "attack-surface" => &["discover"],
+        "crawl.browser" => &["crawl"],
         _ => &[],
     }
 }
@@ -581,6 +582,14 @@ const BUILTINS: &[Builtin] = &[
         actions: &[],
     },
     Builtin {
+        id: "crawl.browser",
+        name: "Browser crawler",
+        kind: B,
+        description: "Crawl single-page apps in a headless browser: clicks, forms, client routes and the API calls scripts make (requires Crawler)",
+        views: &[],
+        actions: &[],
+    },
+    Builtin {
         id: "discover",
         name: "Discovery",
         kind: B,
@@ -731,12 +740,13 @@ fn builtin_modules() -> Vec<Box<dyn Module>> {
 
 /// Built-in modules a new project starts with switched off: a person
 /// enables them during setup or later (decided 2026-12-08).
-pub const DEFAULT_OFF: [&str; 5] = [
+pub const DEFAULT_OFF: [&str; 6] = [
     "scanner.active",
     "oast",
     "discover",
     "attack-surface",
     "smuggler",
+    "crawl.browser",
 ];
 
 const SETTING_ENABLED: &str = "modules.enabled";

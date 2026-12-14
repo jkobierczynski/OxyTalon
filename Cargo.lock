@@ -3704,6 +3704,7 @@ dependencies = [
  "http",
  "oxytalon-active",
  "oxytalon-auth",
+ "oxytalon-cdp",
  "oxytalon-checks",
  "oxytalon-compare",
  "oxytalon-crawl",

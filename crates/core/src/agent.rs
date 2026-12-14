@@ -246,6 +246,9 @@ pub enum Action {
     /// Start a crawl. Resolved like other jobs when held: the person
     /// approves the seeds, scope and limits.
     CrawlStart(Box<crate::crawl::CrawlSpec>),
+    /// Start a browser crawl. The budget counts its request cap; the
+    /// approval shows the seeds, the limits and the do-not-click list.
+    BrowserCrawlStart(Box<crate::browser_crawl::BrowserCrawlSpec>),
     /// Start a content discovery. The budget counts its request cap; the
     /// approval shows the URLs, lists, depth, cap and rate.
     DiscoverStart(Box<crate::discover::DiscoverSpec>),
@@ -377,6 +380,7 @@ impl Action {
             | Action::SmuggleScanStart(_)
             | Action::JsMapFetch(_)
             | Action::CrawlStart(_)
+            | Action::BrowserCrawlStart(_)
             | Action::DiscoverStart(_)
             | Action::MineStart(_)
             | Action::SequencerCapture(_)
@@ -409,6 +413,7 @@ impl Action {
             Action::SmuggleScanStart(_) => crate::smuggle::MODULE,
             Action::JsMapFetch(_) => crate::jsminer::MODULE,
             Action::CrawlStart(_) => "crawl",
+            Action::BrowserCrawlStart(_) => crate::browser_crawl::MODULE,
             Action::DiscoverStart(_) => "discover",
             Action::MineStart(_) => "discover",
             Action::SequencerCapture(_) => "sequencer",
@@ -445,6 +450,7 @@ impl Action {
             Action::SmuggleScanStart(_) => "smuggle.start",
             Action::JsMapFetch(_) => "jsmap.fetch.start",
             Action::CrawlStart(_) => "crawl.start",
+            Action::BrowserCrawlStart(_) => "browser_crawl.start",
             Action::DiscoverStart(_) => "discover.start",
             Action::MineStart(_) => "mine.start",
             Action::SequencerCapture(_) => "sequencer.start",
@@ -1026,6 +1032,12 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::BrowserCrawlStart(spec) => {
+                let planned = spec.max_requests();
+                let extra =
+                    snapshot_session(self, &mut spec.session)?.map_or(0, |c| c.extra_requests(1));
+                planned.saturating_add(extra)
+            }
             Action::DiscoverStart(spec) => {
                 let planned = spec.planned_requests() as u64;
                 let extra = snapshot_session(self, &mut spec.session)?
@@ -1202,6 +1214,7 @@ impl Engine {
             Action::OAuthRedirectStart(spec) => spec.session.as_ref(),
             Action::JsMapFetch(spec) => spec.session.as_ref(),
             Action::CrawlStart(spec) => spec.session.as_ref(),
+            Action::BrowserCrawlStart(spec) => spec.session.as_ref(),
             Action::DiscoverStart(spec) => spec.session.as_ref(),
             Action::MineStart(spec) => spec.session.as_ref(),
             Action::SequencerCapture(spec) => spec.session.as_ref(),
@@ -1443,6 +1456,14 @@ impl Engine {
                 target = Some(spec.seeds.first().cloned().unwrap_or_default());
                 (
                     preview.message.unwrap_or_else(|| "crawl".into()),
+                    preview.config,
+                )
+            }
+            Action::BrowserCrawlStart(spec) => {
+                let preview = self.preview_browser_crawl(actor, spec)?;
+                target = Some(spec.seeds.first().cloned().unwrap_or_default());
+                (
+                    preview.message.unwrap_or_else(|| "browser crawl".into()),
                     preview.config,
                 )
             }
@@ -2372,6 +2393,9 @@ impl Engine {
             }
             Action::CrawlStart(spec) => self
                 .start_crawl(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::BrowserCrawlStart(spec) => self
+                .start_browser_crawl(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::DiscoverStart(spec) => self
                 .start_discovery(&a, *spec)
