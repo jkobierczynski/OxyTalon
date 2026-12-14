@@ -253,6 +253,12 @@ pub(crate) struct ActiveShared {
     pub sent: AtomicU64,
     pub refused: AtomicU64,
     pub failed: AtomicU64,
+    /// Failed-probe reasons (normalised) and how many probes hit each, so the
+    /// summary can say *why* probes failed, not only how many.
+    pub failures: Mutex<HashMap<String, u64>>,
+    /// Notes about targets the scan could not probe properly: a baseline that
+    /// failed, was refused, or was a redirect (an unauthenticated scan).
+    pub baseline_notes: Mutex<Vec<String>>,
     pub max_requests: u64,
     pub per_host: u64,
     pub host_counts: Mutex<HashMap<String, u64>>,
@@ -428,6 +434,106 @@ impl ActiveShared {
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst) || self.deadline.is_some_and(|d| Instant::now() >= d)
     }
+
+    /// Count a probe that failed (no response or a send error), grouped by a
+    /// short normalised reason, so the summary can say *why* probes failed.
+    pub fn note_failure(&self, msg: &str) {
+        self.failed.fetch_add(1, Ordering::SeqCst);
+        let reason = failure_reason(msg);
+        *self
+            .failures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(reason)
+            .or_insert(0) += 1;
+    }
+
+    /// Record a note about a target the scan could not probe properly (a
+    /// baseline that failed, was refused, or redirected). At most
+    /// [`MAX_BASELINE_NOTES`] are kept, so one broken host cannot flood them.
+    pub fn note_baseline(&self, note: String) {
+        let mut notes = self
+            .baseline_notes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if notes.len() < MAX_BASELINE_NOTES && !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+}
+
+/// The most baseline notes a scan keeps in its summary.
+pub(crate) const MAX_BASELINE_NOTES: usize = 50;
+
+/// A short "METHOD /path" label for a target, from its request's start line,
+/// for baseline notes. Rendered HTTP/2 heads start with `:method`/`:path`
+/// pseudo-header lines; HTTP/1.x with a request line.
+pub(crate) fn request_label(raw: &[u8]) -> String {
+    let head = &raw[..raw.len().min(4096)];
+    let text = String::from_utf8_lossy(head);
+    if text.starts_with(':') {
+        // HTTP/2 rendered head: pull :method and :path.
+        let mut method = "";
+        let mut path = "";
+        for line in text.lines() {
+            if let Some(v) = line.strip_prefix(":method:") {
+                method = v.trim();
+            } else if let Some(v) = line.strip_prefix(":path:") {
+                path = v.trim();
+            }
+            if line.is_empty() {
+                break;
+            }
+        }
+        format!("{method} {path}").trim().chars().take(80).collect()
+    } else {
+        let line = text.lines().next().unwrap_or("");
+        // "METHOD target HTTP/1.1" → "METHOD target".
+        let label = line.rsplit_once(' ').map(|(l, _)| l).unwrap_or(line);
+        label.trim().chars().take(80).collect()
+    }
+}
+
+/// Reduce a failure message to a short, stable reason for grouping. The
+/// connection-failure tags from `oxytalon_http::failure` (`[closed]`,
+/// `[reset]`, `[tls]`, `[timeout]`, `[invalid]`, `[io]`, `[aborted]`) are the
+/// most useful grouping, so prefer a trailing bracketed tag; otherwise fall
+/// back to a few leading words of the message.
+pub(crate) fn failure_reason(msg: &str) -> String {
+    // A connection-failure tag like "... [reset]".
+    if let Some(open) = msg.rfind('[')
+        && let Some(close) = msg[open..].find(']')
+    {
+        let tag = &msg[open + 1..open + close];
+        if !tag.is_empty() && tag.chars().all(|c| c.is_ascii_lowercase()) {
+            return tag.to_string();
+        }
+    }
+    // Common connect-time prefixes kept whole.
+    let lower = msg.to_ascii_lowercase();
+    for prefix in [
+        "cannot connect",
+        "upstream proxy",
+        "no response",
+        "the request budget",
+        "the per-host",
+        "the scan was stopped",
+    ] {
+        if lower.starts_with(prefix) {
+            return prefix.to_string();
+        }
+    }
+    if lower.starts_with("tls") {
+        return "tls".to_string();
+    }
+    // Otherwise the first few words, bounded, so unlike messages still group.
+    let short: String = msg.split_whitespace().take(4).collect::<Vec<_>>().join(" ");
+    let short = short.trim_end_matches([':', '.', ',']);
+    if short.is_empty() {
+        "other".to_string()
+    } else {
+        short.chars().take(60).collect()
+    }
 }
 
 /// A probe bound to one target, buffering the exchanges it makes so the job can
@@ -489,7 +595,10 @@ impl av::Probe for ActiveProbe {
                     )
                     .await
                     .map(|s| (s.sent, s.links))
-                    .map_err(|e| av::ProbeError::Failed(e.message))?,
+                    .map_err(|e| {
+                        self.shared.note_failure(&e.message);
+                        av::ProbeError::Failed(e.message)
+                    })?,
                 None => oxytalon_replay::send(
                     self.shared.engine.connector(),
                     &self.target,
@@ -498,7 +607,10 @@ impl av::Probe for ActiveProbe {
                 )
                 .await
                 .map(|s| (s, Vec::new()))
-                .map_err(|e| av::ProbeError::Failed(e.message))?,
+                .map_err(|e| {
+                    self.shared.note_failure(&e.message);
+                    av::ProbeError::Failed(e.message)
+                })?,
             };
             if !links.is_empty() {
                 // Macro flows are already recorded; associate them (not tied
@@ -510,13 +622,13 @@ impl av::Probe for ActiveProbe {
                 return Err(av::ProbeError::OutOfScope(r.message.clone()));
             }
             if sent.flow.response.is_none() {
-                self.shared.failed.fetch_add(1, Ordering::SeqCst);
-                return Err(av::ProbeError::Failed(
-                    sent.flow
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "no response".into()),
-                ));
+                let msg = sent
+                    .flow
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "no response".into());
+                self.shared.note_failure(&msg);
+                return Err(av::ProbeError::Failed(msg));
             }
             let mut resp = response_from_flow(&sent.flow, &self.shared.engine.decode_limits());
             let idx = {
@@ -1132,6 +1244,40 @@ mod tests {
             !r.issue.evidence.excerpt.contains("AKIAIOSFODNN7EXAMPLE"),
             "{}",
             r.issue.evidence.excerpt
+        );
+    }
+
+    #[test]
+    fn failure_reasons_group_by_connection_tag_then_prefix() {
+        // A trailing connection-failure tag is the reason.
+        assert_eq!(failure_reason("read from target failed [reset]"), "reset");
+        assert_eq!(
+            failure_reason("target closed the connection [closed]"),
+            "closed"
+        );
+        assert_eq!(failure_reason("handshake failed [tls]"), "tls");
+        // Connect-time prefixes are kept whole.
+        assert_eq!(failure_reason("cannot connect: refused"), "cannot connect");
+        assert_eq!(failure_reason("no response"), "no response");
+        assert_eq!(failure_reason("tls: certificate verify failed"), "tls");
+        // An uppercase bracketed value is not a tag; fall back to words.
+        assert_eq!(
+            failure_reason("weird [ABORT] thing happened now"),
+            "weird [ABORT] thing happened"
+        );
+        // Empty message groups as "other".
+        assert_eq!(failure_reason("   "), "other");
+    }
+
+    #[test]
+    fn request_label_reads_the_start_line() {
+        assert_eq!(
+            request_label(b"POST /dns-lookup.php HTTP/1.1\r\nHost: x\r\n\r\n"),
+            "POST /dns-lookup.php"
+        );
+        assert_eq!(
+            request_label(b":method: GET\r\n:path: /admin\r\n:authority: x\r\n\r\n"),
+            "GET /admin"
         );
     }
 }

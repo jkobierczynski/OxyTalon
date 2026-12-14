@@ -143,6 +143,12 @@ fn app(target: &str) -> (u16, &'static str, String) {
             }
             (200, "text/plain", body)
         }
+        // A login redirect: an unauthenticated request is bounced to /login.
+        "/redirect" => (
+            302,
+            "text/html",
+            "<html><body>redirecting</body></html>".into(),
+        ),
         _ => (404, "text/plain", "not found\n".into()),
     }
 }
@@ -470,6 +476,40 @@ async fn out_of_scope_targets_are_never_contacted() {
     let s = spec_for(format!("http://{other}"), "/vuln/search?q=shoes");
     let done = scan(&engine, s).await;
     assert!(done.refused >= 1, "{done:?}");
+}
+
+#[tokio::test]
+async fn baseline_notes_explain_targets_the_scan_could_not_probe() {
+    let (port, _seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+
+    // A baseline that redirects: the scan hints that it may be unauthenticated.
+    let done = scan(&engine, spec(port, "/vuln/redirect?x=1")).await;
+    assert_eq!(done.state, "done");
+    let summary = done.summary.unwrap();
+    let notes = summary["baseline_notes"].as_array().unwrap();
+    assert!(
+        notes.iter().any(|n| {
+            let s = n.as_str().unwrap_or("");
+            s.contains("redirected (302)") && s.contains("session profile")
+        }),
+        "redirect hint missing: {summary:#}"
+    );
+
+    // An out-of-scope baseline: the note says the target was not probed.
+    let s = spec_for(format!("http://evil.test:{port}"), "/vuln/search?q=x");
+    let done = scan(&engine, s).await;
+    let summary = done.summary.unwrap();
+    let notes = summary["baseline_notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.as_str().unwrap_or("").contains("refused")),
+        "refused note missing: {summary:#}"
+    );
+    // The summary carries a grouped failures list (empty here, but present).
+    assert!(summary["failures"].is_array(), "{summary:#}");
 }
 
 #[tokio::test]

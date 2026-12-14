@@ -2033,6 +2033,8 @@ async fn run_active(
         sent: std::sync::atomic::AtomicU64::new(0),
         refused: std::sync::atomic::AtomicU64::new(0),
         failed: std::sync::atomic::AtomicU64::new(0),
+        failures: Mutex::new(HashMap::new()),
+        baseline_notes: Mutex::new(Vec::new()),
         max_requests: spec.limits.max_requests,
         per_host: spec.limits.per_host,
         host_counts: Mutex::new(HashMap::new()),
@@ -2071,20 +2073,54 @@ async fn run_active(
                 oxytalon_replay::send(engine.connector(), &target, &tgt.request, &shared.opts).await
             }
         };
+        let label = crate::active::request_label(&tgt.request);
         let base = match sent {
             Ok(s) if s.refusal.is_none() && s.flow.response.is_some() => {
-                Some(response_from_flow(&s.flow, &engine.decode_limits()))
+                let resp = response_from_flow(&s.flow, &engine.decode_limits());
+                // A baseline that redirects usually means an unauthenticated
+                // scan (a login redirect), so the attack requests the rules
+                // send will be judged against the login page, not the target.
+                if (300..400).contains(&resp.status) && session.is_none() {
+                    shared.note_baseline(format!(
+                        "{label}: baseline redirected ({}); the scan may be \
+                         unauthenticated — try a session profile (--session-profile)",
+                        resp.status
+                    ));
+                }
+                Some(resp)
             }
             Ok(s) if s.refusal.is_some() => {
                 shared.refused.fetch_add(1, Ordering::SeqCst);
+                shared.note_baseline(format!(
+                    "{label}: baseline refused ({}) — out of scope, so this \
+                     target was not probed",
+                    s.refusal.map(|r| r.message).unwrap_or_default()
+                ));
                 None
             }
             Err(e) if e.code == oxytalon_model::ErrorCode::OutOfScope => {
                 shared.refused.fetch_add(1, Ordering::SeqCst);
+                shared.note_baseline(format!(
+                    "{label}: baseline refused ({}) — out of scope, so this \
+                     target was not probed",
+                    e.message
+                ));
                 None
             }
-            _ => {
-                shared.failed.fetch_add(1, Ordering::SeqCst);
+            Ok(s) => {
+                let msg = s.flow.error.clone().unwrap_or_else(|| "no response".into());
+                shared.note_failure(&msg);
+                shared.note_baseline(format!(
+                    "{label}: baseline failed ({msg}) — this target was not probed"
+                ));
+                None
+            }
+            Err(e) => {
+                shared.note_failure(&e.message);
+                shared.note_baseline(format!(
+                    "{label}: baseline failed ({}) — this target was not probed",
+                    e.message
+                ));
                 None
             }
         };
@@ -2405,10 +2441,26 @@ fn update_active_progress(
         p.sent = done.load(Ordering::SeqCst);
         p.refused = shared.refused.load(Ordering::SeqCst);
         p.errors = shared.failed.load(Ordering::SeqCst);
+        // Why probes failed, grouped by a short reason (highest first).
+        let failures = {
+            let map = shared.failures.lock().unwrap_or_else(|p| p.into_inner());
+            let mut v: Vec<(String, u64)> = map.iter().map(|(k, n)| (k.clone(), *n)).collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            v.into_iter()
+                .map(|(reason, count)| serde_json::json!({ "reason": reason, "count": count }))
+                .collect::<Vec<_>>()
+        };
+        let baseline_notes = shared
+            .baseline_notes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         p.summary = Some(serde_json::json!({
             "requests_sent": shared.sent.load(Ordering::SeqCst),
             "refused": shared.refused.load(Ordering::SeqCst),
             "failed": shared.failed.load(Ordering::SeqCst),
+            "failures": failures,
+            "baseline_notes": baseline_notes,
             "new_findings": new_findings.load(Ordering::SeqCst),
         }));
     }
