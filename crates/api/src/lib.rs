@@ -711,6 +711,15 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn search_flow_bodies(
+        &self,
+        req: Request<pb::SearchFlowBodiesRequest>,
+    ) -> Result<Response<pb::SearchFlowBodiesReply>, Status> {
+        let spec = convert::flow_search_from_pb(req.into_inner()).map_err(to_status)?;
+        let r = blocking(&self.engine, move |e| e.search_flows(&spec)).await?;
+        Ok(Response::new(convert::flow_search_to_pb(r)))
+    }
+
     async fn get_highlight_rules(
         &self,
         _req: Request<pb::GetHighlightRulesRequest>,

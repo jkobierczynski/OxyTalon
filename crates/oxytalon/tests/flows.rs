@@ -462,6 +462,40 @@ fn decoded_views_end_to_end() {
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["flows"].as_array().unwrap().len(), 3, "{v}");
 
+    // grep: matches in the decoded bodies (gzip, and br inside chunked),
+    // with their line and context.
+    let (code, v) = one(&[
+        "flows",
+        "grep",
+        "PASSWORD",
+        "--filter",
+        "host:enc.test",
+        "--part",
+        "response.body",
+        "-b",
+        "4",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["total_hits"], 3, "{v}");
+    let m = &v["data"]["matches"][0];
+    assert_eq!(m["matched"], "password", "{v}");
+    assert_eq!(m["before"], "the ", "{v}");
+    assert_eq!(m["line"], 3, "{v}");
+    let (code, v) = one(&[
+        "flows",
+        "grep",
+        "-E",
+        "hello (\\w+)",
+        "-g",
+        "1",
+        "--id",
+        "3",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["matches"][0]["group"], "gamma", "{v}");
+    let (code, _) = one(&["flows", "grep", "x"]);
+    assert_eq!(code, 2);
+
     // show: raw by default, decoded on request with what was undone.
     let (_, v) = one(&["flows", "show", "3"]);
     assert!(v["data"]["response"]["decoded_body"].is_null(), "{v}");

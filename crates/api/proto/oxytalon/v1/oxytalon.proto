@@ -149,6 +149,12 @@ service OxyTalon {
   // message also carries its body with chunked framing and content codings
   // undone, and what was undone.
   rpc GetFlow(GetFlowRequest) returns (GetFlowReply);
+  // Grep with context: find a literal or regex in the heads and bodies of
+  // stored flows (by id, or the newest flows a query selects) and return
+  // each match with the bytes around it. Bodies are searched decoded unless
+  // `raw`; offsets are in the bytes searched, so GetFlow with `decoded`
+  // and that offset reads on. A read: nothing sent, stored or audited.
+  rpc SearchFlowBodies(SearchFlowBodiesRequest) returns (SearchFlowBodiesReply);
   // Highlight flows with a colour and/or comment on them (the History
   // list shows both; the query language filters on `highlight` and
   // `comment`). Audited.
@@ -2629,6 +2635,74 @@ message GetFlowRequest {
   // Also return each body decoded (`FlowMessage.decoded_body`, sliced the
   // same way) and what was undone (`FlowMessage.decoding`).
   bool decoded = 4;
+}
+message SearchFlowBodiesRequest {
+  // Flows to search, in this order (at most 200).
+  repeated int64 ids = 1;
+  // Or, when `ids` is empty, the newest flows matching this flow query.
+  string filter = 2;
+  // Flows the filter selects. 0 means 20; at most 200.
+  uint32 max_flows = 3;
+  string pattern = 4;
+  // `pattern` is a regex (Rust syntax on bytes, case-sensitive unless it
+  // says `(?i)`, like `~~`); otherwise a literal, case-insensitive for
+  // ASCII letters (like `~`) unless `case_sensitive`.
+  bool regex = 5;
+  bool case_sensitive = 6;
+  // request.head, request.body, response.head, response.body (also
+  // request, response, heads, bodies, all). Empty: all four.
+  repeated string parts = 7;
+  // Search bodies as captured (chunked framing, gzip left in place).
+  bool raw = 8;
+  // Context bytes on each side. 0 means 80 (2048 with context_lines); at
+  // most 8192.
+  uint32 context_bytes = 9;
+  // Widen the context to this many whole lines on each side (at most 50),
+  // within context_bytes.
+  uint32 context_lines = 10;
+  // Matches returned. 0 means 20; at most 500.
+  uint32 max_matches = 11;
+  // Skip this many matches first (the previous reply's next_skip).
+  uint32 skip = 12;
+  // Bytes of each match returned. 0 means 4096; at most 65536.
+  uint32 max_match_bytes = 13;
+  // Also return this capture group of a regex match (0: none).
+  uint32 group = 14;
+}
+message BodyMatch {
+  int64 flow_id = 1;
+  // request.head, request.body, response.head or response.body.
+  string part = 2;
+  // Byte offset and length of the match in the bytes searched.
+  uint64 offset = 3;
+  uint64 length = 4;
+  // 1-based line and byte column.
+  uint64 line = 5;
+  uint64 column = 6;
+  bytes matched = 7;
+  bool matched_truncated = 8;
+  bytes before = 9;
+  bytes after = 10;
+  optional bytes group = 11;
+}
+message FlowBodyHits {
+  int64 flow_id = 1;
+  string method = 2;
+  string url = 3;
+  optional uint32 status = 4;
+  uint64 hits = 5;
+  repeated string notes = 6;
+}
+message SearchFlowBodiesReply {
+  repeated BodyMatch matches = 1;
+  // Matches counted over every flow searched (counting stops at 10000).
+  uint64 total_hits = 2;
+  bool total_capped = 3;
+  // More matches than returned: call again with skip = next_skip.
+  optional uint64 next_skip = 4;
+  repeated FlowBodyHits flows = 5;
+  // The filter selected more flows than max_flows.
+  bool flows_limited = 6;
 }
 message ReindexFlowsRequest {
   // Flows per call. 0 means 500; at most 5000.

@@ -97,6 +97,7 @@ mcp_servers:
 <tr><th colspan="3">Flows &amp; site map</th></tr>
 <tr><td><code>flows_query</code></td><td>read</td><td>List captured flows (request/response pairs), newest first, as compact rows</td></tr>
 <tr><td><code>flow_get</code></td><td>read</td><td>One flow&#x27;s metadata and its raw request and response (heads and bodies, exactly as captured), each cut at max_bytes</td></tr>
+<tr><td><code>flows_grep</code></td><td>read</td><td>Grep with context: find text or a regex in the heads and bodies of stored flows (decoded) and get each match with the bytes around it, its offset, line and column, and optionally a capture group</td></tr>
 <tr><td><code>flow_diff</code></td><td>read</td><td>Line diff of the responses (or with request=true the requests) of two flows: heads and bodies, as hunks of lines prefixed &#x27; &#x27; (same), &#x27;-&#x27; (only in a), &#x27;+&#x27; (only in b)</td></tr>
 <tr><td><code>flows_mark</code></td><td>change</td><td>Highlight flows with a colour and/or put a comment on them, so a person sees them in the History list and flows_query finds them again</td></tr>
 <tr><td><code>sitemap</code></td><td>read</td><td>The captured traffic as a tree: hosts, then path segments, with per node the number of flows, the methods seen, counts per status class (2xx, 3xx, 4xx, 5xx, none) and flows refused by scope</td></tr>
