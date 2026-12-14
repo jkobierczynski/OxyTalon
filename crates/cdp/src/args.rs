@@ -101,6 +101,18 @@ pub struct Launch<'a> {
     pub extra: &'a [OsString],
 }
 
+/// Whether this process runs as root on Linux, where Chromium refuses to
+/// start its sandbox (containers): the browser then needs `--no-sandbox`.
+pub fn running_as_root() -> bool {
+    cfg!(target_os = "linux")
+        && std::fs::read_to_string("/proc/self/status").is_ok_and(|s| {
+            s.lines()
+                .find(|l| l.starts_with("Uid:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                == Some("0")
+        })
+}
+
 /// Check a URL to open: no leading `-` (it would be read as a switch).
 pub fn check_url(url: &str) -> Result<(), Error> {
     if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {

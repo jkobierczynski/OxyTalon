@@ -3639,6 +3639,7 @@ name = "oxytalon-browser"
 version = "0.5.0"
 dependencies = [
  "oxytalon-api",
+ "oxytalon-cdp",
  "oxytalon-model",
  "oxytalon-winsec",
  "serde",
@@ -3646,6 +3647,18 @@ dependencies = [
  "tempfile",
  "tokio",
  "tonic",
+]
+
+[[package]]
+name = "oxytalon-cdp"
+version = "0.5.0"
+dependencies = [
+ "oxytalon-model",
+ "oxytalon-winsec",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

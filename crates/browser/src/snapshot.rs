@@ -257,22 +257,12 @@ pub fn args(profile: &Path, page: &Path, out: &Path, opts: &Options) -> Vec<OsSt
             .iter()
             .map(|(f, _)| OsString::from(f)),
     );
-    if running_as_root() {
+    if crate::args::running_as_root() {
         // Chromium refuses to start its sandbox as root (containers).
         a.push("--no-sandbox".into());
     }
     a.push(file_url(page).into());
     a
-}
-
-fn running_as_root() -> bool {
-    cfg!(target_os = "linux")
-        && std::fs::read_to_string("/proc/self/status").is_ok_and(|s| {
-            s.lines()
-                .find(|l| l.starts_with("Uid:"))
-                .and_then(|l| l.split_whitespace().nth(1))
-                == Some("0")
-        })
 }
 
 /// Render `page` and return the screenshot. Blocking: run it off the UI
