@@ -607,7 +607,11 @@ impl Engine {
             }
             // One target per method + route (query "pages" kept apart), newest
             // first (rows arrive newest first).
-            let key = format!("{} {}", row.method, av::points::route_with_query(&row.target));
+            let key = format!(
+                "{} {}",
+                row.method,
+                av::points::route_with_query(&row.target)
+            );
             if seen.insert(key) {
                 out.push(row.id);
                 if out.len() >= MAX_SUBTREE_TARGETS {
