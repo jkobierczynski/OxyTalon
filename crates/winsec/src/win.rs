@@ -462,8 +462,8 @@ impl Drop for HandleList {
 }
 
 /// An inheritable duplicate of `file`'s handle.
-fn inheritable(file: &File) -> io::Result<OwnedHandle> {
-    let handle = file.as_handle().try_clone_to_owned()?;
+fn inheritable(file: BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
+    let handle = file.try_clone_to_owned()?;
     // SAFETY: `handle` is a valid handle we own; only its inherit flag is
     // changed.
     check(unsafe {
@@ -491,20 +491,52 @@ pub fn spawn_detached(
     stderr: &File,
     creation_flags: u32,
 ) -> io::Result<u32> {
+    let args: Vec<std::ffi::OsString> = args.iter().map(|a| (*a).to_owned()).collect();
+    spawn_with_handles(
+        program,
+        |_| args,
+        [stdin.as_handle(), stdout.as_handle(), stderr.as_handle()],
+        &[],
+        creation_flags,
+    )
+}
+
+/// Like [`spawn_detached`], and the process also inherits each handle of
+/// `extra` (for example the two ends of the DevTools pipe a browser is given
+/// with `--remote-debugging-io-pipes`). The arguments are built by `args`
+/// from the values those handles have in the new process (inherited handles
+/// keep their value), in the order of `extra`. Nothing else is inherited.
+pub fn spawn_with_handles(
+    program: &Path,
+    args: impl FnOnce(&[usize]) -> Vec<std::ffi::OsString>,
+    stdio: [BorrowedHandle<'_>; 3],
+    extra: &[BorrowedHandle<'_>],
+    creation_flags: u32,
+) -> io::Result<u32> {
+    // Distinct duplicates (the same file may be given twice, and a handle
+    // list must not repeat a handle), closed when this function returns.
+    let stdio = [
+        inheritable(stdio[0])?,
+        inheritable(stdio[1])?,
+        inheritable(stdio[2])?,
+    ];
+    let extra: Vec<OwnedHandle> = extra
+        .iter()
+        .map(|h| inheritable(*h))
+        .collect::<Result<_, _>>()?;
+    let values: Vec<usize> = extra.iter().map(|h| h.as_raw_handle() as usize).collect();
+    let args = args(&values);
     let app = wide(program.as_os_str());
     let program_w: Vec<u16> = program.as_os_str().encode_wide().collect();
     let args_w: Vec<Vec<u16>> = args.iter().map(|a| a.encode_wide().collect()).collect();
     let mut command = crate::command_line(&program_w, args_w.iter().map(Vec::as_slice))
         .map_err(|m| io::Error::new(io::ErrorKind::InvalidInput, m))?;
 
-    // Distinct duplicates (the same file may be given twice, and a handle
-    // list must not repeat a handle), closed when this function returns.
-    let stdio = [
-        inheritable(stdin)?,
-        inheritable(stdout)?,
-        inheritable(stderr)?,
-    ];
-    let raw: Box<[HANDLE]> = stdio.iter().map(|h| h.as_raw_handle()).collect();
+    let raw: Box<[HANDLE]> = stdio
+        .iter()
+        .chain(extra.iter())
+        .map(|h| h.as_raw_handle())
+        .collect();
     let list = HandleList::new(raw)?;
 
     let mut si = STARTUPINFOEXW::default();
@@ -520,7 +552,8 @@ pub fn spawn_detached(
     // STARTUPINFOEXW (cb set, EXTENDED_STARTUPINFO_PRESENT passed) whose
     // attribute list and std handles stay valid during the call; null
     // environment and directory mean "inherit"; `pi` is a valid out pointer.
-    // bInheritHandles is TRUE but limited by the handle list to `stdio`.
+    // bInheritHandles is TRUE but limited by the handle list to `stdio` and
+    // `extra`.
     check(unsafe {
         CreateProcessW(
             app.as_ptr(),
@@ -544,6 +577,7 @@ pub fn spawn_detached(
         )
     });
     drop(list);
+    drop(extra);
     Ok(pi.dwProcessId)
 }
 
@@ -675,7 +709,7 @@ mod tests {
         use std::io::Read;
         let (mut reader, writer) = std::io::pipe().unwrap();
         let writer = File::from(OwnedHandle::from(writer));
-        let leaked = inheritable(&writer).unwrap();
+        let leaked = inheritable(writer.as_handle()).unwrap();
         let spawned = spawn();
         drop(leaked);
         drop(writer);

@@ -25,6 +25,7 @@ oxytalon-replay = { path = "crates/replay" }
 oxytalon-desktop = { path = "crates/desktop" }
 oxytalon-mcp = { path = "crates/mcp" }
 oxytalon-browser = { path = "crates/browser" }
+oxytalon-cdp = { path = "crates/cdp" }
 oxytalon-fuzz = { path = "crates/fuzz" }
 oxytalon-scan = { path = "crates/scan" }
 oxytalon-active = { path = "crates/active" }
