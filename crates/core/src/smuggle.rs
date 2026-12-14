@@ -25,8 +25,8 @@ use oxytalon_http::head::Limits as HeadLimits;
 use oxytalon_http::io::{forward_body, read_response_head};
 use oxytalon_http::{Framing, response_framing};
 use oxytalon_model::{
-    CapturedMessage, Dedup, Error, Evidence, Issue, Location as EvLocation, NewFlow, Origin,
-    Scheme, Taxonomy,
+    CapturedMessage, Confidence, Dedup, Error, Evidence, Issue, Location as EvLocation, NewFlow,
+    Origin, Scheme, Taxonomy,
 };
 use oxytalon_replay::Target;
 use oxytalon_smuggle::detect::{Limits as DetectLimits, SmuggleObs, StepObs};
@@ -354,7 +354,8 @@ async fn run_smuggle(
         .then(|| Instant::now() + Duration::from_millis(spec.max_duration_ms));
     let detect_limits = spec.detect_limits();
 
-    let (mut sent, mut refused, mut errors, mut confirmed) = (0u64, 0u64, 0u64, 0u64);
+    let (mut sent, mut refused, mut errors) = (0u64, 0u64, 0u64);
+    let mut tally = Tally::default();
     let mut was_cancelled = false;
     let mut last_send = Instant::now() - min_interval;
     let mut seq = 0u64;
@@ -508,7 +509,15 @@ async fn run_smuggle(
         }
 
         let report = scan.report();
-        confirmed += record_findings(&engine, &live.actor, pt, &report, &flows);
+        record_findings(
+            &engine,
+            &live.actor,
+            pt,
+            &report,
+            &flows,
+            (id, &mut seq),
+            &mut tally,
+        );
     }
 
     {
@@ -522,27 +531,109 @@ async fn run_smuggle(
             "requests_sent": sent,
             "refused": refused,
             "errors": errors,
-            "findings": confirmed,
+            "confirmed": tally.confirmed,
+            "possible": tally.possible,
+            "candidates": tally.candidates,
+            "findings_recorded": tally.recorded,
+            "verdicts": tally.verdicts,
+            "note": tally.note(),
         }));
     }
     t.finish(&live, was_cancelled, None);
 }
 
-/// Turn one endpoint's report into findings; returns how many were recorded.
+/// Most per-technique verdicts listed in the job summary.
+const MAX_VERDICTS: usize = 200;
+
+/// How sure a smuggling result is, from how many verification rounds
+/// reproduced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// Every differential round reproduced it (High).
+    Confirmed,
+    /// Some differential rounds reproduced it (Medium).
+    Possible,
+    /// Only the timing probe was delayed; nothing reproduced (Low).
+    Candidate,
+}
+
+impl Verdict {
+    pub(crate) fn of(f: &Finding) -> Self {
+        match f.confidence {
+            Confidence::High => Self::Confirmed,
+            Confidence::Medium => Self::Possible,
+            Confidence::Low => Self::Candidate,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Possible => "possible",
+            Self::Candidate => "candidate",
+        }
+    }
+}
+
+/// What a scan found, by verdict, for the job summary.
+#[derive(Debug, Default)]
+struct Tally {
+    confirmed: u64,
+    possible: u64,
+    candidates: u64,
+    recorded: u64,
+    verdicts: Vec<serde_json::Value>,
+}
+
+impl Tally {
+    fn add(&mut self, v: Verdict) {
+        match v {
+            Verdict::Confirmed => self.confirmed += 1,
+            Verdict::Possible => self.possible += 1,
+            Verdict::Candidate => self.candidates += 1,
+        }
+    }
+
+    /// One line an operator reads first.
+    fn note(&self) -> String {
+        format!(
+            "{} confirmed (reproduced in every round), {} possible (some rounds), \
+             {} candidates (timing only, not reproduced: confirm by hand before reporting)",
+            self.confirmed, self.possible, self.candidates
+        )
+    }
+}
+
+/// Turn one endpoint's report into findings, counted by verdict, with one
+/// job result per finding (`extra.kind = "finding"`) after the probes, so
+/// the results tell confirmed desyncs from timing-only candidates.
 fn record_findings(
     engine: &Arc<Engine>,
     actor: &Origin,
     pt: &PlanTarget,
     report: &SmuggleReport,
     flows: &HashMap<u64, i64>,
-) -> u64 {
-    let mut n = 0;
+    (job_id, seq): (i64, &mut u64),
+    tally: &mut Tally,
+) {
     for f in &report.findings {
         let flow_id = f
             .evidence_probes
             .iter()
             .find_map(|pid| flows.get(pid).copied());
         let Some(flow_id) = flow_id else { continue };
+        let verdict = Verdict::of(f);
+        tally.add(verdict);
+        let endpoint = format!("{} {}", pt.target.url(), pt.request_target);
+        if tally.verdicts.len() < MAX_VERDICTS {
+            tally.verdicts.push(serde_json::json!({
+                "endpoint": endpoint,
+                "technique": f.technique,
+                "verdict": verdict.as_str(),
+                "signal": f.signal,
+                "rounds": f.verified_rounds,
+            }));
+        }
         let path = pt.request_target.split(['?', '#']).next().unwrap_or("/");
         let path = if path.is_empty() { "/" } else { path };
         let flow = FindingFlow {
@@ -561,17 +652,51 @@ fn record_findings(
             std::slice::from_ref(&payload),
             actor,
         ) {
-            Ok(_) => n += 1,
+            Ok(_) => tally.recorded += 1,
             Err(e) => tracing::warn!("smuggle: could not record a finding: {e}"),
         }
+        *seq += 1;
+        let _ = engine.store().insert_job_result(&JobResult {
+            job_id,
+            seq: *seq,
+            flow_id: Some(flow_id),
+            payloads: vec![Some(format!("{}: {}", verdict.as_str(), f.label))],
+            status: None,
+            length: None,
+            time_ms: None,
+            words: None,
+            lines: None,
+            matches: Vec::new(),
+            anomalies: Vec::new(),
+            error: None,
+            refused: false,
+            extra: Some(serde_json::json!({
+                "kind": "finding",
+                "endpoint": endpoint,
+                "technique": f.technique,
+                "verdict": verdict.as_str(),
+                "confidence": f.confidence,
+                "signal": f.signal,
+                "rounds": f.verified_rounds,
+            })),
+        });
     }
-    n
 }
 
 fn smuggle_issue(f: &Finding, flow_id: i64) -> Issue {
     Issue {
         check_id: format!("smuggle/{}", f.technique),
-        title: format!("HTTP request smuggling ({})", f.label),
+        title: match Verdict::of(f) {
+            Verdict::Confirmed => format!("HTTP request smuggling ({})", f.label),
+            Verdict::Possible => format!(
+                "Possible HTTP request smuggling ({}): partly reproduced",
+                f.label
+            ),
+            Verdict::Candidate => format!(
+                "HTTP request smuggling candidate ({}): timing only, unconfirmed",
+                f.label
+            ),
+        },
         severity: f.severity,
         confidence: f.confidence,
         dedup: Dedup::Path,
