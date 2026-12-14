@@ -181,8 +181,97 @@ fn spec(port: u16) -> BrowserCrawlSpec {
         seeds: vec![format!("http://127.0.0.1:{port}/")],
         quiet_ms: 300,
         rate: 100.0,
+        // The out-of-scope check below is an image.
+        load_assets: true,
         ..Default::default()
     }
+}
+
+/// An app whose script names an API it never calls, with an image.
+async fn js_origin() -> (u16, Seen) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen: Seen = Arc::default();
+    let s = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            let seen = s.clone();
+            tokio::spawn(async move {
+                loop {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let Ok(n) = c.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buf).into_owned();
+                    let target = head.split(' ').nth(1).unwrap_or("/").to_string();
+                    seen.lock().unwrap().push(target.clone());
+                    let path = target.split('?').next().unwrap_or("/");
+                    let (status, ct, body) = match path {
+                        "/" => (
+                            200,
+                            "text/html",
+                            "<!doctype html><html><head><title>App</title>\
+                             <script src=\"/app.js\"></script></head><body>\
+                             <img src=\"/logo.png\" alt=\"\"><h1>Welcome</h1></body></html>",
+                        ),
+                        "/app.js" => (
+                            200,
+                            "application/javascript",
+                            "function archive(year) {\n  return fetch('/api/hidden-report?year=' + year);\n}\n",
+                        ),
+                        p if p.starts_with("/api/") => (200, "application/json", "{}"),
+                        _ => (404, "text/plain", "not here"),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if c.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, seen)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn js_miner_endpoints_seed_the_crawl_and_assets_are_blocked() {
+    if !browser_or_skip() {
+        return;
+    }
+    let (port, seen) = js_origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    let mut sp = spec(port);
+    sp.load_assets = false;
+    sp.js_seeds = true;
+    let job = e.start_browser_crawl(&me(), sp).unwrap();
+    let j = wait_done(&e, job.id).await;
+    let s = j.summary.clone().unwrap();
+    assert_eq!(j.state, "done", "{j:?}");
+    let seen = seen.lock().unwrap().clone();
+    // The script was mined (crawler traffic counts as the browser's) and
+    // the endpoint it only names was visited.
+    assert!(seen.iter().any(|t| t == "/app.js"), "{seen:?}");
+    assert!(
+        seen.iter().any(|t| t.starts_with("/api/hidden-report")),
+        "{seen:?}"
+    );
+    assert!(s["js_seeds"].as_u64().unwrap() >= 1, "{s}");
+    // Images are blocked in the browser by default.
+    assert!(!seen.iter().any(|t| t == "/logo.png"), "{seen:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
