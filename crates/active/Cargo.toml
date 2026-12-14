@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+oxytalon-compare.workspace = true
 oxytalon-model.workspace = true
 flate2.workspace = true
 regex.workspace = true

@@ -30,6 +30,11 @@ use oxytalon_compare::Masker;
 use oxytalon_compare::mask::DYNAMIC_HEADERS;
 use serde::{Deserialize, Serialize};
 
+/// Response headers that only say how the body is framed or the connection
+/// kept: a longer request can flip an answer from `Content-Length` to
+/// chunked without the input meaning anything, so they are never a signal.
+pub const FRAMING_HEADERS: &[&str] = &["transfer-encoding", "connection", "keep-alive"];
+
 /// Word similarity at or above which two bodies count as alike, where
 /// byte-identical bodies cannot be expected.
 pub const SIMILARITY: f64 = 0.9;
@@ -65,7 +70,7 @@ pub struct Limits {
 }
 
 /// Why a name counts as found.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Signal {
     /// Its value came back in the body or a header.
@@ -557,7 +562,9 @@ impl Search {
             .headers
             .iter()
             .map(|(n, _)| n.to_ascii_lowercase())
-            .filter(|n| !DYNAMIC_HEADERS.contains(&n.as_str()))
+            .filter(|n| {
+                !DYNAMIC_HEADERS.contains(&n.as_str()) && !FRAMING_HEADERS.contains(&n.as_str())
+            })
             .collect();
         let mut text =
             String::from_utf8_lossy(&obs.body[..obs.body.len().min(COMPARE_BODY)]).into_owned();

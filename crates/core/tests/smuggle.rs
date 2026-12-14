@@ -490,6 +490,24 @@ async fn wait_done(engine: &Engine, id: i64) -> JobRecord {
     }
 }
 
+/// The `extra` of the job's per-finding result rows.
+fn finding_rows(engine: &Engine, id: i64) -> Vec<serde_json::Value> {
+    engine
+        .job_results(
+            id,
+            oxytalon_store::ResultQuery {
+                limit: 1000,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .results
+        .into_iter()
+        .filter_map(|r| r.extra)
+        .filter(|e| e["kind"] == "finding")
+        .collect()
+}
+
 fn smuggle_findings(engine: &Engine) -> Vec<(String, Confidence)> {
     engine
         .findings(&FindingFilter {
@@ -523,6 +541,19 @@ async fn a_desync_is_confirmed_and_the_safe_twin_is_quiet() {
         got.iter()
             .any(|(c, conf)| c == "smuggle/cl.te" && *conf == Confidence::High),
         "CL.TE must be confirmed (High): {got:?}"
+    );
+
+    // The summary counts results by verdict, and a result row per finding
+    // carries it, so confirmed desyncs read apart from candidates.
+    let summary = done.summary.clone().expect("a summary");
+    assert!(summary["confirmed"].as_u64().unwrap() >= 1, "{summary}");
+    assert!(summary["note"].as_str().unwrap().contains("confirmed"));
+    assert!(summary.get("findings").is_none(), "{summary}");
+    let rows = finding_rows(&engine, j.id);
+    assert!(
+        rows.iter()
+            .any(|e| e["technique"] == "cl.te" && e["verdict"] == "confirmed"),
+        "{rows:?}"
     );
 
     // Every probe is a flow of the module, tagged to the job.
@@ -838,13 +869,36 @@ async fn a_connection_close_during_the_differential_is_not_confirmed() {
     let dir = tempfile::tempdir().unwrap();
     let engine = lab_engine(dir.path(), port);
     let j = engine.start_smuggle(&me(), spec(port)).unwrap();
-    assert_eq!(wait_done(&engine, j.id).await.state, "done");
+    let done = wait_done(&engine, j.id).await;
+    assert_eq!(done.state, "done");
 
     let got = smuggle_findings(&engine);
     assert!(
         !got.iter().any(|(_, conf)| *conf == Confidence::High),
         "a plain connection close must not confirm a desync: {got:?}"
     );
+
+    // What it did raise counts as candidates, not confirmed, and its
+    // finding titles say so.
+    let summary = done.summary.expect("a summary");
+    assert_eq!(summary["confirmed"], 0, "{summary}");
+    let low = got.iter().filter(|(_, c)| *c == Confidence::Low).count() as u64;
+    assert_eq!(summary["candidates"].as_u64().unwrap(), low, "{summary}");
+    for f in engine
+        .findings(&FindingFilter {
+            source: Some(oxytalon_store::SOURCE_SMUGGLE.into()),
+            ..Default::default()
+        })
+        .unwrap()
+    {
+        assert!(
+            f.title.contains("candidate") || f.title.contains("Possible"),
+            "{}",
+            f.title
+        );
+    }
+    let rows = finding_rows(&engine, j.id);
+    assert!(rows.iter().all(|e| e["verdict"] != "confirmed"), "{rows:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

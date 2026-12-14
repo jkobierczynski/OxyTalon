@@ -10,13 +10,19 @@
 //! other 200 that is unlike the host's answer for a missing file is Low (ZAP
 //! raises those only at the LOW threshold, which the engine's threshold filter
 //! reproduces). ZAP's LOW-threshold Info alert for 401/403 is not ported.
+//!
+//! Against catch-all servers (every path answers 200) OxyTalon goes further
+//! than ZAP, with content discovery's not-found comparison: the random-name
+//! answers are not-found fingerprints with the requested name and dynamic
+//! values masked, and Low-confidence hits that are alike to each other in a
+//! group of three or more are dropped as a catch-all.
 
 use std::sync::LazyLock;
 
 use oxytalon_model::{Confidence, Severity};
 use serde::Deserialize;
 
-use super::common::{ComparableResponse, NotFound, base_path, request_for};
+use super::common::{ComparableResponse, NotFound, base_path, lookalikes, request_for};
 use crate::probe::Response;
 use crate::rule::{AlertDef, Cx};
 use crate::util::rand_u64;
@@ -160,9 +166,16 @@ async fn run(cx: &Cx<'_>) {
     let Some(missing_dot) = request(cx, &base, &format!(".zap{}", rand_u64() >> 1)).await else {
         return;
     };
-    let not_found = NotFound::learn(cx).await;
+    let mut not_found = NotFound::learn(cx).await;
+    // The random names are not-found answers in this very directory: with
+    // the name masked, a catch-all that echoes it is recognised.
+    not_found.add(&missing);
+    not_found.add(&missing_dot);
     let missing = ComparableResponse::from_response(&missing, "");
     let missing_dot = ComparableResponse::from_response(&missing_dot, "");
+    // Hits whose content matched no signature, held back until every file
+    // was tried, so a catch-all the not-found answers missed is dropped.
+    let mut unverified: Vec<(&HiddenFile, Response)> = Vec::new();
     for file in FILES.iter() {
         if cx.stopped() {
             return;
@@ -181,18 +194,28 @@ async fn run(cx: &Cx<'_>) {
         if ComparableResponse::from_response(&resp, "").compare_with(reference) >= 0.9 {
             continue;
         }
-        let confidence = if !file.custom && content_matches(file, &resp.body, resp.body_str()) {
-            Confidence::High
+        if !file.custom && content_matches(file, &resp.body, resp.body_str()) {
+            report(cx, file, &resp, Confidence::High);
         } else {
-            Confidence::Low
-        };
-        let f = ALERT
-            .raise(None::<String>, resp.status_line.clone())
-            .payload(file.path.clone())
-            .confidence(confidence)
-            .other_info(other_info(file));
-        cx.report(f, &resp);
+            unverified.push((file, resp));
+        }
     }
+    let responses: Vec<&Response> = unverified.iter().map(|(_, r)| r).collect();
+    let drop = lookalikes(&responses);
+    for (i, (file, resp)) in unverified.iter().enumerate() {
+        if !drop.contains(&i) {
+            report(cx, file, resp, Confidence::Low);
+        }
+    }
+}
+
+fn report(cx: &Cx<'_>, file: &HiddenFile, resp: &Response, confidence: Confidence) {
+    let f = ALERT
+        .raise(None::<String>, resp.status_line.clone())
+        .payload(file.path.clone())
+        .confidence(confidence)
+        .other_info(other_info(file));
+    cx.report(f, resp);
 }
 
 probe_rule!(HiddenFilesRule, "active/hidden-files", "Hidden File Finder", zap: 40035, cwe: 538, wasc: 13,
@@ -251,6 +274,61 @@ mod tests {
         .await;
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].confidence, Confidence::High);
+    }
+
+    #[tokio::test]
+    async fn catch_all_echoing_the_path_is_quiet() {
+        // Every path answers 200 with a page naming it and the time: the
+        // random-name answers look different byte for byte, alike once masked.
+        let f = scan_page(&HiddenFilesRule, "/", |r| {
+            html(
+                200,
+                &format!(
+                    "<html><body><h1>Topic {} does not exist</h1>\
+                     <p>Rendered 2026-12-14T03:46:18Z</p><a href=\"/edit{}\">Create it</a></body></html>",
+                    r.path(),
+                    r.path()
+                ),
+            )
+        })
+        .await;
+        assert!(f.is_empty(), "{f:?}");
+    }
+
+    #[tokio::test]
+    async fn catch_all_missed_by_the_fingerprints_is_dropped_as_lookalikes() {
+        // Random names get a 404, the listed paths a catch-all page with a
+        // varying counter: unverified hits alike to each other are dropped,
+        // a signature match stays.
+        let n = std::sync::atomic::AtomicU64::new(0);
+        let f = scan_page(&HiddenFilesRule, "/", move |r| {
+            let p = r.path();
+            if p == "/.git/config" {
+                text(200, "[core]\n\trepositoryformatversion = 0\n")
+            } else if p.contains("zap") || p.contains("oxytalon-") {
+                not_found()
+            } else {
+                let i = n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                html(200, &format!("<html><body><p>Portal home, visit {i}</p><p>Sign in to continue.</p></body></html>"))
+            }
+        })
+        .await;
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].confidence, Confidence::High);
+    }
+
+    #[tokio::test]
+    async fn one_unverified_hit_is_still_reported() {
+        let f = scan_page(&HiddenFilesRule, "/", |r| {
+            if r.path() == "/.hg" {
+                html(200, "<html><body>repository browser</body></html>")
+            } else {
+                not_found()
+            }
+        })
+        .await;
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].confidence, Confidence::Low);
     }
 
     #[tokio::test]
