@@ -651,15 +651,19 @@ fn the_project_a_command_reaches_is_never_silent() {
     let (code, v) = oxy(&p, &["scope", "show"]);
     assert_eq!((code, v["project"].as_str()), (0, Some(label.as_str())));
 
-    // From the current directory: the envelope and a notice on stderr.
+    // From the current directory: the envelope and a notice on stderr. The
+    // directory is named as the system reports it (macOS: /tmp is
+    // /private/tmp), so compare the paths it resolves to.
     let (code, v, err) = oxy_in(&p, &[], &["scope", "show"]);
+    assert_eq!(code, 0, "{v}");
+    let named = v["project"].as_str().unwrap();
     assert_eq!(
-        (code, v["project"].as_str()),
-        (0, Some(label.as_str())),
+        std::fs::canonicalize(named).unwrap(),
+        std::fs::canonicalize(&p).unwrap(),
         "{v}"
     );
     assert!(
-        err.contains(&label) && err.contains("current directory"),
+        err.contains(named) && err.contains("current directory"),
         "{err}"
     );
 
