@@ -100,6 +100,16 @@ struct Cli {
         value_parser = ["auto", "stdio-forward", "bridge"]
     )]
     ssh_mode: String,
+    /// Refuse to run unless the project's daemon has this engagement open
+    /// (its name or id): a guard against a command reaching another
+    /// project than the one under test.
+    #[arg(
+        long,
+        global = true,
+        env = "OXYTALON_ENGAGEMENT",
+        value_name = "NAME|ID"
+    )]
+    expect_engagement: Option<String>,
     /// Print the JSON envelope even on a terminal.
     #[arg(long, global = true)]
     json: bool,
@@ -324,9 +334,11 @@ enum Command {
     /// Values the Highlighter's rules found (emails, keys, tokens, paths...),
     /// grouped by value with the flows and hosts they came from.
     Extracts(highlight::ExtractsArgs),
-    /// Out-of-band callbacks (OAST) for blind checks: configure the
+    /// Out-of-band callbacks (OAST) for blind checks: `configure` the
     /// provider (off by default; interactsh or a self-hosted listener),
-    /// status with a sample callback URL, and a live test.
+    /// `status` with a sample callback URL, a live `test`, and the
+    /// Collaborator: `new` mints a payload, `payloads` (or `list`) lists
+    /// them, `show` one, `interactions` the callbacks received.
     #[command(subcommand)]
     Oast(oast::OastCmd),
     /// The Organizer: save flows, findings and job results as items;
@@ -1160,12 +1172,19 @@ impl ScopeArgs {
 
 struct Output {
     json: bool,
+    /// The project the command is for, as the envelope names it (`None`
+    /// for commands that use no project).
+    project: Option<String>,
 }
 
 impl Output {
     fn ok<T: Serialize>(&self, data: &T, human: impl FnOnce() -> String) {
         if self.json {
-            println!("{}", serde_json::json!({ "ok": true, "data": data }));
+            let mut v = serde_json::json!({ "ok": true, "data": data });
+            if let Some(p) = &self.project {
+                v["project"] = p.as_str().into();
+            }
+            println!("{v}");
         } else {
             let text = human();
             if !text.is_empty() {
@@ -1176,19 +1195,42 @@ impl Output {
 
     fn err(&self, e: &Error) {
         if self.json {
-            println!(
-                "{}",
-                serde_json::json!({ "ok": false, "error": { "code": e.code, "message": e.message } })
-            );
+            let mut v = serde_json::json!({ "ok": false, "error": { "code": e.code, "message": e.message } });
+            if let Some(p) = &self.project {
+                v["project"] = p.as_str().into();
+            }
+            println!("{v}");
         } else {
             eprintln!("error: {}", e.message);
         }
     }
 }
 
+/// Where the command's project came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectFrom {
+    /// `--project` or `--remote` on the command line.
+    CommandLine,
+    /// `OXYTALON_PROJECT` or `OXYTALON_REMOTE`.
+    Env(&'static str),
+    /// Neither: the current directory.
+    CurrentDir,
+}
+
+impl ProjectFrom {
+    fn of(source: Option<clap::parser::ValueSource>, env: &'static str) -> ProjectFrom {
+        use clap::parser::ValueSource;
+        match source {
+            Some(ValueSource::CommandLine) => ProjectFrom::CommandLine,
+            Some(ValueSource::EnvVariable) => ProjectFrom::Env(env),
+            _ => ProjectFrom::CurrentDir,
+        }
+    }
+}
+
 /// Parse the command line. `--project` and `--remote` exclude each other;
 /// one given on the command line wins over the other's environment variable.
-fn parse_cli() -> Result<Cli, clap::Error> {
+fn parse_cli() -> Result<(Cli, ProjectFrom), clap::Error> {
     use clap::parser::ValueSource;
     use clap::{CommandFactory, FromArgMatches};
 
@@ -1220,7 +1262,60 @@ fn parse_cli() -> Result<Cli, clap::Error> {
             cli.project = PathBuf::from(".");
         }
     }
-    Ok(cli)
+    let from = if cli.remote.is_some() {
+        ProjectFrom::of(m.value_source("remote"), "OXYTALON_REMOTE")
+    } else {
+        ProjectFrom::of(m.value_source("project"), "OXYTALON_PROJECT")
+    };
+    Ok((cli, from))
+}
+
+/// The project as replies name it: the ssh URL of a remote project, else
+/// the absolute path of the local one.
+fn project_label(cli: &Cli) -> String {
+    match &cli.remote {
+        Some(url) => url.to_string(),
+        None => std::path::absolute(&cli.project)
+            .unwrap_or_else(|_| cli.project.clone())
+            .display()
+            .to_string(),
+    }
+}
+
+/// Whether the command uses a project at all (the codecs and local
+/// analyses do not).
+fn uses_project(cmd: &Command) -> bool {
+    !match cmd {
+        Command::Decode(_) | Command::Encode(_) => true,
+        Command::Sequencer(c) => c.is_local(),
+        Command::Compare(c) => c.is_local(),
+        _ => false,
+    }
+}
+
+/// The line that says which project a command reaches when none was named
+/// on the command line, or `None` when it is not needed: the command names
+/// its project itself (`status`, `init`), runs the daemon, or a person at a
+/// terminal ran it from the project they are in.
+fn project_notice(cli: &Cli, from: ProjectFrom, interactive: bool) -> Option<String> {
+    let source = match from {
+        ProjectFrom::CommandLine => return None,
+        ProjectFrom::CurrentDir if interactive => return None,
+        ProjectFrom::CurrentDir => "the current directory".to_string(),
+        ProjectFrom::Env(var) => var.to_string(),
+    };
+    if !uses_project(&cli.command)
+        || matches!(
+            cli.command,
+            Command::Status | Command::Init(_) | Command::Daemon | Command::Bridge
+        )
+    {
+        return None;
+    }
+    Some(format!(
+        "oxytalon: using project {} (from {source}); pass --project to name it",
+        project_label(cli)
+    ))
 }
 
 /// Stack for the thread that parses the command line and runs the command.
@@ -1237,8 +1332,8 @@ fn main() -> ExitCode {
 }
 
 fn cli_main() -> ExitCode {
-    let cli = match parse_cli() {
-        Ok(cli) => cli,
+    let (cli, from) = match parse_cli() {
+        Ok(parsed) => parsed,
         Err(e) => {
             use clap::error::ErrorKind;
             let json = !std::io::stdout().is_terminal() || std::env::args().any(|a| a == "--json");
@@ -1249,7 +1344,11 @@ fn cli_main() -> ExitCode {
                     .next()
                     .unwrap_or("")
                     .trim_start_matches("error: ");
-                Output { json }.err(&Error::invalid(msg));
+                Output {
+                    json,
+                    project: None,
+                }
+                .err(&Error::invalid(msg));
                 return ExitCode::from(ErrorCode::InvalidArgument.exit_code() as u8);
             }
             e.exit();
@@ -1277,7 +1376,12 @@ fn cli_main() -> ExitCode {
         );
     let out = Output {
         json: (cli.json || !std::io::stdout().is_terminal()) && !raw,
+        project: uses_project(&cli.command).then(|| project_label(&cli)),
     };
+    let interactive = std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
+    if let Some(notice) = project_notice(&cli, from, interactive) {
+        eprintln!("{notice}");
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("OXYTALON_LOG")
@@ -1393,10 +1497,18 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
     let project = cli.project.clone();
     let start = !cli.no_start;
     let remote = remote_of(&cli)?;
-    let client = async || match (oneshot, &remote) {
-        (Some(c), _) => Ok(c),
-        (None, Some(r)) => remote_client(r, start).await,
-        (None, None) => client(&project, start).await,
+    let expect = cli.expect_engagement.clone();
+    let label = project_label(&cli);
+    let client = async || {
+        let mut c = match (oneshot, &remote) {
+            (Some(c), _) => c,
+            (None, Some(r)) => remote_client(r, start).await?,
+            (None, None) => client(&project, start).await?,
+        };
+        if let Some(want) = &expect {
+            expect_engagement(&mut c, want, &label).await?;
+        }
+        Ok::<_, Error>(c)
     };
     if let Some(r) = &remote {
         match &cli.command {
@@ -3890,6 +4002,38 @@ async fn remote_client(r: &oxytalon_api::remote::Remote, start: bool) -> Result<
 }
 
 /// Connect to the project's daemon, starting one in the background if needed.
+/// Refuse unless the daemon has the engagement `want` (a name or an id)
+/// open, naming the project (as the envelope does) and the engagement it
+/// does have.
+async fn expect_engagement(c: &mut Client, want: &str, project: &str) -> Result<(), Error> {
+    let s = c
+        .status(pb::StatusRequest {})
+        .await
+        .map_err(st)?
+        .into_inner();
+    let open = s.engagement.as_ref();
+    if open.is_some_and(|e| engagement_is(e, want)) {
+        return Ok(());
+    }
+    let has = match open {
+        Some(e) => format!("engagement {} \"{}\"", e.id, e.name),
+        None => "no engagement".into(),
+    };
+    Err(Error::new(
+        ErrorCode::Conflict,
+        format!(
+            "project {project} has {has} open, not {want:?} (--expect-engagement / \
+             OXYTALON_ENGAGEMENT): is this the project you meant? Name it with --project",
+        ),
+    ))
+}
+
+/// Whether an engagement is the one named by `want`: its id or its exact name.
+fn engagement_is(e: &pb::Engagement, want: &str) -> bool {
+    let want = want.trim();
+    e.name == want || want.parse::<i64>().is_ok_and(|id| id == e.id)
+}
+
 async fn client(project: &Path, start: bool) -> Result<Client, Error> {
     match oxytalon_api::connect(project).await {
         Ok(c) => return Ok(c),

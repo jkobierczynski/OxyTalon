@@ -240,6 +240,9 @@ fn oast_cli_end_to_end() {
     // This one and `oast test`'s probe (stored and watched too).
     assert_eq!(ids.len(), 2, "{v}");
     assert_eq!(ids[0], id);
+    // `oast list` is the same listing.
+    let (code, listed, _) = oxy(&p, &["oast", "list", "--hit"]);
+    assert_eq!((code, &listed["data"]), (0, &v["data"]), "{listed}");
     let (code, v, _) = oxy(&p, &["oast", "show", &id]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["payload"]["interactions"], 1);
