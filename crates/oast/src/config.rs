@@ -103,7 +103,10 @@ impl Config {
             Provider::Interactsh => {
                 if self_hosted_set {
                     return Err(Error::invalid(
-                        "public URL, listen, wildcard and allow-remote are self-hosted settings",
+                        "public URL, listen, wildcard and allow-remote (--public-url, --listen, \
+                         --wildcard, --allow-remote) are self-hosted settings; interactsh takes \
+                         --server HOST (repeatable, default the public servers) and --token, \
+                         or use --provider self-hosted",
                     ));
                 }
                 if self.servers.len() > 16 {
@@ -116,7 +119,11 @@ impl Config {
             }
             Provider::SelfHosted => {
                 if !self.servers.is_empty() {
-                    return Err(Error::invalid("servers are interactsh settings"));
+                    return Err(Error::invalid(
+                        "servers (--server) are interactsh settings; self-hosted takes \
+                         --public-url URL and --listen IP:PORT (with --wildcard and \
+                         --allow-remote as needed), or use --provider interactsh",
+                    ));
                 }
                 let url = self.public_url.as_deref().ok_or_else(|| {
                     Error::invalid(
@@ -331,7 +338,24 @@ mod tests {
             listen: Some("127.0.0.1:1".into()),
             ..i
         };
-        assert!(mixed.validate().is_err());
+        // A mixed-up configuration names the flags the chosen provider takes.
+        let msg = mixed.validate().unwrap_err().message;
+        assert!(
+            msg.contains("--listen") && msg.contains("--server HOST"),
+            "{msg}"
+        );
+        let servers_on_self_hosted = Config {
+            provider: Provider::SelfHosted,
+            servers: vec!["oast.example.com".into()],
+            ..Config::default()
+        };
+        let msg = servers_on_self_hosted.validate().unwrap_err().message;
+        assert!(
+            msg.contains("--server")
+                && msg.contains("--public-url URL")
+                && msg.contains("--listen IP:PORT"),
+            "{msg}"
+        );
 
         let mut sh = Config {
             provider: Provider::SelfHosted,
