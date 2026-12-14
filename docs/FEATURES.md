@@ -710,7 +710,7 @@ OAST is also a tool of its own, not only something the scanner uses. Mint a payl
 oxytalon oast new --label "blind XSS: support form" --flow 812      # url, dns name and (interactsh) e-mail address
 oxytalon oast interactions --follow                                  # callbacks as they arrive: kind, caller, delay, payload, job, rule
 oxytalon oast interactions --job 14 --full                           # one scan's callbacks with the raw DNS question, HTTP request or SMTP conversation
-oxytalon oast payloads --hit                                         # payloads that got a callback (minted by hand and by active scans)
+oxytalon oast payloads --hit                                         # payloads that got a callback (minted by hand and by active scans); `oast list` is the same
 oxytalon oast show ID                                                # one payload: its forms, associations and every callback in full
 ```
 

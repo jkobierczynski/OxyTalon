@@ -334,9 +334,11 @@ enum Command {
     /// Values the Highlighter's rules found (emails, keys, tokens, paths...),
     /// grouped by value with the flows and hosts they came from.
     Extracts(highlight::ExtractsArgs),
-    /// Out-of-band callbacks (OAST) for blind checks: configure the
+    /// Out-of-band callbacks (OAST) for blind checks: `configure` the
     /// provider (off by default; interactsh or a self-hosted listener),
-    /// status with a sample callback URL, and a live test.
+    /// `status` with a sample callback URL, a live `test`, and the
+    /// Collaborator: `new` mints a payload, `payloads` (or `list`) lists
+    /// them, `show` one, `interactions` the callbacks received.
     #[command(subcommand)]
     Oast(oast::OastCmd),
     /// The Organizer: save flows, findings and job results as items;

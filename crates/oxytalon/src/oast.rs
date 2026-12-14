@@ -85,7 +85,8 @@ pub(crate) enum OastCmd {
         finding: Option<i64>,
     },
     /// Collaborator payloads, newest first: minted by hand and by active
-    /// scans, with their callback counts.
+    /// scans, with their callback counts (also `oast list`).
+    #[command(visible_alias = "list")]
     Payloads {
         #[arg(long, value_name = "ID")]
         job: Option<i64>,
