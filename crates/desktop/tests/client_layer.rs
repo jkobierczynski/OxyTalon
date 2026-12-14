@@ -2425,3 +2425,72 @@ fn the_render_tab_draws_pages_through_the_client_layer() {
         .into_inner();
     assert!(status.running, "the proxy was started for the resources");
 }
+
+#[test]
+fn browser_crawler_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    // The browser crawler is off by default; enable every module.
+    let project = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let settings = |h: &mut Harness| {
+        h.wait("settings", |_, m| match m {
+            Msg::Reply(Reply::BrowserCrawlSettings(s)) => Some(s.clone()),
+            Msg::Error { op, err } if op.contains("BrowserCrawl") => {
+                panic!("{op}: {}", err.message)
+            }
+            _ => None,
+        })
+    };
+
+    // The do-not-click list: the defaults, a change, back to the defaults.
+    h.backend.browser_crawl_settings();
+    let s = settings(&mut h);
+    assert!(s.do_not_click.iter().any(|w| w == "logout"), "{s:?}");
+    h.backend
+        .set_browser_crawl_settings(Some(vec!["archive".into(), "logout".into()]));
+    let s = settings(&mut h);
+    assert_eq!(s.do_not_click, ["archive", "logout"]);
+    h.backend.set_browser_crawl_settings(None);
+    let s = settings(&mut h);
+    assert_eq!(s.do_not_click.len(), s.default_do_not_click.len());
+
+    // A preview: state "preview", id 0, no browser started.
+    h.backend.start_browser_crawl(pb::StartBrowserCrawlRequest {
+        seeds: vec!["http://127.0.0.1:9/app/".into()],
+        same_host: true,
+        fill_forms: true,
+        dry_run: true,
+        ..Default::default()
+    });
+    let job = h
+        .wait("preview", |_, m| match m {
+            Msg::Reply(Reply::CrawlStarted(j)) => Some(Ok((**j).clone())),
+            Msg::Error { op, err } if op.contains("BrowserCrawl") => {
+                Some(Err(format!("{op}: {}", err.message)))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(job.state, "preview", "{job:?}");
+    assert_eq!(job.id, 0, "{job:?}");
+    assert_eq!(job.kind, "browser_crawl", "{job:?}");
+}

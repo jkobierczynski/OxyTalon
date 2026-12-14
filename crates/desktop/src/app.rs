@@ -25,6 +25,7 @@ mod auth;
 mod collaborator;
 mod compare;
 mod crawl;
+mod crawl_browser;
 pub mod decoder;
 mod discover;
 mod ext_cells;
@@ -1302,7 +1303,8 @@ impl App {
             r @ (Reply::CrawlStarted(_)
             | Reply::CrawlJobs(_)
             | Reply::CrawlJob(_)
-            | Reply::CrawlPages(..)) => self.crawl_reply(r),
+            | Reply::CrawlPages(..)
+            | Reply::BrowserCrawlSettings(_)) => self.crawl_reply(r),
             r @ (Reply::DiscoverStarted(_)
             | Reply::DiscoverJobs(_)
             | Reply::DiscoverJob(_)
