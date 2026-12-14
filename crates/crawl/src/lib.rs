@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::Serialize;
 
-pub use html::{Form, Page};
+pub use html::{Form, Page, scan};
 pub use robots::Robots;
 pub use url::Url;
 
