@@ -29,6 +29,7 @@
 
 mod endpoints;
 mod forms;
+mod js_seeds;
 mod safety;
 mod snapshot;
 
@@ -38,6 +39,7 @@ use serde::Serialize;
 
 pub use endpoints::{Endpoint, Endpoints, Kind, route_of};
 pub use forms::{FormValue, Unfillable, fills, text_value};
+pub use js_seeds::{JsEndpoint, seed_urls};
 pub use safety::{DEFAULT_WORDS, DoNotClick};
 pub use snapshot::{Action, Element, ElementKind, Field, Fill, FillValue, FormInfo, Snapshot};
 
@@ -279,6 +281,23 @@ impl Spa {
             }
             None => Next::Done,
         }
+    }
+
+    /// Queue `url` as one more seed (from JS Miner, say): a navigation at
+    /// depth 0, unless its route was queued already or it leaves the crawl's
+    /// hosts. Whether it was queued.
+    pub fn add_seed(&mut self, url: &str) -> bool {
+        if self.stopped.is_some() {
+            return false;
+        }
+        let Some(u) = Url::parse(url) else {
+            return false;
+        };
+        if self.opts.same_host && !self.hosts.contains(&u.host) {
+            self.off_host += 1;
+            return false;
+        }
+        self.queue_navigation(url, None, 0)
     }
 
     /// Stop handing out tasks (cancel, budget, time limit).

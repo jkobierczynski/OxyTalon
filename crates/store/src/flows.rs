@@ -782,6 +782,15 @@ impl FlowReader {
         }
     }
 
+    /// The component that sent a flow (`crawler`, `active`, ...), if tagged.
+    pub fn flow_component(&self, id: i64) -> Result<Option<String>, Error> {
+        self.conn
+            .query_row("SELECT component FROM flows WHERE id = ?1", [id], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .map_err(db_err)
+    }
+
     pub fn flow(&self, id: i64) -> Result<FlowRecord, Error> {
         self.conn
             .query_row(

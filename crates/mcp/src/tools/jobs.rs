@@ -343,6 +343,8 @@ pub(super) fn tools() -> Vec<Tool> {
                         "quiet_ms": { "type": "integer", "minimum": 1, "description": "Quiet network after an action before reading the page (default 500)." },
                         "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
                         "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "js_seeds": { "type": "boolean", "description": "When the crawl runs out of actions, also visit the GET endpoints JS Miner found in the scripts it captured (default false; needs the jsminer module)." },
+                        "load_assets": { "type": "boolean", "description": "Let images, fonts and media load (default false: blocked to spare the request budget)." },
                         "dry_run": { "type": "boolean", "description": "Describe it (seeds, limits, the browser found); send nothing." }
                     }),
                     wait.clone(),
@@ -1498,6 +1500,8 @@ async fn browser_crawl_start(ctx: &Ctx, a: &Args<'_>) -> R {
         },
         session_profile: a.str("session_profile")?,
         dry_run,
+        js_seeds: a.flag("js_seeds")?,
+        load_assets: a.flag("load_assets")?,
     };
     let r = ctx.client().start_browser_crawl(ctx.req(req)).await;
     if dry_run {

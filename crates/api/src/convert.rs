@@ -1784,6 +1784,8 @@ pub fn browser_crawl_spec_from_pb(
         quiet_ms: or(r.quiet_ms, d.quiet_ms),
         max_duration_ms: r.max_duration_ms,
         session: session_sel(r.session_profile),
+        js_seeds: r.js_seeds,
+        load_assets: r.load_assets,
     }
 }
 

@@ -810,7 +810,23 @@ impl Engine {
         &self,
         flow: oxytalon_model::NewFlow,
     ) -> Result<oxytalon_model::FlowId, Error> {
+        self.record_flow_from(flow, None)
+    }
+
+    /// [`record_flow`](Self::record_flow) with the flow tagged with its
+    /// source before the passive scanner sees it (so the scanner can tell
+    /// the browser crawler's traffic from the tools' own probes).
+    pub fn record_flow_from(
+        &self,
+        flow: oxytalon_model::NewFlow,
+        source: Option<&oxytalon_store::FlowSource>,
+    ) -> Result<oxytalon_model::FlowId, Error> {
         let id = self.store().insert_flow(&flow)?;
+        if let Some(source) = source
+            && let Err(e) = self.store().tag_flow(id.0, source)
+        {
+            tracing::warn!(flow = id.0, error = %e.message, "flow not tagged");
+        }
         self.after_hooks(Some(id.0), &flow);
         self.track_session_cookies(&flow);
         // After storage, off this thread: never slows the producer.

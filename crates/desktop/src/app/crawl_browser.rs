@@ -35,6 +35,10 @@ pub(super) struct BrowserForm {
     pub(super) form_values: String,
     pub(super) action_timeout_s: u64,
     pub(super) quiet_ms: u64,
+    /// When out of actions, visit the GET endpoints JS Miner found.
+    pub(super) js_seeds: bool,
+    /// Let images, fonts and media load.
+    pub(super) load_assets: bool,
     /// The do-not-click list as the daemon has it, once read.
     pub(super) settings: Option<pb::BrowserCrawlSettings>,
     /// The list being edited (one word or phrase per line).
@@ -53,6 +57,8 @@ impl Default for BrowserForm {
             form_values: String::new(),
             action_timeout_s: 15,
             quiet_ms: 500,
+            js_seeds: false,
+            load_assets: false,
             settings: None,
             dnc_text: String::new(),
             dnc_asked: false,
@@ -231,6 +237,13 @@ impl App {
                 );
                 ui.end_row();
             });
+        ui.checkbox(&mut b.js_seeds, "Also visit endpoints JS Miner found")
+            .on_hover_text(
+                "When the crawl runs out of actions, visit the GET endpoints JS Miner found in \
+                 the scripts this crawl captured (needs the JS Miner module)",
+            );
+        ui.checkbox(&mut b.load_assets, "Load images, fonts and media")
+            .on_hover_text("Off: they are blocked in the browser, sparing the request budget");
         ui.label("Form values, name=value per line").on_hover_text(
             "Used for fields whose name or id contains the name, before the built-in guesses. \
              Only the names are audited.",

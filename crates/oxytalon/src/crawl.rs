@@ -124,6 +124,13 @@ pub(crate) struct BrowserArgs {
     /// Crawl logged in with this session profile.
     #[arg(long = "session-profile", visible_alias = "profile")]
     session_profile: Option<String>,
+    /// When out of actions, also visit the GET endpoints JS Miner found in
+    /// the captured scripts (needs the jsminer module).
+    #[arg(long)]
+    js_seeds: bool,
+    /// Let images, fonts and media load (blocked by default).
+    #[arg(long)]
+    load_assets: bool,
 }
 
 impl BrowserArgs {
@@ -158,6 +165,8 @@ impl BrowserArgs {
             max_duration_ms: self.max_duration,
             session_profile: self.session_profile.clone(),
             dry_run,
+            js_seeds: self.js_seeds,
+            load_assets: self.load_assets,
         })
     }
 }

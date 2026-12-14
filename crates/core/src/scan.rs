@@ -360,11 +360,16 @@ impl Engine {
             response: Message::new(&resp.head, &resp_decoded.body),
             cache: Default::default(),
         };
+        // Browser traffic: the person's browser through the proxy, or the
+        // browser crawler's headless browser (its own listener). Never the
+        // tools' own probes.
+        let browser = flow.origin == Origin::Proxy
+            || reader.flow_component(id)?.as_deref() == Some(crate::browser_crawl::COMPONENT);
         // Param Miner learns names from what the browser sent and got back,
         // never from the tools' own probes. Harvesting feeds Discovery too,
         // so it runs while that module is on; the auto-mine queue is the
         // Attack surface module's (which requires Discovery).
-        if flow.origin == Origin::Proxy && self.module_enabled("discover") {
+        if browser && self.module_enabled("discover") {
             self.harvest_words(
                 &flow.host,
                 &flow.request.head,
@@ -388,7 +393,7 @@ impl Engine {
         // JS Miner analyses the scripts, inline scripts and source maps the
         // browser fetched (never the tools' own probes).
         let mut js = crate::jsminer::Mined::default();
-        if flow.origin == Origin::Proxy && self.module_enabled(crate::jsminer::MODULE) {
+        if browser && self.module_enabled(crate::jsminer::MODULE) {
             js = self.mine_js(&crate::jsminer::JsFlow {
                 id,
                 scheme: flow.scheme,

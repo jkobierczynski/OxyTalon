@@ -46,6 +46,8 @@ use crate::session::{SessionSel, SessionUse};
 
 /// The module that owns browser crawls.
 pub const MODULE: &str = "crawl.browser";
+/// The component the crawl's flows are tagged with.
+pub const COMPONENT: &str = "crawler";
 /// The project's do-not-click list.
 pub const SETTING_DO_NOT_CLICK: &str = "crawl.browser.do_not_click";
 /// Upper bound on a crawl's request budget.
@@ -89,6 +91,13 @@ pub struct BrowserCrawlSpec {
     pub max_duration_ms: u64,
     /// Crawl logged in with this session profile.
     pub session: Option<SessionSel>,
+    /// When the crawl runs out of actions, visit the routes and endpoints
+    /// JS Miner found in the crawl's scripts (plain GET targets on its own
+    /// hosts) as extra seeds. Needs the `jsminer` module.
+    pub js_seeds: bool,
+    /// Load images, fonts and media. Off by default: they cost requests
+    /// and rarely lead anywhere.
+    pub load_assets: bool,
 }
 
 impl Default for BrowserCrawlSpec {
@@ -110,6 +119,8 @@ impl Default for BrowserCrawlSpec {
             quiet_ms: 500,
             max_duration_ms: 0,
             session: None,
+            js_seeds: false,
+            load_assets: false,
         }
     }
 }
@@ -207,6 +218,8 @@ impl BrowserCrawlSpec {
             "quiet_ms": self.quiet_ms,
             "max_duration_ms": self.max_duration_ms,
             "session": self.session.as_ref().map(|s| &s.profile),
+            "js_seeds": self.js_seeds,
+            "load_assets": self.load_assets,
             "do_not_click": do_not_click.words.len(),
         })
     }
@@ -253,10 +266,13 @@ impl Engine {
     ) -> Result<JobRecord, Error> {
         self.require_module(MODULE)?;
         let seeds = spec.validate()?;
+        if spec.js_seeds {
+            self.require_module(crate::jsminer::MODULE)?;
+        }
         let dnc = self.browser_crawl_do_not_click()?;
         let browser = oxytalon_cdp::find(None).map(|b| b.name);
         let message = format!(
-            "browser crawl of {} seed(s) ({}), depth {}, up to {} states and {} requests at {}/s{}{}; {} do-not-click words; browser: {}",
+            "browser crawl of {} seed(s) ({}), depth {}, up to {} states and {} requests at {}/s{}{}{}; {} do-not-click words; browser: {}",
             seeds.len(),
             if spec.same_host {
                 "same host only"
@@ -278,6 +294,11 @@ impl Engine {
                 .as_ref()
                 .map(|s| format!(", as session profile {}", s.profile))
                 .unwrap_or_default(),
+            if spec.js_seeds {
+                ", then JS Miner's endpoints as seeds"
+            } else {
+                ""
+            },
             dnc.words.len(),
             browser.unwrap_or_else(|e| format!("none found ({})", e.message)),
         );
@@ -311,6 +332,9 @@ impl Engine {
     ) -> Result<JobRecord, Error> {
         self.require_module(MODULE)?;
         let seeds = spec.validate()?;
+        if spec.js_seeds {
+            self.require_module(crate::jsminer::MODULE)?;
+        }
         let browser = oxytalon_cdp::find(None).map_err(|e| {
             Error::new(
                 ErrorCode::NotFound,
@@ -374,6 +398,8 @@ struct Shared {
     over: AtomicU64,
     refused: AtomicU64,
     errors: AtomicU64,
+    /// Seeds JS Miner's endpoints added.
+    js_seeds: AtomicU64,
     seq: AtomicU64,
     stopped: AtomicBool,
     /// The action now running and the state it started from.
@@ -543,7 +569,13 @@ impl FlowSink for Sink {
             let error = flow.error.clone();
             let url = result_url(flow.scheme.as_str(), &flow.host, flow.port, &flow.target);
             let method = flow.method.clone();
-            let id = match engine.record_flow(flow) {
+            let source = FlowSource {
+                component: COMPONENT.into(),
+                job_id: Some(shared.job),
+                identity: shared.session.as_ref().map(|u| u.name.clone()),
+                test: Some(label.clone()),
+            };
+            let id = match engine.record_flow_from(flow, Some(&source)) {
                 Ok(id) => id.0,
                 Err(e) => {
                     tracing::warn!(job = shared.job, error = %e.message, "browser crawl flow not stored");
@@ -551,15 +583,6 @@ impl FlowSink for Sink {
                 }
             };
             let store = engine.store();
-            let _ = store.tag_flow(
-                id,
-                &FlowSource {
-                    component: "crawler".into(),
-                    job_id: Some(shared.job),
-                    identity: shared.session.as_ref().map(|u| u.name.clone()),
-                    test: Some(label.clone()),
-                },
-            );
             let seq = shared.seq.fetch_add(1, Ordering::SeqCst) + 1;
             let _ = store.insert_job_result(&JobResult {
                 job_id: shared.job,
@@ -579,6 +602,72 @@ impl FlowSink for Sink {
             });
         });
     }
+}
+
+/// Longest wait for JS Miner before reading its endpoints.
+const JS_MINE_WAIT: Duration = Duration::from_secs(30);
+/// Rounds of JS Miner seeds at most (each can bring scripts with more).
+const JS_SEED_PASSES: u32 = 3;
+/// Endpoints read from JS Miner per host and round.
+const JS_ITEMS_PER_HOST: usize = 2_000;
+/// Seeds added per round at most.
+const JS_SEEDS_PER_PASS: usize = 500;
+
+/// URL patterns of images, fonts and media, blocked unless `load_assets`.
+fn blocked_assets() -> Vec<String> {
+    [
+        "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "bmp", "woff", "woff2", "ttf",
+        "otf", "eot", "mp4", "webm", "ogg", "mp3", "wav", "m4a", "mov",
+    ]
+    .iter()
+    .flat_map(|x| [format!("*.{x}"), format!("*.{x}?*")])
+    .collect()
+}
+
+/// Queue the endpoints JS Miner found on the crawl's hosts as seeds; how
+/// many were new.
+fn add_js_seeds(engine: &Engine, spec: &BrowserCrawlSpec, spa: &mut Spa) -> usize {
+    // The seeds' origins; extra hosts with the first seed's scheme.
+    let seeds: Vec<_> = spec
+        .seeds
+        .iter()
+        .filter_map(|s| oxytalon_crawl::Url::parse(s))
+        .collect();
+    let scheme = seeds.first().map_or("https", |u| u.scheme.as_str());
+    let origins: Vec<String> = seeds
+        .iter()
+        .map(|u| format!("{}://{}", u.scheme.as_str(), u.authority()))
+        .chain(spec.extra_hosts.iter().map(|h| format!("{scheme}://{h}")))
+        .collect();
+    let mut found = Vec::new();
+    for host in spa.hosts() {
+        let items = match engine.js_items(&oxytalon_store::JsItemQuery {
+            kind: Some("endpoint"),
+            host: Some(&host),
+            limit: JS_ITEMS_PER_HOST,
+            ..Default::default()
+        }) {
+            Ok(items) => items,
+            Err(e) => {
+                tracing::warn!(error = %e.message, "browser crawl: JS Miner endpoints not read");
+                return 0;
+            }
+        };
+        found.extend(items.into_iter().map(|i| {
+            let method = serde_json::from_str::<Value>(&i.extra)
+                .ok()
+                .and_then(|x| x["method"].as_str().map(str::to_string));
+            spa::JsEndpoint {
+                value: i.value,
+                method,
+                host: i.host,
+            }
+        }));
+    }
+    spa::seed_urls(&found, &origins, JS_SEEDS_PER_PASS)
+        .iter()
+        .filter(|u| spa.add_seed(u))
+        .count()
 }
 
 /// A captured request's URL: a plain-HTTP request through the listener
@@ -837,6 +926,7 @@ fn summary(spa: &Spa, sh: &Shared, browser: &str) -> Value {
         "budget": sh.budget,
         "over_budget": sh.over.load(Ordering::SeqCst),
         "refused": sh.refused.load(Ordering::SeqCst),
+        "js_seeds": sh.js_seeds.load(Ordering::SeqCst),
         "actions_run": r.tasks_run,
         "actions_left": r.left,
         "actions_failed": r.failed_total,
@@ -889,6 +979,7 @@ async fn run(
         over: AtomicU64::new(0),
         refused: AtomicU64::new(0),
         errors: AtomicU64::new(0),
+        js_seeds: AtomicU64::new(0),
         seq: AtomicU64::new(0),
         stopped: AtomicBool::new(false),
         current: Mutex::new(("start".into(), None)),
@@ -1014,6 +1105,16 @@ async fn drive(
         ] {
             page.call(m, p).await.map_err(|e| format!("{m}: {e}"))?;
         }
+        if !spec.load_assets {
+            // Best effort: an older browser without it loads them.
+            let _ = page
+                .call(
+                    "Network.setBlockedURLs",
+                    json!({ "urls": blocked_assets() }),
+                )
+                .await;
+        }
+        let mut js_passes = 0;
         let quiet = Duration::from_millis(spec.quiet_ms);
         let timeout = Duration::from_millis(spec.action_timeout_ms);
         let deadline = (spec.max_duration_ms > 0)
@@ -1039,6 +1140,30 @@ async fn drive(
             }
             let task = match spa.step() {
                 Next::Run(task) => task,
+                Next::Done if spec.js_seeds && js_passes < JS_SEED_PASSES => {
+                    js_passes += 1;
+                    // Let the passive worker analyse the scripts the last
+                    // actions loaded: until its queue is empty (other
+                    // traffic can keep it busy, so at most JS_MINE_WAIT).
+                    let until = Instant::now() + JS_MINE_WAIT;
+                    tokio::select! {
+                        _ = async {
+                            tokio::time::sleep(quiet).await;
+                            while Instant::now() < until
+                                && engine.passive_status().is_ok_and(|p| p.queued > 0)
+                            {
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
+                        } => {}
+                        _ = cancelled(ctl.clone()) => { cancelled_now = true; break; }
+                    }
+                    let added = add_js_seeds(engine, spec, spa);
+                    if added == 0 {
+                        break;
+                    }
+                    shared.js_seeds.fetch_add(added as u64, Ordering::SeqCst);
+                    continue;
+                }
                 Next::Done => break,
             };
             *shared.current.lock().unwrap_or_else(|p| p.into_inner()) =

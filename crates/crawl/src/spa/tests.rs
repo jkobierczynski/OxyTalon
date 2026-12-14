@@ -525,3 +525,23 @@ fn the_collector_output_deserializes() {
     let back: Action = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
     assert_eq!(back, a);
 }
+
+#[test]
+fn extra_seeds_stay_on_the_hosts_and_are_queued_once() {
+    let mut spa = Spa::new(&["http://app.test/".to_string()], Options::default());
+    assert!(spa.add_seed("http://app.test/api/reports"));
+    assert!(!spa.add_seed("http://app.test/api/reports"));
+    assert!(!spa.add_seed("http://other.test/x"));
+    assert!(!spa.add_seed("not a url"));
+    // The seed's page, then the added one, both at depth 0.
+    let mut urls = Vec::new();
+    while let Next::Run(t) = spa.step() {
+        assert_eq!(t.depth, 0);
+        if let Action::Navigate { url } = &t.action {
+            urls.push(url.clone());
+        }
+        spa.record(&t, Outcome::Failed("not run".into()));
+    }
+    assert_eq!(urls, ["http://app.test/", "http://app.test/api/reports"]);
+    assert_eq!(spa.report().off_host, 1);
+}

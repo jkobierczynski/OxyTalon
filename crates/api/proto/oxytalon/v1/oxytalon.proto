@@ -1068,6 +1068,12 @@ message StartBrowserCrawlRequest {
   // Crawl logged in with this session profile.
   optional string session_profile = 15;
   bool dry_run = 16;
+  // When the crawl runs out of actions, also visit the GET endpoints JS
+  // Miner found in the scripts it captured (needs the jsminer module).
+  bool js_seeds = 17;
+  // Let images, fonts and media load (blocked by default to spare the
+  // request budget).
+  bool load_assets = 18;
 }
 message CrawlFormValue {
   string name = 1;

@@ -146,6 +146,8 @@ impl CrawlUi {
                 .as_u64()
                 .map_or(db.action_timeout_s, |v| v.div_ceil(1000));
             b.quiet_ms = cfg["quiet_ms"].as_u64().unwrap_or(db.quiet_ms);
+            b.js_seeds = cfg["js_seeds"].as_bool().unwrap_or(false);
+            b.load_assets = cfg["load_assets"].as_bool().unwrap_or(false);
             // Only the names were kept: the values are typed again.
             b.form_values = cfg["form_values"]
                 .as_array()
@@ -205,6 +207,8 @@ impl CrawlUi {
             session_profile: Some(self.session_profile.trim().to_string())
                 .filter(|p| !p.is_empty()),
             dry_run,
+            js_seeds: self.b.js_seeds,
+            load_assets: self.b.load_assets,
         }
     }
 
@@ -990,14 +994,17 @@ mod tests {
         assert!(r.same_host && r.fill_forms && !r.submit_posts && r.dry_run);
         assert_eq!(r.form_values[0].name, "email");
         assert_eq!(r.action_timeout_ms, 15_000);
+        assert!(!r.js_seeds && !r.load_assets);
         let mut again = CrawlUi::default();
         again.load(&serde_json::json!({
             "seeds": ["https://app.test/"], "max_states": 20, "max_depth": 3,
             "max_actions_per_state": 9, "max_requests": 150, "same_host": true,
             "fill_forms": false, "submit_posts": true, "form_values": ["email"],
-            "rate_per_s": 2.0, "action_timeout_ms": 9000, "quiet_ms": 300
+            "rate_per_s": 2.0, "action_timeout_ms": 9000, "quiet_ms": 300,
+            "js_seeds": true, "load_assets": false
         }));
         assert!(again.browser && !again.forms && again.submit_forms);
+        assert!(again.b.js_seeds && !again.b.load_assets);
         assert_eq!(
             (
                 again.b.max_states,
