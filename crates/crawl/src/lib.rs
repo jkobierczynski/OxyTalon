@@ -22,6 +22,7 @@
 
 mod html;
 mod robots;
+pub mod spa;
 mod url;
 
 use std::collections::{HashMap, HashSet, VecDeque};
