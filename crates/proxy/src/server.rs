@@ -738,9 +738,30 @@ impl Session {
                     client.write_all(r.raw()).await.map_err(io_err)?;
                 }
                 Ok(Some(r)) => break r,
-                Ok(None) | Err(_) => {
-                    let msg =
-                        "target closed the connection or sent an invalid response".to_string();
+                Ok(None) => {
+                    let msg = oxytalon_http::failure::no_response(oxytalon_http::failure::When {
+                        elapsed_ms: Some(t0.elapsed().as_millis()),
+                        received: Some(0),
+                    });
+                    client
+                        .write_all(&refusal(502, "Bad Gateway", &msg))
+                        .await
+                        .map_err(io_err)?;
+                    f.error = Some(msg);
+                    f.duration_ms = Some(t0.elapsed().as_millis() as i64);
+                    inner.sink.record(f);
+                    self.upstream = None;
+                    return Ok(Next::Close);
+                }
+                Err(e) => {
+                    let msg = oxytalon_http::failure::failure(
+                        "reading the response",
+                        &e,
+                        oxytalon_http::failure::When {
+                            elapsed_ms: Some(t0.elapsed().as_millis()),
+                            received: Some(up.buf.len()),
+                        },
+                    );
                     client
                         .write_all(&refusal(502, "Bad Gateway", &msg))
                         .await
@@ -787,7 +808,11 @@ impl Session {
                 Err(e) => {
                     self.upstream = None;
                     f.response = Some(captured(resp.raw(), Vec::new(), false));
-                    let msg = format!("receiving response: {e}");
+                    let msg = oxytalon_http::failure::failure(
+                        "receiving the response body",
+                        &e,
+                        oxytalon_http::failure::When::default(),
+                    );
                     return fail(&inner, client, f, 502, "Bad Gateway", "refused", msg).await;
                 }
             }

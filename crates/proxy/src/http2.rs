@@ -852,9 +852,23 @@ impl Connection {
             match read {
                 Ok(Some(r)) if r.is_interim() => {}
                 Ok(Some(r)) => break r,
-                Ok(None) | Err(_) => {
-                    let msg =
-                        "target closed the connection or sent an invalid response".to_string();
+                Ok(None) => {
+                    let msg = oxytalon_http::failure::no_response(oxytalon_http::failure::When {
+                        elapsed_ms: Some(t0.elapsed().as_millis()),
+                        received: Some(0),
+                    });
+                    refuse(respond, 502, &msg);
+                    return Err(msg);
+                }
+                Err(e) => {
+                    let msg = oxytalon_http::failure::failure(
+                        "reading the response",
+                        &e,
+                        oxytalon_http::failure::When {
+                            elapsed_ms: Some(t0.elapsed().as_millis()),
+                            received: Some(conn.buf.len()),
+                        },
+                    );
                     refuse(respond, 502, &msg);
                     return Err(msg);
                 }

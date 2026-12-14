@@ -26,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::BytesMut;
 use oxytalon_http::head::{Limits, Parsed, RequestHead};
 use oxytalon_http::io::{forward_body, read_response_head};
-use oxytalon_http::{Framing, response_framing};
+use oxytalon_http::{Framing, failure, response_framing};
 use oxytalon_model::{
     CapturedMessage, Error, ErrorCode, HttpVersion, NewFlow, Origin, ReplaySettings, Scheme,
     TlsInfo,
@@ -603,11 +603,18 @@ async fn exchange_h1(
     p: &mut Progress,
     t0: Instant,
 ) -> Result<bool, Error> {
-    let io_err = |what: &str, e: std::io::Error| Error::internal(format!("{what}: {e}"));
-    io.write_all(&r.bytes)
-        .await
-        .map_err(|e| io_err("sending request", e))?;
-    io.flush().await.map_err(|e| io_err("sending request", e))?;
+    let io_err = |e: std::io::Error| {
+        Error::internal(failure::io_failure(
+            "sending the request",
+            &e,
+            failure::When {
+                elapsed_ms: Some(t0.elapsed().as_millis()),
+                received: None,
+            },
+        ))
+    };
+    io.write_all(&r.bytes).await.map_err(io_err)?;
+    io.flush().await.map_err(io_err)?;
     receive_h1(io, r, opts, p, t0).await
 }
 
@@ -649,16 +656,24 @@ async fn receive_head(
             Ok(Some(h)) if h.is_interim() => continue,
             Ok(Some(h)) => break h,
             Ok(None) => {
-                return Err(Error::internal(
-                    "the target closed the connection without a response",
-                ));
+                return Err(Error::internal(failure::no_response(failure::When {
+                    elapsed_ms: Some(t0.elapsed().as_millis()),
+                    received: Some(0),
+                })));
             }
             Err(e) => {
                 // Keep what arrived: a broken response is often the finding.
                 if !buf.is_empty() {
                     p.response_head = Some(buf.to_vec());
                 }
-                return Err(Error::internal(format!("invalid response: {e}")));
+                return Err(Error::internal(failure::failure(
+                    "reading the response",
+                    &e,
+                    failure::When {
+                        elapsed_ms: Some(t0.elapsed().as_millis()),
+                        received: Some(buf.len()),
+                    },
+                )));
             }
         }
     };
@@ -696,7 +711,14 @@ async fn receive_body(
             p.body_truncated = f.truncated;
             Ok(true)
         }
-        Err(e) => Err(Error::internal(format!("receiving response: {e}"))),
+        Err(e) => Err(Error::internal(failure::failure(
+            "receiving the response body",
+            &e,
+            failure::When {
+                elapsed_ms: None,
+                received: Some(p.body.len()),
+            },
+        ))),
     }
 }
 

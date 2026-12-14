@@ -118,6 +118,44 @@ async fn sends_exactly_the_bytes_written() {
 }
 
 #[tokio::test]
+async fn a_reset_is_told_apart_from_a_close() {
+    // One origin resets the connection (RST, via SO_LINGER 0), the other
+    // closes it (FIN); both after reading the request, without answering.
+    async fn ender(reset: bool) -> SocketAddr {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut b = [0u8; 1024];
+            let _ = s.read(&mut b).await;
+            if reset {
+                s.set_zero_linger().unwrap();
+            }
+            drop(s);
+        });
+        addr
+    }
+    let raw: &[u8] = b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let mut errors = Vec::new();
+    for reset in [true, false] {
+        let addr = ender(reset).await;
+        let sent = send(
+            &connector(&[addr.port()]),
+            &target(addr.port()),
+            raw,
+            &opts(),
+        )
+        .await
+        .unwrap();
+        errors.push(sent.flow.error.unwrap());
+    }
+    assert!(errors[0].contains("TCP RST"), "{}", errors[0]);
+    assert!(errors[0].ends_with("[reset]"), "{}", errors[0]);
+    assert!(errors[1].contains("TCP FIN"), "{}", errors[1]);
+    assert!(errors[1].ends_with("[closed]"), "{}", errors[1]);
+}
+
+#[tokio::test]
 async fn a_head_that_does_not_parse_is_still_sent() {
     let raw: &[u8] = b"\x00GARBAGE\r\nwith no end";
     let (addr, got) = origin(raw.len(), Some(b"nonsense back")).await;
@@ -132,7 +170,11 @@ async fn a_head_that_does_not_parse_is_still_sent() {
     assert_eq!(got.await.unwrap(), raw);
     // The garbage that came back is kept as the response.
     let f = sent.flow;
-    assert!(f.error.unwrap().contains("invalid response"));
+    // It never ended its head before closing: said so, with what arrived.
+    let error = f.error.unwrap();
+    assert!(error.contains("TCP FIN"), "{error}");
+    assert!(error.contains("13 response bytes received"), "{error}");
+    assert!(error.ends_with("[closed]"), "{error}");
     assert_eq!(f.response.unwrap().head, b"nonsense back");
 }
 

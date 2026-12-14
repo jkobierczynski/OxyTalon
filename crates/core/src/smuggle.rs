@@ -762,7 +762,11 @@ async fn run_probe(
         if let Err(e) = io.write_all(&send.raw).await {
             // The peer reset mid-batch (e.g. closed after an earlier request).
             // What we did write may still draw responses, so read those.
-            run.error.get_or_insert(format!("sending request: {e}"));
+            run.error.get_or_insert(oxytalon_http::failure::io_failure(
+                "sending the request",
+                &e,
+                oxytalon_http::failure::When::default(),
+            ));
             break;
         }
         written += 1;
@@ -824,9 +828,14 @@ async fn run_probe(
                     continue;
                 }
                 Ok(Err(e)) => {
-                    run.obs
-                        .error
-                        .get_or_insert(format!("invalid response: {e}"));
+                    run.obs.error.get_or_insert(oxytalon_http::failure::failure(
+                        "reading the response",
+                        &e,
+                        oxytalon_http::failure::When {
+                            elapsed_ms: Some(step_t.elapsed().as_millis()),
+                            received: Some(buf.len()),
+                        },
+                    ));
                     run.obs.steps.push(StepObs::default());
                     stop = Some(StepObs::default());
                     continue;
