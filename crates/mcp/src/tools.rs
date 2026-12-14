@@ -3076,6 +3076,13 @@ mod tests {
         );
         let test = get("session_macro_test");
         assert!(!test.read_only && test.open_world && !test.idempotent);
+        // Profile changes send nothing; only deleting destroys.
+        for n in ["session_create", "session_update"] {
+            let t = get(n);
+            assert!(!t.read_only && !t.destructive && !t.open_world, "{n}");
+        }
+        let gone = get("session_delete");
+        assert!(!gone.read_only && gone.destructive && !gone.open_world);
         let fwd = get("intercept_forward");
         assert!(!fwd.read_only && fwd.destructive && fwd.open_world);
         let drop = get("intercept_drop");
@@ -3125,6 +3132,9 @@ mod tests {
             "highlight_rules_set",
             "extension_set",
             "session_macro_test",
+            "session_create",
+            "session_update",
+            "session_delete",
             "organizer_delete",
         ] {
             assert!(

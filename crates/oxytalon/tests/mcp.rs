@@ -1191,6 +1191,188 @@ async fn an_agent_sends_with_a_session_profile() {
     engine.shutting_down(&Origin::System);
 }
 
+/// An agent builds its own session profile (gap T-2 of the AI engagement
+/// test): create it under approval, then add a login cookie from a flow and
+/// a token macro, and send with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_builds_a_session_profile() {
+    use oxytalon_core::replay::ReplaySource;
+
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let port = origin(received.clone()).await;
+    let me = Origin::User("t".into());
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    engine.new_engagement(&me, "lab", scope).unwrap();
+    for (name, req) in [
+        (
+            "login",
+            "GET /login HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: PHPSESSID=s3cr3t\r\n\r\n",
+        ),
+        (
+            "act",
+            "GET /act?t={{tok}} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        ),
+    ] {
+        engine
+            .create_replay_session(
+                &me,
+                Some(name),
+                ReplaySource::Raw {
+                    url: format!("http://127.0.0.1:{port}"),
+                    request: req.as_bytes().to_vec(),
+                    sni: None,
+                    http_version: None,
+                },
+            )
+            .unwrap();
+    }
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    let m = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || {
+            let mut m = Mcp::start(&p, &d.join("mcp.log"));
+            m.call(
+                "initialize",
+                json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+            );
+            m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            // Policy ask: creating a profile is a change a person approves.
+            let held = m.ok("session_create", json!({ "name": "agent-a", "wait_s": 0 }));
+            assert_eq!(held["status"], "pending", "{held}");
+            let aid = held["approval_id"].as_u64().unwrap().to_string();
+            let (code, v) = oxy(&p, &d, &["approvals", "show", &aid]);
+            assert_eq!(code, 0, "{v}");
+            assert_eq!(v["data"]["action"], "session.create", "{v}");
+            let (code, v) = oxy(&p, &d, &["approvals", "approve", &aid]);
+            assert_eq!(code, 0, "{v}");
+            let done = m.ok("approval_status", json!({ "id": held["approval_id"] }));
+            assert_eq!(done["approval_id"], held["approval_id"], "{done}");
+            let l = m.ok("sessions_list", json!({}));
+            assert_eq!(l["profiles"][0]["name"], "agent-a", "{l}");
+            m
+        }
+    })
+    .await;
+
+    let (code, v) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["agent", "policy", "set", "--mode", "auto"])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+
+    blocking({
+        let received = received.clone();
+        move || {
+            let mut m = m;
+            // One change per call.
+            let e = m.err("session_update", json!({ "profile": "agent-a" }));
+            assert_eq!(e["code"], "invalid_argument", "{e}");
+            let e = m.err(
+                "session_update",
+                json!({ "profile": "agent-a", "clear_jar": true, "use_jar": true }),
+            );
+            assert!(e["message"].as_str().unwrap().contains("clear_jar, use_jar"), "{e}");
+            let e = m.err(
+                "session_update",
+                json!({ "profile": "agent-a", "add_rule": { "spec": "nonsense" } }),
+            );
+            assert_eq!(e["code"], "invalid_argument", "{e}");
+
+            // Log in by hand, then take the session cookie from that flow.
+            let login = m.ok("replay_send", json!({ "session": "login" }));
+            let login_flow = login["flow"]["id"].as_i64().unwrap();
+            let g = m.ok(
+                "session_update",
+                json!({ "profile": "agent-a", "seed_jar_from_flow": login_flow }),
+            );
+            assert_eq!(g["cookies"][0]["name"], "PHPSESSID", "{g}");
+
+            // A token macro from a raw request, with its extraction rule.
+            let g = m.ok(
+                "session_update",
+                json!({ "profile": "agent-a", "add_macro": {
+                    "name": "token",
+                    "steps": [{ "url": format!("http://127.0.0.1:{port}"), "request": "GET /form HTTP/1.1\nHost: 127.0.0.1\n\n" }],
+                    "extract": ["tok=regex:you sent GET /(\\w+)"],
+                } }),
+            );
+            assert_eq!(g["macros"][0]["name"], "token", "{g}");
+            assert_eq!(g["macros"][0]["trigger"], "before", "{g}");
+
+            // Rules and variables come and go.
+            let g = m.ok(
+                "session_update",
+                json!({ "profile": "agent-a", "add_rule": { "kind": "inject", "spec": "x=header:X-Test" } }),
+            );
+            let rule_id = g["rules"][0]["id"].as_u64().unwrap();
+            let g = m.ok("session_update", json!({ "profile": "agent-a", "remove_rule": rule_id }));
+            assert!(g["rules"].as_array().unwrap().is_empty(), "{g}");
+            let g = m.ok(
+                "session_update",
+                json!({ "profile": "agent-a", "set_variable": { "name": "role", "value": "admin" } }),
+            );
+            assert_eq!(g["variables"][0]["name"], "role", "{g}");
+            let g = m.ok("session_update", json!({ "profile": "agent-a", "remove_variable": "role" }));
+            assert!(g["variables"].as_array().unwrap().is_empty(), "{g}");
+
+            // Sent with the profile: the macro first, then the request with
+            // the token and the cookie.
+            received.lock().unwrap().clear();
+            let sent = m.ok("replay_send", json!({ "session": "act", "session_profile": "agent-a" }));
+            assert_eq!(sent["flow"]["status"], 200, "{sent}");
+            let got = received.lock().unwrap().clone();
+            assert_eq!(got.len(), 2, "{got:?}");
+            assert!(got[0].starts_with(b"GET /form "));
+            let act = String::from_utf8_lossy(&got[1]).to_string();
+            assert!(act.starts_with("GET /act?t=form "), "{act}");
+            assert!(act.contains("Cookie: PHPSESSID=s3cr3t"), "{act}");
+
+            let gone = m.ok("session_delete", json!({ "profile": "agent-a" }));
+            assert_eq!(gone["deleted"], "agent-a", "{gone}");
+            let l = m.ok("sessions_list", json!({}));
+            assert!(l["profiles"].as_array().unwrap().is_empty(), "{l}");
+        }
+    })
+    .await;
+    // Every change is audited under the agent.
+    let (code, v) = blocking({
+        let (p, d) = (p.clone(), d.clone());
+        move || oxy(&p, &d, &["audit"])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let text = v.to_string();
+    for action in ["session.jar.seed", "session.macro.add", "session.delete"] {
+        assert!(text.contains(action), "{action}: {text}");
+    }
+    assert!(text.contains(&format!("agent:{AGENT}")), "{text}");
+    engine.shutting_down(&Origin::System);
+}
+
 const DOTENV: &str = r#"id: dotenv-exposed
 info:
   name: Exposed .env file
