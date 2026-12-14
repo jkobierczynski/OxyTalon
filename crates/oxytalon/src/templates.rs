@@ -135,7 +135,7 @@ pub(crate) enum TemplatesCmd {
     Cancel { id: i64 },
     /// The project's default template directories.
     Dirs {
-        /// Set them (absolute paths on the daemon's machine; person-only).
+        /// Set them (absolute paths on the daemon's machine; agents need approval under policy ask).
         #[arg(long = "set", value_name = "PATH", conflicts_with = "clear")]
         set: Vec<PathBuf>,
         /// Remove them all.

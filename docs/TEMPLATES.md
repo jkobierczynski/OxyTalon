@@ -19,9 +19,12 @@ git -C ~/nuclei-templates rev-parse HEAD        # record what you scanned with
 Templates are read from directories (or single files) on the daemon's
 machine:
 
-- the ones a scan names (`--templates PATH`, repeatable),
+- the ones a scan names (`--templates PATH`, repeatable; people only),
 - the project's default directories (`oxytalon templates dirs --set PATH ...`,
-  person-only, audited as `templates.dirs.set`),
+  audited as `templates.dirs.set`). Agents cannot name directories in a
+  scan, but they can set this list (MCP `templates_dirs_set`): a change under
+  the agent policy, so with policy `ask` a person approves the old and new
+  paths first, and every path must exist on the daemon's machine,
 - `<project>/checks/`, when it exists: project-local templates.
 
 Only `.yaml` and `.yml` files are read. Hidden files and directories and

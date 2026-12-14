@@ -1,8 +1,12 @@
 //! Template tools: list the project's Nuclei-format templates and start a
 //! template scan.
 //!
-//! Agents use the project's template directories only (set by a person, and
-//! `<project>/checks/`). Starting a scan is one gated call: under policy
+//! Agents use the project's template directories only (the setting
+//! `templates.dirs` and `<project>/checks/`). `templates_dirs` reads them;
+//! `templates_dirs_set` replaces or extends the list, a change under the
+//! agent policy (a person approves the paths under `ask`), so an agent can
+//! point scans at templates the tester has on the daemon's machine. Starting
+//! a scan is one gated call: under policy
 //! `ask` a person approves the targets, filter, opt-ins, template count and
 //! request estimate, and the budget counts the estimate. Status, results
 //! and cancel are the job tools.
@@ -45,6 +49,29 @@ fn filter(a: &Args<'_>) -> Result<pb::TemplateFilter, ToolError> {
 
 pub(super) fn tools() -> Vec<Tool> {
     vec![
+        ro(
+            "templates_dirs",
+            "Show template directories",
+            "Where template scans read templates on the daemon's machine: the project's directories (set with templates_dirs_set) and <project>/checks/ (used when it exists). When both are empty, templates_list and template_scan_start fail with \"no template directories\": ask the tester where their templates are (a nuclei-templates clone, for example) and set it with templates_dirs_set.",
+            obj(json!({}), &[]),
+        ),
+        Tool {
+            name: "templates_dirs_set",
+            title: "Set template directories",
+            description: "Set the project's template directories: absolute paths on the daemon's machine (directories or single template files), each of which must exist. By default the list replaces the current one; add: true appends to it (repeats dropped), and an empty dirs with add false clears it. Every later templates_list and template_scan_start reads every YAML file under them. A change: audited, may need a person's approval that shows the old and new paths (see wait_s). Sends nothing.",
+            input_schema: obj(
+                json!({
+                    "dirs": { "type": "array", "items": { "type": "string" }, "maxItems": 64, "description": "Absolute paths on the daemon's machine." },
+                    "add": { "type": "boolean", "description": "Append to the current list instead of replacing it." },
+                    "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
+                }),
+                &["dirs"],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+        },
         ro(
             "templates_list",
             "List templates",
@@ -90,6 +117,8 @@ pub(super) fn tools() -> Vec<Tool> {
 pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
     Some(match name {
         "templates_list" => templates_list(ctx, a).await,
+        "templates_dirs" => templates_dirs(ctx).await,
+        "templates_dirs_set" => templates_dirs_set(ctx, a).await,
         "template_scan_start" => template_scan_start(ctx, a).await,
         _ => return None,
     })
@@ -100,6 +129,63 @@ fn reasons(r: &[pb::ReasonCount], n: usize) -> Value {
         .take(n)
         .map(|x| json!([clip(&x.reason, 200), x.count]))
         .collect()
+}
+
+fn settings_json(s: &pb::TemplateSettings) -> Value {
+    json!({
+        "dirs": s.dirs,
+        "project_dir": s.project_dir,
+        "project_dir_exists": s.project_dir_exists,
+    })
+}
+
+async fn templates_dirs(ctx: &Ctx) -> R {
+    let s = ctx
+        .client()
+        .get_template_settings(ctx.req(pb::GetTemplateSettingsRequest {}))
+        .await?
+        .into_inner();
+    let mut v = settings_json(&s);
+    if s.dirs.is_empty() && !s.project_dir_exists {
+        v["next"] = json!(
+            "no template directories: ask the tester where their templates are and set them with templates_dirs_set"
+        );
+    }
+    Ok(v)
+}
+
+async fn templates_dirs_set(ctx: &Ctx, a: &Args<'_>) -> R {
+    let given = strings(a, "dirs")?;
+    let dirs = if a.flag("add")? {
+        let mut cur = ctx
+            .client()
+            .get_template_settings(ctx.req(pb::GetTemplateSettingsRequest {}))
+            .await?
+            .into_inner()
+            .dirs;
+        for d in given {
+            if !cur.contains(&d) {
+                cur.push(d);
+            }
+        }
+        cur
+    } else {
+        given
+    };
+    let r = ctx
+        .client()
+        .set_template_settings(ctx.req(pb::SetTemplateSettingsRequest { dirs }))
+        .await;
+    match r {
+        Ok(r) => {
+            let mut v = settings_json(&r.into_inner());
+            v["next"] = json!(
+                "templates_list shows what loads; template_scan_start with dry_run plans a scan"
+            );
+            Ok(v)
+        }
+        Err(s) => super::pending_or(ctx, a, s, super::DEFAULT_PART_BYTES).await,
+    }
 }
 
 async fn templates_list(ctx: &Ctx, a: &Args<'_>) -> R {

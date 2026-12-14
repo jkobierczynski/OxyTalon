@@ -1630,8 +1630,13 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::TemplateSettings>, Status> {
         let actor = self.actor(&req);
         let dirs = convert::template_paths_from_pb(&req.into_inner().dirs);
-        let s = blocking(&self.engine, move |e| e.set_template_dirs(&actor, dirs)).await?;
-        Ok(Response::new(convert::template_settings_to_pb(s)))
+        match self
+            .perform(&actor, Action::TemplateDirsSet { dirs })
+            .await?
+        {
+            Outcome::TemplateSettings(s) => Ok(Response::new(convert::template_settings_to_pb(*s))),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn get_wordlist_settings(

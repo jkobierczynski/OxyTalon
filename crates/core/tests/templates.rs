@@ -523,7 +523,7 @@ async fn an_agent_scan_waits_for_approval() {
     let agent = Origin::Agent("scanner".into());
     let url = format!("http://127.0.0.1:{port}/");
 
-    // Agents cannot name template directories or change the defaults.
+    // Agents cannot name template directories per call.
     let e = engine
         .perform(
             &agent,
@@ -535,26 +535,83 @@ async fn an_agent_scan_waits_for_approval() {
         .await
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::PermissionDenied);
-    let e = engine
-        .set_template_dirs(&agent, vec![fixture("http/exposures")])
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::PermissionDenied);
+    assert!(e.message.contains("templates_dirs_set"), "{}", e.message);
     let e = engine
         .list_templates(&agent, &[fixture("http")], &TemplateFilter::default(), 0)
         .await
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::PermissionDenied);
 
-    // A person sets them; the agent's scan uses them, after approval.
-    engine
-        .set_template_dirs(
-            &me(),
-            vec![
-                fixture("http/exposures/configs/git-config.yaml"),
-                fixture("http/default-logins/goip-default-login.yaml"),
-            ],
+    // With none configured, the agent is told so (the engagement test's T-1).
+    let e = engine
+        .list_templates(&agent, &[], &TemplateFilter::default(), 0)
+        .await
+        .unwrap_err();
+    assert!(
+        e.message.contains("no template directories"),
+        "{}",
+        e.message
+    );
+
+    // A path that does not exist is refused before a person is asked.
+    let e = engine
+        .perform(
+            &agent,
+            Action::TemplateDirsSet {
+                dirs: vec![dir.path().join("no-such-templates")],
+            },
         )
-        .unwrap();
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotFound);
+    let e = engine
+        .perform(
+            &agent,
+            Action::TemplateDirsSet {
+                dirs: vec![PathBuf::from("relative/templates")],
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(engine.approvals(true).is_empty());
+
+    // The agent sets the project's directories: held under `ask`, the
+    // approval shows the paths, nothing changes until a person approves.
+    let wanted = vec![
+        fixture("http/exposures/configs/git-config.yaml"),
+        fixture("http/default-logins/goip-default-login.yaml"),
+    ];
+    let held = match engine
+        .perform(
+            &agent,
+            Action::TemplateDirsSet {
+                dirs: wanted.clone(),
+            },
+        )
+        .await
+        .unwrap()
+    {
+        Performed::Pending(a) => a,
+        Performed::Done(o) => panic!("ran without approval: {o:?}"),
+    };
+    assert_eq!(held.action, "templates.dirs.set");
+    assert_eq!(held.cost, 0);
+    assert!(held.summary.contains("git-config.yaml"), "{}", held.summary);
+    assert!(held.summary.contains("(was none)"), "{}", held.summary);
+    assert_eq!(held.args["dirs"].as_array().unwrap().len(), 2);
+    assert!(engine.template_settings().unwrap().dirs.is_empty());
+    let decided = engine.approve(&me(), held.id).await.unwrap();
+    assert!(decided.outcome.unwrap().ok);
+    assert_eq!(engine.template_settings().unwrap().dirs, wanted);
+    let audit = engine.audit(50).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|a| a.action == "templates.dirs.set" && a.actor == "agent:scanner"),
+        "audited as the agent: {audit:?}"
+    );
+
     let listed = engine
         .list_templates(&agent, &[], &TemplateFilter::default(), 0)
         .await

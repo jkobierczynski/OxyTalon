@@ -433,8 +433,11 @@ service OxyTalon {
   // plan (id 0, state "preview") and sends nothing.
   rpc StartTemplateScan(StartTemplateScanRequest) returns (Job);
   rpc GetTemplateSettings(GetTemplateSettingsRequest) returns (TemplateSettings);
-  // Set the project's default template directories. Person-only; audited
-  // as `templates.dirs.set`.
+  // Set the project's default template directories; audited as
+  // `templates.dirs.set`. Agents may call it too: it goes through the agent
+  // policy (class Change, so a person approves the paths under `ask`), and
+  // their directories must exist on the daemon's machine. Agents never name
+  // directories in CheckTemplates, ListTemplates or StartTemplateScan.
   rpc SetTemplateSettings(SetTemplateSettingsRequest) returns (TemplateSettings);
 
   // Wordlists: SecLists is never downloaded or bundled. The daemon looks

@@ -2,8 +2,11 @@
 //! job of kind `template_scan` against in-scope targets.
 //!
 //! Templates come from directories on the daemon's machine: the ones a scan
-//! names, the project's default list (setting `templates.dirs`, person-only)
-//! and `<project>/checks/` when it exists. Nothing is downloaded. Loading
+//! names, the project's default list (setting `templates.dirs`) and
+//! `<project>/checks/` when it exists. Agents name no directories per call;
+//! they set the project's list through [`Engine::perform`]
+//! (`Action::TemplateDirsSet`, class Change: under policy `ask` a person
+//! approves the paths). Nothing is downloaded. Loading
 //! skips templates outside the supported subset with a reason; the filter
 //! leaves out the default-excluded tags unless the person opts in.
 //!
@@ -317,12 +320,32 @@ fn template_severity(s: oxytalon_checks::Severity) -> Severity {
     }
 }
 
-/// Agents use the project's template directories only: naming others would
-/// let them read files on the daemon's machine without asking.
+/// Agents use the project's template directories only: naming others per
+/// call would let them read files on the daemon's machine without asking.
+/// They change the project's list with `Action::TemplateDirsSet`, which
+/// goes through the agent policy (and so the approval queue under `ask`).
 pub fn agent_dirs(actor: &Origin, dirs: &[PathBuf]) -> Result<(), Error> {
     if matches!(actor, Origin::Agent(_)) && !dirs.is_empty() {
         return Err(Error::permission_denied(
-            "agents use the project's template directories (a person sets them with `oxytalon templates dirs --set`) and <project>/checks/; ask the tester",
+            "agents use the project's template directories and <project>/checks/: set them first with templates_dirs_set (MCP) or `oxytalon templates dirs --set DIR` (under policy ask a person approves the paths), then run without naming directories",
+        ));
+    }
+    Ok(())
+}
+
+/// [`check_dirs`], and every path (a directory or a template file) exists
+/// on the daemon's machine.
+/// Checked before an agent's change is held, so a person is never asked to
+/// approve a list that cannot work.
+pub fn check_dirs_exist(dirs: &[PathBuf]) -> Result<(), Error> {
+    check_dirs(dirs)?;
+    if let Some(d) = dirs.iter().find(|d| !d.exists()) {
+        return Err(Error::new(
+            ErrorCode::NotFound,
+            format!(
+                "template directory {} does not exist on the daemon's machine",
+                d.display()
+            ),
         ));
     }
     Ok(())
@@ -362,14 +385,19 @@ impl Engine {
         })
     }
 
-    /// Set the project's default template directories (person-only).
+    /// Set the project's default template directories. Agents come
+    /// through [`Engine::perform`] (`Action::TemplateDirsSet`), which
+    /// applies the policy; their directories must exist.
     pub fn set_template_dirs(
         &self,
         actor: &Origin,
         dirs: Vec<PathBuf>,
     ) -> Result<TemplateSettings, Error> {
-        crate::agent::human_only(actor, "change the template directories")?;
-        check_dirs(&dirs)?;
+        if matches!(actor, Origin::Agent(_)) {
+            check_dirs_exist(&dirs)?;
+        } else {
+            check_dirs(&dirs)?;
+        }
         let v = serde_json::to_value(&dirs).map_err(|e| Error::internal(e.to_string()))?;
         self.store().set_setting(
             actor,

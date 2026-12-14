@@ -292,6 +292,12 @@ pub enum Action {
     /// Start a template scan. Planned when asked for: the person approves
     /// the templates, targets and estimate that run.
     TemplateScanStart(Box<crate::templates::TemplateScanSpec>),
+    /// Replace the project's template directories (setting `templates.dirs`),
+    /// so an agent's template scans can use templates the tester has on
+    /// the daemon's machine. The approval shows the old and new lists.
+    TemplateDirsSet {
+        dirs: Vec<std::path::PathBuf>,
+    },
     JobControl {
         id: i64,
         op: JobOp,
@@ -408,6 +414,7 @@ impl Action {
             Action::SequencerCapture(_) => "sequencer",
             Action::CompareIdentities(_) => "compare",
             Action::TemplateScanStart(_) => "checks",
+            Action::TemplateDirsSet { .. } => "checks",
             Action::CheckSet { .. } => "scanner.passive",
             Action::HighlightRulesSet(_) => crate::highlight::MODULE,
             _ => return None,
@@ -447,6 +454,7 @@ impl Action {
             Action::VerticalScan(_) => "access.vertical",
             Action::WsReplay(_) => "ws.replay",
             Action::TemplateScanStart(_) => "template_scan.start",
+            Action::TemplateDirsSet { .. } => "templates.dirs.set",
             Action::JobControl {
                 op: JobOp::Pause, ..
             } => "job.pause",
@@ -505,6 +513,7 @@ pub enum Outcome {
     Finding(Box<oxytalon_store::Finding>),
     Check(Box<crate::scan::CheckView>),
     Highlight(Box<crate::highlight::HighlightRules>),
+    TemplateSettings(Box<crate::templates::TemplateSettings>),
     InterceptRules(Box<crate::intercept_rules::InterceptRulesView>),
     Module(Box<crate::modules::ModuleInfo>),
     Extension(Box<crate::extensions::ExtensionView>),
@@ -1079,6 +1088,11 @@ impl Engine {
                 spec.resolved = Some(plan.clone());
                 plan.planned
             }
+            Action::TemplateDirsSet { dirs } => {
+                // Refuse a list that would fail before a person sees it.
+                crate::templates::check_dirs_exist(dirs)?;
+                0
+            }
             Action::ReplaySend { session, opts, .. } => {
                 let extra =
                     snapshot_session(self, &mut opts.session)?.map_or(0, |c| c.extra_requests(1));
@@ -1652,6 +1666,27 @@ impl Engine {
                         .into_bytes(),
                 );
                 (plan.summary(), plan.config())
+            }
+            Action::TemplateDirsSet { dirs } => {
+                let old = self.template_settings().map(|s| s.dirs).unwrap_or_default();
+                let list = |d: &[std::path::PathBuf]| {
+                    if d.is_empty() {
+                        "none".to_string()
+                    } else {
+                        d.iter()
+                            .map(|p| p.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                };
+                (
+                    format!(
+                        "set the project's template directories to {} (was {}); template scans and listings read every YAML file under them on the daemon's machine",
+                        list(dirs),
+                        list(&old)
+                    ),
+                    serde_json::json!({ "dirs": dirs, "was": old }),
+                )
             }
             Action::JobControl { id, op } => (
                 format!("{} job {id}", op.as_str()),
@@ -2380,6 +2415,13 @@ impl Engine {
                 .start_template_scan(&a, *spec)
                 .await
                 .map(|j| Outcome::Job(Box::new(j))),
+            Action::TemplateDirsSet { dirs } => {
+                blocking(Box::new(move |e| {
+                    e.set_template_dirs(&a, dirs)
+                        .map(|s| Outcome::TemplateSettings(Box::new(s)))
+                }))
+                .await
+            }
             Action::JobControl { id, op } => {
                 blocking(Box::new(move |e| {
                     e.control_job(&a, id, op).map(|j| Outcome::Job(Box::new(j)))
