@@ -46,6 +46,16 @@ const APP: &str = r##"<!doctype html><html><head><title>Shop</title></head><body
   route();
 </script></body></html>"##;
 
+/// Forms whose fields shadow the form's own properties (`form.action`,
+/// `form.id` are then the `<input>` elements: TWiki's pages have such
+/// forms), and an anchor inside inline SVG.
+const CLOBBERED: &str = r##"<!doctype html><html><head><title>Docs</title></head><body>
+<form action="/view" method="get" onclick="void 0"><input type="hidden" name="action" value="view">
+<input name="id" value="1"><input name="topic"><button>Go</button></form>
+<svg width="40" height="40"><a href="/svg-link"><rect width="40" height="40"/></a></svg>
+<a href="relative">relative</a>
+</body></html>"##;
+
 const RESULTS: &str = r##"<!doctype html><html><head><title>Results</title></head><body>
 <ul><li><a href="/">back</a></li></ul></body></html>"##;
 
@@ -72,6 +82,8 @@ fn serve(page: Page, mut events: Events, seen: Seen) {
                     let path = url.strip_prefix(ORIGIN).unwrap_or("");
                     let (status, ct, body) = if path == "/" || path.starts_with("/#") {
                         (200, "text/html", APP)
+                    } else if path == "/docs/clobbered" {
+                        (200, "text/html", CLOBBERED)
                     } else if path.starts_with("/search") {
                         (200, "text/html", RESULTS)
                     } else if path.starts_with("/api/") {
@@ -263,4 +275,43 @@ async fn a_small_spa_is_crawled_through_a_real_browser() {
 
     let closed = b.close().await;
     assert!(closed.profile_removed);
+}
+
+#[tokio::test]
+async fn shadowed_form_properties_and_svg_anchors_are_read_as_strings() {
+    if !browser_or_skip() {
+        return;
+    }
+    let mut b = Headless::launch(HeadlessOptions::default()).await.unwrap();
+    let page = b.new_page().await.unwrap();
+    let events = b.take_events().unwrap();
+    serve(page.clone(), events, Arc::new(Mutex::new(Vec::new())));
+    page.call("Fetch.enable", json!({"patterns": [{"urlPattern": "*"}]}))
+        .await
+        .unwrap();
+    page.navigate(&format!("{ORIGIN}/docs/clobbered"))
+        .await
+        .unwrap();
+    settle().await;
+    let snap = snapshot(&page).await.unwrap();
+    let form = &snap.forms[0];
+    assert_eq!(form.action, format!("{ORIGIN}/view"));
+    assert_eq!(form.id, "");
+    let hrefs: Vec<_> = snap
+        .elements
+        .iter()
+        .filter_map(|e| e.href.clone())
+        .collect();
+    assert!(hrefs.contains(&format!("{ORIGIN}/svg-link")), "{hrefs:?}");
+    assert!(
+        hrefs.contains(&format!("{ORIGIN}/docs/relative")),
+        "{hrefs:?}"
+    );
+    // The form itself is clickable (onclick); its id is the attribute's.
+    assert!(
+        snap.elements.iter().all(|e| e.id.is_empty()),
+        "{:?}",
+        snap.elements
+    );
+    let _ = b.close().await;
 }

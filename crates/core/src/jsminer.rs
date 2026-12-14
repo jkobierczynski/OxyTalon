@@ -600,6 +600,11 @@ impl Engine {
 /// The URL a script was fetched from, without a default port (so it
 /// matches the URLs scripts reference their maps by).
 fn asset_url(scheme: Scheme, host: &str, port: u16, target: &str) -> String {
+    // A plain-HTTP request through a proxy (the browser crawler's listener
+    // too) carries the absolute form, which is the whole URL already.
+    if is_absolute(target) {
+        return target.to_string();
+    }
     let default = matches!((scheme, port), (Scheme::Http, 80) | (Scheme::Https, 443));
     let host = if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]")
@@ -611,6 +616,11 @@ fn asset_url(scheme: Scheme, host: &str, port: u16, target: &str) -> String {
     } else {
         format!("{}://{host}:{port}{target}", scheme.as_str())
     }
+}
+
+fn is_absolute(target: &str) -> bool {
+    let head = target.get(..8).unwrap_or(target).to_ascii_lowercase();
+    head.starts_with("http://") || head.starts_with("https://")
 }
 
 /// An item as the store takes it (owned).
@@ -812,5 +822,33 @@ mod tests {
         assert_eq!(i.taxonomy.cwe, Some(79));
         assert_eq!(i.evidence.flow_id, Some(9));
         assert!(i.description.contains("line 3, column 4"));
+    }
+
+    #[test]
+    fn asset_urls_name_the_origin_once() {
+        use super::asset_url;
+        use oxytalon_model::Scheme;
+        // Proxied plain HTTP (and browser-crawler flows) keep the absolute form.
+        assert_eq!(
+            asset_url(
+                Scheme::Http,
+                "192.168.56.102",
+                80,
+                "http://192.168.56.102/mutillidae/"
+            ),
+            "http://192.168.56.102/mutillidae/"
+        );
+        assert_eq!(
+            asset_url(Scheme::Http, "app.test", 8080, "HTTP://app.test:8080/a.js"),
+            "HTTP://app.test:8080/a.js"
+        );
+        assert_eq!(
+            asset_url(Scheme::Https, "app.test", 443, "/a.js"),
+            "https://app.test/a.js"
+        );
+        assert_eq!(
+            asset_url(Scheme::Http, "app.test", 8080, "/a.js"),
+            "http://app.test:8080/a.js"
+        );
     }
 }
