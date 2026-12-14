@@ -1498,6 +1498,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
     let start = !cli.no_start;
     let remote = remote_of(&cli)?;
     let expect = cli.expect_engagement.clone();
+    let label = project_label(&cli);
     let client = async || {
         let mut c = match (oneshot, &remote) {
             (Some(c), _) => c,
@@ -1505,7 +1506,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
             (None, None) => client(&project, start).await?,
         };
         if let Some(want) = &expect {
-            expect_engagement(&mut c, want).await?;
+            expect_engagement(&mut c, want, &label).await?;
         }
         Ok::<_, Error>(c)
     };
@@ -4002,8 +4003,9 @@ async fn remote_client(r: &oxytalon_api::remote::Remote, start: bool) -> Result<
 
 /// Connect to the project's daemon, starting one in the background if needed.
 /// Refuse unless the daemon has the engagement `want` (a name or an id)
-/// open, naming the project and the engagement it does have.
-async fn expect_engagement(c: &mut Client, want: &str) -> Result<(), Error> {
+/// open, naming the project (as the envelope does) and the engagement it
+/// does have.
+async fn expect_engagement(c: &mut Client, want: &str, project: &str) -> Result<(), Error> {
     let s = c
         .status(pb::StatusRequest {})
         .await
@@ -4020,9 +4022,8 @@ async fn expect_engagement(c: &mut Client, want: &str) -> Result<(), Error> {
     Err(Error::new(
         ErrorCode::Conflict,
         format!(
-            "project {} has {has} open, not {want:?} (--expect-engagement / \
+            "project {project} has {has} open, not {want:?} (--expect-engagement / \
              OXYTALON_ENGAGEMENT): is this the project you meant? Name it with --project",
-            s.project
         ),
     ))
 }
