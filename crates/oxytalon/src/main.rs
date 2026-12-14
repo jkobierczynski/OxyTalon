@@ -29,6 +29,7 @@ mod defaults;
 mod discover;
 mod ext;
 mod fuzz;
+mod grep;
 mod highlight;
 mod import;
 mod intercept_rules;
@@ -948,6 +949,10 @@ enum FlowsCmd {
         #[arg(long)]
         decoded: bool,
     },
+    /// Find text or a regex in stored flows' heads and bodies and print
+    /// each match with the bytes around it (bodies decoded unless --raw):
+    /// `oxytalon flows grep -E 'value="([^"]+)"' -g 1 --id 42`.
+    Grep(grep::GrepArgs),
     /// Highlight flows with a colour and/or put a comment on them. The
     /// desktop History list shows both; `highlight:red` and
     /// `comment~"csrf"` find them again. Audited.
@@ -1987,6 +1992,7 @@ waiting for the browser to exit..."
                 n => format!("marked {} flow(s); {n} not found", r.marked),
             });
         }
+        Command::Flows(FlowsCmd::Grep(a)) => grep::grep(a, &mut client().await?, out).await?,
         Command::Flows(FlowsCmd::Reindex { batch }) => {
             let mut c = client().await?;
             let mut total = pb::ReindexFlowsReply::default();

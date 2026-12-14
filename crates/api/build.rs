@@ -60,6 +60,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ".oxytalon.v1.ApprovalRequest.request",
             "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
         )
+        .field_attribute(
+            ".oxytalon.v1.BodyMatch.matched",
+            "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
+        )
+        .field_attribute(
+            ".oxytalon.v1.BodyMatch.before",
+            "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
+        )
+        .field_attribute(
+            ".oxytalon.v1.BodyMatch.after",
+            "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
+        )
+        .field_attribute(
+            ".oxytalon.v1.BodyMatch.group",
+            "#[serde(serialize_with = \"crate::convert::serialize_opt_bytes\")]",
+        )
         .compile_fds(fds)?;
     Ok(())
 }

@@ -560,6 +560,70 @@ pub fn decoding_to_pb(d: oxytalon_core::DecodeInfo) -> pb::Decoding {
     }
 }
 
+pub fn flow_search_from_pb(
+    r: pb::SearchFlowBodiesRequest,
+) -> Result<oxytalon_core::flow_search::SearchSpec, Error> {
+    use oxytalon_core::flow_search::SearchPart;
+    let mut parts = Vec::new();
+    for p in &r.parts {
+        parts.extend(SearchPart::parse(p)?);
+    }
+    Ok(oxytalon_core::flow_search::SearchSpec {
+        ids: r.ids,
+        filter: r.filter,
+        max_flows: r.max_flows as usize,
+        pattern: r.pattern,
+        regex: r.regex,
+        case_sensitive: r.case_sensitive,
+        parts,
+        raw: r.raw,
+        context_bytes: r.context_bytes as usize,
+        context_lines: r.context_lines as usize,
+        max_matches: r.max_matches as usize,
+        skip: r.skip as usize,
+        max_match_bytes: r.max_match_bytes as usize,
+        group: r.group as usize,
+    })
+}
+
+pub fn flow_search_to_pb(r: oxytalon_core::flow_search::SearchResult) -> pb::SearchFlowBodiesReply {
+    pb::SearchFlowBodiesReply {
+        matches: r
+            .matches
+            .into_iter()
+            .map(|m| pb::BodyMatch {
+                flow_id: m.flow_id,
+                part: m.part.to_string(),
+                offset: m.offset,
+                length: m.length,
+                line: m.line,
+                column: m.column,
+                matched: m.matched,
+                matched_truncated: m.matched_truncated,
+                before: m.before,
+                after: m.after,
+                group: m.group,
+            })
+            .collect(),
+        total_hits: r.total_hits,
+        total_capped: r.total_capped,
+        next_skip: r.next_skip,
+        flows: r
+            .flows
+            .into_iter()
+            .map(|f| pb::FlowBodyHits {
+                flow_id: f.flow_id,
+                method: f.method,
+                url: f.url,
+                status: f.status.map(u32::from),
+                hits: f.hits,
+                notes: f.notes,
+            })
+            .collect(),
+        flows_limited: r.flows_limited,
+    }
+}
+
 pub fn flow_detail_to_pb(d: FlowDetail) -> pb::Flow {
     let f = d.flow;
     pb::Flow {

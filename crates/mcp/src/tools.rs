@@ -14,6 +14,7 @@ use crate::render::{self, DEFAULT_PART_BYTES, MAX_FIELD, MAX_PART_BYTES, clip};
 mod access;
 mod auth;
 mod compare;
+mod grep;
 mod highlight;
 mod imports;
 mod intercept_rules;
@@ -127,6 +128,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(auth::tools());
     all.extend(js::tools());
     all.extend(transform::tools());
+    all.extend(grep::tools());
     all
 }
 
@@ -1334,6 +1336,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         }
         "flows_mark" => flows_mark(ctx, &a).await,
         n if transform::handles(n) => transform::call(ctx, n, &a).await,
+        n if grep::handles(n) => grep::call(ctx, n, &a).await,
         other => match access::call(ctx, other, &a).await {
             Some(r) => r,
             None => match jobs::call(ctx, other, &a).await {

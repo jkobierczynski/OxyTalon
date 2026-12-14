@@ -528,6 +528,20 @@ async fn an_agent_works_under_supervision() {
         assert!(f["response"].get("decoded_body").is_none());
         let q = m.ok("flows_query", json!({ "query": "resp.body~\"secret token\"" }));
         assert_eq!(q["count"], 2, "body search sees decoded bodies");
+        // Grep with context, in the decoded body.
+        assert_eq!(ann("flows_grep")["readOnlyHint"], true);
+        let g = m.ok("flows_grep", json!({ "ids": [2], "pattern": "TOKEN", "context_bytes": 7, "parts": ["response.body"] }));
+        let hit = &g["matches"][0];
+        assert_eq!(hit["match"], "token", "{g}");
+        assert_eq!(hit["before"], "secret ", "{g}");
+        assert_eq!(hit["after"], " here\nl", "{g}");
+        assert_eq!((hit["line"].as_u64(), hit["column"].as_u64()), (Some(1), Some(8)), "{g}");
+        assert_eq!(g["total_hits"], 1);
+        let g = m.ok("flows_grep", json!({ "filter": "resp.body~\"secret token\"", "pattern": "line (\\w+)", "regex": true, "group": 1 }));
+        assert_eq!(g["total_hits"], 2, "{g}");
+        assert_eq!(g["flows_searched"], 2, "{g}");
+        let e = m.err("flows_grep", json!({ "pattern": "x" }));
+        assert_eq!(e["code"], "invalid_argument");
         let d = m.ok("flow_diff", json!({ "a": 2, "b": 3 }));
         assert_eq!(d["body"]["undone"], json!(["gzip"]), "{d}");
         let lines = d["body"]["lines"].as_array().unwrap();

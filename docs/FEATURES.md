@@ -206,6 +206,8 @@ oxytalon flows query 'host:api.acme.test AND status>=500 AND resp.body~"stack tr
 oxytalon flows query --limit 20 --after 1234     # page on: newest first, ids below 1234
 oxytalon flows show 1234                          # metadata, heads and bodies, each cut at 64 KiB
 oxytalon flows show 1234 --raw response | file -    # exactly the captured bytes
+oxytalon flows grep password --filter 'host:app.test' -C 1   # matches in stored flows, with context
+oxytalon flows grep -E 'name="csrf" value="([^"]+)"' -g 1 --id 1234   # pull out a capture group
 oxytalon flows tail 'status>=500'                 # matching new flows, one JSON object per line
 oxytalon flows mark 41 42 --highlight red --comment "IDOR?"   # --highlight none / --comment "" clears
 oxytalon flows query --header X-Powered-By --header req:Authorization   # header values per flow (up to 8)
@@ -216,6 +218,8 @@ oxytalon flows query --header X-Powered-By --header req:Authorization   # header
 **In the desktop History.** Right-click the header to choose columns: besides the defaults (id, method, host, path, status, length, title, comment, time, ms, origin, version) there are MIME type, extension, query parameter count, TTFB, what sent it, identity, test case, job, request type and length, the response's `Server` and `Location`, the cookies it sets, IP and TLS. Page titles are kept for flows recorded from this version on. New flows show as they arrive only while the list is at its live end (top when newest first, bottom when oldest first); scrolled elsewhere, the view stays put and **↑ N new** jumps to them. A row's right-click menu adds **Copy URL**, **Copy as curl command (bash)**, **Copy as** (Python `requests`, PowerShell 7, raw request or response), **Save raw to file…** (request, response or both, as captured), **Filter** (only or hide this host or path), **Highlight** (nine colours or any colour) and **Add comment…**. Ctrl+click and Shift+click (Ctrl+A for all loaded rows, Esc to clear) select several flows; their menu sends them to Replay or Comparer, copies them (up to 50) and highlights or comments them together. The header menu also adds **header columns** (`X-Powered-By`, `req:Authorization`; up to 8; ✕ removes one) and stays open while you tick columns or type; a click outside or Esc closes it. **Marked only** shows just the flows with a highlight or comment. Screenshots: `docs/screenshots/desktop/history-marks.png`, `history-bulk-menu.png`, `history-marked-only.png`.
 
 Requests that scope refused are recorded too, with the reason, so nothing is lost. In the desktop History, **Hide out of scope** leaves them out. That covers things like a browser's background traffic before an engagement is open. The setting is remembered, and it is the same as adding `NOT error~"out of scope"` to the filter.
+
+**Grep with context.** `flows grep` (MCP `flows_grep`, API `SearchFlowBodies`) finds a literal (case-insensitive unless `-s`, like `~`) or a regex (`-E`, Rust syntax on bytes, like `~~`) in the heads and bodies of flows named with `--id` or the newest ones a `--filter` selects (20 by default, at most 200), and returns each match with its part, byte offset, line and column and the bytes around it: `-b` bytes of context on each side (80 by default), `-C` whole lines (within the byte cap), `-g N` a capture group, so a token or a base64 blob deep in a large response comes back whole without paging by offset. Bodies are searched decoded (chunked, gzip, deflate, br, zstd undone) unless `--raw`; offsets are in the bytes searched, so `flows show --decoded` (MCP `flow_get` with `decoded` and `offset`) reads on from a match. `--part` narrows it (`request.head`, `response.body`, `bodies`, `heads`, ...). Up to 500 matches per call, counted up to 10 000, paged with `--skip`. Nothing is sent, stored or audited. In the desktop, every message editor's Find bar searches the flow on screen.
 
 `flows show` never returns unbounded output: each head and body is cut at `--max-bytes` (default 64 KiB) and says how many bytes it has and whether it was cut. `--raw` is the exception: it writes the whole message, as captured, and nothing else.
 
@@ -986,7 +990,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Area | Tools |
 |---|---|
 | Start here | `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check` |
-| Traffic | `flows_query`, `flow_get`, `flow_diff`, `sitemap`, `audit_tail`, `flows_mark` (change: highlight and comment flows) |
+| Traffic | `flows_query`, `flow_get`, `flows_grep` (matches with context in stored heads and bodies), `flow_diff`, `sitemap`, `audit_tail`, `flows_mark` (change: highlight and comment flows) |
 | Replay | `replay_list`, `replay_get`, `replay_create` (change), `replay_edit` (change), `replay_send` (send) |
 | Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_drop` (change), `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
 | Jobs | `fuzz_start`, `race_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel`, `jobs_delete` (change); `active_rules_list`, `templates_list` |
