@@ -457,8 +457,9 @@ struct FindingFilterArgs {
     #[arg(long)]
     check: Option<String>,
     /// Only findings from this source: passive, template, active, access,
-    /// sequencer, workflow, extension or miner.
-    #[arg(long, value_parser = ["passive", "template", "active", "access", "sequencer", "workflow", "extension", "miner", "highlight"])]
+    /// sequencer, workflow, extension, miner, highlight, auth, jsminer or
+    /// smuggle.
+    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(oxytalon_api::convert::FINDING_SOURCES.iter().copied()))]
     source: Option<String>,
 }
 
