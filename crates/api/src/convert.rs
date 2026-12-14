@@ -1748,6 +1748,57 @@ pub fn crawl_spec_from_pb(r: pb::StartCrawlRequest) -> oxytalon_core::crawl::Cra
     }
 }
 
+pub fn browser_crawl_spec_from_pb(
+    r: pb::StartBrowserCrawlRequest,
+) -> oxytalon_core::browser_crawl::BrowserCrawlSpec {
+    let d = oxytalon_core::browser_crawl::BrowserCrawlSpec::default();
+    let or = |v: u64, d: u64| if v == 0 { d } else { v };
+    oxytalon_core::browser_crawl::BrowserCrawlSpec {
+        seeds: r.seeds,
+        max_states: or(r.max_states, d.max_states as u64) as usize,
+        max_depth: if r.max_depth == 0 {
+            d.max_depth
+        } else {
+            r.max_depth
+        },
+        max_actions_per_state: or(r.max_actions_per_state, d.max_actions_per_state as u64) as usize,
+        same_host: r.same_host,
+        extra_hosts: r.extra_hosts,
+        fill_forms: r.fill_forms,
+        submit_posts: r.submit_posts,
+        form_values: r
+            .form_values
+            .into_iter()
+            .map(|v| oxytalon_core::browser_crawl::FormValue {
+                name: v.name.trim().to_lowercase(),
+                value: v.value,
+            })
+            .collect(),
+        max_requests: or(r.max_requests, d.max_requests),
+        rate: if r.rate_per_s <= 0.0 {
+            d.rate
+        } else {
+            r.rate_per_s
+        },
+        action_timeout_ms: or(r.action_timeout_ms, d.action_timeout_ms),
+        quiet_ms: or(r.quiet_ms, d.quiet_ms),
+        max_duration_ms: r.max_duration_ms,
+        session: session_sel(r.session_profile),
+    }
+}
+
+pub fn browser_crawl_settings_to_pb(
+    list: oxytalon_core::browser_crawl::DoNotClick,
+) -> pb::BrowserCrawlSettings {
+    pb::BrowserCrawlSettings {
+        do_not_click: list.words,
+        default_do_not_click: oxytalon_core::browser_crawl::DEFAULT_DO_NOT_CLICK
+            .iter()
+            .map(|w| w.to_string())
+            .collect(),
+    }
+}
+
 pub fn discover_spec_from_pb(
     r: pb::StartDiscoveryRequest,
 ) -> Result<oxytalon_core::discover::DiscoverSpec, Error> {

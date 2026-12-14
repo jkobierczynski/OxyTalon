@@ -1822,6 +1822,54 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn start_browser_crawl(
+        &self,
+        req: Request<pb::StartBrowserCrawlRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dry_run = r.dry_run;
+        let spec = convert::browser_crawl_spec_from_pb(r);
+        if dry_run {
+            let job = blocking(&self.engine, move |e| {
+                e.preview_browser_crawl(&actor, &spec)
+            })
+            .await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::BrowserCrawlStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn get_browser_crawl_settings(
+        &self,
+        _req: Request<pb::GetBrowserCrawlSettingsRequest>,
+    ) -> Result<Response<pb::BrowserCrawlSettings>, Status> {
+        let list = blocking(&self.engine, |e| e.browser_crawl_do_not_click()).await?;
+        Ok(Response::new(convert::browser_crawl_settings_to_pb(list)))
+    }
+
+    async fn set_browser_crawl_settings(
+        &self,
+        req: Request<pb::SetBrowserCrawlSettingsRequest>,
+    ) -> Result<Response<pb::BrowserCrawlSettings>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let list = (!r.reset).then_some(oxytalon_core::browser_crawl::DoNotClick {
+            words: r.do_not_click,
+        });
+        let list = blocking(&self.engine, move |e| {
+            e.set_browser_crawl_do_not_click(&actor, list)
+        })
+        .await?;
+        Ok(Response::new(convert::browser_crawl_settings_to_pb(list)))
+    }
+
     async fn start_mine(
         &self,
         req: Request<pb::StartMineRequest>,

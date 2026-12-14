@@ -276,6 +276,17 @@ async fn a_single_page_app_is_crawled_in_scope_and_within_the_rules() {
         "{:?}",
         results.results
     );
+    // Each result names the whole URL once (plain HTTP goes through the
+    // listener in absolute form).
+    for r in &results.results {
+        let url = r.extra.as_ref().unwrap()["url"].as_str().unwrap();
+        // The browser's own start-up requests (refused CONNECTs) are https.
+        assert!(
+            url.starts_with("http://") || url.starts_with("https://"),
+            "{url}"
+        );
+        assert_eq!(url.matches("://").count(), 1, "{url}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -26,9 +26,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use oxytalon_cdp::{Event, Events, Headless, HeadlessOptions, Network, Page};
-use oxytalon_crawl::spa::{
-    self, Action, DoNotClick, FillValue, FormValue, Kind, Next, Outcome, Snapshot, Spa,
-};
+use oxytalon_crawl::spa::{self, Action, FillValue, Kind, Next, Outcome, Snapshot, Spa};
+pub use oxytalon_crawl::spa::{DoNotClick, FormValue};
 use oxytalon_model::{Error, ErrorCode, HookEvent, NewFlow, Origin, Scheme};
 use oxytalon_proxy::{
     BoxFuture, Direction, Interest, Message, Outcome as StageOutcome, Stage, Verdict,
@@ -38,6 +37,8 @@ use oxytalon_replay::{SendOptions, Target};
 use oxytalon_store::{FlowSource, JobRecord, JobResult, now_ms};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
+
+pub use oxytalon_crawl::spa::DEFAULT_WORDS as DEFAULT_DO_NOT_CLICK;
 
 use crate::Engine;
 use crate::jobs::{Control, LiveJob, Tracker, cancelled, progress_of, runnable};
@@ -177,7 +178,14 @@ impl BrowserCrawlSpec {
                 .collect(),
             fill_forms: self.fill_forms,
             submit_posts: self.submit_posts,
-            form_values: self.form_values.clone(),
+            form_values: self
+                .form_values
+                .iter()
+                .map(|v| FormValue {
+                    name: v.name.trim().to_lowercase(),
+                    value: v.value.clone(),
+                })
+                .collect(),
             do_not_click,
         }
     }
@@ -533,13 +541,7 @@ impl FlowSink for Sink {
             let length = flow.response.as_ref().map(|r| r.body.len() as u64);
             let time_ms = flow.duration_ms;
             let error = flow.error.clone();
-            let url = format!(
-                "{}://{}:{}{}",
-                flow.scheme.as_str(),
-                flow.host,
-                flow.port,
-                flow.target
-            );
+            let url = result_url(flow.scheme.as_str(), &flow.host, flow.port, &flow.target);
             let method = flow.method.clone();
             let id = match engine.record_flow(flow) {
                 Ok(id) => id.0,
@@ -576,6 +578,23 @@ impl FlowSink for Sink {
                 extra: Some(json!({ "method": method, "url": url, "state": state })),
             });
         });
+    }
+}
+
+/// A captured request's URL: a plain-HTTP request through the listener
+/// carries the absolute form already; one inside a tunnel the origin form.
+fn result_url(scheme: &str, host: &str, port: u16, target: &str) -> String {
+    let lower = target.get(..8).unwrap_or(target).to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return target.to_string();
+    }
+    // A tunnel request (CONNECT, authority form `host:port`) names no path.
+    let path = if target.starts_with('/') { target } else { "" };
+    let default = matches!((scheme, port), ("http", 80) | ("https", 443));
+    if default {
+        format!("{scheme}://{host}{path}")
+    } else {
+        format!("{scheme}://{host}:{port}{path}")
     }
 }
 
@@ -1067,4 +1086,35 @@ async fn drive(
     tokio::time::sleep(Duration::from_millis(100)).await;
     let _ = b.close().await;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::result_url;
+
+    #[test]
+    fn result_urls_are_whole_once() {
+        assert_eq!(
+            result_url("http", "127.0.0.1", 8765, "http://127.0.0.1:8765/a?b=1"),
+            "http://127.0.0.1:8765/a?b=1"
+        );
+        assert_eq!(
+            result_url("https", "app.test", 443, "/x"),
+            "https://app.test/x"
+        );
+        assert_eq!(
+            result_url("http", "app.test", 8080, "/x"),
+            "http://app.test:8080/x"
+        );
+        // The browser's own start-up CONNECTs (refused by scope) are results too.
+        assert_eq!(
+            result_url(
+                "https",
+                "accounts.google.com",
+                443,
+                "accounts.google.com:443"
+            ),
+            "https://accounts.google.com"
+        );
+    }
 }
