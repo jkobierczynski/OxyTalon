@@ -190,6 +190,27 @@ fn routes_collapse_ids_and_assets() {
 }
 
 #[test]
+fn route_with_query_keeps_router_pages_apart_but_folds_ids() {
+    // A router query picks the page: distinct values are distinct targets.
+    assert_ne!(
+        route_with_query("/index.php?page=login.php"),
+        route_with_query("/index.php?page=dns-lookup.php"),
+    );
+    // ID-like values fold together.
+    assert_eq!(
+        route_with_query("/users?id=1"),
+        route_with_query("/users?id=2"),
+    );
+    // Order of parameters does not matter.
+    assert_eq!(
+        route_with_query("/x?a=1&b=login"),
+        route_with_query("/x?b=login&a=1"),
+    );
+    // No query behaves like route().
+    assert_eq!(route_with_query("/a/b"), "/a/b");
+}
+
+#[test]
 fn added_points_inject_hidden_inputs() {
     // A hidden query parameter is appended (and a '?' starts the query when
     // the request has none).
