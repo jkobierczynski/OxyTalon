@@ -588,11 +588,13 @@ fn result_url(scheme: &str, host: &str, port: u16, target: &str) -> String {
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return target.to_string();
     }
+    // A tunnel request (CONNECT, authority form `host:port`) names no path.
+    let path = if target.starts_with('/') { target } else { "" };
     let default = matches!((scheme, port), ("http", 80) | ("https", 443));
     if default {
-        format!("{scheme}://{host}{target}")
+        format!("{scheme}://{host}{path}")
     } else {
-        format!("{scheme}://{host}:{port}{target}")
+        format!("{scheme}://{host}:{port}{path}")
     }
 }
 
@@ -1103,6 +1105,16 @@ mod tests {
         assert_eq!(
             result_url("http", "app.test", 8080, "/x"),
             "http://app.test:8080/x"
+        );
+        // The browser's own start-up CONNECTs (refused by scope) are results too.
+        assert_eq!(
+            result_url(
+                "https",
+                "accounts.google.com",
+                443,
+                "accounts.google.com:443"
+            ),
+            "https://accounts.google.com"
         );
     }
 }
