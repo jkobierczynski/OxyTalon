@@ -201,6 +201,7 @@ impl Engine {
                     public_url,
                     listen,
                     wildcard: config.wildcard,
+                    dns: config.dns()?,
                 })
                 .await?;
                 let bound = listener.local_addr();

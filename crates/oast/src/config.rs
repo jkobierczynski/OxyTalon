@@ -4,7 +4,7 @@
 //! keep them apart so a config can be printed, audited and serialized
 //! without leaking one.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
 
 use oxytalon_model::Error;
@@ -88,6 +88,41 @@ pub struct Config {
     /// Self-hosted: allow a listen address that is not loopback.
     #[serde(default)]
     pub allow_remote: bool,
+    /// Self-hosted: the zone delegated to the DNS listener
+    /// (`oast.example.com`). Every name under it resolves to
+    /// [`Config::dns_answer`], so it implies [`Config::wildcard`]; the public
+    /// URL's host must be this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_domain: Option<String>,
+    /// Self-hosted: where the DNS listener binds, UDP and TCP (`ip:port`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_listen: Option<String>,
+    /// Self-hosted: the addresses every name in the zone resolves to, at
+    /// most one IPv4 and one IPv6. Empty: the DNS listen address, when that
+    /// is a specific address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns_answer: Vec<String>,
+}
+
+/// The DNS listener's settings, checked (see [`Config::dns`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsSettings {
+    /// The zone, lower case, without a trailing dot.
+    pub zone: String,
+    pub listen: SocketAddr,
+    pub v4: Option<Ipv4Addr>,
+    pub v6: Option<Ipv6Addr>,
+}
+
+impl DnsSettings {
+    /// The answer addresses, IPv4 first.
+    pub fn answers(&self) -> Vec<IpAddr> {
+        self.v4
+            .map(IpAddr::V4)
+            .into_iter()
+            .chain(self.v6.map(IpAddr::V6))
+            .collect()
+    }
 }
 
 impl Config {
@@ -97,14 +132,18 @@ impl Config {
         let self_hosted_set = self.public_url.is_some()
             || self.listen.is_some()
             || self.wildcard
-            || self.allow_remote;
+            || self.allow_remote
+            || self.dns_domain.is_some()
+            || self.dns_listen.is_some()
+            || !self.dns_answer.is_empty();
         match self.provider {
             Provider::Off => Ok(()),
             Provider::Interactsh => {
                 if self_hosted_set {
                     return Err(Error::invalid(
-                        "public URL, listen, wildcard and allow-remote (--public-url, --listen, \
-                         --wildcard, --allow-remote) are self-hosted settings; interactsh takes \
+                        "public URL, listen, wildcard, allow-remote and DNS (--public-url, --listen, \
+                         --wildcard, --allow-remote, --dns-domain, --dns-listen, --dns-answer) are \
+                         self-hosted settings; interactsh takes \
                          --server HOST (repeatable, default the public servers) and --token, \
                          or use --provider self-hosted",
                     ));
@@ -121,8 +160,9 @@ impl Config {
                 if !self.servers.is_empty() {
                     return Err(Error::invalid(
                         "servers (--server) are interactsh settings; self-hosted takes \
-                         --public-url URL and --listen IP:PORT (with --wildcard and \
-                         --allow-remote as needed), or use --provider interactsh",
+                         --public-url URL and --listen IP:PORT (with --wildcard, \
+                         --allow-remote and the --dns-* settings as needed), or use \
+                         --provider interactsh",
                     ));
                 }
                 let url = self.public_url.as_deref().ok_or_else(|| {
@@ -144,9 +184,104 @@ impl Config {
                         "{listen} is not a loopback address; allow remote clients explicitly (--allow-remote) to listen on it"
                     )));
                 }
+                if let Some(dns) = self.dns()? {
+                    if public.host != dns.zone {
+                        return Err(Error::invalid(format!(
+                            "with a DNS domain the public URL's host must be that domain (--public-url http://{}[:PORT]), so {{id}}.{} reaches the HTTP listener",
+                            dns.zone, dns.zone
+                        )));
+                    }
+                    if !dns.listen.ip().is_loopback() && !self.allow_remote {
+                        return Err(Error::permission_denied(format!(
+                            "{} is not a loopback address; allow remote clients explicitly (--allow-remote) to listen on it",
+                            dns.listen
+                        )));
+                    }
+                }
                 Ok(())
             }
         }
+    }
+
+    /// Whether probe ids go in the host name: asked for, or implied by a
+    /// DNS domain (the DNS listener answers for every name under it).
+    pub fn effective_wildcard(&self) -> bool {
+        self.wildcard || self.dns_domain.is_some()
+    }
+
+    /// The DNS listener's settings, checked; `None` without a DNS domain.
+    pub fn dns(&self) -> Result<Option<DnsSettings>> {
+        let Some(domain) = self.dns_domain.as_deref() else {
+            if self.dns_listen.is_some() || !self.dns_answer.is_empty() {
+                return Err(Error::invalid(
+                    "--dns-listen and --dns-answer need the zone delegated to the listener (--dns-domain oast.example.com)",
+                ));
+            }
+            return Ok(None);
+        };
+        let zone = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        if zone.parse::<IpAddr>().is_ok() || !valid_name(&zone) || !zone.contains('.') {
+            return Err(Error::invalid(format!(
+                "invalid DNS domain {domain:?}: give the zone delegated to the listener, e.g. oast.example.com"
+            )));
+        }
+        let listen = self
+            .dns_listen
+            .as_deref()
+            .ok_or_else(|| {
+                Error::invalid("a DNS domain needs a DNS listen address (--dns-listen IP:53)")
+            })?
+            .parse::<SocketAddr>()
+            .map_err(|_| {
+                Error::invalid(format!(
+                    "invalid DNS listen address {:?}; use ip:port",
+                    self.dns_listen.as_deref().unwrap_or_default()
+                ))
+            })?;
+        if self.dns_answer.len() > 2 {
+            return Err(Error::invalid(
+                "at most two DNS answer addresses: one IPv4 and one IPv6",
+            ));
+        }
+        let (mut v4, mut v6) = (None, None);
+        for a in &self.dns_answer {
+            let ip = a.trim().parse::<IpAddr>().map_err(|_| {
+                Error::invalid(format!(
+                    "invalid DNS answer address {a:?}; give an IP address"
+                ))
+            })?;
+            if ip.is_unspecified() || ip.is_multicast() {
+                return Err(Error::invalid(format!(
+                    "DNS answer address {ip} cannot be reached; give the listener's public address"
+                )));
+            }
+            let dup = match ip {
+                IpAddr::V4(ip) => v4.replace(ip).is_some(),
+                IpAddr::V6(ip) => v6.replace(ip).is_some(),
+            };
+            if dup {
+                return Err(Error::invalid(
+                    "at most one IPv4 and one IPv6 DNS answer address",
+                ));
+            }
+        }
+        if v4.is_none() && v6.is_none() {
+            match listen.ip() {
+                ip if ip.is_unspecified() => {
+                    return Err(Error::invalid(format!(
+                        "the DNS listener binds {listen}, so give the address every name in {zone} resolves to (--dns-answer IP, the server's public address)"
+                    )));
+                }
+                IpAddr::V4(ip) => v4 = Some(ip),
+                IpAddr::V6(ip) => v6 = Some(ip),
+            }
+        }
+        Ok(Some(DnsSettings {
+            zone,
+            listen,
+            v4,
+            v6,
+        }))
     }
 
     pub fn listen_addr(&self) -> Result<Option<SocketAddr>> {
@@ -254,14 +389,7 @@ fn parse_url(s: &str, default_tls: bool, what: &str) -> Result<ServerUrl> {
         }
     };
     let host = host.to_ascii_lowercase();
-    let valid_name = !host.is_empty()
-        && host.len() <= 253
-        && host.split('.').all(|l| {
-            !l.is_empty()
-                && l.len() <= 63
-                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        });
-    if !valid_name && host.parse::<IpAddr>().is_err() {
+    if !valid_name(&host) && host.parse::<IpAddr>().is_err() {
         return Err(bad("bad host name"));
     }
     let mut url = ServerUrl { tls, host, port: 0 };
@@ -274,6 +402,17 @@ fn parse_url(s: &str, default_tls: bool, what: &str) -> Result<ServerUrl> {
             .ok_or_else(|| bad("port must be 1-65535"))?,
     };
     Ok(url)
+}
+
+/// A host name: labels of letters, digits and `-`, at most 253 characters.
+fn valid_name(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 /// An interactsh server: `oast.fun`, `oast.example.com:8443`,
@@ -381,5 +520,136 @@ mod tests {
             Provider::SelfHosted
         );
         assert!("on".parse::<Provider>().is_err());
+    }
+
+    fn dns_config() -> Config {
+        Config {
+            provider: Provider::SelfHosted,
+            public_url: Some("http://oast.example.com:8099".into()),
+            listen: Some("203.0.113.7:8099".into()),
+            allow_remote: true,
+            dns_domain: Some("OAST.example.com.".into()),
+            dns_listen: Some("203.0.113.7:53".into()),
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn dns_settings_are_checked() {
+        let c = dns_config();
+        c.validate().unwrap();
+        assert!(c.effective_wildcard() && !c.wildcard);
+        let d = c.dns().unwrap().unwrap();
+        assert_eq!(d.zone, "oast.example.com");
+        assert_eq!(d.v4, Some(Ipv4Addr::new(203, 0, 113, 7)), "the listen IP");
+        assert_eq!(d.answers().len(), 1);
+
+        let any = Config {
+            dns_listen: Some("0.0.0.0:5353".into()),
+            ..dns_config()
+        };
+        let msg = any.validate().unwrap_err().message;
+        assert!(msg.contains("--dns-answer"), "{msg}");
+        let any = Config {
+            dns_answer: vec!["203.0.113.7".into(), "2001:db8::7".into()],
+            ..any
+        };
+        any.validate().unwrap();
+        assert_eq!(any.dns().unwrap().unwrap().answers().len(), 2);
+
+        let bad = |c: Config, want: &str| {
+            let msg = c.validate().unwrap_err().message;
+            assert!(msg.contains(want), "{want}: {msg}");
+        };
+        bad(
+            Config {
+                dns_answer: vec!["1.2.3.4".into(), "5.6.7.8".into()],
+                ..dns_config()
+            },
+            "one IPv4",
+        );
+        bad(
+            Config {
+                dns_answer: vec!["0.0.0.0".into()],
+                ..dns_config()
+            },
+            "cannot be reached",
+        );
+        bad(
+            Config {
+                dns_answer: vec!["nope".into()],
+                ..dns_config()
+            },
+            "invalid DNS answer",
+        );
+        bad(
+            Config {
+                dns_domain: Some("203.0.113.7".into()),
+                ..dns_config()
+            },
+            "invalid DNS domain",
+        );
+        bad(
+            Config {
+                dns_domain: Some("localhost".into()),
+                ..dns_config()
+            },
+            "invalid DNS domain",
+        );
+        bad(
+            Config {
+                dns_domain: Some("other.example.com".into()),
+                ..dns_config()
+            },
+            "public URL's host",
+        );
+        bad(
+            Config {
+                dns_listen: None,
+                ..dns_config()
+            },
+            "--dns-listen",
+        );
+        bad(
+            Config {
+                dns_listen: Some("53".into()),
+                ..dns_config()
+            },
+            "ip:port",
+        );
+        bad(
+            Config {
+                dns_domain: None,
+                ..dns_config()
+            },
+            "--dns-domain",
+        );
+        let local = Config {
+            listen: Some("127.0.0.1:8099".into()),
+            allow_remote: false,
+            ..dns_config()
+        };
+        assert_eq!(
+            local.validate().unwrap_err().code,
+            oxytalon_model::ErrorCode::PermissionDenied
+        );
+        let lab = Config {
+            dns_listen: Some("127.0.0.1:5353".into()),
+            ..local
+        };
+        lab.validate().unwrap();
+        // DNS settings are self-hosted ones.
+        let i = Config {
+            provider: Provider::Interactsh,
+            dns_domain: Some("oast.example.com".into()),
+            ..Config::default()
+        };
+        assert!(i.validate().unwrap_err().message.contains("--dns-domain"));
+        // Stored settings from before DNS read back unchanged.
+        let old: Config = serde_json::from_str(
+            r#"{"provider":"self-hosted","public_url":"http://x.example","listen":"127.0.0.1:1","wildcard":false,"allow_remote":false}"#,
+        )
+        .unwrap();
+        assert_eq!(old.dns().unwrap(), None);
     }
 }

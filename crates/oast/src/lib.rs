@@ -37,11 +37,11 @@ mod listener;
 mod time;
 
 pub use config::{
-    Config, DEFAULT_SERVERS, PUBLIC_SERVER_NOTE, Provider, ServerUrl, parse_server,
+    Config, DEFAULT_SERVERS, DnsSettings, PUBLIC_SERVER_NOTE, Provider, ServerUrl, parse_server,
     validate_public_url,
 };
 pub use interactsh::{InteractshClient, MAX_PENDING_IDS, MAX_PENDING_PER_ID};
-pub use listener::{ListenerConfig, MAX_RAW, SelfHostedListener};
+pub use listener::{DnsCounters, DnsStatus, ListenerConfig, MAX_RAW, SelfHostedListener};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -153,6 +153,11 @@ pub trait Oast: Send + Sync {
     /// can (a self-hosted listener with the same public URL); false else.
     fn adopt(&self, _probe: &Probe) -> bool {
         false
+    }
+    /// The DNS listener's state, for a backend that runs one (self-hosted
+    /// with a DNS domain).
+    fn dns_status(&self) -> Option<DnsStatus> {
+        None
     }
     /// Human-readable provider, e.g. `interactsh (oast.fun)` or
     /// `self-hosted (http://oast.example.com)`.
