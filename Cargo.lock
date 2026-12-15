@@ -3783,6 +3783,7 @@ dependencies = [
  "oxytalon-model",
  "oxytalon-proxy",
  "oxytalon-sequencer",
+ "oxytalon-session",
  "oxytalon-transform",
  "oxytalon-winsec",
  "regex",
