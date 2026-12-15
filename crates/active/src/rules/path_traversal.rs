@@ -41,23 +41,40 @@ static ALERT: AlertDef = AlertDef {
 
 static ALERTS: [&AlertDef; 1] = [&ALERT];
 
-/// *nix file read: a unix password file and the kernel version file.
-const NIX_FILE_TARGETS: &[&str] = &[
-    "/etc/passwd",
-    "../../../../../../../../../../../../../../../../etc/passwd",
-    "/../../../../../../../../../../../../../../../../etc/passwd",
-    "etc/passwd",
-    "/proc/version",
-    "../../../../../../../../../../../../../../../../proc/version",
-    "file:///etc/passwd",
+/// *nix file reads, each with the matcher that proves it was read. Ordered
+/// absolute first, then by climbing depth so the shallow traversals most file
+/// inclusions need (DVWA's `?page=` is only a few directories deep) are tried
+/// before the deepest, which many apps or middleboxes reject.
+static NIX_FILE_TARGETS: &[(&str, &LazyLock<Regex>)] = &[
+    ("/etc/passwd", &PASSWD),
+    ("../../../etc/passwd", &PASSWD),
+    ("../../../../../../etc/passwd", &PASSWD),
+    ("../../../../../../../../../etc/passwd", &PASSWD),
+    (
+        "../../../../../../../../../../../../../../../../etc/passwd",
+        &PASSWD,
+    ),
+    (
+        "/../../../../../../../../../../../../../../../../etc/passwd",
+        &PASSWD,
+    ),
+    ("etc/passwd", &PASSWD),
+    ("file:///etc/passwd", &PASSWD),
+    ("/proc/version", &PROC),
+    ("../../../../../../../../proc/version", &PROC),
 ];
-const WIN_FILE_TARGETS: &[&str] = &[
-    "c:/Windows/win.ini",
-    "../../../../../../../../../../../../../../../../Windows/win.ini",
-    "c:\\Windows\\win.ini",
-    "..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\Windows\\win.ini",
-    "file:///c:/Windows/win.ini",
-    "Windows/win.ini",
+static WIN_FILE_TARGETS: &[(&str, &LazyLock<Regex>)] = &[
+    ("c:/Windows/win.ini", &WIN_INI),
+    ("..\\..\\..\\Windows\\win.ini", &WIN_INI),
+    ("..\\..\\..\\..\\..\\..\\Windows\\win.ini", &WIN_INI),
+    ("../../../../../../Windows/win.ini", &WIN_INI),
+    (
+        "..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\..\\Windows\\win.ini",
+        &WIN_INI,
+    ),
+    ("c:\\Windows\\win.ini", &WIN_INI),
+    ("file:///c:/Windows/win.ini", &WIN_INI),
+    ("Windows/win.ini", &WIN_INI),
 ];
 const NIX_DIR_TARGETS: &[&str] = &[
     "/",
@@ -164,15 +181,13 @@ async fn run(cx: &Cx<'_>) {
     let (nix, win, nix_dir, win_dir) = counts(cx.strength());
     let base = contents_to_match(cx.base_response());
 
-    for t in &NIX_FILE_TARGETS[..nix] {
-        if check(cx, t, Matcher::File(&PASSWD), &base).await
-            || check(cx, t, Matcher::File(&PROC), &base).await
-        {
+    for &(t, m) in &NIX_FILE_TARGETS[..nix] {
+        if check(cx, t, Matcher::File(m), &base).await {
             return;
         }
     }
-    for t in &WIN_FILE_TARGETS[..win] {
-        if check(cx, t, Matcher::File(&WIN_INI), &base).await {
+    for &(t, m) in &WIN_FILE_TARGETS[..win] {
+        if check(cx, t, Matcher::File(m), &base).await {
             return;
         }
     }
@@ -276,6 +291,28 @@ mod tests {
                     200,
                     "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1::/usr/sbin",
                 ))
+            } else {
+                Ok(text(404, "not found"))
+            }
+        })
+        .await;
+        assert_eq!(n, 1);
+    }
+
+    #[tokio::test]
+    async fn reads_passwd_at_a_shallow_depth() {
+        // A file inclusion rooted a few directories deep: it serves the file
+        // through a short traversal but rejects an absolute path and a climb so
+        // deep it leaves the filesystem root (resolving to a missing path). The
+        // old list tried only an absolute read and a 16-deep climb, so it
+        // missed this; the added shallow depths find it.
+        let n = scan(|raw| {
+            let f = file(raw).replace('\\', "/");
+            let shallow = f.starts_with("../../../")
+                && !f.starts_with("../../../../../../../../../")
+                && f.ends_with("etc/passwd");
+            if shallow {
+                Ok(text(200, "root:x:0:0:root:/root:/bin/bash"))
             } else {
                 Ok(text(404, "not found"))
             }
