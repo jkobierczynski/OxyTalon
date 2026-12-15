@@ -14,6 +14,7 @@
 //! Nothing here sends, stores or reads files.
 
 mod matcher;
+pub mod observe;
 pub mod openapi;
 mod schema;
 

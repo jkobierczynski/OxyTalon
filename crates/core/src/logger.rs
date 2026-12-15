@@ -33,9 +33,15 @@ impl Engine {
     /// Store a flow sent by `source` (no passive scan, no event: for the
     /// exchanges a check records as evidence).
     pub(crate) fn store_flow_as(&self, flow: &NewFlow, source: FlowSource) -> Result<i64, Error> {
-        let mut store = self.store();
-        let id = store.insert_flow(flow)?.0;
-        store.tag_flow(id, &source)?;
+        let id = {
+            let mut store = self.store();
+            let id = store.insert_flow(flow)?.0;
+            store.tag_flow(id, &source)?;
+            id
+        };
+        // Tools' probes count for API coverage (they are not passively
+        // scanned, so they are linked here).
+        self.observe_tool_flow(id, flow, &source.component);
         Ok(id)
     }
 

@@ -1,7 +1,9 @@
 //! `oxytalon api`: the API models OpenAPI and Swagger imports stored
-//! (module `api`): list, show and remove. Scans take a model as their
-//! target with `--api ID` (`active scan`, `smuggle scan`, `mine start`,
-//! `templates run`). Nothing here sends.
+//! (module `api`): list, show and remove; coverage from traffic, routes
+//! nothing documents, rematching stored flows and a CSV export of the
+//! coverage. Scans take a model as their target with `--api ID` (`active
+//! scan`, `smuggle scan`, `mine start`, `templates run`). Nothing here
+//! sends.
 
 use clap::Subcommand;
 use oxytalon_api::{Client, pb};
@@ -33,6 +35,44 @@ pub(crate) enum ApiCmd {
     },
     /// Delete a stored model. Its import and seed flows stay.
     Rm { id: i64 },
+    /// What traffic has tested: per operation hits, statuses, what sent
+    /// them, parameters seen and attacked, and conformance.
+    Coverage {
+        id: i64,
+        /// Only operations nothing has reached.
+        #[arg(long)]
+        untested: bool,
+        /// Only operations with this tag (repeatable).
+        #[arg(long)]
+        tag: Vec<String>,
+        /// Only operations whose path template matches this glob.
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// Requests to the model's hosts that match no operation, by inferred
+    /// route, and JS Miner endpoints no operation documents.
+    Unmatched {
+        id: i64,
+        /// Also routes only tools' probes reached (fuzzing, active scans).
+        #[arg(long)]
+        all_sources: bool,
+        /// At most this many routes (default 1000).
+        #[arg(long, default_value_t = 0)]
+        limit: u32,
+    },
+    /// Match stored flows to the model again (the newest LIMIT flows to
+    /// its hosts; default 20000).
+    Rematch {
+        id: i64,
+        #[arg(long, default_value_t = 0)]
+        limit: u32,
+    },
+    /// Write the coverage as CSV, one row per operation (`-` for stdout).
+    ExportCoverage {
+        id: i64,
+        #[arg(long, default_value = "-")]
+        out: String,
+    },
 }
 
 pub(crate) async fn api(cmd: ApiCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
@@ -79,8 +119,201 @@ pub(crate) async fn api(cmd: ApiCmd, c: &mut Client, out: &Output) -> Result<(),
                 )
             });
         }
+        ApiCmd::Coverage {
+            id,
+            untested,
+            tag,
+            path,
+        } => {
+            let mut r = json!({ "id": id, "untested_only": untested });
+            if !tag.is_empty() || path.is_some() {
+                r["filter"] = json!({ "tags": tag, "path": path.unwrap_or_default() });
+            }
+            let v = reply(c.api_coverage(req(r)).await)?;
+            out.ok(&v, || coverage_text(&v));
+        }
+        ApiCmd::Unmatched {
+            id,
+            all_sources,
+            limit,
+        } => {
+            let r = json!({ "id": id, "all_sources": all_sources, "limit": limit });
+            let v = reply(c.api_unmatched(req(r)).await)?;
+            out.ok(&v, || unmatched_text(&v));
+        }
+        ApiCmd::Rematch { id, limit } => {
+            let v = reply(
+                c.api_rematch(req(json!({ "id": id, "limit": limit })))
+                    .await,
+            )?;
+            out.ok(&v, || {
+                format!(
+                    "Matched {} of {} stored flow(s) to API {id}; {} new finding(s).",
+                    v["matched"], v["flows"], v["new_findings"]
+                )
+            });
+        }
+        ApiCmd::ExportCoverage { id, out: path } => {
+            let v = reply(c.api_coverage(req(json!({ "id": id }))).await)?;
+            let csv = coverage_csv(&v);
+            let rows = v["operations"].as_array().map_or(0, Vec::len);
+            if path == "-" {
+                print!("{csv}");
+            } else {
+                std::fs::write(&path, &csv)
+                    .map_err(|e| Error::invalid(format!("cannot write {path}: {e}")))?;
+                let note = json!({ "out": path, "operations": rows });
+                out.ok(&note, || {
+                    format!("Wrote the coverage of {rows} operation(s) to {path}.")
+                });
+            }
+        }
     }
     Ok(())
+}
+
+/// Join a JSON object's `key: n` pairs, or an array's items, with spaces.
+fn pairs(v: &Value) -> String {
+    match v {
+        Value::Object(m) => m
+            .iter()
+            .map(|(k, n)| format!("{k}:{n}"))
+            .collect::<Vec<_>>()
+            .join(" "),
+        Value::Array(a) => a
+            .iter()
+            .map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string))
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    }
+}
+
+fn coverage_text(v: &Value) -> String {
+    let t = &v["totals"];
+    let mut out = format!(
+        "{} of {} operation(s) tested ({}%), {} by tools; parameters seen {} of {}, attacked {}; {} with conformance issues\n",
+        t["tested"],
+        t["operations"],
+        t["coverage_percent"],
+        t["tested_by_tools"],
+        t["parameters_seen"],
+        t["parameters"],
+        t["parameters_attacked"],
+        t["nonconforming"]
+    );
+    for o in v["operations"].as_array().into_iter().flatten() {
+        let mark = if o["tested"].as_bool() == Some(true) {
+            "+"
+        } else {
+            "-"
+        };
+        out.push_str(&format!(
+            "{mark} {:<40} hits {:<5} {}",
+            o["key"].as_str().unwrap_or(""),
+            o["hits"],
+            pairs(&o["statuses"])
+        ));
+        let by = pairs(&o["components"]);
+        if !by.is_empty() {
+            out.push_str(&format!("  by {by}"));
+        }
+        let c = &o["conformance"];
+        let undoc = pairs(&c["undocumented_statuses"]);
+        if !undoc.is_empty() {
+            out.push_str(&format!("  undocumented status {undoc}"));
+        }
+        let fields = pairs(&c["undeclared_fields"]);
+        if !fields.is_empty() {
+            out.push_str(&format!("  undeclared {fields}"));
+        }
+        if c["schema_violations"].as_u64().unwrap_or(0) > 0 {
+            out.push_str(&format!("  schema violations {}", c["schema_violations"]));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn unmatched_text(v: &Value) -> String {
+    let list = v["unmatched"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        return "no requests to undocumented routes".into();
+    }
+    list.iter()
+        .map(|u| {
+            let what = if u["kind"] == "method" {
+                " (path documented, not this method)"
+            } else {
+                ""
+            };
+            let count = u["count"]
+                .as_u64()
+                .map_or(String::new(), |n| format!(" x{n}"));
+            let status = u["last_status"]
+                .as_u64()
+                .map_or(String::new(), |s| format!(" status {s}"));
+            format!(
+                "{} {}  [{}]{count}{status}{what}",
+                u["method"].as_str().unwrap_or(""),
+                u["route"].as_str().unwrap_or(""),
+                u["source"].as_str().unwrap_or("")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// The coverage as CSV, one row per operation.
+pub(crate) fn coverage_csv(v: &Value) -> String {
+    let mut out = String::from(
+        "key,method,template,operation_id,tags,safe,auth,tested,hits,statuses,components,identities,parameters,parameters_seen,parameters_attacked,undocumented_statuses,schema_violations,undeclared_fields,last_flow\n",
+    );
+    for o in v["operations"].as_array().into_iter().flatten() {
+        let params = o["parameters"].as_array().cloned().unwrap_or_default();
+        let count = |k: &str| params.iter().filter(|p| p[k] == true).count();
+        let c = &o["conformance"];
+        let s = |x: &Value| x.as_str().map_or_else(|| x.to_string(), str::to_string);
+        let row = [
+            s(&o["key"]),
+            s(&o["method"]),
+            s(&o["template"]),
+            o["operation_id"].as_str().unwrap_or("").to_string(),
+            pairs(&o["tags"]),
+            s(&o["safe"]),
+            s(&o["auth"]),
+            s(&o["tested"]),
+            s(&o["hits"]),
+            pairs(&o["statuses"]),
+            pairs(&o["components"]),
+            pairs(&o["identities"]),
+            params.len().to_string(),
+            count("seen").to_string(),
+            count("attacked").to_string(),
+            pairs(&c["undocumented_statuses"]),
+            s(&c["schema_violations"]),
+            pairs(&c["undeclared_fields"]),
+            o["last_flow"]
+                .as_i64()
+                .map_or(String::new(), |n| n.to_string()),
+        ];
+        out.push_str(
+            &row.iter()
+                .map(|f| csv_field(f))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        out.push('\n');
+    }
+    out
 }
 
 fn req(v: Value) -> pb::ApiJsonRequest {
@@ -200,4 +433,29 @@ fn show_text(v: &Value) -> String {
         ));
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_csv_quotes_and_counts() {
+        let v = json!({"operations": [{
+            "key": "GET /a,b", "method": "GET", "template": "/a,b", "operation_id": null,
+            "tags": ["x", "y"], "safe": true, "auth": "required", "tested": true, "hits": 3,
+            "statuses": {"200": 2, "500": 1}, "components": {"proxy": 3}, "identities": [],
+            "parameters": [{"seen": true, "attacked": false}, {"seen": false, "attacked": false}],
+            "conformance": {"undocumented_statuses": [500], "schema_violations": 0,
+                            "undeclared_fields": ["$.\"q\""]},
+            "last_flow": 9
+        }]});
+        let csv = coverage_csv(&v);
+        let mut lines = csv.lines();
+        assert!(lines.next().unwrap().starts_with("key,method,"));
+        assert_eq!(
+            lines.next().unwrap(),
+            r#""GET /a,b",GET,"/a,b",,x y,true,required,true,3,200:2 500:1,proxy:3,,2,1,0,500,0,"$.""q""",9"#
+        );
+    }
 }

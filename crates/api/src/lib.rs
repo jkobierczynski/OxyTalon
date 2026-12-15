@@ -2866,6 +2866,46 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn api_coverage(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::apis::ApiCoverageReq =
+            from_json(&req.into_inner().json, "API coverage request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.api_coverage_json(&r)).await?,
+        ))
+    }
+
+    async fn api_unmatched(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::apis::ApiUnmatchedReq =
+            from_json(&req.into_inner().json, "API unmatched request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.api_unmatched_json(&r)).await?,
+        ))
+    }
+
+    async fn api_rematch(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Req {
+            id: i64,
+            #[serde(default)]
+            limit: u32,
+        }
+        let actor = self.actor(&req);
+        let r: Req = from_json(&req.into_inner().json, "API rematch request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.rematch_api(&actor, r.id, r.limit)).await?,
+        ))
+    }
+
     async fn workflow_run(
         &self,
         req: Request<pb::WorkflowRunRequest>,

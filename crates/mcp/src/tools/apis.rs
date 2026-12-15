@@ -1,5 +1,6 @@
 //! API workbench tools (module `api`): the API models OpenAPI and Swagger
-//! imports stored. Listing and reading are read-only; deleting a model is a
+//! imports stored, and what traffic has tested of them (coverage, routes
+//! nothing documents). Listing and reading are read-only; deleting a model is a
 //! change (it may need a person's approval). Scans take a model as their
 //! target through the `api` target of active_scan_start, mine_start,
 //! smuggle_scan_start and template_scan_start.
@@ -36,6 +37,33 @@ pub(super) fn tools() -> Vec<Tool> {
                 &["id"],
             ),
         ),
+        ro(
+            "api_coverage",
+            "API coverage from traffic",
+            "What traffic has tested of a stored API model. totals: operations, tested, untested, coverage_percent, tested_by_tools, parameters seen and attacked, nonconforming. Per operation: hits, statuses, components that sent them (proxy, replay, fuzz, active, crawler, ...), identities, last_flow, parameters (seen_by, attacked) and conformance (undocumented_statuses, schema_violations, undeclared_fields: response properties the schema does not declare). untested_only lists what nothing reached: good targets for active_scan_start with the api target.",
+            obj(
+                json!({
+                    "id": { "type": "integer" },
+                    "untested_only": { "type": "boolean" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "path": { "type": "string", "description": "Glob over the path template, e.g. /pets/*." }
+                }),
+                &["id"],
+            ),
+        ),
+        ro(
+            "api_unmatched",
+            "Undocumented routes seen",
+            "Requests to a stored API model's hosts that match no documented operation, grouped by method and inferred route (ids collapsed to {id}), with count, first/last flow, last status and source (proxy, crawler, discover, replay, ...; kind method = a documented path called with another method), plus JS Miner endpoints for those hosts that no operation documents (source jsminer). Tools' own probes are left out unless all_sources.",
+            obj(
+                json!({
+                    "id": { "type": "integer" },
+                    "all_sources": { "type": "boolean" },
+                    "limit": { "type": "integer", "minimum": 0 }
+                }),
+                &["id"],
+            ),
+        ),
         Tool {
             name: "api_delete",
             title: "Delete a stored API model",
@@ -59,6 +87,8 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
     Some(match name {
         "api_list" => list(ctx).await,
         "api_get" => get(ctx, a).await,
+        "api_coverage" => coverage(ctx, a).await,
+        "api_unmatched" => unmatched(ctx, a).await,
         "api_delete" => delete(ctx, a).await,
         _ => return None,
     })
@@ -99,6 +129,30 @@ async fn get(ctx: &Ctx, a: &Args<'_>) -> R {
         });
     }
     let r = ctx.client().get_api(ctx.req(req(body))).await?;
+    Ok(noted(&r.into_inner().json))
+}
+
+async fn coverage(ctx: &Ctx, a: &Args<'_>) -> R {
+    let mut body = json!({
+        "id": a.req_int("id")?,
+        "untested_only": a.flag("untested_only")?,
+    });
+    let tags = a.strs("tags")?;
+    let path = a.str("path")?;
+    if !tags.is_empty() || path.is_some() {
+        body["filter"] = json!({ "tags": tags, "path": path.unwrap_or_default() });
+    }
+    let r = ctx.client().api_coverage(ctx.req(req(body))).await?;
+    Ok(noted(&r.into_inner().json))
+}
+
+async fn unmatched(ctx: &Ctx, a: &Args<'_>) -> R {
+    let body = json!({
+        "id": a.req_int("id")?,
+        "all_sources": a.flag("all_sources")?,
+        "limit": a.int("limit")?.unwrap_or(0),
+    });
+    let r = ctx.client().api_unmatched(ctx.req(req(body))).await?;
     Ok(noted(&r.into_inner().json))
 }
 

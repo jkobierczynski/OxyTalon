@@ -453,6 +453,9 @@ pub struct Engine {
     /// Bumped when the OAST session is stopped, so a start racing with a
     /// reconfiguration does not install a stale backend.
     oast_generation: AtomicU64,
+    /// Stored API models with their routers, loaded on first use and
+    /// dropped when a model is stored or deleted (see [`apis`]).
+    api_models: Mutex<Option<Arc<apis::Models>>>,
     /// Enabled match-and-replace rules, compiled, in order.
     rules: Mutex<hooks::SharedRules>,
     /// Enabled WebSocket match-and-replace rules, compiled, in order.
@@ -644,6 +647,7 @@ impl Engine {
             oast: Mutex::new(None),
             oast_start: tokio::sync::Mutex::new(()),
             oast_generation: AtomicU64::new(0),
+            api_models: Mutex::new(None),
             rules: Mutex::new(Arc::new(rules)),
             ws_rules: Mutex::new(Arc::new(ws_rules)),
             intercept: Mutex::new(hooks::Intercept::default()),

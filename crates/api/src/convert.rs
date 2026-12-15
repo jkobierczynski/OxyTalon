@@ -1536,6 +1536,7 @@ pub const FINDING_SOURCES: &[&str] = &[
     "auth",
     "jsminer",
     "smuggle",
+    "api",
 ];
 
 pub fn finding_filter_from_pb(
@@ -3634,6 +3635,7 @@ mod tests {
             s::SOURCE_AUTH,
             s::SOURCE_JSMINER,
             s::SOURCE_SMUGGLE,
+            s::SOURCE_API,
         ];
         assert_eq!(stored.len(), super::FINDING_SOURCES.len());
         for src in stored {

@@ -80,6 +80,36 @@ pub struct ReportInput {
     pub audit: AuditCheck,
     /// Most severe first.
     pub findings: Vec<Finding>,
+    /// Coverage of the stored API models (API workbench), when any.
+    pub api_coverage: Vec<ApiCoverageSummary>,
+}
+
+/// What traffic tested of one stored API model.
+#[derive(Debug, Clone, Serialize)]
+pub struct ApiCoverageSummary {
+    pub api_id: i64,
+    pub title: String,
+    pub version: String,
+    pub operations: u64,
+    pub tested: u64,
+    pub coverage_percent: f64,
+    /// Operations whose responses broke the description.
+    pub nonconforming: u64,
+    /// Keys of the operations nothing reached (at most
+    /// [`MAX_UNTESTED_LISTED`]).
+    pub untested: Vec<String>,
+}
+
+/// Most untested operations a report lists per API.
+pub const MAX_UNTESTED_LISTED: usize = 50;
+
+fn untested_line(a: &ApiCoverageSummary) -> String {
+    let more = (a.operations - a.tested) as usize;
+    let mut line = a.untested.join(", ");
+    if more > a.untested.len() {
+        line.push_str(&format!(" and {} more", more - a.untested.len()));
+    }
+    line
 }
 
 /// Render a report.
@@ -283,6 +313,26 @@ fn markdown(r: &ReportInput) -> String {
             f.occurrences
         );
     }
+    if !r.api_coverage.is_empty() {
+        let _ = writeln!(
+            o,
+            "\n## API coverage\n\n| API | Operations | Tested | Coverage | Nonconforming | Untested |\n| --- | --- | --- | --- | --- | --- |"
+        );
+        for a in &r.api_coverage {
+            let _ = writeln!(
+                o,
+                "| {} ({}) {} | {} | {} | {}% | {} | {} |",
+                a.api_id,
+                escape_md(&a.title),
+                escape_md(&a.version),
+                a.operations,
+                a.tested,
+                a.coverage_percent,
+                a.nonconforming,
+                escape_md(&untested_line(a))
+            );
+        }
+    }
     let _ = writeln!(o, "\n## Findings\n");
     for f in &r.findings {
         let _ = writeln!(o, "### {}. {}\n", f.id, escape_md(&f.title));
@@ -485,7 +535,29 @@ fn html(r: &ReportInput) -> String {
             s = f.severity.as_str(),
         );
     }
-    let _ = writeln!(o, "</table>\n<h2>Findings</h2>");
+    let _ = writeln!(o, "</table>");
+    if !r.api_coverage.is_empty() {
+        let _ = writeln!(
+            o,
+            "<h2>API coverage</h2>\n<table>\n<tr><th>API</th><th>Operations</th><th>Tested</th><th>Coverage</th><th>Nonconforming</th><th>Untested</th></tr>"
+        );
+        for a in &r.api_coverage {
+            let _ = writeln!(
+                o,
+                "<tr><td>{} ({}) {}</td><td>{}</td><td>{}</td><td>{}%</td><td>{}</td><td>{}</td></tr>",
+                a.api_id,
+                e(&a.title),
+                e(&a.version),
+                a.operations,
+                a.tested,
+                a.coverage_percent,
+                a.nonconforming,
+                e(&untested_line(a))
+            );
+        }
+        let _ = writeln!(o, "</table>");
+    }
+    let _ = writeln!(o, "<h2>Findings</h2>");
     for f in &r.findings {
         let _ = writeln!(
             o,
@@ -586,6 +658,7 @@ fn json_report(r: &ReportInput) -> serde_json::Value {
             "counts": Severity::ALL.iter().map(|s| (s.as_str().to_string(), json!(c[s.rank() as usize]))).collect::<serde_json::Map<_, _>>(),
         },
         "findings": r.findings.iter().map(finding_json).collect::<Vec<_>>(),
+        "api_coverage": r.api_coverage,
     })
 }
 
@@ -804,6 +877,16 @@ mod tests {
                 finding(1, Severity::Low, "hsts"),
                 finding(3, Severity::Info, "hsts"),
             ],
+            api_coverage: vec![ApiCoverageSummary {
+                api_id: 4,
+                title: format!("Pets {XSS}"),
+                version: "1".into(),
+                operations: 3,
+                tested: 1,
+                coverage_percent: 33.3,
+                nonconforming: 1,
+                untested: vec!["GET /pets/{id}".into()],
+            }],
         }
     }
 
@@ -889,6 +972,28 @@ mod tests {
             "{m}"
         );
         assert_eq!(escape_md("a|b*c_[x](y)"), "a\\|b\\*c\\_\\[x\\]\\(y\\)");
+    }
+
+    #[test]
+    fn api_coverage_is_reported() {
+        let i = input();
+        let m = render(&i, Format::Markdown);
+        assert!(m.contains("## API coverage"));
+        assert!(
+            m.contains(r"| 3 | 1 | 33.3% | 1 | GET /pets/\{id\} and 1 more |"),
+            "{m}"
+        );
+        let h = render(&i, Format::Html);
+        assert!(h.contains("<h2>API coverage</h2>"));
+        assert!(h.contains("<td>33.3%</td>"));
+        let v: serde_json::Value = serde_json::from_str(&render(&i, Format::Json)).unwrap();
+        assert_eq!(v["api_coverage"][0]["tested"], 1);
+        // Without stored models, no section.
+        let none = ReportInput {
+            api_coverage: Vec::new(),
+            ..i
+        };
+        assert!(!render(&none, Format::Markdown).contains("API coverage"));
     }
 
     #[test]

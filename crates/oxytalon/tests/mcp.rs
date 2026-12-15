@@ -2820,6 +2820,11 @@ async fn an_agent_reads_stored_api_models_and_scans_one() {
             json!({ "api": { "api": api_id }, "from_flows": [1], "dry_run": true }),
         );
         assert!(bad.to_string().contains("one target"), "{bad}");
+        let cov = m.ok("api_coverage", json!({ "id": api_id, "untested_only": true }));
+        assert!(cov["totals"]["operations"].as_u64().unwrap() >= 2, "{cov}");
+        assert!(cov["note"].is_string(), "{cov}");
+        let un = m.ok("api_unmatched", json!({ "id": api_id }));
+        assert!(un["unmatched"].is_array(), "{un}");
         let missing = m.err("api_get", json!({ "id": 999 }));
         assert!(missing.to_string().contains("no API 999"), "{missing}");
     })

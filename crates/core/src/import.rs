@@ -286,6 +286,20 @@ impl Engine {
         let (summary, api) =
             self.store()
                 .record_import_with_api(actor, &import, &flows, new_api.as_ref())?;
+        if let Some(a) = &api {
+            // Traffic already captured counts for the new model's coverage.
+            self.api_models_changed();
+            match self.rematch_api(actor, a.id, crate::apis::REMATCH_ON_IMPORT) {
+                Ok(r) if r["matched"].as_u64().unwrap_or(0) > 0 => {
+                    api_note = Some(format!(
+                        "matched {} stored flow(s) to the new model",
+                        r["matched"]
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(api = a.id, error = %e.message, "API rematch failed"),
+            }
+        }
         let detail = self.store().import(summary.id)?;
         for (op, stored) in operations.iter_mut().zip(&detail.operations) {
             op.flow_id = Some(stored.flow_id);

@@ -363,8 +363,9 @@ impl Engine {
         // Browser traffic: the person's browser through the proxy, or the
         // browser crawler's headless browser (its own listener). Never the
         // tools' own probes.
+        let component = reader.flow_component(id)?;
         let browser = flow.origin == Origin::Proxy
-            || reader.flow_component(id)?.as_deref() == Some(crate::browser_crawl::COMPONENT);
+            || component.as_deref() == Some(crate::browser_crawl::COMPONENT);
         // Param Miner learns names from what the browser sent and got back,
         // never from the tools' own probes. Harvesting feeds Discovery too,
         // so it runs while that module is on; the auto-mine queue is the
@@ -463,6 +464,27 @@ impl Engine {
                 }
             }
         }
+        // The API workbench: which operation of a stored model this called,
+        // whether the response conforms, and routes nothing documents.
+        let api = self.observe_api(&crate::apis::Seen {
+            id,
+            scheme: flow.scheme,
+            host: &flow.host,
+            port: flow.port,
+            started_ms: flow.started_ms,
+            browser,
+            component: component.as_deref(),
+            full: true,
+            ex: oxytalon_apimodel::observe::Exchange {
+                method: &flow.method,
+                target: &flow.target,
+                request_head: &flow.request.head,
+                request_body: &req_decoded.body,
+                status: flow.status,
+                response_head: Some(&resp.head),
+                response_body: Some(&resp_decoded.body),
+            },
+        });
         // With the passive scanner module off, only workflow hooks run.
         let issues = if !self.module_enabled("scanner.passive") {
             Vec::new()
@@ -477,8 +499,8 @@ impl Engine {
             oxytalon_scan::run_checks(enabled, &ex)
         };
         let mut out = Scanned {
-            issues: issues.len() as u64 + highlight_issues + js.issues,
-            new_findings: highlight_new + js.new_findings,
+            issues: issues.len() as u64 + highlight_issues + js.issues + api.issues,
+            new_findings: highlight_new + js.new_findings + api.new_findings,
         };
         // Workflow hooks see the same exchange: the request and what the
         // target sent, both with decoded bodies.
@@ -818,6 +840,7 @@ impl Engine {
         filter: &FindingFilter,
     ) -> Result<Report, Error> {
         let findings = self.findings(filter)?;
+        let api_coverage = self.api_coverage_summaries();
         let store = self.store();
         let audit = match store.verify_audit() {
             Ok(n) => AuditCheck {
@@ -843,6 +866,7 @@ impl Engine {
             filters: describe_filter(filter),
             audit,
             findings,
+            api_coverage,
         };
         let content = oxytalon_scan::report::render(&input, format);
         store.append_audit(

@@ -36,13 +36,16 @@ pub mod sitemap;
 mod workflows;
 pub mod ws;
 
-pub use apis::{ApiOperationRow, ApiSummary, NewApi, NewApiOperation};
+pub use apis::{
+    API_HITS_MAX, ApiHitGroup, ApiOperationRow, ApiSummary, ApiUnmatched, NewApi, NewApiHit,
+    NewApiOperation,
+};
 pub use blob::BlobStore;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, Occurrence,
-    Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_AUTH, SOURCE_EXTENSION, SOURCE_HIGHLIGHT,
-    SOURCE_JSMINER, SOURCE_MINER, SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_SMUGGLE,
-    SOURCE_TEMPLATE, SOURCE_WORKFLOW,
+    Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_API, SOURCE_AUTH, SOURCE_EXTENSION,
+    SOURCE_HIGHLIGHT, SOURCE_JSMINER, SOURCE_MINER, SOURCE_PASSIVE, SOURCE_SEQUENCER,
+    SOURCE_SMUGGLE, SOURCE_TEMPLATE, SOURCE_WORKFLOW,
 };
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
@@ -168,6 +171,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     highlight::MIGRATION,
     jsminer::MIGRATION,
     apis::MIGRATION,
+    apis::HITS_MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

@@ -100,6 +100,9 @@ pub const SOURCE_AUTH: &str = "auth";
 pub const SOURCE_JSMINER: &str = "jsminer";
 /// The `source` of findings the request-smuggling scanner raises.
 pub const SOURCE_SMUGGLE: &str = "smuggle";
+/// `findings.source` for the API workbench's findings (conformance and
+/// undocumented endpoints seen in traffic).
+pub const SOURCE_API: &str = "api";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -559,6 +562,17 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], &[], Some(SOURCE_JSMINER), raised_by)
+    }
+
+    /// Record the API workbench's findings for one flow; `source` is
+    /// [`SOURCE_API`].
+    pub fn record_api_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], &[], Some(SOURCE_API), raised_by)
     }
 
     /// [`Self::record_issues`] for the request-smuggling scanner: `source` is
