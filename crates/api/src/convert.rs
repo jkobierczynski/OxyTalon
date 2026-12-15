@@ -2436,6 +2436,20 @@ pub fn session_to_pb(p: oxytalon_core::session::SessionProfile) -> pb::SessionPr
         requests: p.state.requests,
         created_ms: p.created_ms,
         updated_ms: p.updated_ms,
+        credential_json: p
+            .config
+            .credential
+            .as_ref()
+            .and_then(|c| serde_json::to_string(c).ok())
+            .unwrap_or_default(),
+        secrets: p.secrets,
+        has_token: p.has_token,
+        token_json: p
+            .state
+            .token
+            .as_ref()
+            .and_then(|t| serde_json::to_string(t).ok())
+            .unwrap_or_default(),
     }
 }
 
@@ -2478,6 +2492,17 @@ pub fn session_change_from_pb(
         },
         Some(C::SetTrackHosts(h)) => SessionChange::SetTracking(h.hosts),
         Some(C::UseJar(on)) => SessionChange::UseJar(on),
+        Some(C::SetCredential(c)) if c.json.trim().is_empty() => SessionChange::SetCredential(None),
+        Some(C::SetCredential(c)) => SessionChange::SetCredential(Some(
+            serde_json::from_str(&c.json)
+                .map_err(|e| Error::invalid(format!("invalid credential: {e}")))?,
+        )),
+        Some(C::SetSecret(s)) => SessionChange::SetSecret {
+            name: s.name,
+            value: s.value,
+        },
+        Some(C::ClearToken(true)) => SessionChange::ClearToken,
+        Some(C::ClearToken(false)) => return Err(Error::invalid("clear_token must be true")),
     })
 }
 

@@ -17,6 +17,10 @@
 //!    does not have stay as the tester wrote them.
 //! 3. Injection rules write variables into query or body parameters,
 //!    headers or cookies.
+//! 4. The credential, if the profile has one (see [`credential`]): a
+//!    bearer token, API key, basic authentication or an OAuth 2 access
+//!    token. Its secret is passed in by the engine, which keeps secrets
+//!    apart from the definition.
 //!
 //! Every edit replaces only the value's bytes; `Content-Length` values are
 //! updated when the body changed.
@@ -32,11 +36,13 @@ use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
 
 pub mod cookies;
+pub mod credential;
 pub mod extract;
 pub mod inject;
 pub mod message;
 
 pub use cookies::{Cookie, CookieJar, CookieUrl};
+pub use credential::{Credential, TokenMeta};
 pub use extract::{Extractor, json_path, json_value};
 pub use message::Message;
 
@@ -545,6 +551,10 @@ pub struct ProfileConfig {
     pub use_jar: bool,
     #[serde(default)]
     pub next_rule_id: u32,
+    /// What authenticates the profile's requests (its secrets are kept
+    /// apart; see [`credential`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<Credential>,
 }
 
 impl Default for ProfileConfig {
@@ -555,6 +565,7 @@ impl Default for ProfileConfig {
             track_hosts: Vec::new(),
             use_jar: true,
             next_rule_id: 0,
+            credential: None,
         }
     }
 }
@@ -578,6 +589,9 @@ impl ProfileConfig {
         }
         for r in &self.rules {
             r.validate()?;
+        }
+        if let Some(c) = &self.credential {
+            c.validate()?;
         }
         for (i, m) in self.macros.iter().enumerate() {
             m.validate()?;
@@ -619,9 +633,15 @@ impl ProfileConfig {
 
     /// The most requests one main request can cause through macros: the
     /// before macros, and an on-match macro plus the retry. With `n` main
-    /// requests, `every:K` macros run `ceil(n / K)` times.
+    /// requests, `every:K` macros run `ceil(n / K)` times. An OAuth 2
+    /// credential adds a token request per main request at worst, and with
+    /// `refresh_on` statuses a second one and the retry.
     pub fn extra_requests(&self, n: u64) -> u64 {
-        let mut extra: u64 = 0;
+        let mut extra: u64 = match &self.credential {
+            Some(Credential::Oauth2(o)) if o.refresh_on.is_empty() => n,
+            Some(Credential::Oauth2(_)) => n.saturating_mul(3),
+            _ => 0,
+        };
         for m in &self.macros {
             let steps = m.steps.len() as u64;
             let runs = match &m.trigger {
@@ -660,6 +680,9 @@ pub struct ProfileState {
     /// Main requests sent with the profile (for `every:N`).
     #[serde(default)]
     pub requests: u64,
+    /// The OAuth 2 token's details (the token itself is kept as a secret).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<TokenMeta>,
 }
 
 impl ProfileState {
@@ -765,7 +788,8 @@ impl Compiled {
         })
     }
 
-    /// Build the request to send from `raw` (see the crate docs).
+    /// Build the request to send from `raw` (see the crate docs), without
+    /// the credential.
     pub fn prepare(
         &self,
         raw: &[u8],
@@ -773,6 +797,33 @@ impl Compiled {
         https: bool,
         state: &ProfileState,
         now_ms: i64,
+    ) -> Prepared {
+        self.prepare_inner(raw, fallback_host, https, state, now_ms, None)
+    }
+
+    /// Build the request to send from `raw` (see the crate docs) with the
+    /// credential; `auth` is its secret or access token (`None`: no value
+    /// for it yet, which is noted).
+    pub fn prepare_auth(
+        &self,
+        raw: &[u8],
+        fallback_host: &str,
+        https: bool,
+        state: &ProfileState,
+        now_ms: i64,
+        auth: Option<&str>,
+    ) -> Prepared {
+        self.prepare_inner(raw, fallback_host, https, state, now_ms, Some(auth))
+    }
+
+    fn prepare_inner(
+        &self,
+        raw: &[u8],
+        fallback_host: &str,
+        https: bool,
+        state: &ProfileState,
+        now_ms: i64,
+        auth: Option<Option<&str>>,
     ) -> Prepared {
         let mut notes = Vec::new();
         let lookup = |n: &str| state.vars.get(n).map(|v| v.value.clone());
@@ -837,6 +888,19 @@ impl Compiled {
                 notes.push(format!("{}: {n}", r.describe()));
             }
             bytes = e.bytes;
+        }
+        if let (Some(c), Some(auth)) = (&self.config.credential, auth) {
+            match auth {
+                Some(v) => {
+                    let e = c.apply(&bytes, v);
+                    match e.note {
+                        Some(n) => notes.push(format!("credential ({}): {n}", c.describe())),
+                        None => notes.push(format!("credential: {}", c.describe())),
+                    }
+                    bytes = e.bytes;
+                }
+                None => notes.push(format!("credential ({}): no value yet", c.describe())),
+            }
         }
         Prepared { bytes, notes }
     }
@@ -1153,6 +1217,48 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(st.jar.len(), 3);
         assert_eq!(st.jar.cookies[0].value, "S2");
+    }
+
+    #[test]
+    fn the_credential_goes_last() {
+        let mut cfg = ProfileConfig {
+            credential: Some(Credential::Bearer {
+                header: None,
+                prefix: None,
+            }),
+            ..Default::default()
+        };
+        cfg.add_rule(Rule::parse_spec(RuleKind::Inject, "t=header:Authorization").unwrap())
+            .unwrap();
+        let c = Compiled::new(cfg.clone()).unwrap();
+        let mut st = ProfileState::default();
+        st.set_var("t", "from-rule", "x".into(), 0);
+        let req = b"GET / HTTP/1.1\r\nHost: h\r\n\r\n";
+        let p = c.prepare_auth(req, "h", true, &st, 0, Some("TOK"));
+        assert_eq!(
+            p.bytes,
+            b"GET / HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer TOK\r\n\r\n"
+        );
+        assert_eq!(
+            p.notes.last().unwrap(),
+            "credential: bearer token in Authorization"
+        );
+        let p = c.prepare_auth(req, "h", true, &st, 0, None);
+        assert!(p.notes.last().unwrap().ends_with("no value yet"));
+        // Without the credential (macro steps): the rule's value stays.
+        let p = c.prepare(req, "h", true, &st, 0);
+        assert!(String::from_utf8_lossy(&p.bytes).contains("Authorization: from-rule"));
+        // OAuth 2 costs token requests.
+        cfg.credential = Some(
+            serde_json::from_str(
+                r#"{"type":"oauth2","grant":"client_credentials","token_url":"https://a/t","client_id":"c"}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(cfg.extra_requests(10), 30);
+        let json = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(json["credential"]["type"], "oauth2");
+        assert_eq!(serde_json::from_value::<ProfileConfig>(json).unwrap(), cfg);
     }
 
     #[test]

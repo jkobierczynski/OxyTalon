@@ -425,6 +425,10 @@ service OxyTalon {
   // The flows a session profile sent for a flow (macro steps, a retried
   // first attempt), or the link of a flow a profile sent.
   rpc ListSessionFlows(ListSessionFlowsRequest) returns (ListSessionFlowsReply);
+  // Get an OAuth 2 credential's token now (people only; a send through the
+  // scope-checked connector). Audited as `session.token.fetch`; the reply
+  // shows the token's details, never the token.
+  rpc FetchSessionToken(GetSessionProfileRequest) returns (SessionProfile);
 
   // Templates: Nuclei-format HTTP templates run natively (a subset; see
   // docs/TEMPLATES.md). They are read from directories on the daemon's
@@ -758,6 +762,16 @@ message SessionProfile {
   uint64 requests = 9;
   int64 created_ms = 10;
   int64 updated_ms = 11;
+  // The credential as JSON (`{"type":"oauth2",...}`; empty: none). It
+  // holds no secret: those are set apart and only named in `secrets`.
+  string credential_json = 12;
+  // Secrets set (names only; values are never returned).
+  repeated string secrets = 13;
+  // An OAuth 2 access token is kept.
+  bool has_token = 14;
+  // The token's details as JSON (issued, expiry, scope, generation, last
+  // error; empty: none). Never the token.
+  string token_json = 15;
 }
 message ListSessionProfilesRequest {}
 message ListSessionProfilesReply { repeated SessionProfile profiles = 1; }
@@ -778,6 +792,14 @@ message SetSessionVariable {
   optional string value = 2;
 }
 message SessionHosts { repeated string hosts = 1; }
+// A credential as JSON (see SessionProfile.credential_json); empty removes it.
+message SetSessionCredential { string json = 1; }
+// Set (value) or remove (no value) a credential secret: token, api_key,
+// password, client_secret or refresh_token. People only.
+message SetSessionSecret {
+  string name = 1;
+  optional string value = 2;
+}
 message UpdateSessionProfileRequest {
   string profile = 1;
   oneof change {
@@ -792,6 +814,11 @@ message UpdateSessionProfileRequest {
     // Track browser cookies (proxied traffic) for these hosts; empty stops.
     SessionHosts set_track_hosts = 9;
     bool use_jar = 10;
+    // People only: where secrets are sent is a person's decision.
+    SetSessionCredential set_credential = 11;
+    SetSessionSecret set_secret = 12;
+    // Forget the tokens a token endpoint issued.
+    bool clear_token = 13;
   }
 }
 message RunSessionMacroRequest {

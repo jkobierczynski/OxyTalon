@@ -18,7 +18,7 @@ const UNTRUSTED: &str = "Cookie and variable values come from the target's respo
 const VALUE_MAX: usize = 512;
 
 /// The keys of session_update, one of which names the change.
-const CHANGES: [&str; 10] = [
+const CHANGES: [&str; 11] = [
     "add_rule",
     "remove_rule",
     "add_macro",
@@ -29,6 +29,7 @@ const CHANGES: [&str; 10] = [
     "track_hosts",
     "use_jar",
     "remove_variable",
+    "clear_token",
 ];
 
 const RULE_SPEC: &str = "VARIABLE=LOCATION:NAME. Extract (from a response) from regex, form (an <input> value), meta, json (a path like data.token), header or cookie: csrf=form:csrf, sid=cookie:PHPSESSID, tok=regex:token=(\\w+). Inject (into a request) into query, body, param (query and body), header or cookie: csrf=param:csrf, auth=header:Authorization.";
@@ -121,7 +122,8 @@ pub(super) fn tools() -> Vec<Tool> {
                         "clear_jar": { "type": "boolean", "enum": [true] },
                         "seed_jar_from_flow": { "type": "integer", "description": "A flow id: its request's cookies and its response's Set-Cookie go into the jar." },
                         "track_hosts": { "type": "array", "items": { "type": "string" }, "description": "host or *.domain; proxied traffic to them updates the jar. An empty list stops tracking." },
-                        "use_jar": { "type": "boolean", "description": "Send the jar's cookies (on by default)." }
+                        "use_jar": { "type": "boolean", "description": "Send the jar's cookies (on by default)." },
+                        "clear_token": { "type": "boolean", "enum": [true], "description": "Forget the OAuth 2 tokens the profile's credential obtained; the next send gets new ones. (Credentials and their secrets are set by a person, never by an agent.)" }
                     }),
                     wait.clone(),
                 ),
@@ -219,6 +221,15 @@ pub(super) fn profile_json(p: &pb::SessionProfile, full: bool) -> Value {
         "cookies": p.cookies.len(),
         "variables": p.variables.iter().map(|v| v.name.clone()).collect::<Vec<_>>(),
     });
+    // The credential holds no secret; secrets are named, never shown.
+    if !p.credential_json.is_empty() {
+        v["credential"] = serde_json::from_str(&p.credential_json).unwrap_or(Value::Null);
+        v["secrets_set"] = json!(p.secrets);
+        if !p.token_json.is_empty() {
+            v["token"] = serde_json::from_str(&p.token_json).unwrap_or(Value::Null);
+            v["token"]["held"] = json!(p.has_token);
+        }
+    }
     if full {
         v["cookies"] =
             json!(p.cookies.iter().map(|c| json!({
@@ -453,6 +464,12 @@ fn change(a: &Args<'_>) -> Result<Change, ToolError> {
             hosts: a.strs(key)?,
         }),
         "use_jar" => Change::UseJar(a.flag(key)?),
+        "clear_token" => {
+            if !a.flag(key)? {
+                return Err(ToolError::invalid("clear_token must be true"));
+            }
+            Change::ClearToken(true)
+        }
         _ => unreachable!("every key of CHANGES is handled"),
     })
 }
