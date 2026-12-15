@@ -79,6 +79,10 @@ pub struct Config {
     /// Fuzzer).
     #[serde(default, skip_serializing_if = "MessageLayout::is_default")]
     pub message_layout: MessageLayout,
+    /// Replay shows the request left and the response right (else the
+    /// response below the request).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replay_columns: bool,
     /// The Inspector beside them is hidden.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inspector_hidden: bool,
@@ -315,15 +319,18 @@ mod tests {
         let old: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(old.message_layout, MessageLayout::Columns);
         assert!(!old.inspector_hidden);
+        assert!(!old.replay_columns);
         let json = serde_json::to_string(&old).unwrap();
         assert!(!json.contains("message_layout") && !json.contains("inspector_hidden"));
         let c = Config {
             message_layout: MessageLayout::Tabs,
             inspector_hidden: true,
+            replay_columns: true,
             ..Config::default()
         };
         let json = serde_json::to_string(&c).unwrap();
         assert!(json.contains(r#""message_layout":"tabs""#), "{json}");
+        assert!(json.contains(r#""replay_columns":true"#), "{json}");
         assert_eq!(serde_json::from_str::<Config>(&json).unwrap(), c);
     }
 

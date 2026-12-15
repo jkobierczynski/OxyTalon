@@ -209,27 +209,39 @@ impl FlowView {
         let nav = &mut out.nav;
         match *layout {
             MessageLayout::Columns => {
-                ui.columns(2, |cols| {
-                    detail_pane(
-                        &mut cols[0],
-                        &mut self.req,
-                        Some("Request"),
-                        f,
-                        false,
-                        offset,
-                        nav,
-                        &mut env,
-                    );
-                    detail_pane(
-                        &mut cols[1],
-                        &mut self.resp,
-                        Some("Response"),
-                        f,
-                        true,
-                        offset,
-                        nav,
-                        &mut env,
-                    );
+                // Request left, response right, split by a handle the
+                // person drags (the width is kept while the app runs).
+                crate::panes::Pane::left("flow-request-column")
+                    .resizable(true)
+                    .default_size(ui.available_width() * 0.5)
+                    .min_size(160.0)
+                    .show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        detail_pane(
+                            ui,
+                            &mut self.req,
+                            Some("Request"),
+                            f,
+                            false,
+                            offset,
+                            nav,
+                            &mut env,
+                        );
+                    });
+                crate::panes::rest(ui, "flow-request-column", false, |ui| {
+                    // The pane's margin, so both sides line up.
+                    beside_pane(ui).show(ui, |ui| {
+                        detail_pane(
+                            ui,
+                            &mut self.resp,
+                            Some("Response"),
+                            f,
+                            true,
+                            offset,
+                            nav,
+                            &mut env,
+                        )
+                    });
                 });
             }
             MessageLayout::Rows => {
@@ -291,6 +303,12 @@ impl FlowView {
             .map(|(_, s)| s.as_slice())
             .unwrap_or_default()
     }
+}
+
+/// A frame with a side pane's margin, for the area drawn beside one so
+/// that both line up.
+pub(super) fn beside_pane(ui: &egui::Ui) -> egui::Frame {
+    egui::Frame::new().inner_margin(egui::Frame::side_top_panel(ui.style()).inner_margin)
 }
 
 /// The request or response of a flow, sent or (with `original`) as

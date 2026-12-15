@@ -4379,151 +4379,181 @@ impl App {
             {
                 self.replay_confirm_delete = Some(vec![s.id]);
             }
+            ui.separator();
+            let before = self.config.replay_columns;
+            ui.selectable_value(&mut self.config.replay_columns, false, "Rows")
+                .on_hover_text("Request above, response below");
+            ui.selectable_value(&mut self.config.replay_columns, true, "Columns")
+                .on_hover_text("Request left, response right");
+            if self.config.replay_columns != before {
+                self.save_config();
+            }
         });
-        let h = ui.available_height();
-        crate::panes::Pane::bottom("replay-bottom")
-            .resizable(true)
-            .default_size((h * 0.5).max(300.0))
-            .min_size(120.0)
-            .show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.replay_tab, ReplayTab::Response, "Response");
-                    ui.selectable_value(&mut self.replay_tab, ReplayTab::Diff, "Diff");
+        if self.config.replay_columns {
+            // Request left, response right, split by a handle the person
+            // drags.
+            let w = ui.available_width();
+            crate::panes::Pane::right("replay-response-column")
+                .resizable(true)
+                .default_size(w * 0.5)
+                .min_size(200.0)
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    self.replay_response_ui(ui);
                 });
-                match self.replay_tab {
-                    ReplayTab::Response => {
-                        if self.response_shown.is_none() {
-                            ui.label(
-                                RichText::new("Send the request, or pick a send on the left.")
-                                    .weak(),
-                            );
-                        } else {
-                            ui.label(RichText::new(&self.response_title).monospace());
-                            if let Some(n) = &self.replay_note {
-                                ui.label(RichText::new(n).weak());
-                            }
-                            self.response_view.show(ui);
-                        }
-                    }
-                    ReplayTab::Diff => self.diff_pane(ui),
-                }
+            crate::panes::rest(ui, "replay-response-column", false, |ui| {
+                flow_view::beside_pane(ui).show(ui, |ui| self.replay_request_ui(ui));
             });
-        crate::panes::rest(ui, "replay-bottom", true, |ui| {
-            ui.label(
-                RichText::new("Request (sent as written, with the session's options; HTTP/2 targets: a rendered header block)")
-                    .weak(),
-            );
-            // Request versions (Repeater-style tabs) and the edit history.
-            ui.horizontal_wrapped(|ui| {
-                let modified = self.replay_editor.is_modified();
-                let mut switch = None;
-                let mut delete = None;
-                let can_delete = self.replay_versions.len() > 1;
-                for (k, v) in self.replay_versions.iter().enumerate() {
-                    let dirty = modified && k == self.replay_version;
-                    let label = if dirty {
-                        RichText::new(format!("{}*", v.label)).strong()
-                    } else {
-                        RichText::new(v.label.clone())
-                    };
-                    let hovered = if dirty {
-                        "This version has unsaved edits"
-                    } else {
-                        "Switch to this version of the request"
-                    };
-                    let tab = ui
-                        .selectable_label(k == self.replay_version, label)
-                        .on_hover_text(format!(
-                            "{hovered}. Right-click or middle-click to delete it."
-                        ));
-                    if tab.clicked() {
-                        switch = Some(k);
-                    }
-                    if can_delete && tab.middle_clicked() {
-                        delete = Some(k);
-                    }
-                    tab.context_menu(|ui| {
-                        if ui
-                            .add_enabled(
-                                can_delete,
-                                egui::Button::new(
-                                    RichText::new(format!("Delete version {}", v.label)).color(RED),
-                                ),
-                            )
-                            .on_disabled_hover_text("The only version cannot be deleted")
-                            .clicked()
-                        {
-                            delete = Some(k);
-                            ui.close();
-                        }
-                    });
-                }
-                if ui
-                    .button("+")
-                    .on_hover_text(
-                        "Copy this request into a new version (a new tab). Versions are kept \
-                         in this window only, for the selected session.",
-                    )
-                    .clicked()
-                {
-                    self.replay_new_version();
-                }
-                if ui
-                    .add_enabled(can_delete, egui::Button::new("✕"))
-                    .on_hover_text("Delete this version (the others stay)")
-                    .on_disabled_hover_text("The only version cannot be deleted")
-                    .clicked()
-                {
-                    delete = Some(self.replay_version);
-                }
-                if let Some(k) = delete {
-                    self.replay_delete_version(k);
-                } else if let Some(k) = switch {
-                    self.replay_switch_version(k);
-                }
-                ui.separator();
-                let (can_back, can_fwd) = self
-                    .replay_versions
-                    .get(self.replay_version)
-                    .map(|v| (v.pos > 0, v.pos + 1 < v.history.len()))
-                    .unwrap_or((false, false));
-                if ui
-                    .add_enabled(can_back, egui::Button::new("◀ Back"))
-                    .on_hover_text("Go back one change in this version's edit history")
-                    .clicked()
-                {
-                    self.replay_navigate(true);
-                }
-                if let Some(v) = self.replay_versions.get(self.replay_version) {
-                    ui.label(
-                        RichText::new(format!("change {} of {}", v.pos + 1, v.history.len()))
-                            .weak(),
-                    );
-                }
-                if ui
-                    .add_enabled(can_fwd, egui::Button::new("Forward ▶"))
-                    .on_hover_text("Go forward one change in this version's edit history")
-                    .clicked()
-                {
-                    self.replay_navigate(false);
-                }
-                if ui
-                    .add_enabled(
-                        self.replay_editor.is_modified(),
-                        egui::Button::new("Snapshot"),
-                    )
-                    .on_hover_text(
-                        "Save the current edit as a named point in this version's history, \
-                         so Back returns here",
-                    )
-                    .clicked()
-                {
-                    self.replay_snapshot();
-                }
-            });
-            self.replay_editor.show(ui);
+        } else {
+            let h = ui.available_height();
+            crate::panes::Pane::bottom("replay-bottom")
+                .resizable(true)
+                .default_size((h * 0.5).max(300.0))
+                .min_size(120.0)
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    self.replay_response_ui(ui);
+                });
+            crate::panes::rest(ui, "replay-bottom", true, |ui| self.replay_request_ui(ui));
+        }
+    }
+
+    /// Replay's response side: the response of the send shown, or the diff.
+    fn replay_response_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.replay_tab, ReplayTab::Response, "Response");
+            ui.selectable_value(&mut self.replay_tab, ReplayTab::Diff, "Diff");
         });
+        match self.replay_tab {
+            ReplayTab::Response => {
+                if self.response_shown.is_none() {
+                    ui.label(RichText::new("Send the request, or pick a send on the left.").weak());
+                } else {
+                    ui.label(RichText::new(&self.response_title).monospace());
+                    if let Some(n) = &self.replay_note {
+                        ui.label(RichText::new(n).weak());
+                    }
+                    self.response_view.show(ui);
+                }
+            }
+            ReplayTab::Diff => self.diff_pane(ui),
+        }
+    }
+
+    /// Replay's request side: versions, edit history and the editor.
+    fn replay_request_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("Request (sent as written, with the session's options; HTTP/2 targets: a rendered header block)")
+                .weak(),
+        );
+        // Request versions (Repeater-style tabs) and the edit history.
+        ui.horizontal_wrapped(|ui| {
+            let modified = self.replay_editor.is_modified();
+            let mut switch = None;
+            let mut delete = None;
+            let can_delete = self.replay_versions.len() > 1;
+            for (k, v) in self.replay_versions.iter().enumerate() {
+                let dirty = modified && k == self.replay_version;
+                let label = if dirty {
+                    RichText::new(format!("{}*", v.label)).strong()
+                } else {
+                    RichText::new(v.label.clone())
+                };
+                let hovered = if dirty {
+                    "This version has unsaved edits"
+                } else {
+                    "Switch to this version of the request"
+                };
+                let tab = ui
+                    .selectable_label(k == self.replay_version, label)
+                    .on_hover_text(format!(
+                        "{hovered}. Right-click or middle-click to delete it."
+                    ));
+                if tab.clicked() {
+                    switch = Some(k);
+                }
+                if can_delete && tab.middle_clicked() {
+                    delete = Some(k);
+                }
+                tab.context_menu(|ui| {
+                    if ui
+                        .add_enabled(
+                            can_delete,
+                            egui::Button::new(
+                                RichText::new(format!("Delete version {}", v.label)).color(RED),
+                            ),
+                        )
+                        .on_disabled_hover_text("The only version cannot be deleted")
+                        .clicked()
+                    {
+                        delete = Some(k);
+                        ui.close();
+                    }
+                });
+            }
+            if ui
+                .button("+")
+                .on_hover_text(
+                    "Copy this request into a new version (a new tab). Versions are kept \
+                     in this window only, for the selected session.",
+                )
+                .clicked()
+            {
+                self.replay_new_version();
+            }
+            if ui
+                .add_enabled(can_delete, egui::Button::new("✕"))
+                .on_hover_text("Delete this version (the others stay)")
+                .on_disabled_hover_text("The only version cannot be deleted")
+                .clicked()
+            {
+                delete = Some(self.replay_version);
+            }
+            if let Some(k) = delete {
+                self.replay_delete_version(k);
+            } else if let Some(k) = switch {
+                self.replay_switch_version(k);
+            }
+            ui.separator();
+            let (can_back, can_fwd) = self
+                .replay_versions
+                .get(self.replay_version)
+                .map(|v| (v.pos > 0, v.pos + 1 < v.history.len()))
+                .unwrap_or((false, false));
+            if ui
+                .add_enabled(can_back, egui::Button::new("◀ Back"))
+                .on_hover_text("Go back one change in this version's edit history")
+                .clicked()
+            {
+                self.replay_navigate(true);
+            }
+            if let Some(v) = self.replay_versions.get(self.replay_version) {
+                ui.label(
+                    RichText::new(format!("change {} of {}", v.pos + 1, v.history.len())).weak(),
+                );
+            }
+            if ui
+                .add_enabled(can_fwd, egui::Button::new("Forward ▶"))
+                .on_hover_text("Go forward one change in this version's edit history")
+                .clicked()
+            {
+                self.replay_navigate(false);
+            }
+            if ui
+                .add_enabled(
+                    self.replay_editor.is_modified(),
+                    egui::Button::new("Snapshot"),
+                )
+                .on_hover_text(
+                    "Save the current edit as a named point in this version's history, \
+                     so Back returns here",
+                )
+                .clicked()
+            {
+                self.replay_snapshot();
+            }
+        });
+        self.replay_editor.show(ui);
     }
 
     fn diff_pane(&mut self, ui: &mut egui::Ui) {
