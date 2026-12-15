@@ -325,6 +325,33 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "api_undocumented_start",
+            title: "Probe an API for undocumented endpoints",
+            description: "Undocumented-endpoint probe (kind api_undocumented, module api): for a stored API model (api_list), send a bounded set of candidates the description does not document to its server: other methods on documented paths (OPTIONS, then GET/HEAD where only writes are documented; POST, PUT, PATCH and DELETE only with include_unsafe), version siblings (/v1 to /v2, /v0, /beta, /internal, /admin), the description's nouns with common actions (export, search, count, bulk, me, debug), .json/.xml suffixes and old description documents (swagger.json, /v2/api-docs, openapi.yaml, /graphql). Two random names are asked for first to learn the host's not-found answers; each candidate is judged absent, exists, protected (401/403), other, or lookalike (a catch-all). Successes become findings (findings_list source=api: api/undocumented-endpoint, Medium when the documented siblings need authentication and the probe carried none; api/exposed-description). Every probe is a flow (component discover) sent through the scope-checked connector. Under policy ask a person approves it once; the cost is the request count. Use dry_run first: it lists the candidates and names the unsafe ones.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "api": { "type": "integer", "description": "The stored API model id (api_list)." },
+                        "server": { "type": "string", "description": "The server base URL to probe; default the model's first server." },
+                        "kinds": { "type": "array", "items": { "type": "string", "enum": ["method", "version", "action", "suffix", "description"] }, "description": "Candidate kinds; default all." },
+                        "include_unsafe": { "type": "boolean", "description": "Also POST, PUT, PATCH and DELETE on documented paths (state-changing; off by default)." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 10)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "The most requests to send (default 500)." },
+                        "timeout_ms": { "type": "integer", "minimum": 0, "description": "Per-request timeout in milliseconds (default 15000)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "dry_run": { "type": "boolean", "description": "Plan it (candidates by kind, the unsafe ones by name); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &["api"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
             name: "browser_crawl_start",
             title: "Crawl a JavaScript app in a browser",
             description: "Browser crawl (kind browser_crawl, module crawl.browser, off by default): the daemon runs a headless Chromium-family browser behind a private proxy listener of this job, so every request is scope-checked on its resolved address, recorded as a flow (component crawler, test = the action that caused it) and counted against max_requests. Starting from the seeds it runs JavaScript, follows links and client-side routes (pushState, #/ routes), clicks buttons, menus and other clickable elements, and fills and submits GET forms (POST forms only with submit_posts), one action at a time, waiting for the network to go quiet, so each request belongs to the action that caused it. Screens (states) are told apart by route and page structure; each state keeps the path of actions that reaches it, replayable from the start. Elements and forms whose text, id, name or link holds a word of the project's do-not-click list (browser_crawl_settings: logout, delete, checkout, pay, ...) are never touched. The job summary (job_status) lists states with their paths, endpoints (method and route, parameter names, kinds; dynamic = only scripts asked for it, e.g. XHR/fetch APIs no link points to), skipped and failed actions. With session_profile the crawl is logged in (the profile's macros run once, its cookies and rules apply to every request). Under policy ask a person approves it once; the cost is max_requests. Use dry_run first.",
@@ -533,6 +560,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "discover_start" => discover_start(ctx, a).await,
         "mine_start" => mine_start(ctx, a).await,
         "oauth_redirect_start" => oauth_redirect_start(ctx, a).await,
+        "api_undocumented_start" => api_undocumented_start(ctx, a).await,
         "smuggle_scan_start" => smuggle_scan_start(ctx, a).await,
         "browser_crawl_start" => browser_crawl_start(ctx, a).await,
         "browser_crawl_settings" => browser_crawl_settings(ctx, a).await,
@@ -1441,6 +1469,46 @@ async fn oauth_redirect_start(ctx: &Ctx, a: &Args<'_>) -> R {
     if let Some(id) = job_id_of(&v) {
         v["next"] = json!(format!(
             "follow it with job_status id={id} (wait_s to wait for the end); read what it found with findings_list source=auth or job_results id={id}; job_cancel id={id} stops it"
+        ));
+    }
+    Ok(v)
+}
+
+async fn api_undocumented_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let body = json!({
+        "api": a.req_int("api")?,
+        "server": a.str("server")?.unwrap_or_default(),
+        "kinds": a.strs("kinds")?,
+        "include_unsafe": a.flag("include_unsafe")?,
+        "rate": a.num("rate_per_s")?.unwrap_or(0.0),
+        "max_requests": a.uint("max_requests")?.unwrap_or(0),
+        "timeout_ms": a.uint("timeout_ms")?.unwrap_or(0),
+        "max_duration_ms": match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        "session_profile": a.str("session_profile")?,
+        "dry_run": dry_run,
+    });
+    let r = ctx
+        .client()
+        .start_api_undocumented(ctx.req(pb::ApiJsonRequest {
+            json: body.to_string(),
+        }))
+        .await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call api_undocumented_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); the summary lists what was found; findings_list source=api; job_results id={id} has every candidate with its verdict"
         ));
     }
     Ok(v)

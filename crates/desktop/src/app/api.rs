@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::{AMBER, App, GREEN, RED, View};
 use crate::client::{ApiError, ApiKind, Reply};
+use oxytalon_api::pb;
 
 /// Most operations or schemas the Schema tab lists at once.
 const SCHEMA_SHOWN: usize = 300;
@@ -55,6 +56,11 @@ pub struct ApiUi {
     // Undocumented.
     all_sources: bool,
     unmatched: Option<Value>,
+    /// The probe: unsafe methods included, a call in flight, its plan or
+    /// error.
+    probe_unsafe: bool,
+    probe_busy: bool,
+    probe_plan: Option<Result<String, String>>,
     // Schema.
     model: Option<Value>,
     schema_filter: String,
@@ -69,6 +75,31 @@ pub struct ApiUi {
 fn opt(s: &str) -> Option<&str> {
     let s = s.trim();
     (!s.is_empty()).then_some(s)
+}
+
+/// `StartApiUndocumented`'s request.
+pub(crate) fn probe_request(api: i64, include_unsafe: bool, dry_run: bool) -> Value {
+    json!({ "api": api, "include_unsafe": include_unsafe, "dry_run": dry_run })
+}
+
+/// A probe preview in one or two lines.
+pub(crate) fn probe_plan_text(j: &pb::Job) -> String {
+    let c: Value = serde_json::from_str(&j.config_json).unwrap_or_default();
+    let kinds = c["by_kind"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| format!("{v} {k}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    format!(
+        "{}\n{} candidates ({kinds}), at most {} requests.",
+        j.message.clone().unwrap_or_default(),
+        c["candidates"],
+        j.total
+    )
 }
 
 /// Parse `ListApis`'s reply.
@@ -701,7 +732,9 @@ impl App {
         }
     }
 
-    fn api_undocumented_tab(&mut self, ui: &mut egui::Ui, _id: i64) {
+    fn api_undocumented_tab(&mut self, ui: &mut egui::Ui, id: i64) {
+        self.api_probe_row(ui, id);
+        ui.separator();
         let mut reload = false;
         ui.horizontal(|ui| {
             reload |= ui
@@ -829,6 +862,21 @@ impl App {
     }
 
     pub(super) fn api_reply(&mut self, r: Reply) {
+        if let Reply::ApiUndocumented(j) = r {
+            self.apiwb.probe_busy = false;
+            if j.state == "preview" {
+                self.apiwb.probe_plan = Some(Ok(probe_plan_text(&j)));
+            } else {
+                self.apiwb.probe_plan = None;
+                self.log.info(format!(
+                    "undocumented-endpoint probe started as job #{}",
+                    j.id
+                ));
+                self.fuzzer_reply(Reply::JobStarted(j));
+                self.view = View::Fuzzer;
+            }
+            return;
+        }
         let Reply::Api(kind, v) = r else { return };
         self.apiwb.error = None;
         match kind {
@@ -900,9 +948,56 @@ impl App {
         }
     }
 
+    /// The undocumented-endpoint probe: preview, then start (a job).
+    fn api_probe_row(&mut self, ui: &mut egui::Ui, id: i64) {
+        let mut send: Option<bool> = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Probe the server").strong());
+            ui.checkbox(&mut self.apiwb.probe_unsafe, "unsafe methods")
+                .on_hover_text("Also POST, PUT, PATCH and DELETE on documented paths");
+            let idle = !self.apiwb.probe_busy;
+            if ui
+                .add_enabled(idle, egui::Button::new("Preview"))
+                .on_hover_text("List the candidates; send nothing")
+                .clicked()
+            {
+                send = Some(true);
+            }
+            if ui
+                .add_enabled(idle, egui::Button::new("Start probe"))
+                .on_hover_text(
+                    "Send other methods, version siblings, nouns with actions, suffixes \
+                     and old description documents to the model's server",
+                )
+                .clicked()
+            {
+                send = Some(false);
+            }
+        });
+        if let Some(dry_run) = send {
+            self.apiwb.probe_busy = true;
+            self.backend
+                .api_undocumented(probe_request(id, self.apiwb.probe_unsafe, dry_run));
+        }
+        match &self.apiwb.probe_plan {
+            Some(Ok(text)) => {
+                ui.label(RichText::new(text).weak());
+            }
+            Some(Err(e)) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            None => {}
+        }
+    }
+
     /// A failed API workbench call: shown in the view. Returns whether it
     /// handled `op`.
     pub(super) fn api_error(&mut self, op: &'static str, err: &ApiError) -> bool {
+        if op == "StartApiUndocumented" {
+            self.apiwb.probe_busy = false;
+            self.apiwb.probe_plan = Some(Err(format!("[{}] {}", err.code, err.message)));
+            return true;
+        }
         if !matches!(
             op,
             "ListApis"
@@ -964,6 +1059,26 @@ pub(crate) fn coverage_csv(c: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_requests_and_plans() {
+        assert_eq!(
+            probe_request(3, true, true),
+            json!({"api": 3, "include_unsafe": true, "dry_run": true})
+        );
+        let j = pb::Job {
+            total: 40,
+            message: Some("probe https://api.test/v1 for endpoints".into()),
+            config_json: json!({"candidates": 38, "by_kind": {"action": 30, "method": 8}})
+                .to_string(),
+            ..Default::default()
+        };
+        let t = probe_plan_text(&j);
+        assert!(
+            t.contains("38 candidates (30 action, 8 method), at most 40 requests"),
+            "{t}"
+        );
+    }
 
     #[test]
     fn models_and_servers_parse() {

@@ -19,6 +19,7 @@ pub mod access;
 pub mod active;
 mod active_forms;
 pub mod agent;
+pub mod api_undocumented;
 pub mod apis;
 pub mod auth;
 pub mod browser_crawl;

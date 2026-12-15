@@ -364,7 +364,7 @@ fn is_static(target: &str) -> bool {
 }
 
 /// The server base path a target is under (for findings' paths).
-fn base_of(api: &Api, target: &str) -> String {
+pub(crate) fn base_of(api: &Api, target: &str) -> String {
     let path = target.split(['?', '#']).next().unwrap_or("");
     api.servers
         .iter()
@@ -376,7 +376,7 @@ fn base_of(api: &Api, target: &str) -> String {
 }
 
 /// `/api/v1/admin/{id}/export` → its first segment below the base path.
-fn first_segment<'a>(path: &'a str, base: &str) -> &'a str {
+pub(crate) fn first_segment<'a>(path: &'a str, base: &str) -> &'a str {
     path.strip_prefix(base)
         .unwrap_or(path)
         .trim_start_matches('/')
@@ -1153,7 +1153,13 @@ fn field_issue(flow_id: i64, api_id: i64, key: &str, fields: &[String]) -> Issue
     }
 }
 
-fn endpoint_issue(flow_id: i64, api_id: i64, method: &str, route: &str, open: bool) -> Issue {
+pub(crate) fn endpoint_issue(
+    flow_id: i64,
+    api_id: i64,
+    method: &str,
+    route: &str,
+    open: bool,
+) -> Issue {
     let (title, severity, cwe, extra) = if open {
         (
             "Undocumented API endpoint answers without authentication",

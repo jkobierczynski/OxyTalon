@@ -2859,6 +2859,17 @@ async fn an_agent_reads_stored_api_models_and_scans_one() {
         assert!(un["unmatched"].is_array(), "{un}");
         let flow = m.ok("api_flow", json!({ "flow": 1 }));
         assert!(flow["matches"].is_array(), "{flow}");
+        let dry = m.ok(
+            "api_undocumented_start",
+            json!({ "api": api_id, "kinds": ["action", "description"], "dry_run": true }),
+        );
+        assert_eq!(dry["job"]["state"], "preview", "{dry}");
+        assert_eq!(dry["job"]["kind"], "api_undocumented", "{dry}");
+        let bad = m.err(
+            "api_undocumented_start",
+            json!({ "api": api_id, "kinds": ["nope"], "dry_run": true }),
+        );
+        assert!(bad.to_string().contains("nope"), "{bad}");
         let missing = m.err("api_get", json!({ "id": 999 }));
         assert!(missing.to_string().contains("no API 999"), "{missing}");
     })

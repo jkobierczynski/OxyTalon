@@ -1,9 +1,9 @@
 //! `oxytalon api`: the API models OpenAPI and Swagger imports stored
 //! (module `api`): list, show and remove; coverage from traffic, routes
 //! nothing documents, rematching stored flows and a CSV export of the
-//! coverage, and which operation a flow called. Scans take a model as their target with `--api ID` (`active
-//! scan`, `smuggle scan`, `mine start`, `templates run`). Nothing here
-//! sends.
+//! coverage, and which operation a flow called. Scans take a model as
+//! their target with `--api ID` (`active scan`, `smuggle scan`, `mine
+//! start`, `templates run`). Only `api undocumented` sends (a job).
 
 use clap::Subcommand;
 use oxytalon_api::{Client, pb};
@@ -70,6 +70,43 @@ pub(crate) enum ApiCmd {
     /// Which operation of each stored model a flow called (or the
     /// undocumented route it reached).
     Flow { flow: i64 },
+    /// Probe the model's server for endpoints it does not document: other
+    /// methods on documented paths, version siblings, nouns with common
+    /// actions, format suffixes and old description documents. Judged with
+    /// the host's not-found answers. Sends requests (a job).
+    Undocumented {
+        id: i64,
+        /// The server's base URL; default the model's first server.
+        #[arg(long)]
+        server: Option<String>,
+        /// Candidate kinds (repeat): method, version, action, suffix,
+        /// description. Default: all.
+        #[arg(long = "kind")]
+        kinds: Vec<String>,
+        /// Also POST, PUT, PATCH and DELETE on documented paths.
+        #[arg(long)]
+        include_unsafe: bool,
+        /// Requests per second (default 10).
+        #[arg(long)]
+        rate: Option<f64>,
+        /// Cap on requests (default 500; at most 5000).
+        #[arg(long)]
+        max_requests: Option<u64>,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        #[arg(long)]
+        max_duration_ms: Option<u64>,
+        /// Send with this session profile.
+        #[arg(long, visible_alias = "profile")]
+        session_profile: Option<String>,
+        /// Show the plan (candidates by kind, unsafe ones by name) and send
+        /// nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Start and return without waiting.
+        #[arg(long)]
+        no_wait: bool,
+    },
     /// Write the coverage as CSV, one row per operation (`-` for stdout).
     ExportCoverage {
         id: i64,
@@ -155,6 +192,43 @@ pub(crate) async fn api(cmd: ApiCmd, c: &mut Client, out: &Output) -> Result<(),
                     v["matched"], v["flows"], v["new_findings"]
                 )
             });
+        }
+        ApiCmd::Undocumented {
+            id,
+            server,
+            kinds,
+            include_unsafe,
+            rate,
+            max_requests,
+            timeout_ms,
+            max_duration_ms,
+            session_profile,
+            dry_run,
+            no_wait,
+        } => {
+            let r = json!({
+                "api": id,
+                "server": server.unwrap_or_default(),
+                "kinds": kinds,
+                "include_unsafe": include_unsafe,
+                "rate": rate.unwrap_or(0.0),
+                "max_requests": max_requests.unwrap_or(0),
+                "timeout_ms": timeout_ms.unwrap_or(0),
+                "max_duration_ms": max_duration_ms.unwrap_or(0),
+                "session_profile": session_profile,
+                "dry_run": dry_run,
+            });
+            let job = c
+                .start_api_undocumented(req(r))
+                .await
+                .map_err(st)?
+                .into_inner();
+            if dry_run || no_wait {
+                out.ok(&job, || job_text(&job));
+                return Ok(());
+            }
+            let job = wait_job(c, job.id).await?;
+            out.ok(&job, || job_text(&job));
         }
         ApiCmd::Flow { flow } => {
             let v = reply(c.api_flow(req(json!({ "flow": flow }))).await)?;
@@ -485,6 +559,51 @@ fn show_text(v: &Value) -> String {
         ));
     }
     lines.join("\n")
+}
+
+fn job_text(j: &pb::Job) -> String {
+    let mut text = format!(
+        "job {} ({}) {}  by {}\nserver   {}\nprogress {} of {} requests, {} refused, {} errors",
+        j.id, j.kind, j.state, j.actor, j.target, j.sent, j.total, j.refused, j.errors
+    );
+    if let Some(m) = &j.message {
+        text += &format!("\nmessage  {m}");
+    }
+    if let Some(s) = j
+        .summary_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+    {
+        text += &format!(
+            "\nverdicts {}\nnew findings {}",
+            s["verdicts"], s["new_findings"]
+        );
+        for f in s["found"].as_array().into_iter().flatten() {
+            text += &format!(
+                "\n  {:<9} {} {} {} ({})",
+                f["verdict"].as_str().unwrap_or(""),
+                f["status"],
+                f["method"].as_str().unwrap_or(""),
+                f["path"].as_str().unwrap_or(""),
+                f["kind"].as_str().unwrap_or(""),
+            );
+        }
+    }
+    text
+}
+
+async fn wait_job(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
+    loop {
+        let j = c
+            .get_job(pb::GetJobRequest { id })
+            .await
+            .map_err(st)?
+            .into_inner();
+        if !matches!(j.state.as_str(), "queued" | "running" | "paused") {
+            return Ok(j);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
 }
 
 #[cfg(test)]

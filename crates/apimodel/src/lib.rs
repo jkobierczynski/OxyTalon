@@ -18,6 +18,7 @@ mod matcher;
 pub mod observe;
 pub mod openapi;
 mod schema;
+pub mod undocumented;
 
 #[cfg(test)]
 mod tests;

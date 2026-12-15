@@ -1273,7 +1273,7 @@ impl App {
             | Reply::HighlightApplied(..)) => self.highlight_reply(r),
             r @ (Reply::ActiveScan(_) | Reply::ActiveRules(..)) => self.active_reply(r),
             r @ (Reply::SmuggleScan(_) | Reply::SmuggleTechniques(_)) => self.smuggle_reply(r),
-            r @ Reply::Api(..) => self.api_reply(r),
+            r @ (Reply::Api(..) | Reply::ApiUndocumented(_)) => self.api_reply(r),
             r @ (Reply::TransformTags(_) | Reply::TransformExpanded(..)) => self.transform_reply(r),
             r @ (Reply::MineScan(_)
             | Reply::MinerInputs(_)

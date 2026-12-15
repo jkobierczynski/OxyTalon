@@ -2931,6 +2931,31 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn start_api_undocumented(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::api_undocumented::ApiUndocumentedReq =
+            from_json(&req.into_inner().json, "API undocumented-endpoint request")?;
+        let dry_run = r.dry_run;
+        let spec = r.into_spec().map_err(to_status)?;
+        if dry_run {
+            let job = blocking(&self.engine, move |e| {
+                e.preview_api_undocumented(&actor, &spec)
+            })
+            .await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::ApiUndocumentedStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn workflow_run(
         &self,
         req: Request<pb::WorkflowRunRequest>,

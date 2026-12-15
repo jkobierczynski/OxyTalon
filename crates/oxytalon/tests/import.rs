@@ -150,6 +150,28 @@ fn import_cli_end_to_end() {
     let (code, v) = oxy(&p, &["--oneshot", "api", "flow", &flow.to_string()]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["matches"], serde_json::json!([]), "{v}");
+    // Probing for undocumented endpoints: a preview sends nothing.
+    let (code, v) = oxy(
+        &p,
+        &["--oneshot", "api", "undocumented", &api_id, "--dry-run"],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["kind"], "api_undocumented", "{v}");
+    assert_eq!(v["data"]["state"], "preview", "{v}");
+    assert_eq!(v["data"]["id"], 0, "{v}");
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "api",
+            "undocumented",
+            &api_id,
+            "--kind",
+            "nope",
+            "--dry-run",
+        ],
+    );
+    assert_ne!(code, 0, "an unknown kind is refused: {v}");
     let csv = dir.path().join("coverage.csv");
     let (code, v) = oxy(
         &p,

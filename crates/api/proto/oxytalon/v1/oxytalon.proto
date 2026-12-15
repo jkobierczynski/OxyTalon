@@ -689,6 +689,10 @@ service OxyTalon {
   // documented path with another method, or an undocumented route.
   // ApiFlowReq {flow}.
   rpc ApiFlow(ApiJsonRequest) returns (OrganizerJsonReply);
+  // Probe a stored API's server for endpoints it does not document (the
+  // `api_undocumented` job). JSON: oxytalon_core::api_undocumented::ApiUndocumentedReq;
+  // `dry_run` previews (id 0, state `preview`).
+  rpc StartApiUndocumented(ApiJsonRequest) returns (Job);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->
