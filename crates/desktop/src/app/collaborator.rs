@@ -481,6 +481,7 @@ impl App {
                         listen: if hosted { c.listen.trim().into() } else { String::new() },
                         wildcard: hosted && c.wildcard,
                         allow_remote: false,
+                        ..Default::default()
                     });
                 }
             });

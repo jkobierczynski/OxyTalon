@@ -256,3 +256,140 @@ fn oast_cli_end_to_end() {
     let (_, v, _) = oxy(&p, &["oast", "status"]);
     assert_eq!(v["data"]["running"], false);
 }
+
+/// A DNS A query for `name`.
+fn a_query(name: &str) -> Vec<u8> {
+    let mut p = vec![0x51, 0x15, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    for l in name.split('.') {
+        p.push(l.len() as u8);
+        p.extend_from_slice(l.as_bytes());
+    }
+    p.extend_from_slice(&[0, 0, 1, 0, 1]);
+    p
+}
+
+#[test]
+fn oast_cli_with_a_dns_zone() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init", "--enable", "oast"]).0, 0);
+
+    // DNS settings are checked: the public URL's host must be the zone.
+    let (code, v, _) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "oast",
+            "configure",
+            "--provider",
+            "self-hosted",
+            "--public-url",
+            "http://elsewhere.test",
+            "--listen",
+            "127.0.0.1:0",
+            "--dns-domain",
+            "oast.test",
+            "--dns-listen",
+            "127.0.0.1:0",
+        ],
+    );
+    assert_ne!(code, 0, "{v}");
+    assert_eq!(v["error"]["code"], "invalid_argument");
+
+    let _stop = StopOnDrop(&p);
+    let (code, v, _) = oxy(
+        &p,
+        &[
+            "oast",
+            "configure",
+            "--provider",
+            "self-hosted",
+            "--public-url",
+            "http://oast.test",
+            "--listen",
+            "127.0.0.1:0",
+            "--dns-domain",
+            "oast.test",
+            "--dns-listen",
+            "127.0.0.1:0",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["dns_domain"], "oast.test");
+    let (code, v, _) = oxy(&p, &["oast", "status"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["protocols"], serde_json::json!(["dns", "http"]));
+    let udp = v["data"]["dns"]["udp"].as_str().unwrap().to_string();
+    assert_eq!(v["data"]["dns"]["zone"], "oast.test");
+    assert_eq!(
+        v["data"]["dns"]["answers"],
+        serde_json::json!(["127.0.0.1"])
+    );
+    assert!(
+        v["data"]["sample"]["host"]
+            .as_str()
+            .unwrap()
+            .ends_with(".oast.test")
+    );
+
+    // A payload's DNS name is looked up: one dns callback.
+    let (code, v, _) = oxy(&p, &["oast", "new", "--label", "blind ssrf"]);
+    assert_eq!(code, 0, "{v}");
+    let id = v["data"]["id"].as_str().unwrap().to_string();
+    let host = v["data"]["host"].as_str().unwrap().to_string();
+    assert_eq!(host, format!("{id}.oast.test"));
+    let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.send_to(&a_query(&format!("exfil.{host}")), &udp).unwrap();
+    let mut buf = [0u8; 512];
+    let n = s.recv(&mut buf).unwrap();
+    assert_eq!(&buf[n - 4..n], &[127, 0, 0, 1], "resolves to the answer");
+    let mut got = serde_json::Value::Null;
+    for _ in 0..100 {
+        let (code, v, _) = oxy(&p, &["oast", "interactions", "--payload", &id]);
+        assert_eq!(code, 0, "{v}");
+        if v["data"].as_array().is_some_and(|a| !a.is_empty()) {
+            got = v;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let i = &got["data"][0];
+    assert_eq!(i["kind"], "dns", "{got}");
+    assert_eq!(i["label"], "blind ssrf");
+    assert!(
+        i["raw"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("A? exfil.{host}  udp")),
+        "{i}"
+    );
+    let (code, v, _) = oxy(&p, &["oast", "status", "--no-sample"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["dns"]["matched"], 1, "{v}");
+
+    // `oast test` names the DNS name and looks it up from here (the test
+    // zone does not resolve publicly, so the lookup reports an error).
+    let (code, v, all) = oxy(&p, &["oast", "test", "--polls", "1", "--interval", "1"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(all.contains("DNS name: "), "{all}");
+    let lookup = &v["data"]["lookup"];
+    assert!(
+        lookup["name"].as_str().unwrap().ends_with(".oast.test"),
+        "{v}"
+    );
+    let (code, v, _) = oxy(
+        &p,
+        &[
+            "oast",
+            "test",
+            "--polls",
+            "1",
+            "--interval",
+            "1",
+            "--no-lookup",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert!(v["data"]["lookup"].is_null());
+}

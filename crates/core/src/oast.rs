@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use oxytalon_model::{Error, ErrorCode, Origin};
 pub use oxytalon_oast::{
-    Config as OastConfig, DEFAULT_SERVERS, Interaction, InteractionKind, Oast, PUBLIC_SERVER_NOTE,
-    Probe, Provider as OastProvider,
+    Config as OastConfig, DEFAULT_SERVERS, DnsCounters, DnsStatus, Interaction, InteractionKind,
+    Oast, PUBLIC_SERVER_NOTE, Probe, Provider as OastProvider,
 };
 use oxytalon_oast::{InteractshClient, ListenerConfig, SelfHostedListener};
 use oxytalon_store::StoredOast;
@@ -100,6 +100,10 @@ pub struct OastStatus {
     pub sample: Option<Probe>,
     /// Why the backend could not start or register a sample.
     pub error: Option<String>,
+    /// The running self-hosted DNS listener.
+    pub dns: Option<DnsStatus>,
+    /// The callbacks the running backend receives.
+    pub protocols: Vec<String>,
 }
 
 fn settings_of(config: OastConfig, token_set: bool) -> OastSettings {
@@ -269,6 +273,17 @@ impl Engine {
                 .and_then(|s| s.listening.map(|a| a.to_string())),
             sample: probe,
             error,
+            dns: slot.as_ref().and_then(|s| s.backend.dns_status()),
+            protocols: slot
+                .as_ref()
+                .map(|s| {
+                    s.backend
+                        .protocols()
+                        .iter()
+                        .map(|p| p.to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 

@@ -74,9 +74,9 @@ oxytalon oast status          <span class="c"># provider, servers, listener, a s
 oxytalon oast test            <span class="c"># prints a URL; request it (curl) and watch the callback land</span></pre>
 <table>
 <tr><th></th><th>interactsh</th><th>self-hosted</th></tr>
-<tr><td>What runs where</td><td>The daemon is a client of an interactsh server (public or yours)</td><td>An HTTP listener inside the daemon</td></tr>
-<tr><td>Callbacks</td><td>DNS, HTTP, SMTP and more</td><td>HTTP only (no DNS listener yet)</td></tr>
-<tr><td>Payload forms</td><td>URL, DNS name, e-mail address</td><td>URL; DNS name too with <code>--wildcard</code></td></tr>
+<tr><td>What runs where</td><td>The daemon is a client of an interactsh server (public or yours)</td><td>An HTTP listener inside the daemon, and with <code>--dns-domain</code> an authoritative DNS server</td></tr>
+<tr><td>Callbacks</td><td>DNS, HTTP, SMTP and more</td><td>HTTP; DNS too with <code>--dns-domain</code></td></tr>
+<tr><td>Payload forms</td><td>URL, DNS name, e-mail address</td><td>URL; DNS name too with <code>--dns-domain</code> (or <code>--wildcard</code>, HTTP only)</td></tr>
 <tr><td>Who sees callbacks</td><td>Encrypted to the daemon's key, but the server sees that a callback happened, from where and when</td><td>Only you</td></tr>
 <tr><td>Payload lifetime</td><td>Ends with the interactsh registration (daemon stop or reconfigure)</td><td>Taken back when a listener with the same public URL starts again</td></tr>
 <tr><td>Good for</td><td>Lab work, DNS-only payloads, quick starts</td><td>Client engagements</td></tr>
@@ -86,6 +86,24 @@ oxytalon oast test            <span class="c"># prints a URL; request it (curl) 
 <li><strong>self-hosted.</strong> <code>--public-url</code> is the address payloads carry and must reach <code>--listen</code>. With an IP only, the callback id goes in the path (<code>http://203.0.113.7:8099/ID</code>). With a wildcard DNS record (<code>*.oast.example.com</code> pointing at the VPS) and <code>--wildcard</code>, it goes in the host name (<code>http://ID.oast.example.com</code>), which also catches payloads that only control a host. The listener binds loopback unless <code>--allow-remote</code>; it only receives, and answers every request with the same empty <code>200</code>.</li>
 <li><strong>Scope.</strong> Traffic to the OAST server does not go through the scope-checked connector: it is infrastructure you chose, not a target. Everything sent to targets still does.</li>
 </ul>
+
+<h3 id="dns">DNS callbacks without a third party</h3>
+<p>Many blind bugs only ever resolve a name: Log4Shell's JNDI lookup, a blind XXE entity, a blind SSRF whose connection is blocked by a firewall, data exfiltrated in a subdomain. With <code>--dns-domain</code> the self-hosted provider runs its own authoritative DNS server for a zone you delegate to it, and records those lookups itself.</p>
+<ol>
+<li>At your registrar, delegate a subdomain to the server: <code>oast.example.com. NS ns1.oast.example.com.</code> and the glue record <code>ns1.oast.example.com. A 203.0.113.7</code> (the server's public address). No wildcard record is needed: the server answers every name in the zone itself.</li>
+<li>Configure both listeners on the server (with the project there, driven from your laptop with <code>--remote ssh://vps/path</code>):
+<pre>oxytalon oast configure --provider self-hosted     --public-url http://oast.example.com:8099 --listen 203.0.113.7:8099     --dns-domain oast.example.com --dns-listen 203.0.113.7:53     --dns-answer 203.0.113.7 --allow-remote
+oxytalon oast status   <span class="c"># zone, bound UDP and TCP addresses, query counters</span>
+oxytalon oast test     <span class="c"># prints the URL and the DNS name, and looks the name up from here</span></pre></li>
+</ol>
+<p>Payloads are then <code>ID.oast.example.com</code>: one id, caught over DNS and HTTP alike (a DNS domain implies <code>--wildcard</code>), also with data in front of it (<code>whoami-output.ID.oast.example.com</code>). Each lookup is a <code>dns</code> callback whose caller is the resolver that asked (usually the target's resolver, not the target) and whose raw line names the type, the name, UDP or TCP, and the client subnet when the resolver sends one: <code>A? root.ID.oast.example.com  udp  id=0x1c2f  edns=1232  ecs=198.51.100.0/24</code>. <code>--dns-answer</code> (one IPv4 and/or one IPv6 address) is what every name resolves to, so a target that connects afterwards reaches the HTTP listener; it defaults to the <code>--dns-listen</code> address.</p>
+<p>The server answers only for its zone: other names get <code>REFUSED</code> (it never recurses, so it is no open resolver), names in the zone never get <code>NXDOMAIN</code>, answers are small and have a TTL of 0, and each source address is limited to 50 queries a second. <code>oast status</code> counts queries, callbacks, other names, refused, rate-limited and malformed packets, and shows when the last query arrived; "no query yet" after <code>oast test</code> usually means the NS or glue record is missing.</p>
+<p><strong>Port 53.</strong> Resolvers only ask port 53. On Linux binding it needs a privilege; never run the daemon as root. Either listen on a high port and redirect (this keeps the resolver's address):</p>
+<pre>oxytalon oast configure ... --dns-listen 203.0.113.7:5353
+sudo iptables -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5353
+sudo iptables -t nat -A PREROUTING -p tcp --dport 53 -j REDIRECT --to-ports 5353</pre>
+<p>or give the binary the capability (again after every update): <code>sudo setcap cap_net_bind_service=+ep $(which oxytalon)</code>. Bind the public address rather than <code>0.0.0.0</code> where systemd-resolved holds <code>127.0.0.53:53</code>. macOS and Windows need nothing; on Windows, Internet Connection Sharing or Hyper-V's default switch can already hold port 53 on their interface, and the error names the address in use.</p>
+<p>The DNS server runs inside the daemon, so the daemon must receive the packets: run the project on the server (remote daemon). A daemon on a laptop behind NAT cannot be reached this way, since <code>ssh -R</code> forwards TCP only and resolvers use UDP.</p>
 
 <h2 id="payloads">16.2 Mint payloads by hand</h2>
 <p>A payload is a unique id under the provider's domain, in up to three forms: a URL, a bare DNS name, and (interactsh) an e-mail address. Minting sends nothing to any target. Tie each one to what it tests so its callbacks explain themselves later:</p>
@@ -127,6 +145,9 @@ oxytalon events tail                               <span class="c"># oast_intera
 <pre>oxytalon oast configure --provider self-hosted \
     --public-url http://192.168.56.1:8099 --listen 192.168.56.1:8099 --allow-remote
 oxytalon oast test     <span class="c"># request the printed URL from the VM to confirm it reaches you</span></pre>
+<p>For DNS callbacks in the lab no delegation is needed: make the host the VM's resolver and pick any zone name. Set <code>nameserver 192.168.56.1</code> in the VM's <code>/etc/resolv.conf</code>, then:</p>
+<pre>oxytalon oast configure --provider self-hosted     --public-url http://oast.lab:8099 --listen 192.168.56.1:8099     --dns-domain oast.lab --dns-listen 192.168.56.1:53 --allow-remote</pre>
+<p>The VM then asks the host directly for every <code>ID.oast.lab</code> name (and gets no answer for other names, which a host-only lab does not need).</p>
 <p>Use interactsh only if the VM has a route to the internet; never bridge Metasploitable to a real network. Then:</p>
 <ol>
 <li><strong>Blind command injection in DVWA.</strong> Mint a payload with <code>oast new --label "dvwa exec" --flow ID</code>. In Replay, append a shell command to DVWA's command-execution field that fetches the payload URL <code>oast new</code> printed, and send. <code>oast interactions --follow</code> shows the VM's request arrive, with the VM as caller.</li>

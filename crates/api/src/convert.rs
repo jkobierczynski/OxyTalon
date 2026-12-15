@@ -2756,7 +2756,14 @@ pub fn oast_config_from_pb(
         listen: opt(r.listen),
         wildcard: r.wildcard,
         allow_remote: r.allow_remote,
-        ..Default::default()
+        dns_domain: opt(r.dns_domain),
+        dns_listen: opt(r.dns_listen),
+        dns_answer: r
+            .dns_answer
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
     };
     Ok((config, r.token))
 }
@@ -2771,6 +2778,9 @@ pub fn oast_settings_to_pb(s: oxytalon_core::oast::OastSettings) -> pb::OastSett
         wildcard: s.config.wildcard,
         allow_remote: s.config.allow_remote,
         note: s.note.map(str::to_string),
+        dns_domain: s.config.dns_domain.unwrap_or_default(),
+        dns_listen: s.config.dns_listen.unwrap_or_default(),
+        dns_answer: s.config.dns_answer,
     }
 }
 
@@ -2792,7 +2802,28 @@ pub fn oast_status_to_pb(s: oxytalon_core::oast::OastStatus) -> pb::OastStatusRe
         listening: s.listening,
         sample: s.sample.map(oast_probe_to_pb),
         error: s.error,
+        dns: s.dns.map(|d| pb::OastDnsStatus {
+            zone: d.zone,
+            udp: d.udp.to_string(),
+            tcp: d.tcp.to_string(),
+            answers: d.answers.iter().map(ToString::to_string).collect(),
+            queries: d.counters.queries,
+            matched: d.counters.matched,
+            unmatched: d.counters.unmatched,
+            refused: d.counters.refused,
+            rate_limited: d.counters.rate_limited,
+            malformed: d.counters.malformed,
+            last_query_ms: d.counters.last_query.map(ms_of),
+        }),
+        protocols: s.protocols,
     }
+}
+
+/// Milliseconds since the Unix epoch.
+fn ms_of(t: std::time::SystemTime) -> i64 {
+    t.duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 pub fn oast_interaction_to_pb(

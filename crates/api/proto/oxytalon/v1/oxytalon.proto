@@ -3622,6 +3622,14 @@ message ConfigureOastRequest {
   bool wildcard = 6;
   // Self-hosted: allow a listen address that is not loopback.
   bool allow_remote = 7;
+  // Self-hosted: the zone delegated to the DNS listener (oast.example.com).
+  // Every name under it resolves to dns_answer; implies wildcard.
+  string dns_domain = 8;
+  // Self-hosted: where the DNS listener binds, UDP and TCP (ip:port).
+  string dns_listen = 9;
+  // Self-hosted: what every name in the zone resolves to: at most one IPv4
+  // and one IPv6 address. Empty: the DNS listen address.
+  repeated string dns_answer = 10;
 }
 message OastSettings {
   string provider = 1;
@@ -3634,6 +3642,28 @@ message OastSettings {
   // Set when a public interactsh server is in use: callback data passes
   // through a third-party server.
   optional string note = 8;
+  string dns_domain = 9;
+  string dns_listen = 10;
+  repeated string dns_answer = 11;
+}
+// The self-hosted DNS listener as it runs.
+message OastDnsStatus {
+  string zone = 1;
+  // Bound UDP and TCP addresses.
+  string udp = 2;
+  string tcp = 3;
+  repeated string answers = 4;
+  // Counts since the listener started.
+  uint64 queries = 5;
+  // Queries for a known payload id: recorded as callbacks.
+  uint64 matched = 6;
+  // Other names in the zone (the apex, ns1, unknown ids).
+  uint64 unmatched = 7;
+  // Outside the zone, transfers, other classes or opcodes.
+  uint64 refused = 8;
+  uint64 rate_limited = 9;
+  uint64 malformed = 10;
+  optional int64 last_query_ms = 11;
 }
 message OastStatusRequest {
   bool sample = 1;
@@ -3649,6 +3679,10 @@ message OastStatusReply {
   OastProbe sample = 6;
   // Why the backend could not start or register the sample.
   optional string error = 7;
+  // The running self-hosted DNS listener.
+  OastDnsStatus dns = 8;
+  // The callbacks the running backend receives ("dns", "http", "smtp").
+  repeated string protocols = 9;
 }
 message OastProbe {
   // Lower case [a-z0-9], a valid DNS label.
