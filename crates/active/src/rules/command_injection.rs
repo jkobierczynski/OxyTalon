@@ -204,25 +204,36 @@ async fn test_os(cx: &Cx<'_>, os: &Os, count: usize) -> bool {
             continue;
         };
         if let Some(m) = ctrl.find(&content(&resp)) {
-            let Some(control) = commented(payload, os) else {
-                continue;
+            // Verify with the same payload but the command commented out, so a
+            // page that merely echoes the words is not reported. If that
+            // control request fails (a dropped connection, a timeout) we cannot
+            // rule out an echo, but the attack response carried the command's
+            // output, so still report it and say the control was unavailable.
+            let note = match commented(payload, os) {
+                Some(control) => match cx.send_payload(&format!("{prefix}{control}")).await {
+                    Ok(control_resp) => {
+                        if ctrl.is_match(&content(&control_resp)) {
+                            // The commented attack shows the output too: the
+                            // page matches words, it does not run the command.
+                            continue;
+                        }
+                        " The same payload with the command commented out did not show it."
+                    }
+                    Err(_) => {
+                        " The control request (the same payload with the command commented out) \
+                         could not be retrieved, so a page that merely echoes the payload was not \
+                         ruled out."
+                    }
+                },
+                None => "",
             };
-            let Ok(control_resp) = cx.send_payload(&format!("{prefix}{control}")).await else {
-                continue;
-            };
-            if ctrl.is_match(&content(&control_resp)) {
-                // The commented attack shows the output too: the page matches
-                // words, it does not run the command.
-                continue;
-            }
             let finding = ALERT
                 .raise(Some(cx.point().label()), m.as_str().to_string())
                 .payload(attack.clone())
                 .confidence(Confidence::Medium)
                 .location(Location::ResponseBody)
                 .other_info(format!(
-                    "The scan retrieved the output of a command by sending [{attack}]; the same payload with the \
-                     command commented out did not show it."
+                    "The scan retrieved the output of a command by sending [{attack}].{note}"
                 ));
             cx.report(finding, &resp);
             return true;
@@ -284,6 +295,28 @@ mod tests {
             let host = host(raw);
             // The shell runs the injected command unless it is commented out.
             if host.contains("cat /etc/passwd") && !host.contains("#cat") {
+                Ok(html("PING ok\nroot:x:0:0:root:/root:/bin/bash"))
+            } else {
+                Ok(html("<p>PING ok</p>"))
+            }
+        })
+        .await;
+        assert_eq!(n, 1);
+    }
+
+    #[tokio::test]
+    async fn output_is_reported_when_the_control_request_fails() {
+        // The attack returns the command output, but the verification request
+        // (the same payload with the command commented out) cannot connect.
+        // The finding must still be raised rather than silently dropped.
+        let n = scan(|raw| {
+            let host = host(raw);
+            if host.contains("#cat") {
+                // Control request: the connection drops.
+                Err(ProbeError::Failed(
+                    "target closed the connection [closed]".into(),
+                ))
+            } else if host.contains("cat /etc/passwd") {
                 Ok(html("PING ok\nroot:x:0:0:root:/root:/bin/bash"))
             } else {
                 Ok(html("<p>PING ok</p>"))
