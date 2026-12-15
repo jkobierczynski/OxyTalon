@@ -25,7 +25,7 @@ const DOCS: &[(&str, &str)] = &[
     ),
     (
         "active/command-injection",
-        "Feedback-based: appends shell metacharacters (`;`, `&`, `|`, `&&`, `||`, backticks, newline, quote breakouts) with a harmless read-only command for Unix (`cat /etc/passwd`), Windows (`type %SYSTEMROOT%\\\\win.ini`) and PowerShell (`get-help`). Raised when the command's output appears and the same payload with the command commented out does not show it (so a page that echoes the input is not reported).",
+        "Feedback-based: appends shell metacharacters (`;`, `&`, `|`, `&&`, `||`, backticks, newline, quote breakouts) with a harmless read-only command for Unix (`cat /etc/passwd`, and `id` for targets that filter the passwd read), Windows (`type %SYSTEMROOT%\\\\win.ini`) and PowerShell (`get-help`). Raised when the command's output appears and the same payload with the command commented out does not show it (so a page that echoes the input is not reported).",
     ),
     (
         "active/command-injection-timing",

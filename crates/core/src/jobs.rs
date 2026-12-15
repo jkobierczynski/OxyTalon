@@ -2033,7 +2033,9 @@ async fn run_active(
         sent: std::sync::atomic::AtomicU64::new(0),
         refused: std::sync::atomic::AtomicU64::new(0),
         failed: std::sync::atomic::AtomicU64::new(0),
+        retried: std::sync::atomic::AtomicU64::new(0),
         failures: Mutex::new(HashMap::new()),
+        failure_samples: Mutex::new(Vec::new()),
         baseline_notes: Mutex::new(Vec::new()),
         max_requests: spec.limits.max_requests,
         per_host: spec.limits.per_host,
@@ -2109,14 +2111,14 @@ async fn run_active(
             }
             Ok(s) => {
                 let msg = s.flow.error.clone().unwrap_or_else(|| "no response".into());
-                shared.note_failure(&msg);
+                shared.note_failure(&msg, &tgt.request);
                 shared.note_baseline(format!(
                     "{label}: baseline failed ({msg}) — this target was not probed"
                 ));
                 None
             }
             Err(e) => {
-                shared.note_failure(&e.message);
+                shared.note_failure(&e.message, &tgt.request);
                 shared.note_baseline(format!(
                     "{label}: baseline failed ({}) — this target was not probed",
                     e.message
@@ -2450,6 +2452,20 @@ fn update_active_progress(
                 .map(|(reason, count)| serde_json::json!({ "reason": reason, "count": count }))
                 .collect::<Vec<_>>()
         };
+        // Which probes the target dropped (reason and request start line), so a
+        // filter that eats a specific payload is visible, not a bare count.
+        let failure_samples = {
+            let samples = shared
+                .failure_samples
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            samples
+                .iter()
+                .map(
+                    |(reason, request)| serde_json::json!({ "reason": reason, "request": request }),
+                )
+                .collect::<Vec<_>>()
+        };
         let baseline_notes = shared
             .baseline_notes
             .lock()
@@ -2459,7 +2475,9 @@ fn update_active_progress(
             "requests_sent": shared.sent.load(Ordering::SeqCst),
             "refused": shared.refused.load(Ordering::SeqCst),
             "failed": shared.failed.load(Ordering::SeqCst),
+            "retried": shared.retried.load(Ordering::SeqCst),
             "failures": failures,
+            "failure_samples": failure_samples,
             "baseline_notes": baseline_notes,
             "new_findings": new_findings.load(Ordering::SeqCst),
         }));

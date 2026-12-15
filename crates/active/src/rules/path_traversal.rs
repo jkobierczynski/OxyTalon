@@ -47,8 +47,15 @@ static ALERTS: [&AlertDef; 1] = [&ALERT];
 /// before the deepest, which many apps or middleboxes reject.
 static NIX_FILE_TARGETS: &[(&str, &LazyLock<Regex>)] = &[
     ("/etc/passwd", &PASSWD),
+    // `/proc/version` is read early (within the low/medium budget) because a
+    // WAF commonly blocks requests carrying `/etc/passwd` outright: a scan that
+    // tried only passwd variants would then find nothing, though the target is
+    // vulnerable. `/proc/version` reads a different, rarely filtered file.
+    ("/proc/version", &PROC),
     ("../../../etc/passwd", &PASSWD),
+    ("../../../proc/version", &PROC),
     ("../../../../../../etc/passwd", &PASSWD),
+    ("../../../../../../proc/version", &PROC),
     ("../../../../../../../../../etc/passwd", &PASSWD),
     (
         "../../../../../../../../../../../../../../../../etc/passwd",
@@ -60,8 +67,7 @@ static NIX_FILE_TARGETS: &[(&str, &LazyLock<Regex>)] = &[
     ),
     ("etc/passwd", &PASSWD),
     ("file:///etc/passwd", &PASSWD),
-    ("/proc/version", &PROC),
-    ("../../../../../../../../proc/version", &PROC),
+    ("file:///proc/version", &PROC),
 ];
 static WIN_FILE_TARGETS: &[(&str, &LazyLock<Regex>)] = &[
     ("c:/Windows/win.ini", &WIN_INI),
