@@ -12,7 +12,8 @@ use egui::{FontId, RichText};
 use super::App;
 use crate::config::Config;
 use crate::fonts::{self, FontChoice, FontEntry, FontSettings, FontStore, KINDS, Set, TextKind};
-use crate::theme::{self, Colors, Theme};
+use crate::syntax::{self, Scheme};
+use crate::theme::{self, Colors, TextWeight, Theme};
 
 /// Everything the Appearance window sets.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,11 +25,17 @@ pub struct Look {
     /// Colour overrides per theme: each theme keeps its own, so colours
     /// picked for a dark theme never land on a light one.
     pub colors: BTreeMap<String, Colors>,
+    /// How heavily text is drawn.
+    pub weight: TextWeight,
+    /// Syntax colours in the message editors.
+    pub syntax: Scheme,
 }
 
 impl Default for Look {
     fn default() -> Self {
         Look {
+            weight: TextWeight::default(),
+            syntax: Scheme::default(),
             theme: Theme::System,
             zoom_pct: 100,
             fonts: FontSettings::default(),
@@ -62,12 +69,16 @@ impl Look {
             },
             fonts: c.fonts.clone(),
             colors,
+            weight: TextWeight::from_config(&c.text_weight),
+            syntax: Scheme::from_config(&c.syntax),
         }
     }
 
     pub fn store(&self, c: &mut Config) {
         c.theme = self.theme.as_str().to_string();
         c.font_scale_pct = self.zoom_pct;
+        c.text_weight = self.weight.as_str().to_string();
+        c.syntax = self.syntax.as_str().to_string();
         c.fonts = self.fonts.clone();
         c.theme_colors = self
             .colors
@@ -152,7 +163,8 @@ impl App {
     /// Apply the applied look to the context: theme, colours, zoom, fonts.
     pub(super) fn apply_look(&mut self, ctx: &egui::Context) {
         let look = self.appearance.applied.clone();
-        look.theme.apply(ctx, &look.colors());
+        look.theme.apply(ctx, &look.colors(), look.weight);
+        syntax::set_active(ctx, look.syntax, look.theme);
         theme::apply_font_scale(ctx, look.zoom_pct);
         self.sync_fonts(ctx);
         ctx.all_styles_mut(|s| {
@@ -388,6 +400,33 @@ fn settings(
                         .suffix(" %"),
                 );
             });
+            ui.end_row();
+            ui.label("Text weight").on_hover_text(
+                "How heavily text is drawn, in every font; heavier text reads better on light \
+                 themes. Shown in the whole window once applied.",
+            );
+            egui::ComboBox::from_id_salt("appearance-weight")
+                .width(120.0)
+                .selected_text(draft.weight.label())
+                .show_ui(ui, |ui| {
+                    for (w, label, hint) in theme::WEIGHTS {
+                        ui.selectable_value(&mut draft.weight, *w, *label)
+                            .on_hover_text(*hint);
+                    }
+                });
+            ui.end_row();
+            ui.label("Code colours").on_hover_text(
+                "Syntax colours in the message editors: start line and headers, HTML, \
+                 JavaScript, JSON and CSS bodies",
+            );
+            egui::ComboBox::from_id_salt("appearance-syntax")
+                .width(180.0)
+                .selected_text(draft.syntax.label())
+                .show_ui(ui, |ui| {
+                    for (sc, _, label) in syntax::SCHEMES {
+                        ui.selectable_value(&mut draft.syntax, *sc, *label);
+                    }
+                });
             ui.end_row();
         });
 
@@ -650,6 +689,40 @@ fn font_picker(
     }
 }
 
+/// The message shown in the preview's editor.
+const PREVIEW_CODE: &str = "HTTP/1.1 200 OK\nContent-Type: text/html\nSet-Cookie: session=4f2c\n\n\
+<!-- sign in -->\n<form action=\"/login\" method=post>\n  \
+<input name=\"user\" value=\"alice\" required>\n</form>\n<p>Shop &amp; cart</p>\n\
+<script>\n  const tries = 3; // left\n  fetch('/api', {method: \"POST\"});\n</script>";
+
+/// `text` laid out with syntax colours.
+fn code_sample(
+    text: &str,
+    palette: Option<syntax::Palette>,
+    font: FontId,
+    color: egui::Color32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let plain = egui::TextFormat::simple(font, color);
+    let mut at = 0;
+    let spans = if palette.is_some() {
+        syntax::spans(text)
+    } else {
+        Vec::new()
+    };
+    for (r, t) in spans {
+        job.append(&text[at..r.start], 0.0, plain.clone());
+        let mut f = plain.clone();
+        if let Some(p) = palette {
+            f.color = p.color(t);
+        }
+        job.append(&text[r.clone()], 0.0, f);
+        at = r.end;
+    }
+    job.append(&text[at..], 0.0, plain);
+    job
+}
+
 /// The preview: the draft's theme, colours, fonts and sizes on a sample of
 /// the app's surfaces, drawn with the preview font families.
 fn preview(ui: &mut egui::Ui, draft: &Look, applied_zoom: f32, system_dark: bool) {
@@ -749,16 +822,16 @@ fn preview(ui: &mut egui::Ui, draft: &Look, applied_zoom: f32, system_dark: bool
                     .corner_radius(4.0)
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        for line in [
-                            "POST /login HTTP/1.1",
-                            "Host: shop.example",
-                            "Content-Type: application/x-www-form-urlencoded",
-                            "Cookie: session=4f2c…",
-                            "",
-                            "user=alice&password=§secret§",
-                        ] {
-                            ui.label(RichText::new(line).font(editor.clone()));
-                        }
+                        let palette = draft
+                            .syntax
+                            .resolve(draft.theme, v.dark_mode)
+                            .map(|p| p.readable(v.text_edit_bg_color(), v.text_color()));
+                        ui.label(code_sample(
+                            PREVIEW_CODE,
+                            palette,
+                            editor.clone(),
+                            v.text_color(),
+                        ));
                         ui.label(
                             RichText::new("0000  50 4f 53 54 20 2f 6c 6f  POST /lo")
                                 .font(editor.clone())

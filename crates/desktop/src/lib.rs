@@ -21,5 +21,6 @@ pub mod nav;
 pub mod panes;
 pub mod scope;
 pub mod state;
+pub mod syntax;
 pub mod tags;
 pub mod theme;

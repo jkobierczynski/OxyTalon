@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 
+use egui::epaint::FontColorTransferFunction;
 use egui::{Color32, Context, ThemePreference, Visuals};
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +58,15 @@ pub enum Theme {
     OneLight,
     CatppuccinLatte,
     GithubLight,
+    RosePineDawn,
+    TokyoNightLight,
+    EverforestLight,
+    AyuLight,
+    // Clear light looks: near-black text on white or paper.
+    Paper,
+    Snow,
+    Ivory,
+    HighContrastLight,
     // Coloured text.
     GreenPhosphor,
     AmberTerminal,
@@ -99,6 +109,14 @@ pub const ALL: &[(Theme, &str)] = &[
     (Theme::OneLight, "One Light"),
     (Theme::CatppuccinLatte, "Catppuccin Latte"),
     (Theme::GithubLight, "GitHub light"),
+    (Theme::RosePineDawn, "Rosé Pine Dawn"),
+    (Theme::TokyoNightLight, "Tokyo Night Light"),
+    (Theme::EverforestLight, "Everforest light"),
+    (Theme::AyuLight, "Ayu light"),
+    (Theme::Paper, "Paper"),
+    (Theme::Snow, "Snow"),
+    (Theme::Ivory, "Ivory"),
+    (Theme::HighContrastLight, "High contrast light"),
     (Theme::GreenPhosphor, "Green phosphor"),
     (Theme::AmberTerminal, "Amber terminal"),
     (Theme::Ocean, "Ocean"),
@@ -131,9 +149,14 @@ pub const GROUPS: &[(&str, &[Theme])] = &[
             Theme::OneLight,
             Theme::CatppuccinLatte,
             Theme::GithubLight,
+            Theme::RosePineDawn,
+            Theme::TokyoNightLight,
+            Theme::EverforestLight,
+            Theme::AyuLight,
             Theme::SolarizedLight,
         ],
     ),
+    ("Clear light", &[Theme::Paper, Theme::Snow, Theme::Ivory]),
     (
         "Coloured text",
         &[
@@ -167,7 +190,10 @@ pub const GROUPS: &[(&str, &[Theme])] = &[
             Theme::Heather,
         ],
     ),
-    ("Accessibility", &[Theme::HighContrast]),
+    (
+        "Accessibility",
+        &[Theme::HighContrast, Theme::HighContrastLight],
+    ),
 ];
 
 /// The pane colours a person can set on top of any theme.
@@ -431,6 +457,14 @@ impl Theme {
             Theme::OneLight => "one_light",
             Theme::CatppuccinLatte => "catppuccin_latte",
             Theme::GithubLight => "github_light",
+            Theme::RosePineDawn => "rose_pine_dawn",
+            Theme::TokyoNightLight => "tokyo_night_light",
+            Theme::EverforestLight => "everforest_light",
+            Theme::AyuLight => "ayu_light",
+            Theme::Paper => "paper",
+            Theme::Snow => "snow",
+            Theme::Ivory => "ivory",
+            Theme::HighContrastLight => "high_contrast_light",
             Theme::GreenPhosphor => "green_phosphor",
             Theme::AmberTerminal => "amber_terminal",
             Theme::Ocean => "ocean",
@@ -571,6 +605,42 @@ impl Theme {
                 c(0x1F, 0x23, 0x28),
                 c(0x09, 0x69, 0xDA),
             ),
+            Theme::RosePineDawn => (
+                c(0xFA, 0xF4, 0xED),
+                c(0x46, 0x42, 0x61),
+                c(0x28, 0x69, 0x83),
+            ),
+            Theme::TokyoNightLight => (
+                c(0xE6, 0xE7, 0xED),
+                c(0x34, 0x3B, 0x58),
+                c(0x2E, 0x5D, 0xB8),
+            ),
+            Theme::EverforestLight => (
+                c(0xFD, 0xF6, 0xE3),
+                c(0x4A, 0x55, 0x5B),
+                c(0x35, 0x7F, 0xA8),
+            ),
+            Theme::AyuLight => (
+                c(0xFC, 0xFC, 0xFC),
+                c(0x4A, 0x4F, 0x55),
+                c(0x1F, 0x7F, 0xC8),
+            ),
+            // Clear light looks: near-black ink, for the best legibility.
+            Theme::Paper => (
+                c(0xF6, 0xF2, 0xE9),
+                c(0x14, 0x12, 0x10),
+                c(0x1F, 0x5F, 0xAD),
+            ),
+            Theme::Snow => (
+                c(0xFF, 0xFF, 0xFF),
+                c(0x0A, 0x0A, 0x0A),
+                c(0x00, 0x5F, 0xB8),
+            ),
+            Theme::Ivory => (
+                c(0xFF, 0xFD, 0xF4),
+                c(0x1A, 0x1A, 0x24),
+                c(0x7A, 0x3E, 0x9D),
+            ),
             // Coloured text on a dark ground.
             Theme::GreenPhosphor => (
                 c(0x0A, 0x14, 0x0A),
@@ -593,7 +663,10 @@ impl Theme {
                 c(0x00, 0x8F, 0x11),
             ),
             // These two set their own colors in `apply`.
-            Theme::SolarizedLight | Theme::SolarizedDark | Theme::HighContrast => return None,
+            Theme::SolarizedLight
+            | Theme::SolarizedDark
+            | Theme::HighContrast
+            | Theme::HighContrastLight => return None,
         })
     }
 
@@ -601,7 +674,9 @@ impl Theme {
     pub fn preference(self) -> ThemePreference {
         match self {
             Theme::System => ThemePreference::System,
-            Theme::Light | Theme::SolarizedLight => ThemePreference::Light,
+            Theme::Light | Theme::SolarizedLight | Theme::HighContrastLight => {
+                ThemePreference::Light
+            }
             Theme::Dark | Theme::SolarizedDark | Theme::HighContrast => ThemePreference::Dark,
             _ => match self.palette_visuals() {
                 Some(v) if !v.dark_mode => ThemePreference::Light,
@@ -614,7 +689,11 @@ impl Theme {
     pub fn visuals(self, system_dark: bool) -> Visuals {
         match self {
             Theme::System if system_dark => Visuals::dark(),
-            Theme::System | Theme::Light => Visuals::light(),
+            Theme::System | Theme::Light => {
+                let mut v = Visuals::light();
+                darken_light_text(&mut v);
+                v
+            }
             Theme::Dark => Visuals::dark(),
             Theme::SolarizedLight => {
                 let mut v = Visuals::light();
@@ -639,17 +718,49 @@ impl Theme {
                 v.selection.stroke.color = Color32::BLACK;
                 v
             }
+            Theme::HighContrastLight => {
+                let mut v = Visuals::light();
+                let ink = Color32::BLACK;
+                v.override_text_color = Some(ink);
+                v.panel_fill = Color32::WHITE;
+                v.window_fill = Color32::WHITE;
+                v.extreme_bg_color = Color32::WHITE;
+                v.faint_bg_color = Color32::from_gray(238);
+                v.hyperlink_color = Color32::from_rgb(0, 0, 0xC8);
+                v.window_stroke.color = ink;
+                let w = &mut v.widgets;
+                w.noninteractive.bg_fill = Color32::WHITE;
+                w.noninteractive.weak_bg_fill = Color32::WHITE;
+                w.noninteractive.bg_stroke.color = Color32::from_gray(90);
+                for s in [
+                    &mut w.noninteractive,
+                    &mut w.inactive,
+                    &mut w.hovered,
+                    &mut w.active,
+                    &mut w.open,
+                ] {
+                    s.fg_stroke.color = ink;
+                }
+                w.inactive.bg_stroke = egui::Stroke::new(1.0, ink);
+                w.hovered.bg_stroke = egui::Stroke::new(2.0, Color32::from_rgb(0, 0, 0xC8));
+                v.selection.bg_fill = Color32::from_rgb(255, 214, 0);
+                v.selection.stroke.color = ink;
+                v.warn_fg_color = Color32::from_rgb(0xA0, 0x40, 0x00);
+                v.error_fg_color = Color32::from_rgb(0xC0, 0x00, 0x00);
+                v
+            }
             _ => self.palette_visuals().unwrap_or_else(Visuals::dark),
         }
     }
 
     /// Apply to the context, with the colour overrides laid on top.
     /// Called at start-up and on every change.
-    pub fn apply(self, ctx: &Context, colors: &Colors) {
+    pub fn apply(self, ctx: &Context, colors: &Colors, weight: TextWeight) {
         ctx.set_theme(self.preference());
         for (theme, dark) in [(egui::Theme::Dark, true), (egui::Theme::Light, false)] {
             let mut v = self.visuals(dark);
             colors.apply_readable(&mut v);
+            weight.apply(&mut v);
             ctx.set_visuals_of(theme, v);
         }
     }
@@ -725,6 +836,101 @@ fn paint(v: &mut Visuals, bg: Color32, text: Color32, accent: Color32, dark: boo
     v.selection.stroke.color = text;
 }
 
+/// egui's light base draws text in mid greys (80 and 60); a darker ink reads
+/// far better on its near-white panels.
+fn darken_light_text(v: &mut Visuals) {
+    let w = &mut v.widgets;
+    w.noninteractive.fg_stroke.color = Color32::from_gray(28);
+    w.inactive.fg_stroke.color = Color32::from_gray(20);
+}
+
+/// How heavily glyphs are drawn. egui stores glyphs as coverage masks and
+/// maps coverage to opacity; a gamma below 1 makes the edges more opaque,
+/// so thin strokes (the built-in Ubuntu Light, small sizes) read heavier.
+/// Light themes draw the raw coverage by default, which looks faint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TextWeight {
+    /// Raw coverage on light and dark backgrounds alike.
+    Thin,
+    /// egui's own choice.
+    Normal,
+    /// A little heavier, and faint text less faint (the default).
+    #[default]
+    Medium,
+    /// Heavier still.
+    Bold,
+}
+
+pub const WEIGHTS: &[(TextWeight, &str, &str)] = &[
+    (
+        TextWeight::Thin,
+        "Thin",
+        "Glyphs as the font rasterizer draws them",
+    ),
+    (TextWeight::Normal, "Normal", "egui's own text rendering"),
+    (
+        TextWeight::Medium,
+        "Medium",
+        "Slightly heavier text, and hints less faint (default)",
+    ),
+    (
+        TextWeight::Bold,
+        "Bold",
+        "Heaviest text, for small sizes or bright screens",
+    ),
+];
+
+impl TextWeight {
+    pub fn from_config(s: &str) -> Self {
+        WEIGHTS
+            .iter()
+            .find(|(w, _, _)| w.as_str() == s)
+            .map_or(TextWeight::default(), |(w, _, _)| *w)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TextWeight::Thin => "thin",
+            TextWeight::Normal => "normal",
+            TextWeight::Medium => "medium",
+            TextWeight::Bold => "bold",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        WEIGHTS
+            .iter()
+            .find(|(w, _, _)| *w == self)
+            .map_or("Medium", |(_, l, _)| *l)
+    }
+
+    /// How glyph coverage becomes opacity on a dark or light background.
+    pub fn transfer(self, dark: bool) -> FontColorTransferFunction {
+        use FontColorTransferFunction as F;
+        match (self, dark) {
+            (TextWeight::Thin, _) => F::Off,
+            (TextWeight::Normal, true) => F::DARK_MODE_DEFAULT,
+            (TextWeight::Normal, false) => F::LIGHT_MODE_DEFAULT,
+            (TextWeight::Medium, true) => F::Gamma(0.42),
+            (TextWeight::Medium, false) => F::Gamma(0.72),
+            (TextWeight::Bold, true) => F::Gamma(0.32),
+            (TextWeight::Bold, false) => F::Gamma(0.5),
+        }
+    }
+
+    /// Set the glyph weight on visuals, and for Medium and Bold make weak
+    /// text (hints, captions) less faint.
+    pub fn apply(self, v: &mut Visuals) {
+        v.text_options.color_transfer_function = self.transfer(v.dark_mode);
+        let weak = match self {
+            TextWeight::Thin | TextWeight::Normal => return,
+            TextWeight::Medium => 0.72,
+            TextWeight::Bold => 0.8,
+        };
+        v.weak_text_alpha = v.weak_text_alpha.max(weak);
+    }
+}
+
 /// Mix two colors by `t` (0 keeps `a`, 1 gives `b`), per channel.
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
@@ -749,7 +955,7 @@ fn solarize(v: &mut Visuals, dark: bool) {
         (
             Color32::from_rgb(253, 246, 227), // base3
             Color32::from_rgb(238, 232, 213), // base2
-            Color32::from_rgb(101, 123, 131), // base00
+            Color32::from_rgb(88, 110, 117),  // base01: darker than base00, easier to read
         )
     };
     let accent = Color32::from_rgb(38, 139, 210); // blue
@@ -975,6 +1181,52 @@ mod tests {
         assert_eq!(parse_hex("#0a0B0c"), Some(Color32::from_rgb(10, 11, 12)));
         assert_eq!(parse_hex("0a0b0c"), None);
         assert_eq!(to_hex(Color32::from_rgb(10, 11, 12)), "#0a0b0c");
+    }
+
+    #[test]
+    fn text_weight_round_trips_and_gets_heavier() {
+        for (w, _, _) in WEIGHTS {
+            assert_eq!(TextWeight::from_config(w.as_str()), *w);
+        }
+        assert_eq!(TextWeight::from_config(""), TextWeight::Medium);
+        // Heavier = a smaller gamma, on both backgrounds.
+        let gamma = |w: TextWeight, dark| match w.transfer(dark) {
+            FontColorTransferFunction::Gamma(g) => g,
+            FontColorTransferFunction::Off => 1.0,
+            FontColorTransferFunction::TwoCoverageMinusCoverageSq => 0.5,
+        };
+        for dark in [false, true] {
+            let ladder = WEIGHTS.iter().map(|(w, _, _)| gamma(*w, dark));
+            let ladder: Vec<f32> = ladder.collect();
+            assert!(ladder.windows(2).all(|p| p[0] >= p[1]), "{ladder:?}");
+        }
+        let mut v = Theme::Light.visuals(false);
+        TextWeight::Bold.apply(&mut v);
+        assert!(v.weak_text_alpha >= 0.8);
+        assert_eq!(
+            v.text_options.color_transfer_function,
+            FontColorTransferFunction::Gamma(0.5)
+        );
+    }
+
+    #[test]
+    fn light_themes_use_dark_ink() {
+        for t in [Theme::Light, Theme::System, Theme::HighContrastLight] {
+            let v = t.visuals(false);
+            assert!(!v.dark_mode);
+            assert!(luminance(v.text_color()) < 40, "{}", t.label());
+            assert!(luminance(v.widgets.inactive.text_color()) < 40);
+        }
+        let light = GROUPS
+            .iter()
+            .filter(|(g, _)| g.contains("light"))
+            .flat_map(|(_, ts)| ts.iter());
+        for t in light {
+            let v = t.visuals(true);
+            assert!(!v.dark_mode, "{} is a light theme", t.label());
+            let diff = luminance(v.panel_fill).abs_diff(luminance(v.text_color()));
+            assert!(diff > 140, "{}: {diff}", t.label());
+        }
     }
 
     #[test]
