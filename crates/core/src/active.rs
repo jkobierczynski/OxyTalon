@@ -269,6 +269,11 @@ pub(crate) struct ActiveShared {
     /// Failed-probe reasons (normalised) and how many probes hit each, so the
     /// summary can say *why* probes failed, not only how many.
     pub failures: Mutex<HashMap<String, u64>>,
+    /// A sample of the failing requests themselves (reason and start line),
+    /// bounded, so the summary can show *which* probes the target dropped — a
+    /// filter that eats every `/etc/passwd` probe is then visible, not a bare
+    /// count. At most [`MAX_FAILURE_SAMPLES`] are kept.
+    pub failure_samples: Mutex<Vec<(String, String)>>,
     /// Notes about targets the scan could not probe properly: a baseline that
     /// failed, was refused, or was a redirect (an unauthenticated scan).
     pub baseline_notes: Mutex<Vec<String>>,
@@ -449,16 +454,24 @@ impl ActiveShared {
     }
 
     /// Count a probe that failed (no response or a send error), grouped by a
-    /// short normalised reason, so the summary can say *why* probes failed.
-    pub fn note_failure(&self, msg: &str) {
+    /// short normalised reason, so the summary can say *why* probes failed, and
+    /// keep a bounded sample of the failing request so it can say *which*.
+    pub fn note_failure(&self, msg: &str, raw: &[u8]) {
         self.failed.fetch_add(1, Ordering::SeqCst);
         let reason = failure_reason(msg);
         *self
             .failures
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .entry(reason)
+            .entry(reason.clone())
             .or_insert(0) += 1;
+        let mut samples = self
+            .failure_samples
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if samples.len() < MAX_FAILURE_SAMPLES {
+            samples.push((reason, request_label(raw)));
+        }
     }
 
     /// Record a note about a target the scan could not probe properly (a
@@ -477,6 +490,9 @@ impl ActiveShared {
 
 /// The most baseline notes a scan keeps in its summary.
 pub(crate) const MAX_BASELINE_NOTES: usize = 50;
+
+/// The most failing-request samples a scan keeps in its summary.
+pub(crate) const MAX_FAILURE_SAMPLES: usize = 50;
 
 /// A short "METHOD /path" label for a target, from its request's start line,
 /// for baseline notes. Rendered HTTP/2 heads start with `:method`/`:path`
@@ -639,7 +655,7 @@ impl av::Probe for ActiveProbe {
                 let (sent, links) = match sent {
                     Ok(v) => v,
                     Err(e) => {
-                        self.shared.note_failure(&e.message);
+                        self.shared.note_failure(&e.message, raw);
                         return Err(av::ProbeError::Failed(e.message));
                     }
                 };
@@ -668,7 +684,7 @@ impl av::Probe for ActiveProbe {
                         last_msg = msg;
                         continue;
                     }
-                    self.shared.note_failure(&msg);
+                    self.shared.note_failure(&msg, raw);
                     return Err(av::ProbeError::Failed(msg));
                 }
                 let mut resp = response_from_flow(&sent.flow, &self.shared.engine.decode_limits());
@@ -682,7 +698,7 @@ impl av::Probe for ActiveProbe {
             }
             // Unreachable: the last attempt always returns above; kept so the
             // loop type-checks.
-            self.shared.note_failure(&last_msg);
+            self.shared.note_failure(&last_msg, raw);
             Err(av::ProbeError::Failed(last_msg))
         })
     }

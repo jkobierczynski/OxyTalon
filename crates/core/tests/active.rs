@@ -1157,3 +1157,38 @@ async fn path_traversal_found_via_proc_when_passwd_is_filtered() {
         "path traversal should be found via /proc/version: {finds:#?}"
     );
 }
+
+/// A filter that FINs a specific probe leaves a sample in the summary (reason
+/// and request start line), so an operator can see *which* probes the target
+/// dropped rather than only a bare failure count.
+#[tokio::test]
+async fn dropped_probes_are_recorded_in_the_failure_samples() {
+    let port = filtered_origin(
+        // Drop the passwd read; everything else answers (no finding here).
+        |t| param(t, "host").contains("/etc/passwd"),
+        |_| (200, "text/plain", "PING done\n".into()),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let done = scan(
+        &engine,
+        one_rule_spec(
+            port,
+            "/vuln/ping?host=example.org",
+            "active/command-injection",
+        ),
+    )
+    .await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let summary = done.summary.unwrap();
+    assert!(summary["failed"].as_u64().unwrap() > 0, "{summary:#}");
+    let samples = summary["failure_samples"].as_array().unwrap();
+    assert!(
+        samples.iter().any(|s| {
+            s["reason"].as_str() == Some("closed")
+                && s["request"].as_str().unwrap_or("").contains("/vuln/ping")
+        }),
+        "a dropped passwd probe should be sampled with its request: {summary:#}"
+    );
+}
