@@ -180,6 +180,7 @@ struct Baseline {
 /// What probe is outstanding.
 enum Pending {
     Baseline,
+    Control,
     Timing,
     Diff,
 }
@@ -206,12 +207,19 @@ pub struct Smuggle {
     next_id: u64,
     requests: usize,
     baseline: Option<Baseline>,
+    /// A second clean request, on its own fresh connection, used to tell
+    /// apart genuine desync from ordinary per-request variation (an echoed
+    /// source port, timestamp, nonce or the like). If two clean responses
+    /// already differ, a content difference in the follow-up cannot be
+    /// trusted as a smuggling signal.
+    control: Option<Baseline>,
     pending: Option<Pending>,
     ti: usize,
     cur: Cur,
     findings: Vec<Finding>,
     stopped: Option<String>,
     started_baseline: bool,
+    started_control: bool,
     cur_timing_ran: bool,
 }
 
@@ -241,12 +249,14 @@ impl Smuggle {
             next_id: 1,
             requests: 0,
             baseline: None,
+            control: None,
             pending: None,
             ti: 0,
             cur: Cur::default(),
             findings: Vec::new(),
             stopped: None,
             started_baseline: false,
+            started_control: false,
             cur_timing_ran: false,
         }
     }
@@ -310,6 +320,23 @@ impl Smuggle {
             self.stopped
                 .get_or_insert_with(|| "no baseline response; cannot test".into());
             return SmuggleStep::Done;
+        }
+
+        // A second clean request, to learn this endpoint's ordinary
+        // per-request variation before any attack. Two clean responses that
+        // already differ (an echoed source port, timestamp or nonce) mean a
+        // content difference in a follow-up is not, on its own, a desync.
+        if !self.started_control {
+            self.started_control = true;
+            self.pending = Some(Pending::Control);
+            let id = self.id();
+            self.requests += 1;
+            return SmuggleStep::Send(SmuggleProbe {
+                id,
+                sends: vec![self.clean_send()],
+                note: "control".into(),
+                read_timeout_ms: self.limits.diff_timeout_ms,
+            });
         }
 
         loop {
@@ -417,6 +444,19 @@ impl Smuggle {
                     });
                 }
             }
+            Some(Pending::Control) => {
+                let _ = id;
+                if let Some(s) = obs.steps.first()
+                    && !s.timed_out
+                    && s.status.is_some()
+                {
+                    self.control = Some(Baseline {
+                        ms: s.elapsed_ms,
+                        head: s.head.clone(),
+                        body: s.body.clone(),
+                    });
+                }
+            }
             Some(Pending::Timing) => {
                 self.cur_timing_ran = true;
                 self.cur.delayed = self.is_delayed(obs);
@@ -450,8 +490,41 @@ impl Smuggle {
         s.elapsed_ms >= threshold
     }
 
-    /// The differential probe is positive when the follow-up (the last awaited
-    /// response) differs from the clean baseline, or the follow-up hung.
+    /// The two clean responses (baseline and control) agree, so this
+    /// endpoint does not vary its content from one request to the next. Only
+    /// then can a content difference in a follow-up be trusted as a desync
+    /// signal rather than ordinary per-request variation (an echoed source
+    /// port, timestamp or nonce). Missing control (its request failed) is
+    /// treated as unstable, which is the conservative choice.
+    fn endpoint_stable(&self) -> bool {
+        let (Some(base), Some(ctrl)) = (self.baseline.as_ref(), self.control.as_ref()) else {
+            return false;
+        };
+        let a = Response {
+            status: status_of(&base.head),
+            head: &base.head,
+            body: &base.body,
+            time_ms: None,
+        };
+        let b = Response {
+            status: status_of(&ctrl.head),
+            head: &ctrl.head,
+            body: &ctrl.body,
+            time_ms: None,
+        };
+        self.cmp.compare(&a, &b).verdict != Verdict::Different
+    }
+
+    /// The differential probe is positive when the follow-up shows a
+    /// *trustworthy* sign of a smuggled request: it hung, or its status code
+    /// changed (when the two clean responses already agree on status), or its
+    /// content differs on an endpoint whose two clean responses did not.
+    ///
+    /// A same-status content difference on an endpoint that already varies
+    /// its content clean-to-clean (`phpinfo.php` echoing `REMOTE_PORT`, a page
+    /// reflecting a timestamp or a per-request nonce) is ordinary variation,
+    /// not desync, and must not count — that was the source of confirmed-High
+    /// false positives on ordinary pages.
     fn is_differential(&self, obs: &SmuggleObs) -> bool {
         if obs.refused || obs.error.is_some() {
             return false;
@@ -459,6 +532,7 @@ impl Smuggle {
         let Some(victim) = obs.steps.last() else {
             return false;
         };
+        // A hang on the follow-up is a reliable desync signal.
         if victim.timed_out {
             return true;
         }
@@ -473,8 +547,25 @@ impl Smuggle {
         let Some(base) = self.baseline.as_ref() else {
             return false;
         };
+        let base_status = status_of(&base.head);
+        // A status-code change is a reliable signal, but only when the two
+        // clean responses themselves agree on status: a server that returns
+        // varying statuses clean-to-clean gives us no fixed point to compare
+        // against.
+        let clean_status_agree = self
+            .control
+            .as_ref()
+            .is_some_and(|c| status_of(&c.head) == base_status);
+        if clean_status_agree && victim.status != base_status {
+            return true;
+        }
+        // A content difference counts only when the endpoint is stable
+        // clean-to-clean; otherwise the difference is ordinary variation.
+        if !self.endpoint_stable() {
+            return false;
+        }
         let a = Response {
-            status: status_of(&base.head),
+            status: base_status,
             head: &base.head,
             body: &base.body,
             time_ms: None,

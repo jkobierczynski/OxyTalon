@@ -50,7 +50,7 @@ struct Lab {
 impl Lab {
     fn handle(&self, probe: &SmuggleProbe) -> SmuggleObs {
         let note = &probe.note;
-        if note == "baseline" {
+        if note == "baseline" || note == "control" {
             return SmuggleObs {
                 steps: vec![ok(200, b"<html>home</html>", 10)],
                 ..Default::default()
@@ -167,6 +167,112 @@ fn clean_server_raises_nothing() {
     let report = run(&lab, catalogue(), Limits::default());
     assert!(report.findings.is_empty(), "no desync on a clean server");
     assert_eq!(report.tested, catalogue().len());
+}
+
+/// A page that echoes a per-request value (a source port, a timestamp, a
+/// nonce) answers every clean request with a different body but the same
+/// `200` status. Each probe runs on a fresh connection, so the follow-up's
+/// body always differs from the baseline's. This used to be read as a
+/// reproduced desync and raise confirmed-High findings on an ordinary,
+/// non-vulnerable page. The control request now exposes the variation, so a
+/// same-status body difference no longer counts.
+///
+/// `flip_status`: when `Some(code)`, the differential follow-up also changes
+/// status (a genuine desync) — that must still be caught even on a dynamic
+/// page.
+fn run_dynamic_echo(flip_status: Option<u16>) -> crate::SmuggleReport {
+    use std::cell::Cell;
+    let counter = Cell::new(0u32);
+    // Each clean response body carries a fresh "port", so no two are equal.
+    let dynamic = |status: u16| -> StepObs {
+        let n = counter.get();
+        counter.set(n + 1);
+        ok(
+            status,
+            format!("<html>REMOTE_PORT={}</html>", 40000 + n).as_bytes(),
+            11,
+        )
+    };
+
+    let mut s = Smuggle::new(
+        HOST,
+        TARGET,
+        "http",
+        vec![Technique::ClTe],
+        Limits::default(),
+        42,
+    );
+    let mut guard = 0;
+    loop {
+        guard += 1;
+        assert!(guard < 10_000, "stepper did not terminate");
+        match s.step() {
+            SmuggleStep::Send(probe) => {
+                let note = &probe.note;
+                let obs = if note == "baseline" || note == "control" {
+                    SmuggleObs {
+                        steps: vec![dynamic(200)],
+                        ..Default::default()
+                    }
+                } else if note.ends_with("timing") {
+                    // Delayed, so the differential rounds run (the point is to
+                    // prove the differential itself no longer false-positives).
+                    SmuggleObs {
+                        steps: vec![hang(5_000)],
+                        ..Default::default()
+                    }
+                } else {
+                    // differential: attack response, then the follow-up.
+                    let victim = match flip_status {
+                        Some(code) => dynamic(code),
+                        None => dynamic(200),
+                    };
+                    SmuggleObs {
+                        steps: vec![dynamic(200), victim],
+                        ..Default::default()
+                    }
+                };
+                s.record(probe.id, &obs);
+            }
+            SmuggleStep::Wait => panic!("Wait with no outstanding probe"),
+            SmuggleStep::Done => break,
+        }
+    }
+    s.report()
+}
+
+#[test]
+fn a_dynamic_echo_page_is_not_a_confirmed_desync() {
+    // Same status every time, only the echoed value varies: not a desync.
+    let report = run_dynamic_echo(None);
+    assert!(
+        report.findings.iter().all(|f| f.signal == "timing"),
+        "a page that only echoes a per-request value must not raise a \
+         differential finding; got {:?}",
+        report.findings
+    );
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.confidence == Confidence::High),
+        "no confirmed-High desync on a page that merely echoes a dynamic value"
+    );
+}
+
+#[test]
+fn a_real_desync_is_still_caught_on_a_dynamic_echo_page() {
+    // The follow-up's status flips (200 -> 404): a genuine desync, caught even
+    // though the page also echoes a per-request value.
+    let report = run_dynamic_echo(Some(404));
+    let f = report
+        .findings
+        .iter()
+        .find(|f| f.technique == "cl.te")
+        .expect("the status-changing desync is reported");
+    assert_eq!(f.severity, Severity::High);
+    assert_eq!(f.confidence, Confidence::High);
+    assert!(f.signal.contains("differential"));
 }
 
 #[test]
