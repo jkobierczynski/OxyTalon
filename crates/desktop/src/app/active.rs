@@ -61,6 +61,13 @@ enum Target {
         host: String,
         path: String,
     },
+    /// Operations of a stored API model (their seed flows).
+    Api {
+        api: i64,
+        operations: Vec<String>,
+        include_unsafe: bool,
+        label: String,
+    },
 }
 
 pub struct ActiveDialog {
@@ -112,7 +119,7 @@ impl ActiveDialog {
     fn title(&self) -> String {
         match &self.target {
             Target::Flow(id) => format!("flow #{id}"),
-            Target::Flows { label, .. } => label.clone(),
+            Target::Flows { label, .. } | Target::Api { label, .. } => label.clone(),
             Target::Subtree { host, path } if path.is_empty() => host.clone(),
             Target::Subtree { host, path } => format!("{host}{path}"),
         }
@@ -139,6 +146,17 @@ impl ActiveDialog {
             Target::Subtree { host, path } => Targets::Subtree(pb::SubtreeTarget {
                 host: host.clone(),
                 path: path.clone(),
+            }),
+            Target::Api {
+                api,
+                operations,
+                include_unsafe,
+                ..
+            } => Targets::Api(pb::ApiTarget {
+                api: *api,
+                operations: operations.clone(),
+                include_unsafe: *include_unsafe,
+                ..Default::default()
             }),
         };
         // Every rule is named: on or off, as ticked.
@@ -221,6 +239,23 @@ impl App {
     /// "Active scan…" on several flows (an import's requests).
     pub(super) fn open_active_flows(&mut self, ids: Vec<i64>, label: String) {
         self.open_active(Target::Flows { ids, label });
+    }
+
+    /// "Scan untested" in the API view: operations of a stored model, by
+    /// key (all of them when `operations` is empty).
+    pub(super) fn open_active_api(
+        &mut self,
+        api: i64,
+        operations: Vec<String>,
+        include_unsafe: bool,
+        label: String,
+    ) {
+        self.open_active(Target::Api {
+            api,
+            operations,
+            include_unsafe,
+            label,
+        });
     }
 
     /// "Active scan…" on a site-map node: its host and path subtree.
@@ -557,5 +592,24 @@ mod tests {
         }
         assert_eq!(r.max_duration_ms, 0);
         assert_eq!(r.session_profile, None);
+    }
+
+    #[test]
+    fn an_api_target_names_the_model_and_its_operations() {
+        let d = ActiveDialog::new(Target::Api {
+            api: 3,
+            operations: vec!["GET /pets".into()],
+            include_unsafe: false,
+            label: "Pets: 1 untested".into(),
+        });
+        assert_eq!(d.title(), "Pets: 1 untested");
+        match d.request(false).targets.unwrap() {
+            pb::start_active_scan_request::Targets::Api(a) => {
+                assert_eq!(a.api, 3);
+                assert_eq!(a.operations, ["GET /pets"]);
+                assert!(!a.include_unsafe);
+            }
+            _ => panic!("not an API target"),
+        }
     }
 }

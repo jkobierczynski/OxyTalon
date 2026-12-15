@@ -681,6 +681,10 @@ service OxyTalon {
   // Match stored flows to a model again ({"id": N, "limit": N}); derived
   // data like a passive rescan, audited `api.rematch`.
   rpc ApiRematch(ApiJsonRequest) returns (OrganizerJsonReply);
+  // What one stored flow was matched to, per model: the operation, a
+  // documented path with another method, or an undocumented route.
+  // ApiFlowReq {flow}.
+  rpc ApiFlow(ApiJsonRequest) returns (OrganizerJsonReply);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->

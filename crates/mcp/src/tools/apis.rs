@@ -64,6 +64,12 @@ pub(super) fn tools() -> Vec<Tool> {
                 &["id"],
             ),
         ),
+        ro(
+            "api_flow",
+            "Which API operation a flow called",
+            "What one stored flow was matched to, per stored API model: kind operation (with the operation's key, auth, tags, the documented parameters the request carried and any conformance problems of its response), method (a documented path called with another method) or unmatched (an undocumented route, inferred). An empty list: the flow matched no model (rematch after importing a model).",
+            obj(json!({ "flow": { "type": "integer" } }), &["flow"]),
+        ),
         Tool {
             name: "api_delete",
             title: "Delete a stored API model",
@@ -89,6 +95,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "api_get" => get(ctx, a).await,
         "api_coverage" => coverage(ctx, a).await,
         "api_unmatched" => unmatched(ctx, a).await,
+        "api_flow" => flow(ctx, a).await,
         "api_delete" => delete(ctx, a).await,
         _ => return None,
     })
@@ -153,6 +160,12 @@ async fn unmatched(ctx: &Ctx, a: &Args<'_>) -> R {
         "limit": a.int("limit")?.unwrap_or(0),
     });
     let r = ctx.client().api_unmatched(ctx.req(req(body))).await?;
+    Ok(noted(&r.into_inner().json))
+}
+
+async fn flow(ctx: &Ctx, a: &Args<'_>) -> R {
+    let body = json!({ "flow": a.req_int("flow")? });
+    let r = ctx.client().api_flow(ctx.req(req(body))).await?;
     Ok(noted(&r.into_inner().json))
 }
 

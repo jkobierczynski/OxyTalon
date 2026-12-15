@@ -146,6 +146,10 @@ fn import_cli_end_to_end() {
     let (code, v) = oxy(&p, &["--oneshot", "api", "rematch", &api_id]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["api"].as_i64(), api_id.parse().ok(), "{v}");
+    // The seed request has no response, so it called nothing yet.
+    let (code, v) = oxy(&p, &["--oneshot", "api", "flow", &flow.to_string()]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["matches"], serde_json::json!([]), "{v}");
     let csv = dir.path().join("coverage.csv");
     let (code, v) = oxy(
         &p,

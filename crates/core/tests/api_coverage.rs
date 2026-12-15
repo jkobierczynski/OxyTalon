@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use oxytalon_core::apis::{ApiCoverageReq, ApiUnmatchedReq};
+use oxytalon_core::apis::{ApiCoverageReq, ApiFlowReq, ApiUnmatchedReq};
 use oxytalon_core::import::ImportSpec;
 use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
@@ -165,7 +165,7 @@ async fn traffic_is_matched_to_operations_with_conformance_and_unmatched_routes(
     );
 
     // A pet with a field nobody documented, and a status nobody documented.
-    record(
+    let pet7 = record(
         &e,
         flow(
             "GET",
@@ -263,6 +263,19 @@ async fn traffic_is_matched_to_operations_with_conformance_and_unmatched_routes(
     assert!(routes.contains(&("GET /v1/users/{id}/tokens".into(), "unmatched".into())));
     assert!(routes.contains(&("GET /v1/debug/vars".into(), "unmatched".into())));
     assert!(routes.contains(&("DELETE /pets".into(), "method".into())));
+
+    // One flow: the operation it called, with its parameter and the
+    // field nobody declared; an undocumented route; a flow of another host.
+    let one = e.api_flow_json(&ApiFlowReq { flow: pet7 }).unwrap();
+    let m = &one["matches"][0];
+    assert_eq!(m["kind"], "operation", "{one}");
+    assert_eq!(m["operation"]["key"], "GET /pets/{petId}");
+    assert_eq!(m["api"]["id"], api);
+    assert_eq!(m["params"], json!(["path:petId"]));
+    assert_eq!(m["conformance"]["undeclared"], json!(["$.ssn"]));
+    let route = e.api_flow_json(&ApiFlowReq { flow: open }).unwrap();
+    assert_eq!(route["matches"][0]["kind"], "unmatched");
+    assert!(route["matches"][0]["operation"].is_null());
 
     // Findings: the extra field (Info), and the two undocumented
     // endpoints, Medium where its siblings need a key it did not send.

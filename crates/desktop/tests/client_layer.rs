@@ -2558,3 +2558,109 @@ fn oast_dns_zone_through_the_client_layer() {
     assert!(!dns.udp.is_empty() && !dns.tcp.is_empty(), "{dns:?}");
     assert_eq!(st.protocols, vec!["dns".to_string(), "http".to_string()]);
 }
+
+#[test]
+fn api_workbench_through_the_client_layer() {
+    use oxytalon_desktop::client::ApiKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let reply = |h: &mut Harness, what: &str| {
+        h.wait(what, |_, m| match m {
+            Msg::Reply(Reply::Api(kind, v)) => Some(Ok((*kind, (**v).clone()))),
+            Msg::Reply(Reply::Imported(r)) => Some(Ok((
+                ApiKind::List,
+                serde_json::json!({ "imported": r.api_id }),
+            ))),
+            Msg::Error { op, err } => Some(Err(format!("{op}: {}", err.message))),
+            _ => None,
+        })
+    };
+
+    // No models yet.
+    h.backend.api_json(ApiKind::List, serde_json::json!({}));
+    let (kind, v) = reply(&mut h, "list").unwrap();
+    assert_eq!(kind, ApiKind::List);
+    assert_eq!(v["apis"], serde_json::json!([]), "{v}");
+
+    // Import a small description: its model is stored.
+    let spec = dir.path().join("pets.json");
+    std::fs::write(
+        &spec,
+        serde_json::json!({
+            "openapi": "3.0.3",
+            "info": {"title": "Pets", "version": "1"},
+            "servers": [{"url": "https://api.pets.test/v1"}],
+            "paths": {
+                "/pets": {"get": {"operationId": "listPets", "responses": {"200": {"description": "ok"}}}},
+                "/pets/{id}": {"get": {
+                    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+                    "responses": {"200": {"description": "ok"}}
+                }}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    h.backend
+        .import_api(spec, "pets.json".into(), None, false, false, None);
+    let (_, v) = reply(&mut h, "import").unwrap();
+    let api = v["imported"].as_i64().expect("a model id");
+
+    h.backend.api_json(ApiKind::List, serde_json::json!({}));
+    let (_, v) = reply(&mut h, "list").unwrap();
+    assert_eq!(v["apis"][0]["api"]["id"], api, "{v}");
+    assert_eq!(v["apis"][0]["api"]["operations"], 2);
+
+    // Coverage: both untested; nothing undocumented; the model's schema.
+    h.backend.api_json(
+        ApiKind::Coverage,
+        serde_json::json!({ "id": api, "untested_only": true }),
+    );
+    let (kind, v) = reply(&mut h, "coverage").unwrap();
+    assert_eq!(kind, ApiKind::Coverage);
+    assert_eq!(v["totals"]["untested"], 2, "{v}");
+    h.backend
+        .api_json(ApiKind::Unmatched, serde_json::json!({ "id": api }));
+    let (_, v) = reply(&mut h, "unmatched").unwrap();
+    assert_eq!(v["unmatched"], serde_json::json!([]), "{v}");
+    h.backend.api_json(
+        ApiKind::Get,
+        serde_json::json!({ "id": api, "model": true }),
+    );
+    let (_, v) = reply(&mut h, "model").unwrap();
+    assert_eq!(v["model"]["title"], "Pets", "{v}");
+
+    // A flow that matched nothing; an unknown model is refused by name.
+    h.backend
+        .api_json(ApiKind::Flow, serde_json::json!({ "flow": 1 }));
+    let (kind, v) = reply(&mut h, "flow").unwrap();
+    assert_eq!(kind, ApiKind::Flow);
+    assert!(v["matches"].is_array(), "{v}");
+    h.backend
+        .api_json(ApiKind::Coverage, serde_json::json!({ "id": 999 }));
+    let err = reply(&mut h, "unknown model error").unwrap_err();
+    assert!(err.contains("ApiCoverage"), "{err}");
+
+    // Delete it.
+    h.backend
+        .api_json(ApiKind::Delete, serde_json::json!({ "id": api }));
+    let (kind, _) = reply(&mut h, "delete").unwrap();
+    assert_eq!(kind, ApiKind::Delete);
+}

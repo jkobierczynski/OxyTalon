@@ -2866,6 +2866,17 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn api_flow(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::apis::ApiFlowReq =
+            from_json(&req.into_inner().json, "API flow request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.api_flow_json(&r)).await?,
+        ))
+    }
+
     async fn api_coverage(
         &self,
         req: Request<pb::ApiJsonRequest>,
