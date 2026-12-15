@@ -32,13 +32,17 @@ pub const SECRET_API_KEY: &str = "api_key";
 pub const SECRET_PASSWORD: &str = "password";
 pub const SECRET_CLIENT_SECRET: &str = "client_secret";
 pub const SECRET_REFRESH_TOKEN: &str = "refresh_token";
-/// Every secret name a person can set.
-pub const SECRET_NAMES: [&str; 5] = [
+/// Every secret name a person can set (the credential's and the
+/// signer's, see [`crate::signer`]).
+pub const SECRET_NAMES: [&str; 8] = [
     SECRET_TOKEN,
     SECRET_API_KEY,
     SECRET_PASSWORD,
     SECRET_CLIENT_SECRET,
     SECRET_REFRESH_TOKEN,
+    crate::signer::SECRET_SIGNING_KEY,
+    crate::signer::SECRET_AWS_SECRET_KEY,
+    crate::signer::SECRET_AWS_SESSION_TOKEN,
 ];
 /// Where the engine keeps the tokens a token endpoint issued (names a
 /// person cannot use: `@` is not a name character).

@@ -772,6 +772,11 @@ message SessionProfile {
   // The token's details as JSON (issued, expiry, scope, generation, last
   // error; empty: none). Never the token.
   string token_json = 15;
+  // The request signer as JSON (`{"type":"hmac",...}` or
+  // `{"type":"aws_sigv4",...}`; empty: none). It holds no secret.
+  string signer_json = 16;
+  // Proxied requests to these hosts are signed again by the proxy.
+  repeated string resign_hosts = 17;
 }
 message ListSessionProfilesRequest {}
 message ListSessionProfilesReply { repeated SessionProfile profiles = 1; }
@@ -794,8 +799,11 @@ message SetSessionVariable {
 message SessionHosts { repeated string hosts = 1; }
 // A credential as JSON (see SessionProfile.credential_json); empty removes it.
 message SetSessionCredential { string json = 1; }
-// Set (value) or remove (no value) a credential secret: token, api_key,
-// password, client_secret or refresh_token. People only.
+// A signer as JSON (see SessionProfile.signer_json); empty removes it.
+message SetSessionSigner { string json = 1; }
+// Set (value) or remove (no value) a secret: token, api_key, password,
+// client_secret, refresh_token (credential), signing_key, aws_secret_key or
+// aws_session_token (signer). People only.
 message SetSessionSecret {
   string name = 1;
   optional string value = 2;
@@ -819,6 +827,11 @@ message UpdateSessionProfileRequest {
     SetSessionSecret set_secret = 12;
     // Forget the tokens a token endpoint issued.
     bool clear_token = 13;
+    // People only, like the credential.
+    SetSessionSigner set_signer = 14;
+    // People only: the proxy signs requests to these hosts again (empty
+    // stops it; needs a signer).
+    SessionHosts set_resign_hosts = 15;
   }
 }
 message RunSessionMacroRequest {

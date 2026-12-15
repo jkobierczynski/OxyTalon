@@ -41,8 +41,13 @@ pub(crate) enum SessionCmd {
     /// after the rules (people only).
     #[command(subcommand)]
     Credential(CredentialCmd),
-    /// The credential's secrets (people only; values are never shown):
-    /// token, api_key, password, client_secret, refresh_token.
+    /// The request signer: signs every request last, after the credential
+    /// (people only).
+    #[command(subcommand)]
+    Signer(SignerCmd),
+    /// The credential's and signer's secrets (people only; values are
+    /// never shown): token, api_key, password, client_secret,
+    /// refresh_token, signing_key, aws_secret_key, aws_session_token.
     #[command(subcommand)]
     Secret(SecretCmd),
     /// The OAuth 2 token the profile holds.
@@ -123,12 +128,94 @@ pub(crate) struct OAuth2Args {
 }
 
 #[derive(Subcommand)]
+pub(crate) enum SignerCmd {
+    /// Show the signer and the hosts the proxy re-signs.
+    Show { profile: String },
+    /// An HMAC over a canonical string (secret `signing_key`).
+    Hmac(Box<HmacArgs>),
+    /// AWS Signature Version 4 (secrets `aws_secret_key` and, for temporary
+    /// credentials, `aws_session_token`).
+    AwsSigv4 {
+        profile: String,
+        #[arg(long)]
+        access_key_id: String,
+        #[arg(long)]
+        region: String,
+        #[arg(long)]
+        service: String,
+        /// Sign the payload as UNSIGNED-PAYLOAD.
+        #[arg(long)]
+        unsigned_payload: bool,
+        /// Add x-amz-content-sha256 (S3 needs it).
+        #[arg(long)]
+        content_sha256: bool,
+        /// Sign only these headers (comma-separated; host and x-amz-* are
+        /// always signed). Default: every header but a few that change on
+        /// the way.
+        #[arg(long, value_delimiter = ',')]
+        signed_headers: Vec<String>,
+    },
+    /// The proxy signs requests to these hosts (`host` or `*.domain`)
+    /// again, after match-and-replace and Intercept edits. No hosts stops
+    /// it.
+    Resign { profile: String, hosts: Vec<String> },
+    /// Remove the signer (and proxy re-signing).
+    Rm { profile: String },
+}
+
+#[derive(clap::Args)]
+pub(crate) struct HmacArgs {
+    profile: String,
+    /// sha256 (default) or sha512.
+    #[arg(long, default_value = "sha256")]
+    algorithm: String,
+    /// Names the key in the value template (`{key_id}`); not secret.
+    #[arg(long)]
+    key_id: Option<String>,
+    /// How the signing_key secret is written: text (default), hex, base64.
+    #[arg(long, default_value = "text")]
+    key_encoding: String,
+    /// Canonical-string parts, comma-separated: method, path, query,
+    /// target, host, headers, body_sha256, body_sha256_base64, body,
+    /// timestamp, nonce, key_id, literal:TEXT. Default
+    /// method,path,query,timestamp,body_sha256.
+    #[arg(long, value_delimiter = ',')]
+    parts: Vec<String>,
+    /// What joins the parts (`\n` for a newline, the default).
+    #[arg(long)]
+    separator: Option<String>,
+    /// The headers of the `headers` part (comma-separated).
+    #[arg(long, value_delimiter = ',')]
+    headers: Vec<String>,
+    /// hex (default), base64 or base64url.
+    #[arg(long, default_value = "hex")]
+    encoding: String,
+    /// The header the signature goes into (default Authorization).
+    #[arg(long, default_value = "Authorization")]
+    header: String,
+    /// Its value: {signature}, {key_id}, {timestamp}, {nonce} and
+    /// {algorithm} are replaced. Default `{signature}`.
+    #[arg(long, default_value = "{signature}")]
+    value: String,
+    /// Also send the timestamp in this header.
+    #[arg(long)]
+    timestamp_header: Option<String>,
+    /// unix (default), unix_ms or iso8601.
+    #[arg(long, default_value = "unix")]
+    timestamp_format: String,
+    /// Also send the nonce in this header.
+    #[arg(long)]
+    nonce_header: Option<String>,
+}
+
+#[derive(Subcommand)]
 pub(crate) enum SecretCmd {
     /// Set a secret from an environment variable or standard input (never
     /// from the command line, which shells keep in their history).
     Set {
         profile: String,
-        /// token, api_key, password, client_secret or refresh_token.
+        /// token, api_key, password, client_secret, refresh_token,
+        /// signing_key, aws_secret_key or aws_session_token.
         name: String,
         /// Read the value from this environment variable.
         #[arg(long, conflicts_with = "stdin", required_unless_present = "stdin")]
@@ -329,6 +416,58 @@ fn human_credential(p: &pb::SessionProfile) -> Vec<String> {
         }
     }
     out
+}
+
+fn human_signer(p: &pb::SessionProfile) -> Vec<String> {
+    let mut out = Vec::new();
+    if p.signer_json.is_empty() {
+        out.push("signer: none".into());
+    } else {
+        out.push(format!("signer: {}", p.signer_json));
+    }
+    if !p.resign_hosts.is_empty() {
+        out.push(format!("proxy re-signs: {}", p.resign_hosts.join(", ")));
+    }
+    out.push(format!(
+        "secrets: {}",
+        if p.secrets.is_empty() {
+            "none".into()
+        } else {
+            p.secrets.join(", ")
+        }
+    ));
+    out
+}
+
+fn hmac_json(a: &HmacArgs) -> serde_json::Value {
+    let mut v = serde_json::json!({
+        "type": "hmac",
+        "algorithm": a.algorithm.to_ascii_lowercase(),
+        "key_encoding": a.key_encoding,
+        "encoding": a.encoding,
+        "header": a.header,
+        "value": a.value,
+        "timestamp_format": a.timestamp_format.replace('-', "_"),
+    });
+    if let Some(k) = &a.key_id {
+        v["key_id"] = k.clone().into();
+    }
+    if !a.parts.is_empty() {
+        v["parts"] = serde_json::json!(a.parts);
+    }
+    if let Some(sep) = &a.separator {
+        v["separator"] = sep.replace("\\n", "\n").replace("\\t", "\t").into();
+    }
+    if !a.headers.is_empty() {
+        v["headers"] = serde_json::json!(a.headers);
+    }
+    if let Some(h) = &a.timestamp_header {
+        v["timestamp_header"] = h.clone().into();
+    }
+    if let Some(h) = &a.nonce_header {
+        v["nonce_header"] = h.clone().into();
+    }
+    v
 }
 
 fn credential_json(cmd: &CredentialCmd) -> Result<serde_json::Value, Error> {
@@ -814,6 +953,86 @@ pub(crate) async fn session(cmd: SessionCmd, c: &mut Client, out: &Output) -> Re
             out.ok(&p, || {
                 let mut lines = vec![format!("{} uses a credential", p.name)];
                 lines.extend(human_credential(&p));
+                lines.join("\n")
+            });
+        }
+        SessionCmd::Signer(SignerCmd::Show { profile }) => {
+            let p = c
+                .get_session_profile(pb::GetSessionProfileRequest { profile })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&p, || human_signer(&p).join("\n"));
+        }
+        SessionCmd::Signer(SignerCmd::Rm { profile }) => {
+            let p = update(
+                c,
+                profile,
+                Change::SetSigner(pb::SetSessionSigner::default()),
+            )
+            .await?;
+            out.ok(&p, || format!("{} has no signer", p.name));
+        }
+        SessionCmd::Signer(SignerCmd::Resign { profile, hosts }) => {
+            let p = update(
+                c,
+                profile,
+                Change::SetResignHosts(pb::SessionHosts { hosts }),
+            )
+            .await?;
+            out.ok(&p, || {
+                if p.resign_hosts.is_empty() {
+                    format!("the proxy re-signs nothing for {}", p.name)
+                } else {
+                    format!(
+                        "the proxy re-signs requests to {} with {}",
+                        p.resign_hosts.join(", "),
+                        p.name
+                    )
+                }
+            });
+        }
+        SessionCmd::Signer(cmd) => {
+            let (profile, json) = match cmd {
+                SignerCmd::Hmac(a) => {
+                    let j = hmac_json(&a);
+                    (a.profile, j)
+                }
+                SignerCmd::AwsSigv4 {
+                    profile,
+                    access_key_id,
+                    region,
+                    service,
+                    unsigned_payload,
+                    content_sha256,
+                    signed_headers,
+                } => (
+                    profile,
+                    serde_json::json!({
+                        "type": "aws_sigv4",
+                        "access_key_id": access_key_id,
+                        "region": region,
+                        "service": service,
+                        "unsigned_payload": unsigned_payload,
+                        "content_sha256_header": content_sha256,
+                        "signed_headers": signed_headers,
+                    }),
+                ),
+                SignerCmd::Show { .. } | SignerCmd::Rm { .. } | SignerCmd::Resign { .. } => {
+                    unreachable!("handled above")
+                }
+            };
+            let p = update(
+                c,
+                profile,
+                Change::SetSigner(pb::SetSessionSigner {
+                    json: json.to_string(),
+                }),
+            )
+            .await?;
+            out.ok(&p, || {
+                let mut lines = vec![format!("{} signs its requests", p.name)];
+                lines.extend(human_signer(&p));
                 lines.join("\n")
             });
         }

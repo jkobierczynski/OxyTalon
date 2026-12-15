@@ -55,6 +55,7 @@ pub mod organizer;
 pub mod presets;
 pub mod proxy;
 pub mod replay;
+mod resign;
 pub mod response_mods;
 pub mod scan;
 pub mod sequencer;

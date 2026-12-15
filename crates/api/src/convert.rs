@@ -2450,6 +2450,13 @@ pub fn session_to_pb(p: oxytalon_core::session::SessionProfile) -> pb::SessionPr
             .as_ref()
             .and_then(|t| serde_json::to_string(t).ok())
             .unwrap_or_default(),
+        signer_json: p
+            .config
+            .signer
+            .as_ref()
+            .and_then(|sg| serde_json::to_string(sg).ok())
+            .unwrap_or_default(),
+        resign_hosts: p.config.resign_hosts,
     }
 }
 
@@ -2503,6 +2510,12 @@ pub fn session_change_from_pb(
         },
         Some(C::ClearToken(true)) => SessionChange::ClearToken,
         Some(C::ClearToken(false)) => return Err(Error::invalid("clear_token must be true")),
+        Some(C::SetSigner(sg)) if sg.json.trim().is_empty() => SessionChange::SetSigner(None),
+        Some(C::SetSigner(sg)) => SessionChange::SetSigner(Some(
+            serde_json::from_str(&sg.json)
+                .map_err(|e| Error::invalid(format!("invalid signer: {e}")))?,
+        )),
+        Some(C::SetResignHosts(h)) => SessionChange::SetResignHosts(h.hosts),
     })
 }
 
