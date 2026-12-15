@@ -670,6 +670,17 @@ service OxyTalon {
   // Delete a model ({"id": N}); its import and seed flows stay. Audited
   // `api.delete`; an agent action of class change.
   rpc DeleteApi(ApiJsonRequest) returns (OrganizerJsonReply);
+  // Coverage of one model from traffic: per operation hits, statuses,
+  // components, identities, parameters seen and attacked, conformance;
+  // totals. ApiCoverageReq {id, filter, untested_only}.
+  rpc ApiCoverage(ApiJsonRequest) returns (OrganizerJsonReply);
+  // Requests to a model's hosts that match no operation (by inferred
+  // route), and JS Miner endpoints no operation documents.
+  // ApiUnmatchedReq {id, all_sources, limit}.
+  rpc ApiUnmatched(ApiJsonRequest) returns (OrganizerJsonReply);
+  // Match stored flows to a model again ({"id": N, "limit": N}); derived
+  // data like a passive rescan, audited `api.rematch`.
+  rpc ApiRematch(ApiJsonRequest) returns (OrganizerJsonReply);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->

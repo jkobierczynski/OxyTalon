@@ -131,6 +131,41 @@ fn import_cli_end_to_end() {
     let (code, v) = oxy(&p, &["--oneshot", "api", "show", &api_id, "--model"]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["model"]["title"], "Shop");
+    // Coverage: nothing has called the operations yet (seeds have no
+    // response), so all are untested; the CSV has a row each.
+    let (code, v) = oxy(&p, &["--oneshot", "api", "coverage", &api_id]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["totals"]["operations"], 2, "{v}");
+    assert_eq!(v["data"]["totals"]["tested"], 0, "{v}");
+    let (code, v) = oxy(&p, &["--oneshot", "api", "coverage", &api_id, "--untested"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["operations"].as_array().unwrap().len(), 2);
+    let (code, v) = oxy(&p, &["--oneshot", "api", "unmatched", &api_id]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["unmatched"], serde_json::json!([]), "{v}");
+    let (code, v) = oxy(&p, &["--oneshot", "api", "rematch", &api_id]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["api"].as_i64(), api_id.parse().ok(), "{v}");
+    let csv = dir.path().join("coverage.csv");
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "api",
+            "export-coverage",
+            &api_id,
+            "--out",
+            csv.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    let text = std::fs::read_to_string(&csv).unwrap();
+    assert_eq!(text.lines().count(), 3, "{text}");
+    assert!(
+        text.contains("GET /products/{id},GET,/products/{id},getProduct"),
+        "{text}"
+    );
+
     let (code, v) = oxy(&p, &["--oneshot", "api", "rm", &api_id]);
     assert_eq!(code, 0, "{v}");
     let (code, v) = oxy(&p, &["--oneshot", "api", "show", &api_id]);

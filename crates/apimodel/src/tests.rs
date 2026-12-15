@@ -643,3 +643,83 @@ fn graphql_operations_route_by_field() {
     // GraphQL operations are not HTTP routes.
     assert_eq!(r.route("POST", "/graphql"), Match::None);
 }
+
+#[test]
+fn exchanges_name_their_documented_parameters() {
+    use crate::observe::{Exchange, present_params, undocumented_query};
+    let api = api();
+    let list = api.operation("GET /pets").unwrap();
+    let ex = Exchange {
+        method: "GET",
+        target: "/api/v1/pets?limit=5&debug=1&a%5Fb=2",
+        request_head: b"GET /api/v1/pets?limit=5 HTTP/1.1\r\nHost: x\r\nCookie: sid=1\r\n\r\n",
+        ..Default::default()
+    };
+    assert_eq!(present_params(list, &[], &ex), ["query:limit"]);
+    assert_eq!(undocumented_query(list, ex.target), ["a_b", "debug"]);
+    let get = api.operation("GET /pets/{petId}").unwrap();
+    let ex = Exchange {
+        method: "GET",
+        target: "/api/v1/pets/7",
+        request_head: b":method: GET\r\n:path: /api/v1/pets/7\r\n",
+        ..Default::default()
+    };
+    assert_eq!(
+        present_params(get, &[("petId".into(), "7".into())], &ex),
+        ["path:petId"]
+    );
+    // A JSON body's top-level properties count for an operation with a body.
+    let create = api.operation("POST /pets").unwrap();
+    let ex = Exchange {
+        method: "POST",
+        target: "/api/v1/pets",
+        request_head: b"POST /api/v1/pets HTTP/1.1\r\nContent-Type: application/json\r\n\r\n",
+        request_body: br#"{"name":"rex","tag":"dog"}"#,
+        ..Default::default()
+    };
+    assert_eq!(present_params(create, &[], &ex), ["body:name", "body:tag"]);
+}
+
+#[test]
+fn responses_are_checked_for_conformance() {
+    use crate::observe::{Exchange, carries_credentials, check_response};
+    let api = api();
+    let get = api.operation("GET /pets/{petId}").unwrap();
+    let head: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+    let ok = Exchange {
+        method: "GET",
+        target: "/api/v1/pets/1",
+        request_head: b"GET /api/v1/pets/1 HTTP/1.1\r\n\r\n",
+        status: Some(200),
+        response_head: Some(head),
+        response_body: Some(br#"{"id":1,"name":"rex"}"#),
+        ..Default::default()
+    };
+    let c = check_response(&api, get, &ok);
+    assert!(c.is_clean() && c.schema_checked, "{c:?}");
+    // Extra data, a broken type and a status nobody documented.
+    let leak = Exchange {
+        response_body: Some(br#"{"id":"x","name":"rex","ssn":"123"}"#),
+        ..ok
+    };
+    let c = check_response(&api, get, &leak);
+    assert_eq!(c.undeclared, ["$.ssn"]);
+    assert!(c.violations.iter().any(|v| v.path == "$.id"), "{c:?}");
+    let teapot = Exchange {
+        status: Some(418),
+        response_body: Some(b"no"),
+        ..ok
+    };
+    let c = check_response(&api, get, &teapot);
+    assert!(c.undocumented_status && !c.schema_checked);
+    // `default` documents every status.
+    let list = api.operation("GET /pets").unwrap();
+    assert!(!check_response(&api, list, &teapot).undocumented_status);
+    // Credentials: Authorization, a cookie, or an API-key header.
+    assert!(!carries_credentials(&api, &ok));
+    let keyed = Exchange {
+        request_head: b"GET / HTTP/1.1\r\nX-Api-Key: k\r\n\r\n",
+        ..ok
+    };
+    assert!(carries_credentials(&api, &keyed));
+}

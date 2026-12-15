@@ -41,6 +41,79 @@ CREATE TABLE api_operations (
 CREATE INDEX api_operations_seed ON api_operations (seed_flow_id);
 "#;
 
+/// Migration 30 (API workbench A3): which flows called which operation of
+/// a stored model (`kind` `operation`), called a documented path with an
+/// undocumented method (`method`), or reached the API's hosts on no
+/// documented path (`unmatched`, `route` the inferred route). Derived from
+/// flows, so not audited; rebuilt by a passive rescan or a rematch.
+pub(crate) const HITS_MIGRATION: &str = r#"
+CREATE TABLE api_hits (
+    api_id            INTEGER NOT NULL REFERENCES apis (id),
+    flow_id           INTEGER NOT NULL REFERENCES flows (id),
+    op_seq            INTEGER,
+    kind              TEXT NOT NULL,
+    route             TEXT NOT NULL,
+    params_json       TEXT NOT NULL,
+    conformance_json  TEXT,
+    PRIMARY KEY (api_id, flow_id)
+);
+CREATE INDEX api_hits_op ON api_hits (api_id, op_seq);
+CREATE INDEX api_hits_route ON api_hits (api_id, kind, route);
+"#;
+
+/// Most rows `api_hits` keeps; past it the oldest flows' rows go.
+pub const API_HITS_MAX: i64 = 1_000_000;
+
+/// One flow's link to a stored model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewApiHit {
+    pub api_id: i64,
+    /// The operation's index in the model (`operation` only).
+    pub op_seq: Option<i64>,
+    /// `operation`, `method` or `unmatched`.
+    pub kind: &'static str,
+    /// The operation key, or `METHOD /inferred/{id}` otherwise.
+    pub route: String,
+    /// Documented parameters the request carried (`query:limit`).
+    pub params: Vec<String>,
+    /// `oxytalon_apimodel::observe::Conformance` as JSON, when not clean.
+    pub conformance: Option<String>,
+}
+
+/// Hits of one operation, grouped by what they share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApiHitGroup {
+    pub op_seq: i64,
+    pub status: Option<u16>,
+    /// What sent them (`proxy`, `replay`, `active`, ...; `other` when
+    /// untagged).
+    pub component: String,
+    pub identity: Option<String>,
+    pub params: Vec<String>,
+    pub conformance: Option<String>,
+    pub count: u64,
+    pub last_ms: i64,
+    pub last_flow: i64,
+}
+
+/// Requests to an API's hosts that matched no operation, by method and
+/// inferred route and what sent them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApiUnmatched {
+    pub method: String,
+    pub route: String,
+    /// `method` (a documented path, another method) or `unmatched`.
+    pub kind: String,
+    pub source: String,
+    pub count: u64,
+    pub first_flow: i64,
+    pub last_flow: i64,
+    pub first_ms: i64,
+    pub last_ms: i64,
+    /// The status of the newest one.
+    pub last_status: Option<u16>,
+}
+
 /// A model to store with an import.
 #[derive(Debug, Clone)]
 pub struct NewApi {
@@ -220,6 +293,8 @@ impl Store {
     pub fn delete_api(&mut self, actor: &Origin, id: i64) -> Result<ApiSummary, Error> {
         let gone = self.api_summary(id)?;
         let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute("DELETE FROM api_hits WHERE api_id = ?1", [id])
+            .map_err(db_err)?;
         tx.execute("DELETE FROM api_operations WHERE api_id = ?1", [id])
             .map_err(db_err)?;
         tx.execute("DELETE FROM apis WHERE id = ?1", [id])
@@ -239,6 +314,151 @@ impl Store {
         )?;
         tx.commit().map_err(db_err)?;
         Ok(gone)
+    }
+}
+
+/// The component a flow was sent by, for coverage.
+const COMPONENT: &str =
+    "COALESCE(f.component, CASE WHEN f.origin = 'proxy' THEN 'proxy' ELSE 'other' END)";
+
+impl Store {
+    /// Replace a flow's links to stored models.
+    pub fn record_api_hits(&mut self, flow_id: i64, hits: &[NewApiHit]) -> Result<(), Error> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute("DELETE FROM api_hits WHERE flow_id = ?1", [flow_id])
+            .map_err(db_err)?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR REPLACE INTO api_hits
+                        (api_id, flow_id, op_seq, kind, route, params_json, conformance_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .map_err(db_err)?;
+            for h in hits {
+                let params =
+                    serde_json::to_string(&h.params).map_err(|e| Error::internal(e.to_string()))?;
+                stmt.execute(params![
+                    h.api_id,
+                    flow_id,
+                    h.op_seq,
+                    h.kind,
+                    h.route,
+                    params,
+                    h.conformance
+                ])
+                .map_err(db_err)?;
+            }
+        }
+        // Bounded: now and then, the oldest flows' rows go.
+        if flow_id % 1024 == 0 {
+            let n: i64 = tx
+                .query_row("SELECT count(*) FROM api_hits", [], |r| r.get(0))
+                .map_err(db_err)?;
+            if n > API_HITS_MAX {
+                tx.execute(
+                    "DELETE FROM api_hits WHERE flow_id IN
+                       (SELECT flow_id FROM api_hits ORDER BY flow_id LIMIT ?1)",
+                    [n - API_HITS_MAX],
+                )
+                .map_err(db_err)?;
+            }
+        }
+        tx.commit().map_err(db_err)
+    }
+
+    /// Forget every link of one model (before it is matched again).
+    pub fn clear_api_hits(&mut self, api_id: i64) -> Result<u64, Error> {
+        self.conn
+            .execute("DELETE FROM api_hits WHERE api_id = ?1", [api_id])
+            .map(|n| n as u64)
+            .map_err(db_err)
+    }
+}
+
+impl crate::FlowReader {
+    /// The newest `limit` flows with a response to any of `hosts` (every
+    /// host when empty), newest first.
+    pub fn flow_ids_for_hosts(&self, hosts: &[String], limit: u32) -> Result<Vec<i64>, Error> {
+        let mut sql = String::from("SELECT id FROM flows WHERE has_response = 1");
+        if !hosts.is_empty() {
+            let marks = vec!["?"; hosts.len()].join(", ");
+            sql.push_str(&format!(" AND lower(host) IN ({marks})"));
+        }
+        sql.push_str(&format!(" ORDER BY id DESC LIMIT {limit}"));
+        let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
+        let lower: Vec<String> = hosts.iter().map(|h| h.to_ascii_lowercase()).collect();
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(lower.iter()), |r| r.get(0))
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// A model's operation hits, grouped (most per operation first).
+    pub fn api_hit_groups(&self, api_id: i64) -> Result<Vec<ApiHitGroup>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT h.op_seq, f.status, {COMPONENT}, f.identity, h.params_json,
+                        h.conformance_json, count(*), max(f.started_ms), max(f.id)
+                   FROM api_hits h JOIN flows f ON f.id = h.flow_id
+                  WHERE h.api_id = ?1 AND h.kind = 'operation'
+                  GROUP BY 1, 2, 3, 4, 5, 6
+                  ORDER BY 1, 7 DESC"
+            ))
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([api_id], |r| {
+                let params: String = r.get(4)?;
+                Ok(ApiHitGroup {
+                    op_seq: r.get(0)?,
+                    status: r.get::<_, Option<i64>>(1)?.map(|s| s as u16),
+                    component: r.get(2)?,
+                    identity: r.get(3)?,
+                    params: serde_json::from_str(&params).unwrap_or_default(),
+                    conformance: r.get(5)?,
+                    count: r.get::<_, i64>(6)? as u64,
+                    last_ms: r.get(7)?,
+                    last_flow: r.get(8)?,
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// A model's unmatched requests, by method, route and source, most
+    /// recent first; `limit` 0 means 1000.
+    pub fn api_unmatched(&self, api_id: i64, limit: u32) -> Result<Vec<ApiUnmatched>, Error> {
+        let limit = if limit == 0 { 1000 } else { limit.min(10_000) };
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT g.*, (SELECT status FROM flows WHERE id = g.last) FROM (
+                   SELECT f.method, h.route, h.kind, {COMPONENT}, count(*), min(f.id),
+                          max(f.id) AS last, min(f.started_ms), max(f.started_ms)
+                     FROM api_hits h JOIN flows f ON f.id = h.flow_id
+                    WHERE h.api_id = ?1 AND h.kind <> 'operation'
+                    GROUP BY 1, 2, 3, 4) g
+                  ORDER BY g.last DESC LIMIT ?2"
+            ))
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![api_id, limit], |r| {
+                Ok(ApiUnmatched {
+                    method: r.get(0)?,
+                    route: r.get(1)?,
+                    kind: r.get(2)?,
+                    source: r.get(3)?,
+                    count: r.get::<_, i64>(4)? as u64,
+                    first_flow: r.get(5)?,
+                    last_flow: r.get(6)?,
+                    first_ms: r.get(7)?,
+                    last_ms: r.get(8)?,
+                    last_status: r.get::<_, Option<i64>>(9)?.map(|s| s as u16),
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
     }
 }
 
@@ -428,5 +648,106 @@ mod tests {
             assert!(audit.iter().any(|a| a.action == action), "{action}");
         }
         s.verify_audit().unwrap();
+    }
+
+    #[test]
+    fn hits_group_by_operation_and_unmatched_by_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let actor = Origin::User("t".into());
+        let import = NewImport {
+            kind: "openapi".into(),
+            name: "pets.yaml".into(),
+            title: None,
+            skipped: Vec::new(),
+        };
+        let api = NewApi {
+            kind: "openapi".into(),
+            title: "Pets".into(),
+            version: "1".into(),
+            sha256: "ab".repeat(32),
+            model_json: "{}".into(),
+            operations: vec![op("GET /pets", None), op("GET /pets/{id}", None)],
+        };
+        let (_, sum) = s
+            .record_import_with_api(&actor, &import, &[], Some(&api))
+            .unwrap();
+        let api_id = sum.unwrap().id;
+        let mut flow = |target: &str, status: u16, proxy: bool| {
+            let mut f = seed(target);
+            f.status = Some(status);
+            if proxy {
+                f.origin = Origin::Proxy;
+            }
+            s.insert_flow(&f).unwrap().0
+        };
+        let a = flow("/pets/1", 200, true);
+        let b = flow("/pets/2", 200, true);
+        let c = flow("/pets/3", 404, false);
+        let d = flow("/admin/9/export", 200, true);
+        let e = flow("/admin/7/export", 403, true);
+        let hit = |seq: i64, conformance: Option<&str>| NewApiHit {
+            api_id,
+            op_seq: Some(seq),
+            kind: "operation",
+            route: "GET /pets/{id}".into(),
+            params: vec!["path:id".into()],
+            conformance: conformance.map(str::to_string),
+        };
+        let miss = NewApiHit {
+            api_id,
+            op_seq: None,
+            kind: "unmatched",
+            route: "/admin/{id}/export".into(),
+            params: Vec::new(),
+            conformance: None,
+        };
+        s.record_api_hits(a, &[hit(1, None)]).unwrap();
+        s.record_api_hits(b, &[hit(1, None)]).unwrap();
+        // Recording a flow again replaces its row.
+        s.record_api_hits(b, &[hit(1, None)]).unwrap();
+        s.record_api_hits(c, &[hit(1, Some(r#"{"undocumented_status":true}"#))])
+            .unwrap();
+        s.record_api_hits(d, std::slice::from_ref(&miss)).unwrap();
+        s.record_api_hits(e, std::slice::from_ref(&miss)).unwrap();
+        s.tag_flow(
+            c,
+            &crate::FlowSource {
+                component: "active".into(),
+                job_id: None,
+                identity: Some("alice".into()),
+                test: None,
+            },
+        )
+        .unwrap();
+
+        let r = s.flow_reader().unwrap();
+        let groups = r.api_hit_groups(api_id).unwrap();
+        assert_eq!(groups.len(), 2, "{groups:?}");
+        let proxied = groups.iter().find(|g| g.component == "proxy").unwrap();
+        assert_eq!(
+            (proxied.count, proxied.status, proxied.last_flow),
+            (2, Some(200), b)
+        );
+        let active = groups.iter().find(|g| g.component == "active").unwrap();
+        assert_eq!(active.identity.as_deref(), Some("alice"));
+        assert!(active.conformance.is_some());
+        let un = r.api_unmatched(api_id, 0).unwrap();
+        assert_eq!(un.len(), 1);
+        assert_eq!(
+            (
+                un[0].count,
+                un[0].first_flow,
+                un[0].last_flow,
+                un[0].last_status
+            ),
+            (2, d, e, Some(403))
+        );
+        assert_eq!(un[0].source, "proxy");
+
+        assert_eq!(s.clear_api_hits(api_id).unwrap(), 5);
+        s.record_api_hits(a, &[hit(1, None)]).unwrap();
+        s.delete_api(&actor, api_id).unwrap();
+        assert!(r.api_hit_groups(api_id).unwrap().is_empty());
     }
 }

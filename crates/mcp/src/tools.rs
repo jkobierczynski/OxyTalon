@@ -575,7 +575,7 @@ fn base_tools() -> Vec<Tool> {
                     "statuses": { "type": "array", "items": { "type": "string", "enum": ["open", "confirmed", "false_positive", "fixed"] } },
                     "host": { "type": "string", "description": "example.com or *.example.com" },
                     "check_id": { "type": "string", "description": "A passive check id, or template:<template id>." },
-                    "source": { "type": "string", "enum": oxytalon_api::convert::FINDING_SOURCES, "description": "passive checks, template scans, active scans, access-control comparisons, sequencer captures, workflows, extensions, Param Miner (hidden inputs found), Highlighter rules, the Auth workbench, JS Miner or the request smuggler." },
+                    "source": { "type": "string", "enum": oxytalon_api::convert::FINDING_SOURCES, "description": "passive checks, template scans, active scans, access-control comparisons, sequencer captures, workflows, extensions, Param Miner (hidden inputs found), Highlighter rules, the Auth workbench, JS Miner, the request smuggler or the API workbench." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": render::MAX_FINDINGS, "description": "Rows (default 20, max 100)." },
                     "offset": { "type": "integer", "minimum": 0 }
                 }),
