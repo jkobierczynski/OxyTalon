@@ -438,6 +438,28 @@ impl crate::FlowReader {
         rows.collect::<Result<_, _>>().map_err(db_err)
     }
 
+    /// The newest successful (2xx) flow of each operation per identity,
+    /// leaving out flows an access test sent: `(op_seq, identity, flow)`.
+    /// What the authorization matrix replays as an identity's own request.
+    pub fn api_identity_flows(&self, api_id: i64) -> Result<Vec<(i64, String, i64)>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT h.op_seq, f.identity, max(f.id)
+                   FROM api_hits h JOIN flows f ON f.id = h.flow_id
+                  WHERE h.api_id = ?1 AND h.kind = 'operation' AND h.op_seq IS NOT NULL
+                    AND f.identity IS NOT NULL AND f.status BETWEEN 200 AND 299
+                    AND COALESCE(f.component, '') <> 'access'
+                  GROUP BY 1, 2
+                  ORDER BY 1, 2",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([api_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
     /// What one flow was matched to, per stored model (by model id).
     pub fn api_hits_for_flow(&self, flow_id: i64) -> Result<Vec<ApiFlowHit>, Error> {
         let mut stmt = self

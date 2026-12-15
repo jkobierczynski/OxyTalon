@@ -631,6 +631,7 @@ fn graphql_operations_route_by_field() {
         body: None,
         responses: vec![],
         security: Security::Unspecified,
+        roles: vec![],
     });
     let r = a.router();
     assert!(r.is_graphql_endpoint("/graphql?x"));
