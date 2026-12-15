@@ -2825,6 +2825,8 @@ async fn an_agent_reads_stored_api_models_and_scans_one() {
         assert!(cov["note"].is_string(), "{cov}");
         let un = m.ok("api_unmatched", json!({ "id": api_id }));
         assert!(un["unmatched"].is_array(), "{un}");
+        let flow = m.ok("api_flow", json!({ "flow": 1 }));
+        assert!(flow["matches"].is_array(), "{flow}");
         let missing = m.err("api_get", json!({ "id": 999 }));
         assert!(missing.to_string().contains("no API 999"), "{missing}");
     })

@@ -96,6 +96,18 @@ pub struct ApiHitGroup {
     pub last_flow: i64,
 }
 
+/// One flow's link to a stored model, as recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApiFlowHit {
+    pub api_id: i64,
+    pub op_seq: Option<i64>,
+    /// `operation`, `method` or `unmatched`.
+    pub kind: String,
+    pub route: String,
+    pub params: Vec<String>,
+    pub conformance: Option<String>,
+}
+
 /// Requests to an API's hosts that matched no operation, by method and
 /// inferred route and what sent them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -426,6 +438,31 @@ impl crate::FlowReader {
         rows.collect::<Result<_, _>>().map_err(db_err)
     }
 
+    /// What one flow was matched to, per stored model (by model id).
+    pub fn api_hits_for_flow(&self, flow_id: i64) -> Result<Vec<ApiFlowHit>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT api_id, op_seq, kind, route, params_json, conformance_json
+                   FROM api_hits WHERE flow_id = ?1 ORDER BY api_id",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([flow_id], |r| {
+                let params: String = r.get(4)?;
+                Ok(ApiFlowHit {
+                    api_id: r.get(0)?,
+                    op_seq: r.get(1)?,
+                    kind: r.get(2)?,
+                    route: r.get(3)?,
+                    params: serde_json::from_str(&params).unwrap_or_default(),
+                    conformance: r.get(5)?,
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
     /// A model's unmatched requests, by method, route and source, most
     /// recent first; `limit` 0 means 1000.
     pub fn api_unmatched(&self, api_id: i64, limit: u32) -> Result<Vec<ApiUnmatched>, Error> {
@@ -744,6 +781,15 @@ mod tests {
             (2, d, e, Some(403))
         );
         assert_eq!(un[0].source, "proxy");
+        let one = r.api_hits_for_flow(c).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(
+            (one[0].api_id, one[0].op_seq, one[0].kind.as_str()),
+            (api_id, Some(1), "operation")
+        );
+        assert_eq!(one[0].params, vec!["path:id".to_string()]);
+        assert!(one[0].conformance.is_some());
+        assert_eq!(r.api_hits_for_flow(d).unwrap()[0].kind, "unmatched");
 
         assert_eq!(s.clear_api_hits(api_id).unwrap(), 5);
         s.record_api_hits(a, &[hit(1, None)]).unwrap();

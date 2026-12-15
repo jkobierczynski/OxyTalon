@@ -1,7 +1,7 @@
 //! `oxytalon api`: the API models OpenAPI and Swagger imports stored
 //! (module `api`): list, show and remove; coverage from traffic, routes
 //! nothing documents, rematching stored flows and a CSV export of the
-//! coverage. Scans take a model as their target with `--api ID` (`active
+//! coverage, and which operation a flow called. Scans take a model as their target with `--api ID` (`active
 //! scan`, `smuggle scan`, `mine start`, `templates run`). Nothing here
 //! sends.
 
@@ -67,6 +67,9 @@ pub(crate) enum ApiCmd {
         #[arg(long, default_value_t = 0)]
         limit: u32,
     },
+    /// Which operation of each stored model a flow called (or the
+    /// undocumented route it reached).
+    Flow { flow: i64 },
     /// Write the coverage as CSV, one row per operation (`-` for stdout).
     ExportCoverage {
         id: i64,
@@ -153,6 +156,10 @@ pub(crate) async fn api(cmd: ApiCmd, c: &mut Client, out: &Output) -> Result<(),
                 )
             });
         }
+        ApiCmd::Flow { flow } => {
+            let v = reply(c.api_flow(req(json!({ "flow": flow }))).await)?;
+            out.ok(&v, || flow_text(&v));
+        }
         ApiCmd::ExportCoverage { id, out: path } => {
             let v = reply(c.api_coverage(req(json!({ "id": id }))).await)?;
             let csv = coverage_csv(&v);
@@ -233,6 +240,51 @@ fn coverage_text(v: &Value) -> String {
         out.push('\n');
     }
     out
+}
+
+fn flow_text(v: &Value) -> String {
+    let list = v["matches"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        return format!(
+            "flow {} matches no stored API model (try `api rematch ID`)",
+            v["flow"]
+        );
+    }
+    list.iter()
+        .map(|m| {
+            let api = format!(
+                "API {} ({})",
+                m["api"]["id"],
+                m["api"]["title"].as_str().unwrap_or("")
+            );
+            let route = m["route"].as_str().unwrap_or("");
+            let mut line = match m["kind"].as_str().unwrap_or("") {
+                "operation" => format!("{api}: operation {route}"),
+                "method" => format!("{api}: {route} (path documented, not this method)"),
+                _ => format!("{api}: undocumented route {route}"),
+            };
+            let params = pairs(&m["params"]);
+            if !params.is_empty() {
+                line.push_str(&format!("  params {params}"));
+            }
+            let c = &m["conformance"];
+            if c.is_object() {
+                if c["undocumented_status"] == true {
+                    line.push_str("  undocumented status");
+                }
+                let n = c["violations"].as_array().map_or(0, Vec::len);
+                if n > 0 {
+                    line.push_str(&format!("  {n} schema violation(s)"));
+                }
+                let f = pairs(&c["undeclared"]);
+                if !f.is_empty() {
+                    line.push_str(&format!("  undeclared {f}"));
+                }
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn unmatched_text(v: &Value) -> String {

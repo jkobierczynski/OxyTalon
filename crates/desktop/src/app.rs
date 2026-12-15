@@ -20,6 +20,7 @@ use crate::state::{
 mod access;
 mod active;
 mod agent;
+mod api;
 mod appearance;
 mod auth;
 mod collaborator;
@@ -100,6 +101,9 @@ pub enum View {
     Smuggler,
     /// Transform tags: write tagged input and preview what it expands to.
     Transform,
+    /// The API workbench: coverage of stored API models, undocumented
+    /// routes, schemas.
+    Api,
     /// An extension's tool view (which one: `ExtViews::current`).
     Extension,
 }
@@ -133,6 +137,7 @@ impl View {
             "js-miner" | "jsminer" | "js" => View::JsMiner,
             "smuggler" | "smuggle" => View::Smuggler,
             "transform" | "tags" => View::Transform,
+            "api" | "apis" => View::Api,
             _ => return None,
         })
     }
@@ -553,6 +558,7 @@ pub struct App {
     sitemap: sitemap::SiteMapUi,
     active: active::ActiveUi,
     smuggler: smuggler::SmugglerUi,
+    apiwb: api::ApiUi,
     transform: transform::TransformUi,
     /// Replay: expand transform tags in the request when sending.
     replay_transform: bool,
@@ -691,6 +697,7 @@ impl App {
             sitemap: sitemap::SiteMapUi::default(),
             active: active::ActiveUi::default(),
             smuggler: smuggler::SmugglerUi::default(),
+            apiwb: api::ApiUi::default(),
             transform: transform::TransformUi::default(),
             replay_transform: false,
             mine: mine::MineUi::default(),
@@ -1265,6 +1272,7 @@ impl App {
             | Reply::HighlightApplied(..)) => self.highlight_reply(r),
             r @ (Reply::ActiveScan(_) | Reply::ActiveRules(..)) => self.active_reply(r),
             r @ (Reply::SmuggleScan(_) | Reply::SmuggleTechniques(_)) => self.smuggle_reply(r),
+            r @ Reply::Api(..) => self.api_reply(r),
             r @ (Reply::TransformTags(_) | Reply::TransformExpanded(..)) => self.transform_reply(r),
             r @ (Reply::MineScan(_)
             | Reply::MinerInputs(_)
@@ -1415,6 +1423,9 @@ impl App {
             return;
         }
         if self.smuggle_error(op, &err) {
+            return;
+        }
+        if self.api_error(op, &err) {
             return;
         }
         if self.transform_error(op, &err) {
@@ -1850,6 +1861,7 @@ impl App {
             | View::JsMiner
             | View::Smuggler
             | View::Transform
+            | View::Api
             | View::Extension => {}
         }
     }
@@ -2634,6 +2646,17 @@ impl App {
                 {
                     self.open_auth_flow(id);
                 }
+                if self.modules.has_action("api.show_flow")
+                    && ui
+                        .button("Show operation")
+                        .on_hover_text(
+                            "The API operation this request called (API workbench), or the \
+                             undocumented route it reached",
+                        )
+                        .clicked()
+                {
+                    self.open_api_flow(id);
+                }
                 if self.modules.has_action("jsminer.analyze_flow")
                     && ui
                         .button("Show in JS Miner")
@@ -3082,6 +3105,15 @@ impl App {
                             .clicked()
                     {
                         self.open_auth_flow(id);
+                        ui.close();
+                    }
+                    if self.modules.has_action("api.show_flow")
+                        && ui
+                            .button(format!("Show operation of #{id}"))
+                            .on_hover_text("The API operation this request called (API workbench)")
+                            .clicked()
+                    {
+                        self.open_api_flow(id);
                         ui.close();
                     }
                     if self.modules.has_action("jsminer.analyze_flow")
@@ -4962,6 +4994,7 @@ impl App {
             View::Auth => self.auth_view(ui),
             View::JsMiner => self.jsminer_view(ui),
             View::Smuggler => self.smuggler_view(ui),
+            View::Api => self.api_view(ui),
             View::Transform => self.transform_view(ui),
             View::Extension => self.ext_tool_view(ui),
         }

@@ -284,6 +284,25 @@ pub enum AuthKind {
     Redirect,
 }
 
+/// Which API workbench call a [`Reply::Api`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiKind {
+    /// `ListApis`.
+    List,
+    /// `GetApi` with the whole model (the Schema tab).
+    Get,
+    /// `ApiCoverage`.
+    Coverage,
+    /// `ApiUnmatched`.
+    Unmatched,
+    /// `ApiRematch`.
+    Rematch,
+    /// `ApiFlow`: what one flow was matched to.
+    Flow,
+    /// `DeleteApi`.
+    Delete,
+}
+
 /// Which JS Miner read a [`Reply::Js`] answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsKind {
@@ -831,6 +850,8 @@ pub enum Reply {
     /// The redirect-URI scan's plan (dry run, state "preview") or the
     /// started `oauth_redirect` job.
     AuthRedirectScan(Box<pb::Job>),
+    /// An API workbench call's JSON reply.
+    Api(ApiKind, Box<serde_json::Value>),
     /// A JS Miner read's JSON reply.
     Js(JsKind, Box<serde_json::Value>),
     /// The source-map fetch's plan (dry run, state "preview") or the
@@ -871,6 +892,19 @@ pub enum WorkflowReply {
     Ran(Box<serde_json::Value>),
     /// The passive hooks (PassiveHook list), after a read or a change.
     Hooks(Vec<serde_json::Value>),
+}
+
+/// The RPC name of an API workbench call (as errors name it).
+pub fn api_op(kind: ApiKind) -> &'static str {
+    match kind {
+        ApiKind::List => "ListApis",
+        ApiKind::Get => "GetApi",
+        ApiKind::Coverage => "ApiCoverage",
+        ApiKind::Unmatched => "ApiUnmatched",
+        ApiKind::Rematch => "ApiRematch",
+        ApiKind::Flow => "ApiFlow",
+        ApiKind::Delete => "DeleteApi",
+    }
 }
 
 fn json_of(r: pb::OrganizerJsonReply, what: &str) -> Result<serde_json::Value, ApiError> {
@@ -3265,6 +3299,26 @@ impl Backend {
                 JsKind::Analyze => c.analyze_js(r).await,
             }?;
             Ok(Reply::Js(kind, Box::new(json_of(reply.into_inner(), op)?)))
+        });
+    }
+
+    /// An API workbench call (module `api`): `req` is the JSON request.
+    pub fn api_json(&self, kind: ApiKind, req: serde_json::Value) {
+        let op = api_op(kind);
+        self.call(op, move |mut c| async move {
+            let r = pb::ApiJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match kind {
+                ApiKind::List => c.list_apis(r).await,
+                ApiKind::Get => c.get_api(r).await,
+                ApiKind::Coverage => c.api_coverage(r).await,
+                ApiKind::Unmatched => c.api_unmatched(r).await,
+                ApiKind::Rematch => c.api_rematch(r).await,
+                ApiKind::Flow => c.api_flow(r).await,
+                ApiKind::Delete => c.delete_api(r).await,
+            }?;
+            Ok(Reply::Api(kind, Box::new(json_of(reply.into_inner(), op)?)))
         });
     }
 

@@ -689,8 +689,13 @@ const BUILTINS: &[Builtin] = &[
         name: "API workbench",
         kind: B,
         description: "The API models imports describe: operations, schemas and security, as scan targets (coverage, authorization, GraphQL and gRPC follow)",
-        views: &[],
-        actions: &[],
+        views: &[(
+            "api",
+            "API",
+            125,
+            "API workbench: coverage of the imported API models, undocumented routes, schemas",
+        )],
+        actions: &[("api.show_flow", "Show operation", Flows, Some("api"))],
     },
     Builtin {
         id: "browser",
@@ -1134,7 +1139,7 @@ mod tests {
             .iter()
             .flat_map(|m| m.views.iter().map(|v| v.id.as_str()))
             .collect();
-        assert_eq!(views.len(), 26, "{views:?}");
+        assert_eq!(views.len(), 27, "{views:?}");
     }
 
     #[test]

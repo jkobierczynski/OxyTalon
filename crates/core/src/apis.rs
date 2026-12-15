@@ -848,6 +848,44 @@ impl Engine {
         }
         Ok(json!({ "api": summary, "unmatched": list, "from_js": js }))
     }
+
+    /// What one stored flow was matched to, per model: the operation (with
+    /// the parameters it carried and its conformance), a documented path
+    /// called with another method, or an undocumented route.
+    pub fn api_flow_json(&self, req: &ApiFlowReq) -> Result<Value, Error> {
+        self.require_module(MODULE)?;
+        let hits = self.reader().api_hits_for_flow(req.flow)?;
+        let mut out = Vec::with_capacity(hits.len());
+        for h in hits {
+            let Ok(summary) = self.store().api_summary(h.api_id) else {
+                continue;
+            };
+            let operation = match h.op_seq {
+                Some(seq) => {
+                    let rows = self.store().api_operations(h.api_id)?;
+                    usize::try_from(seq)
+                        .ok()
+                        .and_then(|i| rows.get(i).cloned())
+                        .map(|r| serde_json::to_value(r).unwrap_or_default())
+                }
+                None => None,
+            };
+            let conformance: Value = h
+                .conformance
+                .as_deref()
+                .and_then(|c| serde_json::from_str(c).ok())
+                .unwrap_or(Value::Null);
+            out.push(json!({
+                "api": summary,
+                "kind": h.kind,
+                "route": h.route,
+                "operation": operation,
+                "params": h.params,
+                "conformance": conformance,
+            }));
+        }
+        Ok(json!({ "flow": req.flow, "matches": out }))
+    }
 }
 
 impl Engine {
@@ -934,6 +972,13 @@ pub struct ApiUnmatchedReq {
     pub all_sources: bool,
     /// At most this many groups (0: 1000).
     pub limit: u32,
+}
+
+/// `ApiFlow`'s request.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApiFlowReq {
+    pub flow: i64,
 }
 
 /// One operation's coverage.

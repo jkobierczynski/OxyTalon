@@ -37,8 +37,8 @@ mod workflows;
 pub mod ws;
 
 pub use apis::{
-    API_HITS_MAX, ApiHitGroup, ApiOperationRow, ApiSummary, ApiUnmatched, NewApi, NewApiHit,
-    NewApiOperation,
+    API_HITS_MAX, ApiFlowHit, ApiHitGroup, ApiOperationRow, ApiSummary, ApiUnmatched, NewApi,
+    NewApiHit, NewApiOperation,
 };
 pub use blob::BlobStore;
 pub use findings::{
