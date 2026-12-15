@@ -56,6 +56,7 @@ pub(crate) fn parse(root: &Value, opts: &Options) -> Result<Parsed, Error> {
         }
     }
     Ok(Parsed {
+        model: None,
         kind: Kind::Har,
         title,
         operations,
@@ -94,6 +95,7 @@ fn entry(e: &Value, method: &str, url: &str, opts: &Options) -> Result<Operation
     let host = host_header(u.scheme, &u.host, u.port);
     let head = request_head(method, &u.target, &host, &headers, body.len());
     Ok(Operation {
+        key: None,
         label: String::new(),
         method: method.to_ascii_uppercase(),
         scheme: u.scheme,

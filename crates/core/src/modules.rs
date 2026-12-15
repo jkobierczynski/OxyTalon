@@ -355,6 +355,7 @@ use ModuleKind::{Builtin as B, Core as C};
 fn builtin_requires(id: &str) -> &'static [&'static str] {
     match id {
         "attack-surface" => &["discover"],
+        "api" => &["import"],
         "crawl.browser" => &["crawl"],
         _ => &[],
     }
@@ -681,6 +682,14 @@ const BUILTINS: &[Builtin] = &[
             120,
             "Import API definitions and archives",
         )],
+        actions: &[],
+    },
+    Builtin {
+        id: "api",
+        name: "API workbench",
+        kind: B,
+        description: "The API models imports describe: operations, schemas and security, as scan targets (coverage, authorization, GraphQL and gRPC follow)",
+        views: &[],
         actions: &[],
     },
     Builtin {
@@ -1102,6 +1111,7 @@ mod tests {
             "auth",
             "jsminer",
             "smuggler",
+            "api",
         ] {
             assert_eq!(r.module(id).unwrap().kind, ModuleKind::Builtin, "{id}");
         }
@@ -1112,6 +1122,9 @@ mod tests {
         // Param Miner's Attack surface is its own module and needs Discovery.
         assert_eq!(r.module("attack-surface").unwrap().requires, ["discover"]);
         assert!(r.module("discover").unwrap().requires.is_empty());
+        // The API workbench reads the models imports store.
+        assert_eq!(r.module("api").unwrap().requires, ["import"]);
+        assert!(!DEFAULT_OFF.contains(&"api"));
         assert!(DEFAULT_OFF.contains(&"attack-surface"));
         // The attack-surface view moved to the new module, so the Mine
         // actions and the view no longer belong to Discovery.

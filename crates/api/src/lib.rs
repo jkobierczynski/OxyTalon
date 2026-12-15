@@ -2830,6 +2830,42 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn list_apis(
+        &self,
+        _req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.apis_json()).await?,
+        ))
+    }
+
+    async fn get_api(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::apis::GetApiReq = from_json(&req.into_inner().json, "API request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.api_json(&r)).await?,
+        ))
+    }
+
+    async fn delete_api(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Req {
+            id: i64,
+        }
+        let actor = self.actor(&req);
+        let r: Req = from_json(&req.into_inner().json, "API delete request")?;
+        match self.perform(&actor, Action::ApiDelete { id: r.id }).await? {
+            Outcome::ApiDeleted(s) => Ok(json_reply(&s)),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn workflow_run(
         &self,
         req: Request<pb::WorkflowRunRequest>,

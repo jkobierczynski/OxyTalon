@@ -12,6 +12,7 @@ use crate::Ctx;
 use crate::render::{self, DEFAULT_PART_BYTES, MAX_FIELD, MAX_PART_BYTES, clip};
 
 mod access;
+mod apis;
 mod auth;
 mod compare;
 mod grep;
@@ -127,6 +128,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(intercept_rules::tools());
     all.extend(auth::tools());
     all.extend(js::tools());
+    all.extend(apis::tools());
     all.extend(transform::tools());
     all.extend(grep::tools());
     all
@@ -1360,30 +1362,34 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
                                                 None => match workflows::call(ctx, other, &a).await
                                                 {
                                                     Some(r) => r,
-                                                    None => match highlight::call(ctx, other, &a)
-                                                        .await
-                                                    {
-                                                        Some(r) => r,
-                                                        None => {
-                                                            match auth::call(ctx, other, &a).await {
-                                                                Some(r) => r,
-                                                                None => {
-                                                                    match js::call(ctx, other, &a)
+                                                    None => {
+                                                        match highlight::call(ctx, other, &a).await
+                                                        {
+                                                            Some(r) => r,
+                                                            None => {
+                                                                match auth::call(ctx, other, &a)
+                                                                    .await
+                                                                {
+                                                                    Some(r) => r,
+                                                                    None => {
+                                                                        match js::call(ctx, other, &a)
                                                                         .await
                                                                     {
                                                                         Some(r) => r,
-                                                                        None => {
-                                                                            Err(ToolError::invalid(
+                                                                        None => match apis::call(ctx, other, &a).await {
+                                                                            Some(r) => r,
+                                                                            None => Err(ToolError::invalid(
                                                                                 format!(
                                                                                     "unknown tool {other}"
                                                                                 ),
                                                                             ))
                                                                         }
                                                                     }
+                                                                    }
                                                                 }
                                                             }
                                                         }
-                                                    },
+                                                    }
                                                 },
                                             },
                                         },

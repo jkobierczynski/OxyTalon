@@ -367,6 +367,10 @@ pub enum Action {
     WorkflowDelete {
         name: String,
     },
+    /// Delete a stored API model (its import and seed flows stay).
+    ApiDelete {
+        id: i64,
+    },
 }
 
 impl Action {
@@ -422,6 +426,7 @@ impl Action {
             Action::TemplateDirsSet { .. } => "checks",
             Action::CheckSet { .. } => "scanner.passive",
             Action::HighlightRulesSet(_) => crate::highlight::MODULE,
+            Action::ApiDelete { .. } => crate::apis::MODULE,
             _ => return None,
         })
     }
@@ -487,6 +492,7 @@ impl Action {
             Action::WorkflowRun(_) => "workflow.run",
             Action::WorkflowSave(_) => "workflow.save",
             Action::WorkflowDelete { .. } => "workflow.delete",
+            Action::ApiDelete { .. } => "api.delete",
         }
     }
 }
@@ -543,6 +549,7 @@ pub enum Outcome {
     },
     Workflow(Box<oxytalon_store::StoredWorkflow>),
     WorkflowDeleted(Box<oxytalon_store::StoredWorkflow>),
+    ApiDeleted(Box<oxytalon_store::ApiSummary>),
     WorkflowRan(Box<crate::workflows::WorkflowRun>),
 }
 
@@ -1978,6 +1985,10 @@ impl Engine {
                 format!("delete workflow {name:?}"),
                 serde_json::json!({ "name": name }),
             ),
+            Action::ApiDelete { id } => (
+                format!("delete stored API model {id}"),
+                serde_json::json!({ "id": id }),
+            ),
         };
         if let Some((json, requests)) = session_info {
             let n = requests.len();
@@ -2561,6 +2572,13 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.delete_workflow(&a, &name)
                         .map(|w| Outcome::WorkflowDeleted(Box::new(w)))
+                }))
+                .await
+            }
+            Action::ApiDelete { id } => {
+                blocking(Box::new(move |e| {
+                    e.delete_api(&a, id)
+                        .map(|s| Outcome::ApiDeleted(Box::new(s)))
                 }))
                 .await
             }

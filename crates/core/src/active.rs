@@ -48,6 +48,11 @@ pub enum ActiveTargetSel {
         sni: Option<String>,
         http_version: Option<oxytalon_model::HttpVersion>,
     },
+    /// The seed flows of a stored API model's operations (module `api`).
+    Api {
+        api: i64,
+        filter: crate::apis::ApiFilter,
+    },
 }
 
 /// Limits that bound an active scan (shared with the jobs limits).
@@ -827,6 +832,14 @@ impl Engine {
                     out.push(ActiveTarget { target, request });
                 }
             }
+            ActiveTargetSel::Api { api, filter } => {
+                for id in self.api_flow_ids(*api, filter)? {
+                    let (target, request, _, _) = self.replay_source(ReplaySource::Flow(id))?;
+                    if !request.is_empty() {
+                        out.push(ActiveTarget { target, request });
+                    }
+                }
+            }
             ActiveTargetSel::Subtree { host, path } => {
                 for id in self.subtree_flow_ids(host, path)? {
                     if let Ok((target, request, _, _)) = self.replay_source(ReplaySource::Flow(id))
@@ -921,6 +934,9 @@ impl Engine {
             ActiveTargetSel::Flows(ids) => ids.clone(),
             ActiveTargetSel::Subtree { host, path } => {
                 self.subtree_flow_ids(host, path).unwrap_or_default()
+            }
+            ActiveTargetSel::Api { api, filter } => {
+                self.api_flow_ids(*api, filter).unwrap_or_default()
             }
             ActiveTargetSel::Raw { .. } => return,
         };

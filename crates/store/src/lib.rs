@@ -13,6 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+pub mod apis;
 pub mod blob;
 pub mod extensions;
 pub mod findings;
@@ -35,6 +36,7 @@ pub mod sitemap;
 mod workflows;
 pub mod ws;
 
+pub use apis::{ApiOperationRow, ApiSummary, NewApi, NewApiOperation};
 pub use blob::BlobStore;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, Occurrence,
@@ -165,6 +167,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     miner::QUEUE_MIGRATION,
     highlight::MIGRATION,
     jsminer::MIGRATION,
+    apis::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

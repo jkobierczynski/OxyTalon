@@ -151,6 +151,7 @@ pub(crate) async fn smuggle(cmd: SmuggleCmd, c: &mut Client, out: &Output) -> Re
                 A::Flows(f) => S::Flows(f),
                 A::Subtree(s) => S::Subtree(s),
                 A::Raw(r) => S::Raw(r),
+                A::Api(a) => S::Api(a),
             };
             let req = pb::StartSmuggleScanRequest {
                 targets: Some(targets),

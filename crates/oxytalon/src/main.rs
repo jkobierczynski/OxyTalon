@@ -21,6 +21,7 @@ use oxytalon_model::target;
 
 mod access;
 mod active;
+mod api;
 mod auth;
 mod compare;
 mod connection;
@@ -369,6 +370,10 @@ enum Command {
     /// on-demand analysis. Reads only.
     #[command(subcommand)]
     Js(js::JsCmd),
+    /// API workbench: the API models OpenAPI and Swagger imports stored
+    /// (operations, servers, security). Scans take one with `--api ID`.
+    #[command(subcommand)]
+    Api(api::ApiCmd),
     /// Transform tags (Hackvertor-style `<@base64>..</@base64>`, nested
     /// layers of URL, base64, HTML, hex and more): the tag list and an
     /// expansion preview. Sends expand them with `--transform` on `replay
@@ -2210,6 +2215,7 @@ waiting for the browser to exit..."
         Command::Workflow(cmd) => workflow::workflow(cmd, &mut client().await?, out).await?,
         Command::Auth(cmd) => auth::auth(cmd, &mut client().await?, out).await?,
         Command::Js(cmd) => js::js(cmd, &mut client().await?, out).await?,
+        Command::Api(cmd) => api::api(cmd, &mut client().await?, out).await?,
         Command::Transform(cmd) => transform::transform(cmd, &mut client().await?, out).await?,
         Command::Modules(cmd) => modules::modules(cmd, &mut client().await?, out).await?,
         Command::Network(cmd) => network::network(cmd, &mut client().await?, out).await?,

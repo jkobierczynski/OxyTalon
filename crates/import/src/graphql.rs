@@ -145,6 +145,7 @@ pub(crate) fn parse(
     }
 
     Ok(Parsed {
+        model: None,
         kind,
         title: Some("GraphQL schema".to_string()),
         operations,
@@ -368,6 +369,7 @@ fn add_operation(
         body.len(),
     );
     out.push(Operation {
+        key: None,
         label,
         method: "POST".to_string(),
         scheme: *scheme,

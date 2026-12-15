@@ -184,6 +184,53 @@ fn base_url_replaces_the_origin_and_optionally_the_path() {
 }
 
 #[test]
+fn openapi_imports_carry_the_api_model_with_matching_keys() {
+    let p = parse(PETSTORE.as_bytes(), &Options::default()).unwrap();
+    let model = p.model.as_ref().unwrap().as_ref().unwrap();
+    let get = find(&p, "getPet");
+    assert_eq!(get.key.as_deref(), Some("GET /pets/{petId}"));
+    assert!(model.api.operation("GET /pets/{petId}").is_some());
+    // Every request built from the description names an operation of the model.
+    for op in &p.operations {
+        let key = op.key.as_deref().unwrap();
+        assert!(model.api.operation(key).is_some(), "{key}");
+    }
+    // Skipped unsafe operations are still in the model.
+    assert!(model.api.operation("DELETE /pets/{petId}").is_some());
+    assert_eq!(model.api.servers[0].host, "api.example.com");
+
+    let opts = Options {
+        base_url: Some(BaseUrl::parse("http://127.0.0.1:9000").unwrap()),
+        ..Options::default()
+    };
+    let p = parse(PETSTORE.as_bytes(), &opts).unwrap();
+    let model = p.model.unwrap().unwrap();
+    assert_eq!(model.api.servers.len(), 1);
+    let s = &model.api.servers[0];
+    assert_eq!(
+        (
+            s.scheme.as_str(),
+            s.host.as_str(),
+            s.port,
+            s.base_path.as_str()
+        ),
+        ("http", "127.0.0.1", 9000, "/v1")
+    );
+    assert!(model.api.serves("127.0.0.1", 9000));
+}
+
+#[test]
+fn other_imports_carry_no_model() {
+    let p = parse(
+        GRAPHQL.as_bytes(),
+        &gql_opts("https://api.example.com", false),
+    )
+    .unwrap();
+    assert!(p.model.is_none());
+    assert!(p.operations.iter().all(|o| o.key.is_none()));
+}
+
+#[test]
 fn a_relative_server_needs_a_base_url() {
     let spec = r#"{"openapi":"3.1.0","info":{"title":"T"},"servers":[{"url":"/api/v3"}],
         "paths":{"/user/login":{"get":{"parameters":[

@@ -1409,6 +1409,19 @@ fn active_points_from_pb(p: Option<pb::ActivePoints>) -> oxytalon_active::PointO
     }
 }
 
+/// An API target: a stored model's operations.
+fn api_target(a: pb::ApiTarget) -> ActiveTargetSel {
+    ActiveTargetSel::Api {
+        api: a.api,
+        filter: oxytalon_core::apis::ApiFilter {
+            operations: a.operations,
+            tags: a.tags,
+            path: a.path,
+            include_unsafe: a.include_unsafe,
+        },
+    }
+}
+
 pub fn active_spec_from_pb(r: pb::StartActiveScanRequest) -> Result<ActiveSpec, Error> {
     use pb::start_active_scan_request::Targets;
     let targets = match r.targets {
@@ -1417,6 +1430,7 @@ pub fn active_spec_from_pb(r: pb::StartActiveScanRequest) -> Result<ActiveSpec, 
             host: s.host,
             path: s.path,
         },
+        Some(Targets::Api(a)) => api_target(a),
         Some(Targets::Raw(raw)) => {
             let http_version = if raw.http_version.is_empty() {
                 None
@@ -1432,7 +1446,7 @@ pub fn active_spec_from_pb(r: pb::StartActiveScanRequest) -> Result<ActiveSpec, 
         }
         None => {
             return Err(Error::invalid(
-                "an active scan needs targets (flows, subtree or raw)",
+                "an active scan needs targets (flows, subtree, raw or api)",
             ));
         }
     };
@@ -1866,10 +1880,11 @@ pub fn mine_spec_from_pb(r: pb::StartMineRequest) -> Result<oxytalon_core::mine:
             host: s.host,
             path: s.path,
         },
+        Some(Targets::Api(a)) => api_target(a),
         Some(Targets::Raw(raw)) => raw_target(raw)?,
         None => {
             return Err(Error::invalid(
-                "mining needs targets (flows, subtree or raw)",
+                "mining needs targets (flows, subtree, raw or api)",
             ));
         }
     };
@@ -1947,10 +1962,11 @@ pub fn smuggle_spec_from_pb(
             host: s.host,
             path: s.path,
         },
+        Some(Targets::Api(a)) => api_target(a),
         Some(Targets::Raw(raw)) => raw_target(raw)?,
         None => {
             return Err(Error::invalid(
-                "a smuggle scan needs targets (flows, subtree or raw)",
+                "a smuggle scan needs targets (flows, subtree, raw or api)",
             ));
         }
     };
@@ -2623,6 +2639,7 @@ pub fn template_scan_spec_from_pb(
             urls: split_list(&t.urls),
             from_sitemap: t.from_sitemap,
             hosts: split_list(&t.hosts),
+            api: t.api,
         },
         limits: TemplateLimits {
             concurrency: if l.concurrency == 0 {
@@ -3120,6 +3137,14 @@ pub fn import_report_to_pb(r: oxytalon_core::import::ImportReport) -> pb::Import
                 requests: h.requests,
                 reason: h.reason,
             })
+            .collect(),
+        api_id: r.api.as_ref().map(|a| a.id),
+        api_operations: r.api.as_ref().map_or(0, |a| a.operations),
+        api_note: r.api_note,
+        api_skipped: r
+            .api_skipped
+            .into_iter()
+            .map(import_skipped_to_pb)
             .collect(),
     }
 }

@@ -74,6 +74,9 @@ impl Kind {
 /// One request to record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Operation {
+    /// The API model's operation key (`GET /pets/{petId}`) for requests
+    /// built from an OpenAPI or Swagger description; `None` otherwise.
+    pub key: Option<String>,
     /// What it came from: `getPet: GET /pets/{petId}`, or a HAR entry's
     /// method and URL.
     pub label: String,
@@ -131,6 +134,18 @@ pub struct Parsed {
     pub title: Option<String>,
     pub operations: Vec<Operation>,
     pub skipped: Vec<Skipped>,
+    /// The API model of an OpenAPI or Swagger description: `None` for
+    /// other kinds, `Some(Err(reason))` when the requests were built but
+    /// the model could not be.
+    pub model: Option<Result<Model, String>>,
+}
+
+/// The API model an import describes (OpenAPI 3 and Swagger 2).
+#[derive(Debug, Clone)]
+pub struct Model {
+    pub api: oxytalon_apimodel::Api,
+    /// What the model leaves out (external references, unusable parts).
+    pub skipped: Vec<Skipped>,
 }
 
 /// Read an OpenAPI 3, Swagger 2 or HAR file.
@@ -154,14 +169,18 @@ pub fn parse(data: &[u8], opts: &Options) -> Result<Parsed, Error> {
                 "OpenAPI {v} is not supported; use a 3.x description"
             )));
         }
-        openapi::parse(&doc, opts, Kind::OpenApi)?
+        let mut p = openapi::parse(&doc, opts, Kind::OpenApi)?;
+        p.model = Some(model(&doc, opts));
+        p
     } else if let Some(v) = doc.get("swagger").map(version) {
         if !v.starts_with('2') {
             return Err(Error::invalid(format!(
                 "Swagger {v} is not supported; use 2.0 or OpenAPI 3"
             )));
         }
-        openapi::parse(&doc, opts, Kind::Swagger)?
+        let mut p = openapi::parse(&doc, opts, Kind::Swagger)?;
+        p.model = Some(model(&doc, opts));
+        p
     } else if doc.get("data").and_then(|d| d.get("__schema")).is_some()
         || doc.get("__schema").is_some()
     {
@@ -182,6 +201,42 @@ pub fn parse(data: &[u8], opts: &Options) -> Result<Parsed, Error> {
         });
     }
     Ok(parsed)
+}
+
+/// The API model of an OpenAPI or Swagger document. A base URL replaces
+/// the servers as it replaces the requests' origin (and base path, when it
+/// has one), so the model matches where the requests go.
+fn model(doc: &Value, opts: &Options) -> Result<Model, String> {
+    let converted = oxytalon_apimodel::openapi::from_openapi(doc).map_err(|e| e.message)?;
+    let mut api = converted.api;
+    if let Some(b) = &opts.base_url {
+        let base_path = if b.path.is_empty() {
+            api.servers
+                .first()
+                .map(|s| s.base_path.clone())
+                .unwrap_or_default()
+        } else {
+            b.path.clone()
+        };
+        api.servers = vec![oxytalon_apimodel::Server {
+            scheme: b.scheme.as_str().to_string(),
+            host: b.host.to_ascii_lowercase(),
+            port: b.port,
+            base_path,
+        }];
+    }
+    api.check().map_err(|e| e.message)?;
+    Ok(Model {
+        api,
+        skipped: converted
+            .skipped
+            .into_iter()
+            .map(|s| Skipped {
+                label: s.label,
+                reason: s.reason,
+            })
+            .collect(),
+    })
 }
 
 /// A version field; YAML reads an unquoted `2.0` as a number.
