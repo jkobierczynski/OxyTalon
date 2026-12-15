@@ -2494,3 +2494,67 @@ fn browser_crawler_through_the_client_layer() {
     assert_eq!(job.id, 0, "{job:?}");
     assert_eq!(job.kind, "browser_crawl", "{job:?}");
 }
+
+#[test]
+fn oast_dns_zone_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    // OAST is off by default; enable every module.
+    let project = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    // The Collaborator form's settings, with a DNS zone.
+    h.backend.configure_oast(pb::ConfigureOastRequest {
+        provider: "self-hosted".into(),
+        public_url: "http://oast.test".into(),
+        listen: "127.0.0.1:0".into(),
+        dns_domain: "oast.test".into(),
+        dns_listen: "127.0.0.1:0".into(),
+        ..Default::default()
+    });
+    let s = h.wait("configured", |_, m| match m {
+        Msg::Reply(Reply::OastConfigured(s)) => Some(s.clone()),
+        Msg::Error { op, err } if op.contains("Oast") => panic!("{op}: {}", err.message),
+        _ => None,
+    });
+    assert_eq!(s.dns_domain, "oast.test");
+    assert_eq!(s.dns_listen, "127.0.0.1:0");
+
+    // A payload starts the listener; then the status names the zone.
+    h.backend
+        .oast_new_payload(pb::OastNewPayloadRequest::default());
+    let p = h.wait("minted", |_, m| match m {
+        Msg::Reply(Reply::OastMinted(v)) => Some((**v).clone()),
+        Msg::Error { op, err } if op.contains("Oast") => panic!("{op}: {}", err.message),
+        _ => None,
+    });
+    assert!(p.to_string().contains(".oast.test"), "{p}");
+    h.backend.oast_status();
+    let st = h.wait("status", |_, m| match m {
+        Msg::Reply(Reply::OastStatus(r)) => Some((**r).clone()),
+        Msg::Error { op, err } if op.contains("Oast") => panic!("{op}: {}", err.message),
+        _ => None,
+    });
+    let dns = st.dns.expect("dns status");
+    assert_eq!(dns.zone, "oast.test");
+    assert!(!dns.udp.is_empty() && !dns.tcp.is_empty(), "{dns:?}");
+    assert_eq!(st.protocols, vec!["dns".to_string(), "http".to_string()]);
+}
