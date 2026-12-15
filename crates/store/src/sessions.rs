@@ -34,6 +34,20 @@ CREATE TABLE session_flows (
 CREATE INDEX session_flows_main ON session_flows (main_flow_id);
 "#;
 
+/// Migration 31: a profile credential's secrets (client secrets, passwords,
+/// static tokens, API keys) and the tokens a token endpoint issued (names
+/// starting with `@`). Values are never audited and never returned by the
+/// API; only people set them.
+pub(crate) const SECRETS_MIGRATION: &str = r#"
+CREATE TABLE profile_secrets (
+    profile_id  INTEGER NOT NULL REFERENCES session_profiles (id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    updated_ms  INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, name)
+);
+"#;
+
 /// A stored profile; `config` and `state` are the engine's JSON.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StoredProfile {
@@ -56,7 +70,8 @@ pub struct SessionFlowLink {
     pub macro_name: Option<String>,
     /// 1-based step of the macro.
     pub step: Option<u32>,
-    /// `macro` or `attempt` (a main request that was retried).
+    /// `macro`, `token` (a credential's token request; `macro_name` then
+    /// names the grant) or `attempt` (a main request that was retried).
     pub role: String,
 }
 
@@ -209,6 +224,8 @@ impl Store {
     ) -> Result<StoredProfile, Error> {
         let p = self.session_profile(r)?;
         let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute("DELETE FROM profile_secrets WHERE profile_id = ?1", [p.id])
+            .map_err(db_err)?;
         tx.execute("DELETE FROM session_profiles WHERE id = ?1", [p.id])
             .map_err(db_err)?;
         append_audit_tx(
@@ -220,6 +237,96 @@ impl Store {
         )?;
         tx.commit().map_err(db_err)?;
         Ok(p)
+    }
+
+    /// Set (`Some`) or remove a profile's secret, audited as
+    /// `session.secret.set` with the name only (never the value). Returns
+    /// whether the secret existed before.
+    pub fn set_profile_secret(
+        &mut self,
+        actor: &Origin,
+        profile_id: i64,
+        profile: &str,
+        name: &str,
+        value: Option<&str>,
+    ) -> Result<bool, Error> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let existed = tx
+            .execute(
+                "DELETE FROM profile_secrets WHERE profile_id = ?1 AND name = ?2",
+                params![profile_id, name],
+            )
+            .map_err(db_err)?
+            > 0;
+        if let Some(v) = value {
+            tx.execute(
+                "INSERT INTO profile_secrets (profile_id, name, value, updated_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![profile_id, name, v, now_ms()],
+            )
+            .map_err(db_err)?;
+        }
+        append_audit_tx(
+            &tx,
+            actor,
+            "session.secret.set",
+            &serde_json::json!({
+                "profile": profile,
+                "name": name,
+                "set": value.is_some(),
+                "replaced": existed,
+            }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        Ok(existed)
+    }
+
+    /// Keep or drop a token a token endpoint issued (`@` names). Not
+    /// audited: traffic changes it, like the profile's state.
+    pub fn store_profile_token(
+        &self,
+        profile_id: i64,
+        name: &str,
+        value: Option<&str>,
+    ) -> Result<(), Error> {
+        match value {
+            Some(v) => self.conn.execute(
+                "INSERT INTO profile_secrets (profile_id, name, value, updated_ms)
+                 SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM session_profiles WHERE id = ?1)
+                 ON CONFLICT (profile_id, name) DO UPDATE SET value = excluded.value,
+                    updated_ms = excluded.updated_ms",
+                params![profile_id, name, v, now_ms()],
+            ),
+            None => self.conn.execute(
+                "DELETE FROM profile_secrets WHERE profile_id = ?1 AND name = ?2",
+                params![profile_id, name],
+            ),
+        }
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// A profile's secret or stored token.
+    pub fn profile_secret(&self, profile_id: i64, name: &str) -> Result<Option<String>, Error> {
+        self.conn
+            .query_row(
+                "SELECT value FROM profile_secrets WHERE profile_id = ?1 AND name = ?2",
+                params![profile_id, name],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// The names of a profile's secrets and stored tokens, sorted.
+    pub fn profile_secret_names(&self, profile_id: i64) -> Result<Vec<String>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name FROM profile_secrets WHERE profile_id = ?1 ORDER BY name")
+            .map_err(db_err)?;
+        let rows = stmt.query_map([profile_id], |r| r.get(0)).map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
     }
 
     /// Record flows a profile caused, linked to their main request.
@@ -246,6 +353,13 @@ impl Store {
             .map_err(db_err)?;
             let step = l.step.map(|s| format!(" step {s}")).unwrap_or_default();
             let source = match l.role.as_str() {
+                // A token request of the profile's credential.
+                "token" => crate::FlowSource {
+                    component: "session-token".into(),
+                    job_id: None,
+                    identity: Some(l.profile.clone()),
+                    test: l.macro_name.clone(),
+                },
                 "macro" => crate::FlowSource {
                     component: "macro".into(),
                     job_id: None,
@@ -381,7 +495,42 @@ mod tests {
         assert_eq!(s.session_flow_links(main).unwrap().len(), 2);
         assert_eq!(s.session_flow_links(m2).unwrap()[0].role, "attempt");
 
+        // Secrets: audited by name only, never the value.
+        assert!(
+            !s.set_profile_secret(&me, p.id, "lab", "client_secret", Some("S3CRET-VALUE"))
+                .unwrap()
+        );
+        assert!(
+            s.set_profile_secret(&me, p.id, "lab", "client_secret", Some("S3CRET-2"))
+                .unwrap()
+        );
+        s.store_profile_token(p.id, "@access_token", Some("AT-1"))
+            .unwrap();
+        s.store_profile_token(p.id, "@access_token", Some("AT-2"))
+            .unwrap();
+        s.store_profile_token(9999, "@access_token", Some("lost"))
+            .unwrap();
+        assert_eq!(
+            s.profile_secret(p.id, "client_secret").unwrap().as_deref(),
+            Some("S3CRET-2")
+        );
+        assert_eq!(
+            s.profile_secret(p.id, "@access_token").unwrap().as_deref(),
+            Some("AT-2")
+        );
+        assert_eq!(
+            s.profile_secret_names(p.id).unwrap(),
+            ["@access_token", "client_secret"]
+        );
+        assert!(s.profile_secret_names(9999).unwrap().is_empty());
+        let audit = serde_json::to_string(&s.audit_entries(5).unwrap()).unwrap();
+        assert!(
+            audit.contains("session.secret.set") && !audit.contains("S3CRET"),
+            "{audit}"
+        );
+
         s.delete_session_profile(&me, "lab").unwrap();
+        assert!(s.profile_secret_names(p.id).unwrap().is_empty());
         assert_eq!(
             s.session_profile("lab").unwrap_err().code,
             ErrorCode::NotFound
@@ -396,6 +545,8 @@ mod tests {
         assert!(actions.ends_with(&[
             "session.create".into(),
             "session.rule.add".into(),
+            "session.secret.set".into(),
+            "session.secret.set".into(),
             "session.delete".into()
         ]));
     }

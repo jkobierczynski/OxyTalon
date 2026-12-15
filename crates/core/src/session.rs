@@ -27,12 +27,32 @@
 //! Profile definitions change through [`Engine::change_session`]
 //! (`Engine::perform` for agents), audited as `session.*`. The live state
 //! (jar, variables, request count) is changed by traffic and not audited.
+//!
+//! A profile's **credential** (`oxytalon_session::credential`) is applied
+//! last when a request is prepared. Its secrets live in `profile_secrets`,
+//! are set by people only, audited by name and never shown. An OAuth 2
+//! credential gets its access token from the token endpoint when there is
+//! none or it expires within 30 s, single-flight per profile (concurrent
+//! sends wait for one token request), and again once when a response has
+//! one of its `refresh_on` statuses, after which the request is sent once
+//! more. A refresh token the endpoint issued is used (and kept when it
+//! rotates). Token requests go through the scope-checked connector, count
+//! against the budget like macro steps, and are recorded per the
+//! credential's `record` option: with the secrets and issued tokens masked
+//! (default), as sent, or not at all.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use oxytalon_model::{CapturedMessage, Error, ErrorCode, HookEvent, NewFlow, Origin, Scheme};
 use oxytalon_replay::{SendOptions, Sent, Target};
+use oxytalon_session::credential::{
+    self, ACCESS_TOKEN_KEY, Credential, ROTATED_REFRESH_KEY, TokenMeta, TokenRecording,
+};
+pub use oxytalon_session::credential::{
+    ClientAuth, Credential as SessionCredential, Grant, KeyLocation, OAuth2, Param as TokenParam,
+    TokenMeta as SessionTokenMeta, TokenRecording as SessionTokenRecording,
+};
 use oxytalon_session::{Compiled, Macro, ProfileConfig, ProfileState, Rule, RuleKind, Step};
 pub use oxytalon_session::{
     Cookie, CookieJar, Location, Macro as SessionMacro, ProfileConfig as SessionConfig,
@@ -70,6 +90,10 @@ pub struct SessionProfile {
     pub name: String,
     pub config: ProfileConfig,
     pub state: ProfileState,
+    /// The secrets set (names only; values are never shown).
+    pub secrets: Vec<String>,
+    /// An issued access token is kept.
+    pub has_token: bool,
     pub created_ms: i64,
     pub updated_ms: i64,
 }
@@ -101,6 +125,18 @@ pub enum SessionChange {
     SetTracking(Vec<String>),
     /// Apply and update the cookie jar, or not.
     UseJar(bool),
+    /// Set or remove the credential (people only). Tokens issued for the
+    /// old one are dropped.
+    SetCredential(Option<Credential>),
+    /// Set (`Some`) or remove a secret (people only; never audited or
+    /// shown).
+    SetSecret {
+        name: String,
+        value: Option<String>,
+    },
+    /// Forget the tokens a token endpoint issued (the next send gets new
+    /// ones).
+    ClearToken,
 }
 
 impl SessionChange {
@@ -118,7 +154,19 @@ impl SessionChange {
             SessionChange::SetVariable { .. } => "session.var.set",
             SessionChange::SetTracking(_) => "session.track.set",
             SessionChange::UseJar(_) => "session.jar.use",
+            SessionChange::SetCredential(_) => "session.credential.set",
+            SessionChange::SetSecret { .. } => "session.secret.set",
+            SessionChange::ClearToken => "session.token.clear",
         }
+    }
+
+    /// Changes only a person may make: a credential decides where secrets
+    /// are sent, and secrets are never an agent's to see or set.
+    pub fn person_only(&self) -> bool {
+        matches!(
+            self,
+            SessionChange::SetCredential(_) | SessionChange::SetSecret { .. }
+        )
     }
 
     /// One line for approvals.
@@ -163,6 +211,22 @@ impl SessionChange {
                 "session {profile:?}: {} the cookie jar",
                 if *on { "use" } else { "do not use" }
             ),
+            SessionChange::SetCredential(Some(c)) => {
+                format!("session {profile:?}: use {}", c.describe())
+            }
+            SessionChange::SetCredential(None) => {
+                format!("session {profile:?}: remove the credential")
+            }
+            SessionChange::SetSecret {
+                name,
+                value: Some(_),
+            } => format!("session {profile:?}: set secret {name}"),
+            SessionChange::SetSecret { name, value: None } => {
+                format!("session {profile:?}: remove secret {name}")
+            }
+            SessionChange::ClearToken => {
+                format!("session {profile:?}: forget the issued tokens")
+            }
         }
     }
 }
@@ -211,6 +275,9 @@ pub(crate) struct Live {
     /// concurrent sends (a fuzz job) don't each log in to a new server
     /// session and then go out with another send's cookie.
     turn: tokio::sync::Mutex<()>,
+    /// Held while a token is fetched: one token request at a time per
+    /// profile, the others wait and use its token.
+    token: tokio::sync::Mutex<()>,
 }
 
 impl Live {
@@ -251,6 +318,23 @@ struct Run<'a> {
     steps: Vec<StepRun>,
     extracted: Vec<Extracted>,
     notes: Vec<String>,
+    /// The token generation this send used (OAuth 2).
+    token_gen: Option<u64>,
+}
+
+impl<'a> Run<'a> {
+    fn new(u: &'a SessionUse, actor: &'a Origin) -> Self {
+        Self {
+            u,
+            actor,
+            overlay: BTreeMap::new(),
+            links: Vec::new(),
+            steps: Vec::new(),
+            extracted: Vec::new(),
+            notes: Vec::new(),
+            token_gen: None,
+        }
+    }
 }
 
 fn parse_config(p: &StoredProfile) -> Result<ProfileConfig, Error> {
@@ -327,6 +411,7 @@ impl Engine {
                     id: p.id,
                     state: Mutex::new(parse_state(p)),
                     turn: tokio::sync::Mutex::new(()),
+                    token: tokio::sync::Mutex::new(()),
                 })
             })
             .clone()
@@ -338,11 +423,16 @@ impl Engine {
             Some(l) => l.lock().clone(),
             None => parse_state(&p),
         };
+        let names = self.store().profile_secret_names(p.id)?;
+        let has_token = names.iter().any(|n| n == ACCESS_TOKEN_KEY);
+        let secrets = names.into_iter().filter(|n| !n.starts_with('@')).collect();
         Ok(SessionProfile {
             id: p.id,
             name: p.name,
             config,
             state,
+            secrets,
+            has_token,
             created_ms: p.created_ms,
             updated_ms: p.updated_ms,
         })
@@ -421,6 +511,25 @@ impl Engine {
             }
             self.session_changed(actor, &p.name);
             return self.view_of(p);
+        }
+        if change.person_only() {
+            crate::agent::human_only(actor, "set a session profile's credential or secrets")?;
+        }
+        if let SessionChange::SetSecret { name, value } = &change {
+            credential::validate_secret_name(name)?;
+            if let Some(v) = value {
+                credential::validate_secret_value(v)?;
+            }
+            let stored = self.store().session_profile(profile)?;
+            self.store().set_profile_secret(
+                actor,
+                stored.id,
+                &stored.name,
+                name,
+                value.as_deref(),
+            )?;
+            self.session_changed(actor, &stored.name);
+            return self.view_of(stored);
         }
         self.resolve_session_change(&mut change)?;
         let stored = self.store().session_profile(profile)?;
@@ -591,6 +700,25 @@ impl Engine {
                 config.use_jar = on;
                 serde_json::json!({ "use_jar": on })
             }
+            SessionChange::SetCredential(c) => {
+                if let Some(c) = &c {
+                    c.validate()?;
+                }
+                let changed = config.credential != c;
+                config.credential = c.clone();
+                if changed {
+                    self.forget_tokens(&live)?;
+                    state_changed = true;
+                }
+                // The credential holds no secret, so it is audited whole.
+                serde_json::json!({ "credential": c })
+            }
+            SessionChange::ClearToken => {
+                self.forget_tokens(&live)?;
+                state_changed = true;
+                serde_json::json!({})
+            }
+            SessionChange::SetSecret { .. } => unreachable!("handled above"),
         };
         config.validate()?;
         let mut args = args;
@@ -688,12 +816,14 @@ impl Engine {
         }
     }
 
-    /// Prepare `raw` for `target` with the profile and this send's values.
+    /// Prepare `raw` for `target` with the profile and this send's values;
+    /// with `auth` (`Some`), the credential too.
     fn session_prepare(
         &self,
         run: &Run<'_>,
         raw: &[u8],
         target: &Target,
+        auth: Option<Option<&str>>,
     ) -> oxytalon_session::Prepared {
         let view = {
             let mut v = run.u.live.lock().clone();
@@ -702,13 +832,300 @@ impl Engine {
             }
             v
         };
-        run.u.compiled.prepare(
-            raw,
-            &target.host,
-            target.scheme == Scheme::Https,
-            &view,
-            now_ms(),
-        )
+        let https = target.scheme == Scheme::Https;
+        match auth {
+            Some(a) => run
+                .u
+                .compiled
+                .prepare_auth(raw, &target.host, https, &view, now_ms(), a),
+            None => run
+                .u
+                .compiled
+                .prepare(raw, &target.host, https, &view, now_ms()),
+        }
+    }
+
+    /// Drop the tokens a token endpoint issued for a profile.
+    fn forget_tokens(&self, live: &Live) -> Result<(), Error> {
+        let store = self.store();
+        store.store_profile_token(live.id, ACCESS_TOKEN_KEY, None)?;
+        store.store_profile_token(live.id, ROTATED_REFRESH_KEY, None)?;
+        drop(store);
+        live.lock().token = None;
+        Ok(())
+    }
+
+    /// The credential's value as it stands, without fetching anything: the
+    /// secret of a static credential, the kept access token of OAuth 2.
+    fn current_auth(&self, u: &SessionUse) -> Option<String> {
+        let key = match u.compiled.config.credential.as_ref()? {
+            Credential::Bearer { .. } => credential::SECRET_TOKEN,
+            Credential::ApiKey { .. } => credential::SECRET_API_KEY,
+            Credential::Basic { .. } => credential::SECRET_PASSWORD,
+            Credential::Oauth2(_) => ACCESS_TOKEN_KEY,
+        };
+        self.store().profile_secret(u.live.id, key).ok().flatten()
+    }
+
+    /// The credential's value for a send (`None`: the profile has none).
+    /// An OAuth 2 token is fetched when there is none, it expires soon,
+    /// or (`stale`) it is still the generation a response refused.
+    async fn session_auth(
+        self: &Arc<Self>,
+        run: &mut Run<'_>,
+        opts: &SendOptions,
+        stale: Option<u64>,
+    ) -> Result<Option<Option<String>>, Error> {
+        let u = run.u;
+        let Some(cred) = &u.compiled.config.credential else {
+            return Ok(None);
+        };
+        let Credential::Oauth2(o) = cred else {
+            return Ok(Some(self.current_auth(u)));
+        };
+        let _one = u.live.token.lock().await;
+        let meta = u.live.lock().token.clone();
+        let kept = self.store().profile_secret(u.live.id, ACCESS_TOKEN_KEY)?;
+        if let (Some(t), Some(m)) = (&kept, &meta)
+            && credential::is_fresh(m.expires_ms, now_ms())
+            && stale.is_none_or(|g| g != m.generation)
+        {
+            run.token_gen = Some(m.generation);
+            return Ok(Some(Some(t.clone())));
+        }
+        let (token, generation) = self.fetch_token(run, o, opts).await?;
+        run.token_gen = Some(generation);
+        Ok(Some(Some(token)))
+    }
+
+    /// Ask the token endpoint for a token (the caller holds the profile's
+    /// token lock). A kept refresh token is tried first; when it is refused
+    /// and the grant is another, the grant is tried once.
+    async fn fetch_token(
+        self: &Arc<Self>,
+        run: &mut Run<'_>,
+        o: &OAuth2,
+        opts: &SendOptions,
+    ) -> Result<(String, u64), Error> {
+        let id = run.u.live.id;
+        let rotated = self.store().profile_secret(id, ROTATED_REFRESH_KEY)?;
+        let configured = self
+            .store()
+            .profile_secret(id, credential::SECRET_REFRESH_TOKEN)?;
+        let first = match (&rotated, o.grant) {
+            (Some(r), _) => Some(r.clone()),
+            (None, credential::Grant::RefreshToken) => configured.clone(),
+            _ => None,
+        };
+        match self.token_exchange(run, o, opts, first.as_deref()).await {
+            Err(e) if rotated.is_some() && e.code != ErrorCode::OutOfScope => {
+                // The kept refresh token no longer works: drop it and use the
+                // configured grant (or configured refresh token) once.
+                self.store()
+                    .store_profile_token(id, ROTATED_REFRESH_KEY, None)?;
+                let again = match o.grant {
+                    credential::Grant::RefreshToken => configured,
+                    _ => None,
+                };
+                if o.grant == credential::Grant::RefreshToken && again.is_none() {
+                    return Err(e);
+                }
+                self.token_exchange(run, o, opts, again.as_deref()).await
+            }
+            r => r,
+        }
+    }
+
+    /// Send one token request and keep what it issued.
+    async fn token_exchange(
+        self: &Arc<Self>,
+        run: &mut Run<'_>,
+        o: &OAuth2,
+        opts: &SendOptions,
+        refresh: Option<&str>,
+    ) -> Result<(String, u64), Error> {
+        let u = run.u;
+        let id = u.live.id;
+        let secret = |n: &str| self.store().profile_secret(id, n).ok().flatten();
+        let fail = |why: String| {
+            Error::new(
+                ErrorCode::Conflict,
+                format!("session profile {}: no token: {why}", u.name),
+            )
+        };
+        let req = credential::token_request(o, &secret, refresh).map_err(fail)?;
+        let target = Target {
+            scheme: req.url.scheme,
+            host: req.url.host.clone(),
+            port: req.url.port,
+            sni: None,
+            http_version: oxytalon_model::HttpVersion::Http11,
+        };
+        let mut send_opts = opts.clone();
+        send_opts.origin = run.actor.clone();
+        send_opts.update_content_length = false;
+        let sent = oxytalon_replay::send(self.connector(), &target, &req.bytes, &send_opts).await;
+        let mut sent = match sent {
+            Ok(s) => s,
+            Err(e) => {
+                self.note_token_error(u, &e.message);
+                return Err(fail(format!("token request not sent: {}", e.message)));
+            }
+        };
+        let refusal = sent.refusal.take();
+        let now = now_ms();
+        let result = match (&refusal, &sent.flow.response) {
+            (Some(_), _) => Err("refused".to_string()),
+            (None, Some(r)) => {
+                let decoded = oxytalon_http::decode_message(
+                    &r.head,
+                    &r.body,
+                    r.body_truncated,
+                    &self.decode_limits(),
+                );
+                credential::parse_token_response(sent.flow.status, &decoded.body, now)
+            }
+            (None, None) => Err(sent
+                .flow
+                .error
+                .clone()
+                .unwrap_or_else(|| "no response".into())),
+        };
+        // What the history keeps.
+        let grant = req.grant.as_str();
+        let mut flow_id = None;
+        if o.record != TokenRecording::None {
+            let mut flow = sent.flow;
+            let mut note = format!("profile {}, {grant} grant", u.name);
+            if o.record == TokenRecording::Masked {
+                flow.request = captured(&req.masked, opts.capture_limit);
+                let mut values: Vec<(&str, String)> = Vec::new();
+                if let Ok(g) = &result {
+                    values.push((g.access_token.as_str(), "«token:access»".into()));
+                    if let Some(r) = &g.refresh_token {
+                        values.push((r.as_str(), "«token:refresh»".into()));
+                    }
+                }
+                if let Some(r) = flow.response.as_mut()
+                    && !values.is_empty()
+                {
+                    r.body = credential::mask_values(&r.body, &values);
+                    r.head = credential::mask_values(&r.head, &values);
+                }
+                note.push_str(
+                    "; secrets and issued tokens masked as «secret:name» and «token:kind»",
+                );
+            }
+            if let Err(why) = &result {
+                note.push_str(&format!("; failed: {why}"));
+            }
+            flow.hooks.push(session_hook("token_request", note));
+            let fid = self.record_now(flow).await?;
+            flow_id = Some(fid);
+            run.links.push(SessionFlowLink {
+                flow_id: fid,
+                main_flow_id: None,
+                profile_id: id,
+                profile: u.name.clone(),
+                macro_name: Some(format!("token ({grant})")),
+                step: None,
+                role: "token".into(),
+            });
+        }
+        let at = flow_id.map(|f| format!(" (flow {f})")).unwrap_or_default();
+        if let Some(e) = refusal {
+            self.note_token_error(u, &format!("refused: {}", e.message));
+            return Err(Error::new(
+                ErrorCode::OutOfScope,
+                format!(
+                    "session profile {}: the token request to {} was refused: {}{at}",
+                    u.name,
+                    target.url(),
+                    e.message
+                ),
+            ));
+        }
+        let g = match result {
+            Ok(g) => g,
+            Err(why) => {
+                self.note_token_error(u, &why);
+                return Err(fail(format!("{why}{at}")));
+            }
+        };
+        {
+            let store = self.store();
+            store.store_profile_token(id, ACCESS_TOKEN_KEY, Some(&g.access_token))?;
+            if let Some(r) = &g.refresh_token {
+                store.store_profile_token(id, ROTATED_REFRESH_KEY, Some(r))?;
+            }
+        }
+        let generation = {
+            let mut st = u.live.lock();
+            let had_refresh = st.token.as_ref().is_some_and(|t| t.has_refresh);
+            let generation = st.token.as_ref().map_or(0, |t| t.generation) + 1;
+            st.token = Some(TokenMeta {
+                obtained_ms: now,
+                expires_ms: g.expires_ms,
+                token_type: g.token_type.clone(),
+                scope: g.scope.clone(),
+                has_refresh: g.refresh_token.is_some() || (had_refresh && refresh.is_some()),
+                generation,
+                grant: Some(grant.to_string()),
+                last_error: None,
+                last_flow: flow_id,
+            });
+            generation
+        };
+        self.save_state(&u.live);
+        run.notes
+            .push(format!("token obtained ({grant} grant){at}"));
+        Ok((g.access_token, generation))
+    }
+
+    fn note_token_error(&self, u: &SessionUse, why: &str) {
+        {
+            let mut st = u.live.lock();
+            let t = st.token.get_or_insert_with(TokenMeta::default);
+            t.last_error = Some(why.chars().take(500).collect());
+        }
+        self.save_state(&u.live);
+    }
+
+    /// Get a token now (`session token fetch`, the desktop's Test token):
+    /// people only, audited as `session.token.fetch` (the flow, never the
+    /// token).
+    pub async fn fetch_session_token(
+        self: &Arc<Self>,
+        actor: &Origin,
+        profile: &str,
+    ) -> Result<SessionProfile, Error> {
+        crate::agent::human_only(actor, "fetch a session profile's token")?;
+        let u = self.session_use(&SessionSel::named(profile))?;
+        let Some(Credential::Oauth2(o)) = u.compiled.config.credential.clone() else {
+            return Err(Error::invalid(format!(
+                "session profile {:?} has no OAuth 2 credential",
+                u.name
+            )));
+        };
+        let mut run = Run::new(&u, actor);
+        let opts = SendOptions::new(actor.clone());
+        let result = {
+            let _one = u.live.token.lock().await;
+            self.fetch_token(&mut run, &o, &opts).await
+        };
+        let _ = self.link_session(&run.links, None);
+        let audit = serde_json::json!({
+            "profile": u.name,
+            "flows": run.links.iter().map(|l| l.flow_id).collect::<Vec<_>>(),
+        });
+        let code = match &result {
+            Ok(_) => "ok",
+            Err(e) => e.code.as_str(),
+        };
+        self.store()
+            .append_audit(actor, "session.token.fetch", &audit, code)?;
+        result?;
+        self.get_session(&u.name)
     }
 
     /// Learn from a response: cookies into the jar, extraction rules (the
@@ -796,7 +1213,7 @@ impl Engine {
         let n = m.steps.len();
         for (k, step) in m.steps.iter().enumerate() {
             let target = step_target(step);
-            let prepared = self.session_prepare(run, &step.request, &target);
+            let prepared = self.session_prepare(run, &step.request, &target, None);
             let mut step_opts = opts.clone();
             step_opts.origin = run.actor.clone();
             // Macro steps are sent as prepared: Content-Length was fixed if needed.
@@ -925,7 +1342,8 @@ impl Engine {
                 let why = u.compiled.config.macros[i].trigger.text();
                 self.run_macro_steps(run, i, &why, opts).await?;
             }
-            self.session_prepare(run, raw, target)
+            let auth = self.session_auth(run, opts, None).await?;
+            self.session_prepare(run, raw, target, auth.as_ref().map(|a| a.as_deref()))
         };
         let mut sent =
             oxytalon_replay::send(self.connector(), target, &prepared.bytes, opts).await?;
@@ -951,15 +1369,7 @@ impl Engine {
         opts: &SendOptions,
         retry: bool,
     ) -> Result<SessionSent, Error> {
-        let mut run = Run {
-            u,
-            actor,
-            overlay: BTreeMap::new(),
-            links: Vec::new(),
-            steps: Vec::new(),
-            extracted: Vec::new(),
-            notes: Vec::new(),
-        };
+        let mut run = Run::new(u, actor);
         let n = {
             let mut st = u.live.lock();
             st.requests += 1;
@@ -997,9 +1407,48 @@ impl Engine {
         retry: bool,
     ) -> Result<Sent, Error> {
         let due = run.u.compiled.before_macros(n);
-        let sent = self.session_send_once(run, &due, target, raw, opts).await?;
+        let mut sent = self.session_send_once(run, &due, target, raw, opts).await?;
         if !retry || sent.refusal.is_some() {
             return Ok(sent);
+        }
+        // A refused token: get a new one (unless another send already did)
+        // and send once more.
+        if let Some(generation) = run.token_gen
+            && let Some(cred) = &run.u.compiled.config.credential
+            && sent
+                .flow
+                .status
+                .is_some_and(|s| cred.refresh_on().contains(&s))
+        {
+            let status = sent.flow.status.unwrap_or_default();
+            let mut first = sent;
+            first.flow.hooks.push(session_hook(
+                "retried",
+                format!(
+                    "profile {}: {}; the response was {status}: new token and request sent again",
+                    run.u.name,
+                    run.notes.join("; ")
+                ),
+            ));
+            let id = self.record_now(first.flow).await?;
+            run.links.push(SessionFlowLink {
+                flow_id: id,
+                main_flow_id: None,
+                profile_id: run.u.live.id,
+                profile: run.u.name.clone(),
+                macro_name: Some("token refresh".into()),
+                step: None,
+                role: "attempt".into(),
+            });
+            run.notes = vec![format!("retry of flow {id} with a new token")];
+            {
+                let _turn = run.u.live.turn.lock().await;
+                self.session_auth(run, opts, Some(generation)).await?;
+            }
+            sent = self.session_send_once(run, &[], target, raw, opts).await?;
+            if sent.refusal.is_some() {
+                return Ok(sent);
+            }
         }
         let Some(resp) = &sent.flow.response else {
             return Ok(sent);
@@ -1051,15 +1500,7 @@ impl Engine {
         requests: &[Vec<u8>],
         opts: &SendOptions,
     ) -> Result<(Vec<Vec<u8>>, Vec<SessionFlowLink>, String), Error> {
-        let mut run = Run {
-            u,
-            actor,
-            overlay: BTreeMap::new(),
-            links: Vec::new(),
-            steps: Vec::new(),
-            extracted: Vec::new(),
-            notes: Vec::new(),
-        };
+        let mut run = Run::new(u, actor);
         let first = {
             let mut st = u.live.lock();
             st.requests += 1;
@@ -1076,14 +1517,21 @@ impl Engine {
                 break;
             }
         }
+        let auth = match result {
+            Ok(()) => self.session_auth(&mut run, opts, None).await,
+            Err(e) => Err(e),
+        };
         self.save_state(&u.live);
-        if let Err(e) = result {
-            let _ = self.link_session(&run.links, None);
-            return Err(e);
-        }
+        let auth = match auth {
+            Ok(a) => a,
+            Err(e) => {
+                let _ = self.link_session(&run.links, None);
+                return Err(e);
+            }
+        };
         let mut out = Vec::new();
         for r in requests {
-            let p = self.session_prepare(&run, r, target);
+            let p = self.session_prepare(&run, r, target, auth.as_ref().map(|a| a.as_deref()));
             if out.is_empty() {
                 run.notes.extend(p.notes);
             }
@@ -1108,7 +1556,13 @@ impl Engine {
         https: bool,
     ) -> oxytalon_session::Prepared {
         let view = u.live.lock().clone();
-        let p = u.compiled.prepare(raw, host, https, &view, now_ms());
+        let p = if u.compiled.config.credential.is_some() {
+            let auth = self.current_auth(u);
+            u.compiled
+                .prepare_auth(raw, host, https, &view, now_ms(), auth.as_deref())
+        } else {
+            u.compiled.prepare(raw, host, https, &view, now_ms())
+        };
         {
             let mut st = u.live.lock();
             st.requests += 1;
@@ -1125,15 +1579,7 @@ impl Engine {
         flow: &NewFlow,
     ) {
         let actor = flow.origin.clone();
-        let mut run = Run {
-            u,
-            actor: &actor,
-            overlay: BTreeMap::new(),
-            links: Vec::new(),
-            steps: Vec::new(),
-            extracted: Vec::new(),
-            notes: Vec::new(),
-        };
+        let mut run = Run::new(u, &actor);
         self.session_learn(&mut run, None, sent_request, target, flow, None);
         self.save_state(&u.live);
     }
@@ -1186,15 +1632,7 @@ impl Engine {
                     format!("session profile {:?} has no macro {macro_name:?}", u.name),
                 )
             })?;
-        let mut run = Run {
-            u: &u,
-            actor,
-            overlay: BTreeMap::new(),
-            links: Vec::new(),
-            steps: Vec::new(),
-            extracted: Vec::new(),
-            notes: Vec::new(),
-        };
+        let mut run = Run::new(&u, actor);
         let opts = SendOptions::new(actor.clone());
         let result = {
             let _turn = u.live.turn.lock().await;
@@ -1262,6 +1700,7 @@ pub(crate) fn describe_use(
         "use_jar": config.use_jar,
         "rules": config.rules.iter().map(Rule::describe).collect::<Vec<_>>(),
         "macros": macros,
+        "credential": config.credential.as_ref().map(Credential::describe),
     });
     (json, requests)
 }

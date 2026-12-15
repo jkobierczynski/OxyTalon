@@ -286,9 +286,84 @@ async fn sessions_from_the_cli() {
             &["session", "rule", "add", "lab", "--extract", "csrf=body:x"],
         );
         assert_eq!(code, 2);
+        // Credentials: set, secrets from the environment, shown by name only.
+        let v = ok(&[
+            "session",
+            "credential",
+            "oauth2",
+            "lab",
+            "--token-url",
+            "https://auth.lab.test/oauth/token",
+            "--client-id",
+            "app",
+            "--scope",
+            "api",
+            "--param",
+            "resource=x",
+            "--refresh-on",
+            "401,403",
+            "--record",
+            "as-sent",
+        ]);
+        let cred: serde_json::Value =
+            serde_json::from_str(v["data"]["credential_json"].as_str().unwrap()).unwrap();
+        assert_eq!(cred["grant"], "client_credentials");
+        assert_eq!(cred["refresh_on"], serde_json::json!([401, 403]));
+        assert_eq!(cred["record"], "as_sent");
+        assert_eq!(cred["extra"][0]["name"], "resource");
+        let out = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+            .arg("--project")
+            .arg(&pp)
+            .args([
+                "--no-start",
+                "session",
+                "secret",
+                "set",
+                "lab",
+                "client_secret",
+                "--from-env",
+                "OXY_TEST_SECRET",
+            ])
+            .env("OXY_TEST_SECRET", "very-secret-value")
+            .env("OXYTALON_LOG", "warn")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v = ok(&["session", "credential", "show", "lab"]);
+        assert_eq!(v["data"]["secrets"], serde_json::json!(["client_secret"]));
+        assert!(!v.to_string().contains("very-secret-value"));
+        let (code, _) = oxy(
+            &pp,
+            &[
+                "session",
+                "secret",
+                "set",
+                "lab",
+                "nope",
+                "--from-env",
+                "PATH",
+            ],
+        );
+        assert_eq!(code, 2);
+        ok(&["session", "secret", "rm", "lab", "client_secret"]);
+        ok(&["session", "credential", "bearer", "lab"]);
+        let (code, v) = oxy(&pp, &["session", "token", "fetch", "lab"]);
+        assert_eq!(code, 2, "a bearer credential has no token endpoint: {v}");
+        ok(&["session", "token", "clear", "lab"]);
+        let v = ok(&["session", "credential", "rm", "lab"]);
+        assert_eq!(
+            v["data"]["credential_json"].as_str().unwrap_or_default(),
+            ""
+        );
         ok(&["session", "macro", "rm", "lab", "fetch"]);
         ok(&["session", "rm", "lab"]);
         let v = ok(&["audit", "--limit", "200"]);
+        assert!(!v.to_string().contains("very-secret-value"));
         let actions: Vec<&str> = v["data"]["entries"]
             .as_array()
             .unwrap()
@@ -301,6 +376,9 @@ async fn sessions_from_the_cli() {
             "session.macro.run",
             "session.rule.add",
             "session.jar.clear",
+            "session.credential.set",
+            "session.secret.set",
+            "session.token.clear",
             "session.delete",
         ] {
             assert!(actions.contains(&a), "{a}: {actions:?}");

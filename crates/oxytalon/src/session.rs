@@ -34,8 +34,119 @@ pub(crate) enum SessionCmd {
     /// Track browser cookies: proxied traffic to these hosts (`host` or
     /// `*.domain`) updates the jar. No hosts stops tracking.
     Track { profile: String, hosts: Vec<String> },
-    /// The flows a profile sent for a flow (macro steps, a retried attempt).
+    /// The flows a profile sent for a flow (macro steps, a retried attempt,
+    /// token requests).
     Flows { flow_id: i64 },
+    /// The credential: what authenticates the profile's requests, applied
+    /// after the rules (people only).
+    #[command(subcommand)]
+    Credential(CredentialCmd),
+    /// The credential's secrets (people only; values are never shown):
+    /// token, api_key, password, client_secret, refresh_token.
+    #[command(subcommand)]
+    Secret(SecretCmd),
+    /// The OAuth 2 token the profile holds.
+    #[command(subcommand)]
+    Token(TokenCmd),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum CredentialCmd {
+    /// Show the credential, the secrets set and the token's details.
+    Show { profile: String },
+    /// A static token (secret `token`) in `Authorization: Bearer ...`.
+    Bearer {
+        profile: String,
+        /// Header instead of Authorization.
+        #[arg(long)]
+        header: Option<String>,
+        /// Text before the token instead of `Bearer `.
+        #[arg(long)]
+        prefix: Option<String>,
+    },
+    /// An API key (secret `api_key`) in a header, query parameter or cookie.
+    ApiKey {
+        profile: String,
+        /// The header, parameter or cookie name.
+        name: String,
+        /// header, query or cookie.
+        #[arg(long = "in", default_value = "header")]
+        location: String,
+    },
+    /// Basic authentication (secret `password`).
+    Basic { profile: String, username: String },
+    /// An OAuth 2 client: an access token from the token endpoint, renewed
+    /// before it expires and once when a response says it is refused.
+    Oauth2(Box<OAuth2Args>),
+    /// Remove the credential.
+    Rm { profile: String },
+}
+
+#[derive(clap::Args)]
+pub(crate) struct OAuth2Args {
+    profile: String,
+    /// client_credentials (secret client_secret), password (secret
+    /// password, --username) or refresh_token (secret refresh_token).
+    #[arg(long, default_value = "client_credentials")]
+    grant: String,
+    #[arg(long)]
+    token_url: String,
+    #[arg(long)]
+    client_id: String,
+    /// client_secret_basic (default) or client_secret_post.
+    #[arg(long, default_value = "client_secret_basic")]
+    client_auth: String,
+    #[arg(long)]
+    scope: Option<String>,
+    #[arg(long)]
+    audience: Option<String>,
+    /// For the password grant.
+    #[arg(long)]
+    username: Option<String>,
+    /// Extra token-request parameter `NAME=VALUE` (repeat).
+    #[arg(long = "param")]
+    params: Vec<String>,
+    /// Header for the token instead of Authorization.
+    #[arg(long)]
+    header: Option<String>,
+    /// Text before the token instead of `Bearer `.
+    #[arg(long)]
+    prefix: Option<String>,
+    /// Statuses that get a new token and a second try (`401,403`;
+    /// `none` never). Default 401.
+    #[arg(long)]
+    refresh_on: Option<String>,
+    /// How token requests are kept in History: masked (default: secrets
+    /// and issued tokens replaced), as-sent, or none (not recorded).
+    #[arg(long, default_value = "masked")]
+    record: String,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum SecretCmd {
+    /// Set a secret from an environment variable or standard input (never
+    /// from the command line, which shells keep in their history).
+    Set {
+        profile: String,
+        /// token, api_key, password, client_secret or refresh_token.
+        name: String,
+        /// Read the value from this environment variable.
+        #[arg(long, conflicts_with = "stdin", required_unless_present = "stdin")]
+        from_env: Option<String>,
+        /// Read the value from standard input (one line).
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// Remove a secret.
+    Rm { profile: String, name: String },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum TokenCmd {
+    /// Get a token now and show its details (never the token).
+    Fetch { profile: String },
+    /// Forget the issued tokens; the next send gets new ones.
+    Clear { profile: String },
 }
 
 #[derive(Subcommand)]
@@ -176,6 +287,124 @@ fn human_cookies(p: &pb::SessionProfile) -> String {
         .join("\n")
 }
 
+fn human_credential(p: &pb::SessionProfile) -> Vec<String> {
+    let mut out = Vec::new();
+    if p.credential_json.is_empty() {
+        out.push("credential: none".into());
+    } else {
+        out.push(format!("credential: {}", p.credential_json));
+    }
+    out.push(format!(
+        "secrets: {}",
+        if p.secrets.is_empty() {
+            "none".into()
+        } else {
+            p.secrets.join(", ")
+        }
+    ));
+    if !p.token_json.is_empty() {
+        let t: serde_json::Value = serde_json::from_str(&p.token_json).unwrap_or_default();
+        let ms = |k: &str| t.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
+        let mut line = format!(
+            "token: {}  generation {}  obtained {}  expires {}",
+            if p.has_token { "held" } else { "none" },
+            ms("generation"),
+            when(ms("obtained_ms")),
+            t.get("expires_ms")
+                .and_then(|v| v.as_i64())
+                .map_or("unknown".into(), when)
+        );
+        if let Some(s) = t.get("scope").and_then(|v| v.as_str()) {
+            line.push_str(&format!("  scope {s}"));
+        }
+        if t.get("has_refresh").and_then(|v| v.as_bool()) == Some(true) {
+            line.push_str("  refresh token kept");
+        }
+        if let Some(f) = t.get("last_flow").and_then(|v| v.as_i64()) {
+            line.push_str(&format!("  flow {f}"));
+        }
+        out.push(line);
+        if let Some(e) = t.get("last_error").and_then(|v| v.as_str()) {
+            out.push(format!("last token error: {e}"));
+        }
+    }
+    out
+}
+
+fn credential_json(cmd: &CredentialCmd) -> Result<serde_json::Value, Error> {
+    use serde_json::json;
+    let mut v = match cmd {
+        CredentialCmd::Bearer { header, prefix, .. } => {
+            json!({ "type": "bearer", "header": header, "prefix": prefix })
+        }
+        CredentialCmd::ApiKey { name, location, .. } => {
+            json!({ "type": "api_key", "name": name, "location": location })
+        }
+        CredentialCmd::Basic { username, .. } => json!({ "type": "basic", "username": username }),
+        CredentialCmd::Oauth2(o) => {
+            let OAuth2Args {
+                grant,
+                token_url,
+                client_id,
+                client_auth,
+                scope,
+                audience,
+                username,
+                params,
+                header,
+                prefix,
+                refresh_on,
+                record,
+                ..
+            } = &**o;
+            let extra = params
+                .iter()
+                .map(|p| {
+                    p.split_once('=')
+                        .map(|(n, v)| json!({ "name": n, "value": v }))
+                        .ok_or_else(|| Error::invalid(format!("--param {p:?}: use NAME=VALUE")))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut o = json!({
+                "type": "oauth2",
+                "grant": grant.replace('-', "_"),
+                "token_url": token_url,
+                "client_id": client_id,
+                "client_auth": client_auth.replace('-', "_"),
+                "scope": scope,
+                "audience": audience,
+                "username": username,
+                "extra": extra,
+                "header": header,
+                "prefix": prefix,
+                "record": record.replace('-', "_"),
+            });
+            if let Some(r) = refresh_on {
+                let codes: Vec<u16> = if r == "none" {
+                    Vec::new()
+                } else {
+                    r.split(',')
+                        .map(|c| c.trim().parse::<u16>())
+                        .collect::<Result<_, _>>()
+                        .map_err(|_| {
+                            Error::invalid(format!("--refresh-on {r:?}: use 401,403 or none"))
+                        })?
+                };
+                o["refresh_on"] = json!(codes);
+            }
+            o
+        }
+        CredentialCmd::Show { .. } | CredentialCmd::Rm { .. } => {
+            return Err(Error::internal("not a credential"));
+        }
+    };
+    // Unset options are left to the daemon's defaults.
+    if let Some(m) = v.as_object_mut() {
+        m.retain(|_, x| !x.is_null());
+    }
+    Ok(v)
+}
+
 pub(crate) fn human_profile(p: &pb::SessionProfile) -> String {
     let mut out = vec![format!(
         "session profile {} ({})  {} request(s) sent  jar {}{}",
@@ -231,6 +460,7 @@ pub(crate) fn human_profile(p: &pb::SessionProfile) -> String {
     for line in human_cookies(p).lines() {
         out.push(format!("  {line}"));
     }
+    out.extend(human_credential(p));
     out.join("\n")
 }
 
@@ -545,6 +775,101 @@ pub(crate) async fn session(cmd: SessionCmd, c: &mut Client, out: &Output) -> Re
                     .collect::<Vec<_>>()
                     .join("\n")
             });
+        }
+        SessionCmd::Credential(CredentialCmd::Show { profile }) => {
+            let p = c
+                .get_session_profile(pb::GetSessionProfileRequest { profile })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&p, || human_credential(&p).join("\n"));
+        }
+        SessionCmd::Credential(CredentialCmd::Rm { profile }) => {
+            let p = update(
+                c,
+                profile,
+                Change::SetCredential(pb::SetSessionCredential::default()),
+            )
+            .await?;
+            out.ok(&p, || format!("{} has no credential", p.name));
+        }
+        SessionCmd::Credential(cmd) => {
+            let json = credential_json(&cmd)?;
+            let profile = match cmd {
+                CredentialCmd::Bearer { profile, .. }
+                | CredentialCmd::ApiKey { profile, .. }
+                | CredentialCmd::Basic { profile, .. }
+                | CredentialCmd::Show { profile }
+                | CredentialCmd::Rm { profile } => profile,
+                CredentialCmd::Oauth2(o) => o.profile,
+            };
+            let p = update(
+                c,
+                profile,
+                Change::SetCredential(pb::SetSessionCredential {
+                    json: json.to_string(),
+                }),
+            )
+            .await?;
+            out.ok(&p, || {
+                let mut lines = vec![format!("{} uses a credential", p.name)];
+                lines.extend(human_credential(&p));
+                lines.join("\n")
+            });
+        }
+        SessionCmd::Secret(SecretCmd::Set {
+            profile,
+            name,
+            from_env,
+            stdin,
+        }) => {
+            let value = match (from_env, stdin) {
+                (Some(var), _) => std::env::var(&var).map_err(|_| {
+                    Error::invalid(format!("the environment variable {var} is not set"))
+                })?,
+                (None, true) => {
+                    let mut line = String::new();
+                    std::io::stdin()
+                        .read_line(&mut line)
+                        .map_err(|e| Error::invalid(format!("cannot read standard input: {e}")))?;
+                    line.trim_end_matches(['\r', '\n']).to_string()
+                }
+                (None, false) => return Err(Error::invalid("give --from-env VAR or --stdin")),
+            };
+            let p = update(
+                c,
+                profile,
+                Change::SetSecret(pb::SetSessionSecret {
+                    name: name.clone(),
+                    value: Some(value),
+                }),
+            )
+            .await?;
+            out.ok(&p, || format!("set secret {name} of {}", p.name));
+        }
+        SessionCmd::Secret(SecretCmd::Rm { profile, name }) => {
+            let p = update(
+                c,
+                profile,
+                Change::SetSecret(pb::SetSessionSecret {
+                    name: name.clone(),
+                    value: None,
+                }),
+            )
+            .await?;
+            out.ok(&p, || format!("removed secret {name} from {}", p.name));
+        }
+        SessionCmd::Token(TokenCmd::Fetch { profile }) => {
+            let p = c
+                .fetch_session_token(pb::GetSessionProfileRequest { profile })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&p, || human_credential(&p).join("\n"));
+        }
+        SessionCmd::Token(TokenCmd::Clear { profile }) => {
+            let p = update(c, profile, Change::ClearToken(true)).await?;
+            out.ok(&p, || format!("{} forgot its tokens", p.name));
         }
     }
     Ok(())

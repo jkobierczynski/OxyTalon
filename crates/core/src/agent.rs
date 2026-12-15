@@ -1151,6 +1151,9 @@ impl Engine {
                 steps
             }
             Action::SessionChange { change, .. } => {
+                if change.person_only() {
+                    human_only(actor, "set a session profile's credential or secrets")?;
+                }
                 self.resolve_session_change(change)?;
                 0
             }

@@ -47,6 +47,7 @@ tracing.workspace = true
 oxytalon-winsec.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 bytes.workspace = true
 flate2.workspace = true
 oxytalon-auth.workspace = true

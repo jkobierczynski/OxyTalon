@@ -1300,6 +1300,7 @@ async fn an_agent_builds_a_session_profile() {
 
     blocking({
         let received = received.clone();
+        let engine = engine.clone();
         move || {
             let mut m = m;
             // One change per call.
@@ -1353,8 +1354,38 @@ async fn an_agent_builds_a_session_profile() {
             let g = m.ok("session_update", json!({ "profile": "agent-a", "remove_variable": "role" }));
             assert!(g["variables"].as_array().unwrap().is_empty(), "{g}");
 
+            // A person gives the profile a credential and its secret; the
+            // agent sees the credential and the secret's name, never its
+            // value, and may only make it forget issued tokens.
+            use oxytalon_core::session::SessionChange;
+            let me = Origin::User("t".into());
+            engine
+                .change_session(
+                    &me,
+                    "agent-a",
+                    SessionChange::SetCredential(Some(
+                        serde_json::from_str(r#"{"type":"bearer"}"#).unwrap(),
+                    )),
+                )
+                .unwrap();
+            engine
+                .change_session(
+                    &me,
+                    "agent-a",
+                    SessionChange::SetSecret {
+                        name: "token".into(),
+                        value: Some("mcp-tok-value".into()),
+                    },
+                )
+                .unwrap();
+            let g = m.ok("session_update", json!({ "profile": "agent-a", "clear_token": true }));
+            assert_eq!(g["credential"]["type"], "bearer", "{g}");
+            assert_eq!(g["secrets_set"], json!(["token"]), "{g}");
+            let g = m.ok("session_get", json!({ "profile": "agent-a" }));
+            assert!(!g.to_string().contains("mcp-tok-value"), "{g}");
+
             // Sent with the profile: the macro first, then the request with
-            // the token and the cookie.
+            // the token, the cookie and the credential.
             received.lock().unwrap().clear();
             let sent = m.ok("replay_send", json!({ "session": "act", "session_profile": "agent-a" }));
             assert_eq!(sent["flow"]["status"], 200, "{sent}");
@@ -1364,6 +1395,7 @@ async fn an_agent_builds_a_session_profile() {
             let act = String::from_utf8_lossy(&got[1]).to_string();
             assert!(act.starts_with("GET /act?t=form "), "{act}");
             assert!(act.contains("Cookie: PHPSESSID=s3cr3t"), "{act}");
+            assert!(act.contains("Authorization: Bearer mcp-tok-value"), "{act}");
 
             let gone = m.ok("session_delete", json!({ "profile": "agent-a" }));
             assert_eq!(gone["deleted"], "agent-a", "{gone}");

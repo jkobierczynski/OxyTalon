@@ -3708,6 +3708,7 @@ dependencies = [
 name = "oxytalon-core"
 version = "0.5.1"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
  "flate2",
  "h2",
@@ -4011,6 +4012,7 @@ dependencies = [
 name = "oxytalon-session"
 version = "0.5.1"
 dependencies = [
+ "base64 0.23.1",
  "hex",
  "oxytalon-model",
  "regex",

@@ -1447,6 +1447,20 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn fetch_session_token(
+        &self,
+        req: Request<pb::GetSessionProfileRequest>,
+    ) -> Result<Response<pb::SessionProfile>, Status> {
+        let actor = self.actor(&req);
+        let profile = req.into_inner().profile;
+        let p = self
+            .engine
+            .fetch_session_token(&actor, &profile)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(convert::session_to_pb(p)))
+    }
+
     async fn list_session_flows(
         &self,
         req: Request<pb::ListSessionFlowsRequest>,
