@@ -693,6 +693,25 @@ service OxyTalon {
   // `api_undocumented` job). JSON: oxytalon_core::api_undocumented::ApiUndocumentedReq;
   // `dry_run` previews (id 0, state `preview`).
   rpc StartApiUndocumented(ApiJsonRequest) returns (Job);
+  // Authorization matrix (D1). The expected policy of one model: the
+  // policy stored under `api.authz.policy.<id>` (saved or not), the
+  // identities a run would use and, per operation and identity, the
+  // expected cell with its source. GetApiAuthzPolicyReq {id}.
+  rpc GetApiAuthzPolicy(ApiJsonRequest) returns (OrganizerJsonReply);
+  // Store (or clear, policy = null) one model's expected policy; an agent
+  // goes through perform (class change, audited `api.authz.policy.set`).
+  // SetApiAuthzPolicyReq {api, policy}.
+  rpc SetApiAuthzPolicy(ApiJsonRequest) returns (OrganizerJsonReply);
+  // Start an authorization-matrix run (kind api_authz, a job; dry_run in
+  // the JSON previews it and sends nothing).
+  rpc StartApiAuthz(ApiJsonRequest) returns (OrganizerJsonReply);
+  // One finished run's matrix: rows = operations, columns = identities,
+  // each cell expected/actual/status/finding. ApiAuthzMatrixReq {job}.
+  rpc ApiAuthzMatrix(ApiJsonRequest) returns (OrganizerJsonReply);
+  // Turn a finished run's actual outcomes into marks on the policy
+  // (a person, or an approved agent; audited `api.authz.policy.set`).
+  // LearnApiAuthzReq {api, job}.
+  rpc LearnApiAuthz(ApiJsonRequest) returns (OrganizerJsonReply);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->

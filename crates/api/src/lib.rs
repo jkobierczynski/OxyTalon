@@ -2956,6 +2956,131 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn get_api_authz_policy(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::api_authz::GetApiAuthzPolicyReq =
+            from_json(&req.into_inner().json, "API authz policy request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.api_authz_policy_json(&r)).await?,
+        ))
+    }
+
+    async fn set_api_authz_policy(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::api_authz::SetApiAuthzPolicyReq =
+            from_json(&req.into_inner().json, "API authz policy set request")?;
+        match self
+            .perform(
+                &actor,
+                Action::ApiAuthzPolicySet {
+                    api: r.api,
+                    policy: r.policy,
+                },
+            )
+            .await?
+        {
+            Outcome::ApiAuthzPolicy(v) => Ok(json_reply(&v)),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn start_api_authz(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        #[derive(serde::Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        struct Req {
+            api: i64,
+            filter: Option<oxytalon_core::apis::ApiFilter>,
+            identities: Vec<String>,
+            include_unsafe: bool,
+            rate: f64,
+            max_requests: u64,
+            timeout_ms: u64,
+            max_duration_ms: u64,
+            similarity: f64,
+            dry_run: bool,
+        }
+        impl Default for Req {
+            fn default() -> Self {
+                Req {
+                    api: 0,
+                    filter: None,
+                    identities: Vec::new(),
+                    include_unsafe: false,
+                    rate: 0.0,
+                    max_requests: 0,
+                    timeout_ms: 0,
+                    max_duration_ms: 0,
+                    similarity: 0.0,
+                    dry_run: false,
+                }
+            }
+        }
+        let actor = self.actor(&req);
+        let r: Req = from_json(&req.into_inner().json, "API authz start request")?;
+        let spec = oxytalon_core::api_authz::ApiAuthzSpec {
+            api: r.api,
+            filter: r.filter.unwrap_or_default(),
+            identities: r.identities,
+            include_unsafe: r.include_unsafe,
+            rate: r.rate,
+            max_requests: r.max_requests,
+            timeout_ms: r.timeout_ms,
+            max_duration_ms: r.max_duration_ms,
+            similarity: r.similarity,
+        };
+        if r.dry_run {
+            return Ok(json_reply(
+                &blocking(&self.engine, move |e| e.preview_api_authz(&actor, &spec)).await?,
+            ));
+        }
+        match self
+            .perform(&actor, Action::ApiAuthzStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(json_reply(&*job)),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn api_authz_matrix(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::api_authz::ApiAuthzMatrixReq =
+            from_json(&req.into_inner().json, "API authz matrix request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.api_authz_matrix_json(&r)).await?,
+        ))
+    }
+
+    async fn learn_api_authz(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Req {
+            api: i64,
+            job: i64,
+        }
+        let actor = self.actor(&req);
+        let r: Req = from_json(&req.into_inner().json, "API authz learn request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| {
+                e.learn_api_authz(&actor, r.job, r.api)
+            })
+            .await?,
+        ))
+    }
+
     async fn workflow_run(
         &self,
         req: Request<pb::WorkflowRunRequest>,

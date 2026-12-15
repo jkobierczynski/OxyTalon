@@ -3015,3 +3015,105 @@ async fn an_agent_lists_and_previews_transform_tags() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_reads_the_authz_policy_previews_a_matrix_and_sets_one() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let scope: Scope = serde_json::from_str(r#"{"allow":[{"cidr":"127.0.0.1/32"}]}"#).unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    let spec = r#"{"openapi":"3.0.3","info":{"title":"Shop","version":"1"},
+      "paths":{"/items/{id}":{"get":{"operationId":"getItem",
+        "parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer"}}]}},
+        "/orders":{"get":{"operationId":"listOrders"}}}}"#;
+    let report = engine
+        .import_api(
+            &Origin::User("t".into()),
+            oxytalon_core::import::ImportSpec {
+                data: spec.as_bytes().to_vec(),
+                name: "shop.json".into(),
+                base_url: Some("http://127.0.0.1:9".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let api_id = report.api.unwrap().id;
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let names: Vec<String> = m.call("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        for t in [
+            "api_authz_policy",
+            "api_authz_matrix",
+            "api_authz_start",
+            "api_authz_policy_set",
+        ] {
+            assert!(names.iter().any(|n| n == t), "{t} missing: {names:?}");
+        }
+
+        // Nothing is saved yet: the read answers with the expected cells.
+        let policy = m.ok("api_authz_policy", json!({ "id": api_id }));
+        assert_eq!(policy["saved"], false, "{policy}");
+        assert!(policy["cells"].as_array().unwrap().len() >= 2, "{policy}");
+        assert!(policy["note"].is_string(), "{policy}");
+
+        // The run previews and sends nothing.
+        let dry = m.ok(
+            "api_authz_start",
+            json!({ "api": api_id, "identities": ["unauthenticated"], "dry_run": true }),
+        );
+        assert_eq!(dry["state"], "preview", "{dry}");
+
+        // Setting a policy is a change: under the default policy the agent
+        // is held, and a refusal comes back after the wait.
+        let held = m.ok(
+            "api_authz_policy_set",
+            json!({
+                "api": api_id,
+                "policy": r#"{"identities":[{"name":"unauthenticated"}],"rules":[{"path":"/items/*","allow":["authenticated"]}]}"#,
+                "wait_s": 1,
+            }),
+        );
+        assert_eq!(held["status"], "pending", "{held}");
+        assert!(held["approval_id"].is_u64(), "{held}");
+        // It did not run: still unsaved.
+        let policy = m.ok("api_authz_policy", json!({ "id": api_id }));
+        assert_eq!(policy["saved"], false, "{policy}");
+
+        // The matrix read refuses a job that is not an api_authz run.
+        let bad = m.err("api_authz_matrix", json!({ "job": 999999 }));
+        assert!(!bad.is_null(), "{bad}");
+    })
+    .await;
+}
