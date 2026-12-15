@@ -89,6 +89,10 @@ pub(crate) enum TemplatesCmd {
         /// With --sitemap: only these hosts (`example.com`, `*.example.com`).
         #[arg(long = "host", requires = "sitemap", value_name = "HOST")]
         hosts: Vec<String>,
+        /// Also the base URLs of a stored API model's servers
+        /// (`oxytalon api list`).
+        #[arg(long, value_name = "ID")]
+        api: Option<i64>,
         #[command(flatten)]
         filter: FilterArgs,
         /// Requests in flight at once.
@@ -407,6 +411,7 @@ pub(crate) async fn templates(
             urls,
             sitemap,
             hosts,
+            api,
             filter,
             concurrency,
             rate,
@@ -423,6 +428,7 @@ pub(crate) async fn templates(
                     urls,
                     from_sitemap: sitemap,
                     hosts,
+                    api,
                 }),
                 limits: Some(pb::TemplateScanLimits {
                     concurrency,

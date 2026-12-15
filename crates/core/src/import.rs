@@ -69,6 +69,13 @@ pub struct ImportReport {
     pub operations: Vec<ImportOperation>,
     pub skipped: Vec<ImportSkipped>,
     pub out_of_scope: Vec<ImportHost>,
+    /// The API model stored with the import (OpenAPI and Swagger, with the
+    /// `api` module on); `None` on a dry run or when there is none.
+    pub api: Option<oxytalon_store::ApiSummary>,
+    /// Why no model was stored, or what a dry run would store.
+    pub api_note: Option<String>,
+    /// Parts of the description the model leaves out.
+    pub api_skipped: Vec<ImportSkipped>,
 }
 
 impl Engine {
@@ -108,10 +115,52 @@ impl Engine {
                 oxytalon_import::parse_env(&spec.env)?
             },
         };
+        let dry_run = spec.dry_run;
+        let sha256 = crate::jobs::sha256_hex(&spec.data);
         let parsed = tokio::task::spawn_blocking(move || oxytalon_import::parse(&spec.data, &opts))
             .await
             .map_err(|e| Error::internal(format!("import: {e}")))??;
         let kind = parsed.kind.as_str().to_string();
+
+        // The API model, when the description gives one and the module is on.
+        let mut api_note = None;
+        let mut api_skipped = Vec::new();
+        let mut new_api = None;
+        match &parsed.model {
+            None => {}
+            Some(Err(why)) => api_note = Some(format!("no API model: {why}")),
+            Some(Ok(_)) if !self.module_enabled(crate::apis::MODULE) => {
+                api_note = Some(
+                    "no API model stored: the api module is off (oxytalon modules enable api)"
+                        .into(),
+                );
+            }
+            Some(Ok(model)) => {
+                api_skipped = model
+                    .skipped
+                    .iter()
+                    .map(|s| ImportSkipped {
+                        label: s.label.clone(),
+                        reason: s.reason.clone(),
+                    })
+                    .collect();
+                let seeds: BTreeMap<&str, usize> = parsed
+                    .operations
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, op)| op.key.as_deref().map(|k| (k, i)))
+                    .collect();
+                let api =
+                    crate::apis::new_api(&model.api, sha256.clone(), |k| seeds.get(k).copied())?;
+                if dry_run {
+                    api_note = Some(format!(
+                        "would store an API model with {} operations",
+                        api.operations.len()
+                    ));
+                }
+                new_api = Some(api);
+            }
+        }
 
         // Scope, once per host and port.
         let mut hosts: BTreeMap<(String, u16), u64> = BTreeMap::new();
@@ -212,6 +261,9 @@ impl Engine {
                 operations,
                 skipped,
                 out_of_scope,
+                api: None,
+                api_note,
+                api_skipped,
             });
         }
         if flows.is_empty() {
@@ -231,7 +283,9 @@ impl Engine {
             title: parsed.title.clone(),
             skipped: skipped.clone(),
         };
-        let summary = self.store().record_import(actor, &import, &flows)?;
+        let (summary, api) =
+            self.store()
+                .record_import_with_api(actor, &import, &flows, new_api.as_ref())?;
         let detail = self.store().import(summary.id)?;
         for (op, stored) in operations.iter_mut().zip(&detail.operations) {
             op.flow_id = Some(stored.flow_id);
@@ -259,6 +313,9 @@ impl Engine {
             operations,
             skipped,
             out_of_scope,
+            api,
+            api_note,
+            api_skipped,
         })
     }
 }

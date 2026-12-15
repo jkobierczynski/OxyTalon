@@ -107,6 +107,7 @@ impl MineArgs {
             A::Flows(f) => Targets::Flows(f),
             A::Subtree(s) => Targets::Subtree(s),
             A::Raw(r) => Targets::Raw(r),
+            A::Api(a) => Targets::Api(a),
         };
         let mut params = self.params.clone();
         read_names(&self.params_files, &mut params)?;

@@ -657,6 +657,19 @@ service OxyTalon {
   // scope-checked connector; a map that comes back is analysed like a
   // captured one. A job of kind js_map_fetch (dry_run: preview).
   rpc StartJsMapFetch(StartJsMapFetchRequest) returns (Job);
+
+  // API workbench (module `api`, requires `import`): the API models
+  // OpenAPI and Swagger imports store (operations, schemas, security). The
+  // request is a JSON string (crates/core/src/apis.rs); the reply is JSON.
+  // Nothing is sent. A model is also a scan target (ApiTarget).
+  //
+  // Every stored model with its servers: {}.
+  rpc ListApis(ApiJsonRequest) returns (OrganizerJsonReply);
+  // One model and its operations: GetApiReq {id, model, filter}.
+  rpc GetApi(ApiJsonRequest) returns (OrganizerJsonReply);
+  // Delete a model ({"id": N}); its import and seed flows stay. Audited
+  // `api.delete`; an agent action of class change.
+  rpc DeleteApi(ApiJsonRequest) returns (OrganizerJsonReply);
 }
 
 // An extraction rule (response -> variable) or injection rule (variable ->
@@ -988,6 +1001,8 @@ message StartActiveScanRequest {
     SubtreeTarget subtree = 2;
     // A raw request with its URL.
     RawTarget raw = 3;
+    // The operations of a stored API model.
+    ApiTarget api = 14;
   }
   ActivePolicy policy = 4;
   ActivePoints points = 5;
@@ -1241,6 +1256,19 @@ message AnalyzeTokensReply {
   string summary = 5;
 }
 message FlowIds { repeated int64 ids = 1; }
+// The seed flows of a stored API model's operations (module `api`). Empty
+// lists mean all; unsafe operations (other than GET, HEAD, OPTIONS) only
+// with include_unsafe.
+message ApiTarget {
+  int64 api = 1;
+  // Operation keys ("GET /pets/{petId}") or operation ids.
+  repeated string operations = 2;
+  repeated string tags = 3;
+  // A glob over the path template ("/pets/*").
+  string path = 4;
+  bool include_unsafe = 5;
+}
+message ApiJsonRequest { string json = 1; }
 message SubtreeTarget {
   string host = 1;
   // Path prefix; empty means the whole host.
@@ -3404,6 +3432,8 @@ message TemplateTargets {
   bool from_sitemap = 2;
   // With from_sitemap: only these hosts ("example.com", "*.example.com").
   repeated string hosts = 3;
+  // Also the base URLs of a stored API model's servers (module `api`).
+  optional int64 api = 4;
 }
 // Zero values mean the defaults: 4 concurrent, 10 requests/s, 4 per host,
 // 10 000 requests, 10 s per request.
@@ -3467,6 +3497,8 @@ message StartMineRequest {
     SubtreeTarget subtree = 2;
     // A raw request with its URL.
     RawTarget raw = 3;
+    // The operations of a stored API model.
+    ApiTarget api = 19;
   }
   // Places to mine: query, form, json, header, cookie (empty: all).
   repeated string locations = 4;
@@ -3897,6 +3929,13 @@ message ImportApiReply {
   repeated ImportOperation operations = 4;
   repeated ImportSkipped skipped = 5;
   repeated ImportHost out_of_scope = 6;
+  // The API model stored with an OpenAPI or Swagger import (module `api`).
+  optional int64 api_id = 7;
+  uint64 api_operations = 8;
+  // Why no model was stored, or what a dry run would store.
+  optional string api_note = 9;
+  // Parts of the description the model leaves out.
+  repeated ImportSkipped api_skipped = 10;
 }
 message ListImportsRequest {}
 message ListImportsReply { repeated ImportSummary imports = 1; }
@@ -4076,6 +4115,8 @@ message StartSmuggleScanRequest {
     SubtreeTarget subtree = 2;
     // A raw request with its URL.
     RawTarget raw = 3;
+    // The operations of a stored API model.
+    ApiTarget api = 13;
   }
   // Techniques to try by id (empty: the whole catalogue).
   repeated string techniques = 4;

@@ -2745,6 +2745,88 @@ async fn an_agent_lists_smuggle_techniques_and_previews_a_scan() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_reads_stored_api_models_and_scans_one() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    // The active scanner and the smuggler are off by default.
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let scope: Scope = serde_json::from_str(r#"{"allow":[{"cidr":"127.0.0.1/32"}]}"#).unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    let spec = r#"{"openapi":"3.0.3","info":{"title":"Shop","version":"1"},
+      "paths":{"/items/{id}":{"get":{"operationId":"getItem","tags":["items"],
+        "parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer"}}]}},
+        "/orders":{"get":{"operationId":"listOrders","tags":["orders"]}}}}"#;
+    let report = engine
+        .import_api(
+            &Origin::User("t".into()),
+            oxytalon_core::import::ImportSpec {
+                data: spec.as_bytes().to_vec(),
+                name: "shop.json".into(),
+                base_url: Some("http://127.0.0.1:9".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let api_id = report.api.unwrap().id;
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let list = m.ok("api_list", json!({}));
+        assert_eq!(list["apis"][0]["api"]["id"], api_id, "{list}");
+        assert_eq!(list["apis"][0]["api"]["seeded"], 2, "{list}");
+        assert!(list["note"].is_string(), "{list}");
+        let one = m.ok("api_get", json!({ "id": api_id, "tags": ["orders"] }));
+        let ops = one["operations"].as_array().unwrap();
+        assert_eq!(ops.len(), 1, "{one}");
+        assert_eq!(ops[0]["key"], "GET /orders");
+        // The model is a scan target: a preview sends nothing.
+        let dry = m.ok(
+            "smuggle_scan_start",
+            json!({ "api": { "api": api_id, "operations": ["getItem"] }, "techniques": ["cl.te"], "dry_run": true }),
+        );
+        assert_eq!(dry["job"]["state"], "preview", "{dry}");
+        let dry = m.ok(
+            "active_scan_start",
+            json!({ "api": { "api": api_id }, "dry_run": true }),
+        );
+        assert_eq!(dry["job"]["state"], "preview", "{dry}");
+        let bad = m.err(
+            "active_scan_start",
+            json!({ "api": { "api": api_id }, "from_flows": [1], "dry_run": true }),
+        );
+        assert!(bad.to_string().contains("one target"), "{bad}");
+        let missing = m.err("api_get", json!({ "id": 999 }));
+        assert!(missing.to_string().contains("no API 999"), "{missing}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_previews_a_browser_crawl_and_reads_the_do_not_click_list() {
     let dir = if cfg!(unix) {
         tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")

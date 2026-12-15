@@ -15,14 +15,33 @@ use super::{Output, clip, read_raw, st};
 #[derive(Args, Clone)]
 pub(crate) struct TargetArgs {
     /// A captured flow to scan (repeat for several).
-    #[arg(long = "from-flow", conflicts_with_all = ["subtree", "target"])]
+    #[arg(long = "from-flow", conflicts_with_all = ["subtree", "target", "api"])]
     from_flow: Vec<i64>,
     /// Every flow under a site-map subtree: `host` or `host/path/prefix`.
-    #[arg(long, conflicts_with_all = ["from_flow", "target"])]
+    #[arg(long, conflicts_with_all = ["from_flow", "target", "api"])]
     subtree: Option<String>,
     /// `http://host[:port]` or `https://host[:port]`, with `--raw`.
-    #[arg(long, requires = "raw", conflicts_with_all = ["from_flow", "subtree"])]
+    #[arg(long, requires = "raw", conflicts_with_all = ["from_flow", "subtree", "api"])]
     target: Option<String>,
+    /// The operations of a stored API model (`oxytalon api list`): the
+    /// requests its import built. Safe operations only unless
+    /// `--include-unsafe`.
+    #[arg(long, conflicts_with_all = ["from_flow", "subtree", "target"])]
+    api: Option<i64>,
+    /// With `--api`: only these operations (key `"GET /pets/{id}"` or
+    /// operation id; repeatable).
+    #[arg(long, requires = "api")]
+    operation: Vec<String>,
+    /// With `--api`: only operations with this tag (repeatable).
+    #[arg(long, requires = "api")]
+    tag: Vec<String>,
+    /// With `--api`: only operations whose path template matches this glob
+    /// (`/pets/*`).
+    #[arg(long = "api-path", requires = "api")]
+    api_path: Option<String>,
+    /// With `--api`: also operations that change data (PUT, POST, ...).
+    #[arg(long, requires = "api")]
+    include_unsafe: bool,
     /// The raw request, from a file or `-` for stdin (with `--target`).
     #[arg(long, requires = "target")]
     raw: Option<PathBuf>,
@@ -54,6 +73,15 @@ impl TargetArgs {
                 path,
             }));
         }
+        if let Some(api) = self.api {
+            return Ok(Targets::Api(pb::ApiTarget {
+                api,
+                operations: self.operation.clone(),
+                tags: self.tag.clone(),
+                path: self.api_path.clone().unwrap_or_default(),
+                include_unsafe: self.include_unsafe,
+            }));
+        }
         if let (Some(url), Some(raw)) = (&self.target, &self.raw) {
             return Ok(Targets::Raw(pb::RawTarget {
                 url: url.clone(),
@@ -63,7 +91,7 @@ impl TargetArgs {
             }));
         }
         Err(Error::invalid(
-            "give --from-flow ID (repeatable), --subtree HOST[/PATH], or --target URL with --raw FILE",
+            "give --from-flow ID (repeatable), --subtree HOST[/PATH], --api ID, or --target URL with --raw FILE",
         ))
     }
 }

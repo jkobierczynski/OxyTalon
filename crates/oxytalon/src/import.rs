@@ -189,6 +189,24 @@ fn human_report(r: &pb::ImportApiReply) -> String {
                 .map(|h| format!("  {} ({} requests): {}", h.host, h.requests, h.reason)),
         );
     }
+    if let Some(id) = r.api_id {
+        lines.push(format!(
+            "Stored API model {id} with {} operations (`oxytalon api show {id}`; scan it with `--api {id}`).",
+            r.api_operations
+        ));
+    }
+    if let Some(note) = &r.api_note {
+        lines.push(note.clone());
+    }
+    if !r.api_skipped.is_empty() {
+        lines.push(format!("The API model leaves out {}:", r.api_skipped.len()));
+        lines.extend(
+            r.api_skipped
+                .iter()
+                .take(20)
+                .map(|s| format!("  {}: {}", s.label, s.reason)),
+        );
+    }
     if r.import.is_some() && !r.operations.is_empty() {
         lines.push(
             "Next: `oxytalon replay new --from-flow ID`, `oxytalon active scan --from-flow ID`, or `oxytalon access run --flow ID --profile P`.".into(),

@@ -86,6 +86,7 @@ pub(crate) fn parse(root: &Value, opts: &Options, kind: Kind) -> Result<Parsed, 
                 .map(|o| build(&doc, kind, &o, path, &method, item, op));
             match built {
                 Ok(mut operation) => {
+                    operation.key = Some(format!("{method} {path}"));
                     operation.label = label;
                     operations.push(operation);
                 }
@@ -97,6 +98,7 @@ pub(crate) fn parse(root: &Value, opts: &Options, kind: Kind) -> Result<Parsed, 
         return Err(Error::invalid("the description has no operations"));
     }
     Ok(Parsed {
+        model: None,
         kind,
         title,
         operations,
@@ -311,6 +313,7 @@ fn build(
         body_bytes.len(),
     );
     Operation {
+        key: None,
         label: String::new(),
         method: method.to_string(),
         scheme: o.scheme,

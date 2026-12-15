@@ -201,6 +201,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "from_flows": { "type": "array", "items": { "type": "integer" }, "description": "Captured flow ids to scan." },
                         "subtree": { "type": "object", "properties": { "host": { "type": "string" }, "path": { "type": "string", "description": "Path prefix, e.g. /api (empty: the whole host)." } }, "required": ["host"], "additionalProperties": false, "description": "Scan every flow under a site-map subtree." },
                         "raw": { "type": "object", "properties": { "url": { "type": "string" }, "request": { "type": "string" }, "encoding": { "type": "string", "enum": ["utf8", "escaped"] }, "http_version": { "type": "string", "enum": ["1.1", "1.0", "2"] } }, "required": ["url", "request"], "additionalProperties": false, "description": "Scan one raw request." },
+                        "api": { "type": "object", "properties": { "api": { "type": "integer", "description": "A stored API model id (api_list)." }, "operations": { "type": "array", "items": { "type": "string" }, "description": "Operation keys (\"GET /pets/{id}\") or operation ids." }, "tags": { "type": "array", "items": { "type": "string" } }, "path": { "type": "string", "description": "Glob over the path template, e.g. /pets/*." }, "include_unsafe": { "type": "boolean", "description": "Also operations that change data (default false)." } }, "required": ["api"], "additionalProperties": false, "description": "The requests an import built for a stored API model's operations (safe ones unless include_unsafe)." },
                         "strength": { "type": "string", "enum": ["low", "medium", "high", "insane"], "description": "Payloads per rule (default medium)." },
                         "threshold": { "type": "string", "enum": ["low", "medium", "high"], "description": "Confidence to report at (default low)." },
                         "include_intrusive": { "type": "boolean", "description": "Also run intrusive rules (state-changing or heavy); off by default." },
@@ -271,6 +272,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "from_flows": { "type": "array", "items": { "type": "integer" }, "description": "Captured flow ids to mine." },
                         "subtree": { "type": "object", "properties": { "host": { "type": "string" }, "path": { "type": "string", "description": "Path prefix, e.g. /api (empty: the whole host)." } }, "required": ["host"], "additionalProperties": false, "description": "Mine the newest flow per route under a site-map subtree." },
                         "raw": { "type": "object", "properties": { "url": { "type": "string" }, "request": { "type": "string" }, "encoding": { "type": "string", "enum": ["utf8", "escaped"] }, "http_version": { "type": "string", "enum": ["1.1", "1.0", "2"] } }, "required": ["url", "request"], "additionalProperties": false, "description": "Mine one raw request." },
+                        "api": { "type": "object", "properties": { "api": { "type": "integer", "description": "A stored API model id (api_list)." }, "operations": { "type": "array", "items": { "type": "string" }, "description": "Operation keys (\"GET /pets/{id}\") or operation ids." }, "tags": { "type": "array", "items": { "type": "string" } }, "path": { "type": "string", "description": "Glob over the path template, e.g. /pets/*." }, "include_unsafe": { "type": "boolean", "description": "Also operations that change data (default false)." } }, "required": ["api"], "additionalProperties": false, "description": "The requests an import built for a stored API model's operations (safe ones unless include_unsafe)." },
                         "locations": { "type": "array", "items": { "type": "string", "enum": ["query", "form", "json", "header", "cookie"] }, "description": "Places to mine (default all; form and json only where the body is one)." },
                         "params": { "type": "array", "items": { "type": "string" }, "maxItems": 50000, "description": "Parameter names to try first (query, form, JSON)." },
                         "headers": { "type": "array", "items": { "type": "string" }, "maxItems": 50000, "description": "Header names to try first." },
@@ -367,6 +369,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "from_flows": { "type": "array", "items": { "type": "integer" }, "description": "Captured flow ids to scan." },
                         "subtree": { "type": "object", "properties": { "host": { "type": "string" }, "path": { "type": "string", "description": "Path prefix, e.g. /api (empty: the whole host)." } }, "required": ["host"], "additionalProperties": false, "description": "Scan the newest flow per route under a site-map subtree." },
                         "raw": { "type": "object", "properties": { "url": { "type": "string" }, "request": { "type": "string" }, "encoding": { "type": "string", "enum": ["utf8", "escaped"] }, "http_version": { "type": "string", "enum": ["1.1", "1.0", "2"] } }, "required": ["url", "request"], "additionalProperties": false, "description": "Scan one raw request." },
+                        "api": { "type": "object", "properties": { "api": { "type": "integer", "description": "A stored API model id (api_list)." }, "operations": { "type": "array", "items": { "type": "string" }, "description": "Operation keys (\"GET /pets/{id}\") or operation ids." }, "tags": { "type": "array", "items": { "type": "string" } }, "path": { "type": "string", "description": "Glob over the path template, e.g. /pets/*." }, "include_unsafe": { "type": "boolean", "description": "Also operations that change data (default false)." } }, "required": ["api"], "additionalProperties": false, "description": "The requests an import built for a stored API model's operations (safe ones unless include_unsafe)." },
                         "techniques": { "type": "array", "items": { "type": "string" }, "description": "Technique ids to try (smuggle_techniques_list); empty: the whole catalogue." },
                         "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 5)." },
                         "max_requests": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Hard cap (default 1000; at most 5000)." },
@@ -1055,6 +1058,25 @@ fn active_targets(a: &Args<'_>) -> Result<pb::start_active_scan_request::Targets
     let flows = a.0.get("from_flows").filter(|v| !v.is_null());
     let subtree = a.0.get("subtree").filter(|v| !v.is_null());
     let raw = a.0.get("raw").filter(|v| !v.is_null());
+    let api = a.0.get("api").filter(|v| !v.is_null());
+    if let Some(v) = api {
+        if flows.is_some() || subtree.is_some() || raw.is_some() {
+            return Err(ToolError::invalid(
+                "give one target: from_flows, subtree, raw or api",
+            ));
+        }
+        let o = v
+            .as_object()
+            .ok_or_else(|| ToolError::invalid("api is an object"))?;
+        let sub = Args(o);
+        return Ok(Targets::Api(pb::ApiTarget {
+            api: sub.req_int("api")?,
+            operations: sub.strs("operations")?,
+            tags: sub.strs("tags")?,
+            path: sub.str("path")?.unwrap_or_default(),
+            include_unsafe: sub.flag("include_unsafe")?,
+        }));
+    }
     match (flows, subtree, raw) {
         (Some(f), None, None) => {
             let ids = f
@@ -1108,7 +1130,7 @@ fn active_targets(a: &Args<'_>) -> Result<pb::start_active_scan_request::Targets
             }))
         }
         _ => Err(ToolError::invalid(
-            "give one target: from_flows, subtree, or raw",
+            "give one target: from_flows, subtree, raw or api",
         )),
     }
 }
@@ -1349,6 +1371,7 @@ async fn mine_start(ctx: &Ctx, a: &Args<'_>) -> R {
         A::Flows(f) => Targets::Flows(f),
         A::Subtree(s) => Targets::Subtree(s),
         A::Raw(r) => Targets::Raw(r),
+        A::Api(x) => Targets::Api(x),
     };
     let req = pb::StartMineRequest {
         targets: Some(targets),
@@ -1430,6 +1453,7 @@ async fn smuggle_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
         A::Flows(f) => S::Flows(f),
         A::Subtree(s) => S::Subtree(s),
         A::Raw(r) => S::Raw(r),
+        A::Api(x) => S::Api(x),
     };
     let dry_run = a.flag("dry_run")?;
     let req = pb::StartSmuggleScanRequest {

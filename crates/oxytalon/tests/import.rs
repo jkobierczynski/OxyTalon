@@ -103,6 +103,39 @@ fn import_cli_end_to_end() {
     assert_eq!(code, 0, "{v}");
     assert!(v.to_string().contains("GET /products/1 HTTP/1.1"), "{v}");
 
+    // The import stored its API model (module `api`, on by default).
+    let (code, v) = oxy(&p, &["--oneshot", "api", "list"]);
+    assert_eq!(code, 0, "{v}");
+    let api = &v["data"]["apis"][0];
+    assert_eq!(api["api"]["kind"], "swagger");
+    assert_eq!(api["api"]["import_id"], id);
+    assert_eq!(api["api"]["operations"], 2);
+    assert_eq!(api["servers"][0]["host"], "127.0.0.1");
+    let api_id = api["api"]["id"].as_i64().unwrap().to_string();
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "api",
+            "show",
+            &api_id,
+            "--operation",
+            "getProduct",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    let ops = v["data"]["operations"].as_array().unwrap();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0]["key"], "GET /products/{id}");
+    assert_eq!(ops[0]["seed_flow_id"], flow);
+    let (code, v) = oxy(&p, &["--oneshot", "api", "show", &api_id, "--model"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["model"]["title"], "Shop");
+    let (code, v) = oxy(&p, &["--oneshot", "api", "rm", &api_id]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = oxy(&p, &["--oneshot", "api", "show", &api_id]);
+    assert_ne!(code, 0, "{v}");
+
     // Not an API description.
     let bad = dir.path().join("bad.json");
     std::fs::write(&bad, "{\"x\": 1}").unwrap();

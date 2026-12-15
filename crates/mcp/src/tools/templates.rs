@@ -95,6 +95,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "urls": { "type": "array", "items": { "type": "string" }, "description": "Base URLs: https://app.test/" },
                         "from_sitemap": { "type": "boolean", "description": "Also every origin with answered flows in the site map (at most 200)." },
                         "hosts": { "type": "array", "items": { "type": "string" }, "description": "With from_sitemap: only these hosts (example.com, *.example.com)." },
+                        "api": { "type": "integer", "description": "Also the base URLs of a stored API model's servers (api_list)." },
                         "concurrency": { "type": "integer", "minimum": 1, "maximum": 64 },
                         "per_host": { "type": "integer", "minimum": 1, "maximum": 64 },
                         "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
@@ -241,6 +242,7 @@ async fn template_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
             urls: strings(a, "urls")?,
             from_sitemap: a.flag("from_sitemap")?,
             hosts: strings(a, "hosts")?,
+            api: a.int("api")?,
         }),
         limits: Some(pb::TemplateScanLimits {
             concurrency: a.uint("concurrency")?.unwrap_or(0) as u32,

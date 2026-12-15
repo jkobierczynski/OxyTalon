@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+oxytalon-apimodel.workspace = true
 oxytalon-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true

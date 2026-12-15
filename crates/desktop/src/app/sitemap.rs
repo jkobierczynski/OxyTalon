@@ -137,6 +137,7 @@ impl TemplateDialog {
                 } else {
                     Vec::new()
                 },
+                api: None,
             }),
             limits: Some(pb::TemplateScanLimits {
                 concurrency: self.concurrency,

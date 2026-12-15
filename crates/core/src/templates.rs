@@ -85,6 +85,8 @@ pub struct TemplateTargets {
     pub from_sitemap: bool,
     /// With `from_sitemap`: only these hosts (`example.com`, `*.example.com`).
     pub hosts: Vec<String>,
+    /// Also the base URLs of a stored API model's servers (module `api`).
+    pub api: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -513,6 +515,15 @@ impl Engine {
             let target = Target::parse(u).map_err(|e| Error::invalid(format!("target: {e}")))?;
             if seen.insert(target.base_url()) {
                 out.push(target);
+            }
+        }
+        if let Some(api) = t.api {
+            for u in self.api_base_urls(api)? {
+                let target =
+                    Target::parse(&u).map_err(|e| Error::invalid(format!("API {api}: {e}")))?;
+                if seen.insert(target.base_url()) {
+                    out.push(target);
+                }
             }
         }
         if t.from_sitemap {

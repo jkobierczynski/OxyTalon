@@ -40,6 +40,7 @@ pub(crate) fn parse(root: &Value, opts: &Options, kind: Kind) -> Result<Parsed, 
         vars.insert(k.clone(), v.clone());
     }
     let mut p = Parsed {
+        model: None,
         kind,
         title: root
             .get("info")
@@ -277,6 +278,7 @@ fn request(
         body.len(),
     );
     p.operations.push(Operation {
+        key: None,
         label: format!("{name}: {method} {}", display_url(&o, &target)),
         method,
         scheme: o.scheme,

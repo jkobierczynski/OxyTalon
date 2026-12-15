@@ -118,59 +118,7 @@ impl Store {
         import: &NewImport,
         flows: &[(NewFlow, String)],
     ) -> Result<ImportSummary, Error> {
-        let mut ids = Vec::with_capacity(flows.len());
-        for (flow, _) in flows {
-            ids.push(self.insert_flow(flow)?);
-        }
-        let skipped =
-            serde_json::to_string(&import.skipped).map_err(|e| Error::internal(e.to_string()))?;
-        let tx = self.conn.transaction().map_err(db_err)?;
-        tx.execute(
-            "INSERT INTO imports (created_ms, created_by, kind, name, title, skipped_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                now_ms(),
-                actor.to_string(),
-                import.kind,
-                import.name,
-                import.title,
-                skipped
-            ],
-        )
-        .map_err(db_err)?;
-        let id = tx.last_insert_rowid();
-        {
-            let mut stmt = tx
-                .prepare(
-                    "INSERT INTO import_flows (import_id, seq, flow_id, operation)
-                     VALUES (?1, ?2, ?3, ?4)",
-                )
-                .map_err(db_err)?;
-            for (seq, (FlowId(flow_id), (_, op))) in ids.iter().zip(flows).enumerate() {
-                stmt.execute(params![id, seq as i64, flow_id, op])
-                    .map_err(db_err)?;
-                crate::logger::tag_flow(
-                    &tx,
-                    *flow_id,
-                    &crate::FlowSource::new("import").test(Some(op)),
-                )?;
-            }
-        }
-        append_audit_tx(
-            &tx,
-            actor,
-            "import.create",
-            &serde_json::json!({
-                "id": id,
-                "kind": import.kind,
-                "name": import.name,
-                "operations": flows.len(),
-                "skipped": import.skipped.len(),
-            }),
-            "ok",
-        )?;
-        tx.commit().map_err(db_err)?;
-        Ok(self.import(id)?.summary)
+        Ok(self.record_import_with_api(actor, import, flows, None)?.0)
     }
 
     /// All imports, newest first.
@@ -223,6 +171,64 @@ impl Store {
             skipped: serde_json::from_str(&skipped_json).unwrap_or_default(),
         })
     }
+}
+
+/// Insert an import row and its flow links (the flows already stored as
+/// `ids`), audited `import.create`. Returns the import's id.
+pub(crate) fn insert_import(
+    tx: &rusqlite::Transaction<'_>,
+    actor: &Origin,
+    import: &NewImport,
+    flows: &[(NewFlow, String)],
+    ids: &[FlowId],
+) -> Result<i64, Error> {
+    let skipped =
+        serde_json::to_string(&import.skipped).map_err(|e| Error::internal(e.to_string()))?;
+    tx.execute(
+        "INSERT INTO imports (created_ms, created_by, kind, name, title, skipped_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            now_ms(),
+            actor.to_string(),
+            import.kind,
+            import.name,
+            import.title,
+            skipped
+        ],
+    )
+    .map_err(db_err)?;
+    let id = tx.last_insert_rowid();
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO import_flows (import_id, seq, flow_id, operation)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .map_err(db_err)?;
+        for (seq, (FlowId(flow_id), (_, op))) in ids.iter().zip(flows).enumerate() {
+            stmt.execute(params![id, seq as i64, flow_id, op])
+                .map_err(db_err)?;
+            crate::logger::tag_flow(
+                tx,
+                *flow_id,
+                &crate::FlowSource::new("import").test(Some(op)),
+            )?;
+        }
+    }
+    append_audit_tx(
+        tx,
+        actor,
+        "import.create",
+        &serde_json::json!({
+            "id": id,
+            "kind": import.kind,
+            "name": import.name,
+            "operations": flows.len(),
+            "skipped": import.skipped.len(),
+        }),
+        "ok",
+    )?;
+    Ok(id)
 }
 
 #[cfg(test)]

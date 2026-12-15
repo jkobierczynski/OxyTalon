@@ -319,6 +319,9 @@ fn target_json(sel: &ActiveTargetSel) -> serde_json::Value {
             serde_json::json!({ "subtree": { "host": host, "path": path } })
         }
         ActiveTargetSel::Raw { url, .. } => serde_json::json!({ "raw": url }),
+        ActiveTargetSel::Api { api, filter } => {
+            serde_json::json!({ "api": api, "filter": filter.describe() })
+        }
     }
 }
 

@@ -3713,6 +3713,7 @@ dependencies = [
  "h2",
  "http",
  "oxytalon-active",
+ "oxytalon-apimodel",
  "oxytalon-auth",
  "oxytalon-cdp",
  "oxytalon-checks",
@@ -3852,6 +3853,7 @@ name = "oxytalon-import"
 version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
+ "oxytalon-apimodel",
  "oxytalon-model",
  "serde",
  "serde-saphyr",
