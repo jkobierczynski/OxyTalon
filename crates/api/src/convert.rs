@@ -2756,6 +2756,7 @@ pub fn oast_config_from_pb(
         listen: opt(r.listen),
         wildcard: r.wildcard,
         allow_remote: r.allow_remote,
+        ..Default::default()
     };
     Ok((config, r.token))
 }

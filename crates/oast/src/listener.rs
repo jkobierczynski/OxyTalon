@@ -30,6 +30,11 @@ use oxytalon_model::{Error, ErrorCode};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, oneshot};
 
+mod dns;
+
+pub use dns::{DnsCounters, DnsStatus};
+
+use crate::config::DnsSettings;
 use crate::{
     BoxFuture, Interaction, InteractionKind, MAX_PENDING_PER_ID, Oast, Probe, Provider, Result,
     ServerUrl, ids,
@@ -64,6 +69,14 @@ pub struct ListenerConfig {
     pub public_url: ServerUrl,
     pub listen: SocketAddr,
     pub wildcard: bool,
+    /// The DNS listener, when a zone is delegated to it. Implies `wildcard`.
+    pub dns: Option<DnsSettings>,
+}
+
+impl ListenerConfig {
+    fn wildcard(&self) -> bool {
+        self.wildcard || self.dns.is_some()
+    }
 }
 
 #[derive(Default)]
@@ -115,12 +128,20 @@ pub struct SelfHostedListener {
     /// `close` returns only when the port can be bound again.
     done: Mutex<Option<oneshot::Receiver<()>>>,
     closed: AtomicBool,
+    /// The DNS server and its bound UDP and TCP addresses.
+    dns: Option<(Arc<dns::Dns>, SocketAddr, SocketAddr)>,
+    dns_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl SelfHostedListener {
     /// Bind and start serving. Must be called inside a Tokio runtime. The
     /// caller decides whether a non-loopback address is allowed.
     pub async fn bind(config: ListenerConfig) -> Result<Self> {
+        // DNS first: nothing serves until both have bound.
+        let dns_bound = match &config.dns {
+            Some(d) => Some(dns::bind(d.listen).await?),
+            None => None,
+        };
         let listener = TcpListener::bind(config.listen).await.map_err(|e| {
             let code = if e.kind() == std::io::ErrorKind::AddrInUse {
                 ErrorCode::Conflict
@@ -138,7 +159,16 @@ impl SelfHostedListener {
         let state = Shared::default();
         let (stop, stopped) = oneshot::channel();
         let (done_tx, done) = oneshot::channel();
-        let serving = serve(listener, state.clone(), config.wildcard, stopped);
+        let (dns, dns_tasks) = match (dns_bound, &config.dns) {
+            (Some(bound), Some(settings)) => {
+                let (udp, tcp) = (bound.udp_addr(), bound.tcp_addr());
+                let (dns, tasks) = bound.serve(settings.clone(), state.clone());
+                tracing::info!(%udp, %tcp, zone = %settings.zone, "OAST DNS listener started");
+                (Some((dns, udp, tcp)), tasks)
+            }
+            _ => (None, Vec::new()),
+        };
+        let serving = serve(listener, state.clone(), config.wildcard(), stopped);
         tokio::spawn(async move {
             serving.await;
             let _ = done_tx.send(());
@@ -152,7 +182,14 @@ impl SelfHostedListener {
             stop: Mutex::new(Some(stop)),
             done: Mutex::new(Some(done)),
             closed: AtomicBool::new(false),
+            dns,
+            dns_tasks: Mutex::new(dns_tasks),
         })
+    }
+
+    /// The DNS listener's bound addresses (UDP, TCP), when it runs.
+    pub fn dns_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
+        self.dns.as_ref().map(|(_, u, t)| (*u, *t))
     }
 
     /// The address actually bound (the port when 0 was asked for).
@@ -170,6 +207,14 @@ impl SelfHostedListener {
             let _ = stop.send(());
             tracing::info!(local_addr = %self.local_addr, "OAST listener stopped");
         }
+        for t in self
+            .dns_tasks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+        {
+            t.abort();
+        }
     }
 }
 
@@ -177,7 +222,7 @@ impl SelfHostedListener {
     /// The probe for `id` under this listener's public URL.
     fn probe(&self, id: String) -> Probe {
         let public = &self.config.public_url;
-        if self.config.wildcard {
+        if self.config.wildcard() {
             let host = format!("{id}.{}", public.authority());
             Probe {
                 url: format!("{}://{host}", public.scheme()),
@@ -216,7 +261,15 @@ impl Oast for SelfHostedListener {
     }
 
     fn protocols(&self) -> &'static [&'static str] {
-        &["http"]
+        if self.dns.is_some() {
+            &["dns", "http"]
+        } else {
+            &["http"]
+        }
+    }
+
+    fn dns_status(&self) -> Option<DnsStatus> {
+        self.dns.as_ref().map(|(d, udp, tcp)| d.status(*udp, *tcp))
     }
 
     fn adopt(&self, probe: &Probe) -> bool {
@@ -259,6 +312,15 @@ impl Oast for SelfHostedListener {
             let done = self.done.lock().unwrap_or_else(|p| p.into_inner()).take();
             if let Some(done) = done {
                 let _ = done.await;
+            }
+            let tasks: Vec<_> = self
+                .dns_tasks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .drain(..)
+                .collect();
+            for t in tasks {
+                let _ = t.await;
             }
         })
     }
@@ -395,6 +457,7 @@ async fn read_capped(mut body: Incoming) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::IpAddr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     async fn send(addr: SocketAddr, req: &str) -> String {
@@ -410,6 +473,7 @@ mod tests {
             public_url: crate::validate_public_url("http://oast.example.com:8081").unwrap(),
             listen: "127.0.0.1:0".parse().unwrap(),
             wildcard,
+            dns: None,
         }
     }
 
@@ -492,6 +556,188 @@ mod tests {
         let ids: Vec<&str> = got.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, [&p.id, &q.id, &q.id]);
         assert!(l.poll_many(&[p, q]).await.unwrap().is_empty());
+    }
+
+    fn dns_config() -> ListenerConfig {
+        ListenerConfig {
+            dns: Some(DnsSettings {
+                zone: "oast.example.com".into(),
+                listen: "127.0.0.1:0".parse().unwrap(),
+                v4: Some(std::net::Ipv4Addr::LOCALHOST),
+                v6: None,
+            }),
+            ..config(false)
+        }
+    }
+
+    /// A DNS query packet (id 0x4242, RD set).
+    fn dns_query(name: &str, qtype: u16) -> Vec<u8> {
+        let mut p = vec![0x42, 0x42, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for l in name.split('.') {
+            p.push(l.len() as u8);
+            p.extend_from_slice(l.as_bytes());
+        }
+        p.push(0);
+        p.extend_from_slice(&qtype.to_be_bytes());
+        p.extend_from_slice(&[0, 1]);
+        p
+    }
+
+    async fn udp(addr: SocketAddr, packet: &[u8]) -> Vec<u8> {
+        let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        s.send_to(packet, addr).await.unwrap();
+        let mut buf = vec![0u8; 2048];
+        let n = tokio::time::timeout(Duration::from_secs(5), s.recv(&mut buf))
+            .await
+            .expect("an answer")
+            .unwrap();
+        buf.truncate(n);
+        buf
+    }
+
+    async fn tcp(addr: SocketAddr, packet: &[u8]) -> Vec<u8> {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(&crate::dns::tcp_frame(packet)).await.unwrap();
+        let mut len = [0u8; 2];
+        s.read_exact(&mut len).await.unwrap();
+        let mut out = vec![0u8; u16::from_be_bytes(len) as usize];
+        s.read_exact(&mut out).await.unwrap();
+        out
+    }
+
+    fn rcode(reply: &[u8]) -> u8 {
+        reply[3] & 0x0F
+    }
+
+    #[tokio::test]
+    async fn one_id_is_caught_over_dns_and_http() {
+        let l = SelfHostedListener::bind(dns_config()).await.unwrap();
+        assert_eq!(l.protocols(), ["dns", "http"]);
+        let (udp_addr, tcp_addr) = l.dns_addrs().unwrap();
+        assert_eq!(udp_addr.port(), tcp_addr.port(), "one port for both");
+        let p = l.register().await.unwrap();
+        let other = l.register().await.unwrap();
+        // DNS implies the wildcard form.
+        assert_eq!(p.host, format!("{}.oast.example.com:8081", p.id));
+        assert!(p.host_carries_id());
+
+        // Data before the id (exfiltration), letter case randomised.
+        let name = format!("root-box.{}.OAST.example.com", p.id.to_uppercase());
+        let reply = udp(udp_addr, &dns_query(&name, 1)).await;
+        assert_eq!(rcode(&reply), 0);
+        assert!(reply.ends_with(&[127, 0, 0, 1]), "{reply:?}");
+        // The answer leads the HTTP request to the same probe.
+        let req = format!("GET /x HTTP/1.1\r\nHost: {}\r\n\r\n", p.host);
+        send(l.local_addr(), &req).await;
+        let reply = tcp(
+            tcp_addr,
+            &dns_query(&format!("{}.oast.example.com", p.id), 28),
+        )
+        .await;
+        assert_eq!(rcode(&reply), 0, "AAAA without an IPv6 address: NODATA");
+
+        let got = l.poll(&p).await.unwrap();
+        let kinds: Vec<&str> = got.iter().map(|i| i.kind.as_str()).collect();
+        assert_eq!(kinds, ["dns", "http", "dns"]);
+        assert!(
+            got[0]
+                .raw
+                .starts_with(&format!("A? {name}  udp  id=0x4242")),
+            "{}",
+            got[0].raw
+        );
+        assert!(got[0].remote_addr.starts_with("127.0.0.1:"));
+        assert!(got[2].raw.starts_with("AAAA? ") && got[2].raw.contains("  tcp  "));
+        assert!(l.poll(&other).await.unwrap().is_empty());
+
+        let st = l.dns_status().unwrap();
+        assert_eq!(st.zone, "oast.example.com");
+        assert_eq!(st.answers, vec![IpAddr::from([127, 0, 0, 1])]);
+        assert_eq!((st.counters.queries, st.counters.matched), (2, 2));
+        assert!(st.counters.last_query.is_some());
+        l.close().await;
+    }
+
+    #[tokio::test]
+    async fn other_names_are_answered_counted_and_not_recorded() {
+        let l = SelfHostedListener::bind(dns_config()).await.unwrap();
+        let (addr, _) = l.dns_addrs().unwrap();
+        let p = l.register().await.unwrap();
+        // Unknown id, the apex, ns1: answered, not recorded.
+        for n in [
+            "zzzz.oast.example.com",
+            "oast.example.com",
+            "ns1.oast.example.com",
+        ] {
+            assert_eq!(rcode(&udp(addr, &dns_query(n, 1)).await), 0, "{n}");
+        }
+        // Outside the zone: refused, never resolved.
+        assert_eq!(rcode(&udp(addr, &dns_query("example.org", 1)).await), 5);
+        // Malformed: two questions.
+        let mut bad = dns_query("x.oast.example.com", 1);
+        bad[5] = 2;
+        assert_eq!(rcode(&udp(addr, &bad).await), 1);
+        assert!(l.poll(&p).await.unwrap().is_empty());
+        let c = l.dns_status().unwrap().counters;
+        assert_eq!(
+            (c.queries, c.matched, c.unmatched, c.refused, c.malformed),
+            (4, 0, 3, 1, 1)
+        );
+        l.close().await;
+    }
+
+    #[tokio::test]
+    async fn the_rate_limit_drops_floods_from_one_source() {
+        let l = SelfHostedListener::bind(dns_config()).await.unwrap();
+        let (addr, _) = l.dns_addrs().unwrap();
+        let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let q = dns_query("x.oast.example.com", 1);
+        for _ in 0..300 {
+            s.send_to(&q, addr).await.unwrap();
+        }
+        // Wait until the listener has read them all.
+        for _ in 0..100 {
+            let c = l.dns_status().unwrap().counters;
+            if c.queries + c.rate_limited >= 300 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let c = l.dns_status().unwrap().counters;
+        assert!(c.rate_limited > 0, "{c:?}");
+        assert!(c.queries <= 150, "burst plus a little refill: {c:?}");
+        l.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_restarted_dns_listener_adopts_and_frees_its_port() {
+        let first = SelfHostedListener::bind(dns_config()).await.unwrap();
+        let p = first.register().await.unwrap();
+        let (addr, _) = first.dns_addrs().unwrap();
+        first.close().await;
+        // The port is free again once closed.
+        drop(
+            tokio::net::UdpSocket::bind(addr)
+                .await
+                .expect("UDP port freed"),
+        );
+
+        let l = SelfHostedListener::bind(dns_config()).await.unwrap();
+        assert!(l.adopt(&p));
+        let (addr, _) = l.dns_addrs().unwrap();
+        udp(addr, &dns_query(&p.host.replace(":8081", ""), 1)).await;
+        assert_eq!(l.poll(&p).await.unwrap().len(), 1);
+        l.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_dns_port_in_use_is_a_conflict_and_nothing_starts() {
+        let taken = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut c = dns_config();
+        c.dns.as_mut().unwrap().listen = taken.local_addr().unwrap();
+        let err = SelfHostedListener::bind(c).await.err().expect("refused");
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert!(err.message.contains("already listens"), "{}", err.message);
     }
 
     #[test]
