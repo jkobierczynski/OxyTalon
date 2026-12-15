@@ -45,6 +45,22 @@ pub(crate) enum OastCmd {
         /// public listener on a VPS).
         #[arg(long)]
         allow_remote: bool,
+        /// Self-hosted: run a DNS listener authoritative for this zone
+        /// (delegated to it with an NS record at your registrar, e.g.
+        /// oast.example.com). Every name under it resolves to --dns-answer,
+        /// so payload hosts are {id}.ZONE (implies --wildcard); the public
+        /// URL's host must be the zone.
+        #[arg(long, value_name = "ZONE")]
+        dns_domain: Option<String>,
+        /// Self-hosted: where the DNS listener binds, UDP and TCP (ip:port;
+        /// resolvers ask port 53). Loopback unless --allow-remote.
+        #[arg(long, value_name = "ADDR")]
+        dns_listen: Option<String>,
+        /// Self-hosted: the address every name in the zone resolves to (the
+        /// server's public IPv4 and/or IPv6 address; repeat for both)
+        /// [default: the --dns-listen address].
+        #[arg(long = "dns-answer", value_name = "IP")]
+        dns_answer: Vec<String>,
     },
     /// Provider, servers, listener state and a freshly registered sample
     /// callback URL.
@@ -63,6 +79,11 @@ pub(crate) enum OastCmd {
         /// Seconds between polls.
         #[arg(long, default_value_t = 2)]
         interval: u64,
+        /// With a DNS listener, do not look the payload's name up from
+        /// this machine (by default it does, which tests the delegation
+        /// from the outside).
+        #[arg(long)]
+        no_lookup: bool,
     },
     /// Collaborator: mint a payload (a callback URL, DNS name and, with
     /// interactsh, an e-mail address) to put in a test by hand. Every
@@ -326,6 +347,37 @@ fn human_interactions(list: &[serde_json::Value], full: bool) -> String {
     lines.join("\n")
 }
 
+/// A probe host without its port: the DNS name.
+fn host_only(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) && !h.contains(':') => h,
+        _ => host,
+    }
+}
+
+/// The DNS listener's state, for `oast status`.
+fn dns_lines(d: &pb::OastDnsStatus) -> Vec<String> {
+    let mut lines = vec![format!(
+        "dns:      {} on udp {} and tcp {}, answers {}",
+        d.zone,
+        d.udp,
+        d.tcp,
+        d.answers.join(", ")
+    )];
+    lines.push(format!(
+        "queries:  {} ({} callbacks, {} other names in the zone, {} refused, {} rate-limited, {} malformed)",
+        d.queries, d.matched, d.unmatched, d.refused, d.rate_limited, d.malformed
+    ));
+    lines.push(match d.last_query_ms {
+        Some(ms) => format!("last:     {}", when(ms)),
+        None => format!(
+            "last:     no query yet; if `oast test` gets no DNS callback, check that {} has an NS record pointing at this server (with glue)",
+            d.zone
+        ),
+    });
+    lines
+}
+
 fn settings_lines(s: &pb::OastSettings) -> Vec<String> {
     let mut lines = vec![format!("provider: {}", s.provider)];
     match s.provider.as_str() {
@@ -355,12 +407,24 @@ fn settings_lines(s: &pb::OastSettings) -> Vec<String> {
             ));
             lines.push(format!(
                 "ids in:   {}",
-                if s.wildcard {
+                if s.wildcard || !s.dns_domain.is_empty() {
                     "the host name (wildcard domain)"
                 } else {
                     "the path"
                 }
             ));
+            if !s.dns_domain.is_empty() {
+                lines.push(format!(
+                    "dns:      {} on {}{}",
+                    s.dns_domain,
+                    s.dns_listen,
+                    if s.dns_answer.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", answers {}", s.dns_answer.join(", "))
+                    }
+                ));
+            }
         }
         _ => {}
     }
@@ -377,6 +441,9 @@ pub(crate) async fn oast(cmd: OastCmd, c: &mut Client, out: &Output) -> Result<(
             listen,
             wildcard,
             allow_remote,
+            dns_domain,
+            dns_listen,
+            dns_answer,
         } => {
             // The token is an interactsh setting; one from the environment
             // does not apply to the other providers.
@@ -390,6 +457,9 @@ pub(crate) async fn oast(cmd: OastCmd, c: &mut Client, out: &Output) -> Result<(
                     listen: listen.unwrap_or_default(),
                     wildcard,
                     allow_remote,
+                    dns_domain: dns_domain.unwrap_or_default(),
+                    dns_listen: dns_listen.unwrap_or_default(),
+                    dns_answer,
                 })
                 .await
                 .map_err(st)?
@@ -427,8 +497,17 @@ pub(crate) async fn oast(cmd: OastCmd, c: &mut Client, out: &Output) -> Result<(
                 if let Some(l) = &r.listening {
                     lines.push(format!("bound:    {l}"));
                 }
+                if !r.protocols.is_empty() {
+                    lines.push(format!("receives: {}", r.protocols.join(", ")));
+                }
+                if let Some(d) = &r.dns {
+                    lines.extend(dns_lines(d));
+                }
                 if let Some(p) = &r.sample {
                     lines.push(format!("sample:   {}", p.url));
+                    if p.host_carries_id {
+                        lines.push(format!("          {}", host_only(&p.host)));
+                    }
                 }
                 if let Some(e) = &r.error {
                     lines.push(format!("error:    {}", clip(e, 300)));
@@ -437,7 +516,18 @@ pub(crate) async fn oast(cmd: OastCmd, c: &mut Client, out: &Output) -> Result<(
                 lines.join("\n")
             });
         }
-        OastCmd::Test { polls, interval } => {
+        OastCmd::Test {
+            polls,
+            interval,
+            no_lookup,
+        } => {
+            let settings = c
+                .oast_status(pb::OastStatusRequest { sample: false })
+                .await
+                .map_err(st)?
+                .into_inner()
+                .settings
+                .unwrap_or_default();
             let probe = c
                 .oast_register(pb::OastRegisterRequest {})
                 .await
@@ -453,6 +543,38 @@ pub(crate) async fn oast(cmd: OastCmd, c: &mut Client, out: &Output) -> Result<(
                 interval.as_secs(),
                 probe.url
             );
+            let dns_name = (!settings.dns_domain.is_empty() && probe.host_carries_id)
+                .then(|| host_only(&probe.host).to_string());
+            if let Some(name) = &dns_name {
+                eprintln!("DNS name: {name}  (e.g. dig {name}, or nslookup {name})");
+            }
+            // Look the name up from here: the query goes through this
+            // machine's resolver, the delegation, and back to the listener.
+            let lookup = match &dns_name {
+                Some(name) if !no_lookup => {
+                    let name = name.clone();
+                    Some(tokio::spawn(async move {
+                        let r = tokio::time::timeout(
+                            Duration::from_secs(10),
+                            tokio::net::lookup_host((name.as_str(), 80)),
+                        )
+                        .await;
+                        match r {
+                            Ok(Ok(addrs)) => {
+                                let ips: Vec<String> = addrs.map(|a| a.ip().to_string()).collect();
+                                serde_json::json!({ "name": name, "addresses": ips })
+                            }
+                            Ok(Err(e)) => {
+                                serde_json::json!({ "name": name, "error": e.to_string() })
+                            }
+                            Err(_) => {
+                                serde_json::json!({ "name": name, "error": "timed out after 10 s" })
+                            }
+                        }
+                    }))
+                }
+                _ => None,
+            };
             let mut interactions = Vec::new();
             for n in 0..polls {
                 if n > 0 {
@@ -470,19 +592,44 @@ pub(crate) async fn oast(cmd: OastCmd, c: &mut Client, out: &Output) -> Result<(
                     break;
                 }
             }
+            let lookup = match lookup {
+                Some(h) => h.await.ok(),
+                None => None,
+            };
             let data = serde_json::json!({
                 "probe": probe,
                 "interactions": interactions,
+                "lookup": lookup,
             });
             out.ok(&data, || {
-                if interactions.is_empty() {
-                    return format!("no interactions for {} after {polls} polls", probe.url);
+                let mut lookup_line = None;
+                if let Some(l) = &lookup {
+                    lookup_line = Some(match l["addresses"].as_array() {
+                        Some(a) => format!(
+                            "lookup from here: {} -> {}",
+                            l["name"].as_str().unwrap_or(""),
+                            a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")
+                        ),
+                        None => format!(
+                            "lookup from here failed: {} ({}); check the NS and glue records of the zone",
+                            l["name"].as_str().unwrap_or(""),
+                            l["error"].as_str().unwrap_or("")
+                        ),
+                    });
                 }
-                let mut lines = vec![format!(
+                if interactions.is_empty() {
+                    let mut s = format!("no interactions for {} after {polls} polls", probe.url);
+                    if let Some(l) = lookup_line {
+                        s = format!("{l}\n{s}");
+                    }
+                    return s;
+                }
+                let mut lines: Vec<String> = lookup_line.into_iter().collect();
+                lines.push(format!(
                     "{} interaction(s) for {}:",
                     interactions.len(),
                     probe.url
-                )];
+                ));
                 for i in &interactions {
                     let first = i.raw.lines().next().unwrap_or("");
                     lines.push(format!(
