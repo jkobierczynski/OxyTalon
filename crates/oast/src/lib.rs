@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 mod config;
 mod crypto;
+pub mod dns;
 pub mod http;
 mod ids;
 mod interactsh;
