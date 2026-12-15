@@ -123,7 +123,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "seed_jar_from_flow": { "type": "integer", "description": "A flow id: its request's cookies and its response's Set-Cookie go into the jar." },
                         "track_hosts": { "type": "array", "items": { "type": "string" }, "description": "host or *.domain; proxied traffic to them updates the jar. An empty list stops tracking." },
                         "use_jar": { "type": "boolean", "description": "Send the jar's cookies (on by default)." },
-                        "clear_token": { "type": "boolean", "enum": [true], "description": "Forget the OAuth 2 tokens the profile's credential obtained; the next send gets new ones. (Credentials and their secrets are set by a person, never by an agent.)" }
+                        "clear_token": { "type": "boolean", "enum": [true], "description": "Forget the OAuth 2 tokens the profile's credential obtained; the next send gets new ones. (Credentials, signers and their secrets are set by a person, never by an agent.)" }
                     }),
                     wait.clone(),
                 ),
@@ -228,6 +228,14 @@ pub(super) fn profile_json(p: &pb::SessionProfile, full: bool) -> Value {
         if !p.token_json.is_empty() {
             v["token"] = serde_json::from_str(&p.token_json).unwrap_or(Value::Null);
             v["token"]["held"] = json!(p.has_token);
+        }
+    }
+    // The signer holds no secret either (its keys are profile secrets).
+    if !p.signer_json.is_empty() {
+        v["signer"] = serde_json::from_str(&p.signer_json).unwrap_or(Value::Null);
+        v["secrets_set"] = json!(p.secrets);
+        if !p.resign_hosts.is_empty() {
+            v["resign_hosts"] = json!(p.resign_hosts);
         }
     }
     if full {

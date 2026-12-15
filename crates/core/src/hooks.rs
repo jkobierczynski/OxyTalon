@@ -1254,6 +1254,8 @@ impl Engine {
             Arc::new(InterceptStage(Arc::downgrade(self))),
             // Last, so the queue shows the message as the client sent it.
             Arc::new(crate::connection::ConnectionStage(Arc::downgrade(self))),
+            // After every edit, so a re-signed request's signature holds.
+            Arc::new(crate::resign::ResignStage(Arc::downgrade(self))),
         ])
     }
 

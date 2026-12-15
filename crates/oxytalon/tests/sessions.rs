@@ -360,6 +360,57 @@ async fn sessions_from_the_cli() {
             v["data"]["credential_json"].as_str().unwrap_or_default(),
             ""
         );
+        // Signers: HMAC and SigV4 set from flags, shown, re-sign hosts,
+        // removed (which stops re-signing).
+        let v = ok(&[
+            "session",
+            "signer",
+            "hmac",
+            "lab",
+            "--parts",
+            "method,path,timestamp,body_sha256",
+            "--header",
+            "X-Signature",
+            "--timestamp-header",
+            "X-Timestamp",
+        ]);
+        let sg: serde_json::Value =
+            serde_json::from_str(v["data"]["signer_json"].as_str().unwrap()).unwrap();
+        assert_eq!(sg["type"], "hmac");
+        assert_eq!(sg["header"], "X-Signature");
+        assert_eq!(sg["parts"][3], "body_sha256");
+        let (code, _) = oxy(
+            &pp,
+            &["session", "signer", "hmac", "lab", "--parts", "nope"],
+        );
+        assert_eq!(code, 2);
+        let v = ok(&["session", "signer", "resign", "lab", "api.lab.test"]);
+        assert_eq!(v["data"]["resign_hosts"][0], "api.lab.test");
+        let v = ok(&[
+            "session",
+            "signer",
+            "aws-sigv4",
+            "lab",
+            "--access-key-id",
+            "AKIDEXAMPLE",
+            "--region",
+            "eu-west-1",
+            "--service",
+            "execute-api",
+        ]);
+        let sg: serde_json::Value =
+            serde_json::from_str(v["data"]["signer_json"].as_str().unwrap()).unwrap();
+        assert_eq!(sg["type"], "aws_sigv4");
+        assert_eq!(sg["region"], "eu-west-1");
+        let v = ok(&["session", "signer", "show", "lab"]);
+        assert_eq!(v["data"]["resign_hosts"][0], "api.lab.test");
+        let v = ok(&["session", "signer", "rm", "lab"]);
+        assert_eq!(v["data"]["signer_json"].as_str().unwrap_or_default(), "");
+        assert!(
+            v["data"]["resign_hosts"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
+        );
         ok(&["session", "macro", "rm", "lab", "fetch"]);
         ok(&["session", "rm", "lab"]);
         let v = ok(&["audit", "--limit", "200"]);
@@ -379,6 +430,8 @@ async fn sessions_from_the_cli() {
             "session.credential.set",
             "session.secret.set",
             "session.token.clear",
+            "session.signer.set",
+            "session.resign.set",
             "session.delete",
         ] {
             assert!(actions.contains(&a), "{a}: {actions:?}");

@@ -40,11 +40,13 @@ pub mod credential;
 pub mod extract;
 pub mod inject;
 pub mod message;
+pub mod signer;
 
 pub use cookies::{Cookie, CookieJar, CookieUrl};
 pub use credential::{Credential, TokenMeta};
 pub use extract::{Extractor, json_path, json_value};
 pub use message::Message;
+pub use signer::{SignKeys, Signer};
 
 /// Limits on a profile's definition.
 pub const MAX_RULES: usize = 100;
@@ -555,6 +557,15 @@ pub struct ProfileConfig {
     /// apart; see [`credential`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<Credential>,
+    /// Signs every request last, after the credential (its secrets are
+    /// kept apart, like the credential's; see [`signer`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer: Option<Signer>,
+    /// Proxied requests to these hosts (exact, or `*.example.com`) are
+    /// signed again by the proxy's `signer` stage, after match-and-replace
+    /// and Intercept edits (empty: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resign_hosts: Vec<String>,
 }
 
 impl Default for ProfileConfig {
@@ -566,6 +577,8 @@ impl Default for ProfileConfig {
             use_jar: true,
             next_rule_id: 0,
             credential: None,
+            signer: None,
+            resign_hosts: Vec::new(),
         }
     }
 }
@@ -592,6 +605,17 @@ impl ProfileConfig {
         }
         if let Some(c) = &self.credential {
             c.validate()?;
+        }
+        if let Some(sg) = &self.signer {
+            sg.validate()?;
+        }
+        if self.resign_hosts.len() > MAX_TRACK_HOSTS {
+            return Err(Error::invalid(format!(
+                "at most {MAX_TRACK_HOSTS} re-sign hosts"
+            )));
+        }
+        if !self.resign_hosts.is_empty() && self.signer.is_none() {
+            return Err(Error::invalid("re-signing proxied requests needs a signer"));
         }
         for (i, m) in self.macros.iter().enumerate() {
             m.validate()?;
@@ -621,14 +645,13 @@ impl ProfileConfig {
 
     /// Whether proxied traffic to `host` updates this profile's jar.
     pub fn tracks(&self, host: &str) -> bool {
-        let host = host.to_ascii_lowercase();
-        self.track_hosts.iter().any(|t| {
-            let t = t.to_ascii_lowercase();
-            match t.strip_prefix("*.") {
-                Some(base) => host == base || host.ends_with(&format!(".{base}")),
-                None => host == t,
-            }
-        })
+        host_listed(&self.track_hosts, host)
+    }
+
+    /// Whether the proxy signs requests to `host` again with this
+    /// profile's signer.
+    pub fn resigns(&self, host: &str) -> bool {
+        self.signer.is_some() && host_listed(&self.resign_hosts, host)
     }
 
     /// The most requests one main request can cause through macros: the
@@ -658,6 +681,19 @@ impl ProfileConfig {
         }
         extra
     }
+}
+
+/// Whether `host` is one of `hosts` (exact, or `*.example.com`).
+pub fn host_listed(hosts: &[String], host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let host = host.trim_end_matches('.');
+    hosts.iter().any(|t| {
+        let t = t.to_ascii_lowercase();
+        match t.strip_prefix("*.") {
+            Some(base) => host == base || host.ends_with(&format!(".{base}")),
+            None => host == t,
+        }
+    })
 }
 
 /// A variable's current value.
@@ -802,8 +838,10 @@ impl Compiled {
     }
 
     /// Build the request to send from `raw` (see the crate docs) with the
-    /// credential; `auth` is its secret or access token (`None`: no value
-    /// for it yet, which is noted).
+    /// credential and the signer; `auth` is the credential's secret or
+    /// access token (`None`: no value for it yet, which is noted), `sign`
+    /// the signer's keys (a profile with a signer and no keys is noted).
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare_auth(
         &self,
         raw: &[u8],
@@ -812,8 +850,23 @@ impl Compiled {
         state: &ProfileState,
         now_ms: i64,
         auth: Option<&str>,
+        sign: Option<&SignKeys<'_>>,
     ) -> Prepared {
-        self.prepare_inner(raw, fallback_host, https, state, now_ms, Some(auth))
+        let mut p = self.prepare_inner(raw, fallback_host, https, state, now_ms, Some(auth));
+        if let Some(sg) = &self.config.signer {
+            match sign {
+                Some(k) => {
+                    let e = sg.sign(&p.bytes, fallback_host, k);
+                    match e.note {
+                        Some(n) => p.notes.push(format!("signer ({}): {n}", sg.kind())),
+                        None => p.notes.push(format!("signed: {}", sg.describe())),
+                    }
+                    p.bytes = e.bytes;
+                }
+                None => p.notes.push(format!("signer ({}): no keys", sg.kind())),
+            }
+        }
+        p
     }
 
     fn prepare_inner(
@@ -1234,7 +1287,7 @@ mod tests {
         let mut st = ProfileState::default();
         st.set_var("t", "from-rule", "x".into(), 0);
         let req = b"GET / HTTP/1.1\r\nHost: h\r\n\r\n";
-        let p = c.prepare_auth(req, "h", true, &st, 0, Some("TOK"));
+        let p = c.prepare_auth(req, "h", true, &st, 0, Some("TOK"), None);
         assert_eq!(
             p.bytes,
             b"GET / HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer TOK\r\n\r\n"
@@ -1243,7 +1296,7 @@ mod tests {
             p.notes.last().unwrap(),
             "credential: bearer token in Authorization"
         );
-        let p = c.prepare_auth(req, "h", true, &st, 0, None);
+        let p = c.prepare_auth(req, "h", true, &st, 0, None, None);
         assert!(p.notes.last().unwrap().ends_with("no value yet"));
         // Without the credential (macro steps): the rule's value stays.
         let p = c.prepare(req, "h", true, &st, 0);
@@ -1259,6 +1312,51 @@ mod tests {
         let json = serde_json::to_value(&cfg).unwrap();
         assert_eq!(json["credential"]["type"], "oauth2");
         assert_eq!(serde_json::from_value::<ProfileConfig>(json).unwrap(), cfg);
+    }
+
+    #[test]
+    fn the_signer_signs_after_the_credential() {
+        let signer = signer::HmacSigner {
+            parts: vec!["method".into(), "headers".into()],
+            headers: vec!["authorization".into()],
+            header: "X-Sig".into(),
+            ..Default::default()
+        };
+        let mut cfg = ProfileConfig {
+            credential: Some(Credential::Bearer {
+                header: None,
+                prefix: None,
+            }),
+            signer: Some(Signer::Hmac(signer)),
+            ..Default::default()
+        };
+        cfg.validate().unwrap();
+        let c = Compiled::new(cfg.clone()).unwrap();
+        let st = ProfileState::default();
+        let req = b"GET / HTTP/1.1\r\nHost: h\r\n\r\n";
+        let keys = SignKeys {
+            secret: Some("k"),
+            ..Default::default()
+        };
+        let p = c.prepare_auth(req, "h", true, &st, 0, Some("TOK"), Some(&keys));
+        let want = hex::encode(signer::hmac_sha256(b"k", b"GET\nauthorization:Bearer TOK"));
+        assert!(
+            String::from_utf8_lossy(&p.bytes).contains(&format!("X-Sig: {want}\r\n")),
+            "{:?}",
+            String::from_utf8_lossy(&p.bytes)
+        );
+        assert!(p.notes.last().unwrap().starts_with("signed: HMAC-SHA256"));
+        let p = c.prepare_auth(req, "h", true, &st, 0, Some("TOK"), None);
+        assert_eq!(p.notes.last().unwrap(), "signer (hmac): no keys");
+        // Macro steps are not signed.
+        let p = c.prepare(req, "h", true, &st, 0);
+        assert_eq!(p.bytes, req);
+        // Re-signing hosts need a signer.
+        cfg.resign_hosts = vec!["*.api.example".into()];
+        assert!(cfg.resigns("x.api.example"));
+        assert!(!cfg.resigns("other.example"));
+        cfg.signer = None;
+        assert!(cfg.validate().is_err());
     }
 
     #[test]

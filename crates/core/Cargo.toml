@@ -36,6 +36,8 @@ oxytalon-highlight.workspace = true
 oxytalon-jsminer.workspace = true
 oxytalon-transform.workspace = true
 bytes.workspace = true
+hex.workspace = true
+rand.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -49,6 +51,8 @@ oxytalon-winsec.workspace = true
 [dev-dependencies]
 base64.workspace = true
 bytes.workspace = true
+hex.workspace = true
+rand.workspace = true
 flate2.workspace = true
 oxytalon-auth.workspace = true
 h2.workspace = true

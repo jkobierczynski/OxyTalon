@@ -53,6 +53,10 @@ pub use oxytalon_session::credential::{
     ClientAuth, Credential as SessionCredential, Grant, KeyLocation, OAuth2, Param as TokenParam,
     TokenMeta as SessionTokenMeta, TokenRecording as SessionTokenRecording,
 };
+pub use oxytalon_session::signer::{
+    HmacAlg, HmacSigner, KeyEncoding, SigEncoding, SigV4, Signer as SessionSigner, TimeFormat,
+};
+use oxytalon_session::signer::{SECRET_AWS_SESSION_TOKEN, SignKeys, Signer};
 use oxytalon_session::{Compiled, Macro, ProfileConfig, ProfileState, Rule, RuleKind, Step};
 pub use oxytalon_session::{
     Cookie, CookieJar, Location, Macro as SessionMacro, ProfileConfig as SessionConfig,
@@ -137,6 +141,12 @@ pub enum SessionChange {
     /// Forget the tokens a token endpoint issued (the next send gets new
     /// ones).
     ClearToken,
+    /// Set or remove the request signer (people only). Removing it also
+    /// stops proxy re-signing.
+    SetSigner(Option<Signer>),
+    /// Proxied requests to these hosts are signed again by the proxy
+    /// (people only; empty: none).
+    SetResignHosts(Vec<String>),
 }
 
 impl SessionChange {
@@ -157,6 +167,8 @@ impl SessionChange {
             SessionChange::SetCredential(_) => "session.credential.set",
             SessionChange::SetSecret { .. } => "session.secret.set",
             SessionChange::ClearToken => "session.token.clear",
+            SessionChange::SetSigner(_) => "session.signer.set",
+            SessionChange::SetResignHosts(_) => "session.resign.set",
         }
     }
 
@@ -165,7 +177,10 @@ impl SessionChange {
     pub fn person_only(&self) -> bool {
         matches!(
             self,
-            SessionChange::SetCredential(_) | SessionChange::SetSecret { .. }
+            SessionChange::SetCredential(_)
+                | SessionChange::SetSecret { .. }
+                | SessionChange::SetSigner(_)
+                | SessionChange::SetResignHosts(_)
         )
     }
 
@@ -227,6 +242,19 @@ impl SessionChange {
             SessionChange::ClearToken => {
                 format!("session {profile:?}: forget the issued tokens")
             }
+            SessionChange::SetSigner(Some(sg)) => {
+                format!("session {profile:?}: sign with {}", sg.describe())
+            }
+            SessionChange::SetSigner(None) => {
+                format!("session {profile:?}: remove the signer")
+            }
+            SessionChange::SetResignHosts(h) if h.is_empty() => {
+                format!("session {profile:?}: stop re-signing proxied requests")
+            }
+            SessionChange::SetResignHosts(h) => format!(
+                "session {profile:?}: re-sign proxied requests to {}",
+                h.join(", ")
+            ),
         }
     }
 }
@@ -292,6 +320,9 @@ pub(crate) struct Sessions {
     live: HashMap<i64, Arc<Live>>,
     /// Profiles with tracked hosts: id and definition.
     tracked: Vec<(i64, ProfileConfig)>,
+    /// Profiles whose signer the proxy applies again: id, name and
+    /// definition.
+    resign: Vec<(i64, String, ProfileConfig)>,
 }
 
 /// A profile in use by one send or job.
@@ -398,7 +429,14 @@ impl Engine {
             .filter_map(|p| parse_config(p).ok().map(|c| (p.id, c)))
             .filter(|(_, c)| !c.track_hosts.is_empty())
             .collect();
-        self.sessions().tracked = tracked;
+        let resign = profiles
+            .iter()
+            .filter_map(|p| parse_config(p).ok().map(|c| (p.id, p.name.clone(), c)))
+            .filter(|(_, _, c)| c.signer.is_some() && !c.resign_hosts.is_empty())
+            .collect();
+        let mut s = self.sessions();
+        s.tracked = tracked;
+        s.resign = resign;
         Ok(())
     }
 
@@ -508,12 +546,16 @@ impl Engine {
                 let mut s = self.sessions();
                 s.live.remove(&p.id);
                 s.tracked.retain(|(id, _)| *id != p.id);
+                s.resign.retain(|(id, _, _)| *id != p.id);
             }
             self.session_changed(actor, &p.name);
             return self.view_of(p);
         }
         if change.person_only() {
-            crate::agent::human_only(actor, "set a session profile's credential or secrets")?;
+            crate::agent::human_only(
+                actor,
+                "set a session profile's credential, signer or secrets",
+            )?;
         }
         if let SessionChange::SetSecret { name, value } = &change {
             credential::validate_secret_name(name)?;
@@ -680,20 +722,24 @@ impl Engine {
                 serde_json::json!({ "variable": name, "set": value.is_some(), "len": value.map(|v| v.len()) })
             }
             SessionChange::SetTracking(hosts) => {
-                let hosts: Vec<String> = hosts
-                    .into_iter()
-                    .map(|h| h.trim().to_ascii_lowercase())
-                    .filter(|h| !h.is_empty())
-                    .collect();
-                for h in &hosts {
-                    let bare = h.strip_prefix("*.").unwrap_or(h);
-                    if bare.is_empty() || bare.contains(['/', ' ', '*', ':']) {
-                        return Err(Error::invalid(format!(
-                            "invalid host {h:?}: use a host name or *.domain"
-                        )));
-                    }
-                }
+                let hosts = normalize_hosts(hosts)?;
                 config.track_hosts = hosts.clone();
+                serde_json::json!({ "hosts": hosts })
+            }
+            SessionChange::SetSigner(sg) => {
+                if let Some(sg) = &sg {
+                    sg.validate()?;
+                }
+                if sg.is_none() {
+                    config.resign_hosts.clear();
+                }
+                config.signer = sg.clone();
+                // The signer holds no secret, so it is audited whole.
+                serde_json::json!({ "signer": sg })
+            }
+            SessionChange::SetResignHosts(hosts) => {
+                let hosts = normalize_hosts(hosts)?;
+                config.resign_hosts = hosts.clone();
                 serde_json::json!({ "hosts": hosts })
             }
             SessionChange::UseJar(on) => {
@@ -741,6 +787,10 @@ impl Engine {
             s.tracked.retain(|(id, _)| *id != p.id);
             if !config.track_hosts.is_empty() {
                 s.tracked.push((p.id, config.clone()));
+            }
+            s.resign.retain(|(id, _, _)| *id != p.id);
+            if config.signer.is_some() && !config.resign_hosts.is_empty() {
+                s.resign.push((p.id, p.name.clone(), config.clone()));
             }
         }
         self.session_changed(actor, &p.name);
@@ -817,7 +867,8 @@ impl Engine {
     }
 
     /// Prepare `raw` for `target` with the profile and this send's values;
-    /// with `auth` (`Some`), the credential too.
+    /// with `auth` (`Some`: a main request, not a macro step), the
+    /// credential (its value, if any) and the signer too.
     fn session_prepare(
         &self,
         run: &Run<'_>,
@@ -834,15 +885,68 @@ impl Engine {
         };
         let https = target.scheme == Scheme::Https;
         match auth {
-            Some(a) => run
-                .u
-                .compiled
-                .prepare_auth(raw, &target.host, https, &view, now_ms(), a),
+            Some(a) => {
+                let now = now_ms();
+                let keys = self.signer_keys(run.u.live.id, run.u.compiled.config.signer.as_ref());
+                let k = keys.as_ref().map(|k| k.keys(now));
+                run.u
+                    .compiled
+                    .prepare_auth(raw, &target.host, https, &view, now, a, k.as_ref())
+            }
             None => run
                 .u
                 .compiled
                 .prepare(raw, &target.host, https, &view, now_ms()),
         }
+    }
+
+    /// The signer's secrets as they stand (`None`: the profile has no
+    /// signer), with a fresh nonce.
+    fn signer_keys(&self, id: i64, signer: Option<&Signer>) -> Option<OwnedKeys> {
+        let signer = signer?;
+        let store = self.store();
+        let secret = store.profile_secret(id, signer.key_secret()).ok().flatten();
+        let session_token = match signer {
+            Signer::AwsSigv4(_) => store
+                .profile_secret(id, SECRET_AWS_SESSION_TOKEN)
+                .ok()
+                .flatten(),
+            Signer::Hmac(_) => None,
+        };
+        Some(OwnedKeys {
+            secret,
+            session_token,
+            nonce: new_nonce(),
+        })
+    }
+
+    /// Sign a proxied request again with the first profile whose re-sign
+    /// hosts name `host` (the proxy's `signer` stage): the profile's name,
+    /// the result and the signer's description. `None`: no profile
+    /// re-signs it.
+    pub(crate) fn resign_proxied(
+        &self,
+        raw: &[u8],
+        host: &str,
+    ) -> Option<(String, oxytalon_session::inject::Edited, String)> {
+        let (id, name, signer) = {
+            let s = self.sessions();
+            let (id, name, c) = s.resign.iter().find(|(_, _, c)| c.resigns(host))?;
+            (*id, name.clone(), c.signer.clone()?)
+        };
+        let keys = self.signer_keys(id, Some(&signer))?;
+        let e = signer.sign(raw, host, &keys.keys(now_ms()));
+        Some((name, e, signer.describe()))
+    }
+
+    /// Whether a proxied request to `host` is re-signed (`Some`), and
+    /// whether its body is needed for that.
+    pub(crate) fn resign_interest(&self, host: &str) -> Option<bool> {
+        let s = self.sessions();
+        s.resign
+            .iter()
+            .find(|(_, _, c)| c.resigns(host))
+            .and_then(|(_, _, c)| c.signer.as_ref().map(Signer::needs_body))
     }
 
     /// Drop the tokens a token endpoint issued for a profile.
@@ -1343,7 +1447,12 @@ impl Engine {
                 self.run_macro_steps(run, i, &why, opts).await?;
             }
             let auth = self.session_auth(run, opts, None).await?;
-            self.session_prepare(run, raw, target, auth.as_ref().map(|a| a.as_deref()))
+            self.session_prepare(
+                run,
+                raw,
+                target,
+                Some(auth.as_ref().and_then(|a| a.as_deref())),
+            )
         };
         let mut sent =
             oxytalon_replay::send(self.connector(), target, &prepared.bytes, opts).await?;
@@ -1531,7 +1640,12 @@ impl Engine {
         };
         let mut out = Vec::new();
         for r in requests {
-            let p = self.session_prepare(&run, r, target, auth.as_ref().map(|a| a.as_deref()));
+            let p = self.session_prepare(
+                &run,
+                r,
+                target,
+                Some(auth.as_ref().and_then(|a| a.as_deref())),
+            );
             if out.is_empty() {
                 run.notes.extend(p.notes);
             }
@@ -1556,10 +1670,13 @@ impl Engine {
         https: bool,
     ) -> oxytalon_session::Prepared {
         let view = u.live.lock().clone();
-        let p = if u.compiled.config.credential.is_some() {
+        let p = if u.compiled.config.credential.is_some() || u.compiled.config.signer.is_some() {
             let auth = self.current_auth(u);
+            let now = now_ms();
+            let keys = self.signer_keys(u.live.id, u.compiled.config.signer.as_ref());
+            let k = keys.as_ref().map(|k| k.keys(now));
             u.compiled
-                .prepare_auth(raw, host, https, &view, now_ms(), auth.as_deref())
+                .prepare_auth(raw, host, https, &view, now, auth.as_deref(), k.as_ref())
         } else {
             u.compiled.prepare(raw, host, https, &view, now_ms())
         };
@@ -1701,6 +1818,50 @@ pub(crate) fn describe_use(
         "rules": config.rules.iter().map(Rule::describe).collect::<Vec<_>>(),
         "macros": macros,
         "credential": config.credential.as_ref().map(Credential::describe),
+        "signer": config.signer.as_ref().map(Signer::describe),
     });
     (json, requests)
+}
+
+/// A signer's secrets and nonce, owned (see [`SignKeys`]).
+struct OwnedKeys {
+    secret: Option<String>,
+    session_token: Option<String>,
+    nonce: String,
+}
+
+impl OwnedKeys {
+    fn keys(&self, now_ms: i64) -> SignKeys<'_> {
+        SignKeys {
+            secret: self.secret.as_deref(),
+            session_token: self.session_token.as_deref(),
+            now_ms,
+            nonce: &self.nonce,
+        }
+    }
+}
+
+/// 16 random bytes, hex.
+fn new_nonce() -> String {
+    let b: [u8; 16] = rand::random();
+    hex::encode(b)
+}
+
+/// Host names for tracking and re-signing: trimmed, lower-cased, `host` or
+/// `*.domain`.
+fn normalize_hosts(hosts: Vec<String>) -> Result<Vec<String>, Error> {
+    let hosts: Vec<String> = hosts
+        .into_iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
+    for h in &hosts {
+        let bare = h.strip_prefix("*.").unwrap_or(h);
+        if bare.is_empty() || bare.contains(['/', ' ', '*', ':']) {
+            return Err(Error::invalid(format!(
+                "invalid host {h:?}: use a host name or *.domain"
+            )));
+        }
+    }
+    Ok(hosts)
 }
