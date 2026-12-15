@@ -2664,3 +2664,95 @@ fn api_workbench_through_the_client_layer() {
     let (kind, _) = reply(&mut h, "delete").unwrap();
     assert_eq!(kind, ApiKind::Delete);
 }
+
+/// E3: the Sessions view's credential, signer and secret editors go through
+/// the client layer as ordinary profile changes; secrets come back by name
+/// only, and a token can be fetched only for an OAuth 2 credential.
+#[test]
+fn session_credentials_through_the_client_layer() {
+    use pb::update_session_profile_request::Change;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let saved = |h: &mut Harness, what: &str| {
+        h.wait(what, |_, m| match m {
+            Msg::Reply(Reply::SessionSaved(p)) => Some(Ok((**p).clone())),
+            Msg::Error { op, err } => Some(Err(format!("{op}: {}", err.message))),
+            _ => None,
+        })
+    };
+
+    h.backend.create_session("api".into());
+    saved(&mut h, "create").unwrap();
+
+    let bearer = r#"{"type":"bearer"}"#.to_string();
+    h.backend.update_session(
+        "api".into(),
+        Change::SetCredential(pb::SetSessionCredential { json: bearer }),
+    );
+    let p = saved(&mut h, "credential").unwrap();
+    assert!(
+        p.credential_json.contains("bearer"),
+        "{}",
+        p.credential_json
+    );
+
+    h.backend.update_session(
+        "api".into(),
+        Change::SetSecret(pb::SetSessionSecret {
+            name: "token".into(),
+            value: Some("s3cr3t-value".into()),
+        }),
+    );
+    let p = saved(&mut h, "secret").unwrap();
+    assert_eq!(p.secrets, vec!["token".to_string()]);
+    assert!(!format!("{p:?}").contains("s3cr3t-value"), "secret leaked");
+
+    let hmac = r#"{"type":"hmac","algorithm":"sha256","header":"X-Signature"}"#.to_string();
+    h.backend.update_session(
+        "api".into(),
+        Change::SetSigner(pb::SetSessionSigner { json: hmac }),
+    );
+    let p = saved(&mut h, "signer").unwrap();
+    assert!(p.signer_json.contains("hmac"), "{}", p.signer_json);
+
+    h.backend.update_session(
+        "api".into(),
+        Change::SetResignHosts(pb::SessionHosts {
+            hosts: vec!["api.example.test".into()],
+        }),
+    );
+    let p = saved(&mut h, "resign hosts").unwrap();
+    assert_eq!(p.resign_hosts, vec!["api.example.test".to_string()]);
+
+    // A bearer credential has no token endpoint to ask.
+    h.backend.fetch_session_token("api".into());
+    let err = saved(&mut h, "fetch token error").unwrap_err();
+    assert!(err.starts_with("FetchSessionToken"), "{err}");
+
+    // Removing the signer clears the re-sign hosts.
+    h.backend.update_session(
+        "api".into(),
+        Change::SetSigner(pb::SetSessionSigner {
+            json: String::new(),
+        }),
+    );
+    let p = saved(&mut h, "signer removed").unwrap();
+    assert!(p.signer_json.is_empty() && p.resign_hosts.is_empty());
+}

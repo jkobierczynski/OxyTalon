@@ -3658,6 +3658,17 @@ impl Backend {
         });
     }
 
+    /// Fetch an OAuth 2 token for the profile now (people only): the reply
+    /// is the profile with its token details, or the token endpoint's error.
+    pub fn fetch_session_token(&self, profile: String) {
+        self.call("FetchSessionToken", move |mut c| async move {
+            let r = c
+                .fetch_session_token(pb::GetSessionProfileRequest { profile })
+                .await?;
+            Ok(Reply::SessionSaved(Box::new(r.into_inner())))
+        });
+    }
+
     pub fn run_session_macro(&self, profile: String, name: String) {
         self.call("RunSessionMacro", move |mut c| async move {
             let r = c

@@ -1,5 +1,6 @@
 //! The Sessions view: session profiles (cookie jar, variables, extraction
-//! and injection rules, macros) for Replay and the Fuzzer. Macro steps are
+//! and injection rules, macros, and from `session_auth` the credential,
+//! request signer and secrets) for Replay and the Fuzzer. Macro steps are
 //! taken from flows (the History selection) or replay sessions; "Test
 //! macro" runs one and shows what it extracted. Every action is one call on
 //! the backend; the daemon checks and applies it.
@@ -47,7 +48,9 @@ pub struct SessionsUi {
     /// The last "Test macro" run, for the profile it ran on.
     test: Option<(String, pb::RunSessionMacroReply)>,
     testing: Option<String>,
-    stale: bool,
+    pub(super) stale: bool,
+    /// Credential, signer and secret editors.
+    pub(super) auth: super::session_auth::AuthUi,
 }
 
 impl Default for SessionsUi {
@@ -73,6 +76,7 @@ impl Default for SessionsUi {
             test: None,
             testing: None,
             stale: true,
+            auth: Default::default(),
         }
     }
 }
@@ -181,6 +185,7 @@ impl App {
                 }
             }
             Reply::SessionSaved(p) => {
+                self.session_auth_saved(&p);
                 let name = p.name.clone();
                 match self.profiles.list.iter_mut().find(|x| x.id == p.id) {
                     Some(x) => *x = *p,
@@ -226,7 +231,7 @@ impl App {
         }
     }
 
-    fn update_selected(&mut self, change: Change) {
+    pub(super) fn update_selected(&mut self, change: Change) {
         if let Some(name) = self.profiles.selected.clone() {
             self.backend.update_session(name, change);
         }
@@ -339,6 +344,12 @@ impl App {
                 self.backend.delete_session(p.name.clone());
             }
         });
+        ui.separator();
+        self.session_credential(ui, &p);
+        ui.separator();
+        self.session_signer(ui, &p);
+        ui.separator();
+        self.session_secrets(ui, &p);
         ui.separator();
         self.session_rules(ui, &p);
         ui.separator();

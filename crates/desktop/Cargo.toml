@@ -38,6 +38,7 @@ oxytalon-core.workspace = true
 oxytalon-ext.workspace = true
 oxytalon-http.workspace = true
 oxytalon-proxy.workspace = true
+oxytalon-session.workspace = true
 tempfile.workspace = true
 
 [lints]

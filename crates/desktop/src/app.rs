@@ -48,6 +48,7 @@ mod render_view;
 mod replay_options;
 mod scope;
 mod sequencer;
+mod session_auth;
 mod sessions;
 mod sitemap;
 mod smuggler;
@@ -1380,6 +1381,7 @@ impl App {
         self.agent_error(op);
         self.scope_error(op, &err);
         self.sessions_error(op);
+        self.session_auth_error(op, &err.message);
         if self.crawl_error(op, &err) {
             return;
         }
