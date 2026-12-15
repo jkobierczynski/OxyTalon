@@ -31,6 +31,14 @@ pub struct Config {
     /// Text size as a whole-UI zoom percentage (0 or unset means 100%).
     #[serde(default)]
     pub font_scale_pct: u16,
+    /// How heavily text is drawn (`crate::theme::TextWeight::as_str`; empty
+    /// means the default).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text_weight: String,
+    /// Syntax colours in the message editors (`crate::syntax::Scheme::as_str`;
+    /// empty means matching the theme).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub syntax: String,
     /// Ctrl+wheel zoom per pane, in percent, by zone key (`crate::panes`);
     /// panes at 100% are left out.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]

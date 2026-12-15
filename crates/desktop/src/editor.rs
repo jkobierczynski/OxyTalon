@@ -58,6 +58,44 @@ fn display_runs(text: &str, section_signs: bool) -> Vec<(Run, String)> {
     }
     runs
 }
+/// Cut a plain run that starts at byte `at` of the text into pieces by the
+/// syntax spans (byte ranges of the text, in order); `next` is the first span
+/// that may still reach this run or a later one.
+fn split_run<'a>(
+    run: &'a str,
+    at: usize,
+    spans: &[(std::ops::Range<usize>, crate::syntax::Tok)],
+    next: &mut usize,
+) -> Vec<(&'a str, Option<crate::syntax::Tok>)> {
+    let end = at + run.len();
+    let mut out = Vec::new();
+    let mut pos = at;
+    while *next < spans.len() && spans[*next].0.end <= at {
+        *next += 1;
+    }
+    let mut k = *next;
+    while k < spans.len() && spans[k].0.start < end {
+        let (r, t) = (&spans[k].0, spans[k].1);
+        let (a, b) = (r.start.max(pos), r.end.min(end));
+        if a > pos {
+            out.push((&run[pos - at..a - at], None));
+        }
+        if b > a {
+            out.push((&run[a - at..b - at], Some(t)));
+            pos = b;
+        }
+        if r.end > end {
+            break;
+        }
+        k += 1;
+    }
+    *next = k;
+    if pos < end {
+        out.push((&run[pos - at..], None));
+    }
+    out
+}
+
 const HEX_LINE_H_PT: f32 = 18.0;
 
 /// The row height at the zoom of the pane being drawn.
@@ -672,7 +710,9 @@ impl ByteEditor {
         }
         let wrap = self.wrap;
         let section_signs = self.section_signs;
-        // Colour the byte markers; everything else is plain monospace.
+        // Colour the byte markers, and the message's syntax (start line,
+        // headers, HTML, scripts, JSON, CSS) in the scheme in use.
+        let palette = crate::syntax::palette(ui);
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
             let mut job = LayoutJob::default();
             if wrap {
@@ -689,8 +729,33 @@ impl ByteEditor {
                 // The second byte of a `§`: nearly no width, not visible.
                 TextFormat::simple(FontId::monospace(1.0), Color32::TRANSPARENT),
             ];
-            for (kind, run) in display_runs(buf.as_str(), section_signs) {
-                job.append(&run, 0.0, formats[kind as usize].clone());
+            let text = buf.as_str();
+            let spans = palette
+                .map(|_| crate::syntax::spans(text))
+                .unwrap_or_default();
+            let mut next = 0;
+            // Where the current run starts in `text`.
+            let mut at = 0;
+            for (kind, run) in display_runs(text, section_signs) {
+                let src_len = if kind == Run::Sign {
+                    // `§` (2 bytes) stands for one Braille character (3).
+                    3 * run.chars().count()
+                } else {
+                    run.len()
+                };
+                match (kind, palette) {
+                    (Run::Plain, Some(p)) => {
+                        for (piece, tok) in split_run(&run, at, &spans, &mut next) {
+                            let mut f = formats[0].clone();
+                            if let Some(t) = tok {
+                                f.color = p.color(t);
+                            }
+                            job.append(piece, 0.0, f);
+                        }
+                    }
+                    _ => job.append(&run, 0.0, formats[kind as usize].clone()),
+                }
+                at += src_len;
             }
             ui.fonts_mut(|f| f.layout_job(job))
         };
@@ -1202,6 +1267,29 @@ pub fn hex_string(b: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runs_are_cut_by_syntax_spans() {
+        use super::split_run;
+        use crate::syntax::Tok;
+        let spans = vec![(2..5, Tok::Keyword), (7..12, Tok::String)];
+        let mut next = 0;
+        // Run "ab" at 0, run "cdefghij" at 2 (spans cross into "klm").
+        assert_eq!(split_run("ab", 0, &spans, &mut next), vec![("ab", None)]);
+        assert_eq!(
+            split_run("cdefghij", 2, &spans, &mut next),
+            vec![
+                ("cde", Some(Tok::Keyword)),
+                ("fg", None),
+                ("hij", Some(Tok::String))
+            ]
+        );
+        assert_eq!(
+            split_run("klm", 10, &spans, &mut next),
+            vec![("kl", Some(Tok::String)), ("m", None)]
+        );
+        assert_eq!(split_run("z", 13, &spans, &mut next), vec![("z", None)]);
+    }
+
     #[test]
     fn hex_keys_move_by_byte_row_screen_and_to_the_ends() {
         use super::hex_move;
