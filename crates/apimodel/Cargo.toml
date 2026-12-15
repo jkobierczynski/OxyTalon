@@ -1,0 +1,17 @@
+[package]
+name = "oxytalon-apimodel"
+description = "OxyTalon API model: operations, schemas and security rules of an API, a path router, a schema validator and example values (no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxytalon-model.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

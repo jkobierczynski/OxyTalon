@@ -3622,6 +3622,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-apimodel"
+version = "0.5.1"
+dependencies = [
+ "oxytalon-model",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oxytalon-auth"
 version = "0.5.1"
 dependencies = [
