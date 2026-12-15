@@ -554,99 +554,131 @@ pub(crate) struct ActiveProbe {
     pub buffer: Mutex<Vec<NewFlow>>,
 }
 
+/// Attempts a probe makes: the send, plus one retry when a fresh connection is
+/// dropped before the target answers.
+const PROBE_ATTEMPTS: u32 = 2;
+
+/// A connection that dropped before the target answered, worth one retry on a
+/// fresh connection: an overloaded or fragile server (the kind a scan hits)
+/// resets connections at random, which would otherwise silently lose the probe
+/// and the finding it might prove. Deterministic failures (TLS, a malformed
+/// request) and timeouts are not retried.
+fn transient_drop(msg: &str) -> bool {
+    ["[closed]", "[reset]", "[aborted]", "[io]"]
+        .iter()
+        .any(|t| msg.contains(t))
+}
+
 impl av::Probe for ActiveProbe {
     fn send<'a>(
         &'a self,
         raw: &'a [u8],
     ) -> av::BoxFuture<'a, Result<av::Response, av::ProbeError>> {
         Box::pin(async move {
-            if self.shared.is_stopped() {
-                return Err(av::ProbeError::Failed("the scan was stopped".into()));
-            }
-            if self.shared.sent.fetch_add(1, Ordering::SeqCst) >= self.shared.max_requests {
-                self.shared.stopped.store(true, Ordering::SeqCst);
-                return Err(av::ProbeError::Failed(
-                    "the request budget was reached".into(),
-                ));
-            }
-            {
-                let mut hc = self
-                    .shared
-                    .host_counts
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                let c = hc.entry(self.host.clone()).or_insert(0);
-                if *c >= self.shared.per_host {
+            let mut last_msg = String::new();
+            for attempt in 0..PROBE_ATTEMPTS {
+                if self.shared.is_stopped() {
+                    return Err(av::ProbeError::Failed("the scan was stopped".into()));
+                }
+                if self.shared.sent.fetch_add(1, Ordering::SeqCst) >= self.shared.max_requests {
+                    self.shared.stopped.store(true, Ordering::SeqCst);
                     return Err(av::ProbeError::Failed(
-                        "the per-host request cap was reached".into(),
+                        "the request budget was reached".into(),
                     ));
                 }
-                *c += 1;
-            }
-            let delay = {
-                let mut l = self.shared.limiter.lock().await;
-                l.acquire(Instant::now())
-            };
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
-            }
-            let (sent, links) = match &self.shared.session {
-                Some(u) => self
-                    .shared
-                    .engine
-                    .session_send(
-                        u,
-                        &self.shared.opts.origin,
+                {
+                    let mut hc = self
+                        .shared
+                        .host_counts
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    let c = hc.entry(self.host.clone()).or_insert(0);
+                    if *c >= self.shared.per_host {
+                        return Err(av::ProbeError::Failed(
+                            "the per-host request cap was reached".into(),
+                        ));
+                    }
+                    *c += 1;
+                }
+                let delay = {
+                    let mut l = self.shared.limiter.lock().await;
+                    l.acquire(Instant::now())
+                };
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                let sent = match &self.shared.session {
+                    Some(u) => self
+                        .shared
+                        .engine
+                        .session_send(
+                            u,
+                            &self.shared.opts.origin,
+                            &self.target,
+                            raw,
+                            &self.shared.opts,
+                            true,
+                        )
+                        .await
+                        .map(|s| (s.sent, s.links)),
+                    None => oxytalon_replay::send(
+                        self.shared.engine.connector(),
                         &self.target,
                         raw,
                         &self.shared.opts,
-                        true,
                     )
                     .await
-                    .map(|s| (s.sent, s.links))
-                    .map_err(|e| {
+                    .map(|s| (s, Vec::new())),
+                };
+                // A request that would not even send (malformed head with
+                // update_content_length): deterministic, so never retried.
+                let (sent, links) = match sent {
+                    Ok(v) => v,
+                    Err(e) => {
                         self.shared.note_failure(&e.message);
-                        av::ProbeError::Failed(e.message)
-                    })?,
-                None => oxytalon_replay::send(
-                    self.shared.engine.connector(),
-                    &self.target,
-                    raw,
-                    &self.shared.opts,
-                )
-                .await
-                .map(|s| (s, Vec::new()))
-                .map_err(|e| {
-                    self.shared.note_failure(&e.message);
-                    av::ProbeError::Failed(e.message)
-                })?,
-            };
-            if !links.is_empty() {
-                // Macro flows are already recorded; associate them (not tied
-                // to a single probe flow, which is buffered until a finding).
-                let _ = self.shared.engine.link_session(&links, None);
+                        return Err(av::ProbeError::Failed(e.message));
+                    }
+                };
+                if !links.is_empty() {
+                    // Macro flows are already recorded; associate them (not tied
+                    // to a single probe flow, which is buffered until a finding).
+                    let _ = self.shared.engine.link_session(&links, None);
+                }
+                if let Some(r) = &sent.refusal {
+                    self.shared.refused.fetch_add(1, Ordering::SeqCst);
+                    return Err(av::ProbeError::OutOfScope(r.message.clone()));
+                }
+                if sent.flow.response.is_none() {
+                    let msg = sent
+                        .flow
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "no response".into());
+                    // A fresh connection dropped before responding: try once more
+                    // so a flaky target does not cost the probe its finding.
+                    if attempt + 1 < PROBE_ATTEMPTS
+                        && transient_drop(&msg)
+                        && !self.shared.is_stopped()
+                    {
+                        last_msg = msg;
+                        continue;
+                    }
+                    self.shared.note_failure(&msg);
+                    return Err(av::ProbeError::Failed(msg));
+                }
+                let mut resp = response_from_flow(&sent.flow, &self.shared.engine.decode_limits());
+                let idx = {
+                    let mut buf = self.buffer.lock().unwrap_or_else(|p| p.into_inner());
+                    buf.push(sent.flow);
+                    buf.len() - 1
+                };
+                resp.flow_id = Some(idx as i64);
+                return Ok(resp);
             }
-            if let Some(r) = &sent.refusal {
-                self.shared.refused.fetch_add(1, Ordering::SeqCst);
-                return Err(av::ProbeError::OutOfScope(r.message.clone()));
-            }
-            if sent.flow.response.is_none() {
-                let msg = sent
-                    .flow
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "no response".into());
-                self.shared.note_failure(&msg);
-                return Err(av::ProbeError::Failed(msg));
-            }
-            let mut resp = response_from_flow(&sent.flow, &self.shared.engine.decode_limits());
-            let idx = {
-                let mut buf = self.buffer.lock().unwrap_or_else(|p| p.into_inner());
-                buf.push(sent.flow);
-                buf.len() - 1
-            };
-            resp.flow_id = Some(idx as i64);
-            Ok(resp)
+            // Unreachable: the last attempt always returns above; kept so the
+            // loop type-checks.
+            self.shared.note_failure(&last_msg);
+            Err(av::ProbeError::Failed(last_msg))
         })
     }
 

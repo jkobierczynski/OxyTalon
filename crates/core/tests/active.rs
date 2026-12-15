@@ -343,6 +343,118 @@ async fn scan(engine: &Arc<Engine>, s: ActiveSpec) -> JobRecord {
     wait_done(engine, job.id).await
 }
 
+/// The active path-traversal rule's payloads really reach the target: a scan
+/// emits an `/etc/passwd` read (the merged shallow-depth payloads are wired
+/// into the active-scan path, not only unit-tested on the rule).
+#[tokio::test]
+async fn path_traversal_emits_the_etc_passwd_payload() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let mut s = spec(port, "/safe/file?name=readme.txt");
+    // Only the path-traversal rule, so the emitted requests are its payloads.
+    s.policy = Policy {
+        enabled: false,
+        ..Policy::default()
+    };
+    s.policy.rules.insert(
+        "active/path-traversal".into(),
+        RuleSetting {
+            enabled: Some(true),
+            ..Default::default()
+        },
+    );
+    let done = scan(&engine, s).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let targets = seen.lock().unwrap().clone();
+    assert!(
+        targets.iter().any(|t| param(t, "name") == "/etc/passwd"),
+        "no absolute /etc/passwd payload among the emitted requests: {targets:#?}"
+    );
+}
+
+/// A fresh connection the target drops before answering (an overloaded VM
+/// resetting at random) is retried once, so the probe — and the finding it
+/// proves — is not silently lost. Without the retry, the lab's dozens of
+/// `closed` failures swallowed confirmed findings.
+#[tokio::test]
+async fn a_dropped_probe_is_retried_on_a_fresh_connection() {
+    // An origin that drops the first connection of every traversal probe (any
+    // `name` that climbs to a file: reads the request, then closes without a
+    // response) and serves it on the retry. The baseline (`readme.txt`) is
+    // always answered, so only the per-probe retry can reach the finding.
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let dropped: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
+    let any_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let d = dropped.clone();
+    let ad = any_dropped.clone();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            let d = d.clone();
+            let ad = ad.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let line = String::from_utf8_lossy(buf.split(|b| *b == b'\r').next().unwrap())
+                    .into_owned();
+                let target = line.split(' ').nth(1).unwrap_or("/").to_string();
+                let name = param(&target, "name");
+                // A traversal attempt (not the plain baseline) gets dropped the
+                // first time this exact target is seen.
+                let traversal = name.contains("..") || name.starts_with('/');
+                if traversal && d.lock().unwrap().insert(target.clone()) {
+                    ad.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+                let (status, ct, body) = app(&target);
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = c.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let dropped = any_dropped;
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let mut s = spec(port, "/vuln/file?name=readme.txt");
+    s.policy = Policy {
+        enabled: false,
+        ..Policy::default()
+    };
+    s.policy.rules.insert(
+        "active/path-traversal".into(),
+        RuleSetting {
+            enabled: Some(true),
+            ..Default::default()
+        },
+    );
+    let done = scan(&engine, s).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    assert!(
+        dropped.load(std::sync::atomic::Ordering::SeqCst),
+        "the origin never saw an /etc/passwd probe to drop"
+    );
+    let finds = active_findings(&engine);
+    assert!(
+        finds.iter().any(|f| f.check_id == "active/path-traversal"),
+        "the finding was lost although the dropped probe was retried: {finds:?}"
+    );
+}
+
 #[tokio::test]
 async fn finds_each_vulnerability_and_nothing_on_the_safe_twin() {
     let (port, _seen) = origin().await;
