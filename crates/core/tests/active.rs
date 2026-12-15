@@ -576,7 +576,9 @@ async fn only_probes_backing_a_finding_are_recorded_unless_asked() {
     let (port, _seen) = origin().await;
     let dir = tempfile::tempdir().unwrap();
     let engine = engine(dir.path(), port);
-    let flows = |e: &Engine| e.query_flows("", 0, None, false).unwrap().flows.len();
+    // A high limit so the count is not capped at the default page size: the
+    // scan records more than 50 probe flows with record_all.
+    let flows = |e: &Engine| e.query_flows("", 1000, None, false).unwrap().flows.len();
 
     let done = scan(&engine, spec(port, "/safe/search?q=x")).await;
     assert!(done.sent > 0);
@@ -587,8 +589,10 @@ async fn only_probes_backing_a_finding_are_recorded_unless_asked() {
     let done = scan(&engine, s).await;
     let summary = done.summary.unwrap();
     let sent = summary["requests_sent"].as_u64().unwrap();
-    // Every probe is recorded (the baseline is not a probe).
-    assert_eq!(flows(&engine) as u64 + 1, sent, "{summary}");
+    let retried = summary["retried"].as_u64().unwrap();
+    // Every probe is recorded (the baseline is not a probe); a retried probe
+    // sends a second request but still backs a single flow.
+    assert_eq!(flows(&engine) as u64 + 1 + retried, sent, "{summary}");
 }
 
 #[tokio::test]
@@ -975,5 +979,181 @@ async fn forms_on_a_page_are_scanned_as_extra_targets() {
             .iter()
             .any(|f| f.check_id == "active/command-injection"),
         "the form-body parameter should be actively scanned: {finds:?}"
+    );
+}
+
+/// A single-rule spec at the default (medium) strength.
+fn one_rule_spec(port: u16, target: &str, rule: &str) -> ActiveSpec {
+    let mut s = spec(port, target);
+    s.policy = Policy {
+        enabled: false,
+        ..Policy::default()
+    };
+    s.policy.rules.insert(
+        rule.into(),
+        RuleSetting {
+            enabled: Some(true),
+            ..Default::default()
+        },
+    );
+    s
+}
+
+/// An origin behind a filter that FINs any request whose value carries a
+/// blocked token (`drop`), reads the request otherwise and answers `reply`
+/// with the decoded `name`/`host` value. Returns the port.
+async fn filtered_origin(
+    drop: impl Fn(&str) -> bool + Send + Sync + 'static,
+    reply: impl Fn(&str) -> (u16, &'static str, String) + Send + Sync + 'static,
+) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let drop = Arc::new(drop);
+    let reply = Arc::new(reply);
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            let drop = drop.clone();
+            let reply = reply.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (head_end, len) = loop {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..i]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        break (i + 4, len);
+                    }
+                };
+                while buf.len() < head_end + len {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let line = String::from_utf8_lossy(buf.split(|b| *b == b'\r').next().unwrap())
+                    .into_owned();
+                let target = line.split(' ').nth(1).unwrap_or("/").to_string();
+                let body_bytes = &buf[head_end..(head_end + len).min(buf.len())];
+                let effective = if !body_bytes.is_empty() {
+                    let sep = if target.contains('?') { '&' } else { '?' };
+                    format!("{target}{sep}{}", String::from_utf8_lossy(body_bytes))
+                } else {
+                    target.clone()
+                };
+                // The whole request line (path + query) is what a path/query
+                // filter inspects.
+                if drop(&effective) {
+                    return; // FIN: no response, like the lab's filter.
+                }
+                let (status, ct, body) = reply(&effective);
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = c.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    port
+}
+
+/// Command injection is detected through `id` when the target's filter drops
+/// the `cat /etc/passwd` read: the `uid=…` output is proof on its own.
+#[tokio::test]
+async fn command_injection_found_via_id_when_passwd_is_filtered() {
+    let port = filtered_origin(
+        // A filter that FINs any request carrying the passwd read.
+        |t| param(t, "host").contains("/etc/passwd"),
+        |t| {
+            let host = param(t, "host");
+            let cmd = format!("ping -c 1 {host}");
+            // A shell runs each `;`/`&`/`|`-separated segment.
+            let ran_id = cmd
+                .split([';', '&', '|', '\n', '`'])
+                .any(|seg| seg.trim().starts_with("id"));
+            let mut body = String::from("PING done\n");
+            if ran_id {
+                body.push_str("uid=33(www-data) gid=33(www-data) groups=33(www-data)\n");
+            }
+            (200, "text/plain", body)
+        },
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let done = scan(
+        &engine,
+        one_rule_spec(
+            port,
+            "/vuln/ping?host=example.org",
+            "active/command-injection",
+        ),
+    )
+    .await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let finds = active_findings(&engine);
+    let f = finds
+        .iter()
+        .find(|f| f.check_id == "active/command-injection")
+        .unwrap_or_else(|| panic!("no command-injection finding: {finds:#?}"));
+    assert!(
+        f.payload.as_deref().is_some_and(|p| p.contains("id")),
+        "the finding should be proven by an id payload: {f:?}"
+    );
+}
+
+/// Path traversal is detected at the default (medium) strength through
+/// `/proc/version` when the target's filter drops every `/etc/passwd` read.
+#[tokio::test]
+async fn path_traversal_found_via_proc_when_passwd_is_filtered() {
+    let port = filtered_origin(
+        |t| param(t, "name").contains("etc/passwd"),
+        |t| {
+            let name = param(t, "name").replace('\\', "/");
+            let norm = name.trim_start_matches("file://");
+            let mut parts: Vec<&str> = Vec::new();
+            for p in norm.split('/') {
+                match p {
+                    "" | "." => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    p => parts.push(p),
+                }
+            }
+            if parts == ["proc", "version"] {
+                (
+                    200,
+                    "text/plain",
+                    "Linux version 2.6.24-16-server (buildd@palmer) #1 SMP\n".into(),
+                )
+            } else {
+                (404, "text/plain", "no such file\n".into())
+            }
+        },
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let done = scan(
+        &engine,
+        one_rule_spec(port, "/vuln/file?name=readme.txt", "active/path-traversal"),
+    )
+    .await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let finds = active_findings(&engine);
+    assert!(
+        finds.iter().any(|f| f.check_id == "active/path-traversal"),
+        "path traversal should be found via /proc/version: {finds:#?}"
     );
 }

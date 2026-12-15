@@ -262,6 +262,10 @@ pub(crate) struct ActiveShared {
     pub sent: AtomicU64,
     pub refused: AtomicU64,
     pub failed: AtomicU64,
+    /// Probes re-sent on a fresh connection after a transient drop. Each retry
+    /// is an extra request counted in `sent` but backs no separate flow, so the
+    /// summary reports it.
+    pub retried: AtomicU64,
     /// Failed-probe reasons (normalised) and how many probes hit each, so the
     /// summary can say *why* probes failed, not only how many.
     pub failures: Mutex<HashMap<String, u64>>,
@@ -660,6 +664,7 @@ impl av::Probe for ActiveProbe {
                         && transient_drop(&msg)
                         && !self.shared.is_stopped()
                     {
+                        self.shared.retried.fetch_add(1, Ordering::SeqCst);
                         last_msg = msg;
                         continue;
                     }
