@@ -40,6 +40,11 @@ pub struct CollabUi {
     public_url: String,
     listen: String,
     wildcard: bool,
+    allow_remote: bool,
+    dns_domain: String,
+    dns_listen: String,
+    /// Answer addresses, separated by commas or spaces.
+    dns_answer: String,
     configuring: bool,
     // New payload form.
     label: String,
@@ -74,6 +79,10 @@ impl Default for CollabUi {
             public_url: String::new(),
             listen: "127.0.0.1:8081".into(),
             wildcard: false,
+            allow_remote: false,
+            dns_domain: String::new(),
+            dns_listen: String::new(),
+            dns_answer: String::new(),
             configuring: false,
             label: String::new(),
             note: String::new(),
@@ -272,6 +281,10 @@ impl App {
                         c.listen = set.listen.clone();
                     }
                     c.wildcard = set.wildcard;
+                    c.allow_remote = set.allow_remote;
+                    c.dns_domain = set.dns_domain.clone();
+                    c.dns_listen = set.dns_listen.clone();
+                    c.dns_answer = set.dns_answer.join(", ");
                 }
                 c.status = Some(*st);
             }
@@ -399,6 +412,16 @@ impl App {
             if let Some(l) = &st.listening {
                 ui.label(RichText::new(format!("listener bound to {l}")).weak());
             }
+            if let Some(d) = &st.dns {
+                for (i, line) in dns_lines(d).into_iter().enumerate() {
+                    let text = RichText::new(line);
+                    ui.label(if i == 2 && d.last_query_ms.is_none() {
+                        text.color(AMBER).small()
+                    } else {
+                        text.weak()
+                    });
+                }
+            }
             if let Some(n) = &set.note {
                 ui.label(RichText::new(n).color(AMBER).small());
             }
@@ -451,8 +474,39 @@ impl App {
                             ui.label("Listen on");
                             ui.add(egui::TextEdit::singleline(&mut c.listen).desired_width(crate::panes::z(150.0)));
                         });
-                        ui.checkbox(&mut c.wildcard, "Wildcard domain: ids in the host name")
-                            .on_hover_text("*.{public host} reaches the listener; needed for host-only payloads");
+                        ui.add_enabled(
+                            c.dns_domain.trim().is_empty(),
+                            egui::Checkbox::new(&mut c.wildcard, "Wildcard domain: ids in the host name"),
+                        )
+                        .on_hover_text("*.{public host} reaches the listener; needed for host-only payloads (implied by a DNS zone)");
+                        ui.checkbox(&mut c.allow_remote, "Allow remote clients")
+                            .on_hover_text("Needed to listen on an address that is not loopback, e.g. a VPS's public address");
+                        ui.add_space(crate::panes::z(4.0));
+                        ui.label(RichText::new("DNS callbacks (optional): a zone delegated to this server with an NS record").weak());
+                        egui::Grid::new("collab-dns").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                            ui.label("DNS zone");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut c.dns_domain)
+                                    .hint_text("oast.example.com (the public URL's host)")
+                                    .desired_width(crate::panes::z(240.0)),
+                            );
+                            ui.end_row();
+                            ui.label("DNS listen on");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut c.dns_listen)
+                                    .hint_text("203.0.113.7:53")
+                                    .desired_width(crate::panes::z(240.0)),
+                            );
+                            ui.end_row();
+                            ui.label("Answer with");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut c.dns_answer)
+                                    .hint_text("the DNS listen address; or IPv4, IPv6")
+                                    .desired_width(crate::panes::z(240.0)),
+                            )
+                            .on_hover_text("What every name in the zone resolves to: the server's public IPv4 and/or IPv6 address");
+                            ui.end_row();
+                        });
                     }
                     _ => {}
                 }
@@ -462,27 +516,7 @@ impl App {
                     .clicked()
                 {
                     c.configuring = true;
-                    let interactsh = c.provider == "interactsh";
-                    let hosted = c.provider == "self-hosted";
-                    self.backend.configure_oast(pb::ConfigureOastRequest {
-                        provider: c.provider.clone(),
-                        servers: if interactsh {
-                            c.servers
-                                .lines()
-                                .map(str::trim)
-                                .filter(|l| !l.is_empty())
-                                .map(String::from)
-                                .collect()
-                        } else {
-                            Vec::new()
-                        },
-                        token: None,
-                        public_url: if hosted { c.public_url.trim().into() } else { String::new() },
-                        listen: if hosted { c.listen.trim().into() } else { String::new() },
-                        wildcard: hosted && c.wildcard,
-                        allow_remote: false,
-                        ..Default::default()
-                    });
+                    self.backend.configure_oast(configure_request(c));
                 }
             });
         ui.separator();
@@ -900,6 +934,82 @@ impl App {
     }
 }
 
+/// The configure request the provider form describes: only the chosen
+/// provider's settings.
+fn configure_request(c: &CollabUi) -> pb::ConfigureOastRequest {
+    let interactsh = c.provider == "interactsh";
+    let hosted = c.provider == "self-hosted";
+    let field = |s: &str| {
+        if hosted {
+            s.trim().to_string()
+        } else {
+            String::new()
+        }
+    };
+    let dns = hosted && !c.dns_domain.trim().is_empty();
+    pb::ConfigureOastRequest {
+        provider: c.provider.clone(),
+        servers: if interactsh {
+            c.servers
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect()
+        } else {
+            Vec::new()
+        },
+        token: None,
+        public_url: field(&c.public_url),
+        listen: field(&c.listen),
+        wildcard: hosted && c.wildcard && !dns,
+        allow_remote: hosted && c.allow_remote,
+        dns_domain: if dns {
+            c.dns_domain.trim().into()
+        } else {
+            String::new()
+        },
+        dns_listen: if dns {
+            c.dns_listen.trim().into()
+        } else {
+            String::new()
+        },
+        dns_answer: if dns {
+            c.dns_answer
+                .split([',', ' '])
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .map(String::from)
+                .collect()
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// The DNS listener's state in three lines: where, counts, last query.
+fn dns_lines(d: &pb::OastDnsStatus) -> [String; 3] {
+    [
+        format!(
+            "DNS zone {} on {} (udp, tcp), answers {}",
+            d.zone,
+            d.udp,
+            d.answers.join(", ")
+        ),
+        format!(
+            "{} queries: {} callbacks, {} other names, {} refused, {} rate-limited, {} malformed",
+            d.queries, d.matched, d.unmatched, d.refused, d.rate_limited, d.malformed
+        ),
+        match d.last_query_ms {
+            Some(ms) => format!("last query {}", clock(ms)),
+            None => format!(
+                "no query yet: check that {} has an NS record pointing here (with glue)",
+                d.zone
+            ),
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -912,5 +1022,60 @@ mod tests {
         let v = serde_json::json!({ "label": "x", "job_id": 3, "rule_id": "active/ssrf", "param": "query:u" });
         assert_eq!(belongs(&v), "x · job #3 · active/ssrf · query:u");
         assert_eq!(clock(0), "-");
+    }
+
+    #[test]
+    fn the_form_sends_only_the_chosen_providers_settings() {
+        let mut c = CollabUi {
+            provider: "self-hosted".into(),
+            public_url: " http://oast.example.com ".into(),
+            listen: "203.0.113.7:8081".into(),
+            wildcard: true,
+            allow_remote: true,
+            dns_domain: "oast.example.com".into(),
+            dns_listen: "203.0.113.7:53".into(),
+            dns_answer: "203.0.113.7, 2001:db8::7".into(),
+            servers: "oast.fun".into(),
+            ..CollabUi::default()
+        };
+        let r = configure_request(&c);
+        assert_eq!(r.public_url, "http://oast.example.com");
+        assert!(r.allow_remote && r.servers.is_empty());
+        assert!(!r.wildcard, "a DNS zone implies it");
+        assert_eq!(r.dns_domain, "oast.example.com");
+        assert_eq!(r.dns_listen, "203.0.113.7:53");
+        assert_eq!(r.dns_answer, ["203.0.113.7", "2001:db8::7"]);
+
+        // Without a zone, the DNS fields are not sent.
+        c.dns_domain = " ".into();
+        let r = configure_request(&c);
+        assert!(r.wildcard && r.dns_listen.is_empty() && r.dns_answer.is_empty());
+
+        // Interactsh: none of the self-hosted settings.
+        c.provider = "interactsh".into();
+        c.dns_domain = "oast.example.com".into();
+        let r = configure_request(&c);
+        assert_eq!(r.servers, ["oast.fun"]);
+        assert!(r.public_url.is_empty() && r.dns_domain.is_empty() && !r.allow_remote);
+    }
+
+    #[test]
+    fn dns_status_reads_in_three_lines() {
+        let mut d = pb::OastDnsStatus {
+            zone: "oast.example.com".into(),
+            udp: "203.0.113.7:53".into(),
+            tcp: "203.0.113.7:53".into(),
+            answers: vec!["203.0.113.7".into()],
+            queries: 5,
+            matched: 2,
+            unmatched: 3,
+            ..Default::default()
+        };
+        let l = dns_lines(&d);
+        assert!(l[0].contains("oast.example.com on 203.0.113.7:53"));
+        assert!(l[1].starts_with("5 queries: 2 callbacks, 3 other names"));
+        assert!(l[2].contains("NS record"));
+        d.last_query_ms = Some(1_797_300_000_000);
+        assert!(dns_lines(&d)[2].starts_with("last query "));
     }
 }
