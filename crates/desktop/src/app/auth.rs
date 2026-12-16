@@ -784,7 +784,7 @@ fn opt(value: &str) -> Option<String> {
 
 /// The request URL of a flow: `{scheme}://{host}:{port}{target}` where the
 /// target is the HTTP/1.x request-line path or the HTTP/2 `:path` header.
-fn request_url(f: &pb::Flow) -> Option<String> {
+pub(super) fn request_url(f: &pb::Flow) -> Option<String> {
     if f.host.is_empty() || f.port == 0 {
         return None;
     }

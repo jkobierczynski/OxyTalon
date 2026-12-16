@@ -5,7 +5,8 @@
 //! scan on their seed requests. **Undocumented** lists requests to the
 //! model's hosts that match no operation, by route and source.
 //! **Authorization** is the authz matrix editor (`api_authz.rs`). **Schema**
-//! shows the model itself: operations and named schemas. The daemon does
+//! shows the model itself: operations and named schemas; models with a
+//! GraphQL schema get a **GraphQL** tab (`api_graphql.rs`). The daemon does
 //! the matching; this view only asks and shows.
 
 use eframe::egui::{self, RichText};
@@ -25,6 +26,8 @@ pub(crate) enum Tab {
     Undocumented,
     Authorization,
     Schema,
+    /// The GraphQL schema tree (models with a GraphQL schema only).
+    Graphql,
 }
 
 /// One stored model, as `ListApis` returns it.
@@ -63,8 +66,8 @@ pub struct ApiUi {
     probe_unsafe: bool,
     probe_busy: bool,
     probe_plan: Option<Result<String, String>>,
-    // Schema.
-    model: Option<Value>,
+    // Schema (and the GraphQL tab).
+    pub(super) model: Option<Value>,
     schema_filter: String,
     /// What "Show operation" found for a flow, shown as a banner.
     flow_note: Option<String>,
@@ -74,6 +77,8 @@ pub struct ApiUi {
     confirm_delete: bool,
     /// The Authorization tab (the authz matrix editor).
     pub(super) authz: super::api_authz::AuthzUi,
+    /// The GraphQL tab and the GraphQL scan dialog.
+    pub(super) gql: super::api_graphql::GraphqlUi,
 }
 
 fn opt(s: &str) -> Option<&str> {
@@ -186,7 +191,7 @@ impl ApiUi {
             .collect()
     }
 
-    fn entry(&self, id: i64) -> Option<&ApiEntry> {
+    pub(super) fn entry(&self, id: i64) -> Option<&ApiEntry> {
         self.apis.iter().find(|a| a.id == id)
     }
 }
@@ -308,6 +313,20 @@ impl App {
             if ui.button("Refresh").clicked() {
                 self.reload_apis();
             }
+            if ui
+                .button("GraphQL scan…")
+                .on_hover_text(
+                    "Scan a GraphQL endpoint by URL: fetch or recover its schema (stored as a \
+                     model), limit checks, error leaks",
+                )
+                .clicked()
+            {
+                self.apiwb.gql.dialog = Some(super::api_graphql::GqlScanDialog::new(
+                    0,
+                    "endpoint".into(),
+                    String::new(),
+                ));
+            }
             ui.label(RichText::new(format!("{} stored model(s)", self.apiwb.apis.len())).weak());
         });
         ui.label(
@@ -340,13 +359,21 @@ impl App {
             ui.label(RichText::new("Pick a model on the left.").weak());
             return;
         };
+        let graphql = self.apiwb.entry(id).is_some_and(|a| a.kind == "graphql");
+        if !graphql && self.apiwb.tab == Tab::Graphql {
+            self.set_api_tab(Tab::Operations);
+        }
         ui.horizontal(|ui| {
-            for (t, name) in [
+            let mut tabs = vec![
                 (Tab::Operations, "Operations"),
                 (Tab::Undocumented, "Undocumented"),
                 (Tab::Authorization, "Authorization"),
                 (Tab::Schema, "Schema"),
-            ] {
+            ];
+            if graphql {
+                tabs.push((Tab::Graphql, "GraphQL"));
+            }
+            for (t, name) in tabs {
                 if ui.selectable_label(self.apiwb.tab == t, name).clicked() {
                     self.set_api_tab(t);
                 }
@@ -386,6 +413,7 @@ impl App {
                 Tab::Undocumented => self.api_undocumented_tab(ui, id),
                 Tab::Authorization => self.api_authz_tab(ui, id),
                 Tab::Schema => self.api_schema_tab(ui),
+                Tab::Graphql => self.api_graphql_tab(ui, id),
             });
     }
 
@@ -419,6 +447,7 @@ impl App {
             Tab::Schema => self
                 .backend
                 .api_json(ApiKind::Get, json!({ "id": id, "model": true })),
+            Tab::Graphql => self.reload_graphql(id),
         }
     }
 
@@ -432,6 +461,7 @@ impl App {
             self.apiwb.coverage = None;
             self.apiwb.unmatched = None;
             self.apiwb.model = None;
+            self.apiwb.gql.coverage = None;
             self.apiwb.op = None;
             self.apiwb.confirm_delete = false;
         }
@@ -909,6 +939,11 @@ impl App {
                     self.apiwb.coverage = Some(*v);
                 }
             }
+            ApiKind::GraphqlCoverage => {
+                if v["api"]["id"].as_i64() == self.apiwb.selected {
+                    self.apiwb.gql.coverage = Some(*v);
+                }
+            }
             ApiKind::Unmatched => {
                 if v["api"]["id"].as_i64() == self.apiwb.selected {
                     self.apiwb.unmatched = Some(*v);
@@ -1009,6 +1044,10 @@ impl App {
     /// A failed API workbench call: shown in the view. Returns whether it
     /// handled `op`.
     pub(super) fn api_error(&mut self, op: &'static str, err: &ApiError) -> bool {
+        if op == "StartGraphqlScan" {
+            self.graphql_scan_error(err);
+            return true;
+        }
         if op == "StartApiUndocumented" {
             self.apiwb.probe_busy = false;
             self.apiwb.probe_plan = Some(Err(format!("[{}] {}", err.code, err.message)));
