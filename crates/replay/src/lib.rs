@@ -279,6 +279,7 @@ fn finish_flow(
         head,
         body: p.body,
         body_truncated: p.body_truncated,
+        trailers: p.trailers,
     });
     refusal
 }
@@ -295,6 +296,8 @@ struct Progress {
     response_head: Option<Vec<u8>>,
     body: Vec<u8>,
     body_truncated: bool,
+    /// HTTP/2 response trailers, rendered (empty: none).
+    trailers: Vec<u8>,
 }
 
 impl Progress {
@@ -387,6 +390,7 @@ impl H1Request {
             head: self.bytes[..self.head_len].to_vec(),
             body: body[..body.len().min(opts.capture_limit)].to_vec(),
             body_truncated: body.len() > opts.capture_limit,
+            trailers: Vec::new(),
         }
     }
 }

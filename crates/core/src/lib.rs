@@ -402,6 +402,8 @@ pub struct MessageDetail {
     pub decoded_body: Option<Part>,
     /// With a decoded view: what was undone, and what was not and why.
     pub decoding: Option<oxytalon_http::DecodeInfo>,
+    /// HTTP/2 trailers, whole (empty: none).
+    pub trailers: Vec<u8>,
 }
 
 /// A stored flow with (capped) raw heads and bodies.
@@ -982,6 +984,7 @@ impl Engine {
                 body_capture_truncated: m.body_truncated,
                 decoded_body,
                 decoding,
+                trailers: std::mem::take(&mut m.trailers),
             })
         };
         let request = detail(&mut flow.request)?;
@@ -1217,12 +1220,14 @@ mod tests {
                 head: format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n").into_bytes(),
                 body: vec![],
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: status.map(|s| CapturedMessage {
                 head: format!("HTTP/1.1 {s} X\r\nContent-Type: application/octet-stream\r\n\r\n")
                     .into_bytes(),
                 body: body.to_vec(),
                 body_truncated: true,
+                trailers: Vec::new(),
             }),
             status,
             started_ms: now_ms(),

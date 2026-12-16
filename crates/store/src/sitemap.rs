@@ -474,6 +474,7 @@ mod tests {
             head: h.into_bytes(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         };
         NewFlow {
             origin: Origin::User("tester".into()),

@@ -59,11 +59,13 @@ fn flow(status: u16) -> NewFlow {
             head: b"GET /boom HTTP/1.1\r\nHost: www.acme.test\r\n\r\n".to_vec(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: Some(CapturedMessage {
             head: format!("HTTP/1.1 {status} X\r\nContent-Length: 2\r\n\r\n").into_bytes(),
             body: b"hi".to_vec(),
             body_truncated: false,
+            trailers: Vec::new(),
         }),
         status: Some(status),
         started_ms: oxytalon_store::now_ms(),

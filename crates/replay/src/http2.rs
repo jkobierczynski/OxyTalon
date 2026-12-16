@@ -38,6 +38,7 @@ impl H2Request {
             head: self.head.clone(),
             body: self.body[..self.body.len().min(opts.capture_limit)].to_vec(),
             body_truncated: self.body.len() > opts.capture_limit,
+            trailers: Vec::new(),
         }
     }
 }
@@ -265,8 +266,11 @@ pub(crate) async fn receive(
             p.capture(&chunk, opts.capture_limit);
             let _ = body.flow_control().release_capacity(chunk.len());
         }
-        // Trailers are read so the stream completes, but not captured.
-        let _ = body.trailers().await;
+        // Trailers end the stream; gRPC's status is in them.
+        if let Ok(Some(t)) = body.trailers().await {
+            p.trailers =
+                render_h2_head(t.iter().map(|(n, v)| (n.as_str().as_bytes(), v.as_bytes())));
+        }
         Ok::<(), Error>(())
     };
     match opts.stream_timeout {

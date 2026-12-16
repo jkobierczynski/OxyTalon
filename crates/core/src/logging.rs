@@ -400,11 +400,13 @@ mod tests {
                 head: format!("GET {target} HTTP/1.1\r\n\r\n").into_bytes(),
                 body: Vec::new(),
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: ct.map(|ct| CapturedMessage {
                 head: format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\n\r\n").into_bytes(),
                 body: b"data".to_vec(),
                 body_truncated: false,
+                trailers: Vec::new(),
             }),
             status: ct.map(|_| 200),
             started_ms: 0,

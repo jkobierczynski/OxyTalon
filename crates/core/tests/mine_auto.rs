@@ -93,6 +93,7 @@ fn flow(port: u16, method: &str, target: &str, status: u16, ct: &str) -> NewFlow
                 .into_bytes(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: Some(CapturedMessage {
             head: format!(
@@ -102,6 +103,7 @@ fn flow(port: u16, method: &str, target: &str, status: u16, ct: &str) -> NewFlow
             .into_bytes(),
             body: body.as_bytes().to_vec(),
             body_truncated: false,
+            trailers: Vec::new(),
         }),
         status: Some(status),
         started_ms: oxytalon_store::now_ms(),

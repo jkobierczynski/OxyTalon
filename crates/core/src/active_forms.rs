@@ -376,6 +376,7 @@ mod tests {
                 body_len: 0,
                 body_hash: None,
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: None,
             original_request: None,

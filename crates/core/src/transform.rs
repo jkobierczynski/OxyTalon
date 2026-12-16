@@ -65,6 +65,7 @@ fn captured(raw: &[u8], capture_limit: usize) -> CapturedMessage {
         head: m.head().to_vec(),
         body: body[..body.len().min(capture_limit)].to_vec(),
         body_truncated: body.len() > capture_limit,
+        trailers: Vec::new(),
     }
 }
 

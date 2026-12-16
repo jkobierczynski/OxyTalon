@@ -289,11 +289,13 @@ async fn an_agent_works_under_supervision() {
                 head: request.clone().into_bytes(),
                 body: vec![],
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: Some(CapturedMessage {
                 head: b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_vec(),
                 body: "<p>".repeat(20_000).into_bytes(),
                 body_truncated: false,
+                trailers: Vec::new(),
             }),
             status: Some(200),
             started_ms: 1,
@@ -321,8 +323,8 @@ async fn an_agent_works_under_supervision() {
             request: CapturedMessage {
                 head: b"GET /gz HTTP/1.1\r\nHost: gz.test\r\n\r\n".to_vec(),
                 body: vec![],
-                body_truncated: false,
-            },
+                body_truncated: false, trailers: Vec::new(),
+},
             response: Some(CapturedMessage {
                 head: format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
@@ -330,8 +332,8 @@ async fn an_agent_works_under_supervision() {
                 )
                 .into_bytes(),
                 body,
-                body_truncated: false,
-            }),
+                body_truncated: false, trailers: Vec::new(),
+}),
             status: Some(200),
             started_ms: 2,
             ttfb_ms: None,
@@ -363,13 +365,13 @@ async fn an_agent_works_under_supervision() {
             request: CapturedMessage {
                 head: format!("GET /app HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n").into_bytes(),
                 body: vec![],
-                body_truncated: false,
-            },
+                body_truncated: false, trailers: Vec::new(),
+},
             response: Some(CapturedMessage {
                 head: b"HTTP/1.1 200 OK\r\nServer: Apache/2.4.41 (Ubuntu)\r\nContent-Type: text/plain\r\n\r\n".to_vec(),
                 body: b"hello".to_vec(),
-                body_truncated: false,
-            }),
+                body_truncated: false, trailers: Vec::new(),
+}),
             status: Some(200),
             started_ms: 3,
             ttfb_ms: None,
@@ -2118,11 +2120,13 @@ fn captured(path: &str, user: &str, body: &str) -> NewFlow {
                 .into_bytes(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: Some(CapturedMessage {
             head: b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_vec(),
             body: body.as_bytes().to_vec(),
             body_truncated: false,
+            trailers: Vec::new(),
         }),
         status: Some(200),
         started_ms: 1,
@@ -3276,12 +3280,14 @@ async fn an_agent_infers_an_api_from_captured_traffic() {
             head: format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").into_bytes(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: Some(CapturedMessage {
             head: b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n"
                 .to_vec(),
             body: b"{}".to_vec(),
             body_truncated: false,
+            trailers: Vec::new(),
         }),
         status: Some(200),
         started_ms: 1,

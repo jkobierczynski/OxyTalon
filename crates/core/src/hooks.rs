@@ -32,6 +32,7 @@ pub(crate) fn flow_view(msg: &Message) -> NewFlow {
         head: msg.head.clone(),
         body: msg.body.clone().unwrap_or_default(),
         body_truncated: false,
+        trailers: Vec::new(),
     };
     let (request, response) = match msg.direction {
         Direction::Request => (this, None),

@@ -238,6 +238,7 @@ The same filter language is used by the CLI, the API (`QueryFlows`, `Subscribe`)
 | `highlight` | text, case-insensitive: the colour set with `flows mark` (`red` … `gray`, `#rrggbb`) | `:` `=` `!=` `~` `!~` |
 | `comment`, `title` | text: the flow's comment; the `<title>` of an HTML response | `:` `=` `!=` `~` `!~` |
 | `req.head`, `resp.head`, `req.body`, `resp.body` | bytes; bodies decoded (below) | `~` `!~` |
+| `req.trailers`, `resp.trailers` | text, case-insensitive: HTTP/2 trailers, one `name: value` line each (`resp.trailers~"grpc-status: 7"`) | `:` `=` `!=` `~` `!~` |
 
 - `:` is equality where `*` matches anything (`host:*.acme.test`); `=` is exact equality.
 - `~` is "contains", case-insensitive (`path~admin`); `!~` and `!=` are the negations of `~` and `=`.

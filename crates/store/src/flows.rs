@@ -110,6 +110,15 @@ ALTER TABLE flows ADD COLUMN decoded INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX flows_not_decoded ON flows (id) WHERE decoded = 0;
 "#;
 
+/// HTTP/2 trailers (API workbench F1, needed for gRPC's `grpc-status`): the
+/// trailing header block of each side as [`CapturedMessage::trailers`]
+/// renders it, `NULL` when the message had none. They are not in the
+/// full-text index; `req.trailers` and `resp.trailers` query them.
+pub(crate) const TRAILERS_MIGRATION: &str = r#"
+ALTER TABLE flows ADD COLUMN req_trailers BLOB;
+ALTER TABLE flows ADD COLUMN resp_trailers BLOB;
+"#;
+
 /// One row of a flow listing. Text fields are cut to [`SUMMARY_TEXT_MAX`]
 /// bytes; `truncated` says whether any was.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -180,6 +189,9 @@ pub struct StoredMessage {
     pub body_hash: Option<String>,
     /// The producer cut the body at its capture limit.
     pub body_truncated: bool,
+    /// HTTP/2 trailers, rendered (empty: none).
+    #[serde(skip)]
+    pub trailers: Vec<u8>,
 }
 
 /// A stored flow without its bodies (see [`FlowReader::body`]).
@@ -470,6 +482,15 @@ impl Store {
             tx.execute("UPDATE flows SET component = 'proxy' WHERE id = ?1", [id])
                 .map_err(db_err)?;
         }
+        let resp_trailers = f.response.as_ref().map_or(&[][..], |r| &r.trailers[..]);
+        if !f.request.trailers.is_empty() || !resp_trailers.is_empty() {
+            let blob = |b: &[u8]| (!b.is_empty()).then(|| b.to_vec());
+            tx.execute(
+                "UPDATE flows SET req_trailers = ?2, resp_trailers = ?3 WHERE id = ?1",
+                params![id, blob(&f.request.trailers), blob(resp_trailers)],
+            )
+            .map_err(db_err)?;
+        }
         tx.execute(
             "INSERT INTO flows_fts (rowid, host, target, req_head, resp_head, req_body, resp_body)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -538,8 +559,8 @@ impl Store {
                 let msg = CapturedMessage {
                     head: head.clone(),
                     body,
-                    body_truncated: *truncated,
-                };
+                    body_truncated: *truncated, trailers: Vec::new(),
+};
                 let d = search_body(&msg, &limits);
                 let text = indexable(ct.as_deref(), &d)
                     .then(|| String::from_utf8_lossy(&d.body).into_owned());
@@ -738,6 +759,7 @@ fn original(r: &Row<'_>, i: usize) -> rusqlite::Result<Option<StoredMessage>> {
         body_len: r.get::<_, Option<i64>>(i + 1)?.unwrap_or(0).max(0) as u64,
         body_hash: r.get(i + 2)?,
         body_truncated: r.get::<_, Option<bool>>(i + 3)?.unwrap_or(false),
+        trailers: Vec::new(),
     }))
 }
 
@@ -800,7 +822,8 @@ impl FlowReader {
                     req_body_truncated, has_response, resp_head, resp_content_type, resp_body_len,
                     resp_body_hash, resp_body_truncated, orig_req_head, orig_req_body_len,
                     orig_req_body_hash, orig_req_body_truncated, orig_resp_head,
-                    orig_resp_body_len, orig_resp_body_hash, orig_resp_body_truncated, hooks_json
+                    orig_resp_body_len, orig_resp_body_hash, orig_resp_body_truncated, hooks_json,
+                    req_trailers, resp_trailers
                  FROM flows WHERE id = ?1",
                 [id],
                 |r| {
@@ -851,6 +874,7 @@ impl FlowReader {
                             body_len: len(r, 22)?,
                             body_hash: r.get(23)?,
                             body_truncated: r.get(24)?,
+                            trailers: r.get::<_, Option<Vec<u8>>>(40)?.unwrap_or_default(),
                         },
                         response: r
                             .get::<_, bool>(25)?
@@ -861,6 +885,7 @@ impl FlowReader {
                                     body_len: len(r, 28)?,
                                     body_hash: r.get(29)?,
                                     body_truncated: r.get(30)?,
+                                    trailers: r.get::<_, Option<Vec<u8>>>(41)?.unwrap_or_default(),
                                 })
                             })
                             .transpose()?,
@@ -1120,6 +1145,7 @@ mod tests {
             head: head.as_bytes().to_vec(),
             body: body.to_vec(),
             body_truncated: false,
+            trailers: Vec::new(),
         }
     }
 
@@ -1273,6 +1299,67 @@ mod tests {
         assert_eq!(got.hooks, f.hooks);
         let got = r.flow(plain.0).unwrap();
         assert!(got.original_request.is_none() && got.hooks.is_empty());
+    }
+
+    #[test]
+    fn http2_trailers_round_trip_and_are_queryable() {
+        let (_dir, mut s) = store();
+        let mut f = flow(
+            "grpc.test",
+            "/pkg.Svc/Call",
+            Some(200),
+            Some(("application/grpc", b"\0")),
+        );
+        f.http_version = HttpVersion::Http2;
+        f.request.trailers = b"x-req: 1\r\n\r\n".to_vec();
+        f.response.as_mut().unwrap().trailers =
+            b"grpc-status: 7\r\ngrpc-message: Permission Denied\r\n\r\n".to_vec();
+        let id = s.insert_flow(&f).unwrap();
+        let plain = flow("grpc.test", "/plain", Some(200), Some(("text/plain", b"x")));
+        let plain_id = s.insert_flow(&plain).unwrap();
+        let r = s.flow_reader().unwrap();
+        let got = r.flow(id.0).unwrap();
+        assert_eq!(got.request.trailers, f.request.trailers);
+        assert_eq!(
+            got.response.unwrap().trailers,
+            f.response.as_ref().unwrap().trailers
+        );
+        let got = r.flow(plain_id.0).unwrap();
+        assert!(got.request.trailers.is_empty());
+        assert!(got.response.unwrap().trailers.is_empty());
+
+        for (q, want) in [
+            ("resp.trailers~\"grpc-status: 7\"", vec![id.0]),
+            ("resp.trailers~~\"(?i)permission denied\"", vec![id.0]),
+            ("req.trailers~x-req", vec![id.0]),
+            ("resp.trailers!~\"grpc-status: 7\"", vec![plain_id.0]),
+            ("resp.trailers~\"grpc-status: 0\"", vec![]),
+        ] {
+            let q = Query::parse(q).unwrap();
+            let ids: Vec<i64> = r
+                .query(
+                    &q,
+                    Page {
+                        after: None,
+                        limit: 100,
+                        oldest_first: true,
+                    },
+                )
+                .unwrap()
+                .iter()
+                .map(|f| f.id)
+                .collect();
+            let mut ids = ids;
+            ids.sort();
+            assert_eq!(ids, want, "{q:?}");
+            // The proxy's in-memory matching says the same.
+            assert_eq!(q.matches_flow(None, &f), want.contains(&id.0), "{q:?}");
+            assert_eq!(
+                q.matches_flow(None, &plain),
+                want.contains(&plain_id.0),
+                "{q:?}"
+            );
+        }
     }
 
     #[test]

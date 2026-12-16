@@ -192,6 +192,7 @@ fn record_as(e: &Engine, port: u16, method: &str, path: &str, cookie: &str) -> i
             head: req.into_bytes(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: None,
         status: None,

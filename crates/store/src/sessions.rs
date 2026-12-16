@@ -439,6 +439,7 @@ mod tests {
                 head: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
                 body: Vec::new(),
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: None,
             status: None,

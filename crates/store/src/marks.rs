@@ -276,11 +276,13 @@ mod tests {
                     .to_vec(),
                 body: b"user=a".to_vec(),
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: Some(CapturedMessage {
                 head: resp_head.as_bytes().to_vec(),
                 body: body.as_bytes().to_vec(),
                 body_truncated: false,
+                trailers: Vec::new(),
             }),
             status: Some(200),
             started_ms: 1,

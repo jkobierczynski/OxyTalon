@@ -3041,6 +3041,10 @@ message FlowMessage {
   optional Part decoded_body = 6;
   // With `GetFlowRequest.decoded`: what was undone.
   optional Decoding decoding = 7;
+  // HTTP/2 trailers as rendered header lines (`name: value`, CRLF, a blank
+  // line at the end); empty when the message had none. HTTP/1.x trailers
+  // stay in the chunked body.
+  bytes trailers = 8;
 }
 // What decoding a body did. Raw bytes are never changed; this describes a view.
 message Decoding {

@@ -1324,6 +1324,7 @@ fn request_line_only(head: &[u8]) -> CapturedMessage {
         head: kept,
         body: Vec::new(),
         body_truncated: false,
+        trailers: Vec::new(),
     }
 }
 

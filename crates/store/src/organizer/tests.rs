@@ -19,11 +19,13 @@ fn flow(method: &str, target: &str, port: u16, status: u16) -> NewFlow {
             head: format!("{method} {target} HTTP/1.1\r\nHost: lab.test\r\n\r\n").into_bytes(),
             body: vec![],
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: Some(CapturedMessage {
             head: format!("HTTP/1.1 {status} X\r\n\r\n").into_bytes(),
             body: b"ok".to_vec(),
             body_truncated: false,
+            trailers: Vec::new(),
         }),
         status: Some(status),
         started_ms: 1,

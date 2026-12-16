@@ -780,6 +780,7 @@ mod tests {
                         .to_vec(),
                     body: b"hi".to_vec(),
                     body_truncated: false,
+                    trailers: Vec::new(),
                 },
                 response: None,
                 status: None,
