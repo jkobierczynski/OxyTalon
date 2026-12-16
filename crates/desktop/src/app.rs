@@ -41,6 +41,7 @@ pub mod fuzzer;
 mod grpc_view;
 mod highlighter;
 mod history;
+mod history_filter;
 mod imports;
 mod jsminer;
 mod logger;
@@ -482,6 +483,10 @@ pub struct App {
     filter_input: String,
     focus_filter: bool,
     hist: history::HistoryUi,
+    /// History's filter settings window, while open.
+    filter_dialog: Option<history_filter::FilterDialog>,
+    /// The shared flow list was last loaded for the Site map.
+    list_for_sitemap: bool,
     selected_flow: Option<i64>,
     detail: Option<pb::Flow>,
     /// The History detail: request and response side by side, each with its
@@ -649,6 +654,8 @@ impl App {
             filter_input: String::new(),
             focus_filter: false,
             hist,
+            filter_dialog: None,
+            list_for_sitemap: false,
             selected_flow: None,
             detail: None,
             flow_view: flow_view::FlowView::new("detail-req", "detail-resp"),
@@ -1732,9 +1739,18 @@ impl App {
 
     /// The History query: the filter, without flows scope refused when
     /// those are hidden.
+    ///
+    /// While the Site map shows the list, the list is the selected node's
+    /// flows within the Site map's own filter (already in `filter_input`):
+    /// History's filter settings, "Hide out of scope" and "marked only"
+    /// belong to the History view and are left out there.
     fn history_query(&self) -> String {
+        if self.view == View::SiteMap {
+            return self.filter_input.trim().to_string();
+        }
+        let settings = self.config.history_filter.query().unwrap_or_default();
         history_query(
-            &self.filter_input,
+            &crate::history_filter::combine(&self.filter_input, &settings),
             self.config.hide_out_of_scope,
             self.config.history_marked_only,
         )
@@ -2606,6 +2622,7 @@ impl App {
                 r.request_focus();
                 self.focus_filter = false;
             }
+            self.filter_button(ui, crate::history_filter::Target::History);
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 self.apply_filter();
             }
@@ -5131,6 +5148,12 @@ impl eframe::App for App {
         // a keyboard list (the shortcuts below move those).
         crate::nav::scroll_hovered(&ctx);
         self.shortcuts(&ctx);
+        // History and the Site map share one flow list, filtered by
+        // different settings: load it again when moving between them.
+        if (self.view == View::SiteMap) != self.list_for_sitemap {
+            self.list_for_sitemap = self.view == View::SiteMap;
+            self.restart_history(self.history.oldest_first);
+        }
         self.findings_tick(&ctx);
         self.sitemap_tick(&ctx);
         self.sessions_tick();
@@ -5236,6 +5259,7 @@ impl App {
         self.replay_delete_dialog(&ctx);
         self.organizer_dialogs(&ctx);
         self.history_dialogs(&ctx);
+        self.filter_dialog(&ctx);
         self.ext_action_modal(&ctx);
         self.appearance_window(&ctx);
         if self.show_log {

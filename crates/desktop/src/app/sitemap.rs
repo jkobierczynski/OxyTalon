@@ -31,7 +31,7 @@ type NodeKey = (String, String);
 
 #[derive(Default)]
 pub struct SiteMapUi {
-    filter: String,
+    pub(super) filter: String,
     applied: String,
     generation: u64,
     hosts: Vec<pb::SiteNode>,
@@ -43,6 +43,9 @@ pub struct SiteMapUi {
     more: HashSet<NodeKey>,
     expanded: HashSet<NodeKey>,
     selected: Option<NodeKey>,
+    /// The selected node's own flow query (without the site map filter),
+    /// so a new filter can narrow its flow list again.
+    selected_query: Option<String>,
     error: Option<ApiError>,
     window_limited: bool,
     stale: bool,
@@ -241,9 +244,14 @@ impl App {
         }
     }
 
-    fn sitemap_apply(&mut self) {
+    pub(super) fn sitemap_apply(&mut self) {
+        let settings = self
+            .config
+            .sitemap_filter
+            .query_for(crate::history_filter::Target::SiteMap)
+            .unwrap_or_default();
         let s = &mut self.sitemap;
-        s.applied = s.filter.trim().to_string();
+        s.applied = crate::history_filter::combine(s.filter.trim(), &settings);
         s.generation += 1;
         s.hosts.clear();
         s.hosts_next = None;
@@ -252,6 +260,15 @@ impl App {
         s.error = None;
         s.loaded = false;
         self.sitemap_reload();
+        // The flow pane follows the filter: the selected node's flows
+        // within it, or every flow it keeps when no node is selected.
+        let q = self.sitemap.selected_query.clone().unwrap_or_default();
+        self.filter_input = if q.is_empty() {
+            self.sitemap.applied.clone()
+        } else {
+            self.node_query(&q)
+        };
+        self.apply_filter();
     }
 
     pub(super) fn sitemap_reset(&mut self) {
@@ -547,6 +564,7 @@ impl App {
             self.sitemap_request(Some(k.0.clone()), String::new(), None);
         }
         self.sitemap.selected = Some(k.clone());
+        self.sitemap.selected_query = Some(format!("host:\"{}\"", k.0));
         self.filter_input = format!("host:\"{}\"", k.0);
         self.apply_filter();
         if !self.sitemap.loaded {
@@ -556,6 +574,7 @@ impl App {
 
     fn sitemap_select(&mut self, n: &pb::SiteNode) {
         self.sitemap.selected = Some(key(n));
+        self.sitemap.selected_query = Some(n.query.clone());
         self.filter_input = self.node_query(&n.query);
         self.apply_filter();
     }
@@ -815,6 +834,7 @@ impl App {
                     .font(crate::fonts::code(13.0))
                     .hint_text("method:POST, status>=400, NOT host:*.google.com"),
             );
+            self.filter_button(ui, crate::history_filter::Target::SiteMap);
             if (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
                 || ui.button("Apply").clicked()
             {
