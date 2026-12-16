@@ -695,7 +695,10 @@ const BUILTINS: &[Builtin] = &[
             125,
             "API workbench: coverage of the imported API models, undocumented routes, schemas",
         )],
-        actions: &[("api.show_flow", "Show operation", Flows, Some("api"))],
+        actions: &[
+            ("api.show_flow", "Show operation", Flows, Some("api")),
+            ("api.graphql_scan", "GraphQL scan…", Flows, None),
+        ],
     },
     Builtin {
         id: "browser",

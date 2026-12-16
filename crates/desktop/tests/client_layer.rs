@@ -2804,3 +2804,112 @@ fn session_credentials_through_the_client_layer() {
     let p = saved(&mut h, "signer removed").unwrap();
     assert!(p.signer_json.is_empty() && p.resign_hosts.is_empty());
 }
+
+#[test]
+fn graphql_through_the_client_layer() {
+    use oxytalon_desktop::client::ApiKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    // An SDL import stores a GraphQL model.
+    let sdl = dir.path().join("schema.graphql");
+    std::fs::write(
+        &sdl,
+        "type Query { user(id: ID!): User  now: String }\n\
+         type Mutation { deleteUser(id: ID!): Boolean }\n\
+         type User { id: ID! name: String }\n",
+    )
+    .unwrap();
+    h.backend.import_api(
+        sdl,
+        "schema.graphql".into(),
+        Some("http://127.0.0.1:1/graphql".into()),
+        false,
+        false,
+        None,
+    );
+    let api = h.wait("import", |_, m| match m {
+        Msg::Reply(Reply::Imported(r)) => Some(r.api_id.expect("a model id")),
+        Msg::Error { op, err } => panic!("{op}: {}", err.message),
+        _ => None,
+    });
+    assert!(api > 0);
+
+    // The model carries the schema; the GraphQL tab's coverage has its own
+    // kind and lists the root fields as operations.
+    h.backend.api_json(
+        ApiKind::Get,
+        serde_json::json!({ "id": api, "model": true }),
+    );
+    let v = h.wait("model", |_, m| match m {
+        Msg::Reply(Reply::Api(ApiKind::Get, v)) => Some((**v).clone()),
+        Msg::Error { op, err } => panic!("{op}: {}", err.message),
+        _ => None,
+    });
+    assert_eq!(v["model"]["graphql"]["query_type"], "Query", "{v}");
+    assert!(v["model"]["graphql"]["types"]["User"].is_object());
+    h.backend
+        .api_json(ApiKind::GraphqlCoverage, serde_json::json!({ "id": api }));
+    let v = h.wait("coverage", |_, m| match m {
+        Msg::Reply(Reply::Api(ApiKind::GraphqlCoverage, v)) => Some((**v).clone()),
+        Msg::Error { op, err } => panic!("{op}: {}", err.message),
+        _ => None,
+    });
+    let keys: Vec<&str> = v["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["key"].as_str())
+        .collect();
+    assert!(
+        keys.contains(&"query user") && keys.contains(&"mutation deleteUser"),
+        "{keys:?}"
+    );
+
+    // A scan preview for the model: id 0, state preview, nothing sent.
+    h.backend.graphql_scan(serde_json::json!({
+        "api": api, "mutation_authz": true, "dry_run": true
+    }));
+    let j = h.wait("preview", |_, m| match m {
+        Msg::Reply(Reply::GraphqlScan(j)) => Some((**j).clone()),
+        Msg::Error { op, err } => panic!("{op}: {}", err.message),
+        _ => None,
+    });
+    assert_eq!(
+        (j.id, j.state.as_str(), j.kind.as_str()),
+        (0, "preview", "graphql_scan")
+    );
+    assert!(
+        j.message.as_deref().unwrap_or("").contains("deleteUser"),
+        "{:?}",
+        j.message
+    );
+
+    // A bad check is refused.
+    h.backend.graphql_scan(serde_json::json!({
+        "api": api, "checks": ["nope"], "dry_run": true
+    }));
+    let op = h.wait("refused (error)", |_, m| match m {
+        Msg::Error { op, .. } => Some(*op),
+        Msg::Reply(Reply::GraphqlScan(_)) => panic!("a bad check was accepted"),
+        _ => None,
+    });
+    assert_eq!(op, "StartGraphqlScan");
+}

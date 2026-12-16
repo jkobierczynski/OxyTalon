@@ -22,6 +22,7 @@ mod active;
 mod agent;
 mod api;
 mod api_authz;
+mod api_graphql;
 mod appearance;
 mod auth;
 mod collaborator;
@@ -1339,6 +1340,8 @@ impl App {
             Reply::Workflow(r) => self.workflows_reply(r),
             r @ (Reply::Auth(..) | Reply::AuthRedirectScan(_)) => self.auth_reply(r),
             Reply::Flow(FlowPurpose::Auth, f) => self.auth_from_flow(*f),
+            Reply::Flow(FlowPurpose::GraphqlScan, f) => self.graphql_scan_from_flow(*f),
+            Reply::GraphqlScan(j) => self.graphql_scan_reply(*j),
             r @ (Reply::Js(..) | Reply::JsMapFetch(_)) => self.jsminer_reply(r),
             Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
             Reply::Network(s) => self.network_reply(s),
@@ -2663,6 +2666,17 @@ impl App {
                 {
                     self.open_api_flow(id);
                 }
+                if self.modules.has_action("api.graphql_scan")
+                    && ui
+                        .button("GraphQL scan…")
+                        .on_hover_text(
+                            "Scan this request's URL as a GraphQL endpoint: limit checks, error \
+                             leaks, schema fetch or recovery (API workbench)",
+                        )
+                        .clicked()
+                {
+                    self.open_graphql_scan_flow(id);
+                }
                 if self.modules.has_action("jsminer.analyze_flow")
                     && ui
                         .button("Show in JS Miner")
@@ -3120,6 +3134,15 @@ impl App {
                             .clicked()
                     {
                         self.open_api_flow(id);
+                        ui.close();
+                    }
+                    if self.modules.has_action("api.graphql_scan")
+                        && ui
+                            .button(format!("GraphQL scan of #{id}…"))
+                            .on_hover_text("Scan this request's URL as a GraphQL endpoint")
+                            .clicked()
+                    {
+                        self.open_graphql_scan_flow(id);
                         ui.close();
                     }
                     if self.modules.has_action("jsminer.analyze_flow")
@@ -5041,6 +5064,7 @@ impl App {
         self.decoder_pickup();
         self.active_dialog(&ctx);
         self.smuggle_dialog(&ctx);
+        self.graphql_scan_dialog(&ctx);
         self.mine_dialog(&ctx);
         self.access_dialog(&ctx);
         self.rule_dialog(&ctx);

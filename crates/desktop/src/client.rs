@@ -268,6 +268,8 @@ pub enum FlowPurpose {
     JobResult,
     /// A flow sent to the Auth workbench (prefill the redirect scan).
     Auth,
+    /// A flow whose URL the GraphQL scan dialog is opened on.
+    GraphqlScan,
 }
 
 /// Which Auth workbench compute a [`Reply::Auth`] answers, so the view can
@@ -308,6 +310,9 @@ pub enum ApiKind {
     AuthzMatrix,
     /// `ApiFlow`: what one flow was matched to.
     Flow,
+    /// `ApiCoverage` for the GraphQL tab (unfiltered, kept apart from the
+    /// Operations tab's).
+    GraphqlCoverage,
     /// `DeleteApi`.
     Delete,
 }
@@ -864,6 +869,9 @@ pub enum Reply {
     /// The undocumented-endpoint probe's plan (dry run, state "preview")
     /// or the started `api_undocumented` job.
     ApiUndocumented(Box<pb::Job>),
+    /// The GraphQL scan's plan (dry run, state "preview") or the started
+    /// `graphql_scan` job.
+    GraphqlScan(Box<pb::Job>),
     /// A JS Miner read's JSON reply.
     Js(JsKind, Box<serde_json::Value>),
     /// The source-map fetch's plan (dry run, state "preview") or the
@@ -911,7 +919,7 @@ pub fn api_op(kind: ApiKind) -> &'static str {
     match kind {
         ApiKind::List => "ListApis",
         ApiKind::Get => "GetApi",
-        ApiKind::Coverage => "ApiCoverage",
+        ApiKind::Coverage | ApiKind::GraphqlCoverage => "ApiCoverage",
         ApiKind::Unmatched => "ApiUnmatched",
         ApiKind::Rematch => "ApiRematch",
         ApiKind::Flow => "ApiFlow",
@@ -3328,7 +3336,7 @@ impl Backend {
             let reply = match kind {
                 ApiKind::List => c.list_apis(r).await,
                 ApiKind::Get => c.get_api(r).await,
-                ApiKind::Coverage => c.api_coverage(r).await,
+                ApiKind::Coverage | ApiKind::GraphqlCoverage => c.api_coverage(r).await,
                 ApiKind::Unmatched => c.api_unmatched(r).await,
                 ApiKind::Rematch => c.api_rematch(r).await,
                 ApiKind::Flow => c.api_flow(r).await,
@@ -3339,6 +3347,20 @@ impl Backend {
                 ApiKind::AuthzMatrix => c.api_authz_matrix(r).await,
             }?;
             Ok(Reply::Api(kind, Box::new(json_of(reply.into_inner(), op)?)))
+        });
+    }
+
+    /// Start (or, with `"dry_run": true`, preview) the `graphql_scan` job;
+    /// `req` is the JSON request.
+    pub fn graphql_scan(&self, req: serde_json::Value) {
+        self.call("StartGraphqlScan", move |mut c| async move {
+            let job = c
+                .start_graphql_scan(pb::ApiJsonRequest {
+                    json: req.to_string(),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::GraphqlScan(Box::new(job)))
         });
     }
 
