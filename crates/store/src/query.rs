@@ -1228,6 +1228,12 @@ pub(crate) fn compile(q: &Query) -> Result<Compiled, Error> {
 // In-memory evaluation
 
 impl Query {
+    /// Whether SQL alone decides it: no head, body or regex condition. The
+    /// site map takes only such filters.
+    pub fn is_exact(&self) -> bool {
+        compile(self).is_ok_and(|c| c.exact())
+    }
+
     /// Whether a flow that is not (or not yet) stored matches: an in-flight
     /// message in the hook pipeline. Same parser and the same semantics as
     /// the SQL compiler, including missing values (no `id` before the flow

@@ -2597,7 +2597,7 @@ impl App {
                 r.request_focus();
                 self.focus_filter = false;
             }
-            self.history_filter_button(ui);
+            self.filter_button(ui, crate::history_filter::Target::History);
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 self.apply_filter();
             }
@@ -5176,7 +5176,7 @@ impl App {
         self.replay_delete_dialog(&ctx);
         self.organizer_dialogs(&ctx);
         self.history_dialogs(&ctx);
-        self.history_filter_dialog(&ctx);
+        self.filter_dialog(&ctx);
         self.ext_action_modal(&ctx);
         self.appearance_window(&ctx);
         if self.show_log {

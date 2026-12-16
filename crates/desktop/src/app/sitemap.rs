@@ -31,7 +31,7 @@ type NodeKey = (String, String);
 
 #[derive(Default)]
 pub struct SiteMapUi {
-    filter: String,
+    pub(super) filter: String,
     applied: String,
     generation: u64,
     hosts: Vec<pb::SiteNode>,
@@ -241,9 +241,14 @@ impl App {
         }
     }
 
-    fn sitemap_apply(&mut self) {
+    pub(super) fn sitemap_apply(&mut self) {
+        let settings = self
+            .config
+            .sitemap_filter
+            .query_for(crate::history_filter::Target::SiteMap)
+            .unwrap_or_default();
         let s = &mut self.sitemap;
-        s.applied = s.filter.trim().to_string();
+        s.applied = crate::history_filter::combine(s.filter.trim(), &settings);
         s.generation += 1;
         s.hosts.clear();
         s.hosts_next = None;
@@ -815,6 +820,7 @@ impl App {
                     .font(crate::fonts::code(13.0))
                     .hint_text("method:POST, status>=400, NOT host:*.google.com"),
             );
+            self.filter_button(ui, crate::history_filter::Target::SiteMap);
             if (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
                 || ui.button("Apply").clicked()
             {

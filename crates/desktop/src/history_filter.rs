@@ -107,6 +107,17 @@ pub const STATUS: [(&str, &str, &str); 4] = [
 /// "Other", the last checkbox.
 pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
+/// Where the settings apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    History,
+    SiteMap,
+}
+
+/// Why the site map refuses a setting.
+pub const SITE_MAP_CONTENT: &str = "The site map can filter on fields only, not on what requests \
+     and responses contain: clear the search term and \"parameterized\"";
+
 /// Default extension lists, shown (not applied) until the person ticks them.
 pub const DEFAULT_SHOW_ONLY: &str = "asp,aspx,jsp,php";
 pub const DEFAULT_HIDE: &str = "png,jpg,jpeg,gif,ico,svg,webp,css,woff,woff2,ttf,eot";
@@ -202,12 +213,23 @@ impl HistoryFilter {
         self.methods = [false; 8];
     }
 
-    /// The flow query these settings stand for (empty when they narrow
-    /// nothing), or what is wrong with a field.
+    /// The flow query these settings stand for in History (empty when they
+    /// narrow nothing), or what is wrong with a field.
     pub fn query(&self) -> Result<String, String> {
+        self.query_for(Target::History)
+    }
+
+    /// The flow query for `target`. The site map takes only filters SQL
+    /// decides on its own, so there the search term and "parameterized" are
+    /// refused and extensions are matched with globs instead of a regex.
+    pub fn query_for(&self, target: Target) -> Result<String, String> {
+        let site_map = target == Target::SiteMap;
         let mut parts: Vec<String> = Vec::new();
         if self.with_response_only {
             parts.push("status>=100".into());
+        }
+        if site_map && self.parameterized_only {
+            return Err(SITE_MAP_CONTENT.into());
         }
         if self.parameterized_only {
             parts.push(PARAMETERIZED.into());
@@ -233,16 +255,27 @@ impl HistoryFilter {
             let listed: Vec<String> = METHODS.iter().map(|m| format!("method={m}")).collect();
             parts.push(format!("({})", listed.join(" OR ")));
         }
+        if site_map && !self.search.trim().is_empty() {
+            return Err(SITE_MAP_CONTENT.into());
+        }
         if let Some(s) = self.search_expr()? {
             parts.push(s);
         }
         if self.show_only_ext_on {
-            let re = ext_regex(&self.show_only_ext).map_err(|e| format!("Show only: {e}"))?;
-            parts.push(format!("path~~{}", quote_regex(&re)));
+            let exts = ext_list(&self.show_only_ext).map_err(|e| format!("Show only: {e}"))?;
+            parts.push(if site_map {
+                ext_globs(&exts)
+            } else {
+                format!("path~~{}", quote_regex(&ext_regex(&exts)))
+            });
         }
         if self.hide_ext_on {
-            let re = ext_regex(&self.hide_ext).map_err(|e| format!("Hide: {e}"))?;
-            parts.push(format!("path!~~{}", quote_regex(&re)));
+            let exts = ext_list(&self.hide_ext).map_err(|e| format!("Hide: {e}"))?;
+            parts.push(if site_map {
+                format!("NOT {}", ext_globs(&exts))
+            } else {
+                format!("path!~~{}", quote_regex(&ext_regex(&exts)))
+            });
         }
         if self.notes_only {
             parts.push("comment:*".into());
@@ -317,8 +350,8 @@ pub fn quote_regex(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
 }
 
-/// `asp, .PHP jsp` → `(?i)\.(asp|php|jsp)$`.
-fn ext_regex(list: &str) -> Result<String, String> {
+/// `asp, .PHP jsp` → `["asp", "php", "jsp"]`.
+fn ext_list(list: &str) -> Result<Vec<String>, String> {
     let mut exts: Vec<String> = Vec::new();
     for e in list.split(|c: char| c == ',' || c.is_whitespace()) {
         let e = e.trim().trim_start_matches('.');
@@ -339,8 +372,27 @@ fn ext_regex(list: &str) -> Result<String, String> {
     if exts.is_empty() {
         return Err("no extensions given".into());
     }
+    Ok(exts)
+}
+
+/// `["asp", "php"]` → `(?i)\.(asp|php)$`.
+fn ext_regex(exts: &[String]) -> String {
     let alts: Vec<String> = exts.iter().map(|e| regex::escape(e)).collect();
-    Ok(format!(r"(?i)\.({})$", alts.join("|")))
+    format!(r"(?i)\.({})$", alts.join("|"))
+}
+
+/// `["php"]` → `(path:*.php OR path:*.PHP)`: globs SQL decides alone (the
+/// site map's filters must be), in lower and upper case.
+fn ext_globs(exts: &[String]) -> String {
+    let mut alts: Vec<String> = Vec::new();
+    for e in exts {
+        alts.push(format!("path:*.{e}"));
+        let up = e.to_ascii_uppercase();
+        if up != *e {
+            alts.push(format!("path:*.{up}"));
+        }
+    }
+    format!("({})", alts.join(" OR "))
 }
 
 /// `443, 8000-8100` → `443,8000-8100`, checked.
@@ -661,5 +713,55 @@ mod tests {
         assert_eq!(combine("a OR c", "b"), "(a OR c) AND b");
         assert_eq!(quote(r#"a"b\c"#), r#""a\"b\\c""#);
         assert_eq!(quote_regex(r#"a"\d"#), r#""a""\d""#);
+    }
+
+    #[test]
+    fn site_map_queries_are_decided_by_sql_alone() {
+        let mut f = HistoryFilter {
+            with_response_only: true,
+            mime: [false, true, false, true, false, true, false, true],
+            status: [true, false, true, false],
+            methods: [true, false, true, true, true, true, true, false],
+            show_only_ext_on: true,
+            show_only_ext: "php, ASPX".into(),
+            hide_ext_on: true,
+            hide_ext: "png".into(),
+            notes_only: true,
+            highlighted_only: true,
+            proxy_only: true,
+            ports: "443,8000-8100".into(),
+            ..HistoryFilter::default()
+        };
+        let q = f.query_for(Target::SiteMap).unwrap();
+        assert!(Query::parse(&q).unwrap().is_exact(), "{q}");
+        // The History form of the same settings is not (regex on the path).
+        assert!(!Query::parse(&f.query().unwrap()).unwrap().is_exact());
+
+        let site = |f: &HistoryFilter, fl: &NewFlow| {
+            let q = f.query_for(Target::SiteMap).unwrap();
+            Query::parse(&q).unwrap().matches_flow(None, fl)
+        };
+        let g = HistoryFilter {
+            show_only_ext_on: true,
+            show_only_ext: "php".into(),
+            ..HistoryFilter::default()
+        };
+        assert!(site(&g, &get("/a/login.php", 200, "text/html", "")));
+        assert!(site(&g, &get("/a/LOGIN.PHP", 200, "text/html", "")));
+        assert!(!site(&g, &get("/a/login.phpx", 200, "text/html", "")));
+        let h = HistoryFilter {
+            hide_ext_on: true,
+            hide_ext: "png".into(),
+            ..HistoryFilter::default()
+        };
+        assert!(!site(&h, &get("/logo.png", 200, "image/png", "")));
+        assert!(site(&h, &get("/", 200, "text/html", "")));
+
+        // Content searches are refused, not dropped.
+        f.search = "admin".into();
+        assert!(f.query_for(Target::SiteMap).is_err());
+        f.search.clear();
+        f.parameterized_only = true;
+        assert!(f.query_for(Target::SiteMap).is_err());
     }
 }
