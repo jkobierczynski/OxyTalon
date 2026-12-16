@@ -495,6 +495,44 @@ fn graphql_limits_and_persisted_queries() {
     assert_eq!(pts[0].value, "5");
 }
 
+fn fragment_storm(levels: usize, literal: bool) -> String {
+    let mut doc = String::from("query { ...F0 }\n");
+    for level in 0..levels {
+        doc.push_str(&format!("fragment F{level} on Query {{ "));
+        if level + 1 == levels {
+            doc.push_str(if literal { "leaf(x: 1)" } else { "leaf" });
+        } else {
+            for _ in 0..8 {
+                doc.push_str(&format!("...F{} ", level + 1));
+            }
+        }
+        doc.push_str("}\n");
+    }
+    doc
+}
+
+#[test]
+fn graphql_fragment_storm_stops_at_the_cap_and_step_budget() {
+    // Seven levels of eight spreads is enough to blow up exponentially; ten
+    // must still return immediately, both with literals (point cap) and
+    // without (step budget).
+    for literal in [true, false] {
+        let query = fragment_storm(10, literal);
+        assert!(query.len() < 1024, "{} bytes", query.len());
+        let body = serde_json::json!({"query": query}).to_string();
+        let raw = raw_post("application/json", &body);
+        let start = std::time::Instant::now();
+        let pts = points(&raw, &PointOptions::default());
+        let elapsed = start.elapsed();
+        assert!(elapsed.as_secs_f64() < 2.0, "walk took {elapsed:?}");
+        if literal {
+            assert_eq!(pts.len(), 256, "{} points", pts.len());
+        } else {
+            assert!(pts.is_empty(), "{} points", pts.len());
+        }
+    }
+}
+
 #[test]
 fn routes_collapse_ids_and_assets() {
     assert_eq!(route("/users/42/x"), "/users/{id}/x");

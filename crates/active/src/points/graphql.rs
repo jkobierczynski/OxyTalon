@@ -6,8 +6,9 @@
 //! spreads and inline fragments, skips directives, and records every scalar
 //! literal in a field argument (including nested object and list values)
 //! with its byte range in the decoded query string. It is bounded: documents
-//! over 1 MiB are skipped, at most 256 points are made, and values deeper
-//! than 32 levels are left alone.
+//! over 1 MiB are skipped, at most 256 points are made, values deeper than 32
+//! levels are left alone, and the walk stops at the point cap or after
+//! 100,000 visited tokens (so exponential fragment spreads cannot hang it).
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -24,6 +25,8 @@ pub(super) const MAX_DOCUMENT: usize = 1 << 20;
 pub(super) const MAX_POINTS: usize = 256;
 /// Deepest selection or value nesting followed.
 pub(super) const MAX_DEPTH: u32 = 32;
+/// Most token visits one document walk may make (fragment spreads included).
+pub(super) const MAX_STEPS: usize = 100_000;
 
 /// What kind of literal an inline argument value is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +58,23 @@ struct Ctx<'a> {
     src: &'a str,
     stack: Vec<String>,
     expanded: HashSet<String>,
+    steps: usize,
+}
+
+impl Ctx<'_> {
+    fn exhausted(&self) -> bool {
+        self.out.len() >= self.max || self.steps >= MAX_STEPS
+    }
+
+    /// Count one visited token; false once the point cap or step budget is
+    /// reached, so callers stop walking instead of expanding more fragments.
+    fn tick(&mut self) -> bool {
+        if self.exhausted() {
+            return false;
+        }
+        self.steps += 1;
+        true
+    }
 }
 
 /// The GraphQL string literal of `s`: quotes, backslash, controls and
@@ -190,8 +210,12 @@ pub(super) fn arg_points(doc: &str, max: usize) -> Vec<ArgPoint> {
         src: doc,
         stack: Vec::new(),
         expanded: HashSet::new(),
+        steps: 0,
     };
     for start in operations {
+        if ctx.exhausted() {
+            break;
+        }
         let mut pos = start;
         let mut path = Vec::new();
         selection_set(&mut ctx, &fragments, &toks, &mut pos, &mut path, 0);
@@ -199,6 +223,9 @@ pub(super) fn arg_points(doc: &str, max: usize) -> Vec<ArgPoint> {
     let mut names: Vec<String> = fragments.keys().cloned().collect();
     names.sort();
     for name in names {
+        if ctx.exhausted() {
+            break;
+        }
         if ctx.expanded.contains(&name) {
             continue;
         }
@@ -267,6 +294,9 @@ fn selection_set(
     path: &mut Vec<String>,
     depth: u32,
 ) {
+    if ctx.exhausted() {
+        return;
+    }
     if depth > MAX_DEPTH {
         skip_selection_body(toks, pos);
         return;
@@ -275,6 +305,9 @@ fn selection_set(
         *pos += 1;
     }
     while *pos < toks.len() {
+        if !ctx.tick() {
+            return;
+        }
         if punct(toks.get(*pos), "}") {
             *pos += 1;
             return;
@@ -348,6 +381,9 @@ fn selection_set(
 
 fn args(ctx: &mut Ctx<'_>, toks: &[Token], pos: &mut usize, field_path: &str, depth: u32) {
     while *pos < toks.len() {
+        if !ctx.tick() {
+            return;
+        }
         if punct(toks.get(*pos), ")") {
             *pos += 1;
             return;
@@ -367,6 +403,9 @@ fn args(ctx: &mut Ctx<'_>, toks: &[Token], pos: &mut usize, field_path: &str, de
 }
 
 fn value(ctx: &mut Ctx<'_>, toks: &[Token], pos: &mut usize, prefix: &str, depth: u32) {
+    if !ctx.tick() {
+        return;
+    }
     let Some(t) = toks.get(*pos) else {
         return;
     };
@@ -406,10 +445,13 @@ fn value(ctx: &mut Ctx<'_>, toks: &[Token], pos: &mut usize, prefix: &str, depth
         Tok::Punct("[") => {
             *pos += 1;
             let mut index = 0usize;
-            while *pos < toks.len() && !punct(toks.get(*pos), "]") {
+            while *pos < toks.len() && !punct(toks.get(*pos), "]") && !ctx.exhausted() {
                 let child = format!("{prefix}[{index}]");
                 value(ctx, toks, pos, &child, depth + 1);
                 index += 1;
+            }
+            if ctx.exhausted() {
+                return;
             }
             if punct(toks.get(*pos), "]") {
                 *pos += 1;
@@ -417,7 +459,7 @@ fn value(ctx: &mut Ctx<'_>, toks: &[Token], pos: &mut usize, prefix: &str, depth
         }
         Tok::Punct("{") => {
             *pos += 1;
-            while *pos < toks.len() && !punct(toks.get(*pos), "}") {
+            while *pos < toks.len() && !punct(toks.get(*pos), "}") && !ctx.exhausted() {
                 let Some(field) = name_at(toks, *pos).map(str::to_string) else {
                     *pos += 1;
                     continue;
@@ -429,6 +471,9 @@ fn value(ctx: &mut Ctx<'_>, toks: &[Token], pos: &mut usize, prefix: &str, depth
                 *pos += 1;
                 let child = format!("{prefix}.{field}");
                 value(ctx, toks, pos, &child, depth + 1);
+            }
+            if ctx.exhausted() {
+                return;
             }
             if punct(toks.get(*pos), "}") {
                 *pos += 1;
