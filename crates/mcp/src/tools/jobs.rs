@@ -301,28 +301,39 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "playbook_start",
             title: "Run a playbook (a chain of jobs)",
-            description: "Run a playbook (kind playbook): a chain of the existing jobs that passes targets forward, so a whole recon-to-report sweep is one approval instead of six. Give seeds (absolute http(s) URLs) and steps, in order, by name: crawl (browser crawl of the seeds), js-maps (fetch the source maps the crawled scripts reference), discover (content discovery from each seed's directory), mine (Param Miner on the seed subtrees), active (active scan of the seed subtrees). A report step is added last unless no_report. Each step starts the underlying job and waits for it; recon steps record flows under the seeds and scan steps target the subtree of each seed, so they see what the earlier steps found. Every child job shows in the job list and sends through the scope-checked connector. Under policy ask a person approves it once; your budget must cover the summed worst-case request cap of all the steps. Use dry_run first: it lists the steps and the estimate. Pause/cancel (job_cancel) stops the current child.",
+            description: "Run a playbook (kind playbook): a chain of the existing jobs that passes targets forward, so a whole recon-to-report sweep is one approval instead of six. Either name a built-in template (see playbooks_list — e.g. new-target-sweep) and give seeds, or give steps, in order, by name: crawl (browser crawl of the seeds), js-maps (fetch the source maps the crawled scripts reference), discover (content discovery from each seed's directory), mine (Param Miner on the seed subtrees), active (active scan of the seed subtrees). With explicit steps a report step is added last unless no_report. Each step starts the underlying job and waits for it; recon steps record flows under the seeds and scan steps target the subtree of each seed, so they see what the earlier steps found. Every child job shows in the job list and sends through the scope-checked connector. Under policy ask a person approves it once; your budget must cover the summed worst-case request cap of all the steps. Use dry_run first: it lists the steps and the estimate. Pause/cancel (job_cancel) stops the current child.",
             input_schema: obj(
                 merge(
                     json!({
                         "seeds": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Absolute http(s) seed URLs. Crawl/discover start here; scan steps target each one's host and path subtree." },
-                        "steps": { "type": "array", "items": { "type": "string", "enum": ["crawl", "js-maps", "discover", "mine", "active"] }, "minItems": 1, "description": "The steps to run, in order." },
-                        "name": { "type": "string", "description": "A label for the run (default custom)." },
+                        "template": { "type": "string", "description": "A built-in playbook to run (see playbooks_list), e.g. new-target-sweep. Give this or steps." },
+                        "steps": { "type": "array", "items": { "type": "string", "enum": ["crawl", "js-maps", "discover", "mine", "active"] }, "description": "The steps to run, in order. Give this or template." },
+                        "name": { "type": "string", "description": "A label for the run (default the template name, else custom)." },
                         "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
                         "intrusive": { "type": "boolean", "description": "Let the active step use the intrusive rules (opt in; off by default)." },
                         "cache": { "type": "boolean", "description": "Let the mine step run cache-key analysis (off by default)." },
                         "report_format": { "type": "string", "enum": ["md", "html", "json", "sarif"], "description": "Format of the final report (default md)." },
-                        "no_report": { "type": "boolean", "description": "Do not add a final report step." },
+                        "no_report": { "type": "boolean", "description": "Do not add a final report step (explicit steps only)." },
                         "dry_run": { "type": "boolean", "description": "List the steps and the estimate; start nothing." }
                     }),
                     wait.clone(),
                 ),
-                &["seeds", "steps"],
+                &["seeds"],
             ),
             read_only: false,
             destructive: true,
             idempotent: false,
             open_world: true,
+        },
+        Tool {
+            name: "playbooks_list",
+            title: "List the built-in playbooks",
+            description: "List the built-in playbooks: names you can give to playbook_start (with seeds) that expand to a ready-made step list. Each entry has its id, title, description, the step labels in order and the modules it needs. Read only.",
+            input_schema: obj(json!({}), &[]),
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
         },
         Tool {
             name: "oauth_redirect_start",
@@ -615,6 +626,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "discover_start" => discover_start(ctx, a).await,
         "mine_start" => mine_start(ctx, a).await,
         "playbook_start" => playbook_start(ctx, a).await,
+        "playbooks_list" => playbooks_list(ctx).await,
         "oauth_redirect_start" => oauth_redirect_start(ctx, a).await,
         "api_undocumented_start" => api_undocumented_start(ctx, a).await,
         "api_authz_start" => api_authz_start(ctx, a).await,
@@ -1503,8 +1515,17 @@ async fn playbook_start(ctx: &Ctx, a: &Args<'_>) -> R {
     let cache = a.flag("cache")?;
     let report_format = a.str("report_format")?.unwrap_or_else(|| "md".into());
     let no_report = a.flag("no_report")?;
+    let template = a.str("template")?;
+    let step_names = a.strs("steps")?;
+    if template.is_none() && step_names.is_empty() {
+        return Err(ToolError::invalid(
+            "give a built-in template or at least one step (see playbooks_list)",
+        ));
+    }
+    // With a built-in template and no explicit steps, leave steps empty: the
+    // daemon expands the template (named by `name`).
     let mut steps = Vec::new();
-    for s in a.strs("steps")? {
+    for s in &step_names {
         let v = match s.as_str() {
             "crawl" | "browser-crawl" => json!({ "step": "browser_crawl" }),
             "js-maps" | "maps" => json!({ "step": "js_map_fetch" }),
@@ -1519,11 +1540,15 @@ async fn playbook_start(ctx: &Ctx, a: &Args<'_>) -> R {
         };
         steps.push(v);
     }
-    if !no_report {
+    if !steps.is_empty() && !no_report {
         steps.push(json!({ "step": "report", "format": report_format }));
     }
+    let name = a
+        .str("name")?
+        .or(template)
+        .unwrap_or_else(|| "custom".into());
     let body = json!({
-        "name": a.str("name")?.unwrap_or_else(|| "custom".into()),
+        "name": name,
         "seeds": a.strs("seeds")?,
         "steps": steps,
         "session_profile": a.str("session_profile")?,
@@ -1550,6 +1575,14 @@ async fn playbook_start(ctx: &Ctx, a: &Args<'_>) -> R {
         ));
     }
     Ok(v)
+}
+
+async fn playbooks_list(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .list_playbooks(ctx.req(pb::ListPlaybooksRequest {}))
+        .await?;
+    Ok(json!({ "playbooks": super::json_or_text(&r.into_inner().json) }))
 }
 
 async fn oauth_redirect_start(ctx: &Ctx, a: &Args<'_>) -> R {

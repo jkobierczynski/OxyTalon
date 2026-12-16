@@ -14,16 +14,23 @@ use super::{Output, st};
 
 #[derive(Subcommand)]
 pub(crate) enum PlaybookCmd {
-    /// Run a playbook over one or more seed URLs.
+    /// The built-in playbooks (names that expand to a ready-made step list).
+    Templates,
+    /// Run a playbook over one or more seed URLs. Give either a built-in
+    /// `--template` or an explicit `--step` list.
     Run {
         /// An absolute http(s) seed URL (repeat).
         #[arg(long = "seed", required = true)]
         seeds: Vec<String>,
+        /// A built-in playbook to run (see `playbook templates`); its steps
+        /// are used unless `--step`s are given.
+        #[arg(long)]
+        template: Option<String>,
         /// A step, in order (repeat): crawl, js-maps, discover, mine, active.
-        /// A report is added last unless `--no-report`.
-        #[arg(long = "step", required = true, value_name = "KIND")]
+        /// A report is added last unless `--no-report`. Omit with `--template`.
+        #[arg(long = "step", value_name = "KIND")]
         steps: Vec<String>,
-        /// A label for the run (default `custom`).
+        /// A label for the run (default the template name, else `custom`).
         #[arg(long)]
         name: Option<String>,
         /// Run every sending step under this session profile.
@@ -85,8 +92,37 @@ fn step_json(kind: &str, intrusive: bool, cache: bool) -> Result<serde_json::Val
 
 pub(crate) async fn playbook(cmd: PlaybookCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
     match cmd {
+        PlaybookCmd::Templates => {
+            let r = c
+                .list_playbooks(pb::ListPlaybooksRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            let v: serde_json::Value = serde_json::from_str(&r.json)
+                .map_err(|e| Error::internal(format!("bad reply: {e}")))?;
+            out.ok(&v, || {
+                let mut text = String::new();
+                for t in v.as_array().into_iter().flatten() {
+                    text += &format!(
+                        "{}  {}\n  {}\n  steps: {}\n",
+                        t["id"].as_str().unwrap_or("?"),
+                        t["title"].as_str().unwrap_or(""),
+                        t["description"].as_str().unwrap_or(""),
+                        t["steps"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|s| s.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" → "),
+                    );
+                }
+                text.trim_end().to_string()
+            });
+        }
         PlaybookCmd::Run {
             seeds,
+            template,
             steps,
             name,
             session_profile,
@@ -97,13 +133,26 @@ pub(crate) async fn playbook(cmd: PlaybookCmd, c: &mut Client, out: &Output) -> 
             dry_run,
             no_wait,
         } => {
-            let mut step_values = Vec::new();
-            for s in &steps {
-                step_values.push(step_json(s, intrusive, cache)?);
+            if template.is_none() && steps.is_empty() {
+                return Err(Error::invalid(
+                    "give a built-in --template or at least one --step",
+                ));
             }
-            if !no_report {
-                step_values.push(json!({ "step": "report", "format": report_format }));
-            }
+            // With a built-in template and no explicit steps, let the daemon
+            // expand the template (the run's name is the template name).
+            let name = name.or_else(|| template.clone());
+            let step_values: Vec<serde_json::Value> = if steps.is_empty() {
+                Vec::new()
+            } else {
+                let mut v = Vec::new();
+                for s in &steps {
+                    v.push(step_json(s, intrusive, cache)?);
+                }
+                if !no_report {
+                    v.push(json!({ "step": "report", "format": report_format }));
+                }
+                v
+            };
             let req = json!({
                 "name": name.unwrap_or_else(|| "custom".into()),
                 "seeds": seeds,

@@ -3067,3 +3067,74 @@ async fn an_agent_lists_and_previews_transform_tags() {
     })
     .await;
 }
+
+/// An agent lists the built-in playbooks and previews the new-target sweep
+/// by name without starting anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_lists_playbooks_and_previews_the_sweep() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let scope: Scope =
+        serde_json::from_str(r#"{"allow":[{"cidr":"127.0.0.1/32","ports":["1-65535"]}]}"#).unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+
+        // The catalogue lists the sweep with its chain.
+        let list = m.ok("playbooks_list", json!({}));
+        let sweep = list["playbooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "new-target-sweep")
+            .expect("new-target-sweep listed");
+        assert_eq!(sweep["steps"][0], "browser crawl", "{sweep}");
+        assert_eq!(sweep["steps"][5], "report", "{sweep}");
+
+        // Previewing it by template name starts nothing (id 0, preview).
+        let dry = m.ok(
+            "playbook_start",
+            json!({
+                "template": "new-target-sweep",
+                "seeds": ["http://127.0.0.1:9/"],
+                "dry_run": true,
+            }),
+        );
+        assert_eq!(dry["dry_run"], true, "{dry}");
+        assert_eq!(dry["job"]["state"], "preview", "{dry}");
+
+        // Neither a template nor steps is an error.
+        let bad = m.err(
+            "playbook_start",
+            json!({ "seeds": ["http://127.0.0.1:9/"], "dry_run": true }),
+        );
+        assert!(bad.to_string().contains("template") || bad.to_string().contains("step"), "{bad}");
+    })
+    .await;
+}
