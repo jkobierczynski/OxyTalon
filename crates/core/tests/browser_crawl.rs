@@ -4,8 +4,9 @@
 //! script-only API is found, the do-not-click list keeps it off "Log out",
 //! every request is a flow of the job; a resource on a port out of scope is
 //! refused and never reached; the request budget stops the crawl; a session
-//! profile's cookie is sent; an agent waits for approval with nothing sent;
-//! the module switch refuses it.
+//! profile's cookie is sent, and when the app logs the crawl out, the
+//! profile's on-match macro or session check logs it in again; an agent
+//! waits for approval with nothing sent; the module switch refuses it.
 //!
 //! Skips when no browser is found, unless `OXYTALON_REQUIRE_BROWSER` is set
 //! (CI sets it).
@@ -16,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use oxytalon_core::agent::{Action, Performed, PolicyMode};
 use oxytalon_core::browser_crawl::BrowserCrawlSpec;
-use oxytalon_core::session::{SessionChange, SessionSel};
+use oxytalon_core::jobs::JobSource;
+use oxytalon_core::session::{CheckSpec, SessionChange, SessionCheckExpect, SessionSel, Trigger};
 use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_crawl::spa::DoNotClick;
 use oxytalon_model::scope::SystemScope;
@@ -490,6 +492,214 @@ async fn a_session_profile_logs_the_crawl_in() {
         seen.iter().any(|t| t.starts_with("/api/reports/2024")),
         "logged in, the app's API is reached: {seen:?}"
     );
+}
+
+/// A lab whose sessions end on their own: `POST /login` starts one
+/// (`sid` cookie) good for `uses` requests, after which pages answer 401
+/// "log in first" like an expired session. Counts logins.
+async fn expiring_origin(uses: u32) -> (u16, Seen, Arc<std::sync::atomic::AtomicU64>) {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen: Seen = Arc::default();
+    let logins = Arc::new(AtomicU64::new(0));
+    let sessions: Arc<Mutex<HashMap<String, u32>>> = Arc::default();
+    let (s, lg) = (seen.clone(), logins.clone());
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            let (seen, logins, sessions) = (s.clone(), lg.clone(), sessions.clone());
+            tokio::spawn(async move {
+                loop {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let Ok(n) = c.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buf).into_owned();
+                    let method = head.split(' ').next().unwrap_or("GET").to_string();
+                    let target = head.split(' ').nth(1).unwrap_or("/").to_string();
+                    let path = target.split('?').next().unwrap_or("/").to_string();
+                    let sid = head
+                        .lines()
+                        .filter(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                        .flat_map(|l| l[7..].split(';'))
+                        .find_map(|p| p.trim().strip_prefix("sid=").map(str::to_string));
+                    let mut extra = String::new();
+                    let (status, ct, body) = if method == "POST" && path == "/login" {
+                        let n = logins.fetch_add(1, Ordering::SeqCst) + 1;
+                        let sid = format!("S{n}");
+                        sessions.lock().unwrap().insert(sid.clone(), uses);
+                        extra = format!("Set-Cookie: sid={sid}; Path=/\r\n");
+                        (200, "text/plain", "welcome".to_string())
+                    } else {
+                        seen.lock().unwrap().push(target.clone());
+                        let authed = sid.is_some_and(|sid| {
+                            let mut m = sessions.lock().unwrap();
+                            match m.get_mut(&sid) {
+                                Some(left) if *left > 0 => {
+                                    *left -= 1;
+                                    true
+                                }
+                                _ => false,
+                            }
+                        });
+                        if !authed {
+                            (
+                                401,
+                                "text/html",
+                                "<html><body>log in first</body></html>".to_string(),
+                            )
+                        } else if path == "/" {
+                            (200, "text/html", app(1))
+                        } else if path == "/me" {
+                            (200, "text/plain", "Logged in".to_string())
+                        } else if path.starts_with("/api/") {
+                            (200, "application/json", "{}".to_string())
+                        } else {
+                            (404, "text/plain", "not here".to_string())
+                        }
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} X\r\n{extra}Content-Type: {ct}\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if c.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, seen, logins)
+}
+
+/// A profile that logs in with `POST /login` (the macro's trigger given).
+fn login_profile(e: &Engine, port: u16, name: &str, trigger: Trigger) {
+    e.change_session(&me(), name, SessionChange::Create)
+        .unwrap();
+    e.change_session(
+        &me(),
+        name,
+        SessionChange::AddMacro {
+            name: "login".into(),
+            trigger,
+            steps: vec![JobSource::Raw {
+                url: format!("http://127.0.0.1:{port}"),
+                request: b"POST /login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n"
+                    .to_vec(),
+                sni: None,
+                http_version: None,
+            }],
+            extract: Vec::new(),
+        },
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crawl_logged_out_midway_logs_in_again() {
+    if !browser_or_skip() {
+        return;
+    }
+    let (port, seen, logins) = expiring_origin(3).await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    // Logs in before the crawl ("before" runs once at its start) and again
+    // whenever a page answers 401.
+    login_profile(&e, port, "lab", Trigger::parse("on-status:401").unwrap());
+
+    let job = e
+        .start_browser_crawl(
+            &me(),
+            BrowserCrawlSpec {
+                session: Some(SessionSel::named("lab")),
+                max_states: 6,
+                ..spec(port)
+            },
+        )
+        .unwrap();
+    let done = wait_done(&e, job.id).await;
+    let summary = done.summary.clone().unwrap_or_default();
+    let seen = seen.lock().unwrap().clone();
+    let relogins = summary["relogins"].as_u64().unwrap_or(0);
+    assert!(relogins >= 1, "the crawl logged in again: {summary}");
+    assert!(
+        logins.load(std::sync::atomic::Ordering::SeqCst) > relogins.min(1),
+        "the login macro ran again"
+    );
+    assert!(relogins <= oxytalon_core::browser_crawl::MAX_RELOGINS);
+    assert!(
+        seen.iter().any(|t| t.starts_with("/api/reports/2024")),
+        "logged in again, the app's API is reached: {seen:?}"
+    );
+    assert!(
+        summary["relogin_requests"].as_u64().unwrap_or(0) >= relogins,
+        "{summary}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_session_check_keeps_a_crawl_logged_in() {
+    if !browser_or_skip() {
+        return;
+    }
+    let (port, seen, logins) = expiring_origin(4).await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    // No on-match macro: only the check (before every action) notices.
+    login_profile(&e, port, "lab", Trigger::Manual);
+    e.change_session(
+        &me(),
+        "lab",
+        SessionChange::SetCheck(Some(Box::new(CheckSpec {
+            step: JobSource::Raw {
+                url: format!("http://127.0.0.1:{port}"),
+                request: b"GET /me HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec(),
+                sni: None,
+                http_version: None,
+            },
+            expect: SessionCheckExpect::LoggedIn,
+            statuses: vec![200],
+            pattern: None,
+            every: 1,
+            login: "login".into(),
+        }))),
+    )
+    .unwrap();
+
+    let job = e
+        .start_browser_crawl(
+            &me(),
+            BrowserCrawlSpec {
+                session: Some(SessionSel::named("lab")),
+                max_states: 6,
+                ..spec(port)
+            },
+        )
+        .unwrap();
+    let done = wait_done(&e, job.id).await;
+    let summary = done.summary.clone().unwrap_or_default();
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        logins.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+        "the check found the session gone and logged in: {summary}"
+    );
+    assert!(summary["relogins"].as_u64().unwrap_or(0) >= 1, "{summary}");
+    assert!(
+        seen.iter().any(|t| t.starts_with("/api/reports/2024")),
+        "the app's API is reached: {seen:?}"
+    );
+    assert!(seen.iter().any(|t| t == "/me"), "the check ran: {seen:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

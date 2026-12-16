@@ -411,6 +411,49 @@ async fn sessions_from_the_cli() {
                 .as_array()
                 .is_none_or(Vec::is_empty)
         );
+        // The session check: set, shown, run, refused without its macro.
+        let v = ok(&[
+            "session",
+            "check",
+            "set",
+            "lab",
+            "--request",
+            "replay:form",
+            "--logged-in",
+            "--status",
+            "200",
+            "--match",
+            "csrf-token",
+            "--every",
+            "10",
+            "--login",
+            "fetch",
+        ]);
+        assert_eq!(v["data"]["check"]["login"], "fetch");
+        assert_eq!(v["data"]["check"]["every"], 10);
+        let v = ok(&["session", "check", "run", "lab"]);
+        assert_eq!(v["data"]["logged_in"], true, "{v}");
+        assert_eq!(v["data"]["status"], 200);
+        let (code, _) = oxy(&pp, &["session", "macro", "rm", "lab", "fetch"]);
+        assert_eq!(code, 2, "the check still needs the macro");
+        let (code, _) = oxy(
+            &pp,
+            &[
+                "session",
+                "check",
+                "set",
+                "lab",
+                "--request",
+                "replay:form",
+                "--login",
+                "nope",
+                "--status",
+                "200",
+            ],
+        );
+        assert_eq!(code, 2);
+        let v = ok(&["session", "check", "rm", "lab"]);
+        assert!(v["data"]["check"].is_null(), "{v}");
         ok(&["session", "macro", "rm", "lab", "fetch"]);
         ok(&["session", "rm", "lab"]);
         let v = ok(&["audit", "--limit", "200"]);
@@ -425,6 +468,8 @@ async fn sessions_from_the_cli() {
             "session.create",
             "session.macro.add",
             "session.macro.run",
+            "session.check.set",
+            "session.check.run",
             "session.rule.add",
             "session.jar.clear",
             "session.credential.set",

@@ -25,6 +25,10 @@ pub(crate) enum SessionCmd {
     /// matches), with their own extraction rules.
     #[command(subcommand)]
     Macro(MacroCmd),
+    /// The session check: a request that tells whether the profile is
+    /// still logged in, and the macro that logs in again when it is not.
+    #[command(subcommand)]
+    Check(CheckCmd),
     /// The cookie jar.
     #[command(subcommand)]
     Jar(JarCmd),
@@ -284,6 +288,49 @@ pub(crate) enum MacroCmd {
     Rm { profile: String, name: String },
     /// Run a macro now and show what it extracted.
     Run { profile: String, name: String },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum CheckCmd {
+    /// Set the session check: `--request flow:12` (or `replay:NAME`) is
+    /// copied now; `--logged-in`/`--logged-out` with `--status` and/or
+    /// `--match` say what its answer looks like; `--login` names the macro
+    /// that logs in again.
+    Set {
+        profile: String,
+        /// `flow:ID` or `replay:NAME`.
+        #[arg(long)]
+        request: String,
+        /// The condition describes a logged-in answer (the default).
+        #[arg(long, conflicts_with = "logged_out")]
+        logged_in: bool,
+        /// The condition describes a logged-out answer.
+        #[arg(long)]
+        logged_out: bool,
+        /// Statuses (`200` or `302,401`; repeat or comma-separate).
+        #[arg(long = "status", value_delimiter = ',')]
+        statuses: Vec<u16>,
+        /// Regex over the head and the decoded body.
+        #[arg(long = "match")]
+        pattern: Option<String>,
+        /// Check before every N-th request with the profile (and every
+        /// N-th action of a browser crawl); 0: only by hand and when a
+        /// crawl's traffic looks logged out.
+        #[arg(long, default_value_t = 0)]
+        every: u32,
+        /// The macro that logs in again.
+        #[arg(long)]
+        login: String,
+    },
+    /// Remove the session check.
+    Rm { profile: String },
+    /// Run the check now; with `--relogin`, log in again when it says
+    /// logged out and check once more.
+    Run {
+        profile: String,
+        #[arg(long)]
+        relogin: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -582,6 +629,10 @@ pub(crate) fn human_profile(p: &pb::SessionProfile) -> String {
             out.push(format!("    {}", r.text));
         }
     }
+    match &p.check {
+        Some(ch) => out.push(format!("session check: {}", ch.text)),
+        None => out.push("session check: none".into()),
+    }
     out.push("variables:".into());
     if p.variables.is_empty() {
         out.push("  none".into());
@@ -802,6 +853,82 @@ pub(crate) async fn session(cmd: SessionCmd, c: &mut Client, out: &Output) -> Re
                         clip(&e.value, 120),
                         e.rule,
                         e.flow_id.map_or("-".into(), |f| f.to_string())
+                    ));
+                }
+                lines.join("\n")
+            });
+        }
+        SessionCmd::Check(CheckCmd::Set {
+            profile,
+            request,
+            logged_in: _,
+            logged_out,
+            statuses,
+            pattern,
+            every,
+            login,
+        }) => {
+            let set = pb::SetSessionCheck {
+                step: Some(step_source(&request)?),
+                expect: if logged_out {
+                    "logged_out"
+                } else {
+                    "logged_in"
+                }
+                .into(),
+                statuses: statuses.into_iter().map(u32::from).collect(),
+                pattern,
+                every,
+                login,
+            };
+            let p = update(c, profile, Change::SetCheck(set)).await?;
+            out.ok(&p, || {
+                format!(
+                    "{}: session check {}",
+                    p.name,
+                    p.check.as_ref().map(|c| c.text.as_str()).unwrap_or("set")
+                )
+            });
+        }
+        SessionCmd::Check(CheckCmd::Rm { profile }) => {
+            let p = update(c, profile, Change::RemoveCheck(true)).await?;
+            out.ok(&p, || format!("removed the session check of {}", p.name));
+        }
+        SessionCmd::Check(CheckCmd::Run { profile, relogin }) => {
+            let r = c
+                .run_session_check(pb::RunSessionCheckRequest { profile, relogin })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                let said = |v: Option<bool>| match v {
+                    Some(true) => "logged in",
+                    Some(false) => "logged out",
+                    None => "no answer",
+                };
+                let mut lines = vec![format!(
+                    "check: {}  status {}  flow {}{}",
+                    said(r.logged_in),
+                    r.status.map_or("-".into(), |v| v.to_string()),
+                    r.flow_id.map_or("-".into(), |f| f.to_string()),
+                    r.error
+                        .as_deref()
+                        .map(|e| format!("  error: {e}"))
+                        .unwrap_or_default()
+                )];
+                if r.relogged_in {
+                    for s in &r.steps {
+                        lines.push(format!(
+                            "login {} step {}  flow {}  status {}",
+                            s.r#macro,
+                            s.step,
+                            s.flow_id.map_or("-".into(), |f| f.to_string()),
+                            s.status.map_or("-".into(), |v| v.to_string()),
+                        ));
+                    }
+                    lines.push(format!(
+                        "after logging in again: {}",
+                        said(r.logged_in_after)
                     ));
                 }
                 lines.join("\n")

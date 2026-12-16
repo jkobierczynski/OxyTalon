@@ -57,7 +57,10 @@ pub use oxytalon_session::signer::{
     HmacAlg, HmacSigner, KeyEncoding, SigEncoding, SigV4, Signer as SessionSigner, TimeFormat,
 };
 use oxytalon_session::signer::{SECRET_AWS_SESSION_TOKEN, SignKeys, Signer};
-use oxytalon_session::{Compiled, Macro, ProfileConfig, ProfileState, Rule, RuleKind, Step};
+use oxytalon_session::{
+    CheckExpect, Compiled, Macro, ProfileConfig, ProfileState, Rule, RuleKind, SessionCheck, Step,
+};
+pub use oxytalon_session::{CheckExpect as SessionCheckExpect, SessionCheck as SessionCheckConfig};
 pub use oxytalon_session::{
     Cookie, CookieJar, Location, Macro as SessionMacro, ProfileConfig as SessionConfig,
     ProfileState as SessionState, Rule as SessionRule, RuleKind as SessionRuleKind,
@@ -147,6 +150,21 @@ pub enum SessionChange {
     /// Proxied requests to these hosts are signed again by the proxy
     /// (people only; empty: none).
     SetResignHosts(Vec<String>),
+    /// Set or remove the session check (the request that tells whether
+    /// the profile is still logged in, and the macro that logs in again).
+    SetCheck(Option<Box<CheckSpec>>),
+}
+
+/// A session check as asked for: its request comes from a flow, a replay
+/// session or raw bytes, copied when the change is resolved.
+#[derive(Debug, Clone)]
+pub struct CheckSpec {
+    pub step: JobSource,
+    pub expect: CheckExpect,
+    pub statuses: Vec<u16>,
+    pub pattern: Option<String>,
+    pub every: u32,
+    pub login: String,
 }
 
 impl SessionChange {
@@ -169,6 +187,7 @@ impl SessionChange {
             SessionChange::ClearToken => "session.token.clear",
             SessionChange::SetSigner(_) => "session.signer.set",
             SessionChange::SetResignHosts(_) => "session.resign.set",
+            SessionChange::SetCheck(_) => "session.check.set",
         }
     }
 
@@ -255,6 +274,43 @@ impl SessionChange {
                 "session {profile:?}: re-sign proxied requests to {}",
                 h.join(", ")
             ),
+            SessionChange::SetCheck(Some(c)) => format!(
+                "session {profile:?}: check the session ({} when {}{}{}), log in again with macro {:?}{}",
+                match c.expect {
+                    CheckExpect::LoggedIn => "logged in",
+                    CheckExpect::LoggedOut => "logged out",
+                },
+                if c.statuses.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "status {}",
+                        c.statuses
+                            .iter()
+                            .map(u16::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    )
+                },
+                if !c.statuses.is_empty() && c.pattern.is_some() {
+                    " or "
+                } else {
+                    ""
+                },
+                c.pattern
+                    .as_ref()
+                    .map(|p| format!("matches {p:?}"))
+                    .unwrap_or_default(),
+                c.login,
+                if c.every == 0 {
+                    String::new()
+                } else {
+                    format!(", every {} request(s)", c.every)
+                }
+            ),
+            SessionChange::SetCheck(None) => {
+                format!("session {profile:?}: remove the session check")
+            }
         }
     }
 }
@@ -295,6 +351,57 @@ pub struct MacroRun {
     pub session: SessionProfile,
 }
 
+/// What [`Engine::run_session_check`] found.
+#[derive(Debug, Clone, Serialize)]
+pub struct CheckRun {
+    pub profile: String,
+    /// What the check's answer said (`None`: no answer came).
+    pub logged_in: Option<bool>,
+    pub status: Option<u16>,
+    pub flow_id: Option<i64>,
+    pub error: Option<String>,
+    /// The login macro ran.
+    pub relogged_in: bool,
+    /// What the check said after logging in again.
+    pub logged_in_after: Option<bool>,
+    /// The login macro's steps.
+    pub steps: Vec<StepRun>,
+    pub extracted: Vec<Extracted>,
+    /// The profile afterwards.
+    pub session: SessionProfile,
+}
+
+/// What one session check request found.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Checked {
+    pub logged_in: Option<bool>,
+    pub status: Option<u16>,
+    pub flow_id: Option<i64>,
+    pub error: Option<String>,
+}
+
+/// Why a browser crawl wants its profile logged in again.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ReloginSignal {
+    /// An on-match macro's condition held on a crawl response.
+    pub macro_index: Option<usize>,
+    /// A response had one of the OAuth 2 credential's `refresh_on`
+    /// statuses.
+    pub token_refused: bool,
+    /// Run the session check (it is due).
+    pub check: bool,
+}
+
+/// What [`Engine::session_relogin`] did.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Relogin {
+    /// The profile logged in again (a macro ran or a new token came).
+    pub relogged: bool,
+    /// Requests recorded (the check, macro steps, recorded token requests).
+    pub requests: u64,
+    pub notes: Vec<String>,
+}
+
 /// A profile's live state, shared by every send and job that uses it.
 pub(crate) struct Live {
     id: i64,
@@ -330,6 +437,13 @@ pub(crate) struct SessionUse {
     live: Arc<Live>,
     pub(crate) name: String,
     compiled: Compiled,
+}
+
+impl SessionUse {
+    /// The profile's definition, compiled.
+    pub(crate) fn compiled(&self) -> &Compiled {
+        &self.compiled
+    }
 }
 
 /// The main exchange of a send with a profile, not yet recorded, and the
@@ -511,12 +625,15 @@ impl Engine {
     /// Resolve the step sources of an `AddMacro` (so an approval shows,
     /// and the approved change stores, exactly these requests).
     pub(crate) fn resolve_session_change(&self, change: &mut SessionChange) -> Result<(), Error> {
-        if let SessionChange::AddMacro { steps, .. } = change {
-            for s in steps.iter_mut() {
-                if !matches!(s, JobSource::Resolved { .. }) {
-                    let (target, request) = self.resolve_job_source(s)?;
-                    *s = JobSource::Resolved { target, request };
-                }
+        let sources: Vec<&mut JobSource> = match change {
+            SessionChange::AddMacro { steps, .. } => steps.iter_mut().collect(),
+            SessionChange::SetCheck(Some(c)) => vec![&mut c.step],
+            _ => Vec::new(),
+        };
+        for s in sources {
+            if !matches!(s, JobSource::Resolved { .. }) {
+                let (target, request) = self.resolve_job_source(s)?;
+                *s = JobSource::Resolved { target, request };
             }
         }
         Ok(())
@@ -742,6 +859,47 @@ impl Engine {
                 let hosts = normalize_hosts(hosts)?;
                 config.resign_hosts = hosts.clone();
                 serde_json::json!({ "hosts": hosts })
+            }
+            SessionChange::SetCheck(None) => {
+                config.check = None;
+                serde_json::json!({ "check": null })
+            }
+            SessionChange::SetCheck(Some(c)) => {
+                let c = *c;
+                let JobSource::Resolved { target, request } = c.step else {
+                    unreachable!("resolved above");
+                };
+                let check = SessionCheck {
+                    step: Step {
+                        scheme: target.scheme,
+                        host: target.host,
+                        port: target.port,
+                        sni: target.sni,
+                        http_version: target.http_version,
+                        request,
+                        source: Some("check".into()),
+                    },
+                    expect: c.expect,
+                    statuses: c.statuses,
+                    pattern: c.pattern.filter(|p| !p.is_empty()),
+                    every: c.every,
+                    login: c.login,
+                };
+                check.validate()?;
+                let args = serde_json::json!({
+                    "check": {
+                        "target": check.step.url(),
+                        "request": check.step.first_line(),
+                        "request_len": check.step.request.len(),
+                        "expect": check.expect.as_str(),
+                        "statuses": check.statuses,
+                        "pattern": check.pattern,
+                        "every": check.every,
+                        "login": check.login,
+                    }
+                });
+                config.check = Some(check);
+                args
             }
             SessionChange::UseJar(on) => {
                 config.use_jar = on;
@@ -1429,13 +1587,153 @@ impl Engine {
         Ok(())
     }
 
-    /// Run the macros `due`, then prepare and send one main request; learn
-    /// from its response. The macros and the preparing hold the profile's
-    /// turn; the send doesn't.
+    /// Send the profile's session check request (the caller holds the
+    /// profile's turn) and judge its answer. It is prepared like a main
+    /// request (jar, rules, the credential as it stands, the signer),
+    /// recorded and linked with role `check`. A refusal ends with
+    /// `out_of_scope`; a request that got no answer says nothing.
+    async fn run_check(
+        self: &Arc<Self>,
+        run: &mut Run<'_>,
+        opts: &SendOptions,
+    ) -> Result<Checked, Error> {
+        let Some(check) = run.u.compiled.check().cloned() else {
+            return Ok(Checked::default());
+        };
+        let step = &check.check.step;
+        let target = step_target(step);
+        let auth = run
+            .u
+            .compiled
+            .config
+            .credential
+            .is_some()
+            .then(|| self.current_auth(run.u));
+        let prepared = self.session_prepare(
+            run,
+            &step.request,
+            &target,
+            Some(auth.as_ref().and_then(|a| a.as_deref())),
+        );
+        let mut step_opts = opts.clone();
+        step_opts.origin = run.actor.clone();
+        step_opts.update_content_length = false;
+        let mut sent =
+            match oxytalon_replay::send(self.connector(), &target, &prepared.bytes, &step_opts)
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    run.notes
+                        .push(format!("session check not sent: {}", e.message));
+                    return Ok(Checked {
+                        error: Some(e.message),
+                        ..Checked::default()
+                    });
+                }
+            };
+        let refusal = sent.refusal.take();
+        let mut out = Checked {
+            status: sent.flow.status,
+            error: sent.flow.error.clone(),
+            ..Checked::default()
+        };
+        let mut notes = prepared.notes.clone();
+        if refusal.is_none() {
+            notes.extend(self.session_learn(run, None, &prepared.bytes, &target, &sent.flow, None));
+            if let (Some(status), Some(resp)) = (sent.flow.status, &sent.flow.response) {
+                let decoded = oxytalon_http::decode_message(
+                    &resp.head,
+                    &resp.body,
+                    resp.body_truncated,
+                    &self.decode_limits(),
+                );
+                out.logged_in = Some(check.logged_in(status, &resp.head, &decoded.body));
+            }
+        }
+        sent.flow.hooks.push(session_hook(
+            "check",
+            format!(
+                "profile {}: session check: {}{}",
+                run.u.name,
+                match out.logged_in {
+                    Some(true) => "logged in",
+                    Some(false) => "logged out",
+                    None => "no answer",
+                },
+                if notes.is_empty() {
+                    String::new()
+                } else {
+                    format!("; {}", notes.join("; "))
+                }
+            ),
+        ));
+        if prepared.bytes != step.request {
+            sent.flow.original_request = Some(captured(&step.request, opts.capture_limit));
+        }
+        let id = self.record_now(sent.flow).await?;
+        out.flow_id = Some(id);
+        run.links.push(SessionFlowLink {
+            flow_id: id,
+            main_flow_id: None,
+            profile_id: run.u.live.id,
+            profile: run.u.name.clone(),
+            macro_name: None,
+            step: None,
+            role: "check".into(),
+        });
+        if let Some(e) = refusal {
+            return Err(Error::new(
+                ErrorCode::OutOfScope,
+                format!(
+                    "session profile {}: the session check was refused: {} (recorded as flow {id})",
+                    run.u.name, e.message
+                ),
+            ));
+        }
+        run.notes.push(format!(
+            "session check {} (flow {id})",
+            match out.logged_in {
+                Some(true) => "says logged in",
+                Some(false) => "says logged out",
+                None => "got no answer",
+            }
+        ));
+        Ok(out)
+    }
+
+    /// Run the session check and, when it says logged out, the login
+    /// macro (unless `skip` holds it: it runs anyway). The caller holds
+    /// the profile's turn. Returns the check and whether the macro ran.
+    async fn check_and_relogin(
+        self: &Arc<Self>,
+        run: &mut Run<'_>,
+        opts: &SendOptions,
+        skip: &[usize],
+    ) -> Result<(Checked, bool), Error> {
+        let checked = self.run_check(run, opts).await?;
+        if checked.logged_in != Some(false) {
+            return Ok((checked, false));
+        }
+        let Some(login) = run.u.compiled.check_login() else {
+            return Ok((checked, false));
+        };
+        if skip.contains(&login) {
+            return Ok((checked, false));
+        }
+        self.run_macro_steps(run, login, "session check: logged out", opts)
+            .await?;
+        Ok((checked, true))
+    }
+
+    /// Run the macros `due` (after the session check when `check`), then
+    /// prepare and send one main request; learn from its response. The
+    /// macros and the preparing hold the profile's turn; the send doesn't.
     async fn session_send_once(
         self: &Arc<Self>,
         run: &mut Run<'_>,
         due: &[usize],
+        check: bool,
         target: &Target,
         raw: &[u8],
         opts: &SendOptions,
@@ -1443,6 +1741,10 @@ impl Engine {
         let u = run.u;
         let prepared = {
             let _turn = u.live.turn.lock().await;
+            if check {
+                // A login macro that is due anyway runs below.
+                self.check_and_relogin(run, opts, due).await?;
+            }
             for &i in due {
                 let why = u.compiled.config.macros[i].trigger.text();
                 self.run_macro_steps(run, i, &why, opts).await?;
@@ -1517,7 +1819,10 @@ impl Engine {
         retry: bool,
     ) -> Result<Sent, Error> {
         let due = run.u.compiled.before_macros(n);
-        let mut sent = self.session_send_once(run, &due, target, raw, opts).await?;
+        let check = run.u.compiled.check().is_some_and(|c| c.check.due(n));
+        let mut sent = self
+            .session_send_once(run, &due, check, target, raw, opts)
+            .await?;
         if !retry || sent.refusal.is_some() {
             return Ok(sent);
         }
@@ -1555,7 +1860,9 @@ impl Engine {
                 let _turn = run.u.live.turn.lock().await;
                 self.session_auth(run, opts, Some(generation)).await?;
             }
-            sent = self.session_send_once(run, &[], target, raw, opts).await?;
+            sent = self
+                .session_send_once(run, &[], false, target, raw, opts)
+                .await?;
             if sent.refusal.is_some() {
                 return Ok(sent);
             }
@@ -1597,7 +1904,8 @@ impl Engine {
             role: "attempt".into(),
         });
         run.notes = vec![format!("retry of flow {id}")];
-        self.session_send_once(run, &[i], target, raw, opts).await
+        self.session_send_once(run, &[i], false, target, raw, opts)
+            .await
     }
 
     /// Prepare the requests of a race with a profile: the macros due run
@@ -1619,8 +1927,18 @@ impl Engine {
             first
         };
         let turn = u.live.turn.lock().await;
+        let due = u.compiled.before_macros(first);
         let mut result = Ok(());
-        for i in u.compiled.before_macros(first) {
+        if u.compiled.check().is_some_and(|c| c.check.due(first)) {
+            result = self
+                .check_and_relogin(&mut run, opts, &due)
+                .await
+                .map(|_| ());
+        }
+        for i in due {
+            if result.is_err() {
+                break;
+            }
             let why = u.compiled.config.macros[i].trigger.text();
             result = self.run_macro_steps(&mut run, i, &why, opts).await;
             if result.is_err() {
@@ -1780,6 +2098,133 @@ impl Engine {
             extracted: run.extracted,
             session,
         })
+    }
+
+    /// Run the profile's session check now (`session check run`, the
+    /// desktop's Test check) as `actor`; with `relogin`, run the login
+    /// macro when it says logged out, then check once more. `snapshot` is
+    /// the definition an approval showed. Audited as `session.check.run`.
+    pub async fn run_session_check(
+        self: &Arc<Self>,
+        actor: &Origin,
+        profile: &str,
+        relogin: bool,
+        snapshot: Option<Box<ProfileConfig>>,
+    ) -> Result<CheckRun, Error> {
+        let u = self.session_use(&SessionSel {
+            profile: profile.to_string(),
+            snapshot,
+        })?;
+        if u.compiled.check().is_none() {
+            return Err(Error::new(
+                ErrorCode::NotFound,
+                format!("session profile {:?} has no session check", u.name),
+            ));
+        }
+        let mut run = Run::new(&u, actor);
+        let opts = SendOptions::new(actor.clone());
+        let result = async {
+            let _turn = u.live.turn.lock().await;
+            let first = self.run_check(&mut run, &opts).await?;
+            let mut relogged = false;
+            let mut after = None;
+            if relogin
+                && first.logged_in == Some(false)
+                && let Some(login) = u.compiled.check_login()
+            {
+                self.run_macro_steps(&mut run, login, "session check: logged out", &opts)
+                    .await?;
+                relogged = true;
+                after = self.run_check(&mut run, &opts).await?.logged_in;
+            }
+            Ok::<_, Error>((first, relogged, after))
+        }
+        .await;
+        self.save_state(&u.live);
+        let _ = self.link_session(&run.links, None);
+        let audit = serde_json::json!({
+            "profile": u.name,
+            "relogin": relogin,
+            "logged_in": result.as_ref().ok().and_then(|r| r.0.logged_in),
+            "relogged_in": result.as_ref().ok().map(|r| r.1),
+            "logged_in_after": result.as_ref().ok().and_then(|r| r.2),
+            "flows": run.links.iter().map(|l| l.flow_id).collect::<Vec<_>>(),
+        });
+        let code = match &result {
+            Ok(_) => "ok",
+            Err(e) => e.code.as_str(),
+        };
+        self.store()
+            .append_audit(actor, "session.check.run", &audit, code)?;
+        let (first, relogged, after) = result?;
+        let session = self.get_session(&u.name)?;
+        Ok(CheckRun {
+            profile: u.name.clone(),
+            logged_in: first.logged_in,
+            status: first.status,
+            flow_id: first.flow_id,
+            error: first.error,
+            relogged_in: relogged,
+            logged_in_after: after,
+            steps: run.steps,
+            extracted: run.extracted,
+            session,
+        })
+    }
+
+    /// Log a browser crawl's profile in again between two actions (the
+    /// crawl's own requests go through its proxy listener, which cannot
+    /// run macros): a refused OAuth 2 token is renewed, an on-match
+    /// macro whose condition a crawl response met runs, and a due session
+    /// check runs (with its login macro when it says logged out). An
+    /// OAuth 2 token that expires soon is renewed in any case. Every
+    /// request is recorded as a flow of the profile, like a send's macro
+    /// steps.
+    pub(crate) async fn session_relogin(
+        self: &Arc<Self>,
+        u: &SessionUse,
+        actor: &Origin,
+        opts: &SendOptions,
+        signal: &ReloginSignal,
+    ) -> Result<Relogin, Error> {
+        let mut run = Run::new(u, actor);
+        let mut out = Relogin::default();
+        let result = async {
+            let _turn = u.live.turn.lock().await;
+            if let Some(i) = signal.macro_index {
+                let name = u.compiled.config.macros[i].name.clone();
+                self.run_macro_steps(&mut run, i, "browser crawl: logged out", opts)
+                    .await?;
+                out.relogged = true;
+                out.notes.push(format!("ran macro {name}"));
+            } else if signal.check {
+                let (checked, relogged) = self.check_and_relogin(&mut run, opts, &[]).await?;
+                out.relogged |= relogged;
+                out.notes.push(match (checked.logged_in, relogged) {
+                    (_, true) => "session check said logged out: logged in again".to_string(),
+                    (Some(true), _) => "session check: logged in".to_string(),
+                    (Some(false), false) => "session check said logged out".to_string(),
+                    (None, _) => "session check got no answer".to_string(),
+                });
+            }
+            if matches!(u.compiled.config.credential, Some(Credential::Oauth2(_))) {
+                let before = u.live.lock().token.as_ref().map(|t| t.generation);
+                let stale = if signal.token_refused { before } else { None };
+                self.session_auth(&mut run, opts, stale).await?;
+                let after = u.live.lock().token.as_ref().map(|t| t.generation);
+                if after != before {
+                    out.relogged |= signal.token_refused;
+                    out.notes.push("new access token".into());
+                }
+            }
+            Ok::<(), Error>(())
+        }
+        .await;
+        self.save_state(&u.live);
+        let _ = self.link_session(&run.links, None);
+        out.requests = run.links.len() as u64;
+        result?;
+        Ok(out)
     }
 }
 

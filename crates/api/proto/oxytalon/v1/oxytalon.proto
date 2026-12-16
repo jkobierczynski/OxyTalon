@@ -429,6 +429,10 @@ service OxyTalon {
   // scope-checked connector). Audited as `session.token.fetch`; the reply
   // shows the token's details, never the token.
   rpc FetchSessionToken(GetSessionProfileRequest) returns (SessionProfile);
+  // Run a profile's session check now (and with `relogin` its login macro
+  // when the check says logged out, then the check again). Audited as
+  // `session.check.run`; agents need approval (class send).
+  rpc RunSessionCheck(RunSessionCheckRequest) returns (RunSessionCheckReply);
 
   // Templates: Nuclei-format HTTP templates run natively (a subset; see
   // docs/TEMPLATES.md). They are read from directories on the daemon's
@@ -833,6 +837,27 @@ message SessionProfile {
   string signer_json = 16;
   // Proxied requests to these hosts are signed again by the proxy.
   repeated string resign_hosts = 17;
+  // The session check (unset: none).
+  SessionCheck check = 18;
+}
+// A request that tells whether a profile is still logged in, and the macro
+// that logs in again when it is not. It runs before every `every`-th
+// request with the profile (and every `every`-th action of a browser
+// crawl); `every` 0: only by hand and when a crawl's traffic looks logged
+// out.
+message SessionCheck {
+  SessionMacroStep step = 1;
+  // "logged_in": statuses/pattern describe a logged-in answer;
+  // "logged_out": they describe a logged-out one.
+  string expect = 2;
+  repeated uint32 statuses = 3;
+  // Regex over the head and the decoded body.
+  optional string pattern = 4;
+  uint32 every = 5;
+  // The login macro's name.
+  string login = 6;
+  // One line describing it.
+  string text = 7;
 }
 message ListSessionProfilesRequest {}
 message ListSessionProfilesReply { repeated SessionProfile profiles = 1; }
@@ -864,6 +889,16 @@ message SetSessionSecret {
   string name = 1;
   optional string value = 2;
 }
+// Set the session check: its request is copied now.
+message SetSessionCheck {
+  JobSource step = 1;
+  // "logged_in" or "logged_out".
+  string expect = 2;
+  repeated uint32 statuses = 3;
+  optional string pattern = 4;
+  uint32 every = 5;
+  string login = 6;
+}
 message UpdateSessionProfileRequest {
   string profile = 1;
   oneof change {
@@ -888,7 +923,28 @@ message UpdateSessionProfileRequest {
     // People only: the proxy signs requests to these hosts again (empty
     // stops it; needs a signer).
     SessionHosts set_resign_hosts = 15;
+    SetSessionCheck set_check = 16;
+    bool remove_check = 17;
   }
+}
+message RunSessionCheckRequest {
+  string profile = 1;
+  // Log in again when the check says logged out.
+  bool relogin = 2;
+}
+message RunSessionCheckReply {
+  // What the check said (unset: no answer came).
+  optional bool logged_in = 1;
+  optional uint32 status = 2;
+  optional int64 flow_id = 3;
+  optional string error = 4;
+  // The login macro ran.
+  bool relogged_in = 5;
+  // What the check said after logging in again.
+  optional bool logged_in_after = 6;
+  repeated SessionStepRun steps = 7;
+  repeated SessionExtracted extracted = 8;
+  SessionProfile profile = 9;
 }
 message RunSessionMacroRequest {
   string profile = 1;
@@ -922,7 +978,8 @@ message SessionFlowLink {
   string profile = 3;
   optional string macro = 4;
   optional uint32 step = 5;
-  // "macro" or "attempt" (a main request that was retried).
+  // "macro", "token", "check" or "attempt" (a main request that was
+  // retried).
   string role = 6;
 }
 message ListSessionFlowsReply { repeated SessionFlowLink links = 1; }
