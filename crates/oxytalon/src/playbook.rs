@@ -19,15 +19,21 @@ pub(crate) enum PlaybookCmd {
     /// Run a playbook over one or more seed URLs. Give either a built-in
     /// `--template` or an explicit `--step` list.
     Run {
-        /// An absolute http(s) seed URL (repeat).
-        #[arg(long = "seed", required = true)]
+        /// An absolute http(s) seed URL (repeat). Required for crawl/discover/
+        /// scan steps; an API-assessment playbook uses `--api` instead.
+        #[arg(long = "seed")]
         seeds: Vec<String>,
         /// A built-in playbook to run (see `playbook templates`); its steps
         /// are used unless `--step`s are given.
         #[arg(long)]
         template: Option<String>,
-        /// A step, in order (repeat): crawl, js-maps, discover, mine, active.
-        /// A report is added last unless `--no-report`. Omit with `--template`.
+        /// A stored API model id for the API-assessment steps and an
+        /// API-targeted active scan.
+        #[arg(long)]
+        api: Option<i64>,
+        /// A step, in order (repeat): crawl, js-maps, discover, mine, active,
+        /// api-rematch, api-undocumented, api-authz. A report is added last
+        /// unless `--no-report`. Omit with `--template`.
         #[arg(long = "step", value_name = "KIND")]
         steps: Vec<String>,
         /// A label for the run (default the template name, else `custom`).
@@ -82,9 +88,15 @@ fn step_json(kind: &str, intrusive: bool, cache: bool) -> Result<serde_json::Val
         "discover" | "discovery" => json!({ "step": "discover" }),
         "mine" => json!({ "step": "mine", "cache": cache }),
         "active" | "scan" => json!({ "step": "active_scan", "intrusive": intrusive }),
+        "api-rematch" | "api-coverage" | "rematch" => json!({ "step": "api_rematch" }),
+        "api-undocumented" | "undocumented" => {
+            json!({ "step": "api_undocumented", "include_unsafe": intrusive })
+        }
+        "api-authz" | "authz" => json!({ "step": "api_authz", "include_unsafe": intrusive }),
         other => {
             return Err(Error::invalid(format!(
-                "unknown step {other:?}: use crawl, js-maps, discover, mine or active"
+                "unknown step {other:?}: use crawl, js-maps, discover, mine, active, \
+                 api-rematch, api-undocumented or api-authz"
             )));
         }
     })
@@ -123,6 +135,7 @@ pub(crate) async fn playbook(cmd: PlaybookCmd, c: &mut Client, out: &Output) -> 
         PlaybookCmd::Run {
             seeds,
             template,
+            api,
             steps,
             name,
             session_profile,
@@ -156,6 +169,7 @@ pub(crate) async fn playbook(cmd: PlaybookCmd, c: &mut Client, out: &Output) -> 
             let req = json!({
                 "name": name.unwrap_or_else(|| "custom".into()),
                 "seeds": seeds,
+                "api": api.unwrap_or(0),
                 "steps": step_values,
                 "session_profile": session_profile,
                 "dry_run": dry_run,

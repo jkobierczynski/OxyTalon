@@ -175,6 +175,7 @@ fn sweep(port: u16) -> PlaybookSpec {
     PlaybookSpec {
         name: "test-sweep".into(),
         seeds: vec![format!("http://127.0.0.1:{port}/")],
+        api: None,
         steps: vec![
             PlaybookStep::Discover {
                 max_requests: 5,
@@ -315,6 +316,7 @@ async fn the_new_target_sweep_template_expands_to_the_chain() {
     let spec = PlaybookReq {
         name: "new-target-sweep".into(),
         seeds: vec!["http://example.test/".into()],
+        api: 0,
         steps: Vec::new(),
         session_profile: None,
         dry_run: false,
@@ -343,6 +345,7 @@ async fn the_new_target_sweep_template_expands_to_the_chain() {
     let spec = PlaybookReq {
         name: "new-target-sweep".into(),
         seeds: vec![format!("http://127.0.0.1:{port}/")],
+        api: 0,
         steps: Vec::new(),
         session_profile: None,
         dry_run: true,
@@ -352,4 +355,147 @@ async fn the_new_target_sweep_template_expands_to_the_chain() {
     assert_eq!(preview.state, "preview");
     assert_eq!(preview.config["steps"].as_array().unwrap().len(), 6);
     assert_eq!(engine.list_jobs(100).unwrap().len(), jobs_before);
+}
+
+/// A minimal OpenAPI model whose server is a local lab origin.
+fn api_spec(port: u16) -> oxytalon_core::import::ImportSpec {
+    let spec = r##"
+openapi: 3.0.3
+info: { title: Lab, version: "1.0" }
+servers:
+  - url: http://REPLACE/v1
+paths:
+  /pets:
+    get:
+      operationId: listPets
+      responses: { "200": { description: ok } }
+  /pets/{id}:
+    get:
+      operationId: getPet
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses: { "200": { description: ok } }
+"##
+    .replace("REPLACE", &format!("127.0.0.1:{port}"));
+    oxytalon_core::import::ImportSpec {
+        data: spec.into_bytes(),
+        name: "lab.yaml".into(),
+        base_url: Some(format!("http://127.0.0.1:{port}/v1")),
+        include_unsafe: false,
+        dry_run: false,
+        env: Vec::new(),
+    }
+}
+
+/// The api-assessment template is the recon-free API chain and its API steps
+/// refuse to run without a model.
+#[tokio::test]
+async fn the_api_assessment_template_and_api_step_validation() {
+    use oxytalon_core::playbook::{PlaybookReq, template_info};
+
+    let info = template_info("api-assessment").expect("api-assessment is built in");
+    assert_eq!(
+        info.steps,
+        vec![
+            "api coverage",
+            "api undocumented",
+            "api authz matrix",
+            "active scan",
+            "report",
+        ]
+    );
+    assert!(info.modules.contains(&"api"));
+
+    // An API step with no api is rejected (no engine needed beyond prepare).
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let spec = PlaybookReq {
+        name: "x".into(),
+        seeds: Vec::new(),
+        api: 0,
+        steps: vec![PlaybookStep::ApiRematch { limit: 0 }],
+        session_profile: None,
+        dry_run: false,
+    }
+    .into_spec();
+    let err = engine.preview_playbook(&me(), &spec).unwrap_err();
+    assert!(err.message.contains("API model"), "{}", err.message);
+}
+
+/// An API-assessment playbook over an imported model: refresh coverage, probe
+/// for undocumented endpoints, actively scan the operations, then report —
+/// each step runs to completion and the scan targets the API (no seeds).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_api_playbook_rematches_probes_scans_and_reports() {
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+
+    // Import the model; its seed flows are the scan's targets.
+    let report = engine.import_api(&me(), api_spec(port)).await.unwrap();
+    let api = report.api.expect("a stored model").id;
+
+    let spec = PlaybookSpec {
+        name: "api-assessment".into(),
+        seeds: Vec::new(),
+        api: Some(api),
+        steps: vec![
+            PlaybookStep::ApiRematch { limit: 0 },
+            PlaybookStep::ApiUndocumented {
+                max_requests: 30,
+                rate: 1000.0,
+                include_unsafe: false,
+            },
+            PlaybookStep::ActiveScan {
+                max_requests: 300,
+                rate: 1000.0,
+                found_inputs: true,
+                intrusive: false,
+            },
+            PlaybookStep::Report {
+                format: Some("md".into()),
+            },
+        ],
+        session: None,
+        resolved: None,
+    };
+
+    let job = engine.start_playbook(&me(), spec).unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+
+    let summary = done.summary.expect("summary");
+    let steps = summary["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 4);
+    assert_eq!(steps[0]["step"], "api coverage");
+    assert_eq!(steps[1]["step"], "api undocumented");
+    assert_eq!(steps[2]["step"], "active scan");
+    assert_eq!(steps[3]["step"], "report");
+    for s in steps {
+        let state = s["state"].as_str().unwrap_or("");
+        assert!(
+            matches!(state, "done" | "cancelled"),
+            "step {} ended {state}: {s}",
+            s["step"]
+        );
+    }
+    // Rematch is inline (no child job) and reports a count.
+    assert!(steps[0]["child_job"].is_null(), "rematch has no child job");
+    assert!(
+        steps[0]["note"].as_str().unwrap_or("").contains("flow"),
+        "rematch note: {}",
+        steps[0]["note"]
+    );
+    // Undocumented and the active scan each ran as a child job.
+    assert!(
+        steps[1]["child_job"].as_i64().is_some(),
+        "undocumented child"
+    );
+    assert!(steps[2]["child_job"].as_i64().is_some(), "active child");
+    assert!(
+        steps[3]["note"].as_str().unwrap_or("").contains("finding"),
+        "report note: {}",
+        steps[3]["note"]
+    );
 }

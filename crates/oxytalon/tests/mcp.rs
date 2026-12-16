@@ -3135,6 +3135,21 @@ async fn an_agent_lists_playbooks_and_previews_the_sweep() {
             json!({ "seeds": ["http://127.0.0.1:9/"], "dry_run": true }),
         );
         assert!(bad.to_string().contains("template") || bad.to_string().contains("step"), "{bad}");
+
+        // The api-assessment template is listed, and previewing it without an
+        // API model is refused.
+        let api = list["playbooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "api-assessment")
+            .expect("api-assessment listed");
+        assert_eq!(api["steps"][0], "api coverage", "{api}");
+        let bad = m.err(
+            "playbook_start",
+            json!({ "template": "api-assessment", "dry_run": true }),
+        );
+        assert!(bad.to_string().contains("API model") || bad.to_string().contains("api"), "{bad}");
     })
     .await;
 }
