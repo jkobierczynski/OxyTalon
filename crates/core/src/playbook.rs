@@ -65,6 +65,10 @@ pub struct PlaybookSpec {
     pub api: Option<i64>,
     /// The steps, run in order.
     pub steps: Vec<PlaybookStep>,
+    /// Session-profile names, one per role. A `crawl_roles` step crawls
+    /// once as each, and an `api_authz` step with no identities of its own
+    /// uses these.
+    pub identities: Vec<String>,
     /// A session profile applied to every step that sends under one.
     pub session: Option<SessionSel>,
     /// The step list fixed when an agent's run is held for approval, so the
@@ -166,10 +170,12 @@ pub enum PlaybookStep {
         include_unsafe: bool,
     },
     /// Run the authorization matrix over the model's identities (module
-    /// `api`). Needs the playbook's `api`; identities default to the saved
-    /// policy's.
+    /// `api`). Needs an API model (the playbook's `api` or an earlier
+    /// `infer_api` step); identities default to the playbook's, then the
+    /// saved policy's.
     ApiAuthz {
-        /// Session-profile names, one per identity (empty: the policy's).
+        /// Session-profile names, one per identity (empty: the playbook's
+        /// identities, then the saved policy's).
         #[serde(default)]
         identities: Vec<String>,
         #[serde(default)]
@@ -179,6 +185,30 @@ pub enum PlaybookStep {
         /// Also test unsafe operations (opt in).
         #[serde(default)]
         include_unsafe: bool,
+    },
+    /// Crawl the seeds once as each of the playbook's identities (each as
+    /// that session profile), so an inferred model and the authorization
+    /// matrix see every role's traffic (module `crawl.browser`).
+    CrawlRoles {
+        #[serde(default)]
+        max_requests: u64,
+        #[serde(default)]
+        max_states: usize,
+        #[serde(default)]
+        rate: f64,
+        /// Visit the endpoints JS Miner finds in the scripts (default on).
+        #[serde(default = "yes")]
+        js_seeds: bool,
+        /// Submit POST forms too.
+        #[serde(default)]
+        submit_posts: bool,
+    },
+    /// Build an `inferred` API model from the traffic captured so far and
+    /// use it for the later API steps (module `api`; sends nothing).
+    InferApi {
+        /// A title for the model (default `Inferred from traffic`).
+        #[serde(default)]
+        title: Option<String>,
     },
     /// Generate a findings report over the seeds' hosts. Always last.
     Report {
@@ -202,6 +232,8 @@ pub struct PlaybookReq {
     /// A stored API model id (for the API-assessment steps). 0 means none.
     pub api: i64,
     pub steps: Vec<PlaybookStep>,
+    /// Session-profile names, one per role (for crawl_roles / api_authz).
+    pub identities: Vec<String>,
     pub session_profile: Option<String>,
     /// Plan and describe only.
     pub dry_run: bool,
@@ -226,6 +258,12 @@ impl PlaybookReq {
             seeds: self.seeds,
             api: (self.api > 0).then_some(self.api),
             steps,
+            identities: self
+                .identities
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
             session: self
                 .session_profile
                 .filter(|p| !p.trim().is_empty())
@@ -247,6 +285,8 @@ impl PlaybookStep {
             PlaybookStep::ApiRematch { .. } => "api coverage",
             PlaybookStep::ApiUndocumented { .. } => "api undocumented",
             PlaybookStep::ApiAuthz { .. } => "api authz matrix",
+            PlaybookStep::CrawlRoles { .. } => "crawl as each role",
+            PlaybookStep::InferApi { .. } => "infer API model",
             PlaybookStep::Report { .. } => "report",
         }
     }
@@ -260,7 +300,9 @@ impl PlaybookStep {
             PlaybookStep::ActiveScan { .. } => Some("scanner.active"),
             PlaybookStep::ApiRematch { .. }
             | PlaybookStep::ApiUndocumented { .. }
-            | PlaybookStep::ApiAuthz { .. } => Some(crate::apis::MODULE),
+            | PlaybookStep::ApiAuthz { .. }
+            | PlaybookStep::InferApi { .. } => Some(crate::apis::MODULE),
+            PlaybookStep::CrawlRoles { .. } => Some(crate::browser_crawl::MODULE),
             PlaybookStep::Report { .. } => None,
         }
     }
@@ -302,6 +344,12 @@ impl PlaybookStep {
             PlaybookStep::ApiAuthz { max_requests, .. } => {
                 nonzero_u64(*max_requests, API_JOB_DEFAULT_MAX_REQUESTS)
             }
+            // Per identity; `playbook_planned` multiplies by the role count.
+            PlaybookStep::CrawlRoles { max_requests, .. } => {
+                nonzero_u64(*max_requests, crate::browser_crawl::DEFAULT_MAX_REQUESTS)
+            }
+            // Inference walks stored flows and sends nothing.
+            PlaybookStep::InferApi { .. } => 0,
             PlaybookStep::Report { .. } => 0,
         }
     }
@@ -341,7 +389,7 @@ pub fn playbook_templates() -> Vec<TemplateInfo> {
 }
 
 /// The ids of the built-in playbooks.
-pub const TEMPLATE_IDS: &[&str] = &["new-target-sweep", "api-assessment"];
+pub const TEMPLATE_IDS: &[&str] = &["new-target-sweep", "api-assessment", "multi-role-access"];
 
 /// The info for one built-in playbook, or `None` for an unknown id.
 pub fn template_info(id: &str) -> Option<TemplateInfo> {
@@ -362,6 +410,14 @@ pub fn template_info(id: &str) -> Option<TemplateInfo> {
              captured traffic, probe for undocumented endpoints, run the \
              authorization matrix over the model's identities, actively scan \
              its operations, then report with the coverage section.",
+        ),
+        "multi-role-access" => (
+            "Multi-role access check",
+            "No spec needed: crawl the app once as each of the given \
+             identities (--identity, a session profile per role), build an \
+             API model from the captured traffic, run the authorization \
+             matrix over those roles, then report. Finds broken object- and \
+             function-level access control without an OpenAPI document.",
         ),
         _ => (id, ""),
     };
@@ -437,6 +493,24 @@ pub fn template_steps(id: &str) -> Option<Vec<PlaybookStep>> {
             },
             PlaybookStep::Report { format: None },
         ]),
+        "multi-role-access" => Some(vec![
+            PlaybookStep::CrawlRoles {
+                max_requests: 0,
+                max_states: 0,
+                rate: 0.0,
+                js_seeds: true,
+                submit_posts: false,
+            },
+            PlaybookStep::InferApi { title: None },
+            PlaybookStep::ApiAuthz {
+                // Empty: the playbook's identities (the roles crawled).
+                identities: Vec::new(),
+                max_requests: 0,
+                rate: 0.0,
+                include_unsafe: false,
+            },
+            PlaybookStep::Report { format: None },
+        ]),
         _ => None,
     }
 }
@@ -485,6 +559,8 @@ impl Engine {
                 steps.len()
             )));
         }
+        let mut model_before = spec.api.is_some();
+        let mut crawls_roles = false;
         for (i, s) in steps.iter().enumerate() {
             if matches!(s, PlaybookStep::Report { .. }) && i + 1 != steps.len() {
                 return Err(Error::invalid("a report step must be the last step"));
@@ -492,12 +568,28 @@ impl Engine {
             if let Some(m) = s.module() {
                 self.require_module(m)?;
             }
-            if s.needs_api() && spec.api.is_none() {
+            // An API step is satisfied by the playbook's `api` or by an
+            // `infer_api` step earlier in the chain.
+            if s.needs_api() && !model_before {
                 return Err(Error::invalid(format!(
-                    "the {:?} step needs an API model: give api",
+                    "the {:?} step needs an API model: give api, or add an \
+                     infer_api step before it",
                     s.label()
                 )));
             }
+            if matches!(s, PlaybookStep::InferApi { .. }) {
+                model_before = true;
+            }
+            if matches!(s, PlaybookStep::CrawlRoles { .. }) {
+                crawls_roles = true;
+            }
+        }
+        // Crawling as each role needs the roles named.
+        if crawls_roles && spec.identities.is_empty() {
+            return Err(Error::invalid(
+                "name at least one identity (a session profile) with the \
+                 crawl-as-each-role step",
+            ));
         }
         // An API id, if given, must name a stored model.
         if let Some(api) = spec.api {
@@ -519,6 +611,8 @@ impl Engine {
         let needs_seeds = steps.iter().any(|s| match s {
             PlaybookStep::Report { .. } => false,
             PlaybookStep::ActiveScan { .. } => spec.api.is_none(),
+            // Inference reads already-captured flows; it needs no seed.
+            PlaybookStep::InferApi { .. } => false,
             s => !s.needs_api(),
         });
         if needs_seeds && roots.is_empty() {
@@ -537,9 +631,15 @@ impl Engine {
             .as_ref()
             .map(|r| &r.steps)
             .unwrap_or(&spec.steps);
+        // A crawl-as-each-role step runs once per identity, so its cap is
+        // multiplied by the number of roles.
+        let roles = spec.identities.len().max(1) as u64;
         Ok(steps
             .iter()
-            .map(PlaybookStep::estimate)
+            .map(|s| match s {
+                PlaybookStep::CrawlRoles { .. } => s.estimate().saturating_mul(roles),
+                s => s.estimate(),
+            })
             .fold(0, u64::saturating_add))
     }
 
@@ -550,15 +650,20 @@ impl Engine {
             .as_ref()
             .map(|r| &r.steps)
             .unwrap_or(&spec.steps);
+        let roles = spec.identities.len().max(1) as u64;
         serde_json::json!({
             "name": spec.name,
             "seeds": roots.iter().map(Root::origin).collect::<Vec<_>>(),
             "api": spec.api,
+            "identities": spec.identities,
             "steps": steps.iter().map(|s| serde_json::json!({
                 "step": s.label(),
-                "estimated_requests": s.estimate(),
+                "estimated_requests": match s {
+                    PlaybookStep::CrawlRoles { .. } => s.estimate().saturating_mul(roles),
+                    s => s.estimate(),
+                },
             })).collect::<Vec<_>>(),
-            "estimated_requests": steps.iter().map(PlaybookStep::estimate).fold(0, u64::saturating_add),
+            "estimated_requests": self.playbook_planned(spec).unwrap_or(0),
             "session": spec.session.as_ref().map(|s| &s.profile),
         })
     }
@@ -633,8 +738,9 @@ impl Engine {
         let args = serde_json::json!({
             "name": spec.name,
             "seeds": roots.iter().map(Root::origin).collect::<Vec<_>>(),
+            "identities": spec.identities,
             "steps": steps.iter().map(PlaybookStep::label).collect::<Vec<_>>(),
-            "estimated_requests": steps.iter().map(PlaybookStep::estimate).fold(0, u64::saturating_add),
+            "estimated_requests": self.playbook_planned(&spec).unwrap_or(0),
             "session": spec.session.as_ref().map(|s| &s.profile),
         });
         let job = self.store().create_job(
@@ -654,9 +760,13 @@ impl Engine {
         let session = spec.session.clone();
         let name = spec.name.clone();
         let api = spec.api;
+        let identities = spec.identities.clone();
         let who = parse_actor(&job.actor);
         tokio::spawn(async move {
-            run_playbook(engine, id, who, name, roots, steps, session, api, live, rx).await;
+            run_playbook(
+                engine, id, who, name, roots, steps, identities, session, api, live, rx,
+            )
+            .await;
         });
         Ok(job)
     }
@@ -682,6 +792,7 @@ async fn run_playbook(
     name: String,
     roots: Vec<Root>,
     steps: Vec<PlaybookStep>,
+    identities: Vec<String>,
     session: Option<SessionSel>,
     api: Option<i64>,
     live: Arc<LiveJob>,
@@ -719,6 +830,68 @@ async fn run_playbook(
             break;
         }
 
+        // Crawl-as-each-role runs one browser crawl per identity, each as
+        // that session profile, waiting for each in turn.
+        if let PlaybookStep::CrawlRoles { .. } = step {
+            let mut stop = false;
+            for identity in &identities {
+                if *rx.borrow_and_update() == crate::jobs::Control::Cancel
+                    || (matches!(actor, Origin::Agent(_)) && engine.agents_stopped())
+                {
+                    stop = true;
+                    break;
+                }
+                let mut outcome = StepOutcome {
+                    index: i,
+                    step: format!("{} ({identity})", step.label()),
+                    child_job: None,
+                    state: "skipped".into(),
+                    sent: 0,
+                    note: None,
+                };
+                let role_session = Some(SessionSel::named(identity.clone()));
+                match start_crawl_roles(&engine, &actor, step, &roots, &role_session) {
+                    Ok(child) => {
+                        outcome.child_job = Some(child.id);
+                        match wait_for_child(&engine, &actor, child.id, &mut rx).await {
+                            WaitResult::Done(final_job) => {
+                                outcome.state = final_job.state.clone();
+                                outcome.sent = final_job.sent;
+                                outcome.note = final_job.message.clone();
+                                ctx.new_flows.extend(child_flow_ids(&engine, child.id));
+                            }
+                            WaitResult::Cancelled => {
+                                outcome.state = "cancelled".into();
+                                outcomes.push(outcome);
+                                stop = true;
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        outcome.state = "failed".into();
+                        outcome.note = Some(e.message.clone());
+                    }
+                }
+                outcomes.push(outcome);
+            }
+            if stop {
+                cancelled = true;
+                break;
+            }
+            {
+                let mut p = tracker.lock();
+                p.sent = (i + 1) as u64;
+                p.summary = Some(serde_json::json!({
+                    "name": name,
+                    "steps": outcomes,
+                    "new_flows": ctx.new_flows.len(),
+                }));
+            }
+            tracker.flush(true);
+            continue;
+        }
+
         let mut outcome = StepOutcome {
             index: i,
             step: step.label().to_string(),
@@ -728,7 +901,7 @@ async fn run_playbook(
             note: None,
         };
 
-        match run_step(&engine, &actor, step, &roots, &session, &ctx).await {
+        match run_step(&engine, &actor, step, &roots, &identities, &session, &ctx).await {
             Ok(StepRun::Child(child)) => {
                 outcome.child_job = Some(child.id);
                 match wait_for_child(&engine, &actor, child.id, &mut rx).await {
@@ -748,6 +921,11 @@ async fn run_playbook(
                 }
             }
             Ok(StepRun::Report(note)) => {
+                outcome.state = "done".into();
+                outcome.note = Some(note);
+            }
+            Ok(StepRun::SetApi { api, note }) => {
+                ctx.api = Some(api);
                 outcome.state = "done".into();
                 outcome.note = Some(note);
             }
@@ -793,6 +971,8 @@ enum StepRun {
     Child(Box<JobRecord>),
     /// A report was generated (nothing to wait for).
     Report(String),
+    /// A model was inferred; set it as the playbook's API model.
+    SetApi { api: i64, note: String },
     /// Nothing to do (e.g. a report with no findings filter match).
     #[allow(dead_code)]
     Skipped(String),
@@ -804,10 +984,15 @@ async fn run_step(
     actor: &Origin,
     step: &PlaybookStep,
     roots: &[Root],
+    identities: &[String],
     session: &Option<SessionSel>,
     ctx: &Ctx,
 ) -> Result<StepRun, Error> {
     match step {
+        // Handled by the worker's own per-identity loop.
+        PlaybookStep::CrawlRoles { .. } => {
+            Err(Error::internal("crawl-as-each-role is run per identity"))
+        }
         PlaybookStep::BrowserCrawl {
             max_requests,
             max_states,
@@ -972,7 +1157,7 @@ async fn run_step(
                 .map(|j| StepRun::Child(Box::new(j)))
         }
         PlaybookStep::ApiAuthz {
-            identities,
+            identities: step_identities,
             max_requests,
             rate,
             include_unsafe,
@@ -980,13 +1165,20 @@ async fn run_step(
             let api = ctx
                 .api
                 .ok_or_else(|| Error::invalid("the api authz matrix step needs an API model"))?;
+            // The step's own identities, else the playbook's roles (the
+            // authz job falls back to a saved policy when both are empty).
+            let who = if step_identities.is_empty() {
+                identities.to_vec()
+            } else {
+                step_identities.clone()
+            };
             let s = crate::api_authz::ApiAuthzSpec {
                 api,
                 filter: crate::apis::ApiFilter {
                     include_unsafe: *include_unsafe,
                     ..Default::default()
                 },
-                identities: identities.clone(),
+                identities: who,
                 include_unsafe: *include_unsafe,
                 max_requests: *max_requests,
                 rate: *rate,
@@ -997,6 +1189,34 @@ async fn run_step(
             engine
                 .start_api_authz(actor, s)
                 .map(|j| StepRun::Child(Box::new(j)))
+        }
+        PlaybookStep::InferApi { title } => {
+            // Build the model from the traffic captured so far, on the
+            // seeds' hosts.
+            let hosts: Vec<String> = roots
+                .iter()
+                .map(|r| r.url.host.to_ascii_lowercase())
+                .collect();
+            let out = engine.infer_api(
+                actor,
+                &crate::api_infer::InferApiSpec {
+                    title: title.clone(),
+                    hosts,
+                    limit: 0,
+                },
+            )?;
+            let api = out["id"].as_i64().unwrap_or(0);
+            if api == 0 {
+                return Err(Error::internal("inferred model has no id"));
+            }
+            Ok(StepRun::SetApi {
+                api,
+                note: format!(
+                    "inferred API {api}: {} operation(s) from {} flow(s)",
+                    out["operations"].as_u64().unwrap_or(0),
+                    out["from_flows"].as_u64().unwrap_or(0),
+                ),
+            })
         }
         PlaybookStep::Report { format } => {
             let fmt = Format::parse(format.as_deref().unwrap_or("md"))?;
@@ -1019,6 +1239,43 @@ async fn run_step(
             )))
         }
     }
+}
+
+/// Start one browser crawl for a `CrawlRoles` step as a single identity.
+fn start_crawl_roles(
+    engine: &Arc<Engine>,
+    actor: &Origin,
+    step: &PlaybookStep,
+    roots: &[Root],
+    session: &Option<SessionSel>,
+) -> Result<JobRecord, Error> {
+    let PlaybookStep::CrawlRoles {
+        max_requests,
+        max_states,
+        rate,
+        js_seeds,
+        submit_posts,
+    } = step
+    else {
+        return Err(Error::internal("not a crawl-as-each-role step"));
+    };
+    let mut s = BrowserCrawlSpec {
+        seeds: roots.iter().map(Root::origin_with_path).collect(),
+        js_seeds: *js_seeds,
+        submit_posts: *submit_posts,
+        session: session.clone(),
+        ..BrowserCrawlSpec::default()
+    };
+    if *max_requests > 0 {
+        s.max_requests = *max_requests;
+    }
+    if *max_states > 0 {
+        s.max_states = *max_states;
+    }
+    if *rate > 0.0 {
+        s.rate = *rate;
+    }
+    engine.start_browser_crawl(actor, s)
 }
 
 impl Root {

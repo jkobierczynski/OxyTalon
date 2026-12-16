@@ -3150,6 +3150,37 @@ async fn an_agent_lists_playbooks_and_previews_the_sweep() {
             json!({ "template": "api-assessment", "dry_run": true }),
         );
         assert!(bad.to_string().contains("API model") || bad.to_string().contains("api"), "{bad}");
+
+        // The multi-role-access template is listed with the crawl-infer-authz
+        // chain; it previews with identities and refuses without them.
+        let roles = list["playbooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "multi-role-access")
+            .expect("multi-role-access listed");
+        assert_eq!(roles["steps"][0], "crawl as each role", "{roles}");
+        assert_eq!(roles["steps"][1], "infer API model", "{roles}");
+        let dry = m.ok(
+            "playbook_start",
+            json!({
+                "template": "multi-role-access",
+                "seeds": ["http://127.0.0.1:9/"],
+                "identities": ["alice", "bob"],
+                "dry_run": true,
+            }),
+        );
+        assert_eq!(dry["dry_run"], true, "{dry}");
+        assert_eq!(dry["job"]["state"], "preview", "{dry}");
+        let bad = m.err(
+            "playbook_start",
+            json!({
+                "template": "multi-role-access",
+                "seeds": ["http://127.0.0.1:9/"],
+                "dry_run": true,
+            }),
+        );
+        assert!(bad.to_string().contains("identity"), "{bad}");
     })
     .await;
 }
