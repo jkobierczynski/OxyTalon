@@ -149,6 +149,39 @@ pub enum Panes {
     Hex,
 }
 
+/// A message-level action the right-click menu offers when the editor's
+/// owner asks for it ([`ByteEditor::actions`]); the owner carries it out
+/// after [`ByteEditor::take_action`]. The editor itself only knows bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageAction {
+    Replay,
+    Fuzzer,
+    ActiveScan,
+    Comparer,
+    Organizer,
+    CopyUrl,
+    CopyCurl,
+}
+
+impl MessageAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            MessageAction::Replay => "Send to Replay",
+            MessageAction::Fuzzer => "Send to Fuzzer",
+            MessageAction::ActiveScan => "Active scan…",
+            MessageAction::Comparer => "Send to Comparer",
+            MessageAction::Organizer => "Save to Organizer…",
+            MessageAction::CopyUrl => "Copy URL",
+            MessageAction::CopyCurl => "Copy as curl command (bash)",
+        }
+    }
+
+    /// Copy entries go with the other copy entries in the menu.
+    fn is_copy(self) -> bool {
+        matches!(self, MessageAction::CopyUrl | MessageAction::CopyCurl)
+    }
+}
+
 pub struct ByteEditor {
     pub buf: ByteBuffer,
     /// The panes shown; the bytes and the selection are the same in all.
@@ -160,6 +193,10 @@ pub struct ByteEditor {
     sel: Range<usize>,
     /// Push `sel` into the text widget on the next frame.
     push_cursor: bool,
+    /// The text widget's own selection last frame: a change is the
+    /// person selecting there. (A read-only text widget does not keep
+    /// focus, so its selection is read whenever it changes.)
+    text_range: Option<Range<usize>>,
     low_nibble: bool,
     hex_anchor: usize,
     /// Rows of 16 bytes the hex pane shows: what Page Up and Page Down move.
@@ -183,6 +220,12 @@ pub struct ByteEditor {
     /// The selection (or everything) and its range, when that button was
     /// pressed.
     to_decoder: Option<(Vec<u8>, Range<usize>)>,
+    /// The message actions the right-click menu offers (none by default).
+    pub actions: Vec<MessageAction>,
+    /// The one chosen, until the owner takes it.
+    action: Option<MessageAction>,
+    /// The right-click menu's last conversion failed: why.
+    convert_error: Option<String>,
     /// Find in the bytes: a search bar under the panes (Ctrl+F focuses it).
     pub find: FindBar,
     /// Changes whenever the bytes may have changed (for the Find bar).
@@ -215,6 +258,7 @@ impl ByteEditor {
             read_only,
             sel: 0..0,
             push_cursor: true,
+            text_range: None,
             low_nibble: false,
             hex_anchor: 0,
             hex_page: 16,
@@ -225,6 +269,9 @@ impl ByteEditor {
             decoder_button: false,
             tags_button: false,
             to_decoder: None,
+            actions: Vec::new(),
+            action: None,
+            convert_error: None,
             find: FindBar {
                 open: true,
                 ..FindBar::default()
@@ -244,6 +291,28 @@ impl ByteEditor {
     /// The bytes sent to the Decoder since the last call, with their range.
     pub fn take_to_decoder(&mut self) -> Option<(Vec<u8>, Range<usize>)> {
         self.to_decoder.take()
+    }
+
+    /// Send the selection (or everything) to the Decoder, as "→ Decoder"
+    /// does: the app picks it up with [`ByteEditor::take_to_decoder`].
+    pub fn send_to_decoder(&mut self) {
+        let n = self.buf.len();
+        let range = if self.sel.is_empty() {
+            0..n
+        } else {
+            self.sel.start.min(n)..self.sel.end.min(n)
+        };
+        self.to_decoder = Some((self.selected_bytes().to_vec(), range));
+    }
+
+    /// The message action chosen in the right-click menu, once.
+    pub fn take_action(&mut self) -> Option<MessageAction> {
+        self.action.take()
+    }
+
+    /// The selected bytes, when something is selected.
+    pub fn selected(&self) -> Option<&[u8]> {
+        (!self.sel.is_empty()).then(|| self.selected_bytes())
     }
 
     /// Put `with` in place of `range` and select it. Returns false when
@@ -416,6 +485,12 @@ impl ByteEditor {
             if !self.read_only && self.is_modified() {
                 ui.label(egui::RichText::new("modified").small().color(MARKER));
             }
+            if let Some(e) = &self.convert_error {
+                let r = ui.label(egui::RichText::new(format!("⚠ {e}")).small().color(MARKER));
+                if r.clicked() {
+                    self.convert_error = None;
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.panes != Panes::Hex {
                     ui.checkbox(&mut self.wrap, "Wrap");
@@ -470,12 +545,7 @@ impl ByteEditor {
                         .on_hover_text("Send the selection (or everything) to the Decoder")
                         .clicked()
                 {
-                    let range = if self.sel.is_empty() {
-                        0..self.buf.len()
-                    } else {
-                        self.sel.start.min(self.buf.len())..self.sel.end.min(self.buf.len())
-                    };
-                    self.to_decoder = Some((self.selected_bytes().to_vec(), range));
+                    self.send_to_decoder();
                 }
                 if ui
                     .button("Copy hex")
@@ -697,6 +767,174 @@ impl ByteEditor {
         }
     }
 
+    /// The right-click menu of the text and hex panes, Burp-style: it acts
+    /// on the selection, or on the whole message when nothing is selected.
+    /// Returns true when the bytes changed.
+    fn context_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let n = self.buf.len();
+        let has_sel = !self.sel.is_empty();
+        ui.label(
+            egui::RichText::new(if has_sel {
+                format!(
+                    "Selection: {} (0x{:x}) bytes",
+                    self.sel.len(),
+                    self.sel.len()
+                )
+            } else {
+                format!("Whole message: {n} bytes (nothing selected)")
+            })
+            .small()
+            .weak(),
+        );
+        let sends: Vec<MessageAction> = self
+            .actions
+            .iter()
+            .copied()
+            .filter(|a| !a.is_copy())
+            .collect();
+        if !sends.is_empty() {
+            ui.separator();
+            for a in sends {
+                if ui.button(a.label()).clicked() {
+                    self.action = Some(a);
+                    ui.close();
+                }
+            }
+        }
+        if self.decoder_button
+            && ui
+                .button("Send to Decoder")
+                .on_hover_text("The selection, or the whole message")
+                .clicked()
+        {
+            self.send_to_decoder();
+            ui.close();
+        }
+        ui.separator();
+        if !self.read_only && ui.add_enabled(has_sel, egui::Button::new("Cut")).clicked() {
+            ui.ctx().copy_text(bytes::lossy(self.selected_bytes()));
+            let r = self.sel.start.min(n)..self.sel.end.min(n);
+            changed |= self.replace(r, b"");
+            ui.close();
+        }
+        if ui
+            .button(if has_sel { "Copy" } else { "Copy message" })
+            .on_hover_text("As UTF-8 text, invalid bytes replaced")
+            .clicked()
+        {
+            ui.ctx().copy_text(bytes::lossy(self.selected_bytes()));
+            ui.close();
+        }
+        if ui.button("Copy as hex").clicked() {
+            ui.ctx().copy_text(hex_string(self.selected_bytes()));
+            ui.close();
+        }
+        ui.menu_button("Copy encoded as", |ui| {
+            for (label, codec) in [
+                ("URL encoding", oxytalon_codec::Codec::Url),
+                ("Base64", oxytalon_codec::Codec::Base64),
+                ("Base64 URL", oxytalon_codec::Codec::Base64Url),
+                ("HTML encoding", oxytalon_codec::Codec::Html),
+            ] {
+                if ui.button(label).clicked() {
+                    let op = oxytalon_codec::Op::encode(codec);
+                    if let Ok(out) = crate::selection::convert(op, self.selected_bytes()) {
+                        ui.ctx().copy_text(bytes::lossy(&out));
+                    }
+                    ui.close();
+                }
+            }
+        });
+        for a in self.actions.clone() {
+            if a.is_copy() && ui.button(a.label()).clicked() {
+                self.action = Some(a);
+                ui.close();
+            }
+        }
+        if !self.read_only && ui.button("Paste").clicked() {
+            if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                let at = self.buf.paste(self.sel.clone(), &text);
+                self.sel = at..at;
+                self.push_cursor = true;
+                self.generation += 1;
+                changed = true;
+            }
+            ui.close();
+        }
+        if ui.button("Select all").clicked() {
+            self.select(0..n);
+            ui.close();
+        }
+        if has_sel
+            && self.sel.len() <= 256
+            && ui
+                .button("Find selection")
+                .on_hover_text("Search the message for the selected text")
+                .clicked()
+        {
+            self.find.open = true;
+            self.find.search.text = bytes::lossy(self.selected_bytes());
+            self.find.search.regex = false;
+            self.find.focus = true;
+            ui.close();
+        }
+        if !self.read_only {
+            ui.separator();
+            ui.menu_button("Convert selection", |ui| {
+                if !has_sel {
+                    ui.label(
+                        egui::RichText::new("Select the bytes to convert first")
+                            .small()
+                            .weak(),
+                    );
+                }
+                for (label, op) in crate::selection::CONVERSIONS {
+                    if ui
+                        .add_enabled(has_sel, egui::Button::new(label))
+                        .on_hover_text(op.codec.describe())
+                        .clicked()
+                    {
+                        let r = self.sel.start.min(n)..self.sel.end.min(n);
+                        match crate::selection::convert(op, &self.buf.bytes()[r.clone()]) {
+                            Ok(out) => {
+                                let len = out.len();
+                                changed |= self.replace(r.clone(), &out);
+                                self.select(r.start..r.start + len);
+                                self.convert_error = None;
+                            }
+                            Err(e) => self.convert_error = Some(format!("{label}: {e}")),
+                        }
+                        ui.close();
+                    }
+                }
+            });
+            if self.tags_button {
+                let mut picked = None;
+                ui.menu_button("Wrap in transform tag", |ui| {
+                    for (category, tags) in crate::tags::by_category() {
+                        ui.menu_button(category, |ui| {
+                            for t in tags {
+                                if ui
+                                    .button(egui::RichText::new(t.name).monospace())
+                                    .on_hover_text(crate::tags::hover(t))
+                                    .clicked()
+                                {
+                                    picked = Some(t);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                });
+                if let Some(t) = picked {
+                    changed |= self.wrap_in_tag(t);
+                }
+            }
+        }
+        changed
+    }
+
     fn text_pane(&mut self, ui: &mut egui::Ui) -> bool {
         let id = ui.make_persistent_id(("raw-text", self.salt));
         if self.push_cursor {
@@ -707,6 +945,7 @@ impl ByteEditor {
             )));
             state.store(ui.ctx(), id);
             self.push_cursor = false;
+            self.text_range = Some(self.sel.clone());
         }
         let wrap = self.wrap;
         let section_signs = self.section_signs;
@@ -862,7 +1101,25 @@ impl ByteEditor {
                     }
                 }
                 self.focused |= out.response.has_focus();
-                if !read_only && out.response.changed() {
+                // A right-click must not move the cursor (TextEdit treats
+                // any press as one): put the selection back, so the menu
+                // acts on what was selected.
+                let right = out.response.hovered() && secondary_press(ui);
+                if right {
+                    let mut state =
+                        egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(CCursorRange::two(
+                        CCursor::new(self.sel.start),
+                        CCursor::new(self.sel.end),
+                    )));
+                    state.store(ui.ctx(), id);
+                    self.text_range = Some(self.sel.clone());
+                }
+                out.response
+                    .context_menu(|ui| changed |= self.context_menu(ui));
+                if right {
+                    // The selection stays as it was.
+                } else if !read_only && out.response.changed() {
                     let cursor = out.cursor_range.map_or(0, |r| r.primary.index.0);
                     let at = self.buf.apply_edit(&edit_text, cursor, self.enter_crlf);
                     if self.buf.text() != edit_text {
@@ -877,10 +1134,13 @@ impl ByteEditor {
                     changed = true;
                 } else if let Some(r) = out.cursor_range
                     && !self.push_cursor
-                    && out.response.has_focus()
                 {
                     let [a, b] = r.sorted_cursors();
-                    self.sel = a.index.0..b.index.0;
+                    let range = a.index.0..b.index.0;
+                    if out.response.has_focus() || self.text_range.as_ref() != Some(&range) {
+                        self.sel = range.clone();
+                    }
+                    self.text_range = Some(range);
                 }
                 // Page Up and Page Down: the cursor and the view move by a
                 // screen (TextEdit has arrows, Home and End of its own).
@@ -981,7 +1241,8 @@ impl ByteEditor {
                 Vec2::new(width, hex_line_h() * range.len() as f32),
                 Sense::click_and_drag(),
             );
-            if resp.clicked() || resp.drag_started() {
+            let right = secondary_press(ui);
+            if (resp.clicked() || resp.drag_started()) && !right {
                 resp.request_focus();
             }
             let len = self.buf.len();
@@ -996,7 +1257,7 @@ impl ByteEditor {
                 };
                 (row * 16 + i.min(15)).min(len.saturating_sub(1))
             };
-            if let Some(pos) = resp.interact_pointer_pos() {
+            if let Some(pos) = resp.interact_pointer_pos().filter(|_| !right) {
                 let i = hit(pos);
                 if resp.drag_started() || resp.clicked() {
                     // Drags are reported after a threshold: anchor where the press began.
@@ -1028,6 +1289,7 @@ impl ByteEditor {
                 });
                 changed |= self.hex_keys(ui);
             }
+            resp.context_menu(|ui| changed |= self.context_menu(ui));
             // Keys moved the cursor: bring its row into view. `rect` holds
             // the rows in `range`, so a row outside it is placed by offset.
             if std::mem::take(&mut self.hex_follow) {
@@ -1252,6 +1514,15 @@ pub fn remove_all(b: &[u8], marker: &[u8]) -> (Vec<u8>, usize) {
         }
     }
     (out, n)
+}
+
+/// The secondary (right) button is pressed, held or released this frame:
+/// the panes leave their selection alone, it is the context menu's.
+fn secondary_press(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        let b = egui::PointerButton::Secondary;
+        i.pointer.button_pressed(b) || i.pointer.button_down(b) || i.pointer.button_released(b)
+    })
 }
 
 pub fn hex_string(b: &[u8]) -> String {

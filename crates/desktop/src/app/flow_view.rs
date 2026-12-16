@@ -1,7 +1,11 @@
 //! A flow's request and response as History, the Site map and the Fuzzer
 //! show them: one view at a time per side (Pretty, Raw, Hex, and Render for
 //! responses), laid out in columns, rows or tabs, with the Inspector beside
-//! them. Read-only; edits happen in Replay.
+//! them. Read-only; edits happen in Replay. Right-click either side for the
+//! selection's (or the message's) menu; what is selected shows, decoded, in
+//! the Inspector's Selection section.
+
+use std::ops::Range;
 
 use egui::{Align, Layout, RichText, Sense, Vec2};
 use oxytalon_api::pb;
@@ -9,9 +13,11 @@ use oxytalon_api::pb;
 use super::render_view::{RenderEnv, RenderView};
 use super::{AMBER, decoded_message, decoding_label, message_bytes, pretty_json};
 use crate::config::MessageLayout;
-use crate::editor::{ByteEditor, Panes};
+use crate::editor::{ByteEditor, MessageAction, Panes};
 use crate::inspector::{self, Section};
+use crate::selection;
 use crate::state::VIEW_BYTES;
+use oxytalon_codec::Codec;
 
 /// A view mode of a detail pane. `Render` is response-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +107,8 @@ pub(super) struct FlowView {
     /// The values the highlight rules extracted from a flow (its id), shown
     /// as the Inspector's first section.
     pub extracted: Option<(i64, Section)>,
+    /// The Inspector's Selection section.
+    selection: SelectionUi,
 }
 
 /// What a frame of [`FlowView::show`] asks of its owner.
@@ -110,6 +118,8 @@ pub(super) struct Shown {
     pub nav: Option<u64>,
     /// The layout, the Inspector or a Render switch changed: save the config.
     pub settings_changed: bool,
+    /// A message action chosen in a side's right-click menu.
+    pub action: Option<MessageAction>,
 }
 
 impl FlowView {
@@ -121,6 +131,15 @@ impl FlowView {
             show_response: false,
             inspector: None,
             extracted: None,
+            selection: SelectionUi::default(),
+        }
+    }
+
+    /// The message actions both sides' right-click menus offer.
+    pub fn set_actions(&mut self, actions: Vec<MessageAction>) {
+        if self.req.view.actions != actions {
+            self.req.view.actions.clone_from(&actions);
+            self.resp.view.actions = actions;
         }
     }
 
@@ -191,14 +210,27 @@ impl FlowView {
         if !*inspector_hidden {
             let salt = self.req.view.salt();
             let extracted = self.extracted.take().filter(|(id, _)| *id == f.id);
-            let sections = self.sections(f);
+            self.ensure_sections(f);
+            self.selection.track(&self.req, &self.resp);
+            let sections = self
+                .inspector
+                .as_ref()
+                .map(|(_, s)| s.as_slice())
+                .unwrap_or_default();
+            let (selection, req, resp) = (&mut self.selection, &mut self.req, &mut self.resp);
             crate::panes::Pane::right("inspector")
                 .resizable(true)
                 .default_size(320.0)
                 .min_size(160.0)
                 .show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
-                    inspector_ui(ui, salt, sections, extracted.as_ref().map(|(_, s)| s));
+                    inspector_ui(
+                        ui,
+                        salt,
+                        sections,
+                        extracted.as_ref().map(|(_, s)| s),
+                        |ui| selection.show(ui, salt, req, resp),
+                    );
                 });
             if extracted.is_some() {
                 self.extracted = extracted;
@@ -284,12 +316,13 @@ impl FlowView {
             }
         }
         out.settings_changed |= (*env.scripts, *env.resources) != before_render;
+        out.action = self.req.view.take_action().or(self.resp.view.take_action());
         out
     }
 
     /// The Inspector's sections for the sides as shown (sent or original),
     /// bodies decoded; computed once per flow and choice.
-    fn sections(&mut self, f: &pb::Flow) -> &[Section] {
+    fn ensure_sections(&mut self, f: &pb::Flow) {
         let key = (f.id, self.offset, self.req.original, self.resp.original);
         if self.inspector.as_ref().map(|(k, _)| *k) != Some(key) {
             let req = side(f, false, self.req.original).map(|m| message_bytes(&decoded_message(m)));
@@ -298,10 +331,6 @@ impl FlowView {
             let sections = inspector::inspect(req.as_deref(), resp.as_deref());
             self.inspector = Some((key, sections));
         }
-        self.inspector
-            .as_ref()
-            .map(|(_, s)| s.as_slice())
-            .unwrap_or_default()
     }
 }
 
@@ -479,12 +508,14 @@ fn inspector_ui(
     salt: &'static str,
     sections: &[Section],
     extracted: Option<&Section>,
+    selection: impl FnOnce(&mut egui::Ui),
 ) {
     ui.strong("Inspector");
     egui::ScrollArea::vertical()
         .id_salt(("inspector", salt))
         .auto_shrink(false)
         .show(ui, |ui| {
+            selection(ui);
             for s in extracted.into_iter().chain(sections) {
                 let n = s.rows.len() + s.more;
                 let title = RichText::new(format!("{}  {n}", s.title));
@@ -568,6 +599,240 @@ fn section_rows(ui: &mut egui::Ui, s: &Section) {
     }
 }
 
+/// Most selected bytes the Selection section decodes.
+const SELECTION_MAX: usize = 4 * 1024 * 1024;
+/// Characters a text box shows before "See more".
+const PREVIEW_CHARS: usize = 600;
+/// Characters it shows after.
+const FULL_CHARS: usize = 64 * 1024;
+
+/// What the Selection section shows for one selection and decoding choice.
+struct Selected {
+    len: usize,
+    /// The selected bytes as text (or hex when they are binary).
+    text: String,
+    text_is_text: bool,
+    /// The encoding guessed for the selection.
+    guessed: Option<Codec>,
+    /// The decoding used: the person's pick, else the guess.
+    codec: Option<Codec>,
+    /// The decoded bytes, or why they could not be decoded.
+    decoded: Option<Result<Vec<u8>, String>>,
+    decoded_text: Option<(String, bool)>,
+}
+
+/// What a [`Selected`] was computed for: side, range, the side's content
+/// and the decoding picked.
+type SelKey = (bool, Range<usize>, Option<PaneKey>, Option<Codec>);
+
+/// The Inspector's **Selection** section, like Burp's: the bytes selected
+/// in the request or response (the side selected last), and them decoded
+/// from URL encoding, HTML, Base64 and more (guessed, or picked).
+#[derive(Default)]
+struct SelectionUi {
+    /// The response's selection is shown (else the request's).
+    response: bool,
+    /// Each side's selection last frame, to tell which changed.
+    last: [Range<usize>; 2],
+    /// The decoding picked; `None` follows the guess.
+    pick: Option<Codec>,
+    more_text: bool,
+    more_decoded: bool,
+    cache: Option<(SelKey, Selected)>,
+}
+
+impl SelectionUi {
+    /// Follow the side whose selection changed last to a non-empty one.
+    fn track(&mut self, req: &DetailPane, resp: &DetailPane) {
+        let now = [req.view.selection(), resp.view.selection()];
+        for (i, r) in now.iter().enumerate() {
+            if *r != self.last[i] {
+                if !r.is_empty() {
+                    self.response = i == 1;
+                }
+                self.pick = None;
+                self.more_text = false;
+                self.more_decoded = false;
+            }
+        }
+        self.last = now;
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        salt: &'static str,
+        req: &mut DetailPane,
+        resp: &mut DetailPane,
+    ) {
+        let pane = if self.response { resp } else { req };
+        let Some(bytes) = pane.view.selected() else {
+            return;
+        };
+        let key: SelKey = (self.response, pane.view.selection(), pane.key, self.pick);
+        if self.cache.as_ref().map(|(k, _)| k) != Some(&key) {
+            self.cache = Some((key, selected(bytes, self.pick)));
+        }
+        let Some((_, sel)) = &self.cache else { return };
+        let n = sel.len;
+        let mut send_to_decoder = false;
+        let mut pick = self.pick;
+        egui::CollapsingHeader::new(RichText::new(format!("Selection  {n} (0x{n:x})")).strong())
+            .id_salt(("inspector", salt, "selection"))
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(if self.response {
+                        "Selected in the response"
+                    } else {
+                        "Selected in the request"
+                    })
+                    .weak()
+                    .small(),
+                );
+                ui.label(
+                    RichText::new(if sel.text_is_text {
+                        "Selected text"
+                    } else {
+                        "Selected bytes (hex)"
+                    })
+                    .strong(),
+                );
+                text_box(ui, &sel.text, &mut self.more_text);
+                ui.add_space(crate::panes::z(4.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Decoded from:").strong());
+                    let current = match (self.pick, sel.codec) {
+                        (None, Some(c)) => format!("{} (guessed)", selection::decoding_label(c)),
+                        (None, None) => "nothing recognised".to_string(),
+                        (Some(c), _) => selection::decoding_label(c).to_string(),
+                    };
+                    egui::ComboBox::from_id_salt(("inspector", salt, "decode-as"))
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            let auto = match sel.guessed {
+                                Some(c) => format!("Guess ({})", selection::decoding_label(c)),
+                                None => "Guess".to_string(),
+                            };
+                            ui.selectable_value(&mut pick, None, auto);
+                            for c in selection::DECODINGS {
+                                ui.selectable_value(
+                                    &mut pick,
+                                    Some(c),
+                                    selection::decoding_label(c),
+                                );
+                            }
+                        });
+                });
+                match (&sel.decoded, &sel.decoded_text) {
+                    (Some(Ok(_)), Some((text, is_text))) => {
+                        if !is_text {
+                            ui.label(RichText::new("binary: shown as hex").weak().small());
+                        }
+                        text_box(ui, text, &mut self.more_decoded);
+                    }
+                    (Some(Err(e)), _) => {
+                        ui.label(RichText::new(e).weak());
+                    }
+                    _ => {
+                        ui.label(
+                            RichText::new("Not recognised as encoded: pick a decoding above.")
+                                .weak(),
+                        );
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button("Copy")
+                        .on_hover_text("The selected bytes, as text")
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(crate::bytes::lossy(
+                            pane.view.selected().unwrap_or_default(),
+                        ));
+                    }
+                    if let Some(Ok(d)) = &sel.decoded
+                        && ui.button("Copy decoded").clicked()
+                    {
+                        ui.ctx().copy_text(crate::bytes::lossy(d));
+                    }
+                    if pane.view.decoder_button
+                        && ui
+                            .button("→ Decoder")
+                            .on_hover_text("Open the selection in the Decoder, for more steps")
+                            .clicked()
+                    {
+                        send_to_decoder = true;
+                    }
+                });
+            });
+        ui.separator();
+        if pick != self.pick {
+            self.pick = pick;
+            self.more_decoded = false;
+        }
+        if send_to_decoder {
+            pane.view.send_to_decoder();
+        }
+    }
+}
+
+/// Text in a framed box, cut at [`PREVIEW_CHARS`] with "See more".
+fn text_box(ui: &mut egui::Ui, text: &str, more: &mut bool) {
+    let limit = if *more { FULL_CHARS } else { PREVIEW_CHARS };
+    let total = text.chars().count();
+    let mut shown: String = text.chars().take(limit).collect();
+    if total > limit {
+        shown.push_str(" …");
+    }
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::ScrollArea::vertical()
+            .id_salt(ui.next_auto_id())
+            .max_height(crate::panes::z(if *more { 400.0 } else { 160.0 }))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(shown).monospace())
+                        .wrap_mode(egui::TextWrapMode::Wrap)
+                        .selectable(true),
+                );
+            });
+        if total > PREVIEW_CHARS {
+            let label = if *more {
+                "See less ▴"
+            } else {
+                "See more ▾"
+            };
+            if ui.small_button(label).clicked() {
+                *more = !*more;
+            }
+        }
+    });
+}
+
+/// The Selection section's content for `bytes`, decoded from `pick` (or
+/// the guess).
+fn selected(bytes: &[u8], pick: Option<Codec>) -> Selected {
+    let (text, text_is_text) = selection::shown(&bytes[..bytes.len().min(FULL_CHARS)]);
+    let src = &bytes[..bytes.len().min(SELECTION_MAX)];
+    let guessed = selection::guess(src);
+    let codec = pick.or(guessed);
+    let decoded = codec.map(|c| selection::decode(c, src));
+    let decoded_text = match &decoded {
+        Some(Ok(d)) => Some(selection::shown(&d[..d.len().min(FULL_CHARS)])),
+        _ => None,
+    };
+    Selected {
+        len: bytes.len(),
+        text,
+        text_is_text,
+        guessed,
+        codec,
+        decoded,
+        decoded_text,
+    }
+}
+
 /// Control characters as spaces, so a value stays on one row.
 fn one_line(s: &str) -> String {
     s.chars()
@@ -622,6 +887,26 @@ mod tests {
             ..Default::default()
         };
         assert!(pane_bytes(&mut html.clone(), DetailMode::Pretty).ends_with(b"{not json"));
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn the_selection_is_decoded_from_the_guess_or_the_pick() {
+        let s = selected(b"%2Cnull%2C%5B%22CQu", None);
+        assert_eq!(s.len, 19);
+        assert_eq!(s.guessed, Some(Codec::Url));
+        assert_eq!(s.decoded_text.unwrap().0, ",null,[\"CQu");
+        // Picked: Base64 of the same bytes does not decode, and says so.
+        let s = selected(b"%2Cnull", Some(Codec::Base64));
+        assert!(matches!(s.decoded, Some(Err(_))));
+        // Plain text: nothing guessed, nothing decoded.
+        let s = selected(b"hello", None);
+        assert_eq!((s.guessed, s.decoded.is_none()), (None, true));
+        assert_eq!(s.text, "hello");
     }
 }
 

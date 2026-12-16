@@ -12,7 +12,7 @@ use crate::client::{
 };
 use crate::config::{self, Config};
 use crate::diff::{self, DiffRow, Kind};
-use crate::editor::ByteEditor;
+use crate::editor::{ByteEditor, MessageAction};
 use crate::state::{
     self, History, InterceptQueue, Log, VIEW_BYTES, decoded_message, decoding_label, held_bytes,
 };
@@ -3239,6 +3239,44 @@ impl App {
         }
     }
 
+    /// The message actions the flow detail's right-click menus offer, as
+    /// the modules allow.
+    pub(super) fn flow_message_actions(&self) -> Vec<MessageAction> {
+        let mut out = vec![MessageAction::Replay, MessageAction::Fuzzer];
+        if self.modules.has_action("active.scan_flows") {
+            out.push(MessageAction::ActiveScan);
+        }
+        if self.modules.has_action("compare.send_to") {
+            out.push(MessageAction::Comparer);
+        }
+        out.extend([
+            MessageAction::Organizer,
+            MessageAction::CopyUrl,
+            MessageAction::CopyCurl,
+        ]);
+        out
+    }
+
+    /// Carry out a message action chosen in a flow's right-click menu.
+    pub(super) fn flow_message_action(&mut self, f: &pb::Flow, a: MessageAction) {
+        let id = f.id;
+        match a {
+            MessageAction::Replay => self.backend.create_replay(id),
+            MessageAction::Fuzzer => self.fuzz_flow(id),
+            MessageAction::ActiveScan => self.open_active_flow(id),
+            MessageAction::Comparer => self.compare_from_flow(id),
+            MessageAction::Organizer => self.organizer_save_form(organizer::SaveTarget::Flow(id)),
+            MessageAction::CopyUrl => {
+                if let Some(url) = auth::request_url(f) {
+                    self.hist.copy = Some(url);
+                }
+            }
+            MessageAction::CopyCurl => self
+                .backend
+                .flow_copy(vec![id], crate::client::CopyAs::Curl),
+        }
+    }
+
     fn flow_detail(&mut self, ui: &mut egui::Ui) {
         let Some(f) = self.detail.clone() else {
             ui.add_space(crate::panes::z(8.0));
@@ -3312,6 +3350,8 @@ impl App {
             return;
         }
         let browser = self.render_browser();
+        let actions = self.flow_message_actions();
+        self.flow_view.set_actions(actions);
         let shown = self.flow_view.show(
             ui,
             &f,
@@ -3330,6 +3370,9 @@ impl App {
         );
         if shown.settings_changed {
             self.save_config();
+        }
+        if let Some(a) = shown.action {
+            self.flow_message_action(&f, a);
         }
         if let Some(off) = shown.nav {
             self.flow_view.offset = off;
