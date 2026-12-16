@@ -2960,6 +2960,22 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn infer_api(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let spec: oxytalon_core::api_infer::InferApiSpec =
+            from_json(&req.into_inner().json, "API infer request")?;
+        match self
+            .perform(&actor, Action::ApiInfer(Box::new(spec)))
+            .await?
+        {
+            Outcome::ApiInferred(v) => Ok(json_reply(&v)),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn start_api_undocumented(
         &self,
         req: Request<pb::ApiJsonRequest>,

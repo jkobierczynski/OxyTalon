@@ -103,6 +103,24 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: false,
         },
         Tool {
+            name: "api_infer",
+            title: "Build an API model from traffic",
+            description: "Build an `inferred` API model from captured in-scope traffic when there is no description to import: request lines are grouped by server and inferred route (ids collapsed to {id}, e.g. GET /users/42 and GET /users/9 become GET /users/{id}), stored as a model, and the flows are matched against it so coverage and the authorization matrix have operations. Crawl or proxy the app first (crawling as each session profile gives the matrix its identities). Sends nothing. May need a person's approval (see wait_s). Returns the new model's id, operation count and servers.",
+            input_schema: obj(
+                json!({
+                    "title": { "type": "string", "description": "A title for the model (default \"Inferred from traffic\")." },
+                    "hosts": { "type": "array", "items": { "type": "string" }, "description": "Only build from flows to these hosts; empty means every host with in-scope traffic." },
+                    "limit": { "type": "integer", "minimum": 0, "description": "Walk at most this many recent flows (default 20000)." },
+                    "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
+                }),
+                &[],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+        },
+        Tool {
             name: "api_delete",
             title: "Delete a stored API model",
             description: "Delete a stored API model. Its import and seed flows stay. May need a person's approval (see wait_s).",
@@ -131,6 +149,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "api_authz_policy" => authz_policy(ctx, a).await,
         "api_authz_matrix" => authz_matrix(ctx, a).await,
         "api_delete" => delete(ctx, a).await,
+        "api_infer" => infer(ctx, a).await,
         "api_authz_policy_set" => authz_policy_set(ctx, a).await,
         _ => return None,
     })
@@ -209,6 +228,19 @@ async fn delete(ctx: &Ctx, a: &Args<'_>) -> R {
         .client()
         .delete_api(ctx.req(req(json!({ "id": a.req_int("id")? }))))
         .await;
+    match r {
+        Ok(r) => Ok(super::json_or_text(&r.into_inner().json)),
+        Err(s) => super::pending_or(ctx, a, s, super::DEFAULT_PART_BYTES).await,
+    }
+}
+
+async fn infer(ctx: &Ctx, a: &Args<'_>) -> R {
+    let body = json!({
+        "title": a.str("title")?,
+        "hosts": a.strs("hosts")?,
+        "limit": a.int("limit")?.unwrap_or(0),
+    });
+    let r = ctx.client().infer_api(ctx.req(req(body))).await;
     match r {
         Ok(r) => Ok(super::json_or_text(&r.into_inner().json)),
         Err(s) => super::pending_or(ctx, a, s, super::DEFAULT_PART_BYTES).await,

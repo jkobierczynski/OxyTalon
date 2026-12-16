@@ -380,6 +380,8 @@ pub enum Action {
     ApiDelete {
         id: i64,
     },
+    /// Build an API model from captured traffic (sends nothing).
+    ApiInfer(Box<crate::api_infer::InferApiSpec>),
     /// Run a playbook: a chain of jobs (crawl, discover, mine, scan, report)
     /// that passes targets forward. A Send-class action whose cost is the
     /// summed worst-case request cap of every step; the children then run
@@ -447,6 +449,7 @@ impl Action {
             Action::CheckSet { .. } => "scanner.passive",
             Action::HighlightRulesSet(_) => crate::highlight::MODULE,
             Action::ApiDelete { .. } => crate::apis::MODULE,
+            Action::ApiInfer(_) => crate::apis::MODULE,
             _ => return None,
         })
     }
@@ -516,6 +519,7 @@ impl Action {
             Action::WorkflowSave(_) => "workflow.save",
             Action::WorkflowDelete { .. } => "workflow.delete",
             Action::ApiDelete { .. } => "api.delete",
+            Action::ApiInfer(_) => "api.infer",
 
             Action::PlaybookStart(_) => "playbook.start",
         }
@@ -575,6 +579,7 @@ pub enum Outcome {
     Workflow(Box<oxytalon_store::StoredWorkflow>),
     WorkflowDeleted(Box<oxytalon_store::StoredWorkflow>),
     ApiDeleted(Box<oxytalon_store::ApiSummary>),
+    ApiInferred(serde_json::Value),
     ApiAuthzPolicy(serde_json::Value),
     WorkflowRan(Box<crate::workflows::WorkflowRun>),
 }
@@ -2087,6 +2092,10 @@ impl Engine {
                 format!("delete stored API model {id}"),
                 serde_json::json!({ "id": id }),
             ),
+            Action::ApiInfer(spec) => (
+                "build an API model from captured traffic".to_string(),
+                serde_json::json!({ "hosts": spec.hosts, "limit": spec.limit }),
+            ),
         };
         if let Some((json, requests)) = session_info {
             let n = requests.len();
@@ -2693,6 +2702,12 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.delete_api(&a, id)
                         .map(|s| Outcome::ApiDeleted(Box::new(s)))
+                }))
+                .await
+            }
+            Action::ApiInfer(spec) => {
+                blocking(Box::new(move |e| {
+                    e.infer_api(&a, &spec).map(Outcome::ApiInferred)
                 }))
                 .await
             }
