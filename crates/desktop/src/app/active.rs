@@ -12,7 +12,7 @@ use crate::client::{ApiError, Reply};
 
 const STRENGTHS: [&str; 4] = ["low", "medium", "high", "insane"];
 const THRESHOLDS: [&str; 3] = ["low", "medium", "high"];
-const POINTS: [&str; 8] = [
+const POINTS: [&str; 9] = [
     "query",
     "form",
     "json",
@@ -21,6 +21,7 @@ const POINTS: [&str; 8] = [
     "path",
     "cookies",
     "names",
+    "graphql",
 ];
 
 /// The rule categories in the order the dialog groups them, with the label
@@ -77,7 +78,7 @@ pub struct ActiveDialog {
     intrusive: bool,
     /// (rule, on) from `ListActiveRules`.
     rules: Vec<(pb::ActiveRuleInfo, bool)>,
-    points: [bool; 8],
+    points: [bool; 9],
     default_headers: bool,
     concurrency: u32,
     rate: f64,
@@ -100,7 +101,7 @@ impl ActiveDialog {
             threshold: 0,
             intrusive: false,
             rules: Vec::new(),
-            points: [true, true, true, true, true, false, false, false],
+            points: [true, true, true, true, true, false, false, false, true],
             default_headers: false,
             concurrency: 4,
             rate: 10.0,
@@ -193,6 +194,7 @@ impl ActiveDialog {
                 path: Some(p[5]),
                 cookies: Some(p[6]),
                 names: Some(p[7]),
+                graphql: Some(p[8]),
                 headers: Vec::new(),
                 default_headers: self.default_headers,
             }),
@@ -581,9 +583,13 @@ mod tests {
         assert!(!p.include_intrusive);
         let pts = r.points.unwrap();
         assert_eq!(
-            (pts.query, pts.path, pts.cookies),
-            (Some(true), Some(true), Some(false))
+            (pts.query, pts.path, pts.cookies, pts.graphql),
+            (Some(true), Some(true), Some(false), Some(true))
         );
+        assert_eq!(POINTS[8], "graphql");
+        d.points[8] = false;
+        let r2 = d.request(true);
+        assert_eq!(r2.points.unwrap().graphql, Some(false));
         match r.targets.unwrap() {
             pb::start_active_scan_request::Targets::Subtree(s) => {
                 assert_eq!((s.host.as_str(), s.path.as_str()), ("app.test", "/api"));

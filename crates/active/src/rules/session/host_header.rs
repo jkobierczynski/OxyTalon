@@ -159,6 +159,7 @@ fn sends_email(path: &str, request: &[u8]) -> bool {
     }
     let opts = PointOptions {
         names: false,
+        graphql: false,
         ..PointOptions::default()
     };
     points(request, &opts).iter().any(|p| {

@@ -26,6 +26,8 @@ pub enum Tok {
 pub struct Token {
     pub tok: Tok,
     pub at: usize,
+    /// Byte offset just past the token (for literals, the closing quote).
+    pub end: usize,
 }
 
 fn err(at: usize, what: &str) -> Error {
@@ -55,6 +57,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                 out.push(Token {
                     tok: Tok::Str(s),
                     at: i,
+                    end: next,
                 });
                 i = next;
             }
@@ -63,6 +66,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                 out.push(Token {
                     tok: Tok::Str(s),
                     at: i,
+                    end: next,
                 });
                 i = next;
             }
@@ -71,6 +75,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                     out.push(Token {
                         tok: Tok::Punct("..."),
                         at: i,
+                        end: i + 3,
                     });
                     i += 3;
                 } else {
@@ -90,6 +95,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                 out.push(Token {
                     tok: Tok::Punct(p),
                     at: i,
+                    end: i + 1,
                 });
                 i += 1;
             }
@@ -101,6 +107,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                 out.push(Token {
                     tok: Tok::Name(src[start..i].to_string()),
                     at: start,
+                    end: i,
                 });
             }
             b'-' | b'0'..=b'9' => {
@@ -136,6 +143,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                 out.push(Token {
                     tok: Tok::Num(src[start..i].to_string()),
                     at: start,
+                    end: i,
                 });
             }
             _ => {

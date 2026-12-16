@@ -9,6 +9,8 @@
 //! [`inject`], which re-encodes the value for its location and fixes
 //! `Content-Length`.
 
+mod graphql;
+
 use std::ops::Range;
 
 use serde::Serialize;
@@ -37,6 +39,8 @@ pub enum PointKind {
     Multipart,
     Xml,
     Path,
+    /// A GraphQL variable or inline argument literal.
+    Graphql,
     /// The name of a query or form parameter, a JSON key, a cookie or a header; its value stays.
     Name,
 }
@@ -52,6 +56,7 @@ impl PointKind {
             PointKind::Multipart => "multipart",
             PointKind::Xml => "xml",
             PointKind::Path => "path",
+            PointKind::Graphql => "graphql",
             PointKind::Name => "name",
         }
     }
@@ -62,6 +67,17 @@ enum Loc {
     /// Index of the name=value pair in the query or form body.
     Pair(usize),
     Json(Vec<JsonKey>),
+    /// A path under `variables` in a GraphQL JSON body.
+    GraphqlVar {
+        batch: Option<usize>,
+        path: Vec<JsonKey>,
+    },
+    /// Byte range of an inline literal in the decoded `query` string.
+    GraphqlArg {
+        batch: Option<usize>,
+        range: Range<usize>,
+        kind: graphql::LitKind,
+    },
     Cookie(usize),
     Header(String),
     /// Byte range of the value in the body.
@@ -135,8 +151,22 @@ impl InsertionPoint {
                     self.name.strip_prefix("name:").unwrap_or(&self.name)
                 )
             }
+            PointKind::Graphql => self
+                .graphql_label()
+                .unwrap_or_else(|| format!("graphql:{}", self.name)),
             kind => format!("{}:{}", kind.as_str(), self.name),
         }
+    }
+}
+
+impl InsertionPoint {
+    fn graphql_label(&self) -> Option<String> {
+        let batch = match &self.loc {
+            Loc::GraphqlVar { batch, .. } | Loc::GraphqlArg { batch, .. } => *batch,
+            _ => return None,
+        };
+        let prefix = batch.map(|i| format!("[{i}]")).unwrap_or_default();
+        Some(format!("graphql{prefix}:{}", self.name))
     }
 
     /// An insertion point for an input the request does not carry (a hidden
@@ -177,6 +207,8 @@ pub struct PointOptions {
     pub xml: bool,
     pub path: bool,
     pub cookies: bool,
+    /// GraphQL variables and inline argument literals (when the body is GraphQL).
+    pub graphql: bool,
     /// Header names to inject into (e.g. User-Agent, Referer, X-Forwarded-For).
     pub headers: Vec<String>,
     /// Also attack the names of query and form parameters, JSON keys, cookies
@@ -197,6 +229,7 @@ impl Default for PointOptions {
             xml: true,
             path: false,
             cookies: false,
+            graphql: true,
             headers: Vec::new(),
             names: false,
         }
@@ -361,7 +394,17 @@ pub fn points(raw: &[u8], opts: &PointOptions) -> Vec<InsertionPoint> {
             }
         }
     }
-    if opts.json
+    if opts.graphql && ct.contains("application/graphql") {
+        let body = String::from_utf8_lossy(body);
+        let max = graphql::MAX_POINTS.saturating_sub(out.len());
+        graphql_arg_points(None, &body, &mut out, max);
+    } else if opts.graphql
+        && ct.contains("json")
+        && let Ok(v) = serde_json::from_slice::<Value>(body)
+        && is_graphql_body(&v)
+    {
+        graphql_points(&v, &mut out);
+    } else if opts.json
         && ct.contains("json")
         && let Ok(v) = serde_json::from_slice::<Value>(body)
     {
@@ -470,6 +513,7 @@ fn name_points(raw: &[u8], opts: &PointOptions, out: &mut Vec<InsertionPoint>) {
     if opts.json
         && ct.contains("json")
         && let Ok(v) = serde_json::from_slice::<Value>(body)
+        && !(opts.graphql && is_graphql_body(&v))
     {
         json_keys(&v, &mut Vec::new(), out);
     }
@@ -510,6 +554,101 @@ fn json_keys(v: &Value, path: &mut Vec<JsonKey>, out: &mut Vec<InsertionPoint>) 
                 path.push(JsonKey::Index(i));
                 json_keys(child, path, out);
                 path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_graphql_item(v: &Value) -> bool {
+    v.get("query").and_then(Value::as_str).is_some()
+        || v.get("extensions")
+            .and_then(|e| e.get("persistedQuery"))
+            .is_some_and(|p| !p.is_null())
+}
+
+fn is_graphql_body(v: &Value) -> bool {
+    match v {
+        Value::Object(_) => is_graphql_item(v),
+        Value::Array(a) => a.iter().take(32).any(is_graphql_item),
+        _ => false,
+    }
+}
+
+fn graphql_arg_points(batch: Option<usize>, doc: &str, out: &mut Vec<InsertionPoint>, max: usize) {
+    for p in graphql::arg_points(doc, max) {
+        out.push(InsertionPoint {
+            kind: PointKind::Graphql,
+            name: format!("arg:{}", p.path),
+            value: p.value,
+            loc: Loc::GraphqlArg {
+                batch,
+                range: p.range,
+                kind: p.kind,
+            },
+        });
+    }
+}
+
+fn graphql_var_leaves(
+    v: &Value,
+    path: &mut Vec<JsonKey>,
+    batch: Option<usize>,
+    out: &mut Vec<InsertionPoint>,
+) {
+    match v {
+        Value::Object(m) => {
+            for (k, child) in m {
+                path.push(JsonKey::Field(k.clone()));
+                graphql_var_leaves(child, path, batch, out);
+                path.pop();
+            }
+        }
+        Value::Array(a) => {
+            for (i, child) in a.iter().enumerate() {
+                path.push(JsonKey::Index(i));
+                graphql_var_leaves(child, path, batch, out);
+                path.pop();
+            }
+        }
+        leaf => {
+            if out.len() >= graphql::MAX_POINTS {
+                return;
+            }
+            let value = match leaf {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            out.push(InsertionPoint {
+                kind: PointKind::Graphql,
+                name: format!("var:{}", json_path(path)),
+                value,
+                loc: Loc::GraphqlVar {
+                    batch,
+                    path: path.clone(),
+                },
+            });
+        }
+    }
+}
+
+fn graphql_points(v: &Value, out: &mut Vec<InsertionPoint>) {
+    let one = |item: &Value, batch: Option<usize>, out: &mut Vec<InsertionPoint>| {
+        if let Some(vars) = item.get("variables") {
+            graphql_var_leaves(vars, &mut Vec::new(), batch, out);
+        }
+        if let Some(q) = item.get("query").and_then(Value::as_str) {
+            let max = graphql::MAX_POINTS.saturating_sub(out.len());
+            graphql_arg_points(batch, q, out, max);
+        }
+    };
+    match v {
+        Value::Object(_) => one(v, None, out),
+        Value::Array(a) => {
+            for (i, item) in a.iter().take(32).enumerate() {
+                if is_graphql_item(item) {
+                    one(item, Some(i), out);
+                }
             }
         }
         _ => {}
@@ -910,6 +1049,19 @@ pub fn inject(raw: &[u8], point: &InsertionPoint, value: &str, encode: bool) -> 
             ]
             .concat()
         }
+        (PointKind::Graphql, Loc::GraphqlVar { batch, path }) => {
+            let Some(out) = graphql::inject_var(raw, *batch, path, value) else {
+                return raw.to_vec();
+            };
+            out
+        }
+        (PointKind::Graphql, Loc::GraphqlArg { batch, range, kind }) => {
+            let _ = kind;
+            let Some(out) = graphql::inject_arg(raw, *batch, range.clone(), value, encode) else {
+                return raw.to_vec();
+            };
+            out
+        }
         (PointKind::Cookie, Loc::Cookie(idx)) => {
             let encoded = if encode {
                 cookie_encode(value)
@@ -1219,6 +1371,10 @@ pub fn inject_json(
     point: &InsertionPoint,
     value: impl FnOnce(Value) -> Value,
 ) -> Option<Vec<u8>> {
+    if let Loc::GraphqlVar { batch, path } = &point.loc {
+        let out = graphql::inject_var_json(raw, *batch, path, value)?;
+        return Some(update_content_length(&out));
+    }
     let Loc::Json(path) = &point.loc else {
         return None;
     };

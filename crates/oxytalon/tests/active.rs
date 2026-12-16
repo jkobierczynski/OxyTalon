@@ -146,6 +146,16 @@ async fn active_scan_from_the_cli() {
         b"GET /slow?q=a&b=1&c=2&d=3 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
     )
     .unwrap();
+    let gql = dir.path().join("gql.txt");
+    let gql_body = r#"{"query":"query Q($name: String!) { user(name: $name) { id } search(id: 7) { id } }","variables":{"name":"alice"}}"#;
+    std::fs::write(
+        &gql,
+        format!(
+            "POST /graphql HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{gql_body}",
+            gql_body.len()
+        ),
+    )
+    .unwrap();
     let url = format!("http://127.0.0.1:{port}");
     let run = |args: Vec<String>| {
         let pp = p.clone();
@@ -216,6 +226,30 @@ async fn active_scan_from_the_cli() {
     .await;
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["state"], "preview");
+    assert_eq!(*received.lock().unwrap(), 0);
+
+    // The new graphql point name is accepted and reaches the request plan.
+    let (code, v) = run(s(&[
+        "active",
+        "scan",
+        "--target",
+        &url,
+        "--raw",
+        gql.to_str().unwrap(),
+        "--rule",
+        "active/xss-reflected",
+        "--points",
+        "graphql",
+        "--dry-run",
+    ]))
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let cfg: serde_json::Value =
+        serde_json::from_str(v["data"]["config_json"].as_str().unwrap()).unwrap();
+    let points = cfg["insertion_points"].as_array().unwrap();
+    let labels: Vec<&str> = points.iter().filter_map(|p| p.as_str()).collect();
+    assert!(labels.contains(&"graphql:var:name"), "{labels:?}\n{v}");
+    assert!(labels.contains(&"graphql:arg:search.id"), "{labels:?}\n{v}");
     assert_eq!(*received.lock().unwrap(), 0);
 
     // A real scan, waited for, finds the XSS.
