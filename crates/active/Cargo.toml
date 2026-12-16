@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 oxytalon-apimodel.workspace = true
 oxytalon-compare.workspace = true
+oxytalon-grpc.workspace = true
 oxytalon-model.workspace = true
 flate2.workspace = true
 regex.workspace = true

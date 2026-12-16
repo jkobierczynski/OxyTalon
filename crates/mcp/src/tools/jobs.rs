@@ -207,7 +207,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "include_intrusive": { "type": "boolean", "description": "Also run intrusive rules (state-changing or heavy); off by default." },
                         "rules": { "type": "object", "additionalProperties": { "type": "boolean" }, "description": "Per-rule on/off, by rule id; a rule set true runs even if others are off." },
                         "only_rules": { "type": "array", "items": { "type": "string" }, "description": "Run only these rule ids (disables the rest)." },
-                        "points": { "type": "array", "items": { "type": "string", "enum": ["query", "form", "json", "multipart", "xml", "path", "cookies", "graphql", "names"] }, "description": "Insertion points (default query, form, json, multipart, xml, graphql)." },
+                        "points": { "type": "array", "items": { "type": "string", "enum": ["query", "form", "json", "multipart", "xml", "path", "cookies", "graphql", "protobuf", "names"] }, "description": "Insertion points (default query, form, json, multipart, xml, graphql, protobuf: the string and number fields of gRPC and protobuf bodies)." },
                         "headers": { "type": "array", "items": { "type": "string" }, "description": "Header names to attack; \"default\" adds User-Agent, Referer, X-Forwarded-For." },
                         "concurrency": { "type": "integer", "minimum": 1, "maximum": 64, "description": "In flight (default 4)." },
                         "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 10)." },
@@ -1353,6 +1353,7 @@ fn active_points(a: &Args<'_>) -> Result<Option<pb::ActivePoints>, ToolError> {
         p.path = Some(false);
         p.cookies = Some(false);
         p.graphql = Some(false);
+        p.protobuf = Some(false);
         p.names = Some(false);
         for k in &names {
             match k.as_str() {
@@ -1364,6 +1365,7 @@ fn active_points(a: &Args<'_>) -> Result<Option<pb::ActivePoints>, ToolError> {
                 "path" => p.path = Some(true),
                 "cookies" => p.cookies = Some(true),
                 "graphql" => p.graphql = Some(true),
+                "protobuf" => p.protobuf = Some(true),
                 "names" => p.names = Some(true),
                 o => return Err(ToolError::invalid(format!("unknown insertion point {o:?}"))),
             }

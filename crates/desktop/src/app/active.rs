@@ -12,7 +12,7 @@ use crate::client::{ApiError, Reply};
 
 const STRENGTHS: [&str; 4] = ["low", "medium", "high", "insane"];
 const THRESHOLDS: [&str; 3] = ["low", "medium", "high"];
-const POINTS: [&str; 9] = [
+const POINTS: [&str; 10] = [
     "query",
     "form",
     "json",
@@ -22,6 +22,7 @@ const POINTS: [&str; 9] = [
     "cookies",
     "names",
     "graphql",
+    "protobuf",
 ];
 
 /// The rule categories in the order the dialog groups them, with the label
@@ -78,7 +79,7 @@ pub struct ActiveDialog {
     intrusive: bool,
     /// (rule, on) from `ListActiveRules`.
     rules: Vec<(pb::ActiveRuleInfo, bool)>,
-    points: [bool; 9],
+    points: [bool; 10],
     default_headers: bool,
     concurrency: u32,
     rate: f64,
@@ -101,7 +102,9 @@ impl ActiveDialog {
             threshold: 0,
             intrusive: false,
             rules: Vec::new(),
-            points: [true, true, true, true, true, false, false, false, true],
+            points: [
+                true, true, true, true, true, false, false, false, true, true,
+            ],
             default_headers: false,
             concurrency: 4,
             rate: 10.0,
@@ -195,6 +198,7 @@ impl ActiveDialog {
                 cookies: Some(p[6]),
                 names: Some(p[7]),
                 graphql: Some(p[8]),
+                protobuf: Some(p[9]),
                 headers: Vec::new(),
                 default_headers: self.default_headers,
             }),
@@ -590,6 +594,10 @@ mod tests {
         d.points[8] = false;
         let r2 = d.request(true);
         assert_eq!(r2.points.unwrap().graphql, Some(false));
+        assert_eq!(POINTS[9], "protobuf");
+        assert_eq!(pts.protobuf, Some(true));
+        d.points[9] = false;
+        assert_eq!(d.request(true).points.unwrap().protobuf, Some(false));
         match r.targets.unwrap() {
             pb::start_active_scan_request::Targets::Subtree(s) => {
                 assert_eq!((s.host.as_str(), s.path.as_str()), ("app.test", "/api"));

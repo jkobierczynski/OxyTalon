@@ -10,6 +10,7 @@
 //! `Content-Length`.
 
 mod graphql;
+mod protobuf;
 
 use std::ops::Range;
 
@@ -41,6 +42,8 @@ pub enum PointKind {
     Path,
     /// A GraphQL variable or inline argument literal.
     Graphql,
+    /// A string or number field of a gRPC or protobuf message body.
+    Protobuf,
     /// The name of a query or form parameter, a JSON key, a cookie or a header; its value stays.
     Name,
 }
@@ -57,6 +60,7 @@ impl PointKind {
             PointKind::Xml => "xml",
             PointKind::Path => "path",
             PointKind::Graphql => "graphql",
+            PointKind::Protobuf => "protobuf",
             PointKind::Name => "name",
         }
     }
@@ -77,6 +81,14 @@ enum Loc {
         batch: Option<usize>,
         range: Range<usize>,
         kind: graphql::LitKind,
+    },
+    /// A field of a protobuf message in the body: its message among the
+    /// body's frames (when there are several), its frame prefix's offset and
+    /// the fields leading to it.
+    Protobuf {
+        message: Option<usize>,
+        frame: Option<usize>,
+        path: Vec<protobuf::Step>,
     },
     Cookie(usize),
     Header(String),
@@ -154,6 +166,12 @@ impl InsertionPoint {
             PointKind::Graphql => self
                 .graphql_label()
                 .unwrap_or_else(|| format!("graphql:{}", self.name)),
+            PointKind::Protobuf => match &self.loc {
+                Loc::Protobuf {
+                    message: Some(i), ..
+                } => format!("protobuf[{i}]:{}", self.name),
+                _ => format!("protobuf:{}", self.name),
+            },
             kind => format!("{}:{}", kind.as_str(), self.name),
         }
     }
@@ -209,6 +227,9 @@ pub struct PointOptions {
     pub cookies: bool,
     /// GraphQL variables and inline argument literals (when the body is GraphQL).
     pub graphql: bool,
+    /// String and number fields of gRPC and protobuf bodies (read without a
+    /// schema; when the body is protobuf).
+    pub protobuf: bool,
     /// Header names to inject into (e.g. User-Agent, Referer, X-Forwarded-For).
     pub headers: Vec<String>,
     /// Also attack the names of query and form parameters, JSON keys, cookies
@@ -230,6 +251,7 @@ impl Default for PointOptions {
             path: false,
             cookies: false,
             graphql: true,
+            protobuf: true,
             headers: Vec::new(),
             names: false,
         }
@@ -409,6 +431,23 @@ pub fn points(raw: &[u8], opts: &PointOptions) -> Vec<InsertionPoint> {
         && let Ok(v) = serde_json::from_slice::<Value>(body)
     {
         json_leaves(&v, &mut Vec::new(), &mut out);
+    }
+    if opts.protobuf
+        && let Some(how) = protobuf::carried(&ct)
+    {
+        let max = protobuf::MAX_POINTS;
+        for f in protobuf::points(body, how, max) {
+            out.push(InsertionPoint {
+                kind: PointKind::Protobuf,
+                name: f.name,
+                value: f.value,
+                loc: Loc::Protobuf {
+                    message: f.message,
+                    frame: f.frame,
+                    path: f.path,
+                },
+            });
+        }
     }
     if opts.multipart {
         let body_start = raw.len() - body.len();
@@ -1061,6 +1100,12 @@ pub fn inject(raw: &[u8], point: &InsertionPoint, value: &str, encode: bool) -> 
                 return raw.to_vec();
             };
             out
+        }
+        (PointKind::Protobuf, Loc::Protobuf { frame, path, .. }) => {
+            let Some(new_body) = protobuf::inject(body, *frame, path, value) else {
+                return raw.to_vec();
+            };
+            [raw_head, new_body.as_slice()].concat()
         }
         (PointKind::Cookie, Loc::Cookie(idx)) => {
             let encoded = if encode {

@@ -3586,6 +3586,7 @@ dependencies = [
  "flate2",
  "oxytalon-apimodel",
  "oxytalon-compare",
+ "oxytalon-grpc",
  "oxytalon-model",
  "regex",
  "rusqlite",

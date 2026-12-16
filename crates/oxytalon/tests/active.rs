@@ -156,6 +156,12 @@ async fn active_scan_from_the_cli() {
         ),
     )
     .unwrap();
+    let pb = dir.path().join("pb.txt");
+    std::fs::write(
+        &pb,
+        b"POST /lab.Users/Get HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-protobuf\r\nContent-Length: 9\r\n\r\n\x0a\x05alice\x10\x07",
+    )
+    .unwrap();
     let url = format!("http://127.0.0.1:{port}");
     let run = |args: Vec<String>| {
         let pp = p.clone();
@@ -250,6 +256,29 @@ async fn active_scan_from_the_cli() {
     let labels: Vec<&str> = points.iter().filter_map(|p| p.as_str()).collect();
     assert!(labels.contains(&"graphql:var:name"), "{labels:?}\n{v}");
     assert!(labels.contains(&"graphql:arg:search.id"), "{labels:?}\n{v}");
+    assert_eq!(*received.lock().unwrap(), 0);
+
+    // The protobuf point name: a bare protobuf body's fields by number.
+    let (code, v) = run(s(&[
+        "active",
+        "scan",
+        "--target",
+        &url,
+        "--raw",
+        pb.to_str().unwrap(),
+        "--rule",
+        "active/xss-reflected",
+        "--points",
+        "protobuf",
+        "--dry-run",
+    ]))
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let cfg: serde_json::Value =
+        serde_json::from_str(v["data"]["config_json"].as_str().unwrap()).unwrap();
+    let points = cfg["insertion_points"].as_array().unwrap();
+    let labels: Vec<&str> = points.iter().filter_map(|p| p.as_str()).collect();
+    assert_eq!(labels, ["protobuf:1", "protobuf:2"], "{v}");
     assert_eq!(*received.lock().unwrap(), 0);
 
     // A real scan, waited for, finds the XSS.
