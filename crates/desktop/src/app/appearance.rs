@@ -12,6 +12,7 @@ use egui::{FontId, RichText};
 use super::App;
 use crate::config::Config;
 use crate::fonts::{self, FontChoice, FontEntry, FontSettings, FontStore, KINDS, Set, TextKind};
+use crate::layout::{Density, Layout, MenuPlacement};
 use crate::syntax::{self, Scheme};
 use crate::theme::{self, Colors, TextWeight, Theme};
 
@@ -29,6 +30,8 @@ pub struct Look {
     pub weight: TextWeight,
     /// Syntax colours in the message editors.
     pub syntax: Scheme,
+    /// Row density of History and the Site map, and the view menu.
+    pub layout: Layout,
 }
 
 impl Default for Look {
@@ -36,6 +39,7 @@ impl Default for Look {
         Look {
             weight: TextWeight::default(),
             syntax: Scheme::default(),
+            layout: Layout::default(),
             theme: Theme::System,
             zoom_pct: 100,
             fonts: FontSettings::default(),
@@ -71,6 +75,7 @@ impl Look {
             colors,
             weight: TextWeight::from_config(&c.text_weight),
             syntax: Scheme::from_config(&c.syntax),
+            layout: Layout::from_config(c),
         }
     }
 
@@ -79,6 +84,7 @@ impl Look {
         c.font_scale_pct = self.zoom_pct;
         c.text_weight = self.weight.as_str().to_string();
         c.syntax = self.syntax.as_str().to_string();
+        self.layout.store(c);
         c.fonts = self.fonts.clone();
         c.theme_colors = self
             .colors
@@ -350,6 +356,7 @@ fn settings(
     errors: &[String],
     system_dark: bool,
 ) {
+    layout_settings(ui, &mut draft.layout);
     section(ui, "Theme");
     egui::Grid::new("appearance-theme")
         .num_columns(2)
@@ -564,6 +571,46 @@ fn settings(
     if colors != draft.colors() {
         *draft.colors_mut() = colors;
     }
+}
+
+/// Row density and the view menu (applied with the rest on Apply).
+fn layout_settings(ui: &mut egui::Ui, layout: &mut Layout) {
+    section(ui, "Layout");
+    egui::Grid::new("appearance-layout")
+        .num_columns(2)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            for (label, hint, value) in [
+                (
+                    "History rows",
+                    "How close together History's flow rows are",
+                    &mut layout.history_rows,
+                ),
+                (
+                    "Site map rows",
+                    "How close together the Site map tree's rows are",
+                    &mut layout.sitemap_rows,
+                ),
+            ] {
+                ui.label(label).on_hover_text(hint);
+                ui.horizontal(|ui| {
+                    for d in Density::ALL {
+                        ui.selectable_value(value, d, d.label());
+                    }
+                });
+                ui.end_row();
+            }
+            ui.label("Menu")
+                .on_hover_text("Where the views (Proxy, History, ...) are listed");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut layout.menu, MenuPlacement::Top, "Row on top");
+                ui.selectable_value(&mut layout.menu, MenuPlacement::Left, "Column on the left");
+            });
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut layout.menu_icons, "Icons in the menu");
+            ui.end_row();
+        });
 }
 
 /// A warning when the text colour would be hard to read on the background

@@ -623,6 +623,20 @@ impl App {
         out
     }
 
+    /// Pack the tree's rows as the Appearance window's density says:
+    /// less space between rows and no padding above and below the names.
+    fn sitemap_density(&self, ui: &mut egui::Ui) {
+        let density = self.appearance.applied.layout.sitemap_rows;
+        if density == crate::layout::Density::Normal {
+            return;
+        }
+        let text_h = ui.fonts_mut(|f| f.row_height(&crate::fonts::code(13.0)));
+        let s = ui.spacing_mut();
+        s.item_spacing.y = density.row_gap(s.item_spacing.y);
+        s.interact_size.y = density.row_height(s.interact_size.y, text_h);
+        s.button_padding.y = 0.0;
+    }
+
     fn node_row(&mut self, ui: &mut egui::Ui, n: &pb::SiteNode, depth: usize) {
         let k = key(n);
         let expandable = n.has_children;
@@ -639,7 +653,8 @@ impl App {
             };
             if ui
                 .add_enabled_ui(expandable, |ui| {
-                    ui.add_sized([14.0, 18.0], egui::Button::new(arrow).frame(false))
+                    let h = ui.spacing().interact_size.y;
+                    ui.add_sized([14.0, h], egui::Button::new(arrow).frame(false))
                 })
                 .inner
                 .clicked()
@@ -865,6 +880,7 @@ impl App {
                     .id_salt("sitemap-scroll")
                     .auto_shrink(false)
                     .show(ui, |ui| {
+                        self.sitemap_density(ui);
                         if hosts.is_empty() && hidden > 0 {
                             ui.label(
                                 RichText::new(

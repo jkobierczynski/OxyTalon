@@ -1881,6 +1881,13 @@ impl App {
         // One row when the tabs and the status fit (widths from the last
         // one-row frame); otherwise the status gets a row of its own, so
         // nothing is drawn over the tabs.
+        if self.appearance.applied.layout.menu == crate::layout::MenuPlacement::Left {
+            // The tabs are in the column on the left (`menu_column`).
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.top_status(ui)
+            });
+            return;
+        }
         let (tabs_w, status_w) = self.top_widths;
         let one_row = tabs_w == 0.0 || tabs_w + status_w + 16.0 <= ui.available_width();
         if one_row {
@@ -1924,15 +1931,39 @@ impl App {
         }
     }
 
+    /// The view menu as a column on the left, when the Appearance window
+    /// puts it there.
+    fn menu_column(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("menu-column")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                    self.top_tabs(ui)
+                });
+            });
+    }
+
     fn top_tabs(&mut self, ui: &mut egui::Ui) {
         let tabs = crate::modules::arrange(self.modules.tabs(), &self.config.tab_order);
+        let layout = self.appearance.applied.layout;
+        let column = layout.menu == crate::layout::MenuPlacement::Left;
+        // The title with the view's icon before it, when icons are on.
+        let titled = |id: &str, text: RichText| {
+            let mut atoms = egui::Atoms::default();
+            if layout.menu_icons {
+                atoms.push_right(crate::layout::icon(id));
+            }
+            atoms.push_right(text);
+            atoms
+        };
         let mut moved = None;
         for tab in &tabs {
             let r = if tab.id.starts_with("ext:") {
                 let on = self.view == View::Extension
                     && self.ext_views.current.as_deref() == Some(tab.id.as_str());
                 let r = ui
-                    .selectable_label(on, RichText::new(&tab.title).italics())
+                    .selectable_label(on, titled(&tab.id, RichText::new(&tab.title).italics()))
                     .on_hover_text(format!(
                         "{} (extension view; right-click to move)",
                         tab.hint
@@ -1947,14 +1978,19 @@ impl App {
                     continue;
                 };
                 let label = self.tab_label(view, &tab.title);
-                ui.selectable_value(&mut self.view, view, label)
+                ui.selectable_value(&mut self.view, view, titled(&tab.id, label))
                     .on_hover_text(format!("{} (right-click to move)", tab.hint))
             };
             r.context_menu(|ui| {
                 use crate::modules::Move;
+                let (back, on) = if column {
+                    ("Move up", "Move down")
+                } else {
+                    ("Move left", "Move right")
+                };
                 for (how, text) in [
-                    (Move::Left, "Move left"),
-                    (Move::Right, "Move right"),
+                    (Move::Left, back),
+                    (Move::Right, on),
                     (Move::First, "Move to the start"),
                     (Move::Last, "Move to the end"),
                 ] {
@@ -2796,6 +2832,9 @@ impl App {
         use history::{COLS, ColRef};
         self.history_header_removal();
         self.history_ext_removal();
+        let density = self.appearance.applied.layout.history_rows;
+        let text_h = ui.fonts_mut(|f| f.row_height(&crate::fonts::code(12.5)));
+        let rh = density.row_height(row_h(), text_h);
         let cols: Vec<ColRef> = self.hist.visible();
         let (header, head_resp) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), row_h() + 4.0),
@@ -2907,7 +2946,11 @@ impl App {
         let mut area = egui::ScrollArea::vertical()
             .auto_shrink(false)
             .id_salt("flows");
-        let row_total = row_h() + ui.spacing().item_spacing.y;
+        // Packed as the Appearance window's density says; the theme's gap
+        // comes back after the list.
+        let gap = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = density.row_gap(gap);
+        let row_total = rh + ui.spacing().item_spacing.y;
         let list_top = ui.cursor().top();
         let (offset_key, max_key) = (
             ui.scope_id().with("flows-offset"),
@@ -2920,7 +2963,7 @@ impl App {
             )
         });
         // A zoom changed the row height: stay on the same rows.
-        let rows = crate::panes::rows(ui, "flows", row_h());
+        let rows = crate::panes::rows(ui, "flows", rh);
         if let Some(r) = rows.ratio {
             cur *= r;
             max *= r;
@@ -2997,7 +3040,7 @@ impl App {
         if let Some(y) = set {
             area = area.vertical_scroll_offset(y);
         }
-        let out = area.show_rows(ui, row_h(), total, |ui, range| {
+        let out = area.show_rows(ui, rh, total, |ui, range| {
             crate::nav::note_list(ui.ctx(), ui.clip_rect());
             self.history.want_more = range.end + 50 >= total;
             let text_color = ui.visuals().text_color();
@@ -3006,8 +3049,8 @@ impl App {
                 let Some(row) = self.history.row(i).cloned() else {
                     break;
                 };
-                let (rect, resp) = ui
-                    .allocate_exact_size(Vec2::new(ui.available_width(), row_h()), Sense::click());
+                let (rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), rh), Sense::click());
                 let painter = ui.painter();
                 let mark = row.highlight.as_deref().and_then(history::mark_color);
                 // The Highlighter's colour, when the person set none: a
@@ -3057,7 +3100,7 @@ impl App {
                 for (n, &c) in cols.iter().enumerate() {
                     let cellr = Rect::from_min_size(
                         egui::pos2(x, rect.top()),
-                        Vec2::new(widths[n] - 4.0, row_h()),
+                        Vec2::new(widths[n] - 4.0, rh),
                     );
                     if let ColRef::Ext(i) = c {
                         let (ext, col) = self.hist.ext_col(i);
@@ -3209,6 +3252,7 @@ impl App {
         if page_for_reveal {
             self.history.want_more = true;
         }
+        ui.spacing_mut().item_spacing.y = gap;
         let max_offset = (out.content_size.y - out.inner_rect.height()).max(0.0);
         ui.ctx().data_mut(|d| {
             d.insert_temp(offset_key, out.state.clamped_offset().y);
@@ -5033,6 +5077,12 @@ impl eframe::App for App {
         self.workflows_tick();
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if self.appearance.applied.layout.menu == crate::layout::MenuPlacement::Left {
+            egui::Panel::left("menu")
+                .resizable(true)
+                .default_size(180.0)
+                .show(ui, |ui| self.menu_column(ui));
+        }
         let zone = view_id(self.view).unwrap_or("view");
         egui::CentralPanel::default()
             .show(ui, |ui| crate::panes::zone(ui, zone, |ui| self.view_ui(ui)));
