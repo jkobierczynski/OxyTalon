@@ -176,6 +176,7 @@ fn sweep(port: u16) -> PlaybookSpec {
         name: "test-sweep".into(),
         seeds: vec![format!("http://127.0.0.1:{port}/")],
         api: None,
+        identities: Vec::new(),
         steps: vec![
             PlaybookStep::Discover {
                 max_requests: 5,
@@ -318,6 +319,7 @@ async fn the_new_target_sweep_template_expands_to_the_chain() {
         seeds: vec!["http://example.test/".into()],
         api: 0,
         steps: Vec::new(),
+        identities: Vec::new(),
         session_profile: None,
         dry_run: false,
     }
@@ -347,6 +349,7 @@ async fn the_new_target_sweep_template_expands_to_the_chain() {
         seeds: vec![format!("http://127.0.0.1:{port}/")],
         api: 0,
         steps: Vec::new(),
+        identities: Vec::new(),
         session_profile: None,
         dry_run: true,
     }
@@ -415,6 +418,7 @@ async fn the_api_assessment_template_and_api_step_validation() {
         seeds: Vec::new(),
         api: 0,
         steps: vec![PlaybookStep::ApiRematch { limit: 0 }],
+        identities: Vec::new(),
         session_profile: None,
         dry_run: false,
     }
@@ -440,6 +444,7 @@ async fn an_api_playbook_rematches_probes_scans_and_reports() {
         name: "api-assessment".into(),
         seeds: Vec::new(),
         api: Some(api),
+        identities: Vec::new(),
         steps: vec![
             PlaybookStep::ApiRematch { limit: 0 },
             PlaybookStep::ApiUndocumented {
@@ -498,4 +503,94 @@ async fn an_api_playbook_rematches_probes_scans_and_reports() {
         "report note: {}",
         steps[3]["note"]
     );
+}
+
+/// The multi-role-access template crawls as each role, infers a model from the
+/// captured traffic, then runs the authz matrix. It needs the roles named, and
+/// an `infer_api` step satisfies the later authz step's API requirement with no
+/// stored model up front.
+#[tokio::test]
+async fn the_multi_role_access_template_expands_and_needs_identities() {
+    use oxytalon_core::playbook::{PlaybookReq, PlaybookStep, template_info};
+
+    // The catalogue lists it, in order, over the browser-crawl and API modules.
+    let info = template_info("multi-role-access").expect("multi-role-access is built in");
+    assert_eq!(
+        info.steps,
+        vec![
+            "crawl as each role",
+            "infer API model",
+            "api authz matrix",
+            "report",
+        ]
+    );
+    assert!(info.modules.contains(&"crawl.browser"));
+    assert!(info.modules.contains(&"api"));
+
+    // A request naming the template with identities expands to the four steps
+    // and carries the roles.
+    let spec = PlaybookReq {
+        name: "multi-role-access".into(),
+        seeds: vec!["http://example.test/".into()],
+        api: 0,
+        steps: Vec::new(),
+        identities: vec!["alice".into(), "bob".into()],
+        session_profile: None,
+        dry_run: false,
+    }
+    .into_spec();
+    assert_eq!(spec.steps.len(), 4);
+    assert!(matches!(spec.steps[0], PlaybookStep::CrawlRoles { .. }));
+    assert!(matches!(spec.steps[1], PlaybookStep::InferApi { .. }));
+    assert!(matches!(spec.steps[2], PlaybookStep::ApiAuthz { .. }));
+    assert_eq!(
+        spec.identities,
+        vec!["alice".to_string(), "bob".to_string()]
+    );
+
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+
+    // Without identities the crawl-as-each-role step is refused, nothing runs.
+    let no_roles = PlaybookReq {
+        name: "multi-role-access".into(),
+        seeds: vec![format!("http://127.0.0.1:{port}/")],
+        api: 0,
+        steps: Vec::new(),
+        identities: Vec::new(),
+        session_profile: None,
+        dry_run: true,
+    }
+    .into_spec();
+    let err = engine.preview_playbook(&me(), &no_roles).unwrap_err();
+    assert!(err.message.contains("identity"), "{}", err.message);
+
+    // With two roles it previews: four steps, no model needed up front (the
+    // infer step satisfies the authz step), and the crawl cost is per role.
+    let jobs_before = engine.list_jobs(100).unwrap().len();
+    let spec = PlaybookReq {
+        name: "multi-role-access".into(),
+        seeds: vec![format!("http://127.0.0.1:{port}/")],
+        api: 0,
+        steps: Vec::new(),
+        identities: vec!["alice".into(), "bob".into()],
+        session_profile: None,
+        dry_run: true,
+    }
+    .into_spec();
+    let preview = engine.preview_playbook(&me(), &spec).unwrap();
+    assert_eq!(preview.state, "preview");
+    let steps = preview.config["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 4);
+    // The crawl-as-each-role step's estimate is the per-role cap times 2 roles.
+    let crawl = steps[0]["estimated_requests"].as_u64().unwrap();
+    assert_eq!(crawl, 2 * 2_000);
+    // The whole plan is at least both crawls (plus the authz matrix cap).
+    assert!(
+        preview.config["estimated_requests"].as_u64().unwrap() >= crawl,
+        "plan estimate: {}",
+        preview.config["estimated_requests"]
+    );
+    assert_eq!(engine.list_jobs(100).unwrap().len(), jobs_before);
 }
