@@ -9,11 +9,13 @@
 //! operation it calls; [`Validator`] checks a JSON value against a schema
 //! and lists the properties a schema does not declare; [`example`] builds
 //! example values. [`openapi::from_openapi`] reads an OpenAPI 3.x or
-//! Swagger 2.0 document (already parsed from JSON or YAML).
+//! Swagger 2.0 document (already parsed from JSON or YAML); [`graphql`]
+//! reads GraphQL schemas (introspection, SDL, or recovered from errors).
 //!
 //! Nothing here sends, stores or reads files.
 
 pub mod authz;
+pub mod graphql;
 mod matcher;
 pub mod observe;
 pub mod openapi;
@@ -88,6 +90,10 @@ pub struct Api {
     pub schemas: BTreeMap<String, Schema>,
     #[serde(default)]
     pub security_schemes: BTreeMap<String, SecurityScheme>,
+    /// A GraphQL API's type system, kept whole so documents can be built
+    /// from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphql: Option<graphql::Schema>,
 }
 
 /// One place an API is served.
@@ -165,6 +171,8 @@ pub enum ParamLoc {
     Query,
     Header,
     Cookie,
+    /// A GraphQL argument of the operation's root field.
+    Argument,
 }
 
 impl ParamLoc {
@@ -174,6 +182,7 @@ impl ParamLoc {
             ParamLoc::Query => "query",
             ParamLoc::Header => "header",
             ParamLoc::Cookie => "cookie",
+            ParamLoc::Argument => "argument",
         }
     }
 }

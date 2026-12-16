@@ -1,11 +1,15 @@
-//! GraphQL introspection import.
+//! GraphQL import: an introspection result or SDL text.
 //!
-//! Parses the JSON an introspection query returns (`data.__schema`, or a
-//! bare `__schema` object) and turns every query and mutation root field
-//! into a stored, unsent request: a `POST` with a generated document that
-//! selects the field's scalar and enum leaves a few levels deep, with
-//! example arguments built from the schema's input types (scalar defaults,
-//! the first enum value, input objects from their input fields).
+//! The schema is read into the API model (`oxytalon_apimodel::graphql`),
+//! and every query and mutation root field becomes a stored, unsent
+//! request: a `POST` whose document passes every argument as a variable,
+//! with example values for the required ones, and selects the result's
+//! leaves two object levels deep. The model is stored with the import.
+//!
+//! An introspection result the model cannot read (a type it names but
+//! does not define, for instance) is still imported the old way: the
+//! requests then pass example arguments inline, and no model is stored
+//! (the reason is given).
 //!
 //! There is no endpoint in an introspection result, so the request goes to
 //! `Options::base_url` (its path is the endpoint, `/graphql` when the URL
@@ -59,6 +63,154 @@ pub(crate) fn parse(
     opts: &Options,
     kind: super::Kind,
 ) -> Result<Parsed, super::Error> {
+    match oxytalon_apimodel::graphql::from_introspection(doc) {
+        Ok(schema) => from_schema(&schema, opts, kind),
+        Err(e) => {
+            let mut p = legacy(doc, opts, kind)?;
+            p.model = Some(Err(e.message));
+            Ok(p)
+        }
+    }
+}
+
+/// SDL text (`type Query { ... }`).
+pub(crate) fn parse_sdl(text: &str, opts: &Options) -> Result<Parsed, super::Error> {
+    let schema = oxytalon_apimodel::graphql::parse_sdl(text)?;
+    from_schema(&schema, opts, super::Kind::Graphql)
+}
+
+/// Whether text looks like SDL rather than JSON or YAML: its first word
+/// (after comments and a description) starts a type system definition.
+pub(crate) fn looks_like_sdl(text: &str) -> bool {
+    let mut t = text.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        if let Some(rest) = t.strip_prefix('#') {
+            t = rest
+                .split_once('\n')
+                .map(|(_, r)| r)
+                .unwrap_or("")
+                .trim_start();
+        } else if let Some(rest) = t.strip_prefix("\"\"\"") {
+            t = rest
+                .split_once("\"\"\"")
+                .map(|(_, r)| r)
+                .unwrap_or("")
+                .trim_start();
+        } else if t.starts_with('"') {
+            t = t[1..]
+                .split_once('"')
+                .map(|(_, r)| r)
+                .unwrap_or("")
+                .trim_start();
+        } else {
+            break;
+        }
+    }
+    let word: String = t
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    let after = t[word.len()..].trim_start();
+    matches!(
+        word.as_str(),
+        "type"
+            | "schema"
+            | "extend"
+            | "interface"
+            | "enum"
+            | "input"
+            | "scalar"
+            | "union"
+            | "directive"
+    ) && !after.starts_with(':')
+}
+
+/// Requests and the model from a schema.
+fn from_schema(
+    schema: &oxytalon_apimodel::graphql::Schema,
+    opts: &Options,
+    kind: super::Kind,
+) -> Result<Parsed, super::Error> {
+    use oxytalon_apimodel::graphql::{GenOptions, generate_all, to_api};
+    let Some(base) = &opts.base_url else {
+        return Err(super::Error::invalid(
+            "a GraphQL schema names no endpoint: pass base_url with the API's GraphQL URL (e.g. http://host/graphql)",
+        ));
+    };
+    let target = if base.path.is_empty() {
+        "/graphql".to_string()
+    } else {
+        base.path.clone()
+    };
+    let host_header = host_header(base.scheme, &base.host, base.port);
+    let mut skipped = Vec::new();
+    let model = match to_api(schema, "GraphQL schema", &target) {
+        Ok((mut api, left)) => {
+            api.servers = vec![oxytalon_apimodel::Server {
+                scheme: base.scheme.as_str().to_string(),
+                host: base.host.to_ascii_lowercase(),
+                port: base.port,
+                base_path: String::new(),
+            }];
+            for s in left {
+                skipped.push(Skipped {
+                    label: s.label,
+                    reason: s.reason,
+                });
+            }
+            Ok(super::Model {
+                api,
+                skipped: Vec::new(),
+            })
+        }
+        Err(e) => Err(e.message),
+    };
+    if !opts.include_unsafe
+        && let Some(m) = schema.root("mutation")
+        && !m.fields.is_empty()
+    {
+        skipped.push(Skipped {
+            label: format!("{}: {} mutation(s)", m.name, m.fields.len()),
+            reason: "GraphQL mutations are opt-in (include_unsafe)".to_string(),
+        });
+    }
+    let mut operations = Vec::new();
+    for g in generate_all(schema, opts.include_unsafe, &GenOptions::default()) {
+        let body = g.body().to_string().into_bytes();
+        let head = super::request_head(
+            "POST",
+            &target,
+            &host_header,
+            &[
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Accept".to_string(), "application/json".to_string()),
+            ],
+            body.len(),
+        );
+        operations.push(Operation {
+            label: format!("{}: POST {target} ({})", g.field, g.operation_type),
+            key: Some(g.key),
+            method: "POST".to_string(),
+            scheme: base.scheme,
+            host: base.host.clone(),
+            port: base.port,
+            target: target.clone(),
+            head,
+            body,
+            response: None,
+        });
+    }
+    Ok(Parsed {
+        model: Some(model),
+        kind,
+        title: Some("GraphQL schema".to_string()),
+        operations,
+        skipped,
+    })
+}
+
+/// The import before the API model: inline example arguments.
+fn legacy(doc: &Value, opts: &Options, kind: super::Kind) -> Result<Parsed, super::Error> {
     let schema = doc
         .get("data")
         .and_then(|d| d.get("__schema"))
