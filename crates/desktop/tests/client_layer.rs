@@ -2930,3 +2930,108 @@ fn graphql_through_the_client_layer() {
     });
     assert_eq!(op, "StartGraphqlScan");
 }
+
+/// gRPC through the client layer: a `.proto` import's schemas listed and
+/// an example message, a body decoded as the gRPC tab and Edit as JSON
+/// read it, the JSON encoded back with the `<@grpc(type)>` tag as Apply
+/// does, and a reflection preview with nothing sent.
+#[test]
+fn grpc_through_the_client_layer() {
+    use oxytalon_desktop::client::GrpcCall;
+
+    fn answer<T>(rx: std::sync::mpsc::Receiver<Result<T, String>>) -> T {
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("an answer")
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    let proto = dir.path().join("shop.proto");
+    std::fs::write(
+        &proto,
+        "syntax = \"proto3\";\npackage shop;\n\
+         message Item { string name = 1; int32 count = 2; }\n\
+         service Shop { rpc Buy(Item) returns (Item); }\n",
+    )
+    .unwrap();
+    h.backend.import_api(
+        proto,
+        "shop.proto".into(),
+        Some("http://127.0.0.1:1".into()),
+        false,
+        false,
+        None,
+    );
+    let api = h.wait("import", |_, m| match m {
+        Msg::Reply(Reply::Imported(r)) => Some(r.api_id.expect("a model id")),
+        Msg::Error { op, err } => panic!("{op}: {}", err.message),
+        _ => None,
+    });
+
+    // The gRPC tab of the API view: services and messages, an example.
+    let v = answer(
+        h.backend
+            .grpc_json(GrpcCall::Schemas, serde_json::json!({ "api": api })),
+    );
+    assert_eq!(v["services"][0]["name"], "shop.Shop", "{v}");
+    assert_eq!(v["services"][0]["methods"][0]["path"], "/shop.Shop/Buy");
+    let ex = answer(h.backend.grpc_json(
+        GrpcCall::Schemas,
+        serde_json::json!({ "api": api, "message": "shop.Item" }),
+    ));
+    assert!(ex["example"].is_object(), "{ex}");
+
+    // A captured body (Item{name:"a", count:7}) decoded with the schema.
+    let d = answer(h.backend.grpc_json(
+        GrpcCall::Decode,
+        serde_json::json!({
+            "body": "AAAAAAUKAWEQBw==",
+            "content_type": "application/grpc",
+            "path": "/shop.Shop/Buy",
+            "request": true,
+        }),
+    ));
+    assert_eq!(d["type_name"], "shop.Item", "{d}");
+    assert_eq!(d["messages"][0]["json"]["name"], "a");
+    assert_eq!(d["messages"][0]["json"]["count"], 7);
+    assert_eq!(d["api"], api);
+
+    // Apply: the edited JSON back through the tag, byte for byte.
+    let r = answer(h.backend.expand_polled(
+        b"<@grpc(shop.Item)><@raw>{\"name\": \"a\", \"count\": 7}</@raw></@grpc>".to_vec(),
+    ));
+    assert_eq!(r.error, None);
+    assert_eq!(r.output, b"\x00\x00\x00\x00\x05\x0a\x01a\x10\x07");
+    // An unknown type is a tag error, not a failed call.
+    let r = answer(
+        h.backend
+            .expand_polled(b"<@grpc(shop.Nope)>{}</@grpc>".to_vec()),
+    );
+    assert!(r.error.is_some());
+
+    // Reflection: a preview sends nothing.
+    let j = answer(h.backend.grpc_reflect(serde_json::json!({
+        "url": "http://127.0.0.1:1", "dry_run": true,
+    })));
+    assert_eq!(j.id, 0);
+    assert_eq!(j.state, "preview");
+    assert_eq!(j.kind, "grpc_reflect");
+}

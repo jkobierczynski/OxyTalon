@@ -2261,6 +2261,7 @@ impl App {
                                 .is_some_and(|e| e.local_project().is_some()),
                             scripts: &mut self.config.render_scripts,
                             resources: &mut self.config.render_resources,
+                            grpc: self.modules.shows("api"),
                         },
                     );
                     if shown.settings_changed {

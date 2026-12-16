@@ -317,6 +317,16 @@ pub enum ApiKind {
     Delete,
 }
 
+/// Which gRPC read [`Backend::grpc_json`] makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrpcCall {
+    /// `GrpcDecode`: a stored flow's messages, or a body given inline.
+    Decode,
+    /// `GrpcSchemas`: the stored models, one model's services and
+    /// messages, or an example message.
+    Schemas,
+}
+
 /// Which JS Miner read a [`Reply::Js`] answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsKind {
@@ -1443,6 +1453,80 @@ impl Backend {
             wake();
         });
         rx
+    }
+
+    /// One call whose answer the caller polls itself (like
+    /// [`Backend::render_page`]): views that keep their own pending state
+    /// (the gRPC panels) use it instead of a [`Reply`].
+    fn polled<T, F, Fut>(&self, f: F) -> Receiver<Result<T, String>>
+    where
+        T: Send + 'static,
+        F: FnOnce(Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, Status>> + Send + 'static,
+    {
+        let (tx, rx) = channel();
+        let wake = self.wake.clone();
+        let client = self.client.lock().ok().and_then(|c| c.clone());
+        self.rt.spawn(async move {
+            let r = match client {
+                Some(c) => f(c).await.map_err(|s| {
+                    let e = ApiError::from(s);
+                    format!("{}: {}", e.code, e.message)
+                }),
+                None => Err("not connected to a daemon".to_string()),
+            };
+            let _ = tx.send(r);
+            wake();
+        });
+        rx
+    }
+
+    /// A gRPC read (`GrpcDecode` or `GrpcSchemas`), its JSON answer polled
+    /// by the caller.
+    pub fn grpc_json(
+        &self,
+        call: GrpcCall,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::ApiJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match call {
+                GrpcCall::Decode => c.grpc_decode(r).await?,
+                GrpcCall::Schemas => c.grpc_schemas(r).await?,
+            }
+            .into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// Expand transform tags in `input` (not as a request), polled by the
+    /// caller: the gRPC JSON editors encode their messages this way.
+    pub fn expand_polled(
+        &self,
+        input: Vec<u8>,
+    ) -> Receiver<Result<pb::ExpandTransformReply, String>> {
+        self.polled(move |mut c| async move {
+            Ok(c.expand_transform(pb::ExpandTransformRequest {
+                input,
+                ..Default::default()
+            })
+            .await?
+            .into_inner())
+        })
+    }
+
+    /// Start (or with `"dry_run": true` preview) the `grpc_reflect` job,
+    /// polled by the caller.
+    pub fn grpc_reflect(&self, req: serde_json::Value) -> Receiver<Result<pb::Job, String>> {
+        self.polled(move |mut c| async move {
+            Ok(c.start_grpc_reflect(pb::ApiJsonRequest {
+                json: req.to_string(),
+            })
+            .await?
+            .into_inner())
+        })
     }
 
     pub fn query(&self, req: PageRequest) {
