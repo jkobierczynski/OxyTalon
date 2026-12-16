@@ -470,6 +470,7 @@ mod tests {
             operations: vec![],
             schemas: Default::default(),
             security_schemes: Default::default(),
+            graphql: None,
         };
         api.operations
             .push(op("GET /pets", &[], Security::Unspecified, &[]));
