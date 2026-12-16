@@ -1905,6 +1905,28 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn start_playbook(
+        &self,
+        req: Request<pb::PlaybookJsonRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::playbook::PlaybookReq =
+            from_json(&req.into_inner().json, "playbook request")?;
+        let dry_run = r.dry_run;
+        let spec = r.into_spec();
+        if dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_playbook(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::PlaybookStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn start_js_map_fetch(
         &self,
         req: Request<pb::StartJsMapFetchRequest>,

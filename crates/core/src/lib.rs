@@ -54,6 +54,7 @@ pub mod network;
 pub mod oast;
 pub mod oauth_redirect;
 pub mod organizer;
+pub mod playbook;
 pub mod presets;
 pub mod proxy;
 pub mod replay;

@@ -380,6 +380,11 @@ pub enum Action {
     ApiDelete {
         id: i64,
     },
+    /// Run a playbook: a chain of jobs (crawl, discover, mine, scan, report)
+    /// that passes targets forward. A Send-class action whose cost is the
+    /// summed worst-case request cap of every step; the children then run
+    /// without asking again. When held, the step list is fixed.
+    PlaybookStart(Box<crate::playbook::PlaybookSpec>),
 }
 
 impl Action {
@@ -406,6 +411,7 @@ impl Action {
             | Action::WsReplay(_)
             | Action::TemplateScanStart(_)
             | Action::SessionMacroRun { .. }
+            | Action::PlaybookStart(_)
             | Action::WorkflowRun(_) => ActionClass::Send,
             Action::ExtensionCommand(spec)
                 if spec.risk() == Some(oxytalon_ext::manifest::Risk::Send) =>
@@ -510,6 +516,8 @@ impl Action {
             Action::WorkflowSave(_) => "workflow.save",
             Action::WorkflowDelete { .. } => "workflow.delete",
             Action::ApiDelete { .. } => "api.delete",
+
+            Action::PlaybookStart(_) => "playbook.start",
         }
     }
 }
@@ -1056,6 +1064,18 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::PlaybookStart(spec) => {
+                // Fix the step list the person approves, and snapshot the
+                // session so the macros they see are the ones that run.
+                let planned = self.playbook_planned(spec)?;
+                let session = snapshot_session(self, &mut spec.session)?;
+                spec.resolved = Some(Box::new(crate::playbook::ResolvedPlaybook {
+                    steps: spec.steps.clone(),
+                    session: spec.session.clone(),
+                }));
+                let extra = session.map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
             Action::ApiAuthzStart(spec) => self.api_authz_planned(spec)?,
             Action::SmuggleScanStart(spec) => self.smuggle_planned(spec)?,
             Action::CrawlStart(spec) => {
@@ -1255,6 +1275,7 @@ impl Engine {
             Action::MineStart(spec) => spec.session.as_ref(),
             Action::SequencerCapture(spec) => spec.session.as_ref(),
             Action::WsReplay(spec) => spec.session.as_ref(),
+            Action::PlaybookStart(spec) => spec.session.as_ref(),
             _ => None,
         };
         let session_info =
@@ -1516,6 +1537,14 @@ impl Engine {
                 target = Some(preview.target.clone());
                 (
                     preview.message.unwrap_or_else(|| "param mine".into()),
+                    preview.config,
+                )
+            }
+            Action::PlaybookStart(spec) => {
+                let preview = self.preview_playbook(actor, spec)?;
+                target = Some(preview.target.clone());
+                (
+                    preview.message.unwrap_or_else(|| "playbook".into()),
                     preview.config,
                 )
             }
@@ -2482,6 +2511,9 @@ impl Engine {
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::MineStart(spec) => self
                 .start_mine(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::PlaybookStart(spec) => self
+                .start_playbook(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::OAuthRedirectStart(spec) => self
                 .start_oauth_redirect(&a, *spec)

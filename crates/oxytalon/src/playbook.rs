@@ -1,0 +1,228 @@
+//! `oxytalon playbook`: run a chain of jobs (crawl, source-map fetch,
+//! discovery, Param Miner, active scan, report) that passes targets forward,
+//! under one approval. Steps are given by name in order; each uses the
+//! underlying job's defaults. Watch, read and cancel like any other job.
+
+use std::time::Duration;
+
+use clap::Subcommand;
+use oxytalon_api::{Client, pb};
+use oxytalon_model::Error;
+use serde_json::json;
+
+use super::{Output, st};
+
+#[derive(Subcommand)]
+pub(crate) enum PlaybookCmd {
+    /// Run a playbook over one or more seed URLs.
+    Run {
+        /// An absolute http(s) seed URL (repeat).
+        #[arg(long = "seed", required = true)]
+        seeds: Vec<String>,
+        /// A step, in order (repeat): crawl, js-maps, discover, mine, active.
+        /// A report is added last unless `--no-report`.
+        #[arg(long = "step", required = true, value_name = "KIND")]
+        steps: Vec<String>,
+        /// A label for the run (default `custom`).
+        #[arg(long)]
+        name: Option<String>,
+        /// Run every sending step under this session profile.
+        #[arg(long = "session-profile", alias = "profile")]
+        session_profile: Option<String>,
+        /// Let the active-scan step use the intrusive rules.
+        #[arg(long)]
+        intrusive: bool,
+        /// Also test cacheable endpoints in the mine step.
+        #[arg(long)]
+        cache: bool,
+        /// Report format for the final step: md, html, json or sarif.
+        #[arg(long, default_value = "md")]
+        report_format: String,
+        /// Do not add a final report step.
+        #[arg(long)]
+        no_report: bool,
+        /// Check and describe it without starting anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Start and return without waiting for it to finish.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// A playbook's progress.
+    Status {
+        id: i64,
+        /// Poll until it finishes.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// A playbook's step outcomes (its result rows).
+    Results {
+        id: i64,
+        #[arg(long, default_value_t = 0)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+    },
+    /// Cancel a running playbook (stops the current step).
+    Cancel { id: i64 },
+}
+
+/// Build one step's JSON from its name.
+fn step_json(kind: &str, intrusive: bool, cache: bool) -> Result<serde_json::Value, Error> {
+    Ok(match kind {
+        "crawl" | "browser-crawl" => json!({ "step": "browser_crawl" }),
+        "js-maps" | "js_map_fetch" | "maps" => json!({ "step": "js_map_fetch" }),
+        "discover" | "discovery" => json!({ "step": "discover" }),
+        "mine" => json!({ "step": "mine", "cache": cache }),
+        "active" | "scan" => json!({ "step": "active_scan", "intrusive": intrusive }),
+        other => {
+            return Err(Error::invalid(format!(
+                "unknown step {other:?}: use crawl, js-maps, discover, mine or active"
+            )));
+        }
+    })
+}
+
+pub(crate) async fn playbook(cmd: PlaybookCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    match cmd {
+        PlaybookCmd::Run {
+            seeds,
+            steps,
+            name,
+            session_profile,
+            intrusive,
+            cache,
+            report_format,
+            no_report,
+            dry_run,
+            no_wait,
+        } => {
+            let mut step_values = Vec::new();
+            for s in &steps {
+                step_values.push(step_json(s, intrusive, cache)?);
+            }
+            if !no_report {
+                step_values.push(json!({ "step": "report", "format": report_format }));
+            }
+            let req = json!({
+                "name": name.unwrap_or_else(|| "custom".into()),
+                "seeds": seeds,
+                "steps": step_values,
+                "session_profile": session_profile,
+                "dry_run": dry_run,
+            });
+            let job = c
+                .start_playbook(pb::PlaybookJsonRequest {
+                    json: req.to_string(),
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            if dry_run || no_wait {
+                out.ok(&job, || human_job(&job));
+                return Ok(());
+            }
+            let job = wait(c, job.id).await?;
+            out.ok(&job, || human_job(&job));
+        }
+        PlaybookCmd::Status { id, wait: wait_for } => {
+            let j = if wait_for {
+                wait(c, id).await?
+            } else {
+                c.get_job(pb::GetJobRequest { id })
+                    .await
+                    .map_err(st)?
+                    .into_inner()
+            };
+            out.ok(&j, || human_job(&j));
+        }
+        PlaybookCmd::Results { id, limit, offset } => {
+            let r = c
+                .list_job_results(pb::ListJobResultsRequest {
+                    job_id: id,
+                    filter: String::new(),
+                    sort: String::new(),
+                    descending: false,
+                    offset,
+                    limit,
+                    anomalies_only: false,
+                    matched_only: false,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || format!("{} step result row(s)", r.results.len()));
+        }
+        PlaybookCmd::Cancel { id } => {
+            let j = c
+                .control_job(pb::ControlJobRequest {
+                    id,
+                    op: "cancel".into(),
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&j, || format!("cancel: playbook {} is {}", j.id, j.state));
+        }
+    }
+    Ok(())
+}
+
+fn summary(j: &pb::Job) -> serde_json::Value {
+    j.summary_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or(serde_json::Value::Null)
+}
+
+fn human_job(j: &pb::Job) -> String {
+    let mut text = format!(
+        "playbook {} ({}) {}  by {}\nseed    {}\nprogress {} of {} step(s) done",
+        j.id, j.kind, j.state, j.actor, j.target, j.sent, j.total
+    );
+    if let Some(m) = &j.message {
+        text += &format!("\nmessage  {m}");
+    }
+    let s = summary(j);
+    for st in s["steps"].as_array().into_iter().flatten() {
+        let mut line = format!(
+            "\n  {}. {}: {}",
+            st["index"].as_u64().map(|i| i + 1).unwrap_or(0),
+            st["step"].as_str().unwrap_or("?"),
+            st["state"].as_str().unwrap_or("?"),
+        );
+        if let Some(job) = st["child_job"].as_i64() {
+            line += &format!(" (job {job}, {} sent)", st["sent"].as_u64().unwrap_or(0));
+        }
+        if let Some(note) = st["note"].as_str() {
+            line += &format!(" — {note}");
+        }
+        text += &line;
+    }
+    text
+}
+
+async fn wait(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
+    use std::io::IsTerminal;
+    let tty = std::io::stderr().is_terminal();
+    loop {
+        let j = c
+            .get_job(pb::GetJobRequest { id })
+            .await
+            .map_err(st)?
+            .into_inner();
+        if !matches!(j.state.as_str(), "queued" | "running" | "paused") {
+            if tty {
+                eprintln!();
+            }
+            return Ok(j);
+        }
+        if tty {
+            eprint!(
+                "\rplaybook {id} {}: {} of {} step(s)   ",
+                j.state, j.sent, j.total
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}

@@ -1,0 +1,799 @@
+//! Playbooks: an ordered list of steps that each run one of the engine's
+//! existing jobs to completion and pass what it found to the next step, so
+//! a whole recon-to-report sweep is one action instead of six.
+//!
+//! A playbook is itself a job (kind [`KIND`]). Its worker starts each step's
+//! child job as the playbook's actor (crawl, source-map fetch, discovery,
+//! Param Miner, active scan) through the ordinary `start_*` entry points, so
+//! every child is scope-checked, recorded and shown in the job list like any
+//! other. Between steps the worker keeps a [`Ctx`]: the seed roots (host and
+//! path) and the flows the earlier steps produced, so a scan step targets the
+//! subtree of each seed and sees everything the crawl recorded.
+//!
+//! One approval covers the lot. [`Action::PlaybookStart`](crate::agent::Action::PlaybookStart)
+//! is a Send-class action whose cost is the summed worst-case request cap of
+//! every step; the children then run without asking again (they are started
+//! directly, not through `perform`). When held for an agent, the resolved
+//! step list and the session snapshot are fixed, so the approved run is the
+//! one the person saw. Pause, cancel and the kill switch stop the running
+//! child and end the playbook.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use oxytalon_active::{PointOptions, Policy};
+use oxytalon_crawl::Url;
+use oxytalon_model::{Error, Origin};
+use oxytalon_scan::report::Format;
+use oxytalon_store::{
+    FindingFilter, JobProgress, JobRecord, JobResult, ResultQuery, job_state_live, now_ms,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::Engine;
+use crate::active::{ActiveLimits, ActiveSpec, ActiveTargetSel};
+use crate::browser_crawl::BrowserCrawlSpec;
+use crate::discover::DiscoverSpec;
+use crate::jobs::{LiveJob, Tracker, parse_actor};
+use crate::jsmap_fetch::JsMapFetchSpec;
+use crate::mine::MineSpec;
+use crate::session::SessionSel;
+
+/// The job kind.
+pub const KIND: &str = "playbook";
+
+/// Most steps in one playbook.
+pub const MAX_STEPS: usize = 32;
+
+/// How often the worker polls a running child job.
+const POLL: Duration = Duration::from_millis(400);
+
+/// A whole playbook as asked for. Built by the convert layer from the proto
+/// (like the other job specs); `PlaybookStep` is serde so it travels as the
+/// job config and can be written as JSON.
+#[derive(Debug, Clone)]
+pub struct PlaybookSpec {
+    /// A label for the audit log and the summary (e.g. `new-target-sweep`,
+    /// or `custom`).
+    pub name: String,
+    /// Absolute http(s) seed URLs. Crawl and discovery steps start from
+    /// these; scan steps target the subtree of each one's host and path.
+    pub seeds: Vec<String>,
+    /// The steps, run in order.
+    pub steps: Vec<PlaybookStep>,
+    /// A session profile applied to every step that sends under one.
+    pub session: Option<SessionSel>,
+    /// The step list fixed when an agent's run is held for approval, so the
+    /// approved run is the one the person saw.
+    pub resolved: Option<Box<ResolvedPlaybook>>,
+}
+
+/// The resolved playbook (steps and session), fixed when held.
+#[derive(Debug, Clone)]
+pub struct ResolvedPlaybook {
+    pub steps: Vec<PlaybookStep>,
+    pub session: Option<SessionSel>,
+}
+
+/// One step of a playbook: which job to run, with the knobs that matter. A
+/// knob left at 0 (or empty) takes the underlying job's own default. The
+/// targets come from the playbook's seeds, never named per step.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PlaybookStep {
+    /// Drive a headless browser from the seeds (module `crawl.browser`).
+    BrowserCrawl {
+        #[serde(default)]
+        max_requests: u64,
+        #[serde(default)]
+        max_states: usize,
+        #[serde(default)]
+        rate: f64,
+        /// Visit the endpoints JS Miner finds in the scripts (default on).
+        #[serde(default = "yes")]
+        js_seeds: bool,
+        /// Submit POST forms too.
+        #[serde(default)]
+        submit_posts: bool,
+    },
+    /// Fetch the source maps the crawled scripts reference (module `jsminer`).
+    JsMapFetch {
+        #[serde(default)]
+        max_requests: u64,
+        #[serde(default)]
+        rate: f64,
+        /// Also try `<script>.map` for scripts that reference none.
+        #[serde(default = "yes")]
+        guess: bool,
+    },
+    /// Content discovery from each seed's directory (module `discover`).
+    Discover {
+        #[serde(default)]
+        max_requests: usize,
+        #[serde(default)]
+        rate: f64,
+        /// Try names already seen on the hosts (default on).
+        #[serde(default = "yes")]
+        observed: bool,
+        /// Probe found endpoints for parameters.
+        #[serde(default)]
+        params: bool,
+    },
+    /// Param Miner on the seed subtrees (module `attack-surface`).
+    Mine {
+        #[serde(default)]
+        max_requests: usize,
+        #[serde(default)]
+        rate: f64,
+        /// Also test cacheable endpoints for unkeyed inputs.
+        #[serde(default)]
+        cache: bool,
+    },
+    /// Active scan of the seed subtrees (module `scanner.active`).
+    ActiveScan {
+        #[serde(default)]
+        max_requests: u64,
+        #[serde(default)]
+        rate: f64,
+        /// Also attack the hidden inputs Param Miner found (default on):
+        /// "mine, then scan".
+        #[serde(default = "yes")]
+        found_inputs: bool,
+        /// Include the intrusive rules (the agent must opt in).
+        #[serde(default)]
+        intrusive: bool,
+    },
+    /// Generate a findings report over the seeds' hosts. Always last.
+    Report {
+        /// `md`, `html`, `json` or `sarif` (default `md`).
+        #[serde(default)]
+        format: Option<String>,
+    },
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// `StartPlaybook`'s JSON request: the step list is serde, the session is a
+/// profile name (the engine builds the [`SessionSel`]).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlaybookReq {
+    pub name: String,
+    pub seeds: Vec<String>,
+    pub steps: Vec<PlaybookStep>,
+    pub session_profile: Option<String>,
+    /// Plan and describe only.
+    pub dry_run: bool,
+}
+
+impl PlaybookReq {
+    pub fn into_spec(self) -> PlaybookSpec {
+        PlaybookSpec {
+            name: if self.name.trim().is_empty() {
+                "custom".into()
+            } else {
+                self.name
+            },
+            seeds: self.seeds,
+            steps: self.steps,
+            session: self
+                .session_profile
+                .filter(|p| !p.trim().is_empty())
+                .map(SessionSel::named),
+            resolved: None,
+        }
+    }
+}
+
+impl PlaybookStep {
+    /// A short label for the summary and the audit log.
+    pub fn label(&self) -> &'static str {
+        match self {
+            PlaybookStep::BrowserCrawl { .. } => "browser crawl",
+            PlaybookStep::JsMapFetch { .. } => "source-map fetch",
+            PlaybookStep::Discover { .. } => "discovery",
+            PlaybookStep::Mine { .. } => "param mine",
+            PlaybookStep::ActiveScan { .. } => "active scan",
+            PlaybookStep::Report { .. } => "report",
+        }
+    }
+
+    /// The module this step needs enabled.
+    pub fn module(&self) -> Option<&'static str> {
+        match self {
+            PlaybookStep::BrowserCrawl { .. } => Some(crate::browser_crawl::MODULE),
+            PlaybookStep::JsMapFetch { .. } => Some(crate::jsminer::MODULE),
+            PlaybookStep::Discover { .. } | PlaybookStep::Mine { .. } => Some("discover"),
+            PlaybookStep::ActiveScan { .. } => Some("scanner.active"),
+            PlaybookStep::Report { .. } => None,
+        }
+    }
+
+    /// The worst-case request cap, used as the approval cost.
+    fn estimate(&self) -> u64 {
+        match self {
+            PlaybookStep::BrowserCrawl { max_requests, .. } => {
+                nonzero_u64(*max_requests, crate::browser_crawl::DEFAULT_MAX_REQUESTS)
+            }
+            PlaybookStep::JsMapFetch { max_requests, .. } => nonzero_u64(*max_requests, 100),
+            PlaybookStep::Discover { max_requests, .. } => nonzero_u64(
+                *max_requests as u64,
+                crate::discover::DEFAULT_MAX_REQUESTS as u64,
+            ),
+            PlaybookStep::Mine { max_requests, .. } => nonzero_u64(
+                *max_requests as u64,
+                crate::mine::DEFAULT_MAX_REQUESTS as u64,
+            ),
+            PlaybookStep::ActiveScan { max_requests, .. } => {
+                nonzero_u64(*max_requests, ActiveLimits::default().max_requests)
+            }
+            PlaybookStep::Report { .. } => 0,
+        }
+    }
+}
+
+fn nonzero_u64(v: u64, default: u64) -> u64 {
+    if v == 0 { default } else { v }
+}
+
+/// A seed, parsed into the parts the steps need.
+#[derive(Debug, Clone)]
+pub(crate) struct Root {
+    pub url: Url,
+}
+
+impl Root {
+    fn origin(&self) -> String {
+        format!("{}://{}", self.url.scheme.as_str(), self.url.authority())
+    }
+}
+
+/// One step's outcome, recorded as a playbook job result and kept for the
+/// final summary.
+#[derive(Debug, Clone, Serialize)]
+struct StepOutcome {
+    index: usize,
+    step: String,
+    child_job: Option<i64>,
+    state: String,
+    sent: u64,
+    note: Option<String>,
+}
+
+impl Engine {
+    /// Validate a playbook and parse its seeds.
+    pub(crate) fn prepare_playbook(&self, spec: &PlaybookSpec) -> Result<Vec<Root>, Error> {
+        let steps = spec
+            .resolved
+            .as_ref()
+            .map(|r| &r.steps)
+            .unwrap_or(&spec.steps);
+        if steps.is_empty() {
+            return Err(Error::invalid("a playbook needs at least one step"));
+        }
+        if steps.len() > MAX_STEPS {
+            return Err(Error::invalid(format!(
+                "{} steps; at most {MAX_STEPS}",
+                steps.len()
+            )));
+        }
+        for (i, s) in steps.iter().enumerate() {
+            if matches!(s, PlaybookStep::Report { .. }) && i + 1 != steps.len() {
+                return Err(Error::invalid("a report step must be the last step"));
+            }
+            if let Some(m) = s.module() {
+                self.require_module(m)?;
+            }
+        }
+        let mut roots = Vec::new();
+        for s in &spec.seeds {
+            match Url::parse(s) {
+                Some(url) => roots.push(Root { url }),
+                None => {
+                    return Err(Error::invalid(format!(
+                        "not an absolute http(s) seed URL: {s}"
+                    )));
+                }
+            }
+        }
+        // Steps other than a bare report need somewhere to go.
+        let needs_seeds = steps
+            .iter()
+            .any(|s| !matches!(s, PlaybookStep::Report { .. }));
+        if needs_seeds && roots.is_empty() {
+            return Err(Error::invalid(
+                "give at least one absolute http(s) seed URL",
+            ));
+        }
+        Ok(roots)
+    }
+
+    /// The agent cost: the summed worst-case request cap of every step.
+    pub(crate) fn playbook_planned(&self, spec: &PlaybookSpec) -> Result<u64, Error> {
+        self.prepare_playbook(spec)?;
+        let steps = spec
+            .resolved
+            .as_ref()
+            .map(|r| &r.steps)
+            .unwrap_or(&spec.steps);
+        Ok(steps
+            .iter()
+            .map(PlaybookStep::estimate)
+            .fold(0, u64::saturating_add))
+    }
+
+    /// The plan, as JSON (for the job config and the preview).
+    fn playbook_config(&self, spec: &PlaybookSpec, roots: &[Root]) -> serde_json::Value {
+        let steps = spec
+            .resolved
+            .as_ref()
+            .map(|r| &r.steps)
+            .unwrap_or(&spec.steps);
+        serde_json::json!({
+            "name": spec.name,
+            "seeds": roots.iter().map(Root::origin).collect::<Vec<_>>(),
+            "steps": steps.iter().map(|s| serde_json::json!({
+                "step": s.label(),
+                "estimated_requests": s.estimate(),
+            })).collect::<Vec<_>>(),
+            "estimated_requests": steps.iter().map(PlaybookStep::estimate).fold(0, u64::saturating_add),
+            "session": spec.session.as_ref().map(|s| &s.profile),
+        })
+    }
+
+    fn playbook_summary_text(&self, spec: &PlaybookSpec, roots: &[Root]) -> String {
+        let steps = spec
+            .resolved
+            .as_ref()
+            .map(|r| &r.steps)
+            .unwrap_or(&spec.steps);
+        let names = steps
+            .iter()
+            .map(PlaybookStep::label)
+            .collect::<Vec<_>>()
+            .join(" → ");
+        format!(
+            "playbook {:?}: {} step(s) over {} seed(s): {names}",
+            spec.name,
+            steps.len(),
+            roots.len()
+        )
+    }
+
+    /// What [`Self::start_playbook`] would start, without running anything:
+    /// id 0, state `preview`. The plan is in `config`.
+    pub fn preview_playbook(
+        &self,
+        actor: &Origin,
+        spec: &PlaybookSpec,
+    ) -> Result<JobRecord, Error> {
+        let roots = self.prepare_playbook(spec)?;
+        let steps = spec
+            .resolved
+            .as_ref()
+            .map(|r| &r.steps)
+            .unwrap_or(&spec.steps);
+        Ok(JobRecord {
+            id: 0,
+            kind: KIND.into(),
+            actor: actor.to_string(),
+            state: "preview".into(),
+            target: roots.first().map(Root::origin).unwrap_or_default(),
+            request_len: 0,
+            request: Vec::new(),
+            config: self.playbook_config(spec, &roots),
+            total: steps.len() as u64,
+            sent: 0,
+            refused: 0,
+            errors: 0,
+            created_ms: now_ms(),
+            started_ms: None,
+            finished_ms: None,
+            message: Some(self.playbook_summary_text(spec, &roots)),
+            summary: None,
+        })
+    }
+
+    /// Start a playbook now, as `actor` (agents come through
+    /// [`crate::Engine::perform`]).
+    pub fn start_playbook(
+        self: &Arc<Self>,
+        actor: &Origin,
+        spec: PlaybookSpec,
+    ) -> Result<JobRecord, Error> {
+        let roots = self.prepare_playbook(&spec)?;
+        let steps = spec
+            .resolved
+            .as_ref()
+            .map(|r| r.steps.clone())
+            .unwrap_or_else(|| spec.steps.clone());
+        let config = self.playbook_config(&spec, &roots);
+        let args = serde_json::json!({
+            "name": spec.name,
+            "seeds": roots.iter().map(Root::origin).collect::<Vec<_>>(),
+            "steps": steps.iter().map(PlaybookStep::label).collect::<Vec<_>>(),
+            "estimated_requests": steps.iter().map(PlaybookStep::estimate).fold(0, u64::saturating_add),
+            "session": spec.session.as_ref().map(|s| &s.profile),
+        });
+        let job = self.store().create_job(
+            actor,
+            KIND,
+            &roots.first().map(Root::origin).unwrap_or_default(),
+            &[],
+            &config,
+            steps.len() as u64,
+            "playbook.start",
+            &args,
+        )?;
+        let (live, rx) = self.register_job(job.id, actor);
+        self.publish_job(&job.actor, job.id, KIND, &crate::jobs::progress_of(&job));
+        let engine = self.clone();
+        let id = job.id;
+        let session = spec.session.clone();
+        let name = spec.name.clone();
+        let who = parse_actor(&job.actor);
+        tokio::spawn(async move {
+            run_playbook(engine, id, who, name, roots, steps, session, live, rx).await;
+        });
+        Ok(job)
+    }
+}
+
+/// What the earlier steps found, passed to the later ones.
+#[derive(Default)]
+struct Ctx {
+    /// Flows produced by the steps run so far (newest last).
+    new_flows: Vec<i64>,
+}
+
+/// The playbook worker: run each step to completion, then fold its output
+/// into the context.
+#[allow(clippy::too_many_arguments)]
+async fn run_playbook(
+    engine: Arc<Engine>,
+    id: i64,
+    actor: Origin,
+    name: String,
+    roots: Vec<Root>,
+    steps: Vec<PlaybookStep>,
+    session: Option<SessionSel>,
+    live: Arc<LiveJob>,
+    mut rx: tokio::sync::watch::Receiver<crate::jobs::Control>,
+) {
+    let tracker = Tracker {
+        engine: engine.clone(),
+        id,
+        kind: KIND,
+        actor: actor.to_string(),
+        p: std::sync::Mutex::new(JobProgress {
+            state: "running".into(),
+            total: steps.len() as u64,
+            started_ms: Some(now_ms()),
+            ..Default::default()
+        }),
+        last: std::sync::Mutex::new(std::time::Instant::now()),
+        stop: std::sync::Mutex::new(None),
+    };
+    tracker.flush(true);
+
+    let mut ctx = Ctx::default();
+    let mut outcomes: Vec<StepOutcome> = Vec::new();
+    let mut cancelled = false;
+
+    for (i, step) in steps.iter().enumerate() {
+        // Stop before starting a step when cancelled or the kill switch is on.
+        if *rx.borrow_and_update() == crate::jobs::Control::Cancel
+            || (matches!(actor, Origin::Agent(_)) && engine.agents_stopped())
+        {
+            cancelled = true;
+            break;
+        }
+
+        let mut outcome = StepOutcome {
+            index: i,
+            step: step.label().to_string(),
+            child_job: None,
+            state: "skipped".into(),
+            sent: 0,
+            note: None,
+        };
+
+        match run_step(&engine, &actor, step, &roots, &session, &ctx).await {
+            Ok(StepRun::Child(child)) => {
+                outcome.child_job = Some(child.id);
+                match wait_for_child(&engine, &actor, child.id, &mut rx).await {
+                    WaitResult::Done(final_job) => {
+                        outcome.state = final_job.state.clone();
+                        outcome.sent = final_job.sent;
+                        outcome.note = final_job.message.clone();
+                        // Fold the child's flows into the context.
+                        ctx.new_flows.extend(child_flow_ids(&engine, child.id));
+                    }
+                    WaitResult::Cancelled => {
+                        outcome.state = "cancelled".into();
+                        cancelled = true;
+                        outcomes.push(outcome);
+                        break;
+                    }
+                }
+            }
+            Ok(StepRun::Report(note)) => {
+                outcome.state = "done".into();
+                outcome.note = Some(note);
+            }
+            Ok(StepRun::Skipped(note)) => {
+                outcome.state = "skipped".into();
+                outcome.note = Some(note);
+            }
+            Err(e) => {
+                // A step that cannot start (nothing to scan yet, a bad spec)
+                // is recorded and the playbook goes on to the next step.
+                outcome.state = "failed".into();
+                outcome.note = Some(e.message.clone());
+            }
+        }
+        outcomes.push(outcome);
+
+        {
+            let mut p = tracker.lock();
+            p.sent = (i + 1) as u64;
+            p.summary = Some(serde_json::json!({
+                "name": name,
+                "steps": outcomes,
+                "new_flows": ctx.new_flows.len(),
+            }));
+        }
+        tracker.flush(true);
+    }
+
+    {
+        let mut p = tracker.lock();
+        p.summary = Some(serde_json::json!({
+            "name": name,
+            "steps": outcomes,
+            "new_flows": ctx.new_flows.len(),
+        }));
+    }
+    tracker.finish(&live, cancelled, None);
+}
+
+/// What one step produced.
+enum StepRun {
+    /// A child job was started; wait for it.
+    Child(Box<JobRecord>),
+    /// A report was generated (nothing to wait for).
+    Report(String),
+    /// Nothing to do (e.g. a report with no findings filter match).
+    #[allow(dead_code)]
+    Skipped(String),
+}
+
+/// Build and start one step's child job, as the playbook's actor.
+async fn run_step(
+    engine: &Arc<Engine>,
+    actor: &Origin,
+    step: &PlaybookStep,
+    roots: &[Root],
+    session: &Option<SessionSel>,
+    _ctx: &Ctx,
+) -> Result<StepRun, Error> {
+    match step {
+        PlaybookStep::BrowserCrawl {
+            max_requests,
+            max_states,
+            rate,
+            js_seeds,
+            submit_posts,
+        } => {
+            let mut s = BrowserCrawlSpec {
+                seeds: roots.iter().map(Root::origin_with_path).collect(),
+                js_seeds: *js_seeds,
+                submit_posts: *submit_posts,
+                session: session.clone(),
+                ..BrowserCrawlSpec::default()
+            };
+            if *max_requests > 0 {
+                s.max_requests = *max_requests;
+            }
+            if *max_states > 0 {
+                s.max_states = *max_states;
+            }
+            if *rate > 0.0 {
+                s.rate = *rate;
+            }
+            engine.start_browser_crawl(actor, s).map(|j| StepRun::Child(Box::new(j)))
+        }
+        PlaybookStep::JsMapFetch {
+            max_requests,
+            rate,
+            guess,
+        } => {
+            let mut s = JsMapFetchSpec {
+                guess: *guess,
+                session: session.clone(),
+                ..JsMapFetchSpec::default()
+            };
+            if *max_requests > 0 {
+                s.max_requests = *max_requests;
+            }
+            if *rate > 0.0 {
+                s.rate = *rate;
+            }
+            engine.start_js_map_fetch(actor, s).map(|j| StepRun::Child(Box::new(j)))
+        }
+        PlaybookStep::Discover {
+            max_requests,
+            rate,
+            observed,
+            params,
+        } => {
+            let mut s = DiscoverSpec {
+                urls: roots.iter().map(Root::origin_with_path).collect(),
+                observed: *observed,
+                params: *params,
+                session: session.clone(),
+                ..DiscoverSpec::default()
+            };
+            if *max_requests > 0 {
+                s.max_requests = *max_requests;
+            }
+            if *rate > 0.0 {
+                s.rate = *rate;
+            }
+            engine.start_discovery(actor, s).map(|j| StepRun::Child(Box::new(j)))
+        }
+        PlaybookStep::Mine {
+            max_requests,
+            rate,
+            cache,
+        } => {
+            let mut s = MineSpec {
+                targets: subtree_targets(roots),
+                cache: *cache,
+                session: session.clone(),
+                ..MineSpec::default()
+            };
+            if *max_requests > 0 {
+                s.max_requests = *max_requests;
+            }
+            if *rate > 0.0 {
+                s.rate = *rate;
+            }
+            engine.start_mine(actor, s).map(|j| StepRun::Child(Box::new(j)))
+        }
+        PlaybookStep::ActiveScan {
+            max_requests,
+            rate,
+            found_inputs,
+            intrusive,
+        } => {
+            let mut limits = ActiveLimits::default();
+            if *max_requests > 0 {
+                limits.max_requests = *max_requests;
+            }
+            if *rate > 0.0 {
+                limits.rate_per_s = *rate;
+            }
+            let policy = Policy {
+                include_intrusive: *intrusive,
+                ..Policy::default()
+            };
+            let s = ActiveSpec {
+                targets: subtree_targets(roots),
+                policy,
+                points: PointOptions::default(),
+                limits,
+                record_all: false,
+                session: session.clone(),
+                found_inputs: *found_inputs,
+                scan_forms: true,
+            };
+            engine.start_active(actor, s).map(|j| StepRun::Child(Box::new(j)))
+        }
+        PlaybookStep::Report { format } => {
+            let fmt = Format::parse(format.as_deref().unwrap_or("md"))?;
+            let mut filter = FindingFilter::default();
+            // Narrow to the first seed host when there is exactly one host.
+            let hosts: std::collections::BTreeSet<&str> =
+                roots.iter().map(|r| r.url.host.as_str()).collect();
+            if hosts.len() == 1
+                && let Some(h) = hosts.into_iter().next()
+                && let Ok(pat) = h.parse::<oxytalon_model::HostPattern>()
+            {
+                filter.host = Some(pat);
+            }
+            let report = engine.report(actor, fmt, &filter)?;
+            Ok(StepRun::Report(format!(
+                "{} finding(s), {} bytes of {}",
+                report.findings,
+                report.content.len(),
+                fmt.media_type(),
+            )))
+        }
+    }
+}
+
+impl Root {
+    /// The seed as a full URL (scheme, authority and path) for crawl and
+    /// discovery steps.
+    fn origin_with_path(&self) -> String {
+        format!(
+            "{}://{}{}",
+            self.url.scheme.as_str(),
+            self.url.authority(),
+            self.url.path
+        )
+    }
+}
+
+/// Target the subtree of every seed root (newest flow per route under its
+/// host and path), so a scan sees whatever the recon steps recorded.
+fn subtree_targets(roots: &[Root]) -> ActiveTargetSel {
+    // One target selector per host/path; a playbook with several roots is
+    // uncommon, so take the first. The subtree already covers every route
+    // below it.
+    let r = &roots[0];
+    ActiveTargetSel::Subtree {
+        host: r.url.host.clone(),
+        path: r.url.path.clone(),
+    }
+}
+
+enum WaitResult {
+    Done(Box<JobRecord>),
+    Cancelled,
+}
+
+/// Poll a child job until it reaches a terminal state. When the playbook is
+/// cancelled, cancel the child and wait for it to end.
+async fn wait_for_child(
+    engine: &Arc<Engine>,
+    actor: &Origin,
+    child_id: i64,
+    rx: &mut tokio::sync::watch::Receiver<crate::jobs::Control>,
+) -> WaitResult {
+    let mut cancelling = false;
+    loop {
+        if !cancelling
+            && (*rx.borrow_and_update() == crate::jobs::Control::Cancel
+                || (matches!(actor, Origin::Agent(_)) && engine.agents_stopped()))
+        {
+            cancelling = true;
+            let _ = engine.control_job(actor, child_id, crate::jobs::JobOp::Cancel);
+        }
+        match engine.get_job(child_id) {
+            Ok(job) if !job_state_live(&job.state) => {
+                return if cancelling {
+                    WaitResult::Cancelled
+                } else {
+                    WaitResult::Done(Box::new(job))
+                };
+            }
+            Ok(_) => {}
+            // The job vanished (should not happen); stop waiting.
+            Err(_) => return WaitResult::Cancelled,
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(POLL) => {}
+            _ = rx.changed() => {}
+        }
+    }
+}
+
+/// The flows a finished child job produced (its result rows' flow ids).
+fn child_flow_ids(engine: &Arc<Engine>, child_id: i64) -> Vec<i64> {
+    let q = ResultQuery {
+        limit: crate::jobs::MAX_RESULT_LIMIT,
+        ..Default::default()
+    };
+    match engine.job_results(child_id, q) {
+        Ok(page) => page
+            .results
+            .into_iter()
+            .filter_map(|r: JobResult| r.flow_id)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}

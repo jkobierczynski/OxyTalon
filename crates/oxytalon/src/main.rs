@@ -43,6 +43,7 @@ mod modules;
 mod network;
 mod oast;
 mod organizer;
+mod playbook;
 mod response_mods;
 mod sequencer;
 mod session;
@@ -290,6 +291,10 @@ enum Command {
     /// inputs found and the names learned from traffic.
     #[command(subcommand)]
     Mine(mine::MineCmd),
+    /// Playbooks: run a chain of jobs (crawl, discover, mine, scan, report)
+    /// that passes targets forward, under one approval.
+    #[command(subcommand)]
+    Playbook(playbook::PlaybookCmd),
     /// Sequencer: capture tokens (session cookies, reset and CSRF tokens) by
     /// sending one request many times, and analyse their randomness;
     /// `analyze FILE` works without a project.
@@ -2200,6 +2205,7 @@ waiting for the browser to exit..."
         Command::Crawl(cmd) => crawl::crawl(cmd, &mut client().await?, out).await?,
         Command::Discover(cmd) => discover::discover(cmd, &mut client().await?, out).await?,
         Command::Mine(cmd) => mine::mine(cmd, &mut client().await?, out).await?,
+        Command::Playbook(cmd) => playbook::playbook(cmd, &mut client().await?, out).await?,
         Command::Sequencer(cmd) => sequencer::sequencer(cmd, &mut client().await?, out).await?,
         Command::Compare(cmd) => compare::compare(cmd, &mut client().await?, out).await?,
         Command::Access(cmd) => access::access(cmd, &mut client().await?, out).await?,
