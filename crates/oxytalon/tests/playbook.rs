@@ -127,5 +127,38 @@ async fn playbook_templates_and_preview_from_the_cli() {
     );
     assert_ne!(code, 0, "a run with no template and no steps must fail");
 
+    // The api-assessment template is listed with its API chain.
+    let (code, v) = oxy(&p, &["playbook", "templates"]);
+    assert_eq!(code, 0, "templates: {v}");
+    let api = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "api-assessment")
+        .expect("api-assessment listed");
+    let api_steps: Vec<&str> = api["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s.as_str())
+        .collect();
+    assert_eq!(
+        api_steps,
+        [
+            "api coverage",
+            "api undocumented",
+            "api authz matrix",
+            "active scan",
+            "report"
+        ]
+    );
+
+    // An api-* step with no --api model is refused.
+    let (code, _) = oxy(
+        &p,
+        &["playbook", "run", "--step", "api-rematch", "--dry-run"],
+    );
+    assert_ne!(code, 0, "an api step with no --api must fail");
+
     server.abort();
 }

@@ -59,6 +59,10 @@ pub struct PlaybookSpec {
     /// Absolute http(s) seed URLs. Crawl and discovery steps start from
     /// these; scan steps target the subtree of each one's host and path.
     pub seeds: Vec<String>,
+    /// A stored API model id. The API steps (rematch, undocumented, authz)
+    /// and an active scan work on it; without seeds the scan targets the
+    /// model's operations instead of a subtree.
+    pub api: Option<i64>,
     /// The steps, run in order.
     pub steps: Vec<PlaybookStep>,
     /// A session profile applied to every step that sends under one.
@@ -143,6 +147,39 @@ pub enum PlaybookStep {
         #[serde(default)]
         intrusive: bool,
     },
+    /// Re-match the API model against stored traffic to refresh coverage
+    /// (module `api`; sends nothing). Needs the playbook's `api`.
+    ApiRematch {
+        /// Newest flows per host to walk (0 = the engine default).
+        #[serde(default)]
+        limit: u32,
+    },
+    /// Probe for endpoints the API model does not document (module `api`).
+    /// Needs the playbook's `api`.
+    ApiUndocumented {
+        #[serde(default)]
+        max_requests: u64,
+        #[serde(default)]
+        rate: f64,
+        /// Also probe unsafe methods on documented paths (opt in).
+        #[serde(default)]
+        include_unsafe: bool,
+    },
+    /// Run the authorization matrix over the model's identities (module
+    /// `api`). Needs the playbook's `api`; identities default to the saved
+    /// policy's.
+    ApiAuthz {
+        /// Session-profile names, one per identity (empty: the policy's).
+        #[serde(default)]
+        identities: Vec<String>,
+        #[serde(default)]
+        max_requests: u64,
+        #[serde(default)]
+        rate: f64,
+        /// Also test unsafe operations (opt in).
+        #[serde(default)]
+        include_unsafe: bool,
+    },
     /// Generate a findings report over the seeds' hosts. Always last.
     Report {
         /// `md`, `html`, `json` or `sarif` (default `md`).
@@ -162,6 +199,8 @@ fn yes() -> bool {
 pub struct PlaybookReq {
     pub name: String,
     pub seeds: Vec<String>,
+    /// A stored API model id (for the API-assessment steps). 0 means none.
+    pub api: i64,
     pub steps: Vec<PlaybookStep>,
     pub session_profile: Option<String>,
     /// Plan and describe only.
@@ -185,6 +224,7 @@ impl PlaybookReq {
         PlaybookSpec {
             name,
             seeds: self.seeds,
+            api: (self.api > 0).then_some(self.api),
             steps,
             session: self
                 .session_profile
@@ -204,6 +244,9 @@ impl PlaybookStep {
             PlaybookStep::Discover { .. } => "discovery",
             PlaybookStep::Mine { .. } => "param mine",
             PlaybookStep::ActiveScan { .. } => "active scan",
+            PlaybookStep::ApiRematch { .. } => "api coverage",
+            PlaybookStep::ApiUndocumented { .. } => "api undocumented",
+            PlaybookStep::ApiAuthz { .. } => "api authz matrix",
             PlaybookStep::Report { .. } => "report",
         }
     }
@@ -215,8 +258,22 @@ impl PlaybookStep {
             PlaybookStep::JsMapFetch { .. } => Some(crate::jsminer::MODULE),
             PlaybookStep::Discover { .. } | PlaybookStep::Mine { .. } => Some("discover"),
             PlaybookStep::ActiveScan { .. } => Some("scanner.active"),
+            PlaybookStep::ApiRematch { .. }
+            | PlaybookStep::ApiUndocumented { .. }
+            | PlaybookStep::ApiAuthz { .. } => Some(crate::apis::MODULE),
             PlaybookStep::Report { .. } => None,
         }
+    }
+
+    /// Whether this step works on the playbook's API model (and so needs
+    /// `api` set).
+    fn needs_api(&self) -> bool {
+        matches!(
+            self,
+            PlaybookStep::ApiRematch { .. }
+                | PlaybookStep::ApiUndocumented { .. }
+                | PlaybookStep::ApiAuthz { .. }
+        )
     }
 
     /// The worst-case request cap, used as the approval cost.
@@ -237,10 +294,23 @@ impl PlaybookStep {
             PlaybookStep::ActiveScan { max_requests, .. } => {
                 nonzero_u64(*max_requests, ActiveLimits::default().max_requests)
             }
+            // Rematch walks stored flows and sends nothing.
+            PlaybookStep::ApiRematch { .. } => 0,
+            PlaybookStep::ApiUndocumented { max_requests, .. } => {
+                nonzero_u64(*max_requests, API_JOB_DEFAULT_MAX_REQUESTS)
+            }
+            PlaybookStep::ApiAuthz { max_requests, .. } => {
+                nonzero_u64(*max_requests, API_JOB_DEFAULT_MAX_REQUESTS)
+            }
             PlaybookStep::Report { .. } => 0,
         }
     }
 }
+
+/// The default request cap of the API undocumented/authz jobs, used for the
+/// cost estimate when a step leaves `max_requests` at 0 (mirrors those
+/// jobs' own `DEFAULT_MAX_REQUESTS`).
+const API_JOB_DEFAULT_MAX_REQUESTS: u64 = 500;
 
 fn nonzero_u64(v: u64, default: u64) -> u64 {
     if v == 0 { default } else { v }
@@ -271,7 +341,7 @@ pub fn playbook_templates() -> Vec<TemplateInfo> {
 }
 
 /// The ids of the built-in playbooks.
-pub const TEMPLATE_IDS: &[&str] = &["new-target-sweep"];
+pub const TEMPLATE_IDS: &[&str] = &["new-target-sweep", "api-assessment"];
 
 /// The info for one built-in playbook, or `None` for an unknown id.
 pub fn template_info(id: &str) -> Option<TemplateInfo> {
@@ -285,6 +355,13 @@ pub fn template_info(id: &str) -> Option<TemplateInfo> {
             "Crawl the app in a browser (with JS Miner seeds), fetch its source \
              maps, run content discovery and Param Miner, actively scan every \
              target including the hidden inputs mining found, then report.",
+        ),
+        "api-assessment" => (
+            "API assessment",
+            "For a stored API model (give --api): refresh coverage against the \
+             captured traffic, probe for undocumented endpoints, run the \
+             authorization matrix over the model's identities, actively scan \
+             its operations, then report with the coverage section.",
         ),
         _ => (id, ""),
     };
@@ -330,6 +407,27 @@ pub fn template_steps(id: &str) -> Option<Vec<PlaybookStep>> {
                 max_requests: 0,
                 rate: 0.0,
                 cache: false,
+            },
+            PlaybookStep::ActiveScan {
+                max_requests: 0,
+                rate: 0.0,
+                found_inputs: true,
+                intrusive: false,
+            },
+            PlaybookStep::Report { format: None },
+        ]),
+        "api-assessment" => Some(vec![
+            PlaybookStep::ApiRematch { limit: 0 },
+            PlaybookStep::ApiUndocumented {
+                max_requests: 0,
+                rate: 0.0,
+                include_unsafe: false,
+            },
+            PlaybookStep::ApiAuthz {
+                identities: Vec::new(),
+                max_requests: 0,
+                rate: 0.0,
+                include_unsafe: false,
             },
             PlaybookStep::ActiveScan {
                 max_requests: 0,
@@ -394,6 +492,16 @@ impl Engine {
             if let Some(m) = s.module() {
                 self.require_module(m)?;
             }
+            if s.needs_api() && spec.api.is_none() {
+                return Err(Error::invalid(format!(
+                    "the {:?} step needs an API model: give api",
+                    s.label()
+                )));
+            }
+        }
+        // An API id, if given, must name a stored model.
+        if let Some(api) = spec.api {
+            self.api_model(api)?;
         }
         let mut roots = Vec::new();
         for s in &spec.seeds {
@@ -406,13 +514,16 @@ impl Engine {
                 }
             }
         }
-        // Steps other than a bare report need somewhere to go.
-        let needs_seeds = steps
-            .iter()
-            .any(|s| !matches!(s, PlaybookStep::Report { .. }));
+        // A step needs a seed target unless it is a bare report, an API step,
+        // or an active scan that will target the API model instead.
+        let needs_seeds = steps.iter().any(|s| match s {
+            PlaybookStep::Report { .. } => false,
+            PlaybookStep::ActiveScan { .. } => spec.api.is_none(),
+            s => !s.needs_api(),
+        });
         if needs_seeds && roots.is_empty() {
             return Err(Error::invalid(
-                "give at least one absolute http(s) seed URL",
+                "give at least one absolute http(s) seed URL (or an api for the API steps)",
             ));
         }
         Ok(roots)
@@ -442,6 +553,7 @@ impl Engine {
         serde_json::json!({
             "name": spec.name,
             "seeds": roots.iter().map(Root::origin).collect::<Vec<_>>(),
+            "api": spec.api,
             "steps": steps.iter().map(|s| serde_json::json!({
                 "step": s.label(),
                 "estimated_requests": s.estimate(),
@@ -541,9 +653,10 @@ impl Engine {
         let id = job.id;
         let session = spec.session.clone();
         let name = spec.name.clone();
+        let api = spec.api;
         let who = parse_actor(&job.actor);
         tokio::spawn(async move {
-            run_playbook(engine, id, who, name, roots, steps, session, live, rx).await;
+            run_playbook(engine, id, who, name, roots, steps, session, api, live, rx).await;
         });
         Ok(job)
     }
@@ -554,6 +667,9 @@ impl Engine {
 struct Ctx {
     /// Flows produced by the steps run so far (newest last).
     new_flows: Vec<i64>,
+    /// The playbook's API model id, for the API steps and an API-targeted
+    /// active scan.
+    api: Option<i64>,
 }
 
 /// The playbook worker: run each step to completion, then fold its output
@@ -567,6 +683,7 @@ async fn run_playbook(
     roots: Vec<Root>,
     steps: Vec<PlaybookStep>,
     session: Option<SessionSel>,
+    api: Option<i64>,
     live: Arc<LiveJob>,
     mut rx: tokio::sync::watch::Receiver<crate::jobs::Control>,
 ) {
@@ -586,7 +703,10 @@ async fn run_playbook(
     };
     tracker.flush(true);
 
-    let mut ctx = Ctx::default();
+    let mut ctx = Ctx {
+        api,
+        ..Ctx::default()
+    };
     let mut outcomes: Vec<StepOutcome> = Vec::new();
     let mut cancelled = false;
 
@@ -685,7 +805,7 @@ async fn run_step(
     step: &PlaybookStep,
     roots: &[Root],
     session: &Option<SessionSel>,
-    _ctx: &Ctx,
+    ctx: &Ctx,
 ) -> Result<StepRun, Error> {
     match step {
         PlaybookStep::BrowserCrawl {
@@ -796,8 +916,17 @@ async fn run_step(
                 include_intrusive: *intrusive,
                 ..Policy::default()
             };
+            // With an API model, scan its operations (ApiTarget); otherwise
+            // the subtree of each seed.
+            let targets = match ctx.api {
+                Some(api) => ActiveTargetSel::Api {
+                    api,
+                    filter: crate::apis::ApiFilter::default(),
+                },
+                None => subtree_targets(roots),
+            };
             let s = ActiveSpec {
-                targets: subtree_targets(roots),
+                targets,
                 policy,
                 points: PointOptions::default(),
                 limits,
@@ -808,6 +937,65 @@ async fn run_step(
             };
             engine
                 .start_active(actor, s)
+                .map(|j| StepRun::Child(Box::new(j)))
+        }
+        PlaybookStep::ApiRematch { limit } => {
+            let api = ctx
+                .api
+                .ok_or_else(|| Error::invalid("the api coverage step needs an API model"))?;
+            let out = engine.rematch_api(actor, api, *limit)?;
+            Ok(StepRun::Report(format!(
+                "re-matched {} flow(s), {} linked, {} new finding(s)",
+                out["flows"].as_u64().unwrap_or(0),
+                out["matched"].as_u64().unwrap_or(0),
+                out["new_findings"].as_u64().unwrap_or(0),
+            )))
+        }
+        PlaybookStep::ApiUndocumented {
+            max_requests,
+            rate,
+            include_unsafe,
+        } => {
+            let api = ctx
+                .api
+                .ok_or_else(|| Error::invalid("the api undocumented step needs an API model"))?;
+            let s = crate::api_undocumented::ApiUndocumentedSpec {
+                api,
+                include_unsafe: *include_unsafe,
+                max_requests: *max_requests,
+                rate: *rate,
+                session: session.clone(),
+                ..Default::default()
+            };
+            engine
+                .start_api_undocumented(actor, s)
+                .map(|j| StepRun::Child(Box::new(j)))
+        }
+        PlaybookStep::ApiAuthz {
+            identities,
+            max_requests,
+            rate,
+            include_unsafe,
+        } => {
+            let api = ctx
+                .api
+                .ok_or_else(|| Error::invalid("the api authz matrix step needs an API model"))?;
+            let s = crate::api_authz::ApiAuthzSpec {
+                api,
+                filter: crate::apis::ApiFilter {
+                    include_unsafe: *include_unsafe,
+                    ..Default::default()
+                },
+                identities: identities.clone(),
+                include_unsafe: *include_unsafe,
+                max_requests: *max_requests,
+                rate: *rate,
+                timeout_ms: 0,
+                max_duration_ms: 0,
+                similarity: 0.0,
+            };
+            engine
+                .start_api_authz(actor, s)
                 .map(|j| StepRun::Child(Box::new(j)))
         }
         PlaybookStep::Report { format } => {
