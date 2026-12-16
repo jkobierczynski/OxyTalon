@@ -104,6 +104,19 @@ pub struct WorkflowRunSpec {
     pub resolved: Option<Box<Workflow>>,
 }
 
+/// A built-in starter workflow, as listed.
+#[derive(Debug, Clone, Serialize)]
+pub struct BuiltinWorkflow {
+    pub name: String,
+    /// `passive` (never sends) or `active` (runs on a flow).
+    pub kind: &'static str,
+    pub description: String,
+    pub sends: bool,
+    pub max_sends: u32,
+    pub params: Vec<String>,
+    pub definition: serde_json::Value,
+}
+
 /// A finding a run stored.
 #[derive(Debug, Clone, Serialize)]
 pub struct RunFinding {
@@ -132,7 +145,67 @@ impl Engine {
     }
 
     pub fn workflow(&self, name: &str) -> Result<StoredWorkflow, Error> {
-        self.store().workflow(name)
+        match self.store().workflow(name) {
+            Err(e) if e.code == oxytalon_model::ErrorCode::NotFound => {
+                // Fall back to a read-only built-in so `show`/clients can read
+                // a starter by name; it has no store row (id 0, no times).
+                let b = oxytalon_workflow::builtin(name).ok_or(e)?;
+                let def = serde_json::to_value(b.workflow()).unwrap_or(serde_json::Value::Null);
+                let sha = crate::jobs::sha256_hex(def.to_string().as_bytes());
+                Ok(StoredWorkflow {
+                    id: 0,
+                    name: name.to_string(),
+                    definition: def,
+                    sha256: sha,
+                    created_ms: 0,
+                    updated_ms: 0,
+                })
+            }
+            other => other,
+        }
+    }
+
+    /// The built-in starter workflows, each with where a client files it
+    /// (`passive` or `active`), whether it sends, its parameters and its
+    /// definition. A read: nothing stored.
+    pub fn builtin_workflows(&self) -> Vec<BuiltinWorkflow> {
+        oxytalon_workflow::builtins()
+            .iter()
+            .map(|b| {
+                let wf = b.workflow();
+                BuiltinWorkflow {
+                    name: b.name.to_string(),
+                    kind: b.kind.as_str(),
+                    description: wf.description.clone(),
+                    sends: wf.sends(),
+                    max_sends: wf.max_sends,
+                    params: wf.params.keys().cloned().collect(),
+                    definition: serde_json::to_value(&wf).unwrap_or(serde_json::Value::Null),
+                }
+            })
+            .collect()
+    }
+
+    /// Copy a built-in into the saved set so a person can edit it, under its
+    /// own name or a new one. A change like any other save.
+    pub fn copy_builtin_workflow(
+        &self,
+        actor: &Origin,
+        name: &str,
+        save_as: Option<&str>,
+    ) -> Result<StoredWorkflow, Error> {
+        let b = oxytalon_workflow::builtin(name).ok_or_else(|| {
+            Error::new(
+                oxytalon_model::ErrorCode::NotFound,
+                format!("no built-in workflow {name:?}"),
+            )
+        })?;
+        let mut def = b.workflow();
+        if let Some(new) = save_as {
+            oxytalon_workflow::validate_name("workflow", new)?;
+            def.name = new.to_string();
+        }
+        self.save_workflow(actor, &def)
     }
 
     /// Check and save a definition (create or replace by name).
@@ -321,12 +394,21 @@ impl Engine {
             return Ok((**w).clone());
         }
         match (&spec.workflow, &spec.definition) {
-            (Some(name), None) => {
-                let stored = self.workflow(name)?;
-                let text = serde_json::to_vec(&stored.definition)
-                    .map_err(|e| Error::internal(e.to_string()))?;
-                Workflow::from_json(&text)
-            }
+            (Some(name), None) => match self.workflow(name) {
+                Ok(stored) => {
+                    let text = serde_json::to_vec(&stored.definition)
+                        .map_err(|e| Error::internal(e.to_string()))?;
+                    Workflow::from_json(&text)
+                }
+                // A saved workflow wins; a built-in is the fallback.
+                Err(e) if e.code == oxytalon_model::ErrorCode::NotFound => {
+                    match oxytalon_workflow::builtin(name) {
+                        Some(b) => Ok(b.workflow()),
+                        None => Err(e),
+                    }
+                }
+                Err(e) => Err(e),
+            },
             (None, Some(def)) => {
                 let text = serde_json::to_vec(def).map_err(|e| Error::internal(e.to_string()))?;
                 Workflow::from_json(&text)

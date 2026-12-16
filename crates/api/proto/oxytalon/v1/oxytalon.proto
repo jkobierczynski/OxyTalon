@@ -593,6 +593,13 @@ service OxyTalon {
   rpc WorkflowSave(WorkflowSaveRequest) returns (OrganizerJsonReply);
   // Delete a saved workflow (a change). Returns the deleted StoredWorkflow.
   rpc WorkflowDelete(WorkflowDeleteRequest) returns (OrganizerJsonReply);
+  // The built-in starter workflows (read-only catalogue): name, kind
+  // (passive/active), description, whether it sends, parameters and the
+  // definition JSON. A client copies one into the saved set to edit it.
+  rpc WorkflowBuiltins(WorkflowListRequest) returns (OrganizerJsonReply);
+  // Copy a built-in workflow into the saved set (optionally renamed via
+  // save_as). A change; returns the saved StoredWorkflow.
+  rpc WorkflowCopyBuiltin(WorkflowCopyRequest) returns (OrganizerJsonReply);
   // Run a workflow (WorkflowRunSpec as JSON) on a flow or a URL. A
   // workflow that sends is a Send-class action (cost: its max_sends); one
   // that never sends runs at once. Returns a WorkflowRun.
@@ -4080,6 +4087,7 @@ message WorkflowGetRequest { string name = 1; }
 message WorkflowSaveRequest { string definition_json = 1; }
 message WorkflowDeleteRequest { string name = 1; }
 message WorkflowRunRequest { string spec_json = 1; }
+message WorkflowCopyRequest { string name = 1; string save_as = 2; }
 // A JSON array of {"workflow": NAME, "filter": QUERY}.
 message WorkflowHooksSetRequest { string hooks_json = 1; }
 

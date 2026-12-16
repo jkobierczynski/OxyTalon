@@ -88,7 +88,7 @@ fn engine(dir: &Path, port: u16) -> Arc<Engine> {
 /// raise a finding when the server still answers 200.
 fn jwt_none() -> serde_json::Value {
     serde_json::json!({
-        "name": "jwt-none",
+        "name": "jwt-none-lab",
         "description": "Replay the request with an unsigned JWT",
         "max_sends": 1,
         "steps": [
@@ -166,13 +166,13 @@ async fn a_workflow_finds_the_vulnerable_path_and_not_its_twin() {
 
     let def: Workflow = serde_json::from_value(jwt_none()).unwrap();
     let saved = e.save_workflow(&me(), &def).unwrap();
-    assert_eq!(saved.name, "jwt-none");
+    assert_eq!(saved.name, "jwt-none-lab");
     assert_eq!(e.workflows().unwrap().len(), 1);
 
     let vuln = captured(&e, port, "/vuln/me");
     let safe = captured(&e, port, "/safe/me");
     let run = |flow| WorkflowRunSpec {
-        workflow: Some("jwt-none".into()),
+        workflow: Some("jwt-none-lab".into()),
         flow: Some(flow),
         ..WorkflowRunSpec::default()
     };
@@ -188,7 +188,7 @@ async fn a_workflow_finds_the_vulnerable_path_and_not_its_twin() {
 
     let f = workflow_findings(&e);
     assert_eq!(f.len(), 1);
-    assert_eq!(f[0].check_id, "workflow/jwt-none/accepted");
+    assert_eq!(f[0].check_id, "workflow/jwt-none-lab/accepted");
     assert_eq!(f[0].title, "Unsigned JWT accepted at /vuln/me");
     assert_eq!(f[0].path, "/vuln/me");
     assert_eq!(f[0].source, "workflow");
@@ -205,7 +205,7 @@ async fn a_workflow_finds_the_vulnerable_path_and_not_its_twin() {
     assert_eq!(detail.flow.origin, me());
     let trace = e.trace_flow(sent_flow).unwrap();
     assert_eq!(trace.request.component.as_deref(), Some("workflow"));
-    assert_eq!(trace.request.test.as_deref(), Some("jwt-none #5"));
+    assert_eq!(trace.request.test.as_deref(), Some("jwt-none-lab #5"));
 
     // The safe twin refuses the token: a send, no finding.
     let r = e.run_workflow(&me(), run(safe)).await.unwrap();
@@ -228,7 +228,7 @@ async fn a_workflow_finds_the_vulnerable_path_and_not_its_twin() {
         .count();
     assert_eq!(runs, 3);
 
-    e.delete_workflow(&me(), "jwt-none").unwrap();
+    e.delete_workflow(&me(), "jwt-none-lab").unwrap();
     let err = e.run_workflow(&me(), run(vuln)).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
 }
@@ -315,7 +315,7 @@ async fn an_agent_run_waits_for_approval_and_respects_the_kill_switch() {
     e.save_workflow(&me(), &def).unwrap();
     let vuln = captured(&e, port, "/vuln/me");
     let spec = WorkflowRunSpec {
-        workflow: Some("jwt-none".into()),
+        workflow: Some("jwt-none-lab".into()),
         flow: Some(vuln),
         ..WorkflowRunSpec::default()
     };
@@ -333,7 +333,7 @@ async fn an_agent_run_waits_for_approval_and_respects_the_kill_switch() {
     };
     assert_eq!(a.cost, 1);
     assert!(
-        a.summary.contains("run workflow \"jwt-none\" on flow"),
+        a.summary.contains("run workflow \"jwt-none-lab\" on flow"),
         "{}",
         a.summary
     );
@@ -360,7 +360,7 @@ async fn an_agent_run_waits_for_approval_and_respects_the_kill_switch() {
         .perform(
             &bot(),
             Action::WorkflowDelete {
-                name: "jwt-none".into(),
+                name: "jwt-none-lab".into(),
             },
         )
         .await
@@ -430,7 +430,7 @@ async fn passive_hooks_run_on_scanned_flows_and_never_send() {
     // A workflow that sends cannot be a hook; agents cannot set hooks;
     // unknown workflows and bad filters are refused.
     let err = e
-        .set_workflow_hooks(&me(), vec![hook("jwt-none", None)])
+        .set_workflow_hooks(&me(), vec![hook("jwt-none-lab", None)])
         .unwrap_err();
     assert!(err.message.contains("must not send"), "{}", err.message);
     let err = e
@@ -533,7 +533,7 @@ async fn a_workflow_processes_fuzzer_payloads() {
     };
 
     // A sending workflow is refused as a processor.
-    let err = e.start_fuzz(&me(), spec("jwt-none")).unwrap_err();
+    let err = e.start_fuzz(&me(), spec("jwt-none-lab")).unwrap_err();
     assert!(err.message.contains("must not send"), "{}", err.message);
     assert!(
         e.preview_fuzz(&me(), &spec("wrap"))

@@ -910,6 +910,10 @@ pub enum WorkflowReply {
     Deleted(String),
     /// A run finished (WorkflowRun).
     Ran(Box<serde_json::Value>),
+    /// The built-in starter workflows (BuiltinWorkflow list).
+    Builtins(Vec<serde_json::Value>),
+    /// A built-in was copied into the project (StoredWorkflow).
+    Copied(Box<serde_json::Value>),
     /// The passive hooks (PassiveHook list), after a read or a change.
     Hooks(Vec<serde_json::Value>),
 }
@@ -3176,6 +3180,35 @@ impl Backend {
                 .into_inner();
             Ok(Reply::Workflow(WorkflowReply::Saved(Box::new(json_of(
                 r, "save",
+            )?))))
+        });
+    }
+
+    /// List the built-in starter workflows.
+    pub fn workflow_builtins(&self) {
+        self.call("WorkflowBuiltins", move |mut c| async move {
+            let r = c
+                .workflow_builtins(pb::WorkflowListRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::Builtins(json_list(
+                json_of(r, "builtins")?,
+            ))))
+        });
+    }
+
+    /// Copy a built-in starter into the project (optionally under a new name).
+    pub fn workflow_copy(&self, name: String, save_as: Option<String>) {
+        self.call("WorkflowCopyBuiltin", move |mut c| async move {
+            let r = c
+                .workflow_copy_builtin(pb::WorkflowCopyRequest {
+                    name,
+                    save_as: save_as.unwrap_or_default(),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::Copied(Box::new(json_of(
+                r, "copy",
             )?))))
         });
     }

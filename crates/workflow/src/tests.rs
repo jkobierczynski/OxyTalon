@@ -535,3 +535,68 @@ fn command_steps_are_checked() {
         assert!(Workflow::from_json(text.as_bytes()).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn each_walks_a_fixed_list_and_an_index() {
+    let c = wf(r#"{"name":"x","max_sends":0,"steps":[
+        {"op":"set","var":"acc","value":""},
+        {"id":"loop","op":"each","items":["a","b","c"],"var":"v","index":"i","done":"end"},
+        {"op":"set","var":"acc","value":"{{acc}}{{i}}:{{v}} ","next":"loop"},
+        {"id":"end","op":"stop"}
+    ]}"#);
+    let r = run_with(&c, RunInput::default(), &mut FakeHost::default());
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(r.vars["acc"], "0:a 1:b 2:c ");
+}
+
+#[test]
+fn each_splits_a_list_and_drops_empties() {
+    let c = wf(r#"{"name":"x","max_sends":0,"steps":[
+        {"op":"set","var":"names","value":"id\nrole\n\ndebug\n"},
+        {"op":"set","var":"acc","value":""},
+        {"id":"loop","op":"each","list":"{{names}}","var":"v","done":"end"},
+        {"op":"set","var":"acc","value":"{{acc}}[{{v}}]","next":"loop"},
+        {"id":"end","op":"stop"}
+    ]}"#);
+    let r = run_with(&c, RunInput::default(), &mut FakeHost::default());
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(r.vars["acc"], "[id][role][debug]");
+}
+
+#[test]
+fn each_sends_once_per_item() {
+    let c = wf(r#"{"name":"verb","max_sends":5,"steps":[
+        {"id":"loop","op":"each","items":["POST","PUT","DELETE"],"var":"m","done":"end"},
+        {"op":"replace","input":"{{request}}","regex":"^GET","with":"{{m}}","into":"attack"},
+        {"op":"send","request":"{{attack}}","into":"reply","next":"loop"},
+        {"id":"end","op":"stop"}
+    ]}"#);
+    let mut host = FakeHost {
+        answers: vec![
+            ok("HTTP/1.1 200 OK\r\n\r\n", 1),
+            ok("HTTP/1.1 403 No\r\n\r\n", 2),
+            ok("HTTP/1.1 200 OK\r\n\r\n", 3),
+        ],
+        ..FakeHost::default()
+    };
+    let r = run_with(&c, input(), &mut host);
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(host.sent.len(), 3);
+    assert!(host.sent[0].raw.starts_with(b"POST"));
+    assert!(host.sent[2].raw.starts_with(b"DELETE"));
+}
+
+#[test]
+fn each_refuses_bad_shapes() {
+    assert!(err(r#"{"name":"x","max_sends":0,"steps":[
+        {"id":"l","op":"each","items":["a"],"list":"{{x}}","var":"v","done":"e"},{"id":"e","op":"stop"}]}"#)
+        .contains("items or list"));
+    assert!(err(r#"{"name":"x","max_sends":0,"steps":[
+        {"id":"l","op":"each","items":["a"],"var":"v","index":"v","done":"e"},{"id":"e","op":"stop"}]}"#)
+        .contains("must differ"));
+    assert!(
+        err(r#"{"name":"x","max_sends":0,"steps":[
+        {"op":"each","items":["a"],"var":"v","done":"nope"}]}"#)
+        .contains("nope")
+    );
+}

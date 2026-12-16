@@ -379,6 +379,11 @@ pub enum Action {
     WorkflowDelete {
         name: String,
     },
+    /// Copy a built-in workflow into the saved set (optionally renamed).
+    WorkflowCopy {
+        name: String,
+        save_as: Option<String>,
+    },
     /// Delete a stored API model (its import and seed flows stay).
     ApiDelete {
         id: i64,
@@ -524,6 +529,7 @@ impl Action {
             Action::WorkflowRun(_) => "workflow.run",
             Action::WorkflowSave(_) => "workflow.save",
             Action::WorkflowDelete { .. } => "workflow.delete",
+            Action::WorkflowCopy { .. } => "workflow.save",
             Action::ApiDelete { .. } => "api.delete",
             Action::ApiInfer(_) => "api.infer",
 
@@ -2109,6 +2115,13 @@ impl Engine {
                 format!("delete workflow {name:?}"),
                 serde_json::json!({ "name": name }),
             ),
+            Action::WorkflowCopy { name, save_as } => (
+                match save_as {
+                    Some(a) => format!("copy built-in workflow {name:?} as {a:?}"),
+                    None => format!("copy built-in workflow {name:?} into the saved set"),
+                },
+                serde_json::json!({ "name": name, "save_as": save_as }),
+            ),
             Action::ApiDelete { id } => (
                 format!("delete stored API model {id}"),
                 serde_json::json!({ "id": id }),
@@ -2719,6 +2732,13 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.delete_workflow(&a, &name)
                         .map(|w| Outcome::WorkflowDeleted(Box::new(w)))
+                }))
+                .await
+            }
+            Action::WorkflowCopy { name, save_as } => {
+                blocking(Box::new(move |e| {
+                    e.copy_builtin_workflow(&a, &name, save_as.as_deref())
+                        .map(|w| Outcome::Workflow(Box::new(w)))
                 }))
                 .await
             }

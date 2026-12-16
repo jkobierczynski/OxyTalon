@@ -60,6 +60,7 @@ Steps run in order. Every step may have:
 | `codec` | `input`, `ops`, `into` | Runs Decoder steps over a template: `"base64 decode"`, `"url encode"`, `"sha256"` and so on. |
 | `replace` | `input`, `regex`, `with`, `into` | Replaces every match; `$1` names a group, and `with` is a template. |
 | `branch` | `when`, `then`, `else` | Jumps to `then` when the condition holds, else to `else` (or on). |
+| `each` | `var`, `done`, one of `items` (a list of templates) or `list` (a template split on `sep`, default newline), optional `index` | Loops over a list. Each pass sets `var` to the next item (and `index` to its 0-based position), then runs the steps after this one; put `"next"` back to the `each` step's `id` on a step that always runs to close the loop. When the list is exhausted it jumps to `done`. An empty list jumps straight to `done`. At most 1,000 items. |
 | `send` | `request`, `into`, `target`, `update_content_length` | Sends a request (a template) to `target` (default: the input target) and keeps the response, with its body decoded, in `into`. A send without a response leaves `into` unset. `Content-Length` is updated unless `update_content_length` is false. |
 | `command` | `extension`, `command`, `params`, `into`, `error` | Runs a command of a loaded extension (`oxytalon ext show` lists its commands). `params` is a template that must give JSON (default `{}`); the command's text output goes to `into`. When the command reports an error, the message goes to `error` and `into` is unset; without `error` the run fails. The command's own sends count against the workflow's `max_sends`: a send command whose `max_sends` is more than what is left is refused before it runs. Its flows count as the workflow's sends (`flow` of a later `finding` defaults to the last). |
 | `finding` | `check`, `title`, `severity`, `confidence`, `detail`, `evidence`, `flow`, `param` | Raises a finding on the flow held in `flow` (default: the last response sent, else the input flow). Evidence is redacted like every other source. |
@@ -67,7 +68,7 @@ Steps run in order. Every step may have:
 | `output` | `value` | Sets the run's output. |
 | `stop` | | Ends the run. |
 
-A run executes at most 1,000 steps, so a loop through `branch` ends. A value is at most 4 MiB.
+A run executes at most 1,000 steps, so a loop through `branch` or `each` ends. A value is at most 4 MiB.
 
 ## Variables and templates
 
@@ -120,13 +121,35 @@ oxytalon workflow hooks add debug-leak --filter 'path:/api/*'
 ]}
 ```
 
+## Starter library
+
+A set of ready-made workflows ship built in, as a read-only catalogue. They are not stored in any project: `oxytalon workflow library` lists them, `oxytalon workflow show NAME` prints one, and `oxytalon workflow run NAME ...` runs one by name (a saved workflow of the same name wins). To change one, copy it into the project first — `oxytalon workflow copy NAME [--as NEW]` saves an editable copy — then edit and run that. In the desktop **Workflows** view they are under **Starter library**: click one to preview it in the editor, or **Copy** to save it into the project.
+
+The passive ones (`max_sends` 0) read a flow and raise findings without sending; they can be used as passive hooks. The active ones send probes, so running one is one approval whose cost is its `max_sends`.
+
+| Name | Kind | What it does |
+| --- | --- | --- |
+| `error-stack-trace` | passive | Flags a response that leaks a stack trace or framework exception. |
+| `internal-ip-leak` | passive | Flags a private/internal IP address in a response body or header. |
+| `tech-version-disclosure` | passive | Flags server/framework version banners (`Server`, `X-Powered-By`, generator tags). |
+| `secret-in-response` | passive | Flags an API key, token or private-key block echoed in a response. |
+| `verb-tampering` | active | Replays the request with other HTTP methods (`each` over a verb list) and flags one that is accepted where it should not be. |
+| `debug-params` | active | Adds common debug/trace parameters (`debug=1`, `test=1`, …) and flags a changed response. |
+| `cors-origin-reflection` | active | Sends an attacker `Origin` and flags a reflected `Access-Control-Allow-Origin` with credentials. |
+| `forwarded-host-spoof` | active | Sends `X-Forwarded-Host` and flags the spoofed host reflected in the response or a redirect. |
+| `jwt-none` | active | Re-signs a bearer JWT with `alg:none` and flags the request being accepted. |
+| `forbidden-bypass` | active | Retries a 401/403 path with bypass headers and path tricks (`each`) and flags one that succeeds. |
+| `idor-id-swap` | active | Swaps the `id` parameter to another value (`--var id=N`) and flags another object being returned (low confidence; copy and tune). |
+
+The active starters are honest heuristics written to be copied and tuned to a target, not turnkey detectors; several raise low-confidence findings on purpose. `idor-id-swap` in particular needs the tester to pick the swapped id and confirm the result.
+
 ## Agents
 
 Saving and deleting a workflow are changes: an agent's call waits for approval under policy `ask`. Running a workflow that sends is one approval whose cost is its `max_sends`. The definition is fixed when the run is held, so the run that is approved is the one the person saw. A workflow that never sends only reads and raises findings, so it runs at once. A workflow with a `command` step always needs approval under `ask`, whatever the commands' risk, and the approval lists the commands (`ext/command`); `workflow_check` lists them too. The approval fixes the workflow, not the extension: the commands run as the extension is loaded when the run starts, and their sends still count against `max_sends`.
 
 ## Interfaces
 
-- CLI: `oxytalon workflow list|show|check|save|rm|run|hooks`, `oxytalon fuzz start --payload-workflow`.
-- MCP: `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflow_save`, `workflow_delete`, `workflow_run`, and `payload_workflow` on `fuzz_start`.
-- API: `WorkflowList`, `WorkflowGet`, `WorkflowCheck`, `WorkflowSave`, `WorkflowDelete`, `WorkflowRun`, `WorkflowHooksGet`, `WorkflowHooksSet` (JSON replies), and `StartFuzzRequest.payload_workflow`.
-- Desktop: the **Workflows** view (`--view workflows`): saved workflows, a JSON editor with one step per line, an **Insert step** menu of templates, a step outline, **Check**, **Save** and **Delete** through the daemon, **Run** on a flow id or URL with payload and parameters (status, sends, findings, output and log), and the passive hooks (add with a filter, remove). The Fuzzer has a **Payload workflow** field. ![Workflows view](screenshots/desktop/workflows.png)
+- CLI: `oxytalon workflow list|show|check|save|rm|run|hooks|library|copy`, `oxytalon fuzz start --payload-workflow`. `show`/`run` accept a built-in's name; `copy NAME [--as NEW]` saves an editable copy.
+- MCP: `workflows_list`, `workflows_builtins`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflow_save`, `workflow_copy`, `workflow_delete`, `workflow_run`, and `payload_workflow` on `fuzz_start`.
+- API: `WorkflowList`, `WorkflowBuiltins`, `WorkflowGet`, `WorkflowCheck`, `WorkflowSave`, `WorkflowCopyBuiltin`, `WorkflowDelete`, `WorkflowRun`, `WorkflowHooksGet`, `WorkflowHooksSet` (JSON replies), and `StartFuzzRequest.payload_workflow`.
+- Desktop: the **Workflows** view (`--view workflows`): saved workflows, a JSON editor with one step per line, an **Insert step** menu of templates (including `each`), a step outline, a **Starter library** section (preview or copy a built-in), **Check**, **Save** and **Delete** through the daemon, **Run** on a flow id or URL with payload and parameters (status, sends, findings, output and log), and the passive hooks (add with a filter, remove). The Fuzzer has a **Payload workflow** field. ![Workflows view](screenshots/desktop/workflows.png)
