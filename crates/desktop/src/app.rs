@@ -39,6 +39,7 @@ mod flow_view;
 pub mod fuzzer;
 mod highlighter;
 mod history;
+mod history_filter;
 mod imports;
 mod jsminer;
 mod logger;
@@ -479,6 +480,8 @@ pub struct App {
     filter_input: String,
     focus_filter: bool,
     hist: history::HistoryUi,
+    /// History's filter settings window, while open.
+    filter_dialog: Option<history_filter::FilterDialog>,
     selected_flow: Option<i64>,
     detail: Option<pb::Flow>,
     /// The History detail: request and response side by side, each with its
@@ -640,6 +643,7 @@ impl App {
             filter_input: String::new(),
             focus_filter: false,
             hist,
+            filter_dialog: None,
             selected_flow: None,
             detail: None,
             flow_view: flow_view::FlowView::new("detail-req", "detail-resp"),
@@ -1719,8 +1723,9 @@ impl App {
     /// The History query: the filter, without flows scope refused when
     /// those are hidden.
     fn history_query(&self) -> String {
+        let settings = self.config.history_filter.query().unwrap_or_default();
         history_query(
-            &self.filter_input,
+            &crate::history_filter::combine(&self.filter_input, &settings),
             self.config.hide_out_of_scope,
             self.config.history_marked_only,
         )
@@ -2592,6 +2597,7 @@ impl App {
                 r.request_focus();
                 self.focus_filter = false;
             }
+            self.history_filter_button(ui);
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 self.apply_filter();
             }
@@ -5170,6 +5176,7 @@ impl App {
         self.replay_delete_dialog(&ctx);
         self.organizer_dialogs(&ctx);
         self.history_dialogs(&ctx);
+        self.history_filter_dialog(&ctx);
         self.ext_action_modal(&ctx);
         self.appearance_window(&ctx);
         if self.show_log {

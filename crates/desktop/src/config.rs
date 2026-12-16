@@ -68,6 +68,12 @@ pub struct Config {
     /// History shows only flows with a highlight or a comment.
     #[serde(default)]
     pub history_marked_only: bool,
+    /// History's filter settings (the ⚙ beside the filter field).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::history_filter::HistoryFilter::is_default"
+    )]
+    pub history_filter: crate::history_filter::HistoryFilter,
     /// The top bar's tabs by view id, as the user arranged them; empty
     /// means the daemon's order (`crate::modules::arrange`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
