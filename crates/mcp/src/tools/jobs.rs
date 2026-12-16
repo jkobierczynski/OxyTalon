@@ -299,6 +299,45 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "playbook_start",
+            title: "Run a playbook (a chain of jobs)",
+            description: "Run a playbook (kind playbook): a chain of the existing jobs that passes targets forward, so a whole recon-to-report sweep is one approval instead of six. Either name a built-in template (see playbooks_list — e.g. new-target-sweep, api-assessment, multi-role-access) or give steps, in order, by name: crawl (browser crawl of the seeds), crawl-roles (crawl the seeds once as each identity), js-maps (fetch the source maps the crawled scripts reference), discover (content discovery from each seed's directory), mine (Param Miner on the seed subtrees), active (active scan — of the seed subtrees, or of the API's operations when api is given), infer (build an API model from the crawled traffic; sends nothing), api-rematch (refresh API coverage from stored traffic; sends nothing), api-undocumented (probe for endpoints the API model does not document), api-authz (the authorization matrix over the model's identities). Give seeds for crawl/crawl-roles/discover/mine/active, identities (session profile names) for crawl-roles and as the authz matrix's default identities, and api (a stored API model id) for the api-* steps — or an infer step builds one from the crawl. With explicit steps a report step is added last unless no_report. Each step starts the underlying job and waits for it; recon steps record flows and scan steps target what the earlier steps found. Every child job shows in the job list and sends through the scope-checked connector. Under policy ask a person approves it once; your budget must cover the summed worst-case request cap of all the steps. Use dry_run first: it lists the steps and the estimate. Pause/cancel (job_cancel) stops the current child.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "seeds": { "type": "array", "items": { "type": "string" }, "description": "Absolute http(s) seed URLs. Crawl/discover start here; scan steps target each one's host and path subtree. Omit for an api-assessment playbook (use api)." },
+                        "template": { "type": "string", "description": "A built-in playbook to run (see playbooks_list), e.g. new-target-sweep or api-assessment. Give this or steps." },
+                        "api": { "type": "integer", "description": "A stored API model id (api_list), for the api-* steps and an API-targeted active scan." },
+                        "steps": { "type": "array", "items": { "type": "string", "enum": ["crawl", "crawl-roles", "js-maps", "discover", "mine", "active", "infer", "api-rematch", "api-undocumented", "api-authz"] }, "description": "The steps to run, in order. Give this or template." },
+                        "identities": { "type": "array", "items": { "type": "string" }, "description": "Session profile names to crawl as (for crawl-roles) and the default identities of the api-authz matrix." },
+                        "name": { "type": "string", "description": "A label for the run (default the template name, else custom)." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "intrusive": { "type": "boolean", "description": "Let the active step use the intrusive rules, and the api-undocumented/api-authz steps include unsafe methods/operations (opt in; off by default)." },
+                        "cache": { "type": "boolean", "description": "Let the mine step run cache-key analysis (off by default)." },
+                        "report_format": { "type": "string", "enum": ["md", "html", "json", "sarif"], "description": "Format of the final report (default md)." },
+                        "no_report": { "type": "boolean", "description": "Do not add a final report step (explicit steps only)." },
+                        "dry_run": { "type": "boolean", "description": "List the steps and the estimate; start nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &[],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
+            name: "playbooks_list",
+            title: "List the built-in playbooks",
+            description: "List the built-in playbooks: names you can give to playbook_start (with seeds) that expand to a ready-made step list. Each entry has its id, title, description, the step labels in order and the modules it needs. Read only.",
+            input_schema: obj(json!({}), &[]),
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+        },
+        Tool {
             name: "oauth_redirect_start",
             title: "Scan an OAuth redirect_uri",
             description: "OAuth redirect_uri validation scan (kind oauth_redirect, Auth workbench): take a captured authorization request and send a set of redirect_uri bypass candidates (a different host, suffix/prefix confusion, a subdomain, userinfo@, a backslash, an encoded slash, a scheme downgrade, an extra path, a loopback) to the authorization endpoint through the scope-checked connector, then judge from the server's response whether each was honoured (the server redirected the code/token to a non-registered host — an account-takeover primitive), reflected or rejected. Give authorize_url (the full captured request, endpoint + query including the registered redirect_uri) and attacker_host (a marker you control; it is never contacted). Each probe is a flow with component auth; accepted candidates become findings (findings_list source=auth, check auth/redirect-uri/<name>, CWE-601). Under policy ask a person approves it once; your budget must cover the probe count (at most max_requests). Use dry_run first. The redirect is never followed, so nothing is sent to the attacker host.",
@@ -588,6 +627,8 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "sequencer_capture" => sequencer_capture(ctx, a).await,
         "discover_start" => discover_start(ctx, a).await,
         "mine_start" => mine_start(ctx, a).await,
+        "playbook_start" => playbook_start(ctx, a).await,
+        "playbooks_list" => playbooks_list(ctx).await,
         "oauth_redirect_start" => oauth_redirect_start(ctx, a).await,
         "api_undocumented_start" => api_undocumented_start(ctx, a).await,
         "api_authz_start" => api_authz_start(ctx, a).await,
@@ -1468,6 +1509,91 @@ async fn mine_start(ctx: &Ctx, a: &Args<'_>) -> R {
         ));
     }
     Ok(v)
+}
+
+async fn playbook_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let intrusive = a.flag("intrusive")?;
+    let cache = a.flag("cache")?;
+    let report_format = a.str("report_format")?.unwrap_or_else(|| "md".into());
+    let no_report = a.flag("no_report")?;
+    let template = a.str("template")?;
+    let step_names = a.strs("steps")?;
+    if template.is_none() && step_names.is_empty() {
+        return Err(ToolError::invalid(
+            "give a built-in template or at least one step (see playbooks_list)",
+        ));
+    }
+    // With a built-in template and no explicit steps, leave steps empty: the
+    // daemon expands the template (named by `name`).
+    let mut steps = Vec::new();
+    for s in &step_names {
+        let v = match s.as_str() {
+            "crawl" | "browser-crawl" => json!({ "step": "browser_crawl" }),
+            "crawl-roles" | "roles" => json!({ "step": "crawl_roles" }),
+            "js-maps" | "maps" => json!({ "step": "js_map_fetch" }),
+            "discover" | "discovery" => json!({ "step": "discover" }),
+            "mine" => json!({ "step": "mine", "cache": cache }),
+            "active" | "scan" => json!({ "step": "active_scan", "intrusive": intrusive }),
+            "infer" | "infer-api" => json!({ "step": "infer_api" }),
+            "api-rematch" | "api-coverage" | "rematch" => json!({ "step": "api_rematch" }),
+            "api-undocumented" | "undocumented" => {
+                json!({ "step": "api_undocumented", "include_unsafe": intrusive })
+            }
+            "api-authz" | "authz" => json!({ "step": "api_authz", "include_unsafe": intrusive }),
+            other => {
+                return Err(ToolError::invalid(format!(
+                    "unknown step {other:?}: use crawl, crawl-roles, js-maps, discover, mine, active, infer, api-rematch, api-undocumented or api-authz"
+                )));
+            }
+        };
+        steps.push(v);
+    }
+    if !steps.is_empty() && !no_report {
+        steps.push(json!({ "step": "report", "format": report_format }));
+    }
+    let name = a
+        .str("name")?
+        .or(template)
+        .unwrap_or_else(|| "custom".into());
+    let body = json!({
+        "name": name,
+        "seeds": a.strs("seeds")?,
+        "api": a.uint("api")?.unwrap_or(0),
+        "steps": steps,
+        "identities": a.strs("identities")?,
+        "session_profile": a.str("session_profile")?,
+        "dry_run": dry_run,
+    });
+    let r = ctx
+        .client()
+        .start_playbook(ctx.req(pb::PlaybookJsonRequest {
+            json: body.to_string(),
+        }))
+        .await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was started; call playbook_start again without dry_run to run it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); the summary lists each step and its child job; job_results id={id} has the step outcomes; job_cancel id={id} stops the current step"
+        ));
+    }
+    Ok(v)
+}
+
+async fn playbooks_list(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .list_playbooks(ctx.req(pb::ListPlaybooksRequest {}))
+        .await?;
+    Ok(json!({ "playbooks": super::json_or_text(&r.into_inner().json) }))
 }
 
 async fn oauth_redirect_start(ctx: &Ctx, a: &Args<'_>) -> R {

@@ -478,6 +478,14 @@ service OxyTalon {
   // informational finding (source "miner"). For agents one approval; the
   // budget counts the request cap. dry_run previews (id 0, "preview").
   rpc StartMine(StartMineRequest) returns (Job);
+  // Run a playbook: a chain of jobs (crawl, source-map fetch, discovery,
+  // Param Miner, active scan, report) that passes targets forward. The
+  // request is a JSON PlaybookReq. One approval covers the summed worst-case
+  // request cap of every step; dry_run previews (id 0, "preview").
+  rpc StartPlaybook(PlaybookJsonRequest) returns (Job);
+  // The built-in playbooks (names that expand to a ready-made step list).
+  // Read only; the reply is a JSON array of templates.
+  rpc ListPlaybooks(ListPlaybooksRequest) returns (OrganizerJsonReply);
   // The inputs Param Miner found (the attack-surface inventory).
   rpc ListMinerInputs(ListMinerInputsRequest) returns (ListMinerInputsReply);
   // Names learned from the engagement's traffic, most often seen first.
@@ -685,6 +693,10 @@ service OxyTalon {
   // Match stored flows to a model again ({"id": N, "limit": N}); derived
   // data like a passive rescan, audited `api.rematch`.
   rpc ApiRematch(ApiJsonRequest) returns (OrganizerJsonReply);
+  // Build an `inferred` API model from captured in-scope traffic (no
+  // description), then match the flows against it. Sends nothing.
+  // InferApiSpec {title, hosts, limit}.
+  rpc InferApi(ApiJsonRequest) returns (OrganizerJsonReply);
   // What one stored flow was matched to, per model: the operation, a
   // documented path with another method, or an undocumented route.
   // ApiFlowReq {flow}.
@@ -1342,6 +1354,8 @@ message ApiTarget {
   bool include_unsafe = 5;
 }
 message ApiJsonRequest { string json = 1; }
+message PlaybookJsonRequest { string json = 1; }
+message ListPlaybooksRequest {}
 message SubtreeTarget {
   string host = 1;
   // Path prefix; empty means the whole host.

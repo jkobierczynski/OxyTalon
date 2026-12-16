@@ -67,6 +67,21 @@ pub(crate) enum ApiCmd {
         #[arg(long, default_value_t = 0)]
         limit: u32,
     },
+    /// Build an `inferred` model from captured traffic (no description):
+    /// group in-scope request lines by server and inferred route, store the
+    /// model and match the flows against it. Sends nothing.
+    Infer {
+        /// A title for the model (default "Inferred from traffic").
+        #[arg(long)]
+        title: Option<String>,
+        /// Only build from flows to this host (repeatable; default every
+        /// host with in-scope traffic).
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        /// Walk at most this many recent flows (default 20000).
+        #[arg(long, default_value_t = 0)]
+        limit: u32,
+    },
     /// Which operation of each stored model a flow called (or the
     /// undocumented route it reached).
     Flow { flow: i64 },
@@ -308,6 +323,24 @@ pub(crate) async fn api(cmd: ApiCmd, c: &mut Client, out: &Output) -> Result<(),
             }
             let job = wait_job(c, job.id).await?;
             out.ok(&job, || job_text(&job));
+        }
+        ApiCmd::Infer {
+            title,
+            hosts,
+            limit,
+        } => {
+            let v = reply(
+                c.infer_api(req(
+                    json!({ "title": title, "hosts": hosts, "limit": limit }),
+                ))
+                .await,
+            )?;
+            out.ok(&v, || {
+                format!(
+                    "Inferred API {} ({} operation(s)) from {} flow(s); {} matched.",
+                    v["id"], v["operations"], v["from_flows"], v["matched"]
+                )
+            });
         }
         ApiCmd::Flow { flow } => {
             let v = reply(c.api_flow(req(json!({ "flow": flow }))).await)?;
