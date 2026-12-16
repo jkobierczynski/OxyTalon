@@ -257,7 +257,7 @@ impl Plan {
 }
 
 impl Engine {
-    fn load_authz_policy(&self, api_id: i64) -> Result<(Option<Policy>, bool), Error> {
+    pub(crate) fn load_authz_policy(&self, api_id: i64) -> Result<(Option<Policy>, bool), Error> {
         match self.store().setting(&policy_key(api_id))? {
             None | Some(Value::Null) => Ok((None, false)),
             Some(v) => {

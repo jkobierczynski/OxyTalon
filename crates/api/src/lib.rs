@@ -2956,6 +2956,29 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn start_graphql_scan(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::graphql_scan::GraphqlScanReq =
+            from_json(&req.into_inner().json, "GraphQL scan request")?;
+        let dry_run = r.dry_run;
+        let spec = r.into_spec().map_err(to_status)?;
+        if dry_run {
+            let job =
+                blocking(&self.engine, move |e| e.preview_graphql_scan(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::GraphqlScanStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn get_api_authz_policy(
         &self,
         req: Request<pb::ApiJsonRequest>,

@@ -35,6 +35,7 @@ pub mod ext_rules;
 pub mod ext_views;
 pub mod extensions;
 pub mod flow_search;
+pub mod graphql_scan;
 pub mod highlight;
 mod hooks;
 pub mod import;

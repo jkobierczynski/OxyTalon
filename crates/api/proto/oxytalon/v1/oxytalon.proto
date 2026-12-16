@@ -693,6 +693,12 @@ service OxyTalon {
   // `api_undocumented` job). JSON: oxytalon_core::api_undocumented::ApiUndocumentedReq;
   // `dry_run` previews (id 0, state `preview`).
   rpc StartApiUndocumented(ApiJsonRequest) returns (Job);
+  // Bounded GraphQL checks on an endpoint (the `graphql_scan` job): the
+  // schema from a stored model, introspection or recovery; depth, alias,
+  // duplication and directive limits, introspection over GET, error
+  // details; opt-in, the mutation authorization probe. JSON:
+  // oxytalon_core::graphql_scan::GraphqlScanReq; `dry_run` previews.
+  rpc StartGraphqlScan(ApiJsonRequest) returns (Job);
 
   // Authorization matrix (D1): the expected policy of an API and each
   // operation's expected cell per identity. JSON: GetApiAuthzPolicyReq {api}.

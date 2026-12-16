@@ -641,3 +641,139 @@ fn recovery_respects_its_budget_and_stops_on_non_graphql_answers() {
     assert_eq!(r.step(), Step::Done);
     assert!(r.report().stopped.unwrap().contains("GraphQL"));
 }
+
+#[test]
+fn limit_check_documents_are_valid_and_bounded() {
+    use super::checks::*;
+    let s = schema();
+    let d = depth_document(&s).expect("User and Post recurse");
+    assert!(
+        d.query.starts_with("query OxyDepth($v0: ID!)"),
+        "{}",
+        d.query
+    );
+    assert_eq!(d.query.matches('{').count(), DEPTH + 1, "{}", d.query);
+    assert_eq!(d.variables["v0"], json!("1"));
+    let calls = document_calls(&d.query, None).unwrap();
+    assert_eq!(calls[0].field, "user");
+    // A schema with no recursion has no depth document.
+    let flat = parse_sdl("type Query { a: String b: Thing } type Thing { x: Int }").unwrap();
+    assert!(depth_document(&flat).is_none());
+
+    let a = alias_document(Some(&s));
+    assert!(a.query.contains("a0: now") && a.query.contains(&format!("a{}: now", ALIASES - 1)));
+    assert_eq!(a.query.matches(": now").count(), ALIASES);
+    document_calls(&a.query, None).unwrap();
+    let a = alias_document(None);
+    assert!(a.query.contains("a0: __typename"));
+
+    let d = duplication_document();
+    assert_eq!(d.query.matches("__typename").count(), DUPLICATES);
+    let d = directive_document();
+    assert_eq!(d.query.matches(PROBE_DIRECTIVE).count(), DIRECTIVES);
+    document_calls(&d.query, None).unwrap();
+}
+
+#[test]
+fn limit_answers_are_judged() {
+    use super::checks::*;
+    let ok = json!({"data": {"a0": "x"}});
+    assert_eq!(judge(Check::Aliases, 200, Some(&ok)), Verdict::NoLimit);
+    let limited =
+        json!({"errors": [{"message": "Query has depth of 12, which exceeds max depth of 5"}]});
+    assert_eq!(judge(Check::Depth, 400, Some(&limited)), Verdict::Limited);
+    assert_eq!(
+        judge(Check::Duplication, 413, Some(&json!({"errors": []}))),
+        Verdict::Limited
+    );
+    assert_eq!(judge(Check::Aliases, 200, None), Verdict::Inconclusive);
+    assert_eq!(
+        judge(
+            Check::Aliases,
+            200,
+            Some(&json!({"errors": [{"message": "Syntax Error"}]}))
+        ),
+        Verdict::Inconclusive
+    );
+    // Depth: data with resolver errors still passed validation.
+    let resolver = json!({"data": {"user": null}, "errors": [{"message": "boom"}]});
+    assert_eq!(judge(Check::Depth, 200, Some(&resolver)), Verdict::NoLimit);
+    // Directives: one error per unknown directive is no limit.
+    let many: Vec<Value> = (0..DIRECTIVES)
+        .map(|_| json!({"message": "Unknown directive \"@oxyProbeDirective\"."}))
+        .collect();
+    assert_eq!(
+        judge(Check::Directives, 400, Some(&json!({ "errors": many }))),
+        Verdict::NoLimit
+    );
+    let few = json!({"errors": [{"message": "Unknown directive \"@oxyProbeDirective\"."}]});
+    assert_eq!(
+        judge(Check::Directives, 400, Some(&few)),
+        Verdict::Inconclusive
+    );
+    assert!(introspected(
+        &json!({"data": {"__schema": {"queryType": {"name": "Query"}}}})
+    ));
+    assert!(!introspected(
+        &json!({"errors": [{"message": "GET not allowed"}]})
+    ));
+}
+
+#[test]
+fn error_details_are_found_and_plain_errors_are_not() {
+    use super::checks::leaked;
+    let apollo = json!({"errors": [{"message": "Syntax Error", "extensions": {"code": "GRAPHQL_PARSE_FAILED", "exception": {"stacktrace": ["GraphQLError: Syntax Error", "    at syntaxError (/app/node_modules/graphql/error/syntaxError.js:15:10)"]}}}]});
+    assert!(leaked(&apollo).unwrap().contains("stacktrace"));
+    let python = json!({"errors": [{"message": "Traceback (most recent call last):\n  File \"/srv/app/schema.py\", line 12"}]});
+    assert!(leaked(&python).is_some());
+    let java = json!({"errors": [{"message": "java.lang.NullPointerException: x\n\tat com.acme.Resolver.get(Resolver.java:42)"}]});
+    assert!(leaked(&java).is_some());
+    let plain = json!({"errors": [{"message": "Syntax Error: Expected Name, found <EOF>.", "locations": [{"line": 1, "column": 20}], "extensions": {"code": "GRAPHQL_PARSE_FAILED"}}]});
+    assert_eq!(leaked(&plain), None);
+}
+
+#[test]
+fn mutation_probes_pass_a_nonexistent_id_and_answers_are_read() {
+    use super::checks::*;
+    let s = schema();
+    let p = mutation_probes(&s, 10);
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].key, "mutation deleteUser");
+    assert_eq!(p[0].id_args, ["id"]);
+    assert_eq!(p[0].doc.variables["id"], json!(NONEXISTENT_ID));
+    assert_eq!(
+        p[0].doc.query,
+        "mutation OxyAuthz($id: ID!) { deleteUser(id: $id) }"
+    );
+    document_calls(&p[0].doc.query, None).unwrap();
+    assert!(mutation_probes(&s, 0).is_empty());
+
+    let e = |m: &str| json!({"data": {"deleteUser": null}, "errors": [{"message": m}]});
+    assert_eq!(
+        outcome(200, Some(&e("Not authorized")), "deleteUser"),
+        Outcome::Denied
+    );
+    assert_eq!(
+        outcome(200, Some(&e("User 999999999 not found")), "deleteUser"),
+        Outcome::NotFound
+    );
+    assert_eq!(outcome(403, None, "deleteUser"), Outcome::Denied);
+    assert_eq!(
+        outcome(
+            200,
+            Some(&json!({"data": {"deleteUser": true}})),
+            "deleteUser"
+        ),
+        Outcome::Succeeded
+    );
+    assert_eq!(outcome(200, Some(&e("boom")), "deleteUser"), Outcome::Other);
+    let coded = json!({"errors": [{"message": "nope", "extensions": {"code": "FORBIDDEN"}}]});
+    assert_eq!(outcome(200, Some(&coded), "deleteUser"), Outcome::Denied);
+}
+
+#[test]
+fn a_schema_round_trips_through_introspection() {
+    let s = schema();
+    let back = from_introspection(&super::checks::to_introspection(&s)).unwrap();
+    assert_eq!(back, s);
+}
