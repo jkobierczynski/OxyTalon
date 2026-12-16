@@ -715,6 +715,12 @@ service OxyTalon {
   // gRPC: the stored grpc models, or one model's services, methods and
   // message types, or an example message (GrpcSchemasReq {api, message}).
   rpc GrpcSchemas(ApiJsonRequest) returns (OrganizerJsonReply);
+  // gRPC: fetch a server's schemas with server reflection (the
+  // `grpc_reflect` job; v1, else v1alpha) and store them as a grpc model.
+  // JSON: oxytalon_core::grpc_reflect::GrpcReflectReq {url, title, host,
+  // store, max_requests, rate, timeout_ms, max_duration_ms,
+  // session_profile, dry_run}; `dry_run` previews (id 0, state `preview`).
+  rpc StartGrpcReflect(ApiJsonRequest) returns (Job);
   // Probe a stored API's server for endpoints it does not document (the
   // `api_undocumented` job). JSON: oxytalon_core::api_undocumented::ApiUndocumentedReq;
   // `dry_run` previews (id 0, state `preview`).

@@ -838,3 +838,260 @@ fn schemas_become_an_api_model() {
         Some(true)
     );
 }
+
+mod reflection {
+    use prost::Message as _;
+    use prost_types::FileDescriptorProto;
+
+    use crate::reflection::{
+        ErrorResponse, FileDescriptorResponse, ListServiceResponse, Options, Query, Reflect, Reply,
+        ServerReflectionRequest, ServerReflectionResponse, ServiceResponse, Step, V1, V1ALPHA,
+        request, response,
+    };
+
+    /// The files of the test schema (standard ones left out, as most
+    /// servers send only their own).
+    fn files() -> Vec<FileDescriptorProto> {
+        let set = super::schemas().descriptor_set();
+        prost_types::FileDescriptorSet::decode(set.as_slice())
+            .unwrap()
+            .file
+            .into_iter()
+            .filter(|f| !f.name().starts_with("google/"))
+            .collect()
+    }
+
+    /// A reflection server: `paths` it serves, its files, and whether it
+    /// sends a file's imports along with it.
+    struct Fake {
+        paths: Vec<&'static str>,
+        files: Vec<FileDescriptorProto>,
+        with_imports: bool,
+        asked: Vec<(String, Query)>,
+    }
+
+    impl Fake {
+        fn answer(&mut self, path: &str, message: &[u8]) -> Reply {
+            let req = ServerReflectionRequest::decode(message).expect("a request");
+            use request::MessageRequest as M;
+            let q = match req.message_request.clone().expect("a question") {
+                M::ListServices(_) => Query::ListServices,
+                M::FileContainingSymbol(s) => Query::FileContainingSymbol(s),
+                M::FileByFilename(f) => Query::FileByFilename(f),
+                other => panic!("unexpected {other:?}"),
+            };
+            self.asked.push((path.to_string(), q.clone()));
+            if !self.paths.contains(&path) {
+                return Reply::Failed("UNIMPLEMENTED (12)".into());
+            }
+            use response::MessageResponse as R;
+            let resp = match q {
+                Query::ListServices => R::ListServicesResponse(ListServiceResponse {
+                    service: ["acme.shop.v1.Orders", "grpc.reflection.v1.ServerReflection"]
+                        .iter()
+                        .map(|n| ServiceResponse {
+                            name: n.to_string(),
+                        })
+                        .collect(),
+                }),
+                Query::FileContainingSymbol(s) => {
+                    let pkg = s.rsplit_once('.').map(|(p, _)| p).unwrap_or("");
+                    match self.files.iter().find(|f| f.package() == pkg) {
+                        Some(f) => {
+                            let mut out = vec![f.encode_to_vec()];
+                            if self.with_imports {
+                                for d in &f.dependency {
+                                    if let Some(i) = self.files.iter().find(|x| x.name() == d) {
+                                        out.push(i.encode_to_vec());
+                                    }
+                                }
+                            }
+                            R::FileDescriptorResponse(FileDescriptorResponse {
+                                file_descriptor_proto: out,
+                            })
+                        }
+                        None => R::ErrorResponse(ErrorResponse {
+                            error_code: 5,
+                            error_message: "symbol not found".into(),
+                        }),
+                    }
+                }
+                Query::FileByFilename(n) => match self.files.iter().find(|f| f.name() == n) {
+                    Some(f) => R::FileDescriptorResponse(FileDescriptorResponse {
+                        file_descriptor_proto: vec![f.encode_to_vec()],
+                    }),
+                    None => R::ErrorResponse(ErrorResponse {
+                        error_code: 5,
+                        error_message: "file not found".into(),
+                    }),
+                },
+            };
+            Reply::Messages(vec![
+                ServerReflectionResponse {
+                    valid_host: String::new(),
+                    original_request: Some(req),
+                    message_response: Some(resp),
+                }
+                .encode_to_vec(),
+            ])
+        }
+    }
+
+    fn drive(fake: &mut Fake, opts: Options) -> crate::reflection::Reflected {
+        let mut r = Reflect::new(opts);
+        while let Step::Send(p) = r.step() {
+            let reply = fake.answer(p.path, &p.message);
+            r.record(p.id, &reply);
+        }
+        r.report()
+    }
+
+    #[test]
+    fn a_server_is_asked_for_its_services_and_every_import() {
+        let mut fake = Fake {
+            paths: vec![V1],
+            files: files(),
+            with_imports: false,
+            asked: Vec::new(),
+        };
+        let got = drive(&mut fake, Options::default());
+        assert_eq!(got.version, Some("v1"));
+        assert_eq!(
+            got.services,
+            ["acme.shop.v1.Orders", "grpc.reflection.v1.ServerReflection"]
+        );
+        // list, the service's file, then its import by name; the
+        // reflection service itself is not asked about.
+        assert_eq!(
+            fake.asked
+                .iter()
+                .map(|(_, q)| q.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                Query::ListServices,
+                Query::FileContainingSymbol("acme.shop.v1.Orders".into()),
+                Query::FileByFilename("acme/common.proto".into()),
+            ]
+        );
+        assert_eq!(got.requests, 3);
+        assert!(got.stopped.is_none() && got.missing.is_empty(), "{got:?}");
+        assert_eq!(
+            got.file_names(),
+            ["acme/shop/v1/shop.proto", "acme/common.proto"]
+        );
+        let schemas = got.schemas().unwrap();
+        assert!(schemas.method("/acme.shop.v1.Orders/GetOrder").is_some());
+    }
+
+    #[test]
+    fn imports_sent_along_are_not_asked_again() {
+        let mut fake = Fake {
+            paths: vec![V1],
+            files: files(),
+            with_imports: true,
+            asked: Vec::new(),
+        };
+        let got = drive(&mut fake, Options::default());
+        assert_eq!(got.requests, 2);
+        assert_eq!(got.files.len(), 2);
+        assert!(got.schemas().is_ok());
+    }
+
+    #[test]
+    fn an_older_server_is_asked_on_v1alpha() {
+        let mut fake = Fake {
+            paths: vec![V1ALPHA],
+            files: files(),
+            with_imports: true,
+            asked: Vec::new(),
+        };
+        let got = drive(&mut fake, Options::default());
+        assert_eq!(got.version, Some("v1alpha"));
+        assert_eq!(fake.asked[0].0, V1);
+        assert!(fake.asked[1..].iter().all(|(p, _)| p == V1ALPHA));
+        assert!(got.schemas().is_ok());
+    }
+
+    #[test]
+    fn no_reflection_stops_after_both_versions() {
+        let mut fake = Fake {
+            paths: vec![],
+            files: files(),
+            with_imports: true,
+            asked: Vec::new(),
+        };
+        let got = drive(&mut fake, Options::default());
+        assert_eq!(got.requests, 2);
+        assert_eq!(got.version, None);
+        assert_eq!(
+            got.stopped.as_deref(),
+            Some("the server does not offer reflection")
+        );
+        assert!(got.schemas().is_err());
+    }
+
+    #[test]
+    fn a_missing_import_is_named_and_the_budget_holds() {
+        let mut only_shop = files();
+        only_shop.retain(|f| f.name() != "acme/common.proto");
+        let mut fake = Fake {
+            paths: vec![V1],
+            files: only_shop,
+            with_imports: false,
+            asked: Vec::new(),
+        };
+        let got = drive(&mut fake, Options::default());
+        assert_eq!(got.missing, ["acme/common.proto"]);
+        assert!(
+            got.schemas()
+                .unwrap_err()
+                .message
+                .contains("acme/common.proto")
+        );
+
+        let mut fake = Fake {
+            paths: vec![V1],
+            files: files(),
+            with_imports: false,
+            asked: Vec::new(),
+        };
+        let got = drive(
+            &mut fake,
+            Options {
+                max_requests: 2,
+                ..Default::default()
+            },
+        );
+        assert_eq!(got.requests, 2);
+        assert!(got.stopped.unwrap().contains("budget"));
+    }
+
+    #[test]
+    fn answers_are_read_from_status_content_type_and_frames() {
+        let ok = vec![("content-type".to_string(), "application/grpc".to_string())];
+        let fine = vec![("grpc-status".to_string(), "0".to_string())];
+        let body = crate::frame::frame(0, b"abc");
+        assert_eq!(
+            Reply::read(200, &ok, &body, &fine),
+            Reply::Messages(vec![b"abc".to_vec()])
+        );
+        let gz = crate::frame::compress(b"abc", "gzip").unwrap();
+        let mut zipped = ok.clone();
+        zipped.push(("grpc-encoding".into(), "gzip".into()));
+        assert_eq!(
+            Reply::read(200, &zipped, &crate::frame::frame(1, &gz), &fine),
+            Reply::Messages(vec![b"abc".to_vec()])
+        );
+        let mut only = ok.clone();
+        only.push(("grpc-status".into(), "12".into()));
+        only.push(("grpc-message".into(), "unknown%20service".into()));
+        assert_eq!(
+            Reply::read(200, &only, b"", &[]),
+            Reply::Failed("UNIMPLEMENTED (12): unknown service".into())
+        );
+        let html = vec![("content-type".to_string(), "text/html".to_string())];
+        assert!(
+            matches!(Reply::read(404, &html, b"<p>", &[]), Reply::Failed(m) if m.contains("HTTP 404"))
+        );
+    }
+}
