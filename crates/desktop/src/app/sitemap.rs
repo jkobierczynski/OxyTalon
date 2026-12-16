@@ -43,6 +43,9 @@ pub struct SiteMapUi {
     more: HashSet<NodeKey>,
     expanded: HashSet<NodeKey>,
     selected: Option<NodeKey>,
+    /// The selected node's own flow query (without the site map filter),
+    /// so a new filter can narrow its flow list again.
+    selected_query: Option<String>,
     error: Option<ApiError>,
     window_limited: bool,
     stale: bool,
@@ -257,6 +260,15 @@ impl App {
         s.error = None;
         s.loaded = false;
         self.sitemap_reload();
+        // The flow pane follows the filter: the selected node's flows
+        // within it, or every flow it keeps when no node is selected.
+        let q = self.sitemap.selected_query.clone().unwrap_or_default();
+        self.filter_input = if q.is_empty() {
+            self.sitemap.applied.clone()
+        } else {
+            self.node_query(&q)
+        };
+        self.apply_filter();
     }
 
     pub(super) fn sitemap_reset(&mut self) {
@@ -552,6 +564,7 @@ impl App {
             self.sitemap_request(Some(k.0.clone()), String::new(), None);
         }
         self.sitemap.selected = Some(k.clone());
+        self.sitemap.selected_query = Some(format!("host:\"{}\"", k.0));
         self.filter_input = format!("host:\"{}\"", k.0);
         self.apply_filter();
         if !self.sitemap.loaded {
@@ -561,6 +574,7 @@ impl App {
 
     fn sitemap_select(&mut self, n: &pb::SiteNode) {
         self.sitemap.selected = Some(key(n));
+        self.sitemap.selected_query = Some(n.query.clone());
         self.filter_input = self.node_query(&n.query);
         self.apply_filter();
     }
