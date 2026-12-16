@@ -1400,6 +1400,7 @@ mod tests {
                     head: format!("GET {target} HTTP/1.1\r\nHost: lab\r\n\r\n").into_bytes(),
                     body: Vec::new(),
                     body_truncated: false,
+                    trailers: Vec::new(),
                 },
                 response: None,
                 status: None,

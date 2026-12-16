@@ -656,6 +656,7 @@ mod tests {
                     .into_bytes(),
                 body: Vec::new(),
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: None,
             status: None,

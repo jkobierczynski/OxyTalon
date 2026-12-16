@@ -25,8 +25,8 @@ fn flow(target: &str, head_extra: &str, body: Vec<u8>) -> NewFlow {
             head: format!("GET {target} HTTP/1.1\r\nHost: app.acme.test\r\nCookie: sid=abc\r\n\r\n")
                 .into_bytes(),
             body: Vec::new(),
-            body_truncated: false,
-        },
+            body_truncated: false, trailers: Vec::new(),
+},
         response: Some(CapturedMessage {
             head: format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{head_extra}Content-Length: {}\r\n\r\n",
@@ -34,8 +34,8 @@ fn flow(target: &str, head_extra: &str, body: Vec<u8>) -> NewFlow {
             )
             .into_bytes(),
             body,
-            body_truncated: false,
-        }),
+            body_truncated: false, trailers: Vec::new(),
+}),
         status: Some(200),
         started_ms: oxytalon_store::now_ms(),
         ttfb_ms: Some(1),

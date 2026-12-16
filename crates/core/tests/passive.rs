@@ -31,11 +31,13 @@ fn flow(host: &str, target: &str, resp_head: &str, body: &[u8]) -> NewFlow {
                 .into_bytes(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: Some(CapturedMessage {
             head: resp_head.replace('\n', "\r\n").into_bytes(),
             body: body.to_vec(),
             body_truncated: false,
+            trailers: Vec::new(),
         }),
         status: Some(200),
         started_ms: oxytalon_store::now_ms(),

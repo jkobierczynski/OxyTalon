@@ -3719,12 +3719,14 @@ mod tests {
                 head: b"POST /upload?x=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
                 body: body.to_vec(),
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: Some(CapturedMessage {
                 head: format!("HTTP/1.1 {status} X\r\nContent-Type: text/plain\r\n\r\n")
                     .into_bytes(),
                 body: b"server says hi".to_vec(),
                 body_truncated: false,
+                trailers: Vec::new(),
             }),
             status: Some(status),
             started_ms: 1,

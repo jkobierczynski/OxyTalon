@@ -547,6 +547,7 @@ fn message_to_pb(m: MessageDetail) -> pb::FlowMessage {
         body_capture_truncated: m.body_capture_truncated,
         decoded_body: m.decoded_body.map(part_to_pb),
         decoding: m.decoding.map(decoding_to_pb),
+        trailers: m.trailers,
     }
 }
 

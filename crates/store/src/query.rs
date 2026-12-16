@@ -27,6 +27,7 @@
 //! | `host`, `scheme`, `content_type` | text, case-insensitive | `:` `=` `!=` `~` `!~` `~~` `!~~` |
 //! | `method`, `path`, `target`, `origin`, `ip`, `error` | text | `:` `=` `!=` `~` `!~` `~~` `!~~` |
 //! | `req.head`, `resp.head`, `req.body`, `resp.body` | bytes | `~` `!~` `~~` `!~~` |
+//! | `req.trailers`, `resp.trailers` | text, case-insensitive: HTTP/2 trailer lines | `:` `=` `!=` `~` `!~` `~~` `!~~` |
 //!
 //! `:` is equality where `*` matches any run of characters; `=` is exact
 //! equality. `~` is "contains", case-insensitive for ASCII letters. `~~` is a
@@ -207,6 +208,16 @@ const FIELDS: &[Field] = &[
         name: "resp.body",
         column: "resp_body",
         kind: Kind::Body(Side::Response),
+    },
+    Field {
+        name: "req.trailers",
+        column: "CAST(req_trailers AS TEXT)",
+        kind: Kind::Text(true),
+    },
+    Field {
+        name: "resp.trailers",
+        column: "CAST(resp_trailers AS TEXT)",
+        kind: Kind::Text(true),
     },
     Field {
         name: "error",
@@ -1300,6 +1311,12 @@ impl<'a> View<'a> {
             "ip" => self.ip.as_deref(),
             "content_type" => self.content_type.as_deref(),
             "error" => self.f.error.as_deref(),
+            "req.trailers" => trailers_text(&self.f.request.trailers),
+            "resp.trailers" => self
+                .f
+                .response
+                .as_ref()
+                .and_then(|r| trailers_text(&r.trailers)),
             // A flow not stored yet: only the proxy's is known.
             "component" => (self.f.origin == oxytalon_model::Origin::Proxy).then_some("proxy"),
             _ => None,
@@ -1329,6 +1346,15 @@ impl<'a> View<'a> {
             Bytes::Body(s) => contains_ci(self.body(s), &needle),
             Bytes::TextBody(s) => self.indexed(s) && contains_ci(self.body(s), &needle),
         }
+    }
+}
+
+/// Trailers as the column holds them: `NULL` (here `None`) when there are none.
+fn trailers_text(t: &[u8]) -> Option<&str> {
+    if t.is_empty() {
+        None
+    } else {
+        std::str::from_utf8(t).ok()
     }
 }
 

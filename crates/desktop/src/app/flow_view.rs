@@ -383,6 +383,21 @@ fn detail_pane(
                 .strong(),
         );
     }
+    if !m.trailers.is_empty() {
+        let text = String::from_utf8_lossy(&m.trailers);
+        let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+        egui::CollapsingHeader::new(format!("Trailers ({})", lines.len()))
+            .id_salt(("trailers", response))
+            .show(ui, |ui| {
+                for l in &lines {
+                    ui.label(RichText::new(*l).monospace());
+                }
+            })
+            .header_response
+            .on_hover_text(
+                "HTTP/2 trailers: headers sent after the body (gRPC puts its status here)",
+            );
+    }
     if pane.mode == DetailMode::Pretty
         && let Some(d) = &m.decoding
     {

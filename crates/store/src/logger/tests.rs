@@ -21,11 +21,13 @@ fn flow(origin: Origin, target: &str, status: Option<u16>, started_ms: i64) -> N
             head: format!("GET {target} HTTP/1.1\r\nHost: lab.test\r\n\r\n").into_bytes(),
             body: vec![],
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: status.map(|s| CapturedMessage {
             head: format!("HTTP/1.1 {s} X\r\n\r\n").into_bytes(),
             body: b"ok".to_vec(),
             body_truncated: false,
+            trailers: Vec::new(),
         }),
         status,
         started_ms,

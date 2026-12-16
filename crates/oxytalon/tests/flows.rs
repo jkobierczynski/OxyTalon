@@ -46,6 +46,7 @@ fn message(head: &str, body: &[u8]) -> CapturedMessage {
         head: head.as_bytes().to_vec(),
         body: body.to_vec(),
         body_truncated: false,
+        trailers: Vec::new(),
     }
 }
 
@@ -556,4 +557,73 @@ fn decoded_views_end_to_end() {
     let (code, v) = one(&["flows", "reindex"]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["remaining"], 0, "{v}");
+}
+
+/// HTTP/2 trailers (gRPC's status lives there) are shown and queryable.
+#[tokio::test]
+async fn http2_trailers_end_to_end() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let mut f = flow(
+        "grpc.acme.test",
+        "/pkg.Svc/Call",
+        b"",
+        Some((200, "application/grpc", b"\0")),
+    );
+    f.http_version = HttpVersion::Http2;
+    f.response.as_mut().unwrap().trailers =
+        b"grpc-status: 16\r\ngrpc-message: unauthenticated\r\n\r\n".to_vec();
+    engine.record_flow(f).unwrap();
+    engine
+        .record_flow(flow(
+            "grpc.acme.test",
+            "/other",
+            b"",
+            Some((200, "text/plain", b"x")),
+        ))
+        .unwrap();
+    let server = tokio::spawn(oxytalon_api::serve_engine(engine.clone()));
+    for _ in 0..100 {
+        if oxytalon_api::connect(&p).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let pp = p.clone();
+    blocking(move || {
+        let p = pp.as_path();
+        let (code, v) = oxy(p, &["flows", "show", "1"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(
+            v["data"]["response"]["trailers"],
+            "grpc-status: 16\r\ngrpc-message: unauthenticated\r\n\r\n"
+        );
+        let (_, v) = oxy(p, &["flows", "show", "2"]);
+        assert_eq!(v["data"]["response"]["trailers"], "", "{v}");
+        let (code, v) = oxy(p, &["flows", "query", "resp.trailers~\"grpc-status: 16\""]);
+        assert_eq!(code, 0, "{v}");
+        let ids: Vec<i64> = v["data"]["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, [1]);
+        let (code, _) = oxy(p, &["stop"]);
+        assert_eq!(code, 0);
+    })
+    .await;
+    server.await.unwrap().unwrap();
 }

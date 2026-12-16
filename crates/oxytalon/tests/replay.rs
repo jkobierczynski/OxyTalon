@@ -124,6 +124,7 @@ async fn replay_end_to_end() {
                 head: captured.to_vec(),
                 body: vec![],
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: None,
             status: None,

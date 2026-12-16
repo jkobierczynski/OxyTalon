@@ -56,11 +56,13 @@ fn flow(target: &str, body: &str) -> NewFlow {
             head: format!("GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").into_bytes(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: Some(CapturedMessage {
             head: b"HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n".to_vec(),
             body: body.as_bytes().to_vec(),
             body_truncated: false,
+            trailers: Vec::new(),
         }),
         status: Some(200),
         started_ms: std::time::SystemTime::now()

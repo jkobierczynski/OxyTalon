@@ -231,6 +231,8 @@ struct Capture {
     body: Vec<u8>,
     limit: usize,
     truncated: bool,
+    /// The trailing header block, rendered (empty: none).
+    trailers: Vec<u8>,
 }
 
 impl Capture {
@@ -239,6 +241,7 @@ impl Capture {
             body: Vec::new(),
             limit,
             truncated: false,
+            trailers: Vec::new(),
         }
     }
     fn push(&mut self, data: &[u8]) {
@@ -253,6 +256,7 @@ impl Capture {
             head,
             body: self.body,
             body_truncated: self.truncated,
+            trailers: self.trailers,
         }
     }
 }
@@ -275,6 +279,7 @@ impl Connection {
                 head: render_request(&parts.method, &parts.uri, &parts.headers),
                 body: Vec::new(),
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: None,
             status: None,
@@ -375,6 +380,7 @@ impl Connection {
                             head: original.head,
                             body: original.body.unwrap_or_default(),
                             body_truncated: false,
+                            trailers: Vec::new(),
                         };
                         refuse_tagged(respond, 403, "dropped", &reason);
                         return Err(reason);
@@ -398,6 +404,7 @@ impl Connection {
                             head: original.head,
                             body: original.body.unwrap_or_default(),
                             body_truncated: false,
+                            trailers: Vec::new(),
                         });
                     }
                 }
@@ -720,6 +727,7 @@ impl Connection {
                             head: before.head,
                             body: before.body.unwrap_or_default(),
                             body_truncated: false,
+                            trailers: Vec::new(),
                         });
                     }
                 }
@@ -742,6 +750,7 @@ impl Connection {
         let (req_res, resp_res) = tokio::join!(request_side, response_side);
         f.request.body = req_cap.body;
         f.request.body_truncated = req_cap.truncated;
+        f.request.trailers = req_cap.trailers;
         f.ttfb_ms = ttfb;
         f.hooks.append(&mut hooks);
         f.original_response = original;
@@ -1043,6 +1052,7 @@ impl Connection {
                     head: rmsg.head,
                     body,
                     body_truncated: false,
+                    trailers: Vec::new(),
                 });
                 f.original_response = Some(received);
             }
@@ -1295,7 +1305,10 @@ async fn pump(
         }
     }
     let end = match src.trailers().await {
-        Ok(Some(t)) => dst.send_trailers(t),
+        Ok(Some(t)) => {
+            cap.trailers = render_trailers(&t);
+            dst.send_trailers(t)
+        }
         Ok(None) => dst.send_data(Bytes::new(), true),
         Err(e) => {
             dst.send_reset(reason_of(&e));
@@ -1396,6 +1409,11 @@ fn render_response(status: StatusCode, headers: &HeaderMap) -> Vec<u8> {
             .map(|(n, v)| (n.as_str().as_bytes(), v.as_bytes())),
     );
     render_h2_head(pairs)
+}
+
+/// A trailer block as captured: `name: value` lines and a blank line.
+fn render_trailers(t: &HeaderMap) -> Vec<u8> {
+    render_h2_head(t.iter().map(|(n, v)| (n.as_str().as_bytes(), v.as_bytes())))
 }
 
 /// A body to forward: bytes a hook stage already read (their flow-control

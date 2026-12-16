@@ -10,6 +10,7 @@ pub fn captured(head: &[u8], body: Vec<u8>, body_truncated: bool) -> CapturedMes
         head: head.to_vec(),
         body,
         body_truncated,
+        trailers: Vec::new(),
     }
 }
 

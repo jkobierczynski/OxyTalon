@@ -4491,6 +4491,10 @@ fn human_flow(f: &pb::Flow) -> String {
         if m.body_capture_truncated {
             out += "\n[body was cut at the capture limit]\n";
         }
+        if !m.trailers.is_empty() {
+            out += "\n--- trailers ---\n";
+            out += &String::from_utf8_lossy(&m.trailers);
+        }
         out
     };
     for h in &f.hooks {

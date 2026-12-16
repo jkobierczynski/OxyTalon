@@ -97,6 +97,27 @@ async fn h2_answer(req: Request<h2::RecvStream>, mut respond: h2::server::SendRe
         n += d.len();
         let _ = body.flow_control().release_capacity(d.len());
     }
+    if path == "/grpc" {
+        // A gRPC-shaped exchange: the status comes in trailers, after the
+        // body, and the request's own trailer is echoed in them.
+        let got = body.trailers().await.ok().flatten().unwrap_or_default();
+        let resp = Response::builder()
+            .status(200)
+            .header("content-type", "application/grpc")
+            .body(())
+            .unwrap();
+        let mut s = respond.send_response(resp, false).unwrap();
+        s.send_data(Bytes::from_static(b"\0\0\0\0\x02\x08\x01"), false)
+            .unwrap();
+        let mut t = http::HeaderMap::new();
+        t.insert("grpc-status", "0".parse().unwrap());
+        t.insert("grpc-message", "ok".parse().unwrap());
+        if let Some(v) = got.get("x-request-trailer") {
+            t.insert("x-echo", v.clone());
+        }
+        s.send_trailers(t).unwrap();
+        return;
+    }
     let text = format!(
         "{} {path} body={n} authority={}",
         parts.method,
@@ -620,4 +641,63 @@ async fn h2_target_unreachable_is_502() {
     assert_eq!(status, 502);
     let flows = flows_of(&h, 1).await;
     assert!(flows[0].error.is_some());
+}
+
+#[tokio::test]
+async fn http2_trailers_are_captured_both_ways() {
+    let origin = h2_origin().await;
+    let port = origin.port();
+    let h = start(&allow_local(port), 100_000).await;
+    let send = h2_client(&h, port).await;
+
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("https://localhost:{port}/grpc"))
+        .header("content-type", "application/grpc")
+        .header("te", "trailers")
+        .body(())
+        .unwrap();
+    let mut send = send.ready().await.unwrap();
+    let (resp, mut stream) = send.send_request(req, false).unwrap();
+    stream
+        .send_data(Bytes::from_static(b"\0\0\0\0\x01\x2a"), false)
+        .unwrap();
+    let mut t = http::HeaderMap::new();
+    t.insert("x-request-trailer", "abc".parse().unwrap());
+    stream.send_trailers(t).unwrap();
+    let (parts, mut body) = resp.await.unwrap().into_parts();
+    assert_eq!(parts.status, 200);
+    while let Some(d) = body.data().await {
+        let d = d.unwrap();
+        let _ = body.flow_control().release_capacity(d.len());
+    }
+    let got = body
+        .trailers()
+        .await
+        .unwrap()
+        .expect("trailers reach the client");
+    assert_eq!(got["grpc-status"], "0");
+    assert_eq!(
+        got["x-echo"], "abc",
+        "the request's trailer reached the origin"
+    );
+
+    let flows = flows_of(&h, 1).await;
+    let f = by_target(&flows, "/grpc");
+    assert_eq!(f.request.body, b"\0\0\0\0\x01\x2a");
+    assert_eq!(f.request.trailers, b"x-request-trailer: abc\r\n\r\n");
+    let resp = f.response.as_ref().unwrap();
+    assert_eq!(resp.body, b"\0\0\0\0\x02\x08\x01");
+    assert_eq!(
+        String::from_utf8_lossy(&resp.trailers),
+        "grpc-status: 0\r\ngrpc-message: ok\r\nx-echo: abc\r\n\r\n"
+    );
+
+    // An ordinary response has none.
+    let s = h2_client(&h, port).await;
+    fetch(&s, get(&format!("https://localhost:{port}/plain")), None).await;
+    let flows = flows_of(&h, 2).await;
+    let f = by_target(&flows, "/plain");
+    assert!(f.request.trailers.is_empty());
+    assert!(f.response.as_ref().unwrap().trailers.is_empty());
 }

@@ -319,7 +319,10 @@ async fn http2_over_tls() {
             .body(())
             .unwrap();
         let mut s = respond.send_response(resp, false).unwrap();
-        s.send_data(Bytes::from_static(b"created"), true).unwrap();
+        s.send_data(Bytes::from_static(b"created"), false).unwrap();
+        let mut t = http::HeaderMap::new();
+        t.insert("grpc-status", "0".parse().unwrap());
+        s.send_trailers(t).unwrap();
     });
     let t = Target {
         scheme: Scheme::Https,
@@ -360,6 +363,10 @@ async fn http2_over_tls() {
     let resp = f.response.unwrap();
     assert_eq!(resp.head, b":status: 201\r\nx-origin: h2\r\n\r\n");
     assert_eq!(resp.body, b"created");
+    assert_eq!(
+        resp.trailers, b"grpc-status: 0\r\n\r\n",
+        "trailers are captured"
+    );
     assert_eq!(f.tls.unwrap().alpn.as_deref(), Some("h2"));
 
     // An HTTP/1.1-style head is refused for an HTTP/2 target before anything is sent.

@@ -28,8 +28,8 @@ fn flow(origin: Origin, host: &str, target: &str, extra: &str, body: &str) -> Ne
             )
             .into_bytes(),
             body: Vec::new(),
-            body_truncated: false,
-        },
+            body_truncated: false, trailers: Vec::new(),
+},
         response: Some(CapturedMessage {
             head: format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Request-Trace: 1\r\nContent-Length: {}\r\n\r\n",
@@ -37,8 +37,8 @@ fn flow(origin: Origin, host: &str, target: &str, extra: &str, body: &str) -> Ne
             )
             .into_bytes(),
             body: body.as_bytes().to_vec(),
-            body_truncated: false,
-        }),
+            body_truncated: false, trailers: Vec::new(),
+}),
         status: Some(200),
         started_ms: oxytalon_store::now_ms(),
         ttfb_ms: Some(1),

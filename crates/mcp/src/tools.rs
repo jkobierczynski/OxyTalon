@@ -240,7 +240,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "flow_get",
             "Read one flow",
-            "One flow's metadata and its raw request and response (heads and bodies, exactly as captured), each cut at max_bytes. Cut parts say truncated, which bytes are shown and how to read on (call again with offset). Bodies are as on the wire (chunked framing, gzip, br left in place); with decoded=true each message also has decoded_body (chunked framing and content codings undone, sliced by the same offset and max_bytes) and decoding (what was undone or left in place, and why).",
+            "One flow's metadata and its raw request and response (heads and bodies, exactly as captured), each cut at max_bytes. Cut parts say truncated, which bytes are shown and how to read on (call again with offset). Bodies are as on the wire (chunked framing, gzip, br left in place); with decoded=true each message also has decoded_body (chunked framing and content codings undone, sliced by the same offset and max_bytes) and decoding (what was undone or left in place, and why). HTTP/2 trailers (gRPC's grpc-status and grpc-message) are in trailers when the message had any.",
             obj(
                 json!({
                     "id": { "type": "integer" },
@@ -1006,6 +1006,9 @@ fn message(m: &pb::FlowMessage, more: impl Fn(u64) -> String) -> Value {
     }
     if let Some(d) = &m.decoding {
         v["decoding"] = decoding_json(d);
+    }
+    if !m.trailers.is_empty() {
+        v["trailers"] = json!(clip(&String::from_utf8_lossy(&m.trailers), MAX_FIELD));
     }
     v
 }

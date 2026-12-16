@@ -1230,6 +1230,7 @@ fn probe_flow(target: &Target, actor: &Origin, probe: &SmuggleProbe, run: &Probe
             head: head.clone(),
             body: body.clone(),
             body_truncated: *truncated,
+            trailers: Vec::new(),
         });
     NewFlow {
         origin: actor.clone(),
@@ -1244,6 +1245,7 @@ fn probe_flow(target: &Target, actor: &Origin, probe: &SmuggleProbe, run: &Probe
             head: req_head,
             body: req_body,
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response,
         status: run.status,

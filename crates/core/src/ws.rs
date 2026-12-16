@@ -267,6 +267,7 @@ impl Engine {
                     head: m.head().to_vec(),
                     body: m.body().to_vec(),
                     body_truncated: false,
+                    trailers: Vec::new(),
                 });
             }
         }

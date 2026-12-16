@@ -13,6 +13,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
         )
         .field_attribute(
+            ".oxytalon.v1.FlowMessage.trailers",
+            "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
+        )
+        .field_attribute(
             ".oxytalon.v1.WsStep.payload",
             "#[serde(serialize_with = \"crate::convert::serialize_bytes\")]",
         )

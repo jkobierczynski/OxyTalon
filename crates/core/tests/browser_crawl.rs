@@ -450,11 +450,13 @@ async fn a_session_profile_logs_the_crawl_in() {
                 head: head.into_bytes(),
                 body: Vec::new(),
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: Some(CapturedMessage {
                 head: b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec(),
                 body: Vec::new(),
                 body_truncated: false,
+                trailers: Vec::new(),
             }),
             status: Some(200),
             started_ms: oxytalon_store::now_ms(),

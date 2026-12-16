@@ -256,11 +256,13 @@ mod tests {
                 head: b"GET / HTTP/1.1\r\nHost: x\r\n\r\n".to_vec(),
                 body: vec![],
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: Some(CapturedMessage {
                 head: b"HTTP/1.1 200 OK\r\n\r\n".to_vec(),
                 body: b"ok".to_vec(),
                 body_truncated: false,
+                trailers: Vec::new(),
             }),
             status: Some(200),
             started_ms: 1,

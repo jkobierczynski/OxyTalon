@@ -436,6 +436,7 @@ async fn parameter_names_learned_from_traffic_are_tried() {
                 head: format!("GET /home HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").into_bytes(),
                 body: Vec::new(),
                 body_truncated: false,
+                trailers: Vec::new(),
             },
             response: Some(CapturedMessage {
                 head: format!(
@@ -445,6 +446,7 @@ async fn parameter_names_learned_from_traffic_are_tried() {
                 .into_bytes(),
                 body: body.as_bytes().to_vec(),
                 body_truncated: false,
+                trailers: Vec::new(),
             }),
             status: Some(200),
             started_ms: oxytalon_store::now_ms(),

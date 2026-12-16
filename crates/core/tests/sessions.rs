@@ -742,11 +742,13 @@ async fn tracked_browser_cookies_fill_the_jar() {
             head: req.to_vec(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: Some(CapturedMessage {
             head: resp.to_vec(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         }),
         status: Some(200),
         started_ms: 1,

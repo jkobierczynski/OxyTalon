@@ -61,7 +61,8 @@ impl HttpVersion {
 ///
 /// For HTTP/2, `head` is an HTTP/1.1-style rendering of the header block with
 /// pseudo-headers first (`:method: GET`), one per line, CRLF line endings,
-/// ending in a blank line; `body` is the concatenated DATA frame payloads.
+/// ending in a blank line; `body` is the concatenated DATA frame payloads;
+/// `trailers` is the trailing header block, if any, rendered the same way.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapturedMessage {
     #[serde(with = "serde_bytes_as_string")]
@@ -71,6 +72,16 @@ pub struct CapturedMessage {
     /// The body was cut at the capture limit; `body` holds the first part only.
     #[serde(default)]
     pub body_truncated: bool,
+    /// HTTP/2 trailers (a header block after the body), rendered like `head`:
+    /// `name: value` lines with CRLF endings and a blank line at the end.
+    /// Empty when the message had none. HTTP/1.x trailers stay in `body`,
+    /// inside the chunked framing.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "serde_bytes_as_string"
+    )]
+    pub trailers: Vec<u8>,
 }
 
 /// TLS details of the connection to the target.
@@ -237,6 +248,7 @@ mod tests {
             head: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
             body: vec![0xff, 0],
             body_truncated: false,
+            trailers: Vec::new(),
         };
         let json = serde_json::to_value(&m).unwrap();
         assert_eq!(json["head"], "GET / HTTP/1.1\r\n\r\n");

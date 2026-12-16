@@ -49,12 +49,14 @@ fn flow(method: &str, target: &str) -> NewFlow {
             head: format!("{method} {target} HTTP/1.1\r\nHost: {HOST}\r\n\r\n").into_bytes(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: Some(CapturedMessage {
             head: b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n"
                 .to_vec(),
             body: b"{}".to_vec(),
             body_truncated: false,
+            trailers: Vec::new(),
         }),
         status: Some(200),
         started_ms: oxytalon_store::now_ms(),

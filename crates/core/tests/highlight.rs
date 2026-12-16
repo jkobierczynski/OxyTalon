@@ -29,6 +29,7 @@ fn flow(host: &str, target: &str, body: &str) -> NewFlow {
             head: format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n").into_bytes(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: Some(CapturedMessage {
             head: format!(
@@ -38,6 +39,7 @@ fn flow(host: &str, target: &str, body: &str) -> NewFlow {
             .into_bytes(),
             body: body.as_bytes().to_vec(),
             body_truncated: false,
+            trailers: Vec::new(),
         }),
         status: Some(200),
         started_ms: oxytalon_store::now_ms(),

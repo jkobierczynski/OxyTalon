@@ -239,11 +239,13 @@ fn stored(e: &Engine, path: &str, body: &str, ms: i64) -> i64 {
             head: req.into_bytes(),
             body: Vec::new(),
             body_truncated: false,
+            trailers: Vec::new(),
         },
         response: Some(CapturedMessage {
             head: head.as_bytes().to_vec(),
             body: body.as_bytes().to_vec(),
             body_truncated: false,
+            trailers: Vec::new(),
         }),
         status: Some(200),
         started_ms: 1,

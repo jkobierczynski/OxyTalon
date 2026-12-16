@@ -49,8 +49,8 @@ fn flow(method: &str, target: &str, extra: &str, status: u16, body: &str) -> New
         request: CapturedMessage {
             head: format!("{method} {target} HTTP/1.1\r\nHost: {HOST}\r\n{extra}\r\n").into_bytes(),
             body: Vec::new(),
-            body_truncated: false,
-        },
+            body_truncated: false, trailers: Vec::new(),
+},
         response: Some(CapturedMessage {
             head: format!(
                 "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
@@ -58,8 +58,8 @@ fn flow(method: &str, target: &str, extra: &str, status: u16, body: &str) -> New
             )
             .into_bytes(),
             body: body.as_bytes().to_vec(),
-            body_truncated: false,
-        }),
+            body_truncated: false, trailers: Vec::new(),
+}),
         status: Some(status),
         started_ms: oxytalon_store::now_ms(),
         ttfb_ms: Some(1),
