@@ -21,6 +21,7 @@ mod access;
 mod active;
 mod agent;
 mod api;
+mod api_authz;
 mod appearance;
 mod auth;
 mod collaborator;
@@ -991,7 +992,10 @@ impl App {
             K::ApprovalRequested(_) | K::ApprovalDecided(_) | K::AgentPolicyChanged(_) => {}
             // See `findings_event`.
             K::FindingRaised(_) | K::FindingChanged(_) | K::CheckChanged(_) => {}
-            K::JobUpdated(u) => self.fuzzer_event(&u),
+            K::JobUpdated(u) => {
+                self.fuzzer_event(&u);
+                self.api_authz_event(&u);
+            }
             // See `collab_event`.
             K::OastInteraction(_) => {}
         }

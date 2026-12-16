@@ -2658,6 +2658,54 @@ fn api_workbench_through_the_client_layer() {
     let err = reply(&mut h, "unknown model error").unwrap_err();
     assert!(err.contains("ApiCoverage"), "{err}");
 
+    // D2: the Authorization tab's calls. No policy yet; save one with an
+    // identity and a mark, and the expected cell follows; a preview plans
+    // the cells and sends nothing; clearing makes it unsaved again.
+    h.backend
+        .api_json(ApiKind::AuthzPolicy, serde_json::json!({ "api": api }));
+    let (kind, v) = reply(&mut h, "authz policy").unwrap();
+    assert_eq!(kind, ApiKind::AuthzPolicy);
+    assert_eq!(v["saved"], false, "{v}");
+    assert_eq!(v["operations"].as_array().map(Vec::len), Some(2), "{v}");
+    h.backend.api_json(
+        ApiKind::AuthzPolicySet,
+        serde_json::json!({ "api": api, "policy": {
+            "identities": [{"name": "unauthenticated"}],
+            "marks": [{"operation": "GET /pets", "identity": "unauthenticated", "allow": false}]
+        }}),
+    );
+    let (kind, v) = reply(&mut h, "authz policy set").unwrap();
+    assert_eq!(kind, ApiKind::AuthzPolicySet);
+    assert_eq!(v["saved"], true, "{v}");
+    let cell = v["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["key"] == "GET /pets")
+        .map(|o| o["expected"]["unauthenticated"].clone())
+        .unwrap();
+    assert_eq!(cell["expect"], "deny", "{v}");
+    assert_eq!(cell["source"], "mark", "{v}");
+    h.backend.api_json(
+        ApiKind::AuthzStart,
+        serde_json::json!({ "api": api, "dry_run": true }),
+    );
+    let (kind, v) = reply(&mut h, "authz preview").unwrap();
+    assert_eq!(kind, ApiKind::AuthzStart);
+    assert_eq!(v["state"], "preview", "{v}");
+    assert_eq!(v["id"], 0, "{v}");
+    assert_eq!(v["kind"], "api_authz", "{v}");
+    h.backend
+        .api_json(ApiKind::AuthzMatrix, serde_json::json!({ "job": 999 }));
+    let err = reply(&mut h, "unknown job error").unwrap_err();
+    assert!(err.contains("ApiAuthzMatrix"), "{err}");
+    h.backend.api_json(
+        ApiKind::AuthzPolicySet,
+        serde_json::json!({ "api": api, "policy": null }),
+    );
+    let (_, v) = reply(&mut h, "authz policy clear").unwrap();
+    assert_eq!(v["saved"], false, "{v}");
+
     // Delete it.
     h.backend
         .api_json(ApiKind::Delete, serde_json::json!({ "id": api }));
