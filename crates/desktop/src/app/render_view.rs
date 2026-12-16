@@ -42,6 +42,8 @@ pub(super) struct RenderEnv<'a> {
     pub scripts: &'a mut bool,
     /// Load resources through the project's proxy.
     pub resources: &'a mut bool,
+    /// Offer the gRPC tab (the `api` module is on).
+    pub grpc: bool,
 }
 
 impl RenderEnv<'_> {
@@ -53,6 +55,7 @@ impl RenderEnv<'_> {
             daemon_is_local: self.daemon_is_local,
             scripts: self.scripts,
             resources: self.resources,
+            grpc: self.grpc,
         }
     }
 }

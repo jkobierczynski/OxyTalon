@@ -1,9 +1,9 @@
 //! A flow's request and response as History, the Site map and the Fuzzer
-//! show them: one view at a time per side (Pretty, Raw, Hex, and Render for
-//! responses), laid out in columns, rows or tabs, with the Inspector beside
-//! them. Read-only; edits happen in Replay. Right-click either side for the
-//! selection's (or the message's) menu; what is selected shows, decoded, in
-//! the Inspector's Selection section.
+//! show them: one view at a time per side (Pretty, Raw, Hex, gRPC for gRPC
+//! bodies, and Render for responses), laid out in columns, rows or tabs,
+//! with the Inspector beside them. Read-only; edits happen in Replay.
+//! Right-click either side for the selection's (or the message's) menu;
+//! what is selected shows, decoded, in the Inspector's Selection section.
 
 use std::ops::Range;
 
@@ -26,6 +26,8 @@ pub(super) enum DetailMode {
     Raw,
     Hex,
     Render,
+    /// gRPC and gRPC-Web bodies decoded (`grpc_view.rs`).
+    Grpc,
 }
 
 impl DetailMode {
@@ -49,6 +51,7 @@ impl DetailMode {
             DetailMode::Raw => "Raw",
             DetailMode::Hex => "Hex",
             DetailMode::Render => "Render",
+            DetailMode::Grpc => "gRPC",
         }
     }
 
@@ -61,6 +64,9 @@ impl DetailMode {
             DetailMode::Hex => "The bytes as they were sent or received, in hex",
             DetailMode::Render => {
                 "The page as a browser draws it (offline and without scripts unless switched on), or as text"
+            }
+            DetailMode::Grpc => {
+                "The gRPC messages decoded: JSON with a stored schema, numbered fields without one, and the call's status"
             }
         }
     }
@@ -76,6 +82,7 @@ pub(super) struct DetailPane {
     pub view: ByteEditor,
     key: Option<PaneKey>,
     render: RenderView,
+    grpc: super::grpc_view::GrpcPanel,
 }
 
 impl DetailPane {
@@ -89,6 +96,7 @@ impl DetailPane {
             view,
             key: None,
             render: RenderView::default(),
+            grpc: Default::default(),
         }
     }
 }
@@ -366,6 +374,14 @@ fn detail_pane(
     nav: &mut Option<u64>,
     env: &mut RenderEnv<'_>,
 ) {
+    // The gRPC tab: for gRPC bodies, while the API module is on.
+    let grpc = env.grpc
+        && side(f, response, false)
+            .and_then(|m| m.head)
+            .is_some_and(|h| super::grpc_view::is_grpc(&h.data));
+    if !grpc && pane.mode == DetailMode::Grpc {
+        pane.mode = DetailMode::Pretty;
+    }
     ui.horizontal_wrapped(|ui| {
         if let Some(t) = title {
             ui.strong(t);
@@ -374,6 +390,10 @@ fn detail_pane(
         for m in DetailMode::for_side(response) {
             ui.selectable_value(&mut pane.mode, *m, m.label())
                 .on_hover_text(m.hover());
+        }
+        if grpc {
+            ui.selectable_value(&mut pane.mode, DetailMode::Grpc, DetailMode::Grpc.label())
+                .on_hover_text(DetailMode::Grpc.hover());
         }
         ui.separator();
         ui.selectable_value(&mut pane.original, false, "Sent");
@@ -437,7 +457,7 @@ fn detail_pane(
             AMBER
         }));
     }
-    if truncated && pane.mode != DetailMode::Render {
+    if truncated && !matches!(pane.mode, DetailMode::Render | DetailMode::Grpc) {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!(
@@ -469,6 +489,12 @@ fn detail_pane(
             let decoded = decoded_message(m);
             pane.render
                 .show(ui, f, &decoded, pane.original, offset, env.reborrow());
+        }
+        DetailMode::Grpc => {
+            if pane.original {
+                ui.label(RichText::new("decoded as sent (the stored flow)").weak());
+            }
+            pane.grpc.show(ui, env.backend, f.id, response);
         }
         _ => {
             pane.view.show(ui);

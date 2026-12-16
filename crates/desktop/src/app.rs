@@ -23,6 +23,7 @@ mod agent;
 mod api;
 mod api_authz;
 mod api_graphql;
+mod api_grpc;
 mod appearance;
 mod auth;
 mod collaborator;
@@ -37,6 +38,7 @@ mod extensions;
 mod findings;
 mod flow_view;
 pub mod fuzzer;
+mod grpc_view;
 mod highlighter;
 mod history;
 mod imports;
@@ -505,6 +507,9 @@ pub struct App {
     held_selected: Option<u64>,
     held_item: Option<pb::InterceptedItem>,
     held_editor: ByteEditor,
+    /// Edit as JSON for a held gRPC message, and the item it was opened on.
+    held_grpc: grpc_view::GrpcEdit,
+    held_grpc_for: Option<u64>,
     held_update_cl: bool,
     /// The held message is shown (and edited) with its body decoded.
     held_decoded: bool,
@@ -523,6 +528,9 @@ pub struct App {
     replay_selected: Option<i64>,
     replay: Option<pb::GetReplaySessionReply>,
     replay_editor: ByteEditor,
+    /// Edit as JSON for a gRPC request, and the session it was opened on.
+    replay_grpc: grpc_view::GrpcEdit,
+    replay_grpc_for: Option<i64>,
     /// Request versions (Repeater-style tabs) for the selected session,
     /// client-side only.
     replay_versions: Vec<ReplayVersion>,
@@ -656,6 +664,8 @@ impl App {
             held_selected: None,
             held_item: None,
             held_editor: ByteEditor::new("held", false).with_decoder_button(),
+            held_grpc: Default::default(),
+            held_grpc_for: None,
             held_update_cl: true,
             held_decoded: false,
             proxy_pane: ProxyPane::Intercept,
@@ -672,6 +682,8 @@ impl App {
                 .with_pane(crate::theme::MessagePane::Request)
                 .with_decoder_button()
                 .with_tags_button(),
+            replay_grpc: Default::default(),
+            replay_grpc_for: None,
             replay_versions: Vec::new(),
             replay_version: 0,
             replay_marked: Default::default(),
@@ -3408,6 +3420,7 @@ impl App {
                     .is_some_and(|e| e.local_project().is_some()),
                 scripts: &mut self.config.render_scripts,
                 resources: &mut self.config.render_resources,
+                grpc: self.modules.shows("api"),
             },
         );
         if shown.settings_changed {
@@ -3685,6 +3698,40 @@ impl App {
                 ui.label(RichText::new("edited: plain Forward discards the edits").color(AMBER));
             }
         });
+        if self.held_grpc_for != self.held_selected {
+            self.held_grpc = Default::default();
+            self.held_grpc_for = self.held_selected;
+        }
+        let grpc_call = self
+            .held_item
+            .as_ref()
+            .filter(|i| !i.websocket && self.modules.shows("api"))
+            .map(|i| {
+                let path =
+                    path_and_query(&i.target).map(|p| p.split('?').next().unwrap_or(p).to_string());
+                (i.direction == "request", path)
+            });
+        if let Some((request, path)) = grpc_call {
+            ui.horizontal(|ui| {
+                self.held_grpc.button(
+                    ui,
+                    &self.backend,
+                    self.held_editor.bytes(),
+                    request,
+                    path.as_deref(),
+                );
+            });
+            if let Some(new) = self.held_grpc.show(
+                ui,
+                &self.backend,
+                self.held_editor.bytes(),
+                request,
+                path.as_deref(),
+            ) {
+                let n = self.held_editor.bytes().len();
+                self.held_editor.replace(0..n, &new);
+            }
+        }
         if self
             .held_item
             .as_ref()
@@ -4671,6 +4718,23 @@ impl App {
                 self.replay_snapshot();
             }
         });
+        if self.replay_grpc_for != self.replay_selected {
+            self.replay_grpc = Default::default();
+            self.replay_grpc_for = self.replay_selected;
+        }
+        if self.modules.shows("api") {
+            ui.horizontal(|ui| {
+                self.replay_grpc
+                    .button(ui, &self.backend, self.replay_editor.bytes(), true, None);
+            });
+            if let Some(new) =
+                self.replay_grpc
+                    .show(ui, &self.backend, self.replay_editor.bytes(), true, None)
+            {
+                let n = self.replay_editor.bytes().len();
+                self.replay_editor.replace(0..n, &new);
+            }
+        }
         self.replay_editor.show(ui);
     }
 

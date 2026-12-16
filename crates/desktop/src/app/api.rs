@@ -6,7 +6,9 @@
 //! model's hosts that match no operation, by route and source.
 //! **Authorization** is the authz matrix editor (`api_authz.rs`). **Schema**
 //! shows the model itself: operations and named schemas; models with a
-//! GraphQL schema get a **GraphQL** tab (`api_graphql.rs`). The daemon does
+//! GraphQL schema get a **GraphQL** tab (`api_graphql.rs`), gRPC models a
+//! **gRPC** tab, and the top bar has the gRPC reflection form
+//! (`api_grpc.rs`). The daemon does
 //! the matching; this view only asks and shows.
 
 use eframe::egui::{self, RichText};
@@ -28,6 +30,8 @@ pub(crate) enum Tab {
     Schema,
     /// The GraphQL schema tree (models with a GraphQL schema only).
     Graphql,
+    /// Services, methods and message types (gRPC models only).
+    Grpc,
 }
 
 /// One stored model, as `ListApis` returns it.
@@ -79,6 +83,10 @@ pub struct ApiUi {
     pub(super) authz: super::api_authz::AuthzUi,
     /// The GraphQL tab and the GraphQL scan dialog.
     pub(super) gql: super::api_graphql::GraphqlUi,
+    /// The gRPC tab and the reflection form.
+    pub(super) grpc: super::api_grpc::GrpcUi,
+    /// The reflection job last handed to the Fuzzer's job list.
+    pub(super) grpc_started: Option<i64>,
 }
 
 fn opt(s: &str) -> Option<&str> {
@@ -327,11 +335,22 @@ impl App {
                     String::new(),
                 ));
             }
+            if ui
+                .button("gRPC reflection…")
+                .on_hover_text(
+                    "Fetch a gRPC server's schemas by server reflection and store them as a model",
+                )
+                .clicked()
+            {
+                self.apiwb.grpc.reflect_open = !self.apiwb.grpc.reflect_open;
+            }
             ui.label(RichText::new(format!("{} stored model(s)", self.apiwb.apis.len())).weak());
         });
+        self.grpc_reflect_form(ui);
         ui.label(
             RichText::new(
-                "Models come from OpenAPI and Swagger imports (Imports view). Traffic to their \
+                "Models come from imports (Imports view: OpenAPI, Swagger, GraphQL, .proto files) \
+                 and from GraphQL scans and gRPC reflection. Traffic to their \
                  hosts is matched to operations as it is captured; Rematch counts traffic from \
                  before the import.",
             )
@@ -360,7 +379,8 @@ impl App {
             return;
         };
         let graphql = self.apiwb.entry(id).is_some_and(|a| a.kind == "graphql");
-        if !graphql && self.apiwb.tab == Tab::Graphql {
+        let grpc = self.apiwb.entry(id).is_some_and(|a| a.kind == "grpc");
+        if (!graphql && self.apiwb.tab == Tab::Graphql) || (!grpc && self.apiwb.tab == Tab::Grpc) {
             self.set_api_tab(Tab::Operations);
         }
         ui.horizontal(|ui| {
@@ -372,6 +392,9 @@ impl App {
             ];
             if graphql {
                 tabs.push((Tab::Graphql, "GraphQL"));
+            }
+            if grpc {
+                tabs.push((Tab::Grpc, "gRPC"));
             }
             for (t, name) in tabs {
                 if ui.selectable_label(self.apiwb.tab == t, name).clicked() {
@@ -414,6 +437,7 @@ impl App {
                 Tab::Authorization => self.api_authz_tab(ui, id),
                 Tab::Schema => self.api_schema_tab(ui),
                 Tab::Graphql => self.api_graphql_tab(ui, id),
+                Tab::Grpc => self.api_grpc_tab(ui, id),
             });
     }
 
@@ -448,6 +472,7 @@ impl App {
                 .backend
                 .api_json(ApiKind::Get, json!({ "id": id, "model": true })),
             Tab::Graphql => self.reload_graphql(id),
+            Tab::Grpc => self.reload_grpc(id),
         }
     }
 
