@@ -386,6 +386,14 @@ impl App {
                 self.selected_flow.map(Source::Flow),
             ),
             (
+                self.fuzzer.flow_view.req.view.take_to_decoder(),
+                self.fuzzer.flow.as_ref().map(|f| Source::Flow(f.id)),
+            ),
+            (
+                self.fuzzer.flow_view.resp.view.take_to_decoder(),
+                self.fuzzer.flow.as_ref().map(|f| Source::Flow(f.id)),
+            ),
+            (
                 self.held_editor.take_to_decoder(),
                 self.held_selected.map(Source::Held),
             ),

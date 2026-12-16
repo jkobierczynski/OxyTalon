@@ -20,6 +20,7 @@ pub mod modules;
 pub mod nav;
 pub mod panes;
 pub mod scope;
+pub mod selection;
 pub mod state;
 pub mod syntax;
 pub mod tags;

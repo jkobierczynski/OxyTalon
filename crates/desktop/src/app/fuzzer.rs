@@ -523,9 +523,9 @@ pub struct FuzzerUi {
     /// Limits of the pages asked for, by generation and offset.
     asked: Vec<(ResultsRequest, u32)>,
     selected_row: Option<u64>,
-    flow: Option<pb::Flow>,
+    pub(super) flow: Option<pb::Flow>,
     /// The selected result's request and response.
-    flow_view: super::flow_view::FlowView,
+    pub(super) flow_view: super::flow_view::FlowView,
     /// The "Group by kind" panel is open.
     show_clusters: bool,
     cluster_similarity: f64,
@@ -2245,6 +2245,8 @@ impl App {
                 }
                 Some(fl) => {
                     let browser = self.render_browser();
+                    let actions = self.flow_message_actions();
+                    self.fuzzer.flow_view.set_actions(actions);
                     let shown = self.fuzzer.flow_view.show(
                         ui,
                         &fl,
@@ -2263,6 +2265,9 @@ impl App {
                     );
                     if shown.settings_changed {
                         self.save_config();
+                    }
+                    if let Some(a) = shown.action {
+                        self.flow_message_action(&fl, a);
                     }
                     if let Some(off) = shown.nav {
                         self.fuzzer.flow_view.offset = off;
