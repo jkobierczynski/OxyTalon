@@ -266,6 +266,15 @@ pub enum Action {
     /// budget counts its probe count; the approval shows the endpoint, the
     /// candidate set and the marker host.
     OAuthRedirectStart(Box<crate::oauth_redirect::OauthRedirectSpec>),
+    /// Probe a stored API's server for endpoints it does not document.
+    ApiUndocumentedStart(Box<crate::api_undocumented::ApiUndocumentedSpec>),
+    /// Run the authorization matrix of a stored API.
+    ApiAuthzStart(Box<crate::api_authz::ApiAuthzSpec>),
+    /// Set or clear the authorization policy of a stored API.
+    ApiAuthzPolicySet {
+        api: i64,
+        policy: Option<oxytalon_apimodel::authz::Policy>,
+    },
     /// Start an HTTP request-smuggling scan (the `smuggler` module). A
     /// Send-class action: its cost is the probe estimate, and the crafted
     /// requests only ever travel on the scanner's own connection.
@@ -381,6 +390,8 @@ impl Action {
             | Action::RaceStart(_)
             | Action::ActiveScanStart(_)
             | Action::OAuthRedirectStart(_)
+            | Action::ApiUndocumentedStart(_)
+            | Action::ApiAuthzStart(_)
             | Action::SmuggleScanStart(_)
             | Action::JsMapFetch(_)
             | Action::CrawlStart(_)
@@ -414,6 +425,9 @@ impl Action {
         Some(match self {
             Action::ActiveScanStart(_) => "scanner.active",
             Action::OAuthRedirectStart(_) => "auth",
+            Action::ApiUndocumentedStart(_) => crate::apis::MODULE,
+            Action::ApiAuthzStart(_) => crate::apis::MODULE,
+            Action::ApiAuthzPolicySet { .. } => crate::apis::MODULE,
             Action::SmuggleScanStart(_) => crate::smuggle::MODULE,
             Action::JsMapFetch(_) => crate::jsminer::MODULE,
             Action::CrawlStart(_) => "crawl",
@@ -452,6 +466,9 @@ impl Action {
             Action::RaceStart(_) => "race.start",
             Action::ActiveScanStart(_) => "active.start",
             Action::OAuthRedirectStart(_) => "oauth_redirect.start",
+            Action::ApiUndocumentedStart(_) => "api_undocumented.start",
+            Action::ApiAuthzStart(_) => "api_authz.start",
+            Action::ApiAuthzPolicySet { .. } => "api.authz.policy.set",
             Action::SmuggleScanStart(_) => "smuggle.start",
             Action::JsMapFetch(_) => "jsmap.fetch.start",
             Action::CrawlStart(_) => "crawl.start",
@@ -550,6 +567,7 @@ pub enum Outcome {
     Workflow(Box<oxytalon_store::StoredWorkflow>),
     WorkflowDeleted(Box<oxytalon_store::StoredWorkflow>),
     ApiDeleted(Box<oxytalon_store::ApiSummary>),
+    ApiAuthzPolicy(serde_json::Value),
     WorkflowRan(Box<crate::workflows::WorkflowRun>),
 }
 
@@ -1032,6 +1050,13 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::ApiUndocumentedStart(spec) => {
+                let planned = self.api_undocumented_planned(spec)?;
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
+            Action::ApiAuthzStart(spec) => self.api_authz_planned(spec)?,
             Action::SmuggleScanStart(spec) => self.smuggle_planned(spec)?,
             Action::CrawlStart(spec) => {
                 let planned = spec.max_pages.min(crate::crawl::MAX_PAGES) as u64;
@@ -1222,6 +1247,7 @@ impl Engine {
             Action::RaceStart(spec) => spec.session.as_ref(),
             Action::ActiveScanStart(spec) => spec.session.as_ref(),
             Action::OAuthRedirectStart(spec) => spec.session.as_ref(),
+            Action::ApiUndocumentedStart(spec) => spec.session.as_ref(),
             Action::JsMapFetch(spec) => spec.session.as_ref(),
             Action::CrawlStart(spec) => spec.session.as_ref(),
             Action::BrowserCrawlStart(spec) => spec.session.as_ref(),
@@ -1503,6 +1529,46 @@ impl Engine {
                     preview.config,
                 )
             }
+            Action::ApiUndocumentedStart(spec) => {
+                let preview = self.preview_api_undocumented(actor, spec)?;
+                target = Some(preview.target.clone());
+                (
+                    preview
+                        .message
+                        .unwrap_or_else(|| "probe for undocumented endpoints".into()),
+                    preview.config,
+                )
+            }
+            Action::ApiAuthzStart(spec) => {
+                let preview = self.preview_api_authz(actor, spec)?;
+                target = Some(preview.target.clone());
+                (
+                    preview
+                        .message
+                        .unwrap_or_else(|| "authorization matrix".into()),
+                    preview.config,
+                )
+            }
+            Action::ApiAuthzPolicySet { api, policy } => match policy {
+                Some(p) => (
+                    format!(
+                        "set the authorization policy of API {api}: {} identities, {} rules, {} marks",
+                        p.identities.len(),
+                        p.rules.len(),
+                        p.marks.len()
+                    ),
+                    serde_json::json!({
+                        "api": api,
+                        "identities": p.identities.len(),
+                        "rules": p.rules.len(),
+                        "marks": p.marks.len(),
+                    }),
+                ),
+                None => (
+                    format!("clear the authorization policy of API {api}"),
+                    serde_json::json!({ "api": api, "cleared": true }),
+                ),
+            },
             Action::OAuthRedirectStart(spec) => {
                 let preview = self.preview_oauth_redirect(actor, spec)?;
                 target = Some(preview.target.clone());
@@ -2420,6 +2486,19 @@ impl Engine {
             Action::OAuthRedirectStart(spec) => self
                 .start_oauth_redirect(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
+            Action::ApiUndocumentedStart(spec) => self
+                .start_api_undocumented(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::ApiAuthzStart(spec) => self
+                .start_api_authz(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::ApiAuthzPolicySet { api, policy } => {
+                blocking(Box::new(move |e| {
+                    e.set_api_authz_policy(&a, api, policy)
+                        .map(Outcome::ApiAuthzPolicy)
+                }))
+                .await
+            }
             Action::SmuggleScanStart(spec) => self
                 .start_smuggle(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),

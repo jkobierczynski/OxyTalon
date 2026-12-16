@@ -483,6 +483,18 @@ impl<'a> Cx<'a> {
             body,
             responses,
             security,
+            roles: op
+                .get("x-roles")
+                .and_then(Value::as_array)
+                .map(|r| {
+                    r.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .take(64)
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 

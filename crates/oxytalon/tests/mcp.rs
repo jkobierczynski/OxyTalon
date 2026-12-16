@@ -2818,6 +2818,31 @@ async fn an_agent_reads_stored_api_models_and_scans_one() {
         .await
         .unwrap();
     let api_id = report.api.unwrap().id;
+    // A finished matrix job so api_authz_matrix has something to read.
+    let job = engine
+        .start_api_authz(
+            &Origin::User("t".into()),
+            oxytalon_core::api_authz::ApiAuthzSpec {
+                api: api_id,
+                filter: oxytalon_core::apis::ApiFilter::default(),
+                identities: vec!["unauthenticated".into()],
+                include_unsafe: false,
+                rate: 1000.0,
+                max_requests: 0,
+                timeout_ms: 0,
+                max_duration_ms: 0,
+                similarity: 0.0,
+            },
+        )
+        .unwrap();
+    let authz_job = job.id;
+    for _ in 0..400 {
+        let state = engine.get_job(authz_job).unwrap().state;
+        if !matches!(state.as_str(), "queued" | "running" | "paused") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     serve(engine.clone(), &p).await;
     let d = dir.path().to_path_buf();
 
@@ -2859,6 +2884,44 @@ async fn an_agent_reads_stored_api_models_and_scans_one() {
         assert!(un["unmatched"].is_array(), "{un}");
         let flow = m.ok("api_flow", json!({ "flow": 1 }));
         assert!(flow["matches"].is_array(), "{flow}");
+        let dry = m.ok(
+            "api_undocumented_start",
+            json!({ "api": api_id, "kinds": ["action", "description"], "dry_run": true }),
+        );
+        assert_eq!(dry["job"]["state"], "preview", "{dry}");
+        assert_eq!(dry["job"]["kind"], "api_undocumented", "{dry}");
+        // Authorization matrix tools: listed, read answers, dry run.
+        let tools: Vec<String> = m.call("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect();
+        for name in [
+            "api_authz_policy",
+            "api_authz_matrix",
+            "api_authz_start",
+            "api_authz_policy_set",
+        ] {
+            assert!(tools.iter().any(|t| t == name), "missing {name}: {tools:?}");
+        }
+        let pol = m.ok("api_authz_policy", json!({ "api": api_id }));
+        assert_eq!(pol["saved"], false, "{pol}");
+        assert!(pol["operations"].is_array(), "{pol}");
+        let mat = m.ok("api_authz_matrix", json!({ "job": authz_job }));
+        assert_eq!(mat["kind"], "api_authz", "{mat}");
+        assert!(mat["rows"].is_array(), "{mat}");
+        let dry = m.ok(
+            "api_authz_start",
+            json!({ "api": api_id, "identities": ["unauthenticated"], "dry_run": true }),
+        );
+        assert_eq!(dry["job"]["state"], "preview", "{dry}");
+        assert_eq!(dry["job"]["kind"], "api_authz", "{dry}");
+        let bad = m.err(
+            "api_undocumented_start",
+            json!({ "api": api_id, "kinds": ["nope"], "dry_run": true }),
+        );
+        assert!(bad.to_string().contains("nope"), "{bad}");
         let missing = m.err("api_get", json!({ "id": 999 }));
         assert!(missing.to_string().contains("no API 999"), "{missing}");
     })

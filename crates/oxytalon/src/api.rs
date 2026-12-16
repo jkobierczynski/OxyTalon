@@ -1,9 +1,9 @@
 //! `oxytalon api`: the API models OpenAPI and Swagger imports stored
 //! (module `api`): list, show and remove; coverage from traffic, routes
 //! nothing documents, rematching stored flows and a CSV export of the
-//! coverage, and which operation a flow called. Scans take a model as their target with `--api ID` (`active
-//! scan`, `smuggle scan`, `mine start`, `templates run`). Nothing here
-//! sends.
+//! coverage, and which operation a flow called. Scans take a model as
+//! their target with `--api ID` (`active scan`, `smuggle scan`, `mine
+//! start`, `templates run`). Only `api undocumented` sends (a job).
 
 use clap::Subcommand;
 use oxytalon_api::{Client, pb};
@@ -70,12 +70,128 @@ pub(crate) enum ApiCmd {
     /// Which operation of each stored model a flow called (or the
     /// undocumented route it reached).
     Flow { flow: i64 },
+    /// Probe the model's server for endpoints it does not document: other
+    /// methods on documented paths, version siblings, nouns with common
+    /// actions, format suffixes and old description documents. Judged with
+    /// the host's not-found answers. Sends requests (a job).
+    Undocumented {
+        id: i64,
+        /// The server's base URL; default the model's first server.
+        #[arg(long)]
+        server: Option<String>,
+        /// Candidate kinds (repeat): method, version, action, suffix,
+        /// description. Default: all.
+        #[arg(long = "kind")]
+        kinds: Vec<String>,
+        /// Also POST, PUT, PATCH and DELETE on documented paths.
+        #[arg(long)]
+        include_unsafe: bool,
+        /// Requests per second (default 10).
+        #[arg(long)]
+        rate: Option<f64>,
+        /// Cap on requests (default 500; at most 5000).
+        #[arg(long)]
+        max_requests: Option<u64>,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        #[arg(long)]
+        max_duration_ms: Option<u64>,
+        /// Send with this session profile.
+        #[arg(long, visible_alias = "profile")]
+        session_profile: Option<String>,
+        /// Show the plan (candidates by kind, unsafe ones by name) and send
+        /// nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Start and return without waiting.
+        #[arg(long)]
+        no_wait: bool,
+    },
     /// Write the coverage as CSV, one row per operation (`-` for stdout).
     ExportCoverage {
         id: i64,
         #[arg(long, default_value = "-")]
         out: String,
     },
+    /// Authorization matrix (module `api`): expected policy, a run of the
+    /// matrix job and its results.
+    Authz {
+        #[command(subcommand)]
+        cmd: AuthzCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum AuthzCmd {
+    /// Show, set, mark, learn or clear an API's expected policy.
+    Policy {
+        #[command(subcommand)]
+        cmd: PolicyCmd,
+    },
+    /// Run the authorization matrix (a job; sends each cell's request under
+    /// its identity).
+    Run {
+        id: i64,
+        /// Identity to test (repeatable): a session profile or
+        /// `unauthenticated`. Default: the policy's identities.
+        #[arg(long)]
+        identity: Vec<String>,
+        /// Only these operations (key or operation id; repeatable).
+        #[arg(long)]
+        operation: Vec<String>,
+        /// Only operations with this tag (repeatable).
+        #[arg(long)]
+        tag: Vec<String>,
+        /// Only operations whose path template matches this glob.
+        #[arg(long)]
+        api_path: Option<String>,
+        /// Include unsafe methods (POST/PUT/PATCH/DELETE) with non-existent
+        /// ids.
+        #[arg(long)]
+        include_unsafe: bool,
+        /// Requests per second (default 10).
+        #[arg(long)]
+        rate: Option<f64>,
+        /// Cap on probes (default 500; at most 5000).
+        #[arg(long)]
+        max_requests: Option<u64>,
+        /// Plan and describe only; send nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Start and return without waiting.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Show a job's results as a matrix (a table in a terminal, JSON otherwise).
+    Matrix { job: i64 },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum PolicyCmd {
+    /// The API's expected policy, or that none is saved.
+    Show { id: i64 },
+    /// Set the policy from a JSON file (`-` reads stdin).
+    Set {
+        id: i64,
+        #[arg(long)]
+        file: String,
+    },
+    /// Mark one operation/identity cell allowed or denied.
+    Mark {
+        id: i64,
+        operation: String,
+        identity: String,
+        /// `allow` or `deny`.
+        decision: String,
+    },
+    /// Turn a finished matrix job's actual outcomes into marks.
+    Learn {
+        id: i64,
+        #[arg(long)]
+        job: i64,
+    },
+    /// Clear the policy (it becomes unsaved).
+    Clear { id: i64 },
 }
 
 pub(crate) async fn api(cmd: ApiCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
@@ -156,6 +272,43 @@ pub(crate) async fn api(cmd: ApiCmd, c: &mut Client, out: &Output) -> Result<(),
                 )
             });
         }
+        ApiCmd::Undocumented {
+            id,
+            server,
+            kinds,
+            include_unsafe,
+            rate,
+            max_requests,
+            timeout_ms,
+            max_duration_ms,
+            session_profile,
+            dry_run,
+            no_wait,
+        } => {
+            let r = json!({
+                "api": id,
+                "server": server.unwrap_or_default(),
+                "kinds": kinds,
+                "include_unsafe": include_unsafe,
+                "rate": rate.unwrap_or(0.0),
+                "max_requests": max_requests.unwrap_or(0),
+                "timeout_ms": timeout_ms.unwrap_or(0),
+                "max_duration_ms": max_duration_ms.unwrap_or(0),
+                "session_profile": session_profile,
+                "dry_run": dry_run,
+            });
+            let job = c
+                .start_api_undocumented(req(r))
+                .await
+                .map_err(st)?
+                .into_inner();
+            if dry_run || no_wait {
+                out.ok(&job, || job_text(&job));
+                return Ok(());
+            }
+            let job = wait_job(c, job.id).await?;
+            out.ok(&job, || job_text(&job));
+        }
         ApiCmd::Flow { flow } => {
             let v = reply(c.api_flow(req(json!({ "flow": flow }))).await)?;
             out.ok(&v, || flow_text(&v));
@@ -175,8 +328,311 @@ pub(crate) async fn api(cmd: ApiCmd, c: &mut Client, out: &Output) -> Result<(),
                 });
             }
         }
+        ApiCmd::Authz { cmd } => {
+            authz(cmd, c, out).await?;
+        }
     }
     Ok(())
+}
+
+async fn authz(cmd: AuthzCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    match cmd {
+        AuthzCmd::Policy { cmd } => match cmd {
+            PolicyCmd::Show { id } => {
+                let v = reply(c.get_api_authz_policy(req(json!({ "api": id }))).await)?;
+                out.ok(&v, || policy_text(&v));
+            }
+            PolicyCmd::Set { id, file } => {
+                let text = if file == "-" {
+                    let mut s = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
+                        .map_err(|e| Error::invalid(format!("cannot read stdin: {e}")))?;
+                    s
+                } else {
+                    std::fs::read_to_string(&file)
+                        .map_err(|e| Error::invalid(format!("cannot read {file}: {e}")))?
+                };
+                let policy: Value = serde_json::from_str(&text)
+                    .map_err(|e| Error::invalid(format!("{file} is not JSON: {e}")))?;
+                if !policy.is_object() && !policy.is_null() {
+                    return Err(Error::invalid("the policy must be a JSON object or null"));
+                }
+                let v = reply(
+                    c.set_api_authz_policy(req(json!({ "api": id, "policy": policy })))
+                        .await,
+                )?;
+                out.ok(&v, || policy_text(&v));
+            }
+            PolicyCmd::Mark {
+                id,
+                operation,
+                identity,
+                decision,
+            } => {
+                let allow = match decision.as_str() {
+                    "allow" | "true" | "yes" => true,
+                    "deny" | "false" | "no" => false,
+                    _ => {
+                        return Err(Error::invalid(format!(
+                            "decision must be allow or deny, not {decision:?}"
+                        )));
+                    }
+                };
+                let cur = reply(c.get_api_authz_policy(req(json!({ "api": id }))).await)?;
+                let mut policy = policy_or_default(&cur);
+                add_mark(&mut policy, &operation, &identity, allow);
+                let v = reply(
+                    c.set_api_authz_policy(req(json!({ "api": id, "policy": policy })))
+                        .await,
+                )?;
+                out.ok(&v, || {
+                    format!(
+                        "Marked {operation} for identity {identity:?} as {} on API {id}.",
+                        if allow { "allow" } else { "deny" }
+                    )
+                });
+            }
+            PolicyCmd::Learn { id, job } => {
+                let m = reply(c.api_authz_matrix(req(json!({ "job": job }))).await)?;
+                let cur = reply(c.get_api_authz_policy(req(json!({ "api": id }))).await)?;
+                let mut policy = policy_or_default(&cur);
+                let mut n = 0;
+                for row in m["rows"].as_array().into_iter().flatten() {
+                    let Some(op) = row["operation"].as_str() else {
+                        continue;
+                    };
+                    for (identity, cell) in
+                        row["cells"].as_object().into_iter().flat_map(|o| o.iter())
+                    {
+                        let allow = match cell["actual"].as_str() {
+                            Some("allowed") | Some("same_resource") => true,
+                            Some("denied") => false,
+                            _ => continue,
+                        };
+                        add_mark(&mut policy, op, identity, allow);
+                        n += 1;
+                    }
+                }
+                let v = reply(
+                    c.set_api_authz_policy(req(json!({ "api": id, "policy": policy })))
+                        .await,
+                )?;
+                out.ok(&v, || {
+                    format!("Learned {n} mark(s) from job {job} on API {id}.")
+                });
+            }
+            PolicyCmd::Clear { id } => {
+                let v = reply(
+                    c.set_api_authz_policy(req(json!({ "api": id, "policy": Value::Null })))
+                        .await,
+                )?;
+                out.ok(&v, || {
+                    format!("Cleared the authorization policy of API {id}.")
+                });
+            }
+        },
+        AuthzCmd::Run {
+            id,
+            identity,
+            operation,
+            tag,
+            api_path,
+            include_unsafe,
+            rate,
+            max_requests,
+            dry_run,
+            no_wait,
+        } => {
+            let r = json!({
+                "api": id,
+                "identities": identity,
+                "operations": operation,
+                "tags": tag,
+                "path": api_path.unwrap_or_default(),
+                "include_unsafe": include_unsafe,
+                "rate": rate.unwrap_or(0.0),
+                "max_requests": max_requests.unwrap_or(0),
+                "dry_run": dry_run,
+            });
+            let v = reply(c.start_api_authz(req(r)).await)?;
+            if dry_run || no_wait {
+                out.ok(&v, || job_value_text(&v));
+                return Ok(());
+            }
+            let job_id = v["id"]
+                .as_i64()
+                .ok_or_else(|| Error::internal("start reply has no job id"))?;
+            let job = wait_job(c, job_id).await?;
+            out.ok(&job, || job_text(&job));
+        }
+        AuthzCmd::Matrix { job } => {
+            let v = reply(c.api_authz_matrix(req(json!({ "job": job }))).await)?;
+            out.ok(&v, || matrix_text(&v));
+        }
+    }
+    Ok(())
+}
+
+fn policy_or_default(cur: &Value) -> Value {
+    let mut p = cur["policy"].clone();
+    if !p.is_object() {
+        p = json!({ "identities": [], "rules": [], "marks": [] });
+    }
+    for key in ["identities", "rules", "marks"] {
+        if !p[key].is_array() {
+            p[key] = json!([]);
+        }
+    }
+    p
+}
+
+fn add_mark(policy: &mut Value, operation: &str, identity: &str, allow: bool) {
+    if let Some(marks) = policy["marks"].as_array_mut() {
+        marks.retain(|m| {
+            !(m["operation"].as_str() == Some(operation)
+                && m["identity"].as_str() == Some(identity))
+        });
+        marks.push(json!({
+            "operation": operation,
+            "identity": identity,
+            "allow": allow,
+        }));
+    }
+}
+
+fn policy_text(v: &Value) -> String {
+    let p = &v["policy"];
+    let saved = v["saved"].as_bool().unwrap_or(false);
+    if !saved {
+        return format!(
+            "API {} has no saved authorization policy.\nidentities: {}",
+            v["api"]["id"], v["identities"]
+        );
+    }
+    let ids: Vec<String> = v["identities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let mut lines = vec![format!(
+        "API {} authorization policy: {} identities ({}), {} rules, {} marks",
+        v["api"]["id"],
+        ids.len(),
+        ids.join(", "),
+        p["rules"].as_array().map_or(0, Vec::len),
+        p["marks"].as_array().map_or(0, Vec::len)
+    )];
+    for id in p["identities"].as_array().into_iter().flatten() {
+        let mut s = format!("  identity {}", id["name"].as_str().unwrap_or(""));
+        if let Some(roles) = id["roles"].as_array()
+            && !roles.is_empty()
+        {
+            s.push_str(&format!(" roles {}", pairs(&Value::Array(roles.clone()))));
+        }
+        if id["all_objects"] == true {
+            s.push_str(" all_objects");
+        }
+        lines.push(s);
+    }
+    for r in p["rules"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "  rule operations={} tags={} path={} methods={} allow={}",
+            pairs(&r["operations"]),
+            pairs(&r["tags"]),
+            r["path"].as_str().unwrap_or(""),
+            pairs(&r["methods"]),
+            pairs(&r["allow"])
+        ));
+    }
+    for m in p["marks"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "  mark {} {} {}",
+            m["operation"].as_str().unwrap_or(""),
+            m["identity"].as_str().unwrap_or(""),
+            if m["allow"] == true { "allow" } else { "deny" }
+        ));
+    }
+    lines.join("\n")
+}
+
+fn matrix_text(v: &Value) -> String {
+    let ids: Vec<&str> = v["identities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut out = format!(
+        "job {} authorization matrix ({}): {} operation(s), {} identit{}",
+        v["job"],
+        if v["saved_policy"] == true {
+            "saved policy"
+        } else {
+            "no saved policy"
+        },
+        v["rows"].as_array().map_or(0, Vec::len),
+        ids.len(),
+        if ids.len() == 1 { "y" } else { "ies" }
+    );
+    for row in v["rows"].as_array().into_iter().flatten() {
+        out.push('\n');
+        out.push_str(row["operation"].as_str().unwrap_or(""));
+        for id in &ids {
+            let c = &row["cells"][*id];
+            if !c.is_object() {
+                out.push_str(&format!("  {id}: -"));
+                continue;
+            }
+            let status = c["status"]
+                .as_u64()
+                .map_or(String::new(), |s| format!("({s})"));
+            let finding = c["finding"]
+                .as_str()
+                .map_or(String::new(), |f| format!(" !{f}"));
+            out.push_str(&format!(
+                "  {id}: {}/{}{}{}",
+                c["expected"].as_str().unwrap_or("?"),
+                c["actual"].as_str().unwrap_or("?"),
+                status,
+                finding
+            ));
+        }
+    }
+    out
+}
+
+fn job_value_text(v: &Value) -> String {
+    let mut text = format!(
+        "job {} ({}) {}  by {}\ntarget   {}\nprogress {} of {} requests, {} refused, {} errors",
+        v["id"],
+        v["kind"],
+        v["state"],
+        v["actor"],
+        v["target"],
+        v["sent"],
+        v["total"],
+        v["refused"],
+        v["errors"]
+    );
+    if let Some(m) = v["message"].as_str() {
+        text.push_str(&format!("\nmessage  {m}"));
+    }
+    if let Some(s) = v["summary"].as_object() {
+        text.push_str(&format!(
+            "\ncells {} allowed {} denied {} errors {}\nmismatches {}\nskipped operations {}\nsaved policy {}\nnew findings {}",
+            s.get("cells").unwrap_or(&Value::Null),
+            s.get("allowed").unwrap_or(&Value::Null),
+            s.get("denied").unwrap_or(&Value::Null),
+            s.get("errors").unwrap_or(&Value::Null),
+            s.get("mismatches").unwrap_or(&Value::Null),
+            s.get("skipped_operations").unwrap_or(&Value::Null),
+            s.get("saved_policy").unwrap_or(&Value::Null),
+            s.get("new_findings").unwrap_or(&Value::Null),
+        ));
+    }
+    text
 }
 
 /// Join a JSON object's `key: n` pairs, or an array's items, with spaces.
@@ -485,6 +941,65 @@ fn show_text(v: &Value) -> String {
         ));
     }
     lines.join("\n")
+}
+
+fn job_text(j: &pb::Job) -> String {
+    let mut text = format!(
+        "job {} ({}) {}  by {}\nserver   {}\nprogress {} of {} requests, {} refused, {} errors",
+        j.id, j.kind, j.state, j.actor, j.target, j.sent, j.total, j.refused, j.errors
+    );
+    if let Some(m) = &j.message {
+        text += &format!("\nmessage  {m}");
+    }
+    if let Some(s) = j
+        .summary_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+    {
+        if s.get("cells").is_some() {
+            text += &format!(
+                "\ncells {} allowed {} denied {} errors {}\nmismatches {}\nskipped operations {}\nsaved policy {}\nnew findings {}",
+                s["cells"],
+                s["allowed"],
+                s["denied"],
+                s["errors"],
+                s["mismatches"],
+                s["skipped_operations"],
+                s["saved_policy"],
+                s["new_findings"]
+            );
+        } else {
+            text += &format!(
+                "\nverdicts {}\nnew findings {}",
+                s["verdicts"], s["new_findings"]
+            );
+            for f in s["found"].as_array().into_iter().flatten() {
+                text += &format!(
+                    "\n  {:<9} {} {} {} ({})",
+                    f["verdict"].as_str().unwrap_or(""),
+                    f["status"],
+                    f["method"].as_str().unwrap_or(""),
+                    f["path"].as_str().unwrap_or(""),
+                    f["kind"].as_str().unwrap_or(""),
+                );
+            }
+        }
+    }
+    text
+}
+
+async fn wait_job(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
+    loop {
+        let j = c
+            .get_job(pb::GetJobRequest { id })
+            .await
+            .map_err(st)?
+            .into_inner();
+        if !matches!(j.state.as_str(), "queued" | "running" | "paused") {
+            return Ok(j);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
 }
 
 #[cfg(test)]

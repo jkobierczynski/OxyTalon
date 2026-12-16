@@ -8,7 +8,7 @@
 use oxytalon_api::pb;
 use serde_json::{Value, json};
 
-use super::{Args, R, Tool, WAIT_S, obj, ro};
+use super::{Args, R, Tool, ToolError, WAIT_S, obj, ro};
 use crate::Ctx;
 
 const NOTE: &str =
@@ -70,6 +70,38 @@ pub(super) fn tools() -> Vec<Tool> {
             "What one stored flow was matched to, per stored API model: kind operation (with the operation's key, auth, tags, the documented parameters the request carried and any conformance problems of its response), method (a documented path called with another method) or unmatched (an undocumented route, inferred). An empty list: the flow matched no model (rematch after importing a model).",
             obj(json!({ "flow": { "type": "integer" } }), &["flow"]),
         ),
+        ro(
+            "api_authz_policy",
+            "Show an API's authorization policy",
+            "The expected authorization policy of a stored API model (setting api.authz.policy.<api_id>): policy { identities, rules, marks } or null when unsaved, saved, the identities a run would use and, per operation, the expected cell (allow/deny/unknown) and source (mark, rule N, x-roles, spec, none) per identity.",
+            obj(json!({ "api": { "type": "integer" } }), &["api"]),
+        ),
+        ro(
+            "api_authz_matrix",
+            "Show an authorization matrix job's results",
+            "A finished api_authz job's results as a matrix: rows = operations, columns = identities, each cell expected/actual/status/similarity/finding (api/authz/missing-authentication, api/authz/bfla, api/authz/bola), plus the job summary.",
+            obj(json!({ "job": { "type": "integer" } }), &["job"]),
+        ),
+        Tool {
+            name: "api_authz_policy_set",
+            title: "Set or clear an API's authorization policy",
+            description: "Set (an object {identities, rules, marks}) or clear (null) the expected authorization policy of a stored API model. Audited api.authz.policy.set; may need a person's approval (see wait_s).",
+            input_schema: obj(
+                json!({
+                    "api": { "type": "integer" },
+                    "policy": {
+                        "type": ["object", "null"],
+                        "description": "The policy ({identities, rules, marks}) or null to clear it."
+                    },
+                    "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
+                }),
+                &["api", "policy"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: true,
+            open_world: false,
+        },
         Tool {
             name: "api_delete",
             title: "Delete a stored API model",
@@ -96,7 +128,10 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "api_coverage" => coverage(ctx, a).await,
         "api_unmatched" => unmatched(ctx, a).await,
         "api_flow" => flow(ctx, a).await,
+        "api_authz_policy" => authz_policy(ctx, a).await,
+        "api_authz_matrix" => authz_matrix(ctx, a).await,
         "api_delete" => delete(ctx, a).await,
+        "api_authz_policy_set" => authz_policy_set(ctx, a).await,
         _ => return None,
     })
 }
@@ -173,6 +208,43 @@ async fn delete(ctx: &Ctx, a: &Args<'_>) -> R {
     let r = ctx
         .client()
         .delete_api(ctx.req(req(json!({ "id": a.req_int("id")? }))))
+        .await;
+    match r {
+        Ok(r) => Ok(super::json_or_text(&r.into_inner().json)),
+        Err(s) => super::pending_or(ctx, a, s, super::DEFAULT_PART_BYTES).await,
+    }
+}
+
+async fn authz_policy(ctx: &Ctx, a: &Args<'_>) -> R {
+    let r = ctx
+        .client()
+        .get_api_authz_policy(ctx.req(req(json!({ "api": a.req_int("api")? }))))
+        .await?;
+    Ok(noted(&r.into_inner().json))
+}
+
+async fn authz_matrix(ctx: &Ctx, a: &Args<'_>) -> R {
+    let r = ctx
+        .client()
+        .api_authz_matrix(ctx.req(req(json!({ "job": a.req_int("job")? }))))
+        .await?;
+    Ok(noted(&r.into_inner().json))
+}
+
+async fn authz_policy_set(ctx: &Ctx, a: &Args<'_>) -> R {
+    let policy =
+        a.0.get("policy").cloned().ok_or_else(|| {
+            ToolError::invalid("policy is required (an object, or null to clear)")
+        })?;
+    if !policy.is_object() && !policy.is_null() {
+        return Err(ToolError::invalid("policy must be an object or null"));
+    }
+    let r = ctx
+        .client()
+        .set_api_authz_policy(ctx.req(req(json!({
+            "api": a.req_int("api")?,
+            "policy": policy,
+        }))))
         .await;
     match r {
         Ok(r) => Ok(super::json_or_text(&r.into_inner().json)),

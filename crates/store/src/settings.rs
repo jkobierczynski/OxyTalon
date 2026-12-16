@@ -25,6 +25,24 @@ impl Store {
         .transpose()
     }
 
+    /// Remove the setting under `key` (if any) and audit it as `action` with
+    /// `args`. Whether a value was present is returned.
+    pub fn remove_setting(
+        &mut self,
+        actor: &Origin,
+        key: &str,
+        action: &str,
+        args: &serde_json::Value,
+    ) -> Result<bool, Error> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let gone = tx
+            .execute("DELETE FROM settings WHERE key = ?1", params![key])
+            .map_err(db_err)?;
+        append_audit_tx(&tx, actor, action, args, "ok")?;
+        tx.commit().map_err(db_err)?;
+        Ok(gone > 0)
+    }
+
     /// Store `value` under `key` and audit it as `action` with `args`.
     pub fn set_setting(
         &mut self,

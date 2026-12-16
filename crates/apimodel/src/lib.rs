@@ -13,10 +13,12 @@
 //!
 //! Nothing here sends, stores or reads files.
 
+pub mod authz;
 mod matcher;
 pub mod observe;
 pub mod openapi;
 mod schema;
+pub mod undocumented;
 
 #[cfg(test)]
 mod tests;
@@ -149,6 +151,10 @@ pub struct Operation {
     #[serde(default)]
     pub responses: Vec<ResponseDef>,
     pub security: Security,
+    /// Roles the description says may call it (`x-roles`), for the
+    /// authorization matrix's expected policy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
 }
 
 /// Where a parameter goes.

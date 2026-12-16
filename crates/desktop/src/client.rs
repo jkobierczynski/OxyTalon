@@ -852,6 +852,9 @@ pub enum Reply {
     AuthRedirectScan(Box<pb::Job>),
     /// An API workbench call's JSON reply.
     Api(ApiKind, Box<serde_json::Value>),
+    /// The undocumented-endpoint probe's plan (dry run, state "preview")
+    /// or the started `api_undocumented` job.
+    ApiUndocumented(Box<pb::Job>),
     /// A JS Miner read's JSON reply.
     Js(JsKind, Box<serde_json::Value>),
     /// The source-map fetch's plan (dry run, state "preview") or the
@@ -3319,6 +3322,20 @@ impl Backend {
                 ApiKind::Delete => c.delete_api(r).await,
             }?;
             Ok(Reply::Api(kind, Box::new(json_of(reply.into_inner(), op)?)))
+        });
+    }
+
+    /// Start (or, with `"dry_run": true`, preview) the `api_undocumented`
+    /// job; `req` is the JSON request.
+    pub fn api_undocumented(&self, req: serde_json::Value) {
+        self.call("StartApiUndocumented", move |mut c| async move {
+            let job = c
+                .start_api_undocumented(pb::ApiJsonRequest {
+                    json: req.to_string(),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::ApiUndocumented(Box::new(job)))
         });
     }
 
