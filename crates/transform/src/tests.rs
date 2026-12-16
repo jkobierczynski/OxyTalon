@@ -4,12 +4,35 @@ use super::*;
 
 const NOW_MS: i64 = 1_797_051_600_000; // 2026-12-12 05:00:00 UTC
 
+/// Test schemas for the protobuf tags.
+struct Proto(oxytalon_grpc::Schemas);
+
+impl MessageEncoder for Proto {
+    fn encode(&self, type_name: &str, json: &[u8]) -> Result<Vec<u8>, String> {
+        let value: serde_json::Value =
+            serde_json::from_slice(json).map_err(|e| format!("not JSON: {e}"))?;
+        self.0.encode(type_name, &value).map_err(|e| e.message)
+    }
+}
+
+fn proto() -> Messages {
+    let schemas = oxytalon_grpc::Schemas::compile(&[oxytalon_grpc::ProtoFile {
+        name: "hello.proto".into(),
+        source:
+            "syntax = \"proto3\";\npackage pkg;\nmessage Hello { string name = 1; int64 id = 2; }\n"
+                .into(),
+    }])
+    .expect("schema");
+    Messages(std::sync::Arc::new(Proto(schemas)))
+}
+
 fn opts() -> Options {
     Options {
         vars: BTreeMap::from([("id".to_string(), b"42".to_vec())]),
         now_ms: Some(NOW_MS),
         seed: Some(7),
         limits: Limits::default(),
+        messages: Some(proto()),
     }
 }
 
@@ -191,6 +214,40 @@ fn mistakes_are_errors_with_positions() {
     assert!(err("<@raw>x").message.contains("</@raw>"));
     let e = err("<@sql_char(db2)>a</@sql_char>");
     assert!(e.message.contains("dialect"), "{e}");
+}
+
+#[test]
+fn protobuf_tags_encode_json_with_the_schemas_given() {
+    // Payloads and other tags go inside the JSON.
+    assert_eq!(
+        x(
+            "<@hex><@protobuf(pkg.Hello)>{\"name\":\"<@d_base64>YWI=</@d_base64>\",\"id\":\"<@get(id)/>\"}</@protobuf></@hex>"
+        ),
+        "0a026162102a"
+    );
+    assert_eq!(
+        x("<@hex><@grpc(.pkg.Hello)>{}</@grpc></@hex>"),
+        "0000000000"
+    );
+    let e = err("<@grpc(pkg.Nope)>{}</@grpc>");
+    assert_eq!(e.tag.as_deref(), Some("grpc"));
+    assert!(e.message.contains("pkg.Nope"), "{e}");
+    let e = err("<@protobuf(pkg.Hello)>{\"name\":</@protobuf>");
+    assert!(e.message.contains("not JSON"), "{e}");
+    let e = err("<@grpc('')>{}</@grpc>");
+    assert!(e.message.contains("message type"), "{e}");
+    // Without schemas the tag says where they come from.
+    let bare = Options {
+        messages: None,
+        ..opts()
+    };
+    let e = expand(b"<@grpc(pkg.Hello)>{}</@grpc>", &bare).expect_err("no schemas");
+    assert!(e.message.contains("grpc schema add"), "{e}");
+    // Checking needs no schemas.
+    assert_eq!(
+        check(b"<@grpc(pkg.Hello)>{}</@grpc>", &Limits::default()),
+        Ok(1)
+    );
 }
 
 #[test]

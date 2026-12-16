@@ -276,3 +276,69 @@ async fn a_proto_import_is_a_grpc_model_whose_traffic_is_decoded_and_matched() {
     );
     assert!(e.grpc_schemas_json(&GrpcSchemasReq::default()).is_err());
 }
+
+/// `<@grpc(type)>` turns JSON into a framed message with the stored
+/// schemas, in previews and in the requests the tools send; payloads and
+/// other tags go inside the JSON.
+#[tokio::test]
+async fn grpc_tags_encode_json_with_the_stored_schemas() {
+    use oxytalon_core::transform::ExpandSpec;
+
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let tagged = format!(
+        ":method: POST\r\n:scheme: https\r\n:authority: {HOST}\r\n:path: /acme.users.v1.Users/GetUser\r\ncontent-type: application/grpc\r\n\r\n<@grpc(acme.users.v1.GetUserRequest)>{{\"userId\":\"<@d_base64>dTE=</@d_base64>\",\"withRoles\":true}}</@grpc>"
+    );
+    let expand = |e: &Arc<Engine>| {
+        e.transform_expand(ExpandSpec {
+            input: tagged.as_bytes().to_vec(),
+            request: true,
+            ..ExpandSpec::default()
+        })
+        .unwrap()
+    };
+
+    // No schema stored yet: the tag says where one comes from.
+    let err = expand(&e).expect_err("no schemas");
+    assert_eq!(err.tag.as_deref(), Some("grpc"));
+    assert!(err.message.contains("grpc schema add"), "{err}");
+
+    import(&e, false).await;
+    let mut message = string_field(1, "u1");
+    message.extend_from_slice(&[0x10, 0x01]);
+    let want = frame(&message);
+    let got = expand(&e).expect("expanded").bytes;
+    assert!(got.ends_with(&want), "{got:?}");
+    let head = &got[..got.len() - want.len()];
+    assert!(head.ends_with(b"\r\n\r\n"));
+
+    // A send expands the same way.
+    let sent = e
+        .transform_request(tagged.as_bytes())
+        .unwrap()
+        .expect("has tags");
+    assert!(sent.sent.ends_with(&want));
+    assert_eq!(sent.tagged, tagged.as_bytes());
+
+    // A type no stored schema has, and content that is not JSON.
+    let bad = e
+        .transform_expand(ExpandSpec {
+            input: b"<@grpc(acme.users.v1.Nope)>{}</@grpc>".to_vec(),
+            ..ExpandSpec::default()
+        })
+        .unwrap()
+        .expect_err("unknown type");
+    assert!(bad.message.contains("acme.users.v1.Nope"), "{bad}");
+    let bad = e
+        .transform_expand(ExpandSpec {
+            input: b"<@protobuf(acme.users.v1.User)>{\"id\":</@protobuf>".to_vec(),
+            ..ExpandSpec::default()
+        })
+        .unwrap()
+        .expect_err("not JSON");
+    assert!(bad.message.contains("not JSON"), "{bad}");
+
+    // With the API workbench off the schemas are not used.
+    e.set_module_enabled(&me(), "api", false).unwrap();
+    assert!(expand(&e).is_err());
+}
