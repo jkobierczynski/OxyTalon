@@ -93,6 +93,8 @@ fn step_json(kind: &str, intrusive: bool, cache: bool) -> Result<serde_json::Val
         "discover" | "discovery" => json!({ "step": "discover" }),
         "mine" => json!({ "step": "mine", "cache": cache }),
         "active" | "scan" => json!({ "step": "active_scan", "intrusive": intrusive }),
+        "smuggle" | "smuggling" => json!({ "step": "smuggle" }),
+        "host-header" | "host-headers" => json!({ "step": "host_header" }),
         "infer" | "infer-api" => json!({ "step": "infer_api" }),
         "api-rematch" | "api-coverage" | "rematch" => json!({ "step": "api_rematch" }),
         "api-undocumented" | "undocumented" => {
@@ -102,7 +104,8 @@ fn step_json(kind: &str, intrusive: bool, cache: bool) -> Result<serde_json::Val
         other => {
             return Err(Error::invalid(format!(
                 "unknown step {other:?}: use crawl, crawl-roles, js-maps, discover, mine, \
-                 active, infer, api-rematch, api-undocumented or api-authz"
+                 active, smuggle, host-header, infer, api-rematch, api-undocumented or \
+                 api-authz"
             )));
         }
     })

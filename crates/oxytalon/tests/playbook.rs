@@ -226,5 +226,79 @@ async fn playbook_templates_and_preview_from_the_cli() {
     );
     assert_ne!(code, 0, "multi-role with no --identity must fail");
 
+    // The infrastructure-sweep template is listed with the smuggler, cache-key
+    // and host-header chain.
+    let (code, v) = oxy(&p, &["playbook", "templates"]);
+    assert_eq!(code, 0, "templates: {v}");
+    let infra = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "infrastructure-sweep")
+        .expect("infrastructure-sweep listed");
+    let infra_steps: Vec<&str> = infra["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s.as_str())
+        .collect();
+    assert_eq!(
+        infra_steps,
+        [
+            "request smuggling",
+            "param mine",
+            "host-header checks",
+            "report"
+        ]
+    );
+
+    // It previews by name: four steps, nothing started.
+    let (code, v) = oxy(
+        &p,
+        &[
+            "playbook",
+            "run",
+            "--template",
+            "infrastructure-sweep",
+            "--seed",
+            "http://127.0.0.1:9/",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, 0, "infrastructure-sweep run --dry-run: {v}");
+    let job = &v["data"];
+    assert_eq!(job["id"], 0);
+    assert_eq!(job["state"], "preview");
+    let config: serde_json::Value =
+        serde_json::from_str(job["config_json"].as_str().unwrap()).unwrap();
+    assert_eq!(config["steps"].as_array().unwrap().len(), 4);
+
+    // The new step names work spelled out, too.
+    let (code, v) = oxy(
+        &p,
+        &[
+            "playbook",
+            "run",
+            "--step",
+            "smuggle",
+            "--step",
+            "host-header",
+            "--seed",
+            "http://127.0.0.1:9/",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, 0, "explicit smuggle/host-header steps: {v}");
+    let config: serde_json::Value =
+        serde_json::from_str(v["data"]["config_json"].as_str().unwrap()).unwrap();
+    let names: Vec<&str> = config["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["step"].as_str())
+        .collect();
+    // A report step is appended unless --no-report.
+    assert_eq!(names, ["request smuggling", "host-header checks", "report"]);
+
     server.abort();
 }
