@@ -1,9 +1,10 @@
-//! The API view (module `api`): the API models imports stored, with three
+//! The API view (module `api`): the API models imports stored, with four
 //! tabs. **Operations** is the coverage from traffic (per operation hits,
 //! statuses, what sent them, parameters seen and attacked, conformance),
 //! with untested operations in red and "scan untested" starting an active
 //! scan on their seed requests. **Undocumented** lists requests to the
-//! model's hosts that match no operation, by route and source. **Schema**
+//! model's hosts that match no operation, by route and source.
+//! **Authorization** is the authz matrix editor (`api_authz.rs`). **Schema**
 //! shows the model itself: operations and named schemas. The daemon does
 //! the matching; this view only asks and shows.
 
@@ -22,6 +23,7 @@ pub(crate) enum Tab {
     #[default]
     Operations,
     Undocumented,
+    Authorization,
     Schema,
 }
 
@@ -70,6 +72,8 @@ pub struct ApiUi {
     error: Option<String>,
     /// Delete was clicked once (the second click deletes).
     confirm_delete: bool,
+    /// The Authorization tab (the authz matrix editor).
+    pub(super) authz: super::api_authz::AuthzUi,
 }
 
 fn opt(s: &str) -> Option<&str> {
@@ -340,6 +344,7 @@ impl App {
             for (t, name) in [
                 (Tab::Operations, "Operations"),
                 (Tab::Undocumented, "Undocumented"),
+                (Tab::Authorization, "Authorization"),
                 (Tab::Schema, "Schema"),
             ] {
                 if ui.selectable_label(self.apiwb.tab == t, name).clicked() {
@@ -379,6 +384,7 @@ impl App {
             .show(ui, |ui| match self.apiwb.tab {
                 Tab::Operations => self.api_operations_tab(ui, id),
                 Tab::Undocumented => self.api_undocumented_tab(ui, id),
+                Tab::Authorization => self.api_authz_tab(ui, id),
                 Tab::Schema => self.api_schema_tab(ui),
             });
     }
@@ -404,6 +410,12 @@ impl App {
                 ApiKind::Unmatched,
                 json!({ "id": id, "all_sources": self.apiwb.all_sources }),
             ),
+            Tab::Authorization => {
+                // A new API resets the tab (and loads it) when drawn.
+                if self.apiwb.authz.api == Some(id) {
+                    self.reload_authz(id);
+                }
+            }
             Tab::Schema => self
                 .backend
                 .api_json(ApiKind::Get, json!({ "id": id, "model": true })),
@@ -926,6 +938,10 @@ impl App {
                 self.apiwb.model = None;
                 self.backend.api_json(ApiKind::List, json!({}));
             }
+            ApiKind::AuthzPolicy
+            | ApiKind::AuthzPolicySet
+            | ApiKind::AuthzStart
+            | ApiKind::AuthzMatrix => self.api_authz_reply(kind, *v),
             ApiKind::Flow => {
                 let (note, target) = flow_target(&v);
                 self.apiwb.flow_note = Some(note);
@@ -996,6 +1012,13 @@ impl App {
         if op == "StartApiUndocumented" {
             self.apiwb.probe_busy = false;
             self.apiwb.probe_plan = Some(Err(format!("[{}] {}", err.code, err.message)));
+            return true;
+        }
+        if matches!(
+            op,
+            "GetApiAuthzPolicy" | "SetApiAuthzPolicy" | "StartApiAuthz" | "ApiAuthzMatrix"
+        ) {
+            self.api_authz_error(op, format!("[{}] {}", err.code, err.message));
             return true;
         }
         if !matches!(
