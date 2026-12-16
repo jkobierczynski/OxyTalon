@@ -203,7 +203,7 @@ fn selection(
 }
 
 /// An example value of an input type.
-fn example(schema: &Schema, ty: &TypeRef, depth: u32, seen: &mut Vec<String>) -> Value {
+pub(crate) fn example(schema: &Schema, ty: &TypeRef, depth: u32, seen: &mut Vec<String>) -> Value {
     match ty {
         TypeRef::NonNull(t) => example(schema, t, depth, seen),
         TypeRef::List(t) => Value::Array(vec![example(schema, t, depth + 1, seen)]),

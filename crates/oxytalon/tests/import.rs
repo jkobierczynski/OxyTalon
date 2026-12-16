@@ -172,6 +172,40 @@ fn import_cli_end_to_end() {
         ],
     );
     assert_ne!(code, 0, "an unknown kind is refused: {v}");
+    // A GraphQL scan: a preview sends nothing; an unknown check is refused.
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "api",
+            "graphql-scan",
+            "--endpoint",
+            "http://127.0.0.1:9/graphql",
+            "--mutation-authz",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["kind"], "graphql_scan", "{v}");
+    assert_eq!(v["data"]["state"], "preview", "{v}");
+    assert!(
+        v["data"]["message"].as_str().unwrap().contains("OPT-IN"),
+        "{v}"
+    );
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "api",
+            "graphql-scan",
+            "--endpoint",
+            "http://127.0.0.1:9/graphql",
+            "--check",
+            "nope",
+            "--dry-run",
+        ],
+    );
+    assert_ne!(code, 0, "an unknown check is refused: {v}");
     let csv = dir.path().join("coverage.csv");
     let (code, v) = oxy(
         &p,

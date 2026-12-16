@@ -122,6 +122,64 @@ pub(crate) enum ApiCmd {
         #[arg(long)]
         no_wait: bool,
     },
+    /// Bounded GraphQL checks on an endpoint: query depth, aliases, field
+    /// duplication and directives (one fixed size each), introspection over
+    /// GET and error details; with --mutation-authz, each mutation taking a
+    /// required ID is sent with a non-existent id as each identity. The
+    /// schema comes from a stored API (ID), else introspection, else (with
+    /// --recover) field suggestions. Sends requests (a job).
+    GraphqlScan {
+        /// A stored API with a GraphQL schema (0 or omitted: none).
+        id: Option<i64>,
+        /// The GraphQL endpoint URL (default the stored API's).
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Checks (repeat): depth, aliases, duplication, directives,
+        /// introspection_get, error_leak. Default: all.
+        #[arg(long = "check")]
+        checks: Vec<String>,
+        /// Recover the schema from field suggestions when introspection is off.
+        #[arg(long)]
+        recover: bool,
+        /// Requests the recovery may use (default 300).
+        #[arg(long)]
+        recover_requests: Option<u32>,
+        /// Extra names for the recovery (repeat).
+        #[arg(long = "word")]
+        words: Vec<String>,
+        /// Do not store a fetched or recovered schema as an API model.
+        #[arg(long)]
+        no_store: bool,
+        /// Probe mutations that take a required ID with a non-existent id.
+        #[arg(long)]
+        mutation_authz: bool,
+        /// Identities of the mutation probe (repeat): session profiles and
+        /// `unauthenticated`. Default: unauthenticated.
+        #[arg(long = "identity")]
+        identities: Vec<String>,
+        /// Most mutations probed (default 20).
+        #[arg(long)]
+        max_mutations: Option<usize>,
+        /// Requests per second (default 5).
+        #[arg(long)]
+        rate: Option<f64>,
+        /// Cap on requests (default 1000; at most 20000).
+        #[arg(long)]
+        max_requests: Option<u64>,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        #[arg(long)]
+        max_duration_ms: Option<u64>,
+        /// Send the checks with this session profile.
+        #[arg(long, visible_alias = "profile")]
+        session_profile: Option<String>,
+        /// Show the plan and send nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Start and return without waiting.
+        #[arg(long)]
+        no_wait: bool,
+    },
     /// Write the coverage as CSV, one row per operation (`-` for stdout).
     ExportCoverage {
         id: i64,
@@ -317,6 +375,51 @@ pub(crate) async fn api(cmd: ApiCmd, c: &mut Client, out: &Output) -> Result<(),
                 .await
                 .map_err(st)?
                 .into_inner();
+            if dry_run || no_wait {
+                out.ok(&job, || job_text(&job));
+                return Ok(());
+            }
+            let job = wait_job(c, job.id).await?;
+            out.ok(&job, || job_text(&job));
+        }
+        ApiCmd::GraphqlScan {
+            id,
+            endpoint,
+            checks,
+            recover,
+            recover_requests,
+            words,
+            no_store,
+            mutation_authz,
+            identities,
+            max_mutations,
+            rate,
+            max_requests,
+            timeout_ms,
+            max_duration_ms,
+            session_profile,
+            dry_run,
+            no_wait,
+        } => {
+            let r = json!({
+                "api": id.unwrap_or(0),
+                "endpoint": endpoint.unwrap_or_default(),
+                "checks": checks,
+                "recover": recover,
+                "recover_requests": recover_requests.unwrap_or(0),
+                "words": words,
+                "store_schema": !no_store,
+                "mutation_authz": mutation_authz,
+                "identities": identities,
+                "max_mutations": max_mutations.unwrap_or(0),
+                "rate": rate.unwrap_or(0.0),
+                "max_requests": max_requests.unwrap_or(0),
+                "timeout_ms": timeout_ms.unwrap_or(0),
+                "max_duration_ms": max_duration_ms.unwrap_or(0),
+                "session_profile": session_profile,
+                "dry_run": dry_run,
+            });
+            let job = c.start_graphql_scan(req(r)).await.map_err(st)?.into_inner();
             if dry_run || no_wait {
                 out.ok(&job, || job_text(&job));
                 return Ok(());
@@ -989,7 +1092,27 @@ fn job_text(j: &pb::Job) -> String {
         .as_deref()
         .and_then(|s| serde_json::from_str::<Value>(s).ok())
     {
-        if s.get("cells").is_some() {
+        if s.get("graphql").is_some() {
+            text += &format!(
+                "\nschema   {}\nchecks   {}\nnew findings {}",
+                s["schema"].as_str().unwrap_or("-"),
+                s["checks"],
+                s["new_findings"]
+            );
+            if let Some(a) = s["stored_api"].as_i64() {
+                text += &format!("\nstored as API {a}");
+            }
+            for m in s["mutations"].as_array().into_iter().flatten() {
+                text += &format!(
+                    "\n  {}  {}",
+                    m["operation"].as_str().unwrap_or(""),
+                    m["outcomes"]
+                );
+            }
+            for n in s["notes"].as_array().into_iter().flatten() {
+                text += &format!("\nnote: {}", n.as_str().unwrap_or(""));
+            }
+        } else if s.get("cells").is_some() {
             text += &format!(
                 "\ncells {} allowed {} denied {} errors {}\nmismatches {}\nskipped operations {}\nsaved policy {}\nnew findings {}",
                 s["cells"],

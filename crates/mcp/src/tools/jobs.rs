@@ -391,6 +391,39 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "graphql_scan_start",
+            title: "Run bounded GraphQL checks",
+            description: "GraphQL scan (kind graphql_scan, module api): on a GraphQL endpoint (a stored API with a GraphQL schema, api_list, or an endpoint URL), first a {__typename} baseline, then the schema: the stored one, else introspection, else with recover the field-suggestion recovery (every recovery probe carries a field that cannot exist, so nothing executes); a fetched or recovered schema is stored as an API model unless store_schema is false. Checks, each one request of one fixed size (a missing limit, never a load test): depth (12 levels on a recursive type), aliases (100 aliases of one root field), duplication (__typename 500 times), directives (50 unknown directives), introspection_get (introspection over GET), error_leak (invalid documents; stack traces or exception details in errors). Executed documents become findings (findings_list source=api: api/graphql/no-depth-limit, no-alias-limit, no-duplication-limit, directive-overloading, introspection-get, error-details). Opt-in mutation_authz: each mutation that takes a required ID is sent with the id 999999999 (which should not exist) as each identity (session profiles, unauthenticated); \"not found\" or a result where the identity should be denied (unauthenticated, or the saved authorization policy) raises api/graphql/mutation-authz at Low confidence. Every request is a flow (component graphql) through the scope-checked connector. Under policy ask a person approves it once; the cost is the request count. Use dry_run first: it names the mutations it would send.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "api": { "type": "integer", "description": "A stored API model with a GraphQL schema (api_list); omit to scan an endpoint URL." },
+                        "endpoint": { "type": "string", "description": "The GraphQL endpoint URL; default the stored API's." },
+                        "checks": { "type": "array", "items": { "type": "string", "enum": ["depth", "aliases", "duplication", "directives", "introspection_get", "error_leak"] }, "description": "Checks to run; default all." },
+                        "recover": { "type": "boolean", "description": "Recover the schema from field suggestions when introspection is off." },
+                        "recover_requests": { "type": "integer", "minimum": 1, "maximum": 20000, "description": "Requests the recovery may use (default 300)." },
+                        "words": { "type": "array", "items": { "type": "string" }, "description": "Extra candidate names for the recovery." },
+                        "store_schema": { "type": "boolean", "description": "Store a fetched or recovered schema as an API model (default true)." },
+                        "mutation_authz": { "type": "boolean", "description": "Send each mutation with a required ID with a non-existent id, as each identity (state-changing in principle; off by default)." },
+                        "identities": { "type": "array", "items": { "type": "string" }, "description": "Mutation-probe identities: session profile names and unauthenticated (default unauthenticated)." },
+                        "max_mutations": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Most mutations probed (default 20)." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 5)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 20000, "description": "The most requests to send (default 1000)." },
+                        "timeout_ms": { "type": "integer", "minimum": 0, "description": "Per-request timeout in milliseconds (default 15000)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "dry_run": { "type": "boolean", "description": "Plan it (checks, schema source, mutations by name); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &[],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
             name: "api_authz_start",
             title: "Run an API authorization matrix",
             description: "Authorization matrix (kind api_authz, module api): for a stored API model (api_list), send one probe per (operation, identity) cell, and object-level probes when two identities each captured their own flow. requests: each cell sends the identity's own captured flow for the operation, else the operation's seed flow, under that identity (unauthenticated strips Cookie/Authorization; a session profile applies its credential, signer and rules). expected: the API's saved policy (api_authz_policy; marks, rules, x-roles, spec security) or only the description when unsaved. actual per cell: allowed, denied, error, same_resource (same resource as the reference identity's reply, with similarity). Mismatches become findings (findings_list source=api): api/authz/missing-authentication (CWE 306), api/authz/bfla (CWE 285), api/authz/bola (CWE 639); High/Medium with a saved policy, Low without; an Unknown cell with a saved policy raises nothing. Unsafe operations (POST/PUT/PATCH/DELETE) stay out unless include_unsafe; then captured ids are replaced by non-existent ones (999999999 or the all-zero UUID) and findings get Low confidence. Under policy ask a person approves it once; the cost is the planned cells (plus session macro requests). Use dry_run first. Read the matrix with api_authz_matrix.",
@@ -631,6 +664,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "playbooks_list" => playbooks_list(ctx).await,
         "oauth_redirect_start" => oauth_redirect_start(ctx, a).await,
         "api_undocumented_start" => api_undocumented_start(ctx, a).await,
+        "graphql_scan_start" => graphql_scan_start(ctx, a).await,
         "api_authz_start" => api_authz_start(ctx, a).await,
         "smuggle_scan_start" => smuggle_scan_start(ctx, a).await,
         "browser_crawl_start" => browser_crawl_start(ctx, a).await,
@@ -2033,6 +2067,54 @@ async fn sequencer_analyze(ctx: &Ctx, a: &Args<'_>) -> R {
     if a.flag("detail")? {
         v["positions"] = full["positions"].clone();
         v["bits"] = full["bits"].clone();
+    }
+    Ok(v)
+}
+
+async fn graphql_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let mut body = json!({
+        "api": a.int("api")?.unwrap_or(0),
+        "endpoint": a.str("endpoint")?.unwrap_or_default(),
+        "checks": a.strs("checks")?,
+        "recover": a.flag("recover")?,
+        "recover_requests": a.uint("recover_requests")?.unwrap_or(0),
+        "words": a.strs("words")?,
+        "mutation_authz": a.flag("mutation_authz")?,
+        "identities": a.strs("identities")?,
+        "max_mutations": a.uint("max_mutations")?.unwrap_or(0),
+        "rate": a.num("rate_per_s")?.unwrap_or(0.0),
+        "max_requests": a.uint("max_requests")?.unwrap_or(0),
+        "timeout_ms": a.uint("timeout_ms")?.unwrap_or(0),
+        "max_duration_ms": match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        "session_profile": a.str("session_profile")?,
+        "dry_run": dry_run,
+    });
+    if let Some(b) = a.bool("store_schema")? {
+        body["store_schema"] = json!(b);
+    }
+    let r = ctx
+        .client()
+        .start_graphql_scan(ctx.req(pb::ApiJsonRequest {
+            json: body.to_string(),
+        }))
+        .await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call graphql_scan_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); the summary has each check's verdict, the schema source and the mutation outcomes; findings_list source=api; job_results id={id} has every request"
+        ));
     }
     Ok(v)
 }

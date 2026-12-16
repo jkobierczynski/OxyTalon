@@ -14,6 +14,7 @@
 //! passed as a variable, and [`calls`] reads which root fields a captured
 //! request selected, for coverage.
 
+pub mod checks;
 mod document;
 pub(crate) mod lexer;
 pub mod recover;

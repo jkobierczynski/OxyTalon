@@ -2922,6 +2922,17 @@ async fn an_agent_reads_stored_api_models_and_scans_one() {
             json!({ "api": api_id, "kinds": ["nope"], "dry_run": true }),
         );
         assert!(bad.to_string().contains("nope"), "{bad}");
+        let dry = m.ok(
+            "graphql_scan_start",
+            json!({ "endpoint": "http://127.0.0.1:9/graphql", "checks": ["depth", "aliases"], "dry_run": true }),
+        );
+        assert_eq!(dry["job"]["state"], "preview", "{dry}");
+        assert_eq!(dry["job"]["kind"], "graphql_scan", "{dry}");
+        let bad = m.err(
+            "graphql_scan_start",
+            json!({ "endpoint": "http://127.0.0.1:9/graphql", "checks": ["nope"], "dry_run": true }),
+        );
+        assert!(bad.to_string().contains("nope"), "{bad}");
         let missing = m.err("api_get", json!({ "id": 999 }));
         assert!(missing.to_string().contains("no API 999"), "{missing}");
     })
