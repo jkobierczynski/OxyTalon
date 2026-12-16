@@ -1,8 +1,9 @@
 //! API import: an API description or a HAR capture, turned into requests.
 //!
 //! [`parse`] reads OpenAPI 3.x and Swagger 2.0 descriptions (JSON or YAML),
-//! HAR 1.2 captures and Postman collections (v2.x, with environment files
-//! via [`parse_env`]). Each API operation becomes one HTTP/1.1 request
+//! HAR 1.2 captures, Postman collections (v2.x, with environment files
+//! via [`parse_env`]) and GraphQL schemas (an introspection result or SDL
+//! text). Each API operation becomes one HTTP/1.1 request
 //! with example values taken from its schema; each HAR entry becomes the
 //! request it recorded, with its response when the capture has one.
 //! Nothing here sends or stores anything: the engine records the result as
@@ -74,8 +75,8 @@ impl Kind {
 /// One request to record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Operation {
-    /// The API model's operation key (`GET /pets/{petId}`) for requests
-    /// built from an OpenAPI or Swagger description; `None` otherwise.
+    /// The API model's operation key (`GET /pets/{petId}`, `query user`)
+    /// for requests built from an API description; `None` otherwise.
     pub key: Option<String>,
     /// What it came from: `getPet: GET /pets/{petId}`, or a HAR entry's
     /// method and URL.
@@ -134,13 +135,13 @@ pub struct Parsed {
     pub title: Option<String>,
     pub operations: Vec<Operation>,
     pub skipped: Vec<Skipped>,
-    /// The API model of an OpenAPI or Swagger description: `None` for
-    /// other kinds, `Some(Err(reason))` when the requests were built but
+    /// The API model of an OpenAPI, Swagger or GraphQL description: `None`
+    /// for other kinds, `Some(Err(reason))` when the requests were built but
     /// the model could not be.
     pub model: Option<Result<Model, String>>,
 }
 
-/// The API model an import describes (OpenAPI 3 and Swagger 2).
+/// The API model an import describes (OpenAPI 3, Swagger 2, GraphQL).
 #[derive(Debug, Clone)]
 pub struct Model {
     pub api: oxytalon_apimodel::Api,
@@ -155,6 +156,11 @@ pub fn parse(data: &[u8], opts: &Options) -> Result<Parsed, Error> {
             "the file is larger than {} MiB",
             MAX_INPUT >> 20
         )));
+    }
+    if let Ok(text) = std::str::from_utf8(data)
+        && graphql::looks_like_sdl(text)
+    {
+        return graphql::parse_sdl(text.trim_start_matches('\u{feff}'), opts);
     }
     let doc = read_document(data)?;
     let is_postman = doc.get("item").is_some()
@@ -189,7 +195,7 @@ pub fn parse(data: &[u8], opts: &Options) -> Result<Parsed, Error> {
         postman::parse(&doc, opts, Kind::Postman)?
     } else {
         return Err(Error::invalid(
-            "not a HAR capture, OpenAPI 3, Swagger 2, Postman collection or GraphQL introspection result (no \"log\", \"openapi\", \"swagger\", \"item\" or \"__schema\" at the top)",
+            "not a HAR capture, OpenAPI 3, Swagger 2, Postman collection, GraphQL introspection result or GraphQL SDL (no \"log\", \"openapi\", \"swagger\", \"item\" or \"__schema\" at the top)",
         ));
     };
     if parsed.operations.len() > MAX_OPERATIONS {

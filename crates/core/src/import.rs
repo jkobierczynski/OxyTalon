@@ -1,4 +1,4 @@
-//! API import: record an OpenAPI, Swagger or HAR file as flows.
+//! API import: record an OpenAPI, Swagger, GraphQL, Postman or HAR file as flows.
 //!
 //! Each operation becomes a stored request that was never sent (a "seed
 //! flow"), tagged with the operation it came from. Seed flows are ordinary
@@ -69,7 +69,7 @@ pub struct ImportReport {
     pub operations: Vec<ImportOperation>,
     pub skipped: Vec<ImportSkipped>,
     pub out_of_scope: Vec<ImportHost>,
-    /// The API model stored with the import (OpenAPI and Swagger, with the
+    /// The API model stored with the import (OpenAPI, Swagger and GraphQL, with the
     /// `api` module on); `None` on a dry run or when there is none.
     pub api: Option<oxytalon_store::ApiSummary>,
     /// Why no model was stored, or what a dry run would store.

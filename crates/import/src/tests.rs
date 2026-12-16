@@ -221,11 +221,10 @@ fn openapi_imports_carry_the_api_model_with_matching_keys() {
 
 #[test]
 fn other_imports_carry_no_model() {
-    let p = parse(
-        GRAPHQL.as_bytes(),
-        &gql_opts("https://api.example.com", false),
-    )
-    .unwrap();
+    let har = r#"{"log": {"version": "1.2", "entries": [
+        {"request": {"method": "GET", "url": "https://shop.example.com/a", "headers": []}}]}}"#;
+    let p = parse(har.as_bytes(), &Options::default()).unwrap();
+    assert_eq!(p.kind, Kind::Har);
     assert!(p.model.is_none());
     assert!(p.operations.iter().all(|o| o.key.is_none()));
 }
@@ -603,7 +602,7 @@ const GRAPHQL: &str = r##"{
         { "kind": "OBJECT", "name": "Query", "fields": [
           { "name": "users", "args": [
               { "name": "role", "type": { "kind": "NON_NULL", "ofType": { "kind": "ENUM", "name": "Role" } } },
-              { "name": "first", "type": { "kind": "INT" } }
+              { "name": "first", "type": { "kind": "SCALAR", "name": "Int" } }
             ],
             "type": { "kind": "NON_NULL", "ofType": { "kind": "LIST", "ofType": { "kind": "OBJECT", "name": "User" } } } },
           { "name": "user", "args": [
@@ -662,11 +661,28 @@ fn a_graphql_import_builds_a_request_per_root_field() {
         "{raw}"
     );
     assert!(raw.contains("Content-Type: application/json"), "{raw}");
+    // Arguments are variables; required ones get example values.
     assert!(
-        raw.contains("\"query\":\"query { users(role: \\\"ADMIN\\\") {"),
+        raw.contains("\"query\":\"query users($role: Role!, $first: Int) { users(role: $role, first: $first) { id name } }\""),
         "{raw}"
     );
+    assert!(raw.contains("\"variables\":{\"role\":\"ADMIN\"}"), "{raw}");
     assert!(raw.contains("operationName\":\"users"), "{raw}");
+    assert_eq!(users.key.as_deref(), Some("query users"));
+
+    // The schema is the import's model.
+    let model = p.model.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(model.api.kind, oxytalon_apimodel::ApiKind::Graphql);
+    assert_eq!(model.api.servers[0].host, "api.example.com");
+    assert_eq!(model.api.servers[0].port, 4000);
+    let keys: Vec<&str> = model
+        .api
+        .operations
+        .iter()
+        .map(|o| o.key.as_str())
+        .collect();
+    assert_eq!(keys, ["query users", "query user", "mutation deleteUser"]);
+    assert!(model.api.graphql.is_some());
 
     // Mutations are opt-in; subscriptions never come in.
     assert!(
@@ -694,10 +710,46 @@ fn graphql_mutations_are_opt_in_and_the_endpoint_defaults_to_slash_graphql() {
     let del = find(&p, "deleteUser");
     assert!(request(del).starts_with("POST /graphql HTTP/1.1\r\nHost: api.example.com\r\n"));
     assert!(
-        request(del).contains("mutation { deleteUser(id: \\\"1\\\") }"),
+        request(del).contains("mutation deleteUser($id: ID!) { deleteUser(id: $id) }"),
         "{}",
         request(del)
     );
+}
+
+#[test]
+fn sdl_text_is_imported_like_introspection() {
+    let sdl = "# The shop\n\"\"\"Root\"\"\"\ntype Query { product(sku: String!): Product }\ntype Product { sku: String price: Float }\ntype Mutation { buy(sku: String!): Boolean }\n";
+    let p = parse(
+        sdl.as_bytes(),
+        &gql_opts("https://shop.example/api/gql", false),
+    )
+    .unwrap();
+    assert_eq!(p.kind, Kind::Graphql);
+    assert_eq!(labels(&p), vec!["product: POST /api/gql (query)"]);
+    assert!(request(&p.operations[0]).starts_with("POST /api/gql HTTP/1.1\r\n"));
+    let model = p.model.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(model.api.operations.len(), 2);
+    assert_eq!(model.api.operations[0].path, "/api/gql");
+    // YAML that happens to start with a keyword is not SDL.
+    assert!(parse(b"type: object\n", &gql_opts("https://x", false)).is_err());
+    let e = parse(b"type Query { a: Nope }", &gql_opts("https://x", false)).unwrap_err();
+    assert!(e.message.contains("Nope"), "{}", e.message);
+}
+
+#[test]
+fn an_introspection_the_model_cannot_read_is_still_imported() {
+    let broken = GRAPHQL.replace(
+        "\"name\": \"Role\", \"enumValues\"",
+        "\"name\": \"Rolez\", \"enumValues\"",
+    );
+    let p = parse(
+        broken.as_bytes(),
+        &gql_opts("http://api.example.com/graphql", false),
+    )
+    .unwrap();
+    assert_eq!(p.operations.len(), 2);
+    let err = p.model.as_ref().unwrap().as_ref().unwrap_err();
+    assert!(err.contains("Role"), "{err}");
 }
 
 #[test]

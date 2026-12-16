@@ -185,6 +185,8 @@ pub fn present_params(
             ParamLoc::Query => query.contains(&p.name),
             ParamLoc::Header => hs.iter().any(|(n, _)| n.eq_ignore_ascii_case(&p.name)),
             ParamLoc::Cookie => cookies.contains(&p.name),
+            // Read from the document by the caller (`graphql::calls`).
+            ParamLoc::Argument => false,
         };
         if present {
             out.insert(format!("{}:{}", p.location.as_str(), p.name));
