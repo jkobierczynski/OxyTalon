@@ -267,6 +267,24 @@ pub static TAGS: &[TagInfo] = &[
         "<@binary>ab</@binary>",
         "01100001 01100010",
     ),
+    t(
+        "protobuf",
+        C::Encode,
+        Wrap,
+        &[req("type")],
+        "JSON to a protobuf message of a stored gRPC schema's type",
+        "<@hex><@protobuf(pkg.Hello)>{\"name\":\"a\"}</@protobuf></@hex>",
+        "0a0161",
+    ),
+    t(
+        "grpc",
+        C::Encode,
+        Wrap,
+        &[req("type")],
+        "JSON to a framed gRPC message (5-byte prefix, uncompressed) of a stored schema's type",
+        "<@hex><@grpc(pkg.Hello)>{\"name\":\"a\"}</@grpc></@hex>",
+        "00000000030a0161",
+    ),
     // ---- decode
     t(
         "d_base64",
@@ -883,6 +901,21 @@ fn random(cx: &mut Cx, alphabet: &[u8], n: usize) -> Vec<u8> {
         .collect()
 }
 
+/// `input` (JSON) as a message of `type_name`, through the schemas the
+/// caller supplied.
+fn protobuf(cx: &Cx, type_name: &str, input: &[u8]) -> Result<Vec<u8>, String> {
+    let type_name = type_name.trim();
+    if type_name.is_empty() {
+        return Err("needs a message type, such as <@grpc(pkg.HelloRequest)>".into());
+    }
+    let Some(messages) = &cx.messages else {
+        return Err(format!(
+            "no gRPC schemas to encode {type_name} with (store one with `oxytalon grpc schema add`, and keep the api module on)"
+        ));
+    };
+    messages.0.encode(type_name, input)
+}
+
 /// Most characters a generating tag makes.
 const MAX_GENERATED: usize = 1024 * 1024;
 
@@ -957,6 +990,17 @@ pub(crate) fn apply(
                 .collect::<Vec<_>>()
                 .join(sep)
                 .into_bytes()
+        }
+        "protobuf" => protobuf(cx, a(0).unwrap_or(""), input)?,
+        "grpc" => {
+            let message = protobuf(cx, a(0).unwrap_or(""), input)?;
+            let len = u32::try_from(message.len())
+                .map_err(|_| "the message is too large for a gRPC frame".to_string())?;
+            let mut out = Vec::with_capacity(message.len() + 5);
+            out.push(0);
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(&message);
+            out
         }
         // ---- decode
         "d_base64" => {

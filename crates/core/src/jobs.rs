@@ -733,16 +733,13 @@ impl Engine {
         };
         let requests = if spec.transform {
             self.require_module(crate::transform::MODULE)?;
+            let options = self.transform_options();
             requests
                 .into_iter()
                 .map(|r| {
-                    oxytalon_transform::expand_request(
-                        &r,
-                        &oxytalon_transform::Options::default(),
-                        true,
-                    )
-                    .map(|e| e.bytes)
-                    .map_err(crate::transform::tag_error)
+                    oxytalon_transform::expand_request(&r, &options, true)
+                        .map(|e| e.bytes)
+                        .map_err(crate::transform::tag_error)
                 })
                 .collect::<Result<Vec<_>, _>>()?
         } else {

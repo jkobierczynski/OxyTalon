@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 mod parse;
 mod tags;
@@ -44,6 +45,26 @@ impl Default for Limits {
     }
 }
 
+/// Encodes a message from JSON, for `<@grpc(type)>` and `<@protobuf(type)>`.
+///
+/// The crate knows no schemas: the engine supplies one built from the
+/// stored gRPC models. Without one those tags fail with a reason.
+pub trait MessageEncoder: Send + Sync {
+    /// `json` as a protobuf message of `type_name` (the bare message, no
+    /// gRPC frame), or why not.
+    fn encode(&self, type_name: &str, json: &[u8]) -> Result<Vec<u8>, String>;
+}
+
+/// A shared [`MessageEncoder`].
+#[derive(Clone)]
+pub struct Messages(pub Arc<dyn MessageEncoder>);
+
+impl fmt::Debug for Messages {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Messages(..)")
+    }
+}
+
 /// What an expansion starts from.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -54,6 +75,8 @@ pub struct Options {
     /// Seed for the random tags; from the clock when `None`.
     pub seed: Option<u64>,
     pub limits: Limits,
+    /// Schemas for the protobuf tags; they fail without them.
+    pub messages: Option<Messages>,
 }
 
 /// The result of an expansion.
@@ -263,6 +286,7 @@ pub(crate) struct Cx {
     pub limits: Limits,
     pub tags: usize,
     pub notes: Vec<String>,
+    pub messages: Option<Messages>,
 }
 
 impl Cx {
@@ -279,6 +303,7 @@ impl Cx {
             limits: options.limits,
             tags: 0,
             notes: Vec::new(),
+            messages: options.messages.clone(),
         }
     }
 

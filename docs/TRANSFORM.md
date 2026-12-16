@@ -53,6 +53,19 @@ names, to be replaced.
 
 ![The Transform view](screenshots/desktop/transform.png)
 
+## gRPC messages as JSON
+
+`<@grpc(pkg.HelloRequest)>{"name":"x"}</@grpc>` turns JSON into a framed gRPC
+message (the 5-byte prefix, uncompressed) of that type, and
+`<@protobuf(type)>` into the bare protobuf message. The JSON is the proto3
+mapping (`oxytalon grpc schema show ID --message TYPE` prints an example), and
+payloads and other tags go inside it, so the Fuzzer and the active scanner
+can work on readable fields. The type comes from the project's stored gRPC
+models (`oxytalon grpc schema add`, `oxytalon grpc reflect`): the first model
+that has it encodes it. Without one, or with the `api` module off, the tag
+fails and says so; `--check` needs no schema. A payload that leaves the JSON
+invalid is a tag error, so that request is not sent.
+
 ## Syntax
 
 - `<@name>content</@name>`: a tag around content, which may hold more tags.
@@ -102,6 +115,8 @@ names, to be replaced.
 | `html_dec_entities` |  | every character as &amp;#NN; | `<@html_dec_entities><a</@html_dec_entities>` | `&#60;&#97;` |
 | `css_escape` |  | every character as a CSS escape \HH followed by a space | `<@css_escape>ab</@css_escape>` | `\61 \62 ` |
 | `binary` | [separator] = `' '` | every byte as eight binary digits | `<@binary>ab</@binary>` | `01100001 01100010` |
+| `protobuf` | type | JSON to a protobuf message of a stored gRPC schema's type | `<@hex><@protobuf(pkg.Hello)>{"name":"a"}</@protobuf></@hex>` | `0a0161` |
+| `grpc` | type | JSON to a framed gRPC message (5-byte prefix, uncompressed) of a stored schema's type | `<@hex><@grpc(pkg.Hello)>{"name":"a"}</@grpc></@hex>` | `00000000030a0161` |
 
 ### decode
 

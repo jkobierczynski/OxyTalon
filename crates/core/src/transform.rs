@@ -16,7 +16,10 @@
 
 use oxytalon_model::{CapturedMessage, Error, HookEvent, NewFlow};
 pub use oxytalon_transform::Expanded;
-use oxytalon_transform::Options;
+use std::sync::Arc;
+
+use oxytalon_model::ErrorCode;
+use oxytalon_transform::{MessageEncoder, Messages, Options};
 
 use crate::Engine;
 
@@ -85,7 +88,7 @@ impl Engine {
         }
         let Expanded {
             bytes, tags, notes, ..
-        } = oxytalon_transform::expand_request(raw, &Options::default(), true)
+        } = oxytalon_transform::expand_request(raw, &self.transform_options(), true)
             .map_err(tag_error)?;
         Ok(Some(Transformed {
             tagged: raw.to_vec(),
@@ -93,6 +96,50 @@ impl Engine {
             tags,
             notes,
         }))
+    }
+}
+
+impl Engine {
+    /// The options every expansion starts from: the stored gRPC models'
+    /// schemas for `<@grpc(type)>` and `<@protobuf(type)>`, while the `api`
+    /// module is on and any model has them.
+    pub(crate) fn transform_options(&self) -> Options {
+        let messages = if self.require_module(crate::apis::MODULE).is_ok() {
+            let schemas: Vec<_> = self
+                .api_models()
+                .list
+                .iter()
+                .filter_map(|m| m.grpc.clone())
+                .collect();
+            (!schemas.is_empty()).then(|| Messages(Arc::new(StoredSchemas(schemas))))
+        } else {
+            None
+        };
+        Options {
+            messages,
+            ..Options::default()
+        }
+    }
+}
+
+/// The stored gRPC models' schemas: the first that knows a type encodes it.
+struct StoredSchemas(Vec<Arc<oxytalon_grpc::Schemas>>);
+
+impl MessageEncoder for StoredSchemas {
+    fn encode(&self, type_name: &str, json: &[u8]) -> Result<Vec<u8>, String> {
+        let value: serde_json::Value =
+            serde_json::from_slice(json).map_err(|e| format!("the content is not JSON: {e}"))?;
+        for schemas in &self.0 {
+            match schemas.encode(type_name, &value) {
+                Ok(bytes) => return Ok(bytes),
+                Err(e) if e.code == ErrorCode::NotFound => continue,
+                Err(e) => return Err(e.message),
+            }
+        }
+        Err(format!(
+            "no stored gRPC schema has a message type {}",
+            type_name.trim_start_matches('.')
+        ))
     }
 }
 
@@ -159,7 +206,7 @@ impl Engine {
             vars: spec.vars,
             now_ms: spec.now_ms,
             seed: spec.seed,
-            ..Options::default()
+            ..self.transform_options()
         };
         if spec.check_only {
             return Ok(
