@@ -297,6 +297,15 @@ pub enum ApiKind {
     Unmatched,
     /// `ApiRematch`.
     Rematch,
+    /// `GetApiAuthzPolicy`: the expected policy with each operation's
+    /// expected cell per identity.
+    AuthzPolicy,
+    /// `SetApiAuthzPolicy` (a `null` policy clears it).
+    AuthzPolicySet,
+    /// `StartApiAuthz`: the job as JSON (state `preview` for a dry run).
+    AuthzStart,
+    /// `ApiAuthzMatrix`: a finished or running job's cells.
+    AuthzMatrix,
     /// `ApiFlow`: what one flow was matched to.
     Flow,
     /// `DeleteApi`.
@@ -907,6 +916,10 @@ pub fn api_op(kind: ApiKind) -> &'static str {
         ApiKind::Rematch => "ApiRematch",
         ApiKind::Flow => "ApiFlow",
         ApiKind::Delete => "DeleteApi",
+        ApiKind::AuthzPolicy => "GetApiAuthzPolicy",
+        ApiKind::AuthzPolicySet => "SetApiAuthzPolicy",
+        ApiKind::AuthzStart => "StartApiAuthz",
+        ApiKind::AuthzMatrix => "ApiAuthzMatrix",
     }
 }
 
@@ -3320,6 +3333,10 @@ impl Backend {
                 ApiKind::Rematch => c.api_rematch(r).await,
                 ApiKind::Flow => c.api_flow(r).await,
                 ApiKind::Delete => c.delete_api(r).await,
+                ApiKind::AuthzPolicy => c.get_api_authz_policy(r).await,
+                ApiKind::AuthzPolicySet => c.set_api_authz_policy(r).await,
+                ApiKind::AuthzStart => c.start_api_authz(r).await,
+                ApiKind::AuthzMatrix => c.api_authz_matrix(r).await,
             }?;
             Ok(Reply::Api(kind, Box::new(json_of(reply.into_inner(), op)?)))
         });

@@ -61,6 +61,29 @@ CREATE INDEX api_hits_op ON api_hits (api_id, op_seq);
 CREATE INDEX api_hits_route ON api_hits (api_id, kind, route);
 "#;
 
+/// Migration 32: a flow may call several operations of one model (a
+/// GraphQL request selects several root fields, or batches requests), so
+/// `api_hits` is keyed by model, flow and route.
+pub const MULTI_HITS_MIGRATION: &str = r#"
+CREATE TABLE api_hits_new (
+    api_id            INTEGER NOT NULL REFERENCES apis (id),
+    flow_id           INTEGER NOT NULL REFERENCES flows (id),
+    op_seq            INTEGER,
+    kind              TEXT NOT NULL,
+    route             TEXT NOT NULL,
+    params_json       TEXT NOT NULL,
+    conformance_json  TEXT,
+    PRIMARY KEY (api_id, flow_id, route)
+);
+INSERT INTO api_hits_new
+    SELECT api_id, flow_id, op_seq, kind, route, params_json, conformance_json FROM api_hits;
+DROP TABLE api_hits;
+ALTER TABLE api_hits_new RENAME TO api_hits;
+CREATE INDEX api_hits_op ON api_hits (api_id, op_seq);
+CREATE INDEX api_hits_route ON api_hits (api_id, kind, route);
+CREATE INDEX api_hits_flow ON api_hits (flow_id);
+"#;
+
 /// Most rows `api_hits` keeps; past it the oldest flows' rows go.
 pub const API_HITS_MAX: i64 = 1_000_000;
 

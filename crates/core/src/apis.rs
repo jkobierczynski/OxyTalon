@@ -356,6 +356,53 @@ pub(crate) struct Seen<'a> {
     pub ex: Exchange<'a>,
 }
 
+/// The operations a request to a model's GraphQL endpoint called: one
+/// hit per root field, with the arguments it was given; a root field the
+/// schema does not have is unmatched (`query secretField`). Requests that
+/// select only introspection fields, or do not parse, give none.
+fn graphql_hits(m: &Compiled, ex: &Exchange<'_>, hits: &mut Vec<NewApiHit>) {
+    for c in oxytalon_apimodel::graphql::calls(ex) {
+        let route = format!("{} {}", c.operation_type, c.field);
+        if hits.iter().any(|h| h.api_id == m.id && h.route == route) {
+            continue;
+        }
+        match m
+            .router
+            .graphql(&[(c.operation_type.as_str(), c.field.as_str())])
+            .first()
+        {
+            Some(&index) => {
+                let op = &m.api.operations[index];
+                let params = op
+                    .params
+                    .iter()
+                    .filter(|p| {
+                        p.location == oxytalon_apimodel::ParamLoc::Argument
+                            && c.args.contains(&p.name)
+                    })
+                    .map(|p| format!("argument:{}", p.name))
+                    .collect();
+                hits.push(NewApiHit {
+                    api_id: m.id,
+                    op_seq: Some(index as i64),
+                    kind: "operation",
+                    route: op.key.clone(),
+                    params,
+                    conformance: None,
+                });
+            }
+            None => hits.push(NewApiHit {
+                api_id: m.id,
+                op_seq: None,
+                kind: "unmatched",
+                route,
+                params: Vec::new(),
+                conformance: None,
+            }),
+        }
+    }
+}
+
 fn is_static(target: &str) -> bool {
     let path = target.split(['?', '#']).next().unwrap_or("");
     let last = path.rsplit('/').next().unwrap_or("");
@@ -442,6 +489,10 @@ impl Engine {
                 continue;
             }
             served = true;
+            if m.router.is_graphql_endpoint(seen.ex.target) {
+                graphql_hits(m, &seen.ex, &mut hits);
+                continue;
+            }
             match m.router.route(seen.ex.method, seen.ex.target) {
                 Match::Operation { index, params } => {
                     let op = &m.api.operations[index];
