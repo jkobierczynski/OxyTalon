@@ -1927,6 +1927,13 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn list_playbooks(
+        &self,
+        _req: Request<pb::ListPlaybooksRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(&oxytalon_core::playbook::playbook_templates()))
+    }
+
     async fn start_js_map_fetch(
         &self,
         req: Request<pb::StartJsMapFetchRequest>,

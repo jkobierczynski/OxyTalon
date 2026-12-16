@@ -170,14 +170,22 @@ pub struct PlaybookReq {
 
 impl PlaybookReq {
     pub fn into_spec(self) -> PlaybookSpec {
+        let name = if self.name.trim().is_empty() {
+            "custom".into()
+        } else {
+            self.name
+        };
+        // With no steps given, expand a built-in playbook by name. An unknown
+        // name leaves the steps empty, which `prepare_playbook` reports.
+        let steps = if self.steps.is_empty() {
+            template_steps(&name).unwrap_or_default()
+        } else {
+            self.steps
+        };
         PlaybookSpec {
-            name: if self.name.trim().is_empty() {
-                "custom".into()
-            } else {
-                self.name
-            },
+            name,
             seeds: self.seeds,
-            steps: self.steps,
+            steps,
             session: self
                 .session_profile
                 .filter(|p| !p.trim().is_empty())
@@ -238,6 +246,103 @@ fn nonzero_u64(v: u64, default: u64) -> u64 {
     if v == 0 { default } else { v }
 }
 
+/// A built-in playbook: a name that expands to a ready-made step list, so a
+/// whole sweep is one word instead of six steps spelled out.
+#[derive(Debug, Clone, Serialize)]
+pub struct TemplateInfo {
+    /// The id to start it by (also the run's name).
+    pub id: &'static str,
+    /// A short human title.
+    pub title: &'static str,
+    /// One line on what it does.
+    pub description: &'static str,
+    /// The step labels, in order, for display.
+    pub steps: Vec<&'static str>,
+    /// The modules every step needs.
+    pub modules: Vec<&'static str>,
+}
+
+/// Every built-in playbook, in catalogue order.
+pub fn playbook_templates() -> Vec<TemplateInfo> {
+    TEMPLATE_IDS
+        .iter()
+        .filter_map(|id| template_info(id))
+        .collect()
+}
+
+/// The ids of the built-in playbooks.
+pub const TEMPLATE_IDS: &[&str] = &["new-target-sweep"];
+
+/// The info for one built-in playbook, or `None` for an unknown id.
+pub fn template_info(id: &str) -> Option<TemplateInfo> {
+    // Resolve to the catalogue's own `'static` id (template_steps succeeds
+    // only for a known id).
+    let id = *TEMPLATE_IDS.iter().find(|i| **i == id)?;
+    let steps = template_steps(id)?;
+    let (title, description) = match id {
+        "new-target-sweep" => (
+            "New-target sweep",
+            "Crawl the app in a browser (with JS Miner seeds), fetch its source \
+             maps, run content discovery and Param Miner, actively scan every \
+             target including the hidden inputs mining found, then report.",
+        ),
+        _ => (id, ""),
+    };
+    let mut modules: Vec<&'static str> = steps.iter().filter_map(PlaybookStep::module).collect();
+    modules.sort_unstable();
+    modules.dedup();
+    Some(TemplateInfo {
+        id,
+        title,
+        description,
+        steps: steps.iter().map(PlaybookStep::label).collect(),
+        modules,
+    })
+}
+
+/// The steps a built-in playbook expands to, or `None` for an unknown id.
+/// Each step takes the underlying job's own defaults; only the flags that
+/// define the playbook are set.
+pub fn template_steps(id: &str) -> Option<Vec<PlaybookStep>> {
+    match id {
+        "new-target-sweep" => Some(vec![
+            PlaybookStep::BrowserCrawl {
+                max_requests: 0,
+                max_states: 0,
+                rate: 0.0,
+                js_seeds: true,
+                submit_posts: false,
+            },
+            PlaybookStep::JsMapFetch {
+                max_requests: 0,
+                rate: 0.0,
+                guess: true,
+            },
+            PlaybookStep::Discover {
+                max_requests: 0,
+                rate: 0.0,
+                observed: true,
+                params: true,
+            },
+            // Cache-key analysis is left off by default; add a `mine` step with
+            // `cache` for it.
+            PlaybookStep::Mine {
+                max_requests: 0,
+                rate: 0.0,
+                cache: false,
+            },
+            PlaybookStep::ActiveScan {
+                max_requests: 0,
+                rate: 0.0,
+                found_inputs: true,
+                intrusive: false,
+            },
+            PlaybookStep::Report { format: None },
+        ]),
+        _ => None,
+    }
+}
+
 /// A seed, parsed into the parts the steps need.
 #[derive(Debug, Clone)]
 pub(crate) struct Root {
@@ -271,7 +376,10 @@ impl Engine {
             .map(|r| &r.steps)
             .unwrap_or(&spec.steps);
         if steps.is_empty() {
-            return Err(Error::invalid("a playbook needs at least one step"));
+            let known = TEMPLATE_IDS.join(", ");
+            return Err(Error::invalid(format!(
+                "a playbook needs steps: give a step list, or a built-in name ({known})"
+            )));
         }
         if steps.len() > MAX_STEPS {
             return Err(Error::invalid(format!(

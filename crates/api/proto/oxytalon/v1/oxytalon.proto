@@ -483,6 +483,9 @@ service OxyTalon {
   // request is a JSON PlaybookReq. One approval covers the summed worst-case
   // request cap of every step; dry_run previews (id 0, "preview").
   rpc StartPlaybook(PlaybookJsonRequest) returns (Job);
+  // The built-in playbooks (names that expand to a ready-made step list).
+  // Read only; the reply is a JSON array of templates.
+  rpc ListPlaybooks(ListPlaybooksRequest) returns (OrganizerJsonReply);
   // The inputs Param Miner found (the attack-surface inventory).
   rpc ListMinerInputs(ListMinerInputsRequest) returns (ListMinerInputsReply);
   // Names learned from the engagement's traffic, most often seen first.
@@ -1348,6 +1351,7 @@ message ApiTarget {
 }
 message ApiJsonRequest { string json = 1; }
 message PlaybookJsonRequest { string json = 1; }
+message ListPlaybooksRequest {}
 message SubtreeTarget {
   string host = 1;
   // Path prefix; empty means the whole host.

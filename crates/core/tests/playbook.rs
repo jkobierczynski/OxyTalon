@@ -283,3 +283,73 @@ async fn an_agent_playbook_waits_for_approval_with_nothing_started() {
     // Nothing was started: no job was created while it waits.
     assert_eq!(engine.list_jobs(100).unwrap().len(), jobs_before);
 }
+
+/// The built-in "new-target sweep" expands to the recon-to-report chain
+/// when a run names it with no explicit steps.
+#[tokio::test]
+async fn the_new_target_sweep_template_expands_to_the_chain() {
+    use oxytalon_core::playbook::{PlaybookReq, PlaybookStep, playbook_templates, template_steps};
+
+    // The catalogue lists it.
+    let templates = playbook_templates();
+    let sweep = templates
+        .iter()
+        .find(|t| t.id == "new-target-sweep")
+        .expect("new-target-sweep is a built-in playbook");
+    assert_eq!(
+        sweep.steps,
+        vec![
+            "browser crawl",
+            "source-map fetch",
+            "discovery",
+            "param mine",
+            "active scan",
+            "report",
+        ]
+    );
+    // An unknown id has no steps.
+    assert!(template_steps("no-such-playbook").is_none());
+
+    // A request that names the template with empty steps expands to them,
+    // in order, and takes the template's name.
+    let spec = PlaybookReq {
+        name: "new-target-sweep".into(),
+        seeds: vec!["http://example.test/".into()],
+        steps: Vec::new(),
+        session_profile: None,
+        dry_run: false,
+    }
+    .into_spec();
+    assert_eq!(spec.name, "new-target-sweep");
+    assert_eq!(spec.steps.len(), 6);
+    assert!(matches!(
+        spec.steps[0],
+        PlaybookStep::BrowserCrawl { js_seeds: true, .. }
+    ));
+    assert!(matches!(
+        spec.steps[4],
+        PlaybookStep::ActiveScan {
+            found_inputs: true,
+            ..
+        }
+    ));
+    assert!(matches!(spec.steps[5], PlaybookStep::Report { .. }));
+
+    // The engine previews it: six steps, no job started.
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let jobs_before = engine.list_jobs(100).unwrap().len();
+    let spec = PlaybookReq {
+        name: "new-target-sweep".into(),
+        seeds: vec![format!("http://127.0.0.1:{port}/")],
+        steps: Vec::new(),
+        session_profile: None,
+        dry_run: true,
+    }
+    .into_spec();
+    let preview = engine.preview_playbook(&me(), &spec).unwrap();
+    assert_eq!(preview.state, "preview");
+    assert_eq!(preview.config["steps"].as_array().unwrap().len(), 6);
+    assert_eq!(engine.list_jobs(100).unwrap().len(), jobs_before);
+}
