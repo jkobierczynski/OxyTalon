@@ -16,6 +16,7 @@
 
 pub mod authz;
 pub mod graphql;
+pub mod infer;
 mod matcher;
 pub mod observe;
 pub mod openapi;

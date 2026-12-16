@@ -383,6 +383,13 @@ pub enum Action {
     ApiDelete {
         id: i64,
     },
+    /// Build an API model from captured traffic (sends nothing).
+    ApiInfer(Box<crate::api_infer::InferApiSpec>),
+    /// Run a playbook: a chain of jobs (crawl, discover, mine, scan, report)
+    /// that passes targets forward. A Send-class action whose cost is the
+    /// summed worst-case request cap of every step; the children then run
+    /// without asking again. When held, the step list is fixed.
+    PlaybookStart(Box<crate::playbook::PlaybookSpec>),
 }
 
 impl Action {
@@ -410,6 +417,7 @@ impl Action {
             | Action::WsReplay(_)
             | Action::TemplateScanStart(_)
             | Action::SessionMacroRun { .. }
+            | Action::PlaybookStart(_)
             | Action::WorkflowRun(_) => ActionClass::Send,
             Action::ExtensionCommand(spec)
                 if spec.risk() == Some(oxytalon_ext::manifest::Risk::Send) =>
@@ -446,6 +454,7 @@ impl Action {
             Action::CheckSet { .. } => "scanner.passive",
             Action::HighlightRulesSet(_) => crate::highlight::MODULE,
             Action::ApiDelete { .. } => crate::apis::MODULE,
+            Action::ApiInfer(_) => crate::apis::MODULE,
             _ => return None,
         })
     }
@@ -516,6 +525,9 @@ impl Action {
             Action::WorkflowSave(_) => "workflow.save",
             Action::WorkflowDelete { .. } => "workflow.delete",
             Action::ApiDelete { .. } => "api.delete",
+            Action::ApiInfer(_) => "api.infer",
+
+            Action::PlaybookStart(_) => "playbook.start",
         }
     }
 }
@@ -573,6 +585,7 @@ pub enum Outcome {
     Workflow(Box<oxytalon_store::StoredWorkflow>),
     WorkflowDeleted(Box<oxytalon_store::StoredWorkflow>),
     ApiDeleted(Box<oxytalon_store::ApiSummary>),
+    ApiInferred(serde_json::Value),
     ApiAuthzPolicy(serde_json::Value),
     WorkflowRan(Box<crate::workflows::WorkflowRun>),
 }
@@ -1068,6 +1081,18 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::PlaybookStart(spec) => {
+                // Fix the step list the person approves, and snapshot the
+                // session so the macros they see are the ones that run.
+                let planned = self.playbook_planned(spec)?;
+                let session = snapshot_session(self, &mut spec.session)?;
+                spec.resolved = Some(Box::new(crate::playbook::ResolvedPlaybook {
+                    steps: spec.steps.clone(),
+                    session: spec.session.clone(),
+                }));
+                let extra = session.map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
             Action::ApiAuthzStart(spec) => self.api_authz_planned(spec)?,
             Action::SmuggleScanStart(spec) => self.smuggle_planned(spec)?,
             Action::CrawlStart(spec) => {
@@ -1268,6 +1293,7 @@ impl Engine {
             Action::MineStart(spec) => spec.session.as_ref(),
             Action::SequencerCapture(spec) => spec.session.as_ref(),
             Action::WsReplay(spec) => spec.session.as_ref(),
+            Action::PlaybookStart(spec) => spec.session.as_ref(),
             _ => None,
         };
         let session_info =
@@ -1529,6 +1555,14 @@ impl Engine {
                 target = Some(preview.target.clone());
                 (
                     preview.message.unwrap_or_else(|| "param mine".into()),
+                    preview.config,
+                )
+            }
+            Action::PlaybookStart(spec) => {
+                let preview = self.preview_playbook(actor, spec)?;
+                target = Some(preview.target.clone());
+                (
+                    preview.message.unwrap_or_else(|| "playbook".into()),
                     preview.config,
                 )
             }
@@ -2079,6 +2113,10 @@ impl Engine {
                 format!("delete stored API model {id}"),
                 serde_json::json!({ "id": id }),
             ),
+            Action::ApiInfer(spec) => (
+                "build an API model from captured traffic".to_string(),
+                serde_json::json!({ "hosts": spec.hosts, "limit": spec.limit }),
+            ),
         };
         if let Some((json, requests)) = session_info {
             let n = requests.len();
@@ -2504,6 +2542,9 @@ impl Engine {
             Action::MineStart(spec) => self
                 .start_mine(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
+            Action::PlaybookStart(spec) => self
+                .start_playbook(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
             Action::OAuthRedirectStart(spec) => self
                 .start_oauth_redirect(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
@@ -2685,6 +2726,12 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.delete_api(&a, id)
                         .map(|s| Outcome::ApiDeleted(Box::new(s)))
+                }))
+                .await
+            }
+            Action::ApiInfer(spec) => {
+                blocking(Box::new(move |e| {
+                    e.infer_api(&a, &spec).map(Outcome::ApiInferred)
                 }))
                 .await
             }
