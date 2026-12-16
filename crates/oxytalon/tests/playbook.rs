@@ -160,5 +160,71 @@ async fn playbook_templates_and_preview_from_the_cli() {
     );
     assert_ne!(code, 0, "an api step with no --api must fail");
 
+    // The multi-role-access template is listed with the crawl-infer-authz chain.
+    let (code, v) = oxy(&p, &["playbook", "templates"]);
+    assert_eq!(code, 0, "templates: {v}");
+    let roles = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "multi-role-access")
+        .expect("multi-role-access listed");
+    let role_steps: Vec<&str> = roles["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s.as_str())
+        .collect();
+    assert_eq!(
+        role_steps,
+        [
+            "crawl as each role",
+            "infer API model",
+            "api authz matrix",
+            "report"
+        ]
+    );
+
+    // It previews with two --identity roles, four steps, nothing started.
+    let (code, v) = oxy(
+        &p,
+        &[
+            "playbook",
+            "run",
+            "--template",
+            "multi-role-access",
+            "--seed",
+            "http://127.0.0.1:9/",
+            "--identity",
+            "alice",
+            "--identity",
+            "bob",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, 0, "multi-role run --dry-run: {v}");
+    let job = &v["data"];
+    assert_eq!(job["id"], 0);
+    assert_eq!(job["state"], "preview");
+    let config: serde_json::Value =
+        serde_json::from_str(job["config_json"].as_str().unwrap()).unwrap();
+    assert_eq!(config["steps"].as_array().unwrap().len(), 4);
+    assert_eq!(config["identities"], serde_json::json!(["alice", "bob"]));
+
+    // The crawl-as-each-role template without --identity is refused.
+    let (code, _) = oxy(
+        &p,
+        &[
+            "playbook",
+            "run",
+            "--template",
+            "multi-role-access",
+            "--seed",
+            "http://127.0.0.1:9/",
+            "--dry-run",
+        ],
+    );
+    assert_ne!(code, 0, "multi-role with no --identity must fail");
+
     server.abort();
 }
