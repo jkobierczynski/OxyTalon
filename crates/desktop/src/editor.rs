@@ -184,6 +184,9 @@ impl MessageAction {
 
 pub struct ByteEditor {
     pub buf: ByteBuffer,
+    /// The side of an exchange this editor shows: its background takes
+    /// that pane's theme colour (`theme::pane_color`). `None`: edit boxes'.
+    pub pane: Option<crate::theme::MessagePane>,
     /// The panes shown; the bytes and the selection are the same in all.
     pub panes: Panes,
     original: Vec<u8>,
@@ -252,6 +255,7 @@ impl ByteEditor {
     pub fn new(salt: &'static str, read_only: bool) -> Self {
         ByteEditor {
             buf: ByteBuffer::default(),
+            pane: None,
             panes: Panes::Both,
             original: Vec::new(),
             salt,
@@ -280,6 +284,12 @@ impl ByteEditor {
             had_focus: false,
             focused: false,
         }
+    }
+
+    /// Draw the background of a request or response pane.
+    pub fn with_pane(mut self, pane: crate::theme::MessagePane) -> Self {
+        self.pane = Some(pane);
+        self
     }
 
     /// Offer "→ Decoder" in the toolbar.
@@ -453,7 +463,21 @@ impl ByteEditor {
             self.find.open = true;
             self.find.focus = true;
         }
-        let changed = self.show_inner(ui);
+        let changed = match self.pane {
+            Some(pane) => {
+                let fill = crate::theme::pane_color(ui.ctx(), ui.visuals(), pane);
+                egui::Frame::new()
+                    .fill(fill)
+                    .corner_radius(ui.visuals().widgets.noninteractive.corner_radius)
+                    .show(ui, |ui| {
+                        // The syntax colours are checked against this.
+                        ui.visuals_mut().text_edit_bg_color = Some(fill);
+                        self.show_inner(ui)
+                    })
+                    .inner
+            }
+            None => self.show_inner(ui),
+        };
         if self.focused {
             let frame = ui.ctx().cumulative_frame_nr();
             ui.ctx().data_mut(|d| d.insert_temp(focus_key(), frame));

@@ -669,6 +669,7 @@ impl App {
             replay_selected: None,
             replay: None,
             replay_editor: ByteEditor::new("replay", false)
+                .with_pane(crate::theme::MessagePane::Request)
                 .with_decoder_button()
                 .with_tags_button(),
             replay_versions: Vec::new(),
@@ -682,7 +683,9 @@ impl App {
             replay_timeout_s: 30,
             replay_sending: false,
             replay_tab: ReplayTab::Response,
-            response_view: ByteEditor::new("replay-response", true).with_decoder_button(),
+            response_view: ByteEditor::new("replay-response", true)
+                .with_pane(crate::theme::MessagePane::Response)
+                .with_decoder_button(),
             response_title: String::new(),
             response_shown: None,
             diff_a: String::new(),
@@ -1881,13 +1884,6 @@ impl App {
         // One row when the tabs and the status fit (widths from the last
         // one-row frame); otherwise the status gets a row of its own, so
         // nothing is drawn over the tabs.
-        if self.appearance.applied.layout.menu == crate::layout::MenuPlacement::Left {
-            // The tabs are in the column on the left (`menu_column`).
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.top_status(ui)
-            });
-            return;
-        }
         let (tabs_w, status_w) = self.top_widths;
         let one_row = tabs_w == 0.0 || tabs_w + status_w + 16.0 <= ui.available_width();
         if one_row {
@@ -1934,6 +1930,14 @@ impl App {
     /// The view menu as a column on the left, when the Appearance window
     /// puts it there.
     fn menu_column(&mut self, ui: &mut egui::Ui) {
+        // The status goes at the foot of the column (bottom up, so the
+        // Appearance button sits in the corner), and the views get the
+        // room a top bar would take.
+        egui::Panel::bottom("menu-status").show(ui, |ui| {
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                self.top_status(ui)
+            });
+        });
         egui::ScrollArea::vertical()
             .id_salt("menu-column")
             .auto_shrink([false, false])
@@ -2101,12 +2105,6 @@ impl App {
                 ui.label(RichText::new("proxy stopped").weak());
             }
             None => {}
-        }
-        if let Some(p) = &self.project {
-            ui.separator();
-            // Cut to the space left, so it never covers the tabs.
-            ui.add(egui::Label::new(RichText::new(p.label()).weak()).truncate())
-                .on_hover_text(p.label());
         }
     }
 
@@ -3703,6 +3701,10 @@ impl App {
                 AMBER
             }));
         }
+        self.held_editor.pane = Some(match self.held_item.as_ref() {
+            Some(i) if i.direction == "response" => crate::theme::MessagePane::Response,
+            _ => crate::theme::MessagePane::Request,
+        });
         self.held_editor.show(ui);
     }
 
@@ -5075,9 +5077,12 @@ impl eframe::App for App {
         self.logger_tick(&ctx);
         self.organizer_tick(&ctx);
         self.workflows_tick();
-        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
+        let column = self.appearance.applied.layout.menu == crate::layout::MenuPlacement::Left;
+        if !column {
+            egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
+        }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if self.appearance.applied.layout.menu == crate::layout::MenuPlacement::Left {
+        if column {
             egui::Panel::left("menu")
                 .resizable(true)
                 .default_size(180.0)

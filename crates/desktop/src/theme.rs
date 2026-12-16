@@ -210,6 +210,8 @@ pub enum ColorSlot {
     Selection,
     Warnings,
     Errors,
+    RequestPane,
+    ResponsePane,
 }
 
 /// Every slot, with its label and what it colours.
@@ -252,7 +254,83 @@ pub const SLOTS: &[(ColorSlot, &str, &str)] = &[
     ),
     (ColorSlot::Warnings, "Warnings", "Warning text"),
     (ColorSlot::Errors, "Errors", "Error text"),
+    (
+        ColorSlot::RequestPane,
+        "Request pane",
+        "Behind request messages (History, Site map, Replay, Intercept)",
+    ),
+    (
+        ColorSlot::ResponsePane,
+        "Response pane",
+        "Behind response messages (History, Site map, Replay, Intercept)",
+    ),
 ];
+
+/// Which side of an exchange a message editor shows, for its background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessagePane {
+    Request,
+    Response,
+}
+
+impl MessagePane {
+    fn slot(self) -> ColorSlot {
+        match self {
+            MessagePane::Request => ColorSlot::RequestPane,
+            MessagePane::Response => ColorSlot::ResponsePane,
+        }
+    }
+
+    /// The hue each side leans to by default: blue for what is sent, green
+    /// for what comes back.
+    fn tint(self) -> Color32 {
+        match self {
+            MessagePane::Request => Color32::from_rgb(70, 130, 235),
+            MessagePane::Response => Color32::from_rgb(60, 185, 95),
+        }
+    }
+}
+
+/// How far a pane's default leans from the edit box colour to its hue:
+/// enough to tell the sides apart, little enough to keep text and syntax
+/// colours readable.
+const PANE_TINT: f32 = 0.12;
+
+/// A theme's own colour for a message pane: its edit box colour leaning to
+/// the side's hue.
+pub fn default_pane_color(v: &Visuals, pane: MessagePane) -> Color32 {
+    mix(v.text_edit_bg_color(), pane.tint(), PANE_TINT)
+}
+
+fn panes_id() -> egui::Id {
+    egui::Id::unique("oxytalon-message-panes")
+}
+
+/// Remember the message pane overrides in use (on start and every Apply);
+/// [`pane_color`] reads them.
+pub fn set_message_panes(ctx: &Context, colors: &Colors) {
+    let pick = |p: MessagePane| colors.get(p.slot());
+    let panes = [pick(MessagePane::Request), pick(MessagePane::Response)];
+    ctx.data_mut(|d| d.insert_temp(panes_id(), panes));
+}
+
+/// The background of a message pane drawn with visuals `v`: the person's
+/// colour when it leaves the text readable, else the theme's own.
+pub fn pane_color(ctx: &Context, v: &Visuals, pane: MessagePane) -> Color32 {
+    let set: [Option<Color32>; 2] = ctx.data(|d| d.get_temp(panes_id())).unwrap_or_default();
+    let chosen = match pane {
+        MessagePane::Request => set[0],
+        MessagePane::Response => set[1],
+    };
+    chosen
+        .filter(|c| readable_on(v.text_color(), *c))
+        .unwrap_or_else(|| default_pane_color(v, pane))
+}
+
+/// Whether text of colour `text` can be read on `bg`.
+pub fn readable_on(text: Color32, bg: Color32) -> bool {
+    luminance(text).abs_diff(luminance(bg)) >= MIN_TEXT_CONTRAST
+}
 
 /// Colour overrides by slot, as `#rrggbb` (kept in the config file).
 /// Unset slots keep the theme's colour; unreadable values are ignored.
@@ -323,6 +401,8 @@ pub fn slot_color(v: &Visuals, slot: ColorSlot) -> Color32 {
         ColorSlot::Selection => v.selection.bg_fill,
         ColorSlot::Warnings => v.warn_fg_color,
         ColorSlot::Errors => v.error_fg_color,
+        ColorSlot::RequestPane => default_pane_color(v, MessagePane::Request),
+        ColorSlot::ResponsePane => default_pane_color(v, MessagePane::Response),
     }
 }
 
@@ -366,6 +446,9 @@ fn set_slot(v: &mut Visuals, slot: ColorSlot, c: Color32) {
         ColorSlot::Selection => v.selection.bg_fill = c,
         ColorSlot::Warnings => v.warn_fg_color = c,
         ColorSlot::Errors => v.error_fg_color = c,
+        // Not part of egui's visuals: kept in the context's memory
+        // (`set_message_panes`) and laid on by the message editors.
+        ColorSlot::RequestPane | ColorSlot::ResponsePane => {}
     }
 }
 
@@ -1162,6 +1245,9 @@ mod tests {
         c.set(ColorSlot::Background, None);
         assert!(c.get(ColorSlot::Background).is_none());
         for (slot, _, _) in SLOTS {
+            if matches!(slot, ColorSlot::RequestPane | ColorSlot::ResponsePane) {
+                continue; // not egui visuals: see `pane_overrides_are_used_when_readable`
+            }
             let mut v = Theme::Dark.visuals(true);
             set_slot(&mut v, *slot, Color32::from_rgb(9, 8, 7));
             assert_eq!(
@@ -1227,6 +1313,49 @@ mod tests {
             let diff = luminance(v.panel_fill).abs_diff(luminance(v.text_color()));
             assert!(diff > 140, "{}: {diff}", t.label());
         }
+    }
+
+    #[test]
+    fn request_and_response_panes_differ_and_stay_readable_in_every_theme() {
+        for (t, _) in ALL {
+            for dark in [true, false] {
+                let v = t.visuals(dark);
+                let req = default_pane_color(&v, MessagePane::Request);
+                let resp = default_pane_color(&v, MessagePane::Response);
+                assert_ne!(req, resp, "{}", t.label());
+                assert_ne!(req, v.text_edit_bg_color(), "{}", t.label());
+                // The tint never makes a theme's text harder to read than
+                // the edit box itself allows.
+                let base = luminance(v.text_color()).abs_diff(luminance(v.text_edit_bg_color()));
+                for c in [req, resp] {
+                    let d = luminance(v.text_color()).abs_diff(luminance(c));
+                    assert!(d + 30 >= base, "{}: {d} vs {base}", t.label());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pane_overrides_are_used_when_readable() {
+        let ctx = Context::default();
+        let v = Theme::Dark.visuals(true);
+        let mut c = Colors::default();
+        c.set(ColorSlot::RequestPane, Some(Color32::from_rgb(10, 20, 60)));
+        // Too close to the dark theme's light text: ignored.
+        c.set(ColorSlot::ResponsePane, Some(Color32::from_gray(160)));
+        set_message_panes(&ctx, &c);
+        assert_eq!(
+            pane_color(&ctx, &v, MessagePane::Request),
+            Color32::from_rgb(10, 20, 60)
+        );
+        assert_eq!(
+            pane_color(&ctx, &v, MessagePane::Response),
+            default_pane_color(&v, MessagePane::Response)
+        );
+        // Laying the overrides on the visuals leaves them alone.
+        let mut w = v.clone();
+        c.apply(&mut w);
+        assert_eq!(w.text_edit_bg_color(), v.text_edit_bg_color());
     }
 
     #[test]
