@@ -3744,6 +3744,8 @@ dependencies = [
  "oxytalon-transform",
  "oxytalon-winsec",
  "oxytalon-workflow",
+ "prost",
+ "prost-types",
  "rand",
  "rcgen",
  "regex",

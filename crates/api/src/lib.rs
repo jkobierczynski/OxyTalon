@@ -3072,6 +3072,29 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn start_grpc_reflect(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::grpc_reflect::GrpcReflectReq =
+            from_json(&req.into_inner().json, "gRPC reflection request")?;
+        let dry_run = r.dry_run;
+        let spec = r.into_spec();
+        if dry_run {
+            let job =
+                blocking(&self.engine, move |e| e.preview_grpc_reflect(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::GrpcReflectStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn get_api_authz_policy(
         &self,
         req: Request<pb::ApiJsonRequest>,

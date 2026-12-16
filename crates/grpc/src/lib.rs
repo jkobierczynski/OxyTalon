@@ -12,6 +12,8 @@
 //! - [`json`]: the proto3 JSON mapping between dynamic messages and JSON,
 //!   well-known types included.
 //! - [`model`]: schemas as an API model (one operation per method).
+//! - [`reflection`]: the server reflection messages and a stepper that
+//!   fetches a server's files one request at a time.
 //! - [`body`]: whole captured bodies read into messages, trailers and status,
 //!   and JSON messages framed back into a body.
 
@@ -20,6 +22,7 @@ pub mod frame;
 pub mod json;
 pub mod model;
 pub mod raw;
+pub mod reflection;
 pub mod schema;
 
 pub use body::{DecodeOptions, Decoded, Message, decode, encode};

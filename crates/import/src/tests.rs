@@ -836,6 +836,16 @@ fn a_bundle_of_files_or_a_descriptor_set_imports_too() {
     assert_eq!(g.source, "descriptor_set");
     assert!(g.files.contains(&"demo/v1/things.proto".to_string()));
     assert!(!g.files.iter().any(|f| f.starts_with("google/")));
+    // A reflection job's set says where it came from; an unknown source is refused.
+    let bundle = serde_json::json!({ "grpc": { "descriptor_set": g.descriptor_set, "source": "reflection" } });
+    let p = parse(bundle.to_string().as_bytes(), &grpc_opts()).expect("reflection set");
+    assert_eq!(
+        p.model.unwrap().unwrap().api.grpc.unwrap().source,
+        "reflection"
+    );
+    let bundle =
+        serde_json::json!({ "grpc": { "descriptor_set": g.descriptor_set, "source": "guess" } });
+    assert!(parse(bundle.to_string().as_bytes(), &grpc_opts()).is_err());
     // A base path goes before the method paths.
     let opts = Options {
         base_url: Some(BaseUrl::parse("https://grpc.example/rpc").unwrap()),

@@ -1079,7 +1079,7 @@ fn show_text(v: &Value) -> String {
     lines.join("\n")
 }
 
-fn job_text(j: &pb::Job) -> String {
+pub(crate) fn job_text(j: &pb::Job) -> String {
     let mut text = format!(
         "job {} ({}) {}  by {}\nserver   {}\nprogress {} of {} requests, {} refused, {} errors",
         j.id, j.kind, j.state, j.actor, j.target, j.sent, j.total, j.refused, j.errors
@@ -1144,7 +1144,7 @@ fn job_text(j: &pb::Job) -> String {
     text
 }
 
-async fn wait_job(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
+pub(crate) async fn wait_job(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
     loop {
         let j = c
             .get_job(pb::GetJobRequest { id })

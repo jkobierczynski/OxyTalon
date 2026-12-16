@@ -38,6 +38,7 @@ pub mod extensions;
 pub mod flow_search;
 pub mod graphql_scan;
 pub mod grpc;
+pub mod grpc_reflect;
 pub mod highlight;
 mod hooks;
 pub mod import;

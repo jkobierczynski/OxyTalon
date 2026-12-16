@@ -424,6 +424,33 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "grpc_reflect_start",
+            title: "Fetch gRPC schemas by reflection",
+            description: "gRPC server reflection (kind grpc_reflect, module api): asks a gRPC server for its services (grpc.reflection.v1, else v1alpha), then the file of each service and every import, one HTTP/2 POST per question (h2c on http://, h2 on https://), and stores the files as a grpc API model (api_list, grpc_schemas) with one seed request per method, unless store is false. Reflection only reads; no service method is called. Every request is a flow (component grpc) through the scope-checked connector. The summary names the reflection version, services, files, methods, stored_api and anything missing. Under policy ask a person approves it once; the cost is max_requests (default 200).",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "url": { "type": "string", "description": "The server: https://host[:port], or http://host:port for h2c; a path goes before each method path." },
+                        "title": { "type": "string", "description": "The model's title (default from the services)." },
+                        "host": { "type": "string", "description": "The reflection requests' host field (virtual hosts; usually empty)." },
+                        "store": { "type": "boolean", "description": "Store the schemas as an API model (default true)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "The most requests to send (default 200)." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 5)." },
+                        "timeout_ms": { "type": "integer", "minimum": 0, "description": "Per-request timeout in milliseconds (default 15000)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "dry_run": { "type": "boolean", "description": "Describe it; send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &["url"],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
             name: "api_authz_start",
             title: "Run an API authorization matrix",
             description: "Authorization matrix (kind api_authz, module api): for a stored API model (api_list), send one probe per (operation, identity) cell, and object-level probes when two identities each captured their own flow. requests: each cell sends the identity's own captured flow for the operation, else the operation's seed flow, under that identity (unauthenticated strips Cookie/Authorization; a session profile applies its credential, signer and rules). expected: the API's saved policy (api_authz_policy; marks, rules, x-roles, spec security) or only the description when unsaved. actual per cell: allowed, denied, error, same_resource (same resource as the reference identity's reply, with similarity). Mismatches become findings (findings_list source=api): api/authz/missing-authentication (CWE 306), api/authz/bfla (CWE 285), api/authz/bola (CWE 639); High/Medium with a saved policy, Low without; an Unknown cell with a saved policy raises nothing. Unsafe operations (POST/PUT/PATCH/DELETE) stay out unless include_unsafe; then captured ids are replaced by non-existent ones (999999999 or the all-zero UUID) and findings get Low confidence. Under policy ask a person approves it once; the cost is the planned cells (plus session macro requests). Use dry_run first. Read the matrix with api_authz_matrix.",
@@ -665,6 +692,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "oauth_redirect_start" => oauth_redirect_start(ctx, a).await,
         "api_undocumented_start" => api_undocumented_start(ctx, a).await,
         "graphql_scan_start" => graphql_scan_start(ctx, a).await,
+        "grpc_reflect_start" => grpc_reflect_start(ctx, a).await,
         "api_authz_start" => api_authz_start(ctx, a).await,
         "smuggle_scan_start" => smuggle_scan_start(ctx, a).await,
         "browser_crawl_start" => browser_crawl_start(ctx, a).await,
@@ -2118,6 +2146,48 @@ async fn graphql_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
     if let Some(id) = job_id_of(&v) {
         v["next"] = json!(format!(
             "follow it with job_status id={id} (wait_s to wait for the end); the summary has each check's verdict, the schema source and the mutation outcomes; findings_list source=api; job_results id={id} has every request"
+        ));
+    }
+    Ok(v)
+}
+
+async fn grpc_reflect_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let mut body = json!({
+        "url": a.str("url")?.unwrap_or_default(),
+        "title": a.str("title")?,
+        "host": a.str("host")?.unwrap_or_default(),
+        "max_requests": a.uint("max_requests")?.unwrap_or(0),
+        "rate": a.num("rate_per_s")?.unwrap_or(0.0),
+        "timeout_ms": a.uint("timeout_ms")?.unwrap_or(0),
+        "max_duration_ms": match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        "session_profile": a.str("session_profile")?,
+        "dry_run": dry_run,
+    });
+    if let Some(b) = a.bool("store")? {
+        body["store"] = json!(b);
+    }
+    let r = ctx
+        .client()
+        .start_grpc_reflect(ctx.req(pb::ApiJsonRequest {
+            json: body.to_string(),
+        }))
+        .await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call grpc_reflect_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); the summary names the services, files and stored_api; then grpc_schemas api=<stored_api> and api_get"
         ));
     }
     Ok(v)

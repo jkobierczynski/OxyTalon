@@ -271,6 +271,8 @@ pub enum Action {
     /// Run the bounded GraphQL checks (and, opt-in, the mutation
     /// authorization probe) on an endpoint.
     GraphqlScanStart(Box<crate::graphql_scan::GraphqlScanSpec>),
+    /// Fetch a gRPC server's schemas with server reflection.
+    GrpcReflectStart(Box<crate::grpc_reflect::GrpcReflectSpec>),
     /// Run the authorization matrix of a stored API.
     ApiAuthzStart(Box<crate::api_authz::ApiAuthzSpec>),
     /// Set or clear the authorization policy of a stored API.
@@ -407,6 +409,7 @@ impl Action {
             | Action::OAuthRedirectStart(_)
             | Action::ApiUndocumentedStart(_)
             | Action::GraphqlScanStart(_)
+            | Action::GrpcReflectStart(_)
             | Action::ApiAuthzStart(_)
             | Action::SmuggleScanStart(_)
             | Action::JsMapFetch(_)
@@ -444,6 +447,7 @@ impl Action {
             Action::OAuthRedirectStart(_) => "auth",
             Action::ApiUndocumentedStart(_) => crate::apis::MODULE,
             Action::GraphqlScanStart(_) => crate::apis::MODULE,
+            Action::GrpcReflectStart(_) => crate::apis::MODULE,
             Action::ApiAuthzStart(_) => crate::apis::MODULE,
             Action::ApiAuthzPolicySet { .. } => crate::apis::MODULE,
             Action::SmuggleScanStart(_) => crate::smuggle::MODULE,
@@ -487,6 +491,7 @@ impl Action {
             Action::OAuthRedirectStart(_) => "oauth_redirect.start",
             Action::ApiUndocumentedStart(_) => "api_undocumented.start",
             Action::GraphqlScanStart(_) => "graphql_scan.start",
+            Action::GrpcReflectStart(_) => "grpc_reflect.start",
             Action::ApiAuthzStart(_) => "api_authz.start",
             Action::ApiAuthzPolicySet { .. } => "api.authz.policy.set",
             Action::SmuggleScanStart(_) => "smuggle.start",
@@ -1087,6 +1092,12 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::GrpcReflectStart(spec) => {
+                let planned = self.grpc_reflect_planned(spec)?;
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
             Action::PlaybookStart(spec) => {
                 // Fix the step list the person approves, and snapshot the
                 // session so the macros they see are the ones that run.
@@ -1292,6 +1303,7 @@ impl Engine {
             Action::OAuthRedirectStart(spec) => spec.session.as_ref(),
             Action::ApiUndocumentedStart(spec) => spec.session.as_ref(),
             Action::GraphqlScanStart(spec) => spec.session.as_ref(),
+            Action::GrpcReflectStart(spec) => spec.session.as_ref(),
             Action::JsMapFetch(spec) => spec.session.as_ref(),
             Action::CrawlStart(spec) => spec.session.as_ref(),
             Action::BrowserCrawlStart(spec) => spec.session.as_ref(),
@@ -1587,6 +1599,16 @@ impl Engine {
                 target = Some(preview.target.clone());
                 (
                     preview.message.unwrap_or_else(|| "GraphQL checks".into()),
+                    preview.config,
+                )
+            }
+            Action::GrpcReflectStart(spec) => {
+                let preview = self.preview_grpc_reflect(actor, spec)?;
+                target = Some(preview.target.clone());
+                (
+                    preview
+                        .message
+                        .unwrap_or_else(|| "gRPC server reflection".into()),
                     preview.config,
                 )
             }
@@ -2566,6 +2588,9 @@ impl Engine {
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::GraphqlScanStart(spec) => self
                 .start_graphql_scan(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::GrpcReflectStart(spec) => self
+                .start_grpc_reflect(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::ApiAuthzStart(spec) => self
                 .start_api_authz(&a, *spec)

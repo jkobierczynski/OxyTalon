@@ -523,6 +523,24 @@ fn grpc_schema_cli_end_to_end() {
         serde_json::json!({ "value": "example" })
     );
 
+    // Server reflection, previewed: nothing is sent.
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "grpc",
+            "reflect",
+            "http://127.0.0.1:9",
+            "--max-requests",
+            "20",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["kind"], "grpc_reflect", "{v}");
+    assert_eq!(v["data"]["state"], "preview", "{v}");
+    assert_eq!(v["data"]["total"], 20, "{v}");
+
     // A body from a file, raw: field 1 = "hi".
     let body = dir.path().join("body.bin");
     std::fs::write(&body, [0u8, 0, 0, 0, 4, 0x0a, 2, b'h', b'i']).unwrap();

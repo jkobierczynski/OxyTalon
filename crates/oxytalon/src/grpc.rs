@@ -3,6 +3,8 @@
 //! (following their imports through `--import-path`) or a binary
 //! `FileDescriptorSet` here, and the daemon compiles them and stores a
 //! `grpc` model with one HTTP/2 seed request per method; nothing is sent.
+//! `reflect` runs the `grpc_reflect` job, which asks a server for its
+//! schemas with server reflection and stores them the same way.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -60,6 +62,42 @@ pub(crate) enum GrpcCmd {
         #[arg(long)]
         defaults: bool,
     },
+    /// Fetch a server's schemas with gRPC server reflection (v1, else
+    /// v1alpha) and store them as a `grpc` API model. Reflection only
+    /// reads; the requests go through scope like any other.
+    Reflect {
+        /// The server: `https://host[:port]`, or `http://host:port` for
+        /// h2c. A path goes before each method path.
+        url: String,
+        /// The model's title (default: from the services).
+        #[arg(long)]
+        title: Option<String>,
+        /// The reflection requests' `host` field (virtual hosts).
+        #[arg(long)]
+        host: Option<String>,
+        /// Fetch and report only; store no model.
+        #[arg(long)]
+        no_store: bool,
+        /// Most requests (default 200, at most 2000).
+        #[arg(long)]
+        max_requests: Option<u32>,
+        /// Requests per second (default 5).
+        #[arg(long)]
+        rate: Option<f64>,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        #[arg(long)]
+        max_duration_ms: Option<u64>,
+        /// A session profile to send with (a token reflection needs).
+        #[arg(long = "session-profile", alias = "profile")]
+        session_profile: Option<String>,
+        /// Describe what would be sent; send nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Start the job and return.
+        #[arg(long)]
+        no_wait: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -111,6 +149,40 @@ const MAX_FILES: usize = 1000;
 pub(crate) async fn grpc(cmd: GrpcCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
     match cmd {
         GrpcCmd::Schema { cmd } => schema(cmd, c, out).await,
+        GrpcCmd::Reflect {
+            url,
+            title,
+            host,
+            no_store,
+            max_requests,
+            rate,
+            timeout_ms,
+            max_duration_ms,
+            session_profile,
+            dry_run,
+            no_wait,
+        } => {
+            let r = json!({
+                "url": url,
+                "title": title,
+                "host": host.unwrap_or_default(),
+                "store": !no_store,
+                "max_requests": max_requests.unwrap_or(0),
+                "rate": rate.unwrap_or(0.0),
+                "timeout_ms": timeout_ms.unwrap_or(0),
+                "max_duration_ms": max_duration_ms.unwrap_or(0),
+                "session_profile": session_profile,
+                "dry_run": dry_run,
+            });
+            let job = c.start_grpc_reflect(req(r)).await.map_err(st)?.into_inner();
+            if dry_run || no_wait {
+                out.ok(&job, || super::api::job_text(&job));
+                return Ok(());
+            }
+            let job = super::api::wait_job(c, job.id).await?;
+            out.ok(&job, || super::api::job_text(&job));
+            Ok(())
+        }
         GrpcCmd::Decode {
             flow,
             side,

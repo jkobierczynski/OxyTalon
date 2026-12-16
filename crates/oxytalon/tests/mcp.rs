@@ -2989,6 +2989,15 @@ async fn an_agent_reads_stored_api_models_and_scans_one() {
         assert_eq!(d["request"]["messages"][0]["json"]["text"], "example", "{d}");
         let raw = m.ok("grpc_decode", json!({ "body": "AAAAAAQKAmhp", "raw": true }));
         assert!(raw["messages"][0]["raw_text"].as_str().unwrap().contains("hi"), "{raw}");
+        // Server reflection: a preview names the server and sends nothing.
+        let dry = m.ok(
+            "grpc_reflect_start",
+            json!({ "url": "http://127.0.0.1:9", "dry_run": true }),
+        );
+        assert_eq!(dry["job"]["kind"], "grpc_reflect", "{dry}");
+        assert_eq!(dry["job"]["state"], "preview", "{dry}");
+        let bad = m.err("grpc_reflect_start", json!({ "url": "", "dry_run": true }));
+        assert!(bad.to_string().contains("URL"), "{bad}");
         let missing = m.err("api_get", json!({ "id": 999 }));
         assert!(missing.to_string().contains("no API 999"), "{missing}");
     })

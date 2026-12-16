@@ -9,6 +9,8 @@
 //!           "descriptor_set": "<base64>", "title": "Shop"}}
 //! ```
 //!
+//! (`"source": "reflection"` marks a descriptor set a reflection job fetched.)
+//!
 //! with `files` or `descriptor_set`. Schemas name no server, so
 //! `Options::base_url` is needed; its path, when it has one, goes before
 //! each method's path (gRPC-Web behind a prefix). Every method gets one
@@ -89,7 +91,18 @@ pub(crate) fn parse_bundle(doc: &Value, opts: &Options) -> Result<Parsed, Error>
             .map_err(|e| Error::invalid(format!("descriptor_set is not base64: {e}")))?;
         let schemas = Schemas::from_descriptor_set(&bytes)?;
         let files = given_files(&schemas);
-        return from_schemas(&schemas, opts, "descriptor_set", files, title);
+        // A reflection job stores what it fetched as a descriptor set and
+        // says so.
+        let source = match g.get("source").and_then(Value::as_str) {
+            None | Some("descriptor_set") => "descriptor_set",
+            Some("reflection") => "reflection",
+            Some(other) => {
+                return Err(Error::invalid(format!(
+                    "unknown gRPC bundle source {other:?} (descriptor_set, reflection)"
+                )));
+            }
+        };
+        return from_schemas(&schemas, opts, source, files, title);
     }
     let Some(list) = g.get("files").and_then(Value::as_array) else {
         return Err(Error::invalid(
