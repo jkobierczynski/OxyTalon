@@ -75,6 +75,15 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+/// Each order's own body, so a reply shows whose object was served.
+fn order_body(id: &str) -> &'static str {
+    match id {
+        "101" => "alice private order alpha unique details one two three",
+        "102" => "bob private order beta unique details four five six",
+        _ => "order of nobody gamma unique details seven eight nine",
+    }
+}
+
 /// (status, body) of the vulnerable lab or its safe twin.
 fn site(vulnerable: bool, method: &str, path: &str, head: &str) -> (u16, &'static str) {
     let token = header(head, "authorization")
@@ -93,9 +102,11 @@ fn site(vulnerable: bool, method: &str, path: &str, head: &str) -> (u16, &'stati
                     (401, "unauthorized")
                 }
             }
+            // The owner is never checked: any known caller gets the
+            // object the id names, so each object keeps its own body.
             ("GET", p) if p.starts_with("/api/v1/orders/") => {
                 if known {
-                    (200, "order secret same data for everyone")
+                    (200, order_body(p.rsplit('/').next().unwrap_or("")))
                 } else {
                     (401, "unauthorized")
                 }
@@ -120,14 +131,7 @@ fn site(vulnerable: bool, method: &str, path: &str, head: &str) -> (u16, &'stati
             ("GET", p) if p.starts_with("/api/v1/orders/") => {
                 let id = p.rsplit('/').next().unwrap_or("");
                 match (token, id) {
-                    ("alice", "101") => (
-                        200,
-                        "alice private order alpha unique details one two three",
-                    ),
-                    ("bob", "102") => (200, "bob private order beta unique details four five six"),
-                    ("admin", _) if known => {
-                        (200, "admin private order gamma unique details seven eight")
-                    }
+                    ("alice", "101") | ("bob", "102") | ("admin", _) => (200, order_body(id)),
                     ("", _) => (401, "unauthorized"),
                     _ => (403, "forbidden"),
                 }
@@ -175,7 +179,12 @@ async fn origin(vulnerable: bool) -> (u16, Seen) {
                 let method = words.next().unwrap_or("");
                 let target = words.next().unwrap_or("/");
                 let path = target.split('?').next().unwrap_or("/").to_string();
-                seen.lock().unwrap().push(format!("{method} {target}"));
+                let token = header(&head, "authorization")
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .unwrap_or("-");
+                seen.lock()
+                    .unwrap()
+                    .push(format!("{method} {target} {token}"));
                 let (status, body) = site(vulnerable, method, &path, &head);
                 let resp = format!(
                     "HTTP/1.1 {status} X\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -358,25 +367,39 @@ async fn prepare_lab(vulnerable: bool) -> (tempfile::TempDir, Arc<Engine>, u16, 
     profile(&e, "alice", "alice");
     profile(&e, "bob", "bob");
     profile(&e, "admin", "admin");
-    let body = if vulnerable {
-        "order secret same data for everyone"
-    } else {
-        "alice private order alpha unique details one two three"
-    };
-    own_flow(&e, port, "alice", "alice", "/api/v1/orders/101", body);
-    let body = if vulnerable {
-        "order secret same data for everyone"
-    } else {
-        "bob private order beta unique details four five six"
-    };
-    own_flow(&e, port, "bob", "bob", "/api/v1/orders/102", body);
+    own_flow(
+        &e,
+        port,
+        "alice",
+        "alice",
+        "/api/v1/orders/101",
+        order_body("101"),
+    );
+    own_flow(
+        &e,
+        port,
+        "bob",
+        "bob",
+        "/api/v1/orders/102",
+        order_body("102"),
+    );
     assert!(e.passive_idle(Duration::from_secs(5)).await);
     (dir, e, port, seen, api)
 }
 
+const ALL: [&str; 4] = ["alice", "bob", "admin", "unauthenticated"];
+
+/// Run a matrix to the end and return the summary.
+async fn run(e: &Arc<Engine>, s: ApiAuthzSpec) -> (i64, serde_json::Value) {
+    let j = e.start_api_authz(&me(), s).unwrap();
+    let done = wait_done(e, j.id).await;
+    assert_eq!(done.state, "done", "{done:?}");
+    (j.id, done.summary.unwrap())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn matrix_finds_bfla_missing_auth_and_bola_on_the_lab_and_nothing_on_the_twin() {
-    let (_dir, e, _port, seen, api) = prepare_lab(true).await;
+async fn a_saved_policy_gives_high_or_medium_findings_and_a_matrix() {
+    let (_dir, e, _port, _seen, api) = prepare_lab(true).await;
 
     // Before any policy: unsaved.
     let read = e.api_authz_policy(api).unwrap();
@@ -404,59 +427,33 @@ async fn matrix_finds_bfla_missing_auth_and_bola_on_the_lab_and_nothing_on_the_t
         "{admin_op}"
     );
 
-    let j = e
-        .start_api_authz(
-            &me(),
-            spec(api, &["alice", "bob", "admin", "unauthenticated"]),
-        )
-        .unwrap();
-    let done = wait_done(&e, j.id).await;
-    assert_eq!(done.state, "done", "{done:?}");
-    let summary = done.summary.clone().unwrap();
+    let (job, summary) = run(&e, spec(api, &ALL)).await;
     assert_eq!(summary["saved_policy"], true, "{summary}");
 
     let all = api_findings(&e);
     let missing = found(&all, "api/authz/missing-authentication", "/api/v1/open");
-    assert!(!missing.is_empty(), "{all:#?}\n{summary:#}");
     assert!(
         missing
             .iter()
-            .any(|f| f.param.as_deref() == Some("unauthenticated:GET /open")),
-        "{missing:#?}"
+            .any(|f| f.param.as_deref() == Some("unauthenticated:GET /open")
+                && f.severity == Severity::High),
+        "{all:#?}\n{summary:#}"
     );
-    assert!(
-        missing.iter().any(|f| f.severity == Severity::High),
-        "{missing:#?}"
-    );
-
     let bfla = found(&all, "api/authz/bfla", "/api/v1/admin/users");
     assert!(!bfla.is_empty(), "{all:#?}\n{summary:#}");
     assert!(
         bfla.iter()
-            .any(|f| matches!(f.severity, Severity::High | Severity::Medium)),
+            .all(|f| matches!(f.severity, Severity::High | Severity::Medium)),
         "{bfla:#?}"
-    );
-
-    let bola = found(&all, "api/authz/bola", "/api/v1/orders/{id}");
-    assert!(!bola.is_empty(), "{all:#?}\n{summary:#}");
-    assert!(
-        bola.iter().all(|f| f.severity == Severity::High),
-        "{bola:#?}"
-    );
-    assert!(
-        !bola
-            .iter()
-            .any(|f| f.param.as_deref() == Some("admin:GET /orders/{id}")),
-        "admin sees every object (all_objects): {bola:#?}"
     );
     assert!(
         found(&all, "api/authz/missing-authentication", "/api/v1/public").is_empty(),
         "public route: {all:#?}"
     );
 
-    // The matrix RPC shows rows, columns and cells with findings.
+    // The matrix: rows, columns and cells with findings.
     let matrix = e
-        .api_authz_matrix(&oxytalon_core::api_authz::ApiAuthzMatrixReq { job: j.id })
+        .api_authz_matrix(&oxytalon_core::api_authz::ApiAuthzMatrixReq { job })
         .unwrap();
     assert_eq!(matrix["saved_policy"], true, "{matrix}");
     let ids: Vec<&str> = matrix["identities"]
@@ -465,7 +462,7 @@ async fn matrix_finds_bfla_missing_auth_and_bola_on_the_lab_and_nothing_on_the_t
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
-    assert_eq!(ids, ["alice", "bob", "admin", "unauthenticated"]);
+    assert_eq!(ids, ALL);
     let open_row = matrix["rows"]
         .as_array()
         .unwrap()
@@ -480,154 +477,173 @@ async fn matrix_finds_bfla_missing_auth_and_bola_on_the_lab_and_nothing_on_the_t
         "{cell}"
     );
 
-    // Learn mode turns actual outcomes into marks through the policy setter.
-    let learned = e.learn_api_authz(&me(), j.id, api).unwrap();
+    // Learn mode turns actual outcomes into marks through the audited setter.
+    let learned = e.learn_api_authz(&me(), job, api).unwrap();
     assert_eq!(learned["saved"], true);
     assert!(
         !learned["policy"]["marks"].as_array().unwrap().is_empty(),
         "{learned}"
     );
-
-    // Without a saved policy the same matrix keeps Low findings.
-    let (_dir2, e2, _p2, _seen2, api2) = prepare_lab(true).await;
-    let j = e2
-        .start_api_authz(
-            &me(),
-            spec(api2, &["alice", "bob", "admin", "unauthenticated"]),
-        )
-        .unwrap();
-    let done = wait_done(&e2, j.id).await;
-    assert_eq!(done.state, "done", "{done:?}");
-    assert_eq!(done.summary.unwrap()["saved_policy"], false);
-    let f2 = api_findings(&e2);
-    let low_missing = found(&f2, "api/authz/missing-authentication", "/api/v1/open");
-    assert!(!low_missing.is_empty(), "{f2:#?}");
+    let audit = e.audit(200).unwrap();
+    assert!(audit.iter().any(|a| a.action == "api_authz.start"));
     assert!(
-        low_missing.iter().all(|f| f.severity == Severity::Low),
-        "{low_missing:#?}"
-    );
-    let low_bfla = found(&f2, "api/authz/bfla", "/api/v1/admin/users");
-    assert!(!low_bfla.is_empty(), "{f2:#?}");
-    assert!(
-        low_bfla.iter().all(|f| f.severity == Severity::Low),
-        "{low_bfla:#?}"
-    );
-    assert!(
-        !found(&f2, "api/authz/bola", "/api/v1/orders/{id}").is_empty(),
-        "{f2:#?}"
-    );
-
-    // The safe twin: with and without a saved policy, nothing is raised.
-    let (_dir3, e3, _p3, _seen3, api3) = prepare_lab(false).await;
-    e3.set_api_authz_policy(&me(), api3, Some(saved_policy()))
-        .unwrap();
-    let j = e3
-        .start_api_authz(
-            &me(),
-            spec(api3, &["alice", "bob", "admin", "unauthenticated"]),
-        )
-        .unwrap();
-    assert_eq!(wait_done(&e3, j.id).await.state, "done");
-    let ft = api_findings(&e3);
-    assert!(ft.is_empty(), "the safe twin raised findings: {ft:#?}");
-    e3.set_api_authz_policy(&me(), api3, None).unwrap();
-    let j = e3
-        .start_api_authz(
-            &me(),
-            spec(api3, &["alice", "bob", "admin", "unauthenticated"]),
-        )
-        .unwrap();
-    assert_eq!(wait_done(&e3, j.id).await.state, "done");
-    let ft = api_findings(&e3);
-    assert!(
-        ft.is_empty(),
-        "the safe twin without policy raised findings: {ft:#?}"
-    );
-
-    // Probes are stored as component `access` and audited.
-    assert!(
-        e.audit(100)
-            .unwrap()
+        audit
             .iter()
-            .any(|a| a.action == "api_authz.start"),
-        "audit"
+            .filter(|a| a.action == "api.authz.policy.set")
+            .count()
+            >= 2,
+        "policy set and learn are audited"
     );
-    let _ = seen;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn preview_scope_unsafe_agents_and_the_module_switch() {
-    let (_dir, e, port, seen, api) = prepare_lab(true).await;
+async fn bola_is_one_identity_served_another_identitys_object() {
+    let (_dir, e, _port, seen, api) = prepare_lab(true).await;
+    run(&e, spec(api, &["alice", "bob", "admin"])).await;
 
-    // Preview: id 0, state preview, sends nothing.
-    let p = e
-        .preview_api_authz(
-            &me(),
-            &spec(api, &["alice", "bob", "admin", "unauthenticated"]),
-        )
+    // Each identity asked for the other's order with its own credentials.
+    {
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter().any(|r| r == "GET /api/v1/orders/102 alice"),
+            "alice never asked for bob's order: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|r| r == "GET /api/v1/orders/101 bob"),
+            "bob never asked for alice's order: {seen:?}"
+        );
+    }
+    let all = api_findings(&e);
+    let bola = found(&all, "api/authz/bola", "/api/v1/orders/{id}");
+    let mut who: Vec<&str> = bola.iter().filter_map(|f| f.param.as_deref()).collect();
+    who.sort_unstable();
+    who.dedup();
+    assert_eq!(
+        who,
+        ["alice:GET /orders/{id}", "bob:GET /orders/{id}"],
+        "{bola:#?}"
+    );
+    assert!(
+        bola.iter().all(|f| f.severity == Severity::High),
+        "{bola:#?}"
+    );
+    assert!(
+        bola.iter().all(|f| f.taxonomy.cwe == Some(639)),
+        "{bola:#?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_saved_policy_the_findings_stay_low() {
+    let (_dir, e, _port, _seen, api) = prepare_lab(true).await;
+    let (_, summary) = run(&e, spec(api, &ALL)).await;
+    assert_eq!(summary["saved_policy"], false, "{summary}");
+    let all = api_findings(&e);
+    for (check, path) in [
+        ("api/authz/missing-authentication", "/api/v1/open"),
+        ("api/authz/bfla", "/api/v1/admin/users"),
+    ] {
+        let list = found(&all, check, path);
+        assert!(!list.is_empty(), "{check}: {all:#?}");
+        assert!(
+            list.iter().all(|f| f.severity == Severity::Low),
+            "{check}: {list:#?}"
+        );
+    }
+    // The object-level check does not depend on a policy.
+    assert!(
+        !found(&all, "api/authz/bola", "/api/v1/orders/{id}").is_empty(),
+        "{all:#?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_safe_twin_raises_nothing_with_or_without_a_policy() {
+    let (_dir, e, _port, seen, api) = prepare_lab(false).await;
+    e.set_api_authz_policy(&me(), api, Some(saved_policy()))
         .unwrap();
+    run(&e, spec(api, &ALL)).await;
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|r| r == "GET /api/v1/orders/102 alice"),
+        "the object check ran"
+    );
+    let found = api_findings(&e);
+    assert!(found.is_empty(), "with a policy: {found:#?}");
+
+    e.set_api_authz_policy(&me(), api, None).unwrap();
+    assert_eq!(e.api_authz_policy(api).unwrap()["saved"], false);
+    run(&e, spec(api, &ALL)).await;
+    let found = api_findings(&e);
+    assert!(found.is_empty(), "without a policy: {found:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preview_sends_nothing() {
+    let (_dir, e, _port, seen, api) = prepare_lab(true).await;
+    let p = e.preview_api_authz(&me(), &spec(api, &ALL)).unwrap();
     assert_eq!((p.id, p.state.as_str()), (0, "preview"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
         seen.lock().unwrap().is_empty(),
         "preview sent: {:?}",
         seen.lock()
     );
+}
 
-    // Default run skips unsafe operations; every safe cell sends.
-    let j = e
-        .start_api_authz(
-            &me(),
-            spec(api, &["alice", "bob", "admin", "unauthenticated"]),
-        )
-        .unwrap();
-    let done = wait_done(&e, j.id).await;
-    assert_eq!(done.state, "done", "{done:?}");
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsafe_operations_need_the_flag_and_get_a_non_existent_id() {
+    let (_dir, e, _port, seen, api) = prepare_lab(true).await;
+
+    // A default run leaves the unsafe operation alone.
+    run(&e, spec(api, &ALL)).await;
     assert!(
         !seen.lock().unwrap().iter().any(|r| r.starts_with("POST ")),
         "unsafe operation sent without include_unsafe: {:?}",
         seen.lock()
     );
 
-    // With include_unsafe the unsafe probe uses a non-existent id.
+    // With include_unsafe the probe carries a non-existent id.
     seen.lock().unwrap().clear();
     let mut s = spec(api, &["alice"]);
     s.include_unsafe = true;
     s.filter.operations = vec!["POST /orders/{id}".into()];
-    let j = e.start_api_authz(&me(), s.clone()).unwrap();
-    let done = wait_done(&e, j.id).await;
-    assert_eq!(done.state, "done", "{done:?}");
-    {
-        let seen = seen.lock().unwrap();
-        assert!(
-            seen.iter()
-                .any(|r| r.starts_with("POST /api/v1/orders/999999999")),
-            "{seen:?}"
-        );
-        assert!(
-            !seen.iter().any(|r| r == "POST /api/v1/orders/1"),
-            "real id touched: {seen:?}"
-        );
-    }
+    run(&e, s).await;
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter()
+            .any(|r| r.starts_with("POST /api/v1/orders/999999999 ")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .filter(|r| r.starts_with("POST "))
+            .all(|r| r.starts_with("POST /api/v1/orders/999999999 ")),
+        "a real id was touched: {seen:?}"
+    );
+}
 
-    // A host outside scope is refused: nothing reaches it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_out_of_scope_host_is_never_contacted() {
+    let (_dir, e, _port, _seen, _api) = prepare_lab(true).await;
     let (other, other_seen) = origin(true).await;
     let other_api = import(&e, format!("http://127.0.0.1:{other}/api/v1")).await;
-    let j = e
-        .start_api_authz(&me(), spec(other_api, &["alice", "unauthenticated"]))
-        .unwrap();
-    let done = wait_done(&e, j.id).await;
-    assert_eq!(done.state, "done", "{done:?}");
+    run(&e, spec(other_api, &["alice", "unauthenticated"])).await;
     assert!(
         other_seen.lock().unwrap().is_empty(),
         "out-of-scope host contacted: {:?}",
         other_seen.lock()
     );
-    let _ = (port, other);
+    assert!(api_findings(&e).is_empty());
+}
 
-    // Agents: start held with nothing sent, and the policy setter held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_is_held_for_approval_and_refused_over_budget() {
+    let (_dir, e, _port, seen, api) = prepare_lab(true).await;
     e.set_agent_policy(&me(), Some(PolicyMode::Ask), Some(100_000))
         .unwrap();
-    seen.lock().unwrap().clear();
     let held = match e
         .perform(
             &agent(),
@@ -677,8 +693,12 @@ async fn preview_scope_unsafe_agents_and_the_module_switch() {
         .code,
         ErrorCode::PermissionDenied
     );
+    assert!(seen.lock().unwrap().is_empty());
+}
 
-    // The module switch refuses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_module_switch_refuses() {
+    let (_dir, e, _port, seen, api) = prepare_lab(true).await;
     e.set_module_enabled(&me(), "api", false).unwrap();
     assert_eq!(
         e.start_api_authz(&me(), spec(api, &["alice"]))
@@ -694,10 +714,5 @@ async fn preview_scope_unsafe_agents_and_the_module_switch() {
         e.set_api_authz_policy(&me(), api, None).unwrap_err().code,
         ErrorCode::PermissionDenied
     );
-    assert!(
-        e.audit(100)
-            .unwrap()
-            .iter()
-            .any(|a| a.action == "api.rematch")
-    );
+    assert!(seen.lock().unwrap().is_empty());
 }
