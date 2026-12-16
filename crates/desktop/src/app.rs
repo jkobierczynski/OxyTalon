@@ -53,6 +53,7 @@ mod replay_options;
 mod scope;
 mod sequencer;
 mod session_auth;
+mod session_check;
 mod sessions;
 mod sitemap;
 mod smuggler;
@@ -1322,7 +1323,8 @@ impl App {
             r @ (Reply::Sessions(_)
             | Reply::SessionSaved(_)
             | Reply::SessionDeleted(_)
-            | Reply::MacroRun(_)) => self.sessions_reply(r),
+            | Reply::MacroRun(_)
+            | Reply::CheckRun(_)) => self.sessions_reply(r),
             r @ (Reply::WsConnections(_) | Reply::WsMessages(..) | Reply::WsReplayed(_)) => {
                 self.ws_reply(r)
             }

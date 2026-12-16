@@ -15,6 +15,18 @@
 //! and waits for the network to go quiet before the next, that label is
 //! exact.
 //!
+//! **Logging in again mid-crawl.** With a session profile, the crawl
+//! keeps it logged in: when a response the listener records meets one of
+//! the profile's on-match macro conditions (a 401, a "Please log in"
+//! page), the macro runs and the action is run once more; a response with
+//! one of an OAuth 2 credential's `refresh_on` statuses renews the token
+//! and runs the action again; the profile's session check runs before
+//! every `every`-th action (with its login macro when it says logged out);
+//! and an OAuth 2 token that expires soon is renewed between actions. These
+//! requests go straight through the connector (scope-checked, recorded as
+//! the profile's flows), count against the crawl's request budget, and at
+//! most [`MAX_RELOGINS`] times per crawl.
+//!
 //! A crawl is a Send-class job (audited `browser_crawl.start`, approval for
 //! agents with the request cap as cost). The **do-not-click list** is a
 //! project setting (`crawl.browser.do_not_click`, person-only, audited
@@ -42,7 +54,7 @@ pub use oxytalon_crawl::spa::DEFAULT_WORDS as DEFAULT_DO_NOT_CLICK;
 
 use crate::Engine;
 use crate::jobs::{Control, LiveJob, Tracker, cancelled, progress_of, runnable};
-use crate::session::{SessionSel, SessionUse};
+use crate::session::{ReloginSignal, SessionSel, SessionUse};
 
 /// The module that owns browser crawls.
 pub const MODULE: &str = "crawl.browser";
@@ -63,6 +75,10 @@ const SUMMARY_SKIPPED: usize = 200;
 /// The isolated world the crawler's scripts run in: the page cannot see
 /// or change them.
 const WORLD: &str = "oxytalon-crawler";
+/// Times a crawl logs its profile in again at most.
+pub const MAX_RELOGINS: u64 = 20;
+/// Notes about logging in again kept in the summary.
+const SUMMARY_RELOGIN_NOTES: usize = 50;
 
 /// What to crawl and how.
 #[derive(Debug, Clone)]
@@ -404,9 +420,68 @@ struct Shared {
     stopped: AtomicBool,
     /// The action now running and the state it started from.
     current: Mutex<(String, Option<u32>)>,
+    /// What the listener saw that says the profile was logged out.
+    logged_out: Mutex<ReloginSignal>,
+    /// Times the profile logged in again, and attempts that failed.
+    relogins: AtomicU64,
+    relogin_failures: AtomicU64,
+    /// Requests logging in again took (also counted in `used`).
+    relogin_requests: AtomicU64,
+    relogin_notes: Mutex<Vec<String>>,
 }
 
 impl Shared {
+    /// Take (and clear) what says the profile was logged out.
+    fn take_logged_out(&self) -> ReloginSignal {
+        std::mem::take(&mut *self.logged_out.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn relogin_note(&self, note: String) {
+        let mut n = self.relogin_notes.lock().unwrap_or_else(|p| p.into_inner());
+        if n.len() < SUMMARY_RELOGIN_NOTES {
+            n.push(note);
+        }
+    }
+
+    /// Whether a response says the profile was logged out: an on-match
+    /// macro's condition, or an OAuth 2 credential's `refresh_on` status.
+    fn watch_response(&self, engine: &Engine, flow: &NewFlow) {
+        let (Some(u), Some(resp)) = (&self.session, &flow.response) else {
+            return;
+        };
+        let config = &u.compiled().config;
+        let token_refused = match (&config.credential, flow.status) {
+            (Some(c @ oxytalon_session::Credential::Oauth2(_)), Some(s)) => {
+                c.refresh_on().contains(&s)
+            }
+            _ => false,
+        };
+        let has_match = config
+            .macros
+            .iter()
+            .any(|m| matches!(m.trigger, crate::session::Trigger::OnMatch { .. }));
+        let macro_index = if has_match {
+            let decoded = oxytalon_http::decode_message(
+                &resp.head,
+                &resp.body,
+                resp.body_truncated,
+                &engine.decode_limits(),
+            );
+            u.compiled()
+                .retry_macro(flow.status, &resp.head, &decoded.body)
+        } else {
+            None
+        };
+        if macro_index.is_none() && !token_refused {
+            return;
+        }
+        let mut s = self.logged_out.lock().unwrap_or_else(|p| p.into_inner());
+        if s.macro_index.is_none() {
+            s.macro_index = macro_index;
+        }
+        s.token_refused |= token_refused;
+    }
+
     fn current(&self) -> (String, Option<u32>) {
         self.current
             .lock()
@@ -549,6 +624,9 @@ impl FlowSink for Sink {
         } else if flow.response.is_none() {
             shared.errors.fetch_add(1, Ordering::SeqCst);
         }
+        // Before the crawl loop reads it: the action's network is not
+        // quiet until this response is in.
+        shared.watch_response(&engine, &flow);
         tokio::task::spawn_blocking(move || {
             if let Some(u) = &shared.session
                 && flow.response.is_some()
@@ -927,6 +1005,10 @@ fn summary(spa: &Spa, sh: &Shared, browser: &str) -> Value {
         "over_budget": sh.over.load(Ordering::SeqCst),
         "refused": sh.refused.load(Ordering::SeqCst),
         "js_seeds": sh.js_seeds.load(Ordering::SeqCst),
+        "relogins": sh.relogins.load(Ordering::SeqCst),
+        "relogin_failures": sh.relogin_failures.load(Ordering::SeqCst),
+        "relogin_requests": sh.relogin_requests.load(Ordering::SeqCst),
+        "relogin_notes": sh.relogin_notes.lock().unwrap_or_else(|p| p.into_inner()).clone(),
         "actions_run": r.tasks_run,
         "actions_left": r.left,
         "actions_failed": r.failed_total,
@@ -983,6 +1065,11 @@ async fn run(
         seq: AtomicU64::new(0),
         stopped: AtomicBool::new(false),
         current: Mutex::new(("start".into(), None)),
+        logged_out: Mutex::new(ReloginSignal::default()),
+        relogins: AtomicU64::new(0),
+        relogin_failures: AtomicU64::new(0),
+        relogin_requests: AtomicU64::new(0),
+        relogin_notes: Mutex::new(Vec::new()),
     });
     let mut spa = Spa::new(&spec.seeds, spec.options(dnc));
     let result = crawl(
@@ -1070,6 +1157,62 @@ async fn crawl(
     out
 }
 
+/// Log the crawl's profile in again (see the module docs); `before` names
+/// the action about to run or just run. Returns whether it logged in
+/// again. Requests it takes count against the crawl's budget; nothing is
+/// tried when the budget has no room for them or the crawl already logged
+/// in again [`MAX_RELOGINS`] times.
+async fn relogin(
+    engine: &Arc<Engine>,
+    shared: &Shared,
+    live: &LiveJob,
+    signal: ReloginSignal,
+    before: &str,
+) -> bool {
+    let Some(u) = &shared.session else {
+        return false;
+    };
+    let wants = signal.macro_index.is_some() || signal.token_refused;
+    if wants && shared.relogins.load(Ordering::SeqCst) >= MAX_RELOGINS {
+        shared.relogin_note(format!(
+            "{before}: logged out again, but the crawl already logged in {MAX_RELOGINS} times"
+        ));
+        return false;
+    }
+    let room = shared
+        .budget
+        .saturating_sub(shared.used.load(Ordering::SeqCst));
+    if room < u.compiled().config.relogin_requests() {
+        if wants {
+            shared.relogin_note(format!(
+                "{before}: logged out, but the request budget has no room to log in again"
+            ));
+        }
+        return false;
+    }
+    let opts = SendOptions::new(live.actor.clone());
+    match engine.session_relogin(u, &live.actor, &opts, &signal).await {
+        Ok(r) => {
+            shared.used.fetch_add(r.requests, Ordering::SeqCst);
+            shared
+                .relogin_requests
+                .fetch_add(r.requests, Ordering::SeqCst);
+            if r.relogged {
+                shared.relogins.fetch_add(1, Ordering::SeqCst);
+            }
+            if r.relogged || (wants && !r.notes.is_empty()) {
+                shared.relogin_note(format!("{before}: {}", r.notes.join("; ")));
+            }
+            r.relogged
+        }
+        Err(e) => {
+            shared.relogin_failures.fetch_add(1, Ordering::SeqCst);
+            shared.relogin_note(format!("{before}: logging in again failed: {}", e.message));
+            false
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn drive(
     engine: &Arc<Engine>,
@@ -1115,6 +1258,25 @@ async fn drive(
                 .await;
         }
         let mut js_passes = 0;
+        // Actions run, for the session check's `every`.
+        let mut actions: u64 = 0;
+        let check_every = shared
+            .session
+            .as_ref()
+            .and_then(|u| {
+                u.compiled()
+                    .config
+                    .check
+                    .as_ref()
+                    .map(|c| u64::from(c.every))
+            })
+            .unwrap_or(0);
+        let oauth = shared.session.as_ref().is_some_and(|u| {
+            matches!(
+                u.compiled().config.credential,
+                Some(oxytalon_session::Credential::Oauth2(_))
+            )
+        });
         let quiet = Duration::from_millis(spec.quiet_ms);
         let timeout = Duration::from_millis(spec.action_timeout_ms);
         let deadline = (spec.max_duration_ms > 0)
@@ -1168,11 +1330,35 @@ async fn drive(
             };
             *shared.current.lock().unwrap_or_else(|p| p.into_inner()) =
                 (task.action.label(), task.parent);
+            // Between actions: a due session check, a token about to expire.
+            let check_due = check_every > 0 && actions.is_multiple_of(check_every);
+            actions += 1;
+            if shared.session.is_some() && (check_due || oauth) {
+                let signal = ReloginSignal {
+                    check: check_due,
+                    ..ReloginSignal::default()
+                };
+                relogin(engine, shared, live, signal, &task.action.label()).await;
+            }
+            shared.take_logged_out();
             net.lock().unwrap_or_else(|p| p.into_inner()).seen.clear();
-            let reached = tokio::select! {
+            let mut reached = tokio::select! {
                 r = reach(&page, &net, &task.path, quiet, timeout) => r,
                 _ = cancelled(ctl.clone()) => { cancelled_now = true; break; }
             };
+            // Logged out during the action: log in again and run it once
+            // more, so the state it reaches is the logged-in one.
+            let signal = shared.take_logged_out();
+            if (signal.macro_index.is_some() || signal.token_refused)
+                && relogin(engine, shared, live, signal, &task.action.label()).await
+            {
+                shared.take_logged_out();
+                net.lock().unwrap_or_else(|p| p.into_inner()).seen.clear();
+                reached = tokio::select! {
+                    r = reach(&page, &net, &task.path, quiet, timeout) => r,
+                    _ = cancelled(ctl.clone()) => { cancelled_now = true; break; }
+                };
+            }
             if let Err(e) = &reached
                 && (e.contains("closed") || e.contains("Closed"))
             {

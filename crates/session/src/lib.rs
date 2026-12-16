@@ -35,6 +35,7 @@ use oxytalon_model::{Error, HttpVersion, Scheme};
 use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
 
+pub mod check;
 pub mod cookies;
 pub mod credential;
 pub mod extract;
@@ -42,6 +43,7 @@ pub mod inject;
 pub mod message;
 pub mod signer;
 
+pub use check::{CompiledCheck, Expect as CheckExpect, SessionCheck};
 pub use cookies::{Cookie, CookieJar, CookieUrl};
 pub use credential::{Credential, TokenMeta};
 pub use extract::{Extractor, json_path, json_value};
@@ -566,6 +568,10 @@ pub struct ProfileConfig {
     /// and Intercept edits (empty: none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resign_hosts: Vec<String>,
+    /// A request that tells whether the profile is still logged in, and
+    /// the macro that logs in again when it is not (see [`check`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<SessionCheck>,
 }
 
 impl Default for ProfileConfig {
@@ -579,6 +585,7 @@ impl Default for ProfileConfig {
             credential: None,
             signer: None,
             resign_hosts: Vec::new(),
+            check: None,
         }
     }
 }
@@ -623,6 +630,15 @@ impl ProfileConfig {
                 return Err(Error::invalid(format!(
                     "a macro named {:?} already exists",
                     m.name
+                )));
+            }
+        }
+        if let Some(c) = &self.check {
+            c.validate()?;
+            if !self.macros.iter().any(|m| m.name == c.login) {
+                return Err(Error::invalid(format!(
+                    "the session check logs in with macro {:?}, which the profile does not have",
+                    c.login
                 )));
             }
         }
@@ -679,7 +695,56 @@ impl ProfileConfig {
             };
             extra = extra.saturating_add(runs.saturating_mul(steps));
         }
+        if let Some(c) = &self.check
+            && c.every > 0
+        {
+            // The check request, and the login macro when it says no.
+            let runs = n.div_ceil(u64::from(c.every));
+            let login = self.macro_steps(&c.login);
+            extra = extra.saturating_add(runs.saturating_mul(1 + login));
+        }
         extra
+    }
+
+    /// The steps of the macro named `name` (0 when there is none).
+    pub fn macro_steps(&self, name: &str) -> u64 {
+        self.macros
+            .iter()
+            .find(|m| m.name == name)
+            .map_or(0, |m| m.steps.len() as u64)
+    }
+
+    /// The most requests one logging in again can take: the session check,
+    /// the longest macro that can log in (the check's, or one with an
+    /// on-match trigger) and, for an OAuth 2 credential, two token
+    /// requests.
+    pub fn relogin_requests(&self) -> u64 {
+        let mut longest = self
+            .check
+            .as_ref()
+            .map_or(0, |c| self.macro_steps(&c.login));
+        for m in &self.macros {
+            if matches!(m.trigger, Trigger::OnMatch { .. }) {
+                longest = longest.max(m.steps.len() as u64);
+            }
+        }
+        let check = u64::from(self.check.is_some());
+        let token = match &self.credential {
+            Some(Credential::Oauth2(_)) => 2,
+            _ => 0,
+        };
+        check + longest + token
+    }
+
+    /// Whether the profile has anything to log in again with: a session
+    /// check, an on-match macro or an OAuth 2 credential.
+    pub fn can_relogin(&self) -> bool {
+        self.check.is_some()
+            || matches!(self.credential, Some(Credential::Oauth2(_)))
+            || self
+                .macros
+                .iter()
+                .any(|m| matches!(m.trigger, Trigger::OnMatch { .. }))
     }
 }
 
@@ -749,6 +814,7 @@ pub struct Compiled {
     extract: Vec<(Rule, Extractor)>,
     macro_extract: Vec<Vec<(Rule, Extractor)>>,
     macro_match: Vec<Option<Regex>>,
+    check: Option<CompiledCheck>,
 }
 
 fn compile_extract(rules: &[Rule]) -> Result<Vec<(Rule, Extractor)>, Error> {
@@ -786,12 +852,31 @@ impl Compiled {
                 _ => None,
             });
         }
+        let check = match &config.check {
+            Some(c) => Some(CompiledCheck::new(c.clone())?),
+            None => None,
+        };
         Ok(Self {
             config,
             extract,
             macro_extract,
             macro_match,
+            check,
         })
+    }
+
+    /// The session check, compiled.
+    pub fn check(&self) -> Option<&CompiledCheck> {
+        self.check.as_ref()
+    }
+
+    /// The index of the session check's login macro.
+    pub fn check_login(&self) -> Option<usize> {
+        let c = self.check.as_ref()?;
+        self.config
+            .macros
+            .iter()
+            .position(|m| m.name == c.check.login)
     }
 
     /// Macros that run before main request number `n` (1 is the first):
@@ -1367,5 +1452,46 @@ mod tests {
         };
         assert!(cfg.tracks("a.lab.test") && cfg.tracks("lab.test") && cfg.tracks("exact.TEST"));
         assert!(!cfg.tracks("xlab.test") && !cfg.tracks("a.exact.test"));
+    }
+    #[test]
+    fn a_session_check_counts_its_requests_and_needs_its_macro() {
+        let step = Step {
+            scheme: Scheme::Http,
+            host: "app.test".into(),
+            port: 80,
+            sni: None,
+            http_version: HttpVersion::Http11,
+            request: b"GET /me HTTP/1.1\r\nHost: app.test\r\n\r\n".to_vec(),
+            source: None,
+        };
+        let login = Macro {
+            name: "login".into(),
+            trigger: Trigger::Manual,
+            steps: vec![step.clone(), step.clone()],
+            extract: Vec::new(),
+        };
+        let mut cfg = ProfileConfig {
+            check: Some(SessionCheck {
+                step,
+                expect: CheckExpect::LoggedIn,
+                statuses: vec![200],
+                pattern: None,
+                every: 5,
+                login: "login".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_err(), "the login macro must exist");
+        cfg.macros.push(login);
+        cfg.validate().unwrap();
+        // 10 requests: the check twice, each with up to two login steps.
+        assert_eq!(cfg.extra_requests(10), 6);
+        assert_eq!(cfg.relogin_requests(), 3);
+        assert!(cfg.can_relogin());
+        let c = Compiled::new(cfg.clone()).unwrap();
+        assert_eq!(c.check_login(), Some(0));
+        assert!(c.check().unwrap().logged_in(200, b"", b""));
+        cfg.check.as_mut().unwrap().every = 0;
+        assert_eq!(cfg.extra_requests(10), 0);
     }
 }

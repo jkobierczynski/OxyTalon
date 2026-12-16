@@ -734,6 +734,7 @@ pub enum Reply {
     SessionDeleted(String),
     /// A macro ran ("Test macro").
     MacroRun(Box<pb::RunSessionMacroReply>),
+    CheckRun(Box<pb::RunSessionCheckReply>),
     /// A managed browser was launched.
     BrowserOpened(Box<oxytalon_browser::Launched>),
     /// A `CheckScope` answer (or why there is none), for its purpose.
@@ -3851,6 +3852,17 @@ impl Backend {
                 })
                 .await?;
             Ok(Reply::MacroRun(Box::new(r.into_inner())))
+        });
+    }
+
+    /// Run a profile's session check (with `relogin`, its login macro
+    /// when it says logged out, then the check again).
+    pub fn run_session_check(&self, profile: String, relogin: bool) {
+        self.call("RunSessionCheck", move |mut c| async move {
+            let r = c
+                .run_session_check(pb::RunSessionCheckRequest { profile, relogin })
+                .await?;
+            Ok(Reply::CheckRun(Box::new(r.into_inner())))
         });
     }
 

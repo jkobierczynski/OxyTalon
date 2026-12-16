@@ -51,6 +51,8 @@ pub struct SessionsUi {
     pub(super) stale: bool,
     /// Credential, signer and secret editors.
     pub(super) auth: super::session_auth::AuthUi,
+    /// The session check's form and last test.
+    pub(super) check: super::session_check::CheckUi,
 }
 
 impl Default for SessionsUi {
@@ -77,6 +79,7 @@ impl Default for SessionsUi {
             testing: None,
             stale: true,
             auth: Default::default(),
+            check: Default::default(),
         }
     }
 }
@@ -123,7 +126,7 @@ pub fn picker(ui: &mut egui::Ui, id: &str, value: &mut String, names: &[String])
 }
 
 /// `flow:12` / `replay:login` lines as job sources.
-fn step_sources(text: &str) -> Result<Vec<pb::JobSource>, String> {
+pub(super) fn step_sources(text: &str) -> Result<Vec<pb::JobSource>, String> {
     use pb::job_source::Source;
     text.lines()
         .map(str::trim)
@@ -221,6 +224,28 @@ impl App {
                 }
                 self.profiles.test = Some((profile, *r));
             }
+            Reply::CheckRun(r) => {
+                let profile = self.profiles.check.running.take().unwrap_or_default();
+                let (said, _) = super::session_check::said(r.logged_in);
+                self.log.info(format!(
+                    "session check: {said}{}",
+                    if r.relogged_in {
+                        format!(
+                            "; logged in again, then {}",
+                            super::session_check::said(r.logged_in_after).0
+                        )
+                    } else {
+                        String::new()
+                    }
+                ));
+                if let Some(p) = r.profile.clone() {
+                    match self.profiles.list.iter_mut().find(|x| x.id == p.id) {
+                        Some(x) => *x = p,
+                        None => self.profiles.list.push(p),
+                    }
+                }
+                self.profiles.check.result = Some((profile, *r));
+            }
             _ => {}
         }
     }
@@ -228,6 +253,9 @@ impl App {
     pub(super) fn sessions_error(&mut self, op: &str) {
         if op == "RunSessionMacro" {
             self.profiles.testing = None;
+        }
+        if op == "RunSessionCheck" {
+            self.profiles.check.running = None;
         }
     }
 
@@ -354,6 +382,8 @@ impl App {
         self.session_rules(ui, &p);
         ui.separator();
         self.session_macros(ui, &p);
+        ui.separator();
+        self.session_check(ui, &p);
         ui.separator();
         self.session_state(ui, &p);
     }

@@ -71,7 +71,8 @@ pub struct SessionFlowLink {
     /// 1-based step of the macro.
     pub step: Option<u32>,
     /// `macro`, `token` (a credential's token request; `macro_name` then
-    /// names the grant) or `attempt` (a main request that was retried).
+    /// names the grant), `check` (the profile's session check) or
+    /// `attempt` (a main request that was retried).
     pub role: String,
 }
 
@@ -359,6 +360,13 @@ impl Store {
                     job_id: None,
                     identity: Some(l.profile.clone()),
                     test: l.macro_name.clone(),
+                },
+                // The profile's session check request.
+                "check" => crate::FlowSource {
+                    component: "session-check".into(),
+                    job_id: None,
+                    identity: Some(l.profile.clone()),
+                    test: Some("session check".into()),
                 },
                 "macro" => crate::FlowSource {
                     component: "macro".into(),

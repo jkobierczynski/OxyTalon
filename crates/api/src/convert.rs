@@ -2459,7 +2459,22 @@ pub fn session_to_pb(p: oxytalon_core::session::SessionProfile) -> pb::SessionPr
             .as_ref()
             .and_then(|sg| serde_json::to_string(sg).ok())
             .unwrap_or_default(),
-        resign_hosts: p.config.resign_hosts,
+        resign_hosts: p.config.resign_hosts.clone(),
+        check: p.config.check.as_ref().map(|c| pb::SessionCheck {
+            step: Some(pb::SessionMacroStep {
+                target: c.step.url(),
+                sni: c.step.sni.clone(),
+                http_version: c.step.http_version.as_str().into(),
+                request: c.step.request.clone(),
+                request_line: c.step.first_line(),
+            }),
+            expect: c.expect.as_str().into(),
+            statuses: c.statuses.iter().map(|s| u32::from(*s)).collect(),
+            pattern: c.pattern.clone(),
+            every: c.every,
+            login: c.login.clone(),
+            text: c.describe(),
+        }),
     }
 }
 
@@ -2519,7 +2534,53 @@ pub fn session_change_from_pb(
                 .map_err(|e| Error::invalid(format!("invalid signer: {e}")))?,
         )),
         Some(C::SetResignHosts(h)) => SessionChange::SetResignHosts(h.hosts),
+        Some(C::SetCheck(c)) => {
+            let statuses = c
+                .statuses
+                .iter()
+                .map(|s| {
+                    u16::try_from(*s).map_err(|_| Error::invalid(format!("invalid status {s}")))
+                })
+                .collect::<Result<_, _>>()?;
+            SessionChange::SetCheck(Some(Box::new(oxytalon_core::session::CheckSpec {
+                step: job_source_from_pb(c.step)?,
+                expect: oxytalon_core::session::SessionCheckExpect::parse(
+                    if c.expect.is_empty() {
+                        "logged_in"
+                    } else {
+                        &c.expect
+                    },
+                )?,
+                statuses,
+                pattern: c.pattern.filter(|p| !p.is_empty()),
+                every: c.every,
+                login: c.login,
+            })))
+        }
+        Some(C::RemoveCheck(true)) => SessionChange::SetCheck(None),
+        Some(C::RemoveCheck(false)) => return Err(Error::invalid("remove_check must be true")),
     })
+}
+
+pub fn check_run_to_pb(r: oxytalon_core::session::CheckRun) -> pb::RunSessionCheckReply {
+    let m = macro_run_to_pb(oxytalon_core::session::MacroRun {
+        profile: r.profile,
+        macro_name: String::new(),
+        steps: r.steps,
+        extracted: r.extracted,
+        session: r.session,
+    });
+    pb::RunSessionCheckReply {
+        logged_in: r.logged_in,
+        status: r.status.map(u32::from),
+        flow_id: r.flow_id,
+        error: r.error,
+        relogged_in: r.relogged_in,
+        logged_in_after: r.logged_in_after,
+        steps: m.steps,
+        extracted: m.extracted,
+        profile: m.profile,
+    }
 }
 
 pub fn macro_run_to_pb(r: oxytalon_core::session::MacroRun) -> pb::RunSessionMacroReply {

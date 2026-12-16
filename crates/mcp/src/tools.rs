@@ -3092,6 +3092,8 @@ mod tests {
         );
         let test = get("session_macro_test");
         assert!(!test.read_only && test.open_world && !test.idempotent);
+        let check = get("session_check_test");
+        assert!(!check.read_only && check.open_world && !check.idempotent);
         // Profile changes send nothing; only deleting destroys.
         for n in ["session_create", "session_update"] {
             let t = get(n);
@@ -3148,6 +3150,7 @@ mod tests {
             "highlight_rules_set",
             "extension_set",
             "session_macro_test",
+            "session_check_test",
             "session_create",
             "session_update",
             "session_delete",

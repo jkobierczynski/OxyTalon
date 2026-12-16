@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 use crate::active::ActiveSpec;
 use crate::jobs::{FuzzSpec, JobOp, JobSource, RaceSpec};
 use crate::replay::{ReplaySendOptions, ReplaySendResult};
-use crate::session::{MacroRun, SessionChange, SessionProfile, SessionSel, describe_use};
+use crate::session::{CheckRun, MacroRun, SessionChange, SessionProfile, SessionSel, describe_use};
 use crate::{Engine, EventKind, HeldItem, InterceptSettings};
 use oxytalon_session::ProfileConfig;
 use oxytalon_store::JobRecord;
@@ -372,6 +372,13 @@ pub enum Action {
         macro_name: String,
         snapshot: Option<Box<ProfileConfig>>,
     },
+    /// Run a session profile's session check now (and with `relogin` its
+    /// login macro when it says logged out). Copied like a macro run.
+    SessionCheckRun {
+        profile: String,
+        relogin: bool,
+        snapshot: Option<Box<ProfileConfig>>,
+    },
     /// Run a workflow that sends. When planned, its definition is fixed:
     /// the approved run is the one the person saw. Cost = `max_sends`.
     WorkflowRun(Box<crate::workflows::WorkflowRunSpec>),
@@ -425,6 +432,7 @@ impl Action {
             | Action::WsReplay(_)
             | Action::TemplateScanStart(_)
             | Action::SessionMacroRun { .. }
+            | Action::SessionCheckRun { .. }
             | Action::PlaybookStart(_)
             | Action::WorkflowRun(_) => ActionClass::Send,
             Action::ExtensionCommand(spec)
@@ -531,6 +539,7 @@ impl Action {
             Action::ExtensionCommand(_) => "extension.command",
             Action::SessionChange { change, .. } => change.kind(),
             Action::SessionMacroRun { .. } => "session.macro.run",
+            Action::SessionCheckRun { .. } => "session.check.run",
             Action::WorkflowRun(_) => "workflow.run",
             Action::WorkflowSave(_) => "workflow.save",
             Action::WorkflowDelete { .. } => "workflow.delete",
@@ -578,6 +587,7 @@ pub enum Outcome {
     ExtensionCommand(Box<crate::extensions::CommandRun>),
     Session(Box<SessionProfile>),
     MacroRun(Box<MacroRun>),
+    CheckRun(Box<CheckRun>),
     /// An access-control comparison report.
     Access(Box<crate::access::AccessReport>),
     /// A Comparer report.
@@ -1228,6 +1238,27 @@ impl Engine {
                     })?;
                 *snapshot = Some(Box::new(c));
                 steps
+            }
+            Action::SessionCheckRun {
+                profile,
+                relogin,
+                snapshot,
+            } => {
+                let (_, c) = self.session_config(profile)?;
+                let check = c.check.as_ref().ok_or_else(|| {
+                    Error::new(
+                        ErrorCode::NotFound,
+                        format!("session profile {profile:?} has no session check"),
+                    )
+                })?;
+                // The check, and with `relogin` the macro and the check again.
+                let cost = if *relogin {
+                    2 + c.macro_steps(&check.login)
+                } else {
+                    1
+                };
+                *snapshot = Some(Box::new(c));
+                cost
             }
             Action::SessionChange { change, .. } => {
                 if change.person_only() {
@@ -2001,15 +2032,24 @@ impl Engine {
                 serde_json::json!({ "check": id, "enabled": enabled }),
             ),
             Action::SessionChange { profile, change } => {
-                if let SessionChange::AddMacro { steps, .. } = change {
-                    for (i, s) in steps.iter().enumerate() {
+                let sources: Vec<(String, &JobSource)> = match change {
+                    SessionChange::AddMacro { steps, .. } => steps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| (format!("macro step {}", i + 1), s))
+                        .collect(),
+                    SessionChange::SetCheck(Some(c)) => vec![("session check".into(), &c.step)],
+                    _ => Vec::new(),
+                };
+                {
+                    for (label, s) in sources {
                         if let JobSource::Resolved {
                             target: t,
                             request: r,
                         } = s
                         {
                             extra_requests.push(ApprovalRequest {
-                                label: format!("macro step {}", i + 1),
+                                label,
                                 target: format!(
                                     "{}://{}:{} {}",
                                     t.scheme.as_str(),
@@ -2074,6 +2114,43 @@ impl Engine {
                         m.steps.len()
                     ),
                     serde_json::json!({ "profile": profile, "macro": macro_name }),
+                )
+            }
+            Action::SessionCheckRun {
+                profile,
+                relogin,
+                snapshot,
+            } => {
+                let c = snapshot.as_ref().expect("snapshot taken before describing");
+                let check = c.check.as_ref().expect("checked before describing");
+                let s = &check.step;
+                extra_requests.push(ApprovalRequest {
+                    label: "session check".into(),
+                    target: format!("{} {}", s.url(), s.http_version.as_str()),
+                    request_len: s.request.len() as u64,
+                    request: s.request.clone(),
+                });
+                if *relogin && let Some(m) = c.macros.iter().find(|m| m.name == check.login) {
+                    for (i, s) in m.steps.iter().enumerate() {
+                        extra_requests.push(ApprovalRequest {
+                            label: format!("macro {} step {}", m.name, i + 1),
+                            target: format!("{} {}", s.url(), s.http_version.as_str()),
+                            request_len: s.request.len() as u64,
+                            request: s.request.clone(),
+                        });
+                    }
+                }
+                (
+                    format!(
+                        "run the session check of session profile {profile:?}{}: {}",
+                        if *relogin {
+                            ", logging in again when it says logged out"
+                        } else {
+                            ""
+                        },
+                        check.describe()
+                    ),
+                    serde_json::json!({ "profile": profile, "relogin": relogin }),
                 )
             }
             Action::WorkflowRun(spec) => {
@@ -2742,6 +2819,14 @@ impl Engine {
                 .run_session_macro(actor, &profile, &macro_name, snapshot)
                 .await
                 .map(|r| Outcome::MacroRun(Box::new(r))),
+            Action::SessionCheckRun {
+                profile,
+                relogin,
+                snapshot,
+            } => self
+                .run_session_check(actor, &profile, relogin, snapshot)
+                .await
+                .map(|r| Outcome::CheckRun(Box::new(r))),
             Action::WorkflowRun(spec) => self
                 .run_workflow(actor, *spec)
                 .await

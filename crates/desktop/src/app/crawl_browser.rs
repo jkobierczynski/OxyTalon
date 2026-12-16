@@ -193,6 +193,24 @@ pub(super) fn summary_line(s: &Value) -> String {
     )
 }
 
+/// How often a browser crawl logged its session profile in again
+/// (`None`: never, and nothing failed).
+pub(super) fn relogin_line(s: &Value) -> Option<String> {
+    let n = |k: &str| s[k].as_u64().unwrap_or(0);
+    let (ok, failed) = (n("relogins"), n("relogin_failures"));
+    if ok == 0 && failed == 0 && n("relogin_requests") == 0 {
+        return None;
+    }
+    let mut line = format!(
+        "logged in again {ok} time(s) ({} request(s))",
+        n("relogin_requests")
+    );
+    if failed > 0 {
+        line.push_str(&format!(", {failed} attempt(s) failed"));
+    }
+    Some(line)
+}
+
 impl App {
     /// The browser crawl's part of the form.
     pub(super) fn crawl_browser_form(&mut self, ui: &mut egui::Ui) {
@@ -323,6 +341,16 @@ impl App {
             }
             if let Some(why) = summary["stopped"].as_str() {
                 ui.label(RichText::new(format!("stopped: {why}")).color(AMBER));
+            }
+            if let Some(line) = relogin_line(summary) {
+                let notes: Vec<&str> = summary["relogin_notes"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let r = ui.label(RichText::new(line).weak());
+                if !notes.is_empty() {
+                    r.on_hover_text(notes.join("\n"));
+                }
             }
         }
         let b = &mut self.crawl.b;
@@ -549,5 +577,11 @@ mod tests {
         assert_eq!(dynamic.len(), 1);
         assert!(dynamic[0].dynamic);
         assert!(summary_line(&s).starts_with("2 screen(s) · 2 endpoint(s), 1 dynamic · 9 of 100"));
+        assert_eq!(relogin_line(&s), None);
+        let r = serde_json::json!({ "relogins": 2, "relogin_failures": 1, "relogin_requests": 5 });
+        assert_eq!(
+            relogin_line(&r).unwrap(),
+            "logged in again 2 time(s) (5 request(s)), 1 attempt(s) failed"
+        );
     }
 }

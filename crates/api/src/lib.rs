@@ -1447,6 +1447,23 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn run_session_check(
+        &self,
+        req: Request<pb::RunSessionCheckRequest>,
+    ) -> Result<Response<pb::RunSessionCheckReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let action = Action::SessionCheckRun {
+            profile: r.profile,
+            relogin: r.relogin,
+            snapshot: None,
+        };
+        match self.perform(&actor, action).await? {
+            Outcome::CheckRun(run) => Ok(Response::new(convert::check_run_to_pb(*run))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn fetch_session_token(
         &self,
         req: Request<pb::GetSessionProfileRequest>,

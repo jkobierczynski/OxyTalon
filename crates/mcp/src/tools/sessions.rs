@@ -18,7 +18,7 @@ const UNTRUSTED: &str = "Cookie and variable values come from the target's respo
 const VALUE_MAX: usize = 512;
 
 /// The keys of session_update, one of which names the change.
-const CHANGES: [&str; 11] = [
+const CHANGES: [&str; 13] = [
     "add_rule",
     "remove_rule",
     "add_macro",
@@ -30,6 +30,8 @@ const CHANGES: [&str; 11] = [
     "use_jar",
     "remove_variable",
     "clear_token",
+    "set_check",
+    "remove_check",
 ];
 
 const RULE_SPEC: &str = "VARIABLE=LOCATION:NAME. Extract (from a response) from regex, form (an <input> value), meta, json (a path like data.token), header or cookie: csrf=form:csrf, sid=cookie:PHPSESSID, tok=regex:token=(\\w+). Inject (into a request) into query, body, param (query and body), header or cookie: csrf=param:csrf, auth=header:Authorization.";
@@ -123,7 +125,22 @@ pub(super) fn tools() -> Vec<Tool> {
                         "seed_jar_from_flow": { "type": "integer", "description": "A flow id: its request's cookies and its response's Set-Cookie go into the jar." },
                         "track_hosts": { "type": "array", "items": { "type": "string" }, "description": "host or *.domain; proxied traffic to them updates the jar. An empty list stops tracking." },
                         "use_jar": { "type": "boolean", "description": "Send the jar's cookies (on by default)." },
-                        "clear_token": { "type": "boolean", "enum": [true], "description": "Forget the OAuth 2 tokens the profile's credential obtained; the next send gets new ones. (Credentials, signers and their secrets are set by a person, never by an agent.)" }
+                        "clear_token": { "type": "boolean", "enum": [true], "description": "Forget the OAuth 2 tokens the profile's credential obtained; the next send gets new ones. (Credentials, signers and their secrets are set by a person, never by an agent.)" },
+                        "set_check": {
+                            "type": "object",
+                            "description": "The session check: a request that tells whether the profile is still logged in (e.g. GET /account), what its answer looks like, and the macro that logs in again when it says logged out. It runs before every `every`-th send with the profile and every `every`-th action of a browser crawl (0: only with session_check_test and when a crawl's traffic looks logged out).",
+                            "properties": {
+                                "request": step_schema(),
+                                "expect": { "type": "string", "enum": ["logged_in", "logged_out"], "description": "What statuses and pattern describe (default logged_in)." },
+                                "statuses": { "type": "array", "items": { "type": "integer", "minimum": 100, "maximum": 599 } },
+                                "pattern": { "type": "string", "description": "Regex over the answer's head and decoded body." },
+                                "every": { "type": "integer", "minimum": 0 },
+                                "login": { "type": "string", "description": "The macro that logs in again (add it first)." }
+                            },
+                            "required": ["request", "login"],
+                            "additionalProperties": false
+                        },
+                        "remove_check": { "type": "boolean", "enum": [true] }
                     }),
                     wait.clone(),
                 ),
@@ -169,9 +186,28 @@ pub(super) fn tools() -> Vec<Tool> {
                         "profile": { "type": "string", "description": "Profile name or id." },
                         "macro": { "type": "string", "description": "Macro name." }
                     }),
-                    wait,
+                    wait.clone(),
                 ),
                 &["profile", "macro"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
+            name: "session_check_test",
+            title: "Run a session check",
+            description: "Run a profile's session check now (its request through the scope-checked connector, recorded as a flow) and say whether the profile is logged in; with relogin, run the login macro when it says logged out and check again. Under policy ask a person approves it first, seeing every request; the budget counts each.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "profile": { "type": "string", "description": "Profile name or id." },
+                        "relogin": { "type": "boolean", "description": "Log in again when the check says logged out (default false)." }
+                    }),
+                    wait.clone(),
+                ),
+                &["profile"],
             ),
             read_only: false,
             destructive: true,
@@ -195,6 +231,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "session_update" => update(ctx, a).await,
         "session_delete" => delete(ctx, a).await,
         "session_macro_test" => macro_test(ctx, a).await,
+        "session_check_test" => check_test(ctx, a).await,
         "session_flows" => flows(ctx, a).await,
         _ => return None,
     })
@@ -221,6 +258,17 @@ pub(super) fn profile_json(p: &pb::SessionProfile, full: bool) -> Value {
         "cookies": p.cookies.len(),
         "variables": p.variables.iter().map(|v| v.name.clone()).collect::<Vec<_>>(),
     });
+    if let Some(c) = &p.check {
+        v["check"] = json!({
+            "text": c.text,
+            "request": c.step.as_ref().map(|s| format!("{} {}", s.target, clip(&s.request_line, 200))),
+            "expect": c.expect,
+            "statuses": c.statuses,
+            "pattern": c.pattern,
+            "every": c.every,
+            "login": c.login,
+        });
+    }
     // The credential holds no secret; secrets are named, never shown.
     if !p.credential_json.is_empty() {
         v["credential"] = serde_json::from_str(&p.credential_json).unwrap_or(Value::Null);
@@ -319,6 +367,40 @@ async fn macro_test(ctx: &Ctx, a: &Args<'_>) -> R {
         Ok(r) => Ok(macro_run_json(&r.into_inner())),
         Err(s) => pending_or(ctx, a, s, 0).await,
     }
+}
+
+async fn check_test(ctx: &Ctx, a: &Args<'_>) -> R {
+    let r = ctx
+        .client()
+        .run_session_check(ctx.req(pb::RunSessionCheckRequest {
+            profile: a.req_str("profile")?,
+            relogin: a.flag("relogin")?,
+        }))
+        .await;
+    let r = match r {
+        Ok(r) => r.into_inner(),
+        Err(s) => return pending_or(ctx, a, s, 0).await,
+    };
+    let said = |v: Option<bool>| match v {
+        Some(true) => "logged_in",
+        Some(false) => "logged_out",
+        None => "no_answer",
+    };
+    Ok(json!({
+        "check": said(r.logged_in),
+        "status": r.status,
+        "flow_id": r.flow_id,
+        "error": r.error.as_deref().map(|e| clip(e, MAX_FIELD)),
+        "relogged_in": r.relogged_in,
+        "after_relogin": r.relogged_in.then(|| said(r.logged_in_after)),
+        "login_steps": r.steps.iter().map(|s| json!({
+            "step": s.step,
+            "request": format!("{} {}", s.url, clip(&s.request_line, 200)),
+            "flow_id": s.flow_id,
+            "status": s.status,
+        })).collect::<Vec<_>>(),
+        "note": UNTRUSTED,
+    }))
 }
 
 async fn flows(ctx: &Ctx, a: &Args<'_>) -> R {
@@ -477,6 +559,44 @@ fn change(a: &Args<'_>) -> Result<Change, ToolError> {
                 return Err(ToolError::invalid("clear_token must be true"));
             }
             Change::ClearToken(true)
+        }
+        "set_check" => {
+            let c = object(a, key)?;
+            let step = match c.0.get("request") {
+                Some(Value::Object(o)) => super::jobs::source(&Args(o))?,
+                _ => return Err(ToolError::invalid("set_check needs a request object")),
+            };
+            let statuses = match c.0.get("statuses") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(v)) => v
+                    .iter()
+                    .map(|x| {
+                        x.as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .ok_or_else(|| ToolError::invalid("statuses must be numbers"))
+                    })
+                    .collect::<Result<_, _>>()?,
+                _ => return Err(ToolError::invalid("statuses must be an array")),
+            };
+            Change::SetCheck(pb::SetSessionCheck {
+                step: Some(step),
+                expect: c.str("expect")?.unwrap_or_else(|| "logged_in".into()),
+                statuses,
+                pattern: c.str("pattern")?,
+                every: c
+                    .uint("every")?
+                    .map(u32::try_from)
+                    .transpose()
+                    .map_err(|_| ToolError::invalid("every is too large"))?
+                    .unwrap_or(0),
+                login: c.req_str("login")?,
+            })
+        }
+        "remove_check" => {
+            if !a.flag(key)? {
+                return Err(ToolError::invalid("remove_check must be true"));
+            }
+            Change::RemoveCheck(true)
         }
         _ => unreachable!("every key of CHANGES is handled"),
     })
