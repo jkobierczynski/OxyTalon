@@ -48,6 +48,7 @@ oxytalon-jsminer = { path = "crates/jsminer" }
 oxytalon-smuggle = { path = "crates/smuggle" }
 oxytalon-transform = { path = "crates/transform" }
 oxytalon-apimodel = { path = "crates/apimodel" }
+oxytalon-grpc = { path = "crates/grpc" }
 
 anyhow = "1"
 # Extension host (approved 2026-12-08): WebAssembly components, compiled with
@@ -101,6 +102,8 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 ipnet = { version = "2.12", features = ["serde"] }
 prost = "0.14"
 protox = "0.10"
+prost-reflect = { version = "0.16", default-features = false }
+prost-types = "0.14"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -3829,6 +3829,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-grpc"
+version = "0.5.1"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "oxytalon-model",
+ "prost",
+ "prost-reflect",
+ "prost-types",
+ "protox",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oxytalon-highlight"
 version = "0.5.1"
 dependencies = [

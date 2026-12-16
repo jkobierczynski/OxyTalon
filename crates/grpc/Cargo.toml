@@ -1,0 +1,22 @@
+[package]
+name = "oxytalon-grpc"
+description = "OxyTalon gRPC and Protocol Buffers: framing, gRPC-Web, a schema-less wire decoder, and schema-aware decoding and encoding to and from JSON (no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxytalon-model.workspace = true
+base64.workspace = true
+flate2.workspace = true
+prost.workspace = true
+prost-reflect.workspace = true
+prost-types.workspace = true
+protox.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
