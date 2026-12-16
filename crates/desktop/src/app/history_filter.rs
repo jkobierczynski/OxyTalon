@@ -4,7 +4,7 @@
 use egui::RichText;
 
 use super::{AMBER, App, RED};
-use crate::history_filter::{HistoryFilter, Mime, STATUS};
+use crate::history_filter::{HistoryFilter, METHODS, Mime, STATUS};
 
 /// The window's draft: nothing changes History until Apply.
 pub(super) struct FilterDialog {
@@ -107,6 +107,21 @@ impl App {
                         for (i, (class, name, _)) in STATUS.iter().enumerate() {
                             ui.checkbox(&mut d.draft.status[i], format!("{class}  [{name}]"));
                         }
+                    });
+                    group(ui, "Filter by method", &mut |ui| {
+                        // Down the first column, then the second, as Burp shows them.
+                        egui::Grid::new("hf-method").num_columns(2).show(ui, |ui| {
+                            for row in 0..4 {
+                                for i in [row, row + 4] {
+                                    let label = METHODS.get(i).copied().unwrap_or("Other");
+                                    let b = ui.checkbox(&mut d.draft.methods[i], label);
+                                    if i == METHODS.len() {
+                                        b.on_hover_text("Any method not listed here");
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
                     });
                 });
                 ui.horizontal_top(|ui| {

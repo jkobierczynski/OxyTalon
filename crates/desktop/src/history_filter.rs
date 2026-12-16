@@ -103,6 +103,10 @@ pub const STATUS: [(&str, &str, &str); 4] = [
     ("5xx", "server error", "500-599"),
 ];
 
+/// Request methods with a checkbox of their own; every other method is
+/// "Other", the last checkbox.
+pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
 /// Default extension lists, shown (not applied) until the person ticks them.
 pub const DEFAULT_SHOW_ONLY: &str = "asp,aspx,jsp,php";
 pub const DEFAULT_HIDE: &str = "png,jpg,jpeg,gif,ico,svg,webp,css,woff,woff2,ttf,eot";
@@ -120,6 +124,8 @@ pub struct HistoryFilter {
     pub mime: [bool; 8],
     /// Status classes shown, in the order of [`STATUS`].
     pub status: [bool; 4],
+    /// Request methods shown, in the order of [`METHODS`], then "Other".
+    pub methods: [bool; 8],
     /// Text searched in both heads and both bodies (decoded).
     pub search: String,
     pub regex: bool,
@@ -148,6 +154,7 @@ impl Default for HistoryFilter {
             parameterized_only: false,
             mime: [true; 8],
             status: [true; 4],
+            methods: [true; 8],
             search: String::new(),
             regex: false,
             case_sensitive: false,
@@ -188,10 +195,11 @@ impl HistoryFilter {
         };
     }
 
-    /// Every media type group and status class unticked.
+    /// Every media type group, status class and method unticked.
     pub fn hide_all(&mut self) {
         self.mime = [false; 8];
         self.status = [false; 4];
+        self.methods = [false; 8];
     }
 
     /// The flow query these settings stand for (empty when they narrow
@@ -215,6 +223,15 @@ impl HistoryFilter {
             if !on {
                 parts.push(format!("status!={range}"));
             }
+        }
+        for (method, on) in METHODS.iter().zip(self.methods) {
+            if !on {
+                parts.push(format!("method!={method}"));
+            }
+        }
+        if !self.methods[METHODS.len()] {
+            let listed: Vec<String> = METHODS.iter().map(|m| format!("method={m}")).collect();
+            parts.push(format!("({})", listed.join(" OR ")));
         }
         if let Some(s) = self.search_expr()? {
             parts.push(s);
@@ -444,6 +461,7 @@ mod tests {
             parameterized_only: true,
             mime: [false; 8],
             status: [false; 4],
+            methods: [false, true, false, true, false, false, false, false],
             search: r#"a "quoted" \ term"#.into(),
             show_only_ext_on: true,
             hide_ext_on: true,
@@ -521,6 +539,7 @@ mod tests {
         let refused = flow("/", "GET / HTTP/1.1\r\n\r\n", "", None);
         let mut f = HistoryFilter::default();
         f.hide_all();
+        f.methods = [true; 8];
         assert!(!matches(&f, &html));
         assert!(matches(&f, &refused));
         f.show_all();
@@ -529,6 +548,35 @@ mod tests {
         assert!(matches(&f, &bin));
         f.with_response_only = true;
         assert!(!matches(&f, &refused));
+    }
+
+    #[test]
+    fn methods_hide_what_is_unticked_and_other_is_the_rest() {
+        let with = |method: &str| {
+            let mut fl = get("/", 200, "text/html", "");
+            fl.method = method.into();
+            fl
+        };
+        let (get_, post, put, propfind) =
+            (with("GET"), with("POST"), with("PUT"), with("PROPFIND"));
+        let mut f = HistoryFilter::default();
+        f.methods[0] = false;
+        assert_eq!(f.query().unwrap(), "method!=GET");
+        assert!(!matches(&f, &get_));
+        assert!(matches(&f, &post));
+        assert!(matches(&f, &propfind));
+        f.methods[0] = true;
+        f.methods[METHODS.len()] = false;
+        assert!(matches(&f, &get_));
+        assert!(matches(&f, &put));
+        assert!(!matches(&f, &propfind));
+        f.hide_all();
+        f.mime = [true; 8];
+        f.status = [true; 4];
+        f.methods[1] = true;
+        assert!(matches(&f, &post));
+        assert!(!matches(&f, &get_));
+        assert!(!matches(&f, &propfind));
     }
 
     #[test]
