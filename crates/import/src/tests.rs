@@ -764,3 +764,112 @@ fn a_graphql_import_without_a_base_url_is_refused() {
     .unwrap_err();
     assert!(err.message.contains("base_url"), "{}", err.message);
 }
+
+const GREETER: &str = r#"// A greeter.
+syntax = "proto3";
+package demo.v1;
+
+message HelloRequest { string name = 1; int32 times = 2; }
+message HelloReply { string message = 1; }
+
+service Greeter {
+  rpc SayHello(HelloRequest) returns (HelloReply) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc Forget(HelloRequest) returns (HelloReply);
+}
+"#;
+
+fn grpc_opts() -> Options {
+    Options {
+        base_url: Some(BaseUrl::parse("https://grpc.example:8443").unwrap()),
+        ..Options::default()
+    }
+}
+
+#[test]
+fn a_proto_file_imports_as_http2_grpc_requests_and_a_model() {
+    let p = parse(GREETER.as_bytes(), &grpc_opts()).expect("parses");
+    assert_eq!(p.kind, Kind::Grpc);
+    assert_eq!(p.title.as_deref(), Some("demo.v1.Greeter"));
+    assert_eq!(p.operations.len(), 2, "unsafe methods are POSTs, kept");
+    let op = find(&p, "SayHello");
+    assert!(op.http2);
+    assert_eq!(op.key.as_deref(), Some("POST /demo.v1.Greeter/SayHello"));
+    assert_eq!(op.target, "/demo.v1.Greeter/SayHello");
+    let head = String::from_utf8_lossy(&op.head);
+    assert!(head.starts_with(":method: POST\r\n:scheme: https\r\n:authority: grpc.example:8443\r\n:path: /demo.v1.Greeter/SayHello\r\n"), "{head}");
+    assert!(head.contains("content-type: application/grpc\r\nte: trailers\r\n\r\n"));
+    // One uncompressed frame holding the example message.
+    assert_eq!(op.body[0], 0);
+    let len = u32::from_be_bytes(op.body[1..5].try_into().unwrap()) as usize;
+    assert_eq!(op.body.len(), 5 + len);
+    let model = p.model.expect("model").expect("built").api;
+    assert_eq!(model.kind, oxytalon_apimodel::ApiKind::Grpc);
+    assert_eq!(model.servers[0].host, "grpc.example");
+    assert!(model.operations[0].safe && !model.operations[1].safe);
+    assert_eq!(
+        model.grpc.as_ref().map(|g| g.source.as_str()),
+        Some("proto")
+    );
+}
+
+#[test]
+fn a_bundle_of_files_or_a_descriptor_set_imports_too() {
+    let common = "syntax = \"proto3\";\npackage demo.common;\nmessage Id { string value = 1; }\n";
+    let svc = "syntax = \"proto3\";\npackage demo.v1;\nimport \"demo/common.proto\";\nimport \"google/protobuf/empty.proto\";\nservice Things { rpc Get(demo.common.Id) returns (google.protobuf.Empty); }\n";
+    let bundle = serde_json::json!({ "grpc": { "title": "Things API", "files": [
+        { "name": "demo/v1/things.proto", "source": svc },
+        { "name": "demo/common.proto", "source": common },
+    ] } });
+    let p = parse(bundle.to_string().as_bytes(), &grpc_opts()).expect("bundle");
+    assert_eq!(p.title.as_deref(), Some("Things API"));
+    assert_eq!(labels(&p), ["Get: POST /demo.v1.Things/Get"]);
+    let model = p.model.unwrap().unwrap().api;
+    let set = model.grpc.clone().unwrap();
+    assert_eq!(set.files, ["demo/v1/things.proto", "demo/common.proto"]);
+    // The same schemas as a binary descriptor set.
+    let bundle = serde_json::json!({ "grpc": { "descriptor_set": set.descriptor_set } });
+    let p = parse(bundle.to_string().as_bytes(), &grpc_opts()).expect("descriptor set");
+    let api = p.model.unwrap().unwrap().api;
+    let g = api.grpc.unwrap();
+    assert_eq!(g.source, "descriptor_set");
+    assert!(g.files.contains(&"demo/v1/things.proto".to_string()));
+    assert!(!g.files.iter().any(|f| f.starts_with("google/")));
+    // A base path goes before the method paths.
+    let opts = Options {
+        base_url: Some(BaseUrl::parse("https://grpc.example/rpc").unwrap()),
+        ..Options::default()
+    };
+    let p = parse(GREETER.as_bytes(), &opts).unwrap();
+    assert_eq!(p.operations[0].target, "/rpc/demo.v1.Greeter/SayHello");
+}
+
+#[test]
+fn grpc_imports_need_a_base_url_and_good_files() {
+    let e = parse(GREETER.as_bytes(), &Options::default()).unwrap_err();
+    assert!(e.message.contains("base_url"), "{}", e.message);
+    let e = parse(
+        b"syntax = \"proto3\";\nmessage A { strin x = 1; }\n",
+        &grpc_opts(),
+    )
+    .unwrap_err();
+    assert!(!e.message.is_empty());
+    let e = parse(
+        b"syntax = \"proto3\";\nmessage A { string x = 1; }\n",
+        &grpc_opts(),
+    )
+    .unwrap_err();
+    assert!(e.message.contains("no service"), "{}", e.message);
+    let e = parse(
+        br#"{"grpc": {"files": [{"name": "a.proto"}]}}"#,
+        &grpc_opts(),
+    )
+    .unwrap_err();
+    assert!(e.message.contains("source"), "{}", e.message);
+    // GraphQL SDL is not mistaken for a .proto file, nor the other way.
+    assert!(!grpc::looks_like_proto("type Query { a: Int }"));
+    assert!(!grpc::looks_like_proto("enum Color { RED }"));
+    assert!(grpc::looks_like_proto("/* x */\n// y\npackage a.b;"));
+    assert!(!graphql::looks_like_sdl(GREETER));
+}

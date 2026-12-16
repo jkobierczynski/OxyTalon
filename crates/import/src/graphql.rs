@@ -197,6 +197,7 @@ fn from_schema(
             target: target.clone(),
             head,
             body,
+            http2: false,
             response: None,
         });
     }
@@ -530,6 +531,7 @@ fn add_operation(
         target: target.to_string(),
         head,
         body,
+        http2: false,
         response: None,
     });
 }

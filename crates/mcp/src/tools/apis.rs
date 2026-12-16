@@ -71,6 +71,39 @@ pub(super) fn tools() -> Vec<Tool> {
             obj(json!({ "flow": { "type": "integer" } }), &["flow"]),
         ),
         ro(
+            "grpc_decode",
+            "Decode gRPC messages",
+            "Decode a captured gRPC call (flow, with side request/response/both) or a body (base64, with content_type, path and request) into its messages: each as JSON with the stored gRPC schemas (api, or the first model that knows the method; type_name overrides the type), else as raw protobuf fields (field numbers, wire types, byte ranges) like protoc --decode_raw; plus gRPC-Web trailers, the grpc-status and notes. raw=true skips the schemas. A read: nothing is sent.",
+            obj(
+                json!({
+                    "flow": { "type": "integer" },
+                    "side": { "type": "string", "enum": ["request", "response", "both"] },
+                    "body": { "type": "string", "description": "A body to decode instead of a flow, base64." },
+                    "content_type": { "type": "string", "description": "Default application/grpc (also application/grpc-web, application/grpc-web-text)." },
+                    "path": { "type": "string", "description": "The call's path, /pkg.Service/Method." },
+                    "request": { "type": "boolean", "description": "An inline body is a request (default true)." },
+                    "encoding": { "type": "string", "description": "grpc-encoding of an inline body (gzip, deflate)." },
+                    "api": { "type": "integer" },
+                    "type_name": { "type": "string" },
+                    "raw": { "type": "boolean" },
+                    "emit_defaults": { "type": "boolean" }
+                }),
+                &[],
+            ),
+        ),
+        ro(
+            "grpc_schemas",
+            "List gRPC schemas",
+            "Without api: the stored gRPC API models (from .proto files or descriptor sets imported with import_api, or a {\"grpc\": {...}} bundle). With api: its services and methods (path, input and output types, streaming, safe = marked NO_SIDE_EFFECTS) and message types. With api and message: an example of that message as JSON.",
+            obj(
+                json!({
+                    "api": { "type": "integer" },
+                    "message": { "type": "string" }
+                }),
+                &[],
+            ),
+        ),
+        ro(
             "api_authz_policy",
             "Show an API's authorization policy",
             "The expected authorization policy of a stored API model (setting api.authz.policy.<api_id>): policy { identities, rules, marks } or null when unsaved, saved, the identities a run would use and, per operation, the expected cell (allow/deny/unknown) and source (mark, rule N, x-roles, spec, none) per identity.",
@@ -146,6 +179,8 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "api_coverage" => coverage(ctx, a).await,
         "api_unmatched" => unmatched(ctx, a).await,
         "api_flow" => flow(ctx, a).await,
+        "grpc_decode" => grpc_decode(ctx, a).await,
+        "grpc_schemas" => grpc_schemas(ctx, a).await,
         "api_authz_policy" => authz_policy(ctx, a).await,
         "api_authz_matrix" => authz_matrix(ctx, a).await,
         "api_delete" => delete(ctx, a).await,
@@ -220,6 +255,30 @@ async fn unmatched(ctx: &Ctx, a: &Args<'_>) -> R {
 async fn flow(ctx: &Ctx, a: &Args<'_>) -> R {
     let body = json!({ "flow": a.req_int("flow")? });
     let r = ctx.client().api_flow(ctx.req(req(body))).await?;
+    Ok(noted(&r.into_inner().json))
+}
+
+async fn grpc_decode(ctx: &Ctx, a: &Args<'_>) -> R {
+    let body = json!({
+        "flow": a.int("flow")?,
+        "side": a.str("side")?,
+        "body": a.str("body")?,
+        "content_type": a.str("content_type")?,
+        "path": a.str("path")?,
+        "request": a.bool("request")?,
+        "encoding": a.str("encoding")?,
+        "api": a.int("api")?,
+        "type_name": a.str("type_name")?,
+        "raw": a.bool("raw")?.unwrap_or(false),
+        "emit_defaults": a.bool("emit_defaults")?.unwrap_or(false),
+    });
+    let r = ctx.client().grpc_decode(ctx.req(req(body))).await?;
+    Ok(super::json_or_text(&r.into_inner().json))
+}
+
+async fn grpc_schemas(ctx: &Ctx, a: &Args<'_>) -> R {
+    let body = json!({ "api": a.int("api")?, "message": a.str("message")? });
+    let r = ctx.client().grpc_schemas(ctx.req(req(body))).await?;
     Ok(noted(&r.into_inner().json))
 }
 

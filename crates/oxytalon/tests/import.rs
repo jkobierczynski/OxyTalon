@@ -417,3 +417,132 @@ fn api_infer_cli_reports_no_traffic() {
         "{v}"
     );
 }
+
+#[test]
+fn grpc_schema_cli_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let protos = dir.path().join("protos");
+    std::fs::create_dir_all(protos.join("demo/common")).unwrap();
+    std::fs::write(
+        protos.join("demo/common/ids.proto"),
+        "syntax = \"proto3\";\npackage demo.common;\nmessage Id { string value = 1; }\n",
+    )
+    .unwrap();
+    let svc = protos.join("demo/things.proto");
+    std::fs::write(
+        &svc,
+        "syntax = \"proto3\";\npackage demo;\nimport \"demo/common/ids.proto\";\nmessage Thing { string name = 1; int32 size = 2; }\nservice Things {\n  rpc Get(demo.common.Id) returns (Thing) { option idempotency_level = NO_SIDE_EFFECTS; }\n}\n",
+    )
+    .unwrap();
+    let svc = svc.to_str().unwrap();
+    let root = protos.to_str().unwrap();
+
+    // Without the import path, the import is not found.
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "grpc",
+            "schema",
+            "add",
+            svc,
+            "--base-url",
+            "http://127.0.0.1:9",
+        ],
+    );
+    assert_ne!(code, 0);
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("demo/common/ids.proto"),
+        "{v}"
+    );
+
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "grpc",
+            "schema",
+            "add",
+            svc,
+            "-I",
+            root,
+            "--base-url",
+            "http://127.0.0.1:9",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["kind"], "grpc");
+    let api = v["data"]["api_id"].as_i64().expect("api id");
+    let seed = v["data"]["operations"][0]["flow_id"]
+        .as_i64()
+        .expect("seed");
+
+    let (code, v) = oxy(&p, &["--oneshot", "grpc", "schema", "list"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        v["data"]["apis"][0]["files"],
+        serde_json::json!(["demo/things.proto", "demo/common/ids.proto"])
+    );
+
+    let (code, v) = oxy(
+        &p,
+        &["--oneshot", "grpc", "schema", "show", &api.to_string()],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        v["data"]["services"][0]["methods"][0]["path"],
+        "/demo.Things/Get"
+    );
+    let (_, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "grpc",
+            "schema",
+            "show",
+            &api.to_string(),
+            "--message",
+            "demo.Thing",
+        ],
+    );
+    assert_eq!(v["data"]["example"]["name"], "example", "{v}");
+
+    // The seed's request, decoded with the stored schema.
+    let (code, v) = oxy(
+        &p,
+        &["--oneshot", "grpc", "decode", "--flow", &seed.to_string()],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        v["data"]["request"]["messages"][0]["json"],
+        serde_json::json!({ "value": "example" })
+    );
+
+    // A body from a file, raw: field 1 = "hi".
+    let body = dir.path().join("body.bin");
+    std::fs::write(&body, [0u8, 0, 0, 0, 4, 0x0a, 2, b'h', b'i']).unwrap();
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "grpc",
+            "decode",
+            "--body",
+            body.to_str().unwrap(),
+            "--raw",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        v["data"]["messages"][0]["raw_text"]
+            .as_str()
+            .unwrap()
+            .contains("hi"),
+        "{v}"
+    );
+}

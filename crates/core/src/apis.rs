@@ -292,6 +292,8 @@ pub(crate) struct Compiled {
     pub(crate) id: i64,
     pub(crate) api: Api,
     router: Router,
+    /// A gRPC model's schemas, ready to decode its messages.
+    pub(crate) grpc: Option<Arc<oxytalon_grpc::Schemas>>,
     /// The model names server hosts (so traffic to them that matches no
     /// operation is "unmatched", not someone else's).
     named_hosts: bool,
@@ -300,7 +302,7 @@ pub(crate) struct Compiled {
 /// The stored models, compiled (see [`Engine::api_models`]).
 #[derive(Default)]
 pub(crate) struct Models {
-    list: Vec<Compiled>,
+    pub(crate) list: Vec<Compiled>,
 }
 
 /// Components whose requests to undocumented routes are tests, not
@@ -449,6 +451,7 @@ impl Engine {
                         Ok(api) => list.push(Compiled {
                             id: s.id,
                             router: api.router(),
+                            grpc: crate::grpc::schemas_of(s.id, &api),
                             named_hosts: api.servers.iter().any(|s| !s.host.is_empty()),
                             api,
                         }),
@@ -496,7 +499,10 @@ impl Engine {
             match m.router.route(seen.ex.method, seen.ex.target) {
                 Match::Operation { index, params } => {
                     let op = &m.api.operations[index];
-                    let present = observe::present_params(op, &params, &seen.ex);
+                    let mut present = observe::present_params(op, &params, &seen.ex);
+                    if let Some(schemas) = &m.grpc {
+                        crate::grpc::present_fields(schemas, op, &seen.ex, &mut present);
+                    }
                     let c = if seen.full {
                         observe::check_response(&m.api, op, &seen.ex)
                     } else {

@@ -2814,6 +2814,21 @@ async fn an_agent_reads_stored_api_models_and_scans_one() {
     engine
         .new_engagement(&Origin::User("t".into()), "lab", scope)
         .unwrap();
+    // A gRPC schema first (api_list is newest first).
+    let grpc = engine
+        .import_api(
+            &Origin::User("t".into()),
+            oxytalon_core::import::ImportSpec {
+                data: b"syntax = \"proto3\";\npackage demo;\nmessage Ping { string text = 1; }\nservice Echo { rpc Say(Ping) returns (Ping); }\n".to_vec(),
+                name: "echo.proto".into(),
+                base_url: Some("http://127.0.0.1:9".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let grpc_api = grpc.api.unwrap().id;
+    let grpc_seed = grpc.operations[0].flow_id.unwrap();
     let spec = r#"{"openapi":"3.0.3","info":{"title":"Shop","version":"1"},
       "paths":{"/items/{id}":{"get":{"operationId":"getItem","tags":["items"],
         "parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer"}}]}},
@@ -2946,6 +2961,15 @@ async fn an_agent_reads_stored_api_models_and_scans_one() {
             json!({ "endpoint": "http://127.0.0.1:9/graphql", "checks": ["nope"], "dry_run": true }),
         );
         assert!(bad.to_string().contains("nope"), "{bad}");
+        // gRPC: the stored schema and a decoded seed.
+        let schemas = m.ok("grpc_schemas", json!({}));
+        assert_eq!(schemas["apis"][0]["id"], grpc_api, "{schemas}");
+        let one = m.ok("grpc_schemas", json!({ "api": grpc_api }));
+        assert_eq!(one["services"][0]["methods"][0]["path"], "/demo.Echo/Say", "{one}");
+        let d = m.ok("grpc_decode", json!({ "flow": grpc_seed, "side": "request" }));
+        assert_eq!(d["request"]["messages"][0]["json"]["text"], "example", "{d}");
+        let raw = m.ok("grpc_decode", json!({ "body": "AAAAAAQKAmhp", "raw": true }));
+        assert!(raw["messages"][0]["raw_text"].as_str().unwrap().contains("hi"), "{raw}");
         let missing = m.err("api_get", json!({ "id": 999 }));
         assert!(missing.to_string().contains("no API 999"), "{missing}");
     })

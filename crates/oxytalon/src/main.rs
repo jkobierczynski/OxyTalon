@@ -31,6 +31,7 @@ mod discover;
 mod ext;
 mod fuzz;
 mod grep;
+mod grpc;
 mod highlight;
 mod import;
 mod intercept_rules;
@@ -379,6 +380,11 @@ enum Command {
     /// (operations, servers, security). Scans take one with `--api ID`.
     #[command(subcommand)]
     Api(api::ApiCmd),
+    /// gRPC: schemas from `.proto` files or a descriptor set stored as
+    /// API models (with HTTP/2 seed requests), and decoding of captured
+    /// gRPC messages, with or without a schema. Sends nothing.
+    #[command(subcommand)]
+    Grpc(grpc::GrpcCmd),
     /// Transform tags (Hackvertor-style `<@base64>..</@base64>`, nested
     /// layers of URL, base64, HTML, hex and more): the tag list and an
     /// expansion preview. Sends expand them with `--transform` on `replay
@@ -2222,6 +2228,7 @@ waiting for the browser to exit..."
         Command::Auth(cmd) => auth::auth(cmd, &mut client().await?, out).await?,
         Command::Js(cmd) => js::js(cmd, &mut client().await?, out).await?,
         Command::Api(cmd) => api::api(cmd, &mut client().await?, out).await?,
+        Command::Grpc(cmd) => grpc::grpc(cmd, &mut client().await?, out).await?,
         Command::Transform(cmd) => transform::transform(cmd, &mut client().await?, out).await?,
         Command::Modules(cmd) => modules::modules(cmd, &mut client().await?, out).await?,
         Command::Network(cmd) => network::network(cmd, &mut client().await?, out).await?,

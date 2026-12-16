@@ -583,9 +583,16 @@ fn descriptor_sets_round_trip_and_files_load_in_any_order() {
 fn examples_encode() {
     let s = schemas();
     let ex = s.example("acme.shop.v1.Order").unwrap();
-    assert_eq!(ex["status"], "STATUS_UNSPECIFIED");
-    assert_eq!(ex["total"]["units"], "0");
-    s.encode("acme.shop.v1.Order", &ex).unwrap();
+    // Placeholders are not default values, so they are written.
+    assert_eq!(ex["status"], "STATUS_OPEN");
+    assert_eq!(ex["total"]["units"], "1");
+    assert_eq!(ex["id"], "example");
+    let bytes = s.encode("acme.shop.v1.Order", &ex).unwrap();
+    let back = s
+        .decode("acme.shop.v1.Order", &bytes, &JsonOptions::default())
+        .unwrap();
+    assert_eq!(back["id"], "example");
+    assert_eq!(back["total"]["units"], "1");
 }
 
 // ---------------------------------------------------------------- bodies
@@ -753,5 +760,81 @@ fn grpc_web_text_responses_carry_their_trailers() {
             .unwrap()
             .get("payload")
             .is_none()
+    );
+}
+
+#[test]
+fn schemas_become_an_api_model() {
+    use oxytalon_apimodel::{ApiKind, ParamLoc, Server, Type};
+    let s = schemas();
+    let server = Server {
+        scheme: "https".into(),
+        host: "shop.example".into(),
+        port: 443,
+        base_path: String::new(),
+    };
+    let c = crate::model::to_api(
+        &s,
+        "Shop",
+        vec![server],
+        "proto",
+        vec!["acme/shop/v1/shop.proto".into()],
+    )
+    .expect("model");
+    let api = c.api;
+    assert_eq!(api.kind, ApiKind::Grpc);
+    let keys: Vec<&str> = api.operations.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "POST /acme.shop.v1.Orders/GetOrder",
+            "POST /acme.shop.v1.Orders/PutOrder",
+            "POST /acme.shop.v1.Orders/DeleteOrder",
+            "POST /acme.shop.v1.Orders/Watch",
+        ]
+    );
+    let get = &api.operations[0];
+    assert!(get.safe, "NO_SIDE_EFFECTS is safe");
+    assert!(!api.operations[1].safe, "IDEMPOTENT is not safe");
+    assert!(api.operations[2].deprecated);
+    assert!(
+        api.operations[3]
+            .tags
+            .contains(&"server-streaming".to_string())
+    );
+    assert_eq!(get.params.len(), 1);
+    assert_eq!(get.params[0].name, "id");
+    assert_eq!(get.params[0].location, ParamLoc::Field);
+    // PutOrder's fields by JSON name, with their JSON shapes.
+    let put = &api.operations[1];
+    let p = |n: &str| &put.params.iter().find(|p| p.name == n).expect(n).schema;
+    assert_eq!(p("userId").types, [Type::String, Type::Integer]);
+    assert_eq!(p("tags").types, [Type::Array]);
+    assert_eq!(p("counts").types, [Type::Object]);
+    assert_eq!(p("createdAt").format.as_deref(), Some("date-time"));
+    assert!(p("note").nullable);
+    assert_eq!(p("total").reference.as_deref(), Some("acme.common.Money"));
+    assert!(p("status").enumeration.contains(&json!("STATUS_OPEN")));
+    // Named schemas for the messages reached, nothing for well-known types.
+    for n in [
+        "acme.shop.v1.Order",
+        "acme.shop.v1.GetOrderRequest",
+        "acme.common.Money",
+    ] {
+        assert!(api.schemas.contains_key(n), "{n}");
+    }
+    assert!(!api.schemas.contains_key("google.protobuf.Timestamp"));
+    // The router finds the method's path.
+    let r = api.router();
+    assert!(matches!(
+        r.route("POST", "/acme.shop.v1.Orders/GetOrder"),
+        oxytalon_apimodel::Match::Operation { index: 0, .. }
+    ));
+    // The stored descriptor set gives the schemas back.
+    let back = crate::model::from_model(api.grpc.as_ref().expect("grpc")).expect("loads");
+    assert_eq!(back.services().len(), 1);
+    assert_eq!(
+        back.method("/acme.shop.v1.Orders/GetOrder").map(|m| m.safe),
+        Some(true)
     );
 }

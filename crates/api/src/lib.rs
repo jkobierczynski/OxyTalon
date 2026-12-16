@@ -2946,6 +2946,28 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn grpc_decode(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::grpc::GrpcDecodeReq =
+            from_json(&req.into_inner().json, "gRPC decode request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.grpc_decode_json(&r)).await?,
+        ))
+    }
+
+    async fn grpc_schemas(
+        &self,
+        req: Request<pb::ApiJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::grpc::GrpcSchemasReq =
+            from_json(&req.into_inner().json, "gRPC schemas request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.grpc_schemas_json(&r)).await?,
+        ))
+    }
+
     async fn api_coverage(
         &self,
         req: Request<pb::ApiJsonRequest>,

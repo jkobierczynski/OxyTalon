@@ -95,6 +95,24 @@ pub struct Api {
     /// from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graphql: Option<graphql::Schema>,
+    /// A gRPC API's compiled schemas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc: Option<GrpcModel>,
+}
+
+/// A gRPC API's schemas, kept as the `FileDescriptorSet` they compile to
+/// (the gRPC crate decodes and encodes messages with it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrpcModel {
+    /// A `google.protobuf.FileDescriptorSet`, base64 (standard, padded).
+    pub descriptor_set: String,
+    /// The files it holds, in the order given.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Where the schemas came from: `proto`, `descriptor_set` or
+    /// `reflection`.
+    #[serde(default)]
+    pub source: String,
 }
 
 /// One place an API is served.
@@ -174,6 +192,8 @@ pub enum ParamLoc {
     Cookie,
     /// A GraphQL argument of the operation's root field.
     Argument,
+    /// A top-level field of a gRPC method's request message.
+    Field,
 }
 
 impl ParamLoc {
@@ -184,6 +204,7 @@ impl ParamLoc {
             ParamLoc::Header => "header",
             ParamLoc::Cookie => "cookie",
             ParamLoc::Argument => "argument",
+            ParamLoc::Field => "field",
         }
     }
 }

@@ -326,6 +326,7 @@ fn build(
         target,
         head,
         body: body_bytes,
+        http2: false,
         response: None,
     }
 }

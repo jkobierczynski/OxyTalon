@@ -104,6 +104,7 @@ fn entry(e: &Value, method: &str, url: &str, opts: &Options) -> Result<Operation
         target: u.target,
         head,
         body,
+        http2: false,
         response: response(e),
     })
 }
