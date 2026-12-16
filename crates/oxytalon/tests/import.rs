@@ -192,6 +192,84 @@ fn import_cli_end_to_end() {
         "{text}"
     );
 
+    // Authorization matrix: policy set/show/mark/clear and a dry run.
+    let policy_file = dir.path().join("policy.json");
+    std::fs::write(
+        &policy_file,
+        r#"{"identities":[{"name":"unauthenticated"}],"rules":[{"path":"/products/*","allow":["authenticated"]}]}"#,
+    )
+    .unwrap();
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "api",
+            "authz",
+            "policy",
+            "set",
+            &api_id,
+            "--file",
+            policy_file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["saved"], true, "{v}");
+    assert_eq!(v["data"]["identities"][0], "unauthenticated", "{v}");
+    let op = &v["data"]["operations"][0];
+    assert_eq!(op["key"], "GET /products/{id}");
+    assert_eq!(op["expected"]["unauthenticated"]["expect"], "deny", "{v}");
+    let (code, v) = oxy(
+        &p,
+        &["--oneshot", "api", "authz", "policy", "show", &api_id],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["saved"], true, "{v}");
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "api",
+            "authz",
+            "policy",
+            "mark",
+            &api_id,
+            "GET /products/{id}",
+            "unauthenticated",
+            "allow",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["policy"]["marks"][0]["allow"], true, "{v}");
+    let (code, v) = oxy(
+        &p,
+        &[
+            "--oneshot",
+            "api",
+            "authz",
+            "run",
+            &api_id,
+            "--identity",
+            "unauthenticated",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["kind"], "api_authz", "{v}");
+    assert_eq!(v["data"]["state"], "preview", "{v}");
+    assert_eq!(v["data"]["id"], 0, "{v}");
+    let (code, v) = oxy(
+        &p,
+        &["--oneshot", "api", "authz", "policy", "clear", &api_id],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["saved"], false, "{v}");
+    let (code, v) = oxy(
+        &p,
+        &["--oneshot", "api", "authz", "policy", "show", &api_id],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["saved"], false, "{v}");
+
     let (code, v) = oxy(&p, &["--oneshot", "api", "rm", &api_id]);
     assert_eq!(code, 0, "{v}");
     let (code, v) = oxy(&p, &["--oneshot", "api", "show", &api_id]);

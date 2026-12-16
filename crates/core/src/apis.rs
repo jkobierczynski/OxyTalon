@@ -61,7 +61,7 @@ pub struct ApiFilter {
 }
 
 impl ApiFilter {
-    fn keeps(&self, op: &ApiOperationRow) -> bool {
+    pub(crate) fn keeps(&self, op: &ApiOperationRow) -> bool {
         (self.include_unsafe || op.safe)
             && (self.operations.is_empty()
                 || self

@@ -352,6 +352,35 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "api_authz_start",
+            title: "Run an API authorization matrix",
+            description: "Authorization matrix (kind api_authz, module api): for a stored API model (api_list), send one probe per (operation, identity) cell, and object-level probes when two identities each captured their own flow. requests: each cell sends the identity's own captured flow for the operation, else the operation's seed flow, under that identity (unauthenticated strips Cookie/Authorization; a session profile applies its credential, signer and rules). expected: the API's saved policy (api_authz_policy; marks, rules, x-roles, spec security) or only the description when unsaved. actual per cell: allowed, denied, error, same_resource (same resource as the reference identity's reply, with similarity). Mismatches become findings (findings_list source=api): api/authz/missing-authentication (CWE 306), api/authz/bfla (CWE 285), api/authz/bola (CWE 639); High/Medium with a saved policy, Low without; an Unknown cell with a saved policy raises nothing. Unsafe operations (POST/PUT/PATCH/DELETE) stay out unless include_unsafe; then captured ids are replaced by non-existent ones (999999999 or the all-zero UUID) and findings get Low confidence. Under policy ask a person approves it once; the cost is the planned cells (plus session macro requests). Use dry_run first. Read the matrix with api_authz_matrix.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "api": { "type": "integer", "description": "The stored API model id (api_list)." },
+                        "identities": { "type": "array", "items": { "type": "string" }, "description": "Identities to test: session profile names and/or unauthenticated. Default: the policy's identities." },
+                        "operations": { "type": "array", "items": { "type": "string" }, "description": "Only these operation keys or ids." },
+                        "tags": { "type": "array", "items": { "type": "string" } },
+                        "path": { "type": "string", "description": "Glob over the path template, e.g. /pets/*." },
+                        "include_unsafe": { "type": "boolean", "description": "Also test unsafe operations with non-existent ids (off by default)." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 10)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Cap on probes (default 500)." },
+                        "timeout_ms": { "type": "integer", "minimum": 0, "description": "Per-request timeout in milliseconds (default 15000)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "similarity": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "Body similarity at or above which two replies are the same resource (default 0.90)." },
+                        "dry_run": { "type": "boolean", "description": "Plan it (cells, identities, skipped operations); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &["api"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
             name: "browser_crawl_start",
             title: "Crawl a JavaScript app in a browser",
             description: "Browser crawl (kind browser_crawl, module crawl.browser, off by default): the daemon runs a headless Chromium-family browser behind a private proxy listener of this job, so every request is scope-checked on its resolved address, recorded as a flow (component crawler, test = the action that caused it) and counted against max_requests. Starting from the seeds it runs JavaScript, follows links and client-side routes (pushState, #/ routes), clicks buttons, menus and other clickable elements, and fills and submits GET forms (POST forms only with submit_posts), one action at a time, waiting for the network to go quiet, so each request belongs to the action that caused it. Screens (states) are told apart by route and page structure; each state keeps the path of actions that reaches it, replayable from the start. Elements and forms whose text, id, name or link holds a word of the project's do-not-click list (browser_crawl_settings: logout, delete, checkout, pay, ...) are never touched. The job summary (job_status) lists states with their paths, endpoints (method and route, parameter names, kinds; dynamic = only scripts asked for it, e.g. XHR/fetch APIs no link points to), skipped and failed actions. With session_profile the crawl is logged in (the profile's macros run once, its cookies and rules apply to every request). Under policy ask a person approves it once; the cost is max_requests. Use dry_run first.",
@@ -561,6 +590,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "mine_start" => mine_start(ctx, a).await,
         "oauth_redirect_start" => oauth_redirect_start(ctx, a).await,
         "api_undocumented_start" => api_undocumented_start(ctx, a).await,
+        "api_authz_start" => api_authz_start(ctx, a).await,
         "smuggle_scan_start" => smuggle_scan_start(ctx, a).await,
         "browser_crawl_start" => browser_crawl_start(ctx, a).await,
         "browser_crawl_settings" => browser_crawl_settings(ctx, a).await,
@@ -1512,6 +1542,68 @@ async fn api_undocumented_start(ctx: &Ctx, a: &Args<'_>) -> R {
         ));
     }
     Ok(v)
+}
+
+async fn api_authz_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let max_duration_ms = match a.num("max_duration_s")? {
+        Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+        _ => 0,
+    };
+    let body = json!({
+        "api": a.req_int("api")?,
+        "identities": a.strs("identities")?,
+        "operations": a.strs("operations")?,
+        "tags": a.strs("tags")?,
+        "path": a.str("path")?.unwrap_or_default(),
+        "include_unsafe": a.flag("include_unsafe")?,
+        "rate": a.num("rate_per_s")?.unwrap_or(0.0),
+        "max_requests": a.uint("max_requests")?.unwrap_or(0),
+        "timeout_ms": a.uint("timeout_ms")?.unwrap_or(0),
+        "max_duration_ms": max_duration_ms,
+        "similarity": a.num("similarity")?.unwrap_or(0.0),
+        "dry_run": dry_run,
+    });
+    let r = ctx
+        .client()
+        .start_api_authz(ctx.req(pb::ApiJsonRequest {
+            json: body.to_string(),
+        }))
+        .await;
+    match r {
+        Ok(reply) => {
+            let v = super::json_or_text(&reply.into_inner().json);
+            if dry_run {
+                return Ok(json!({
+                    "dry_run": true,
+                    "job": v,
+                    "next": "nothing was sent; call api_authz_start again without dry_run to start it",
+                }));
+            }
+            let mut out = json!({ "job": v });
+            if let Some(id) = out["job"].get("id").and_then(Value::as_i64) {
+                out["next"] = json!(format!(
+                    "follow it with job_status id={id} (wait_s to wait for the end); read the matrix with api_authz_matrix job={id}; job_results id={id} has every cell; findings_list source=api; job_cancel id={id} stops it"
+                ));
+            }
+            Ok(out)
+        }
+        Err(s) => match oxytalon_api::approval_id(&s) {
+            Some(id) => {
+                let wait = ctx.wait(a.uint("wait_s")?);
+                let mut v = super::await_approval(ctx, id, wait, DEFAULT_PART_BYTES).await?;
+                if let Some(job) = v
+                    .get("result")
+                    .and_then(|r| r.get("id"))
+                    .and_then(Value::as_i64)
+                {
+                    v["job_id"] = json!(job);
+                }
+                Ok(v)
+            }
+            None => Err(s.into()),
+        },
+    }
 }
 
 async fn smuggle_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {

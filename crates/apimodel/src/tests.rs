@@ -646,6 +646,25 @@ fn graphql_operations_route_by_field() {
 }
 
 #[test]
+fn x_roles_are_read_from_an_operation() {
+    let doc = json!({
+        "openapi": "3.0.3",
+        "info": {"title": "Roles", "version": "1"},
+        "paths": {
+            "/admin/users": {
+                "get": {
+                    "x-roles": [" admin ", "ops", ""],
+                    "responses": {"200": {"description": "ok"}}
+                }
+            }
+        }
+    });
+    let api = from_openapi(&doc).unwrap().api;
+    let op = api.operation("GET /admin/users").unwrap();
+    assert_eq!(op.roles, vec!["admin".to_string(), "ops".to_string()]);
+}
+
+#[test]
 fn exchanges_name_their_documented_parameters() {
     use crate::observe::{Exchange, present_params, undocumented_query};
     let api = api();

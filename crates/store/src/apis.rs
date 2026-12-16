@@ -710,6 +710,72 @@ mod tests {
     }
 
     #[test]
+    fn identity_flows_pick_the_newest_success_per_identity_and_leave_out_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let actor = Origin::User("t".into());
+        let import = NewImport {
+            kind: "openapi".into(),
+            name: "pets.yaml".into(),
+            title: None,
+            skipped: Vec::new(),
+        };
+        let api = NewApi {
+            kind: "openapi".into(),
+            title: "Pets".into(),
+            version: "1".into(),
+            sha256: "ab".repeat(32),
+            model_json: "{}".into(),
+            operations: vec![op("GET /pets", None)],
+        };
+        let (_, sum) = s
+            .record_import_with_api(&actor, &import, &[], Some(&api))
+            .unwrap();
+        let api_id = sum.unwrap().id;
+        let mut make = |status: u16, identity: Option<&str>, component: &str| -> i64 {
+            let mut f = seed("/pets");
+            f.status = Some(status);
+            let id = s.insert_flow(&f).unwrap().0;
+            s.tag_flow(
+                id,
+                &crate::FlowSource {
+                    component: component.into(),
+                    job_id: None,
+                    identity: identity.map(str::to_string),
+                    test: None,
+                },
+            )
+            .unwrap();
+            s.record_api_hits(
+                id,
+                &[NewApiHit {
+                    api_id,
+                    op_seq: Some(0),
+                    kind: "operation",
+                    route: "GET /pets".into(),
+                    params: Vec::new(),
+                    conformance: None,
+                }],
+            )
+            .unwrap();
+            id
+        };
+        let a1 = make(200, Some("alice"), "proxy");
+        let a2 = make(200, Some("alice"), "proxy");
+        let _a_err = make(500, Some("alice"), "proxy");
+        let _a_access = make(200, Some("alice"), "access");
+        let _b_err = make(401, Some("bob"), "proxy");
+        let b = make(204, Some("bob"), "replay");
+        let _anon = make(200, None, "proxy");
+        let flows = s.flow_reader().unwrap().api_identity_flows(api_id).unwrap();
+        assert_eq!(
+            flows,
+            vec![(0, "alice".to_string(), a2), (0, "bob".to_string(), b),],
+            "a1={a1}"
+        );
+    }
+
+    #[test]
     fn hits_group_by_operation_and_unmatched_by_route() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Store::create(dir.path()).unwrap();
