@@ -622,3 +622,265 @@ fn added_points_inject_hidden_inputs() {
     assert!(InsertionPoint::added(PointKind::Path, "k", "1").is_none());
     assert!(InsertionPoint::added(PointKind::Query, "", "1").is_none());
 }
+
+mod protobuf_points {
+    use super::*;
+    use oxytalon_grpc::raw::{RawValue, decode, put_varint};
+
+    fn tag(n: u32, w: u64, out: &mut Vec<u8>) {
+        put_varint(u64::from(n) << 3 | w, out);
+    }
+
+    fn string(n: u32, v: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        tag(n, 2, &mut out);
+        put_varint(v.len() as u64, &mut out);
+        out.extend_from_slice(v);
+        out
+    }
+
+    fn number(n: u32, v: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        tag(n, 0, &mut out);
+        put_varint(v, &mut out);
+        out
+    }
+
+    /// `{1: "alice", 2: 42, 3: {1: "nested", 2: 7}, 4: "a", 4: "b", 5: <bytes>}`
+    fn message() -> Vec<u8> {
+        let inner = [string(1, b"nested"), number(2, 7)].concat();
+        [
+            string(1, b"alice"),
+            number(2, 42),
+            string(3, &inner),
+            string(4, b"a"),
+            string(4, b"b"),
+            string(5, &[0xff, 0x00, 0x01]),
+        ]
+        .concat()
+    }
+
+    fn frame(flags: u8, m: &[u8]) -> Vec<u8> {
+        let mut out = vec![flags];
+        out.extend_from_slice(&(m.len() as u32).to_be_bytes());
+        out.extend_from_slice(m);
+        out
+    }
+
+    fn h2(ct: &str, body: &[u8]) -> Vec<u8> {
+        [
+            format!(
+                ":method: POST\r\n:scheme: http\r\n:authority: h\r\n:path: /lab.Svc/Get\r\ncontent-type: {ct}\r\nte: trailers\r\n\r\n"
+            )
+            .as_bytes(),
+            body,
+        ]
+        .concat()
+    }
+
+    fn body_of(raw: &[u8]) -> &[u8] {
+        split_head_body(raw).1
+    }
+
+    /// The message of the first frame of a gRPC body, checking the frame's length.
+    fn first_message(body: &[u8]) -> Vec<u8> {
+        let len = u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
+        assert_eq!(body.len(), 5 + len, "frame length follows the message");
+        body[5..].to_vec()
+    }
+
+    fn field(fields: &[oxytalon_grpc::raw::Field], n: u32) -> &RawValue {
+        &fields.iter().find(|f| f.number == n).unwrap().value
+    }
+
+    fn limits() -> oxytalon_grpc::Limits {
+        oxytalon_grpc::Limits::default()
+    }
+
+    #[test]
+    fn grpc_fields_are_points_by_field_number() {
+        let raw = h2("application/grpc", &frame(0, &message()));
+        let pts = points(&raw, &PointOptions::default());
+        let got: Vec<(String, &str)> = pts.iter().map(|p| (p.label(), p.value.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                ("protobuf:1".to_string(), "alice"),
+                ("protobuf:2".to_string(), "42"),
+                ("protobuf:3.1".to_string(), "nested"),
+                ("protobuf:3.2".to_string(), "7"),
+                ("protobuf:4[0]".to_string(), "a"),
+                ("protobuf:4[1]".to_string(), "b"),
+            ]
+        );
+        assert!(pts.iter().all(|p| p.kind == PointKind::Protobuf));
+        // Off, or a body that is not protobuf: none.
+        let off = PointOptions {
+            protobuf: false,
+            ..Default::default()
+        };
+        assert!(points(&raw, &off).is_empty());
+        let text = h2("application/grpc-web-text", &frame(0, &message()));
+        assert!(points(&text, &PointOptions::default()).is_empty());
+        let json = h2("application/grpc+json", &frame(0, b"{\"a\":1}"));
+        assert!(
+            points(&json, &PointOptions::default())
+                .iter()
+                .all(|p| p.kind != PointKind::Protobuf)
+        );
+    }
+
+    #[test]
+    fn injection_rewrites_lengths_and_keeps_other_bytes() {
+        let raw = h2("application/grpc+proto", &frame(0, &message()));
+        let pts = points(&raw, &PointOptions::default());
+        let nested = pts.iter().find(|p| p.name == "3.1").unwrap();
+        // A value long enough to grow the length prefixes by a byte.
+        let long = "' OR 1=1 --".repeat(20);
+        let out = inject(&raw, nested, &long, true);
+        assert_eq!(split_head_body(&out).0, split_head_body(&raw).0);
+        let m = first_message(body_of(&out));
+        let fields = decode(&m, &limits()).unwrap();
+        assert_eq!(
+            field(&fields, 1),
+            &RawValue::String {
+                value: "alice".into()
+            }
+        );
+        let RawValue::Message { fields: inner } = field(&fields, 3) else {
+            panic!("{fields:?}");
+        };
+        assert_eq!(
+            field(inner, 1),
+            &RawValue::String {
+                value: long.clone()
+            }
+        );
+        assert!(matches!(field(inner, 2), RawValue::Varint { value: 7, .. }));
+        // Bytes after the changed field (fields 4 and 5) are as they were.
+        let tail = [
+            string(4, b"a"),
+            string(4, b"b"),
+            string(5, &[0xff, 0x00, 0x01]),
+        ]
+        .concat();
+        assert!(m.ends_with(&tail));
+
+        // The same value again gives the original body back, byte for byte.
+        let back = inject(
+            &out,
+            &points(&out, &PointOptions::default())[2],
+            "nested",
+            true,
+        );
+        assert_eq!(back, raw);
+
+        // The second of a repeated field.
+        let b = pts.iter().find(|p| p.name == "4[1]").unwrap();
+        let out = inject(&raw, b, "<script>", true);
+        let m = first_message(body_of(&out));
+        assert!(m.ends_with(&[string(4, b"<script>"), string(5, &[0xff, 0x00, 0x01])].concat()));
+        assert!(m.starts_with(&[string(1, b"alice"), number(2, 42)].concat()));
+    }
+
+    #[test]
+    fn number_fields_take_numbers_as_varints_and_text_as_strings() {
+        let raw = h2("application/grpc", &frame(0, &message()));
+        let pts = points(&raw, &PointOptions::default());
+        let n = pts.iter().find(|p| p.name == "2").unwrap();
+        let out = inject(&raw, n, "-1", true);
+        let fields = decode(&first_message(body_of(&out)), &limits()).unwrap();
+        assert!(matches!(
+            field(&fields, 2),
+            RawValue::Varint { signed: -1, .. }
+        ));
+        let out = inject(&raw, n, "99999999999", true);
+        let fields = decode(&first_message(body_of(&out)), &limits()).unwrap();
+        assert!(matches!(
+            field(&fields, 2),
+            RawValue::Varint {
+                value: 99_999_999_999,
+                ..
+            }
+        ));
+        let out = inject(&raw, n, "1' AND '1'='1", true);
+        let fields = decode(&first_message(body_of(&out)), &limits()).unwrap();
+        assert_eq!(
+            field(&fields, 2),
+            &RawValue::String {
+                value: "1' AND '1'='1".into()
+            }
+        );
+        // A nested number too, its message's length fixed.
+        let nested = pts.iter().find(|p| p.name == "3.2").unwrap();
+        let out = inject(&raw, nested, "x".repeat(200).as_str(), true);
+        let fields = decode(&first_message(body_of(&out)), &limits()).unwrap();
+        let RawValue::Message { fields: inner } = field(&fields, 3) else {
+            panic!("{fields:?}");
+        };
+        assert_eq!(
+            field(inner, 2),
+            &RawValue::String {
+                value: "x".repeat(200)
+            }
+        );
+    }
+
+    #[test]
+    fn several_frames_and_bare_bodies() {
+        let second = string(1, b"bob");
+        let body = [
+            frame(0, &message()),
+            frame(1, b"\x1f\x8b compressed"),
+            frame(0, &second),
+        ]
+        .concat();
+        let raw = h2("application/grpc-web+proto", &body);
+        let pts = points(&raw, &PointOptions::default());
+        let labels: Vec<String> = pts.iter().map(InsertionPoint::label).collect();
+        assert!(labels.contains(&"protobuf[0]:1".to_string()), "{labels:?}");
+        assert_eq!(labels.last().unwrap(), "protobuf[1]:1");
+        let bob = pts.last().unwrap();
+        assert_eq!(bob.value, "bob");
+        let out = inject(&raw, bob, "robert", true);
+        let ob = body_of(&out);
+        // The first two frames are untouched; the third's prefix follows.
+        let keep = frame(0, &message()).len() + frame(1, b"\x1f\x8b compressed").len();
+        assert_eq!(&ob[..keep], &body[..keep]);
+        assert_eq!(&ob[keep..], frame(0, &string(1, b"robert")).as_slice());
+
+        // A bare message over HTTP/1.1: Content-Length follows.
+        let m = message();
+        let raw = [
+            format!(
+                "POST /api HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\n\r\n",
+                m.len()
+            )
+            .as_bytes(),
+            &m,
+        ]
+        .concat();
+        let pts = points(&raw, &PointOptions::default());
+        assert_eq!(pts[0].label(), "protobuf:1");
+        let out = inject(&raw, &pts[0], "alice-and-more", true);
+        let body = body_of(&out);
+        assert!(
+            s(split_head_body(&out).0.to_vec())
+                .contains(&format!("Content-Length: {}\r\n", body.len()))
+        );
+        assert!(body.starts_with(&string(1, b"alice-and-more")));
+    }
+
+    #[test]
+    fn bodies_that_do_not_decode_give_no_points_and_stale_points_change_nothing() {
+        let raw = h2("application/grpc", &frame(0, b"\xff\xff\xff"));
+        assert!(points(&raw, &PointOptions::default()).is_empty());
+        let raw = h2("application/grpc", &[0, 0, 0, 0, 50, 1, 2]);
+        assert!(points(&raw, &PointOptions::default()).is_empty());
+        // A point of one body applied to another body is refused, not guessed.
+        let good = h2("application/grpc", &frame(0, &message()));
+        let p = points(&good, &PointOptions::default())[2].clone();
+        let other = h2("application/grpc", &frame(0, &string(1, b"x")));
+        assert_eq!(inject(&other, &p, "y", true), other);
+    }
+}

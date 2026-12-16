@@ -1072,6 +1072,8 @@ message ActivePoints {
   repeated string headers = 9;
   // GraphQL variables and inline argument literals.
   optional bool graphql = 11;
+  // String and number fields of gRPC and protobuf bodies (no schema needed).
+  optional bool protobuf = 12;
   // Add the built-in header list (User-Agent, Referer, X-Forwarded-For).
   bool default_headers = 10;
 }

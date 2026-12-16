@@ -162,8 +162,8 @@ impl PolicyArgs {
 #[derive(Args, Clone)]
 pub(crate) struct ScanArgs {
     /// Insertion points, comma-separated: query, form, json, multipart, xml,
-    /// graphql, path, cookies, names. Default: query, form, json, multipart,
-    /// xml, graphql.
+    /// graphql, protobuf, path, cookies, names. Default: query, form, json,
+    /// multipart, xml, graphql, protobuf.
     #[arg(long, value_delimiter = ',')]
     points: Vec<String>,
     /// Header names to attack (repeat). `--header default` adds the built-in
@@ -220,6 +220,7 @@ impl ScanArgs {
             p.path = Some(false);
             p.cookies = Some(false);
             p.graphql = Some(false);
+            p.protobuf = Some(false);
             p.names = Some(false);
             for k in &self.points {
                 match k.trim() {
@@ -231,6 +232,7 @@ impl ScanArgs {
                     "path" => p.path = Some(true),
                     "cookies" => p.cookies = Some(true),
                     "graphql" => p.graphql = Some(true),
+                    "protobuf" => p.protobuf = Some(true),
                     "names" => p.names = Some(true),
                     other => {
                         return Err(Error::invalid(format!("unknown insertion point {other:?}")));

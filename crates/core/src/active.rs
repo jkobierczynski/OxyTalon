@@ -216,9 +216,11 @@ pub(crate) fn response_from_flow(
         Some(resp) => {
             let decoded =
                 oxytalon_http::decode_message(&resp.head, &resp.body, resp.body_truncated, limits);
-            let (status, status_line, headers) = parse_response_head(&resp.head);
+            let (status, status_line, mut headers) = parse_response_head(&resp.head);
             let raw = [resp.head.clone(), resp.body.clone()].concat();
-            (status, status_line, headers, decoded.body, raw)
+            let mut body = decoded.body;
+            grpc_trailers(&resp.trailers, &mut headers, &mut body);
+            (status, status_line, headers, body, raw)
         }
         None => (
             flow.status.unwrap_or(0),
@@ -238,6 +240,28 @@ pub(crate) fn response_from_flow(
     r.raw = raw;
     r.duration = Duration::from_millis(flow.duration_ms.unwrap_or(0).max(0) as u64);
     r
+}
+
+/// HTTP/2 trailers join the headers the rules see. A gRPC answer's error
+/// message (`grpc-message`, in the trailers or in a trailers-only head,
+/// percent-decoded) is also added to the end of the body on a line of its
+/// own: a gRPC body is binary and the error text is what an error-based rule
+/// must find (a SQL error in `grpc-message`, say).
+fn grpc_trailers(trailers: &[u8], headers: &mut Vec<(String, String)>, body: &mut Vec<u8>) {
+    headers.extend(oxytalon_grpc::frame::parse_trailers(trailers));
+    let grpc = headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("content-type")
+            && oxytalon_grpc::frame::ContentType::parse(v).is_some()
+    });
+    if let Some(message) = headers
+        .iter()
+        .find(|(k, _)| grpc && k.eq_ignore_ascii_case("grpc-message"))
+        .map(|(_, v)| oxytalon_grpc::frame::percent_decode(v))
+        .filter(|m| !m.is_empty())
+    {
+        body.push(b'\n');
+        body.extend_from_slice(message.as_bytes());
+    }
 }
 
 /// Parse a response head into (status, status line, headers).

@@ -300,8 +300,8 @@ fn active_md() -> String {
         "\n# Active scan rules\n\n\
          <!-- Generated from the code: OXYTALON_BLESS=1 cargo test -p oxytalon-active catalog -->\n\n\
          Active rules send attack variants of a recorded request, one insertion point at a time \
-         (query, form, JSON, GraphQL variables and inline argument literals, XML and multipart \
-         values by default; path segments, cookies, chosen headers and parameter names on \
+         (query, form, JSON, GraphQL variables and inline argument literals, the string and \
+         number fields of gRPC and protobuf bodies, XML and multipart values by default; path segments, cookies, chosen headers and parameter names on \
          request), and raise a finding from what comes back. They \
          run only as `active_scan` jobs (`oxytalon active scan`, MCP `active_scan_start`, the \
          desktop's **Active scan…**), through the scope-checked connector, never following \
