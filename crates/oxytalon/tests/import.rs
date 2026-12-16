@@ -368,3 +368,18 @@ fn postman_import_cli_end_to_end() {
             .any(|o| o["operation"].as_str().unwrap().contains("DELETE"))
     );
 }
+
+#[test]
+fn api_infer_cli_reports_no_traffic() {
+    // With no captured traffic, `api infer` fails cleanly through the whole
+    // RPC path (the model building itself is covered by the core tests).
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("p");
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let (code, v) = oxy(&p, &["--oneshot", "api", "infer"]);
+    assert_ne!(code, 0, "{v}");
+    assert!(
+        v.to_string().contains("no in-scope captured traffic"),
+        "{v}"
+    );
+}

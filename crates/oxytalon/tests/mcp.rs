@@ -3153,3 +3153,98 @@ async fn an_agent_lists_playbooks_and_previews_the_sweep() {
     })
     .await;
 }
+
+/// An agent builds an inferred API model from captured traffic and then
+/// reads it back, all under an automatic policy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_infers_an_api_from_captured_traffic() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let scope: Scope = serde_json::from_str(r#"{"allow":[{"cidr":"127.0.0.1/32"}]}"#).unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    // Building a model is a Change; let the agent do it without approval.
+    engine
+        .set_agent_policy(
+            &Origin::User("t".into()),
+            Some(oxytalon_core::agent::PolicyMode::Auto),
+            Some(100_000),
+        )
+        .unwrap();
+
+    let infer_flow = |target: &str| NewFlow {
+        origin: Origin::Proxy,
+        scheme: Scheme::Https,
+        host: "127.0.0.1".into(),
+        port: 443,
+        ip: Some("127.0.0.1".parse().unwrap()),
+        http_version: HttpVersion::Http11,
+        method: "GET".into(),
+        target: target.into(),
+        request: CapturedMessage {
+            head: format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").into_bytes(),
+            body: Vec::new(),
+            body_truncated: false,
+        },
+        response: Some(CapturedMessage {
+            head: b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n"
+                .to_vec(),
+            body: b"{}".to_vec(),
+            body_truncated: false,
+        }),
+        status: Some(200),
+        started_ms: 1,
+        ttfb_ms: Some(1),
+        duration_ms: Some(1),
+        tls: None,
+        error: None,
+        original_request: None,
+        original_response: None,
+        hooks: Vec::new(),
+    };
+    engine.record_flow(infer_flow("/api/items/1")).unwrap();
+    engine.record_flow(infer_flow("/api/items/2")).unwrap();
+    assert!(engine.passive_idle(Duration::from_secs(10)).await);
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        // No models yet.
+        assert!(m.ok("api_list", json!({}))["apis"].as_array().unwrap().is_empty());
+        // Infer one from the two captured requests.
+        let out = m.ok("api_infer", json!({ "title": "Live app" }));
+        assert_eq!(out["kind"], "inferred", "{out}");
+        assert_eq!(out["operations"], 1, "{out}");
+        let id = out["id"].as_i64().unwrap();
+        // It is stored and readable.
+        let list = m.ok("api_list", json!({}));
+        assert_eq!(list["apis"][0]["api"]["id"], id, "{list}");
+        assert_eq!(list["apis"][0]["api"]["kind"], "inferred", "{list}");
+        let one = m.ok("api_get", json!({ "id": id }));
+        assert_eq!(one["operations"][0]["key"], "GET /api/items/{id}", "{one}");
+    })
+    .await;
+}

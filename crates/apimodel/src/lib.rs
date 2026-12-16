@@ -14,6 +14,7 @@
 //! Nothing here sends, stores or reads files.
 
 pub mod authz;
+pub mod infer;
 mod matcher;
 pub mod observe;
 pub mod openapi;

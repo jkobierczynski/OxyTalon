@@ -4,7 +4,7 @@
 //! An operation that the import turned into a request names that seed flow.
 //! Creating and deleting a model are audited (`api.create`, `api.delete`).
 
-use oxytalon_model::{Error, ErrorCode, FlowId, NewFlow, Origin};
+use oxytalon_model::{Error, ErrorCode, NewFlow, Origin};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
@@ -231,13 +231,35 @@ impl Store {
         let tx = self.conn.transaction().map_err(db_err)?;
         let import_id = crate::imports::insert_import(&tx, actor, import, flows, &ids)?;
         let api_id = match api {
-            Some(api) => Some(insert_api(&tx, actor, Some(import_id), api, &ids)?),
+            Some(api) => {
+                // Resolve each operation's seed index to a stored flow id.
+                let seeds: Vec<Option<i64>> = api
+                    .operations
+                    .iter()
+                    .map(|op| op.seed.and_then(|i| ids.get(i)).map(|f| f.0))
+                    .collect();
+                Some(insert_api(&tx, actor, Some(import_id), api, &seeds)?)
+            }
             None => None,
         };
         tx.commit().map_err(db_err)?;
         let summary = self.import(import_id)?.summary;
         let api = api_id.map(|id| self.api_summary(id)).transpose()?;
         Ok((summary, api))
+    }
+
+    /// Store a model built from captured traffic (no import), with a seed
+    /// flow id per operation. Audited `api.create`.
+    pub fn record_inferred_api(
+        &mut self,
+        actor: &Origin,
+        api: &NewApi,
+        seeds: &[Option<i64>],
+    ) -> Result<ApiSummary, Error> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let id = insert_api(&tx, actor, None, api, seeds)?;
+        tx.commit().map_err(db_err)?;
+        self.api_summary(id)
     }
 
     /// All stored models, newest first.
@@ -526,7 +548,7 @@ fn insert_api(
     actor: &Origin,
     import_id: Option<i64>,
     api: &NewApi,
-    flow_ids: &[FlowId],
+    seeds: &[Option<i64>],
 ) -> Result<i64, Error> {
     tx.execute(
         "INSERT INTO apis (import_id, created_ms, created_by, kind, title, version, sha256,
@@ -556,7 +578,7 @@ fn insert_api(
         for (seq, op) in api.operations.iter().enumerate() {
             let tags =
                 serde_json::to_string(&op.tags).map_err(|e| Error::internal(e.to_string()))?;
-            let seed = op.seed.and_then(|i| flow_ids.get(i)).map(|f| f.0);
+            let seed = seeds.get(seq).copied().flatten();
             stmt.execute(params![
                 id,
                 seq as i64,
