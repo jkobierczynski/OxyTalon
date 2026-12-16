@@ -155,6 +155,7 @@ pub fn infer_api(title: &str, reqs: &[ObservedRequest]) -> (Api, Vec<Option<i64>
         schemas: BTreeMap::new(),
         security_schemes: BTreeMap::new(),
         graphql: None,
+        grpc: None,
     };
     (api, seeds)
 }

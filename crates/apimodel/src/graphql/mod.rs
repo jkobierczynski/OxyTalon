@@ -531,6 +531,7 @@ pub fn to_api(schema: &Schema, title: &str, endpoint: &str) -> Result<(Api, Vec<
         schemas: BTreeMap::new(),
         security_schemes: BTreeMap::new(),
         graphql: None,
+        grpc: None,
     };
     let mut skipped = Vec::new();
     for op_type in ["query", "mutation"] {

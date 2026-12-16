@@ -471,6 +471,7 @@ mod tests {
             schemas: Default::default(),
             security_schemes: Default::default(),
             graphql: None,
+            grpc: None,
         };
         api.operations
             .push(op("GET /pets", &[], Security::Unspecified, &[]));

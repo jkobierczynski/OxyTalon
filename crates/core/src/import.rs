@@ -206,7 +206,11 @@ impl Engine {
                     host: op.host.clone(),
                     port: op.port,
                     ip: None,
-                    http_version: HttpVersion::Http11,
+                    http_version: if op.http2 {
+                        HttpVersion::Http2
+                    } else {
+                        HttpVersion::Http11
+                    },
                     method: op.method.clone(),
                     target: op.target.clone(),
                     request: CapturedMessage {

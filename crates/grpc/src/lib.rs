@@ -11,12 +11,14 @@
 //!   names services and methods (and which are marked `NO_SIDE_EFFECTS`).
 //! - [`json`]: the proto3 JSON mapping between dynamic messages and JSON,
 //!   well-known types included.
+//! - [`model`]: schemas as an API model (one operation per method).
 //! - [`body`]: whole captured bodies read into messages, trailers and status,
 //!   and JSON messages framed back into a body.
 
 pub mod body;
 pub mod frame;
 pub mod json;
+pub mod model;
 pub mod raw;
 pub mod schema;
 

@@ -291,6 +291,7 @@ fn request(
         target,
         head,
         body,
+        http2: false,
         response: None,
     });
 }

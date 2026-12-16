@@ -381,19 +381,29 @@ fn example(d: &MessageDescriptor, depth: usize) -> Value {
     Value::Object(out)
 }
 
+/// A placeholder that is not the field's default value, so it is written
+/// on the wire (proto3 leaves default values out) and a scan has a value to
+/// work on.
 fn scalar_example(k: &Kind) -> Value {
     match k {
-        Kind::Double | Kind::Float => Value::from(0.0),
+        Kind::Double | Kind::Float => Value::from(1.5),
         Kind::Int32 | Kind::Sint32 | Kind::Sfixed32 | Kind::Uint32 | Kind::Fixed32 => {
-            Value::from(0)
+            Value::from(1)
         }
         Kind::Int64 | Kind::Sint64 | Kind::Sfixed64 | Kind::Uint64 | Kind::Fixed64 => {
-            Value::String("0".into())
+            Value::String("1".into())
         }
-        Kind::Bool => Value::Bool(false),
-        Kind::String => Value::String(String::new()),
-        Kind::Bytes => Value::String(String::new()),
-        Kind::Enum(e) => Value::String(e.default_value().name().to_string()),
+        Kind::Bool => Value::Bool(true),
+        Kind::String => Value::String("example".into()),
+        // "example", base64.
+        Kind::Bytes => Value::String("ZXhhbXBsZQ==".into()),
+        Kind::Enum(e) => Value::String(
+            e.values()
+                .find(|v| v.number() != 0)
+                .unwrap_or_else(|| e.default_value())
+                .name()
+                .to_string(),
+        ),
         Kind::Message(_) => Value::Object(Map::new()),
     }
 }

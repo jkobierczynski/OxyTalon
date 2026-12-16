@@ -3,7 +3,8 @@
 //! [`parse`] reads OpenAPI 3.x and Swagger 2.0 descriptions (JSON or YAML),
 //! HAR 1.2 captures, Postman collections (v2.x, with environment files
 //! via [`parse_env`]) and GraphQL schemas (an introspection result or SDL
-//! text). Each API operation becomes one HTTP/1.1 request
+//! text) and gRPC schemas (`.proto` text, or a bundle of `.proto` files or
+//! a descriptor set). Each API operation becomes one HTTP/1.1 request
 //! with example values taken from its schema; each HAR entry becomes the
 //! request it recorded, with its response when the capture has one.
 //! Nothing here sends or stores anything: the engine records the result as
@@ -16,6 +17,7 @@
 
 mod example;
 mod graphql;
+mod grpc;
 mod har;
 mod openapi;
 mod postman;
@@ -25,6 +27,7 @@ use oxytalon_model::{Error, Scheme};
 use serde::Serialize;
 use serde_json::Value;
 
+pub use grpc::from_schemas as grpc_from_schemas;
 pub use postman::parse_env;
 pub use url::BaseUrl;
 
@@ -58,6 +61,7 @@ pub enum Kind {
     Swagger,
     Postman,
     Graphql,
+    Grpc,
 }
 
 impl Kind {
@@ -68,6 +72,7 @@ impl Kind {
             Kind::Swagger => "swagger",
             Kind::Postman => "postman",
             Kind::Graphql => "graphql",
+            Kind::Grpc => "grpc",
         }
     }
 }
@@ -87,9 +92,12 @@ pub struct Operation {
     pub port: u16,
     /// The request target as sent (`/path?query`).
     pub target: String,
-    /// The HTTP/1.1 request head, through the blank line.
+    /// The request head, through the blank line: HTTP/1.1, or with
+    /// `http2` the capture format of HTTP/2 heads (`:method: POST` ...).
     pub head: Vec<u8>,
     pub body: Vec<u8>,
+    /// An HTTP/2 request (gRPC).
+    pub http2: bool,
     /// The recorded response (HAR only).
     pub response: Option<Recorded>,
 }
@@ -158,6 +166,11 @@ pub fn parse(data: &[u8], opts: &Options) -> Result<Parsed, Error> {
         )));
     }
     if let Ok(text) = std::str::from_utf8(data)
+        && grpc::looks_like_proto(text)
+    {
+        return grpc::parse_proto(text, opts);
+    }
+    if let Ok(text) = std::str::from_utf8(data)
         && graphql::looks_like_sdl(text)
     {
         return graphql::parse_sdl(text.trim_start_matches('\u{feff}'), opts);
@@ -167,7 +180,9 @@ pub fn parse(data: &[u8], opts: &Options) -> Result<Parsed, Error> {
         && doc.get("log").is_none()
         && doc.get("openapi").is_none()
         && doc.get("swagger").is_none();
-    let mut parsed = if doc.get("log").and_then(|l| l.get("entries")).is_some() {
+    let mut parsed = if doc.get("grpc").is_some_and(Value::is_object) {
+        grpc::parse_bundle(&doc, opts)?
+    } else if doc.get("log").and_then(|l| l.get("entries")).is_some() {
         har::parse(&doc, opts)?
     } else if let Some(v) = doc.get("openapi").map(version) {
         if !v.starts_with("3.") {
@@ -195,7 +210,7 @@ pub fn parse(data: &[u8], opts: &Options) -> Result<Parsed, Error> {
         postman::parse(&doc, opts, Kind::Postman)?
     } else {
         return Err(Error::invalid(
-            "not a HAR capture, OpenAPI 3, Swagger 2, Postman collection, GraphQL introspection result or GraphQL SDL (no \"log\", \"openapi\", \"swagger\", \"item\" or \"__schema\" at the top)",
+            "not a HAR capture, OpenAPI 3, Swagger 2, Postman collection, GraphQL introspection result, GraphQL SDL, .proto file or gRPC bundle (no \"log\", \"openapi\", \"swagger\", \"item\", \"__schema\" or \"grpc\" at the top)",
         ));
     };
     if parsed.operations.len() > MAX_OPERATIONS {

@@ -161,7 +161,7 @@ fn skipped_lines(skipped: &[pb::ImportSkipped]) -> Vec<String> {
     lines
 }
 
-fn human_report(r: &pb::ImportApiReply) -> String {
+pub(crate) fn human_report(r: &pb::ImportApiReply) -> String {
     let what = format!(
         "{} ({}{})",
         if r.operations.len() == 1 {

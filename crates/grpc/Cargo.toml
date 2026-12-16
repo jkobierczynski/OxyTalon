@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+oxytalon-apimodel.workspace = true
 oxytalon-model.workspace = true
 base64.workspace = true
 flate2.workspace = true

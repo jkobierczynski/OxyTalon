@@ -138,6 +138,7 @@ pub fn from_openapi(doc: &Value) -> Result<Converted, Error> {
         schemas: cx.schemas,
         security_schemes,
         graphql: None,
+        grpc: None,
     };
     api.check()?;
     Ok(Converted {
