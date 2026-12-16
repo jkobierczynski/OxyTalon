@@ -3181,6 +3181,38 @@ async fn an_agent_lists_playbooks_and_previews_the_sweep() {
             }),
         );
         assert!(bad.to_string().contains("identity"), "{bad}");
+
+        // The infrastructure-sweep template is listed with the smuggler,
+        // cache-key and host-header chain, and previews without sending.
+        let infra = list["playbooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "infrastructure-sweep")
+            .expect("infrastructure-sweep listed");
+        assert_eq!(infra["steps"][0], "request smuggling", "{infra}");
+        assert_eq!(infra["steps"][2], "host-header checks", "{infra}");
+        let dry = m.ok(
+            "playbook_start",
+            json!({
+                "template": "infrastructure-sweep",
+                "seeds": ["http://127.0.0.1:9/"],
+                "dry_run": true,
+            }),
+        );
+        assert_eq!(dry["dry_run"], true, "{dry}");
+        assert_eq!(dry["job"]["state"], "preview", "{dry}");
+
+        // The new step names work spelled out.
+        let dry = m.ok(
+            "playbook_start",
+            json!({
+                "steps": ["smuggle", "host-header"],
+                "seeds": ["http://127.0.0.1:9/"],
+                "dry_run": true,
+            }),
+        );
+        assert_eq!(dry["job"]["state"], "preview", "{dry}");
     })
     .await;
 }

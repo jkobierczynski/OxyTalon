@@ -18,10 +18,11 @@
 //! one the person saw. Pause, cancel and the kill switch stop the running
 //! child and end the playbook.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oxytalon_active::{PointOptions, Policy};
+use oxytalon_active::{PointOptions, Policy, RuleSetting};
 use oxytalon_crawl::Url;
 use oxytalon_model::{Error, Origin};
 use oxytalon_scan::report::Format;
@@ -38,6 +39,7 @@ use crate::jobs::{LiveJob, Tracker, parse_actor};
 use crate::jsmap_fetch::JsMapFetchSpec;
 use crate::mine::MineSpec;
 use crate::session::SessionSel;
+use crate::smuggle::SmuggleSpec;
 
 /// The job kind.
 pub const KIND: &str = "playbook";
@@ -150,6 +152,26 @@ pub enum PlaybookStep {
         /// Include the intrusive rules (the agent must opt in).
         #[serde(default)]
         intrusive: bool,
+    },
+    /// Request-smuggling scan of the seed subtrees (module `smuggler`;
+    /// intrusive, opt-in). Each host's top routes are probed with the desync
+    /// techniques in the catalogue.
+    Smuggle {
+        #[serde(default)]
+        max_requests: u64,
+        #[serde(default)]
+        rate: f64,
+        /// At most this many probes per endpoint (0 = the job default).
+        #[serde(default)]
+        per_endpoint: usize,
+    },
+    /// Host-header injection checks over the seed subtrees: an active scan
+    /// limited to the `active/host-header` rule (module `scanner.active`).
+    HostHeader {
+        #[serde(default)]
+        max_requests: u64,
+        #[serde(default)]
+        rate: f64,
     },
     /// Re-match the API model against stored traffic to refresh coverage
     /// (module `api`; sends nothing). Needs the playbook's `api`.
@@ -282,6 +304,8 @@ impl PlaybookStep {
             PlaybookStep::Discover { .. } => "discovery",
             PlaybookStep::Mine { .. } => "param mine",
             PlaybookStep::ActiveScan { .. } => "active scan",
+            PlaybookStep::Smuggle { .. } => "request smuggling",
+            PlaybookStep::HostHeader { .. } => "host-header checks",
             PlaybookStep::ApiRematch { .. } => "api coverage",
             PlaybookStep::ApiUndocumented { .. } => "api undocumented",
             PlaybookStep::ApiAuthz { .. } => "api authz matrix",
@@ -298,6 +322,8 @@ impl PlaybookStep {
             PlaybookStep::JsMapFetch { .. } => Some(crate::jsminer::MODULE),
             PlaybookStep::Discover { .. } | PlaybookStep::Mine { .. } => Some("discover"),
             PlaybookStep::ActiveScan { .. } => Some("scanner.active"),
+            PlaybookStep::Smuggle { .. } => Some(crate::smuggle::MODULE),
+            PlaybookStep::HostHeader { .. } => Some("scanner.active"),
             PlaybookStep::ApiRematch { .. }
             | PlaybookStep::ApiUndocumented { .. }
             | PlaybookStep::ApiAuthz { .. }
@@ -334,6 +360,12 @@ impl PlaybookStep {
                 crate::mine::DEFAULT_MAX_REQUESTS as u64,
             ),
             PlaybookStep::ActiveScan { max_requests, .. } => {
+                nonzero_u64(*max_requests, ActiveLimits::default().max_requests)
+            }
+            PlaybookStep::Smuggle { max_requests, .. } => {
+                nonzero_u64(*max_requests, SmuggleSpec::default().max_requests)
+            }
+            PlaybookStep::HostHeader { max_requests, .. } => {
                 nonzero_u64(*max_requests, ActiveLimits::default().max_requests)
             }
             // Rematch walks stored flows and sends nothing.
@@ -389,7 +421,12 @@ pub fn playbook_templates() -> Vec<TemplateInfo> {
 }
 
 /// The ids of the built-in playbooks.
-pub const TEMPLATE_IDS: &[&str] = &["new-target-sweep", "api-assessment", "multi-role-access"];
+pub const TEMPLATE_IDS: &[&str] = &[
+    "new-target-sweep",
+    "api-assessment",
+    "multi-role-access",
+    "infrastructure-sweep",
+];
 
 /// The info for one built-in playbook, or `None` for an unknown id.
 pub fn template_info(id: &str) -> Option<TemplateInfo> {
@@ -418,6 +455,14 @@ pub fn template_info(id: &str) -> Option<TemplateInfo> {
              API model from the captured traffic, run the authorization \
              matrix over those roles, then report. Finds broken object- and \
              function-level access control without an OpenAPI document.",
+        ),
+        "infrastructure-sweep" => (
+            "Infrastructure sweep",
+            "Opt-in and intrusive: probe each seed host's top routes for HTTP \
+             request smuggling, analyse cacheable pages for unkeyed inputs \
+             (web cache poisoning), and run the host-header injection checks, \
+             then report. Needs the smuggler, Param Miner and active-scanner \
+             modules.",
         ),
         _ => (id, ""),
     };
@@ -508,6 +553,24 @@ pub fn template_steps(id: &str) -> Option<Vec<PlaybookStep>> {
                 max_requests: 0,
                 rate: 0.0,
                 include_unsafe: false,
+            },
+            PlaybookStep::Report { format: None },
+        ]),
+        "infrastructure-sweep" => Some(vec![
+            PlaybookStep::Smuggle {
+                max_requests: 0,
+                rate: 0.0,
+                per_endpoint: 0,
+            },
+            PlaybookStep::Mine {
+                max_requests: 0,
+                rate: 0.0,
+                // Cache-key analysis: the point of this sweep.
+                cache: true,
+            },
+            PlaybookStep::HostHeader {
+                max_requests: 0,
+                rate: 0.0,
             },
             PlaybookStep::Report { format: None },
         ]),
@@ -1119,6 +1182,63 @@ async fn run_step(
                 session: session.clone(),
                 found_inputs: *found_inputs,
                 scan_forms: true,
+            };
+            engine
+                .start_active(actor, s)
+                .map(|j| StepRun::Child(Box::new(j)))
+        }
+        PlaybookStep::Smuggle {
+            max_requests,
+            rate,
+            per_endpoint,
+        } => {
+            let mut s = SmuggleSpec {
+                targets: subtree_targets(roots),
+                ..SmuggleSpec::default()
+            };
+            if *max_requests > 0 {
+                s.max_requests = *max_requests;
+            }
+            if *rate > 0.0 {
+                s.rate = *rate;
+            }
+            if *per_endpoint > 0 {
+                s.per_endpoint = *per_endpoint;
+            }
+            engine
+                .start_smuggle(actor, s)
+                .map(|j| StepRun::Child(Box::new(j)))
+        }
+        PlaybookStep::HostHeader { max_requests, rate } => {
+            let mut limits = ActiveLimits::default();
+            if *max_requests > 0 {
+                limits.max_requests = *max_requests;
+            }
+            if *rate > 0.0 {
+                limits.rate_per_s = *rate;
+            }
+            // An active scan limited to the host-header rule: the policy's
+            // default is off and that one rule is switched on.
+            let policy = Policy {
+                enabled: false,
+                rules: BTreeMap::from([(
+                    "active/host-header".to_string(),
+                    RuleSetting {
+                        enabled: Some(true),
+                        ..RuleSetting::default()
+                    },
+                )]),
+                ..Policy::default()
+            };
+            let s = ActiveSpec {
+                targets: subtree_targets(roots),
+                policy,
+                points: PointOptions::default(),
+                limits,
+                record_all: false,
+                session: session.clone(),
+                found_inputs: false,
+                scan_forms: false,
             };
             engine
                 .start_active(actor, s)

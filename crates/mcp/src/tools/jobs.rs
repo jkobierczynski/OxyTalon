@@ -301,14 +301,14 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "playbook_start",
             title: "Run a playbook (a chain of jobs)",
-            description: "Run a playbook (kind playbook): a chain of the existing jobs that passes targets forward, so a whole recon-to-report sweep is one approval instead of six. Either name a built-in template (see playbooks_list — e.g. new-target-sweep, api-assessment, multi-role-access) or give steps, in order, by name: crawl (browser crawl of the seeds), crawl-roles (crawl the seeds once as each identity), js-maps (fetch the source maps the crawled scripts reference), discover (content discovery from each seed's directory), mine (Param Miner on the seed subtrees), active (active scan — of the seed subtrees, or of the API's operations when api is given), infer (build an API model from the crawled traffic; sends nothing), api-rematch (refresh API coverage from stored traffic; sends nothing), api-undocumented (probe for endpoints the API model does not document), api-authz (the authorization matrix over the model's identities). Give seeds for crawl/crawl-roles/discover/mine/active, identities (session profile names) for crawl-roles and as the authz matrix's default identities, and api (a stored API model id) for the api-* steps — or an infer step builds one from the crawl. With explicit steps a report step is added last unless no_report. Each step starts the underlying job and waits for it; recon steps record flows and scan steps target what the earlier steps found. Every child job shows in the job list and sends through the scope-checked connector. Under policy ask a person approves it once; your budget must cover the summed worst-case request cap of all the steps. Use dry_run first: it lists the steps and the estimate. Pause/cancel (job_cancel) stops the current child.",
+            description: "Run a playbook (kind playbook): a chain of the existing jobs that passes targets forward, so a whole recon-to-report sweep is one approval instead of six. Either name a built-in template (see playbooks_list — e.g. new-target-sweep, api-assessment, multi-role-access, infrastructure-sweep) or give steps, in order, by name: crawl (browser crawl of the seeds), crawl-roles (crawl the seeds once as each identity), js-maps (fetch the source maps the crawled scripts reference), discover (content discovery from each seed's directory), mine (Param Miner on the seed subtrees), active (active scan — of the seed subtrees, or of the API's operations when api is given), smuggle (request-smuggling scan of the seed subtrees; intrusive), host-header (host-header injection checks over the seed subtrees), infer (build an API model from the crawled traffic; sends nothing), api-rematch (refresh API coverage from stored traffic; sends nothing), api-undocumented (probe for endpoints the API model does not document), api-authz (the authorization matrix over the model's identities). Give seeds for crawl/crawl-roles/discover/mine/active, identities (session profile names) for crawl-roles and as the authz matrix's default identities, and api (a stored API model id) for the api-* steps — or an infer step builds one from the crawl. With explicit steps a report step is added last unless no_report. Each step starts the underlying job and waits for it; recon steps record flows and scan steps target what the earlier steps found. Every child job shows in the job list and sends through the scope-checked connector. Under policy ask a person approves it once; your budget must cover the summed worst-case request cap of all the steps. Use dry_run first: it lists the steps and the estimate. Pause/cancel (job_cancel) stops the current child.",
             input_schema: obj(
                 merge(
                     json!({
                         "seeds": { "type": "array", "items": { "type": "string" }, "description": "Absolute http(s) seed URLs. Crawl/discover start here; scan steps target each one's host and path subtree. Omit for an api-assessment playbook (use api)." },
                         "template": { "type": "string", "description": "A built-in playbook to run (see playbooks_list), e.g. new-target-sweep or api-assessment. Give this or steps." },
                         "api": { "type": "integer", "description": "A stored API model id (api_list), for the api-* steps and an API-targeted active scan." },
-                        "steps": { "type": "array", "items": { "type": "string", "enum": ["crawl", "crawl-roles", "js-maps", "discover", "mine", "active", "infer", "api-rematch", "api-undocumented", "api-authz"] }, "description": "The steps to run, in order. Give this or template." },
+                        "steps": { "type": "array", "items": { "type": "string", "enum": ["crawl", "crawl-roles", "js-maps", "discover", "mine", "active", "smuggle", "host-header", "infer", "api-rematch", "api-undocumented", "api-authz"] }, "description": "The steps to run, in order. Give this or template." },
                         "identities": { "type": "array", "items": { "type": "string" }, "description": "Session profile names to crawl as (for crawl-roles) and the default identities of the api-authz matrix." },
                         "name": { "type": "string", "description": "A label for the run (default the template name, else custom)." },
                         "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
@@ -1535,6 +1535,8 @@ async fn playbook_start(ctx: &Ctx, a: &Args<'_>) -> R {
             "discover" | "discovery" => json!({ "step": "discover" }),
             "mine" => json!({ "step": "mine", "cache": cache }),
             "active" | "scan" => json!({ "step": "active_scan", "intrusive": intrusive }),
+            "smuggle" | "smuggling" => json!({ "step": "smuggle" }),
+            "host-header" | "host-headers" => json!({ "step": "host_header" }),
             "infer" | "infer-api" => json!({ "step": "infer_api" }),
             "api-rematch" | "api-coverage" | "rematch" => json!({ "step": "api_rematch" }),
             "api-undocumented" | "undocumented" => {
@@ -1543,7 +1545,7 @@ async fn playbook_start(ctx: &Ctx, a: &Args<'_>) -> R {
             "api-authz" | "authz" => json!({ "step": "api_authz", "include_unsafe": intrusive }),
             other => {
                 return Err(ToolError::invalid(format!(
-                    "unknown step {other:?}: use crawl, crawl-roles, js-maps, discover, mine, active, infer, api-rematch, api-undocumented or api-authz"
+                    "unknown step {other:?}: use crawl, crawl-roles, js-maps, discover, mine, active, smuggle, host-header, infer, api-rematch, api-undocumented or api-authz"
                 )));
             }
         };

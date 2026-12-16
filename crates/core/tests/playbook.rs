@@ -199,6 +199,38 @@ fn sweep(port: u16) -> PlaybookSpec {
     }
 }
 
+/// An infrastructure sweep with small caps: request smuggling, cache-key
+/// analysis and the host-header checks over the seed subtree, then a report.
+fn infra_sweep(port: u16) -> PlaybookSpec {
+    PlaybookSpec {
+        name: "test-infra".into(),
+        seeds: vec![format!("http://127.0.0.1:{port}/")],
+        api: None,
+        identities: Vec::new(),
+        steps: vec![
+            PlaybookStep::Smuggle {
+                max_requests: 200,
+                rate: 1000.0,
+                per_endpoint: 20,
+            },
+            PlaybookStep::Mine {
+                max_requests: 50,
+                rate: 1000.0,
+                cache: true,
+            },
+            PlaybookStep::HostHeader {
+                max_requests: 50,
+                rate: 1000.0,
+            },
+            PlaybookStep::Report {
+                format: Some("md".into()),
+            },
+        ],
+        session: None,
+        resolved: None,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_playbook_chains_discover_scan_and_report() {
     let port = origin().await;
@@ -593,4 +625,111 @@ async fn the_multi_role_access_template_expands_and_needs_identities() {
         preview.config["estimated_requests"]
     );
     assert_eq!(engine.list_jobs(100).unwrap().len(), jobs_before);
+}
+
+/// Item 5: the infrastructure-sweep template expands to the smuggler,
+/// cache-key and host-header chain, and previews without starting anything.
+#[tokio::test]
+async fn the_infrastructure_sweep_template_expands_and_is_intrusive() {
+    use oxytalon_core::playbook::{PlaybookReq, PlaybookStep, template_info};
+
+    // The catalogue lists it, in order, over the smuggler and active-scanner
+    // modules (cache-key analysis rides the Param Miner step).
+    let info = template_info("infrastructure-sweep").expect("infrastructure-sweep is built in");
+    assert_eq!(
+        info.steps,
+        vec![
+            "request smuggling",
+            "param mine",
+            "host-header checks",
+            "report",
+        ]
+    );
+    assert!(info.modules.contains(&"smuggler"));
+    assert!(info.modules.contains(&"scanner.active"));
+
+    // Naming the template with empty steps expands to the four steps, and the
+    // Param Miner step turns cache-key analysis on.
+    let spec = PlaybookReq {
+        name: "infrastructure-sweep".into(),
+        seeds: vec!["http://example.test/".into()],
+        api: 0,
+        steps: Vec::new(),
+        identities: Vec::new(),
+        session_profile: None,
+        dry_run: false,
+    }
+    .into_spec();
+    assert_eq!(spec.steps.len(), 4);
+    assert!(matches!(spec.steps[0], PlaybookStep::Smuggle { .. }));
+    assert!(matches!(
+        spec.steps[1],
+        PlaybookStep::Mine { cache: true, .. }
+    ));
+    assert!(matches!(spec.steps[2], PlaybookStep::HostHeader { .. }));
+    assert!(matches!(spec.steps[3], PlaybookStep::Report { .. }));
+
+    // The engine previews it: four steps, nothing started.
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let jobs_before = engine.list_jobs(100).unwrap().len();
+    let spec = PlaybookReq {
+        name: "infrastructure-sweep".into(),
+        seeds: vec![format!("http://127.0.0.1:{port}/")],
+        api: 0,
+        steps: Vec::new(),
+        identities: Vec::new(),
+        session_profile: None,
+        dry_run: true,
+    }
+    .into_spec();
+    let preview = engine.preview_playbook(&me(), &spec).unwrap();
+    assert_eq!(preview.state, "preview");
+    assert_eq!(preview.config["steps"].as_array().unwrap().len(), 4);
+    assert!(preview.config["estimated_requests"].as_u64().unwrap() > 0);
+    assert_eq!(engine.list_jobs(100).unwrap().len(), jobs_before);
+}
+
+/// Item 5 end to end: the smuggler, cache-key and host-header steps each run
+/// as a child job over the seed subtree and the sweep chains to a report.
+/// The benign origin is not vulnerable, so nothing is flagged; the test
+/// proves the new steps start, scope-check and complete.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_infrastructure_sweep_runs_smuggler_cache_and_host_header() {
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    // A captured flow so the seed subtree has an endpoint to probe.
+    seed_flow(&engine, port);
+
+    let job = engine.start_playbook(&me(), infra_sweep(port)).unwrap();
+    assert_eq!(job.kind, "playbook");
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+
+    let summary = done.summary.expect("a playbook writes a summary");
+    let steps = summary["steps"].as_array().expect("steps array");
+    assert_eq!(steps.len(), 4, "four steps: {summary}");
+    assert_eq!(steps[0]["step"], "request smuggling");
+    assert_eq!(steps[1]["step"], "param mine");
+    assert_eq!(steps[2]["step"], "host-header checks");
+    assert_eq!(steps[3]["step"], "report");
+    for s in steps {
+        let state = s["state"].as_str().unwrap_or("");
+        assert!(
+            matches!(state, "done" | "cancelled"),
+            "step {} ended {state}: {s}",
+            s["step"]
+        );
+    }
+    // Smuggler and the host-header scan each ran as a child job.
+    assert!(
+        steps[0]["child_job"].as_i64().is_some(),
+        "smuggle child job"
+    );
+    assert!(
+        steps[2]["child_job"].as_i64().is_some(),
+        "host-header child job"
+    );
 }
