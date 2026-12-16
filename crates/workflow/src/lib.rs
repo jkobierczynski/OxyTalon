@@ -40,6 +40,7 @@ use oxytalon_model::{Confidence, Error, Severity};
 use serde::{Deserialize, Serialize};
 
 pub mod cond;
+pub mod library;
 pub mod run;
 pub mod template;
 
@@ -47,6 +48,7 @@ pub mod template;
 mod tests;
 
 pub use cond::Condition;
+pub use library::{Builtin, builtin, builtins};
 pub use run::{
     CommandDone, CommandRequest, Host, HostError, Report, RunInput, RunStatus, SendRequest, Sent,
     run, run_offline,
@@ -72,6 +74,9 @@ pub const NAME_MAX: usize = 64;
 pub const REGEX_MAX: usize = 4 * 1024;
 /// Compiled regex size limit (bytes of the program).
 pub const REGEX_SIZE_LIMIT: usize = 1024 * 1024;
+
+/// Most items an `each` step walks through.
+pub const MAX_ITEMS: usize = 1_000;
 
 /// Variables every run may have, set from the input.
 pub const INPUTS: [&str; 4] = ["request", "response", "target", "payload"];
@@ -251,6 +256,24 @@ pub enum Op {
         flow: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         param: Option<String>,
+    },
+    /// Walk through a list, one item per pass: each time the step runs it
+    /// sets `var` (and `index`, from 0) to the next item and goes on to the
+    /// following step; once every item was given it jumps to `done` (and
+    /// starts over if it runs again). The loop body ends with a step whose
+    /// `next` is this step's id. Items are `items` (templates) or `list` (a
+    /// template split on `sep`, default a newline; empty entries dropped).
+    Each {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        items: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        list: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sep: Option<String>,
+        var: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<String>,
+        done: String,
     },
     /// Add a line to the run's log.
     Log { message: String },
@@ -440,6 +463,7 @@ impl Op {
             | Op::Replace { into, .. }
             | Op::Send { into, .. }
             | Op::Command { into, .. } => Some(into),
+            Op::Each { var, .. } => Some(var),
             _ => None,
         }
     }
@@ -448,6 +472,7 @@ impl Op {
     pub fn sets_also(&self) -> Option<&str> {
         match self {
             Op::Command { error, .. } => error.as_deref(),
+            Op::Each { index, .. } => index.as_deref(),
             _ => None,
         }
     }
@@ -462,6 +487,7 @@ impl Op {
             Op::Send { .. } => "send",
             Op::Command { .. } => "command",
             Op::Finding { .. } => "finding",
+            Op::Each { .. } => "each",
             Op::Log { .. } => "log",
             Op::Output { .. } => "output",
             Op::Stop {} => "stop",
@@ -664,6 +690,46 @@ impl Op {
                     evidence: evidence.as_deref().map(t).transpose()?,
                     flow: flow.clone(),
                     param: param.as_deref().map(t).transpose()?,
+                }
+            }
+            Op::Each {
+                items,
+                list,
+                sep,
+                var,
+                index,
+                done,
+            } => {
+                let source = match (items, list) {
+                    (Some(items), None) => {
+                        if items.len() > MAX_ITEMS {
+                            return Err(Error::invalid(format!(
+                                "each: {} items; at most {MAX_ITEMS}",
+                                items.len()
+                            )));
+                        }
+                        run::Items::Fixed(items.iter().map(|i| t(i)).collect::<Result<_, _>>()?)
+                    }
+                    (None, Some(list)) => {
+                        let sep = sep.clone().unwrap_or_else(|| "\n".to_string());
+                        if sep.is_empty() {
+                            return Err(Error::invalid("each: sep must not be empty"));
+                        }
+                        run::Items::Split(t(list)?, sep.into_bytes())
+                    }
+                    _ => return Err(Error::invalid("each takes items or list, not both")),
+                };
+                if sep.is_some() && items.is_some() {
+                    return Err(Error::invalid("each: sep applies to list only"));
+                }
+                if index.as_deref() == Some(var.as_str()) {
+                    return Err(Error::invalid("each: var and index must differ"));
+                }
+                run::COp::Each {
+                    source,
+                    var: var.clone(),
+                    index: index.clone(),
+                    done: jump(i, &Some(done.clone()))?.expect("a given id"),
                 }
             }
             Op::Log { message } => run::COp::Log(t(message)?),

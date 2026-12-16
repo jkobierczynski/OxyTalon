@@ -2357,6 +2357,15 @@ async fn an_agent_runs_a_workflow_under_supervision() {
                 json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
             );
             m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            let lib = m.ok("workflows_builtins", json!({}));
+            let names: Vec<String> = lib["builtins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b["name"].as_str().unwrap().to_string())
+                .collect();
+            assert!(names.len() >= 10, "{lib}");
+            assert!(names.iter().any(|n| n == "verb-tampering"), "{lib}");
             let ok = m.ok("workflow_check", json!({ "definition": def }));
             assert_eq!(ok["sends"], true, "{ok}");
             let bad = m.err(

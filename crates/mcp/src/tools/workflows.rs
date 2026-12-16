@@ -33,6 +33,29 @@ pub(super) fn tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "workflows_builtins",
+            "List built-in workflows",
+            "The ready-made starter workflows (read-only catalogue): each has a name, kind (passive = never sends, active = runs on a flow), description, whether it sends, parameters and the definition. Run one by name with workflow_run, or copy it into the saved set to edit with workflow_copy.",
+            obj(json!({}), &[]),
+        ),
+        Tool {
+            name: "workflow_copy",
+            title: "Copy a built-in workflow",
+            description: "Copy a built-in workflow into the saved set so it can be edited, optionally under a new name (save_as). A change: may need a person's approval (see wait_s).",
+            input_schema: obj(
+                json!({
+                    "name": { "type": "string", "description": "A built-in's name (see workflows_builtins)." },
+                    "save_as": { "type": "string", "description": "Save it under a different name." },
+                    "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
+                }),
+                &["name"],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+        },
+        ro(
             "workflow_get",
             "Read a workflow",
             "One saved workflow's definition.",
@@ -107,6 +130,8 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
     Some(match name {
         "workflows_list" => list(ctx).await,
         "workflow_hooks_list" => hooks(ctx).await,
+        "workflows_builtins" => builtins(ctx).await,
+        "workflow_copy" => copy(ctx, a).await,
         "workflow_get" => get(ctx, a).await,
         "workflow_check" => check(ctx, a).await,
         "workflow_save" => save(ctx, a).await,
@@ -143,6 +168,29 @@ async fn list(ctx: &Ctx) -> R {
         .await?
         .into_inner();
     Ok(json!({ "workflows": super::json_or_text(&r.json) }))
+}
+
+async fn builtins(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .workflow_builtins(ctx.req(pb::WorkflowListRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({ "builtins": super::json_or_text(&r.json) }))
+}
+
+async fn copy(ctx: &Ctx, a: &Args<'_>) -> R {
+    let r = ctx
+        .client()
+        .workflow_copy_builtin(ctx.req(pb::WorkflowCopyRequest {
+            name: a.req_str("name")?,
+            save_as: a.str("save_as")?.unwrap_or_default(),
+        }))
+        .await;
+    match r {
+        Ok(r) => Ok(super::json_or_text(&r.into_inner().json)),
+        Err(s) => super::pending_or(ctx, a, s, super::DEFAULT_PART_BYTES).await,
+    }
 }
 
 async fn get(ctx: &Ctx, a: &Args<'_>) -> R {

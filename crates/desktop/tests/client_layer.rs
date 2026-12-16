@@ -1348,6 +1348,23 @@ fn workflows_through_the_client_layer() {
     };
     assert_eq!(list[0]["name"], "echo");
 
+    // The starter library: list the built-ins and copy one into the project.
+    h.backend.workflow_builtins();
+    let Ok(WorkflowReply::Builtins(b)) = reply(&mut h, "builtins") else {
+        panic!("no builtins")
+    };
+    assert!(b.len() >= 10, "{b:?}");
+    assert!(b.iter().any(|w| w["name"] == "verb-tampering"), "{b:?}");
+    h.backend.workflow_copy("error-stack-trace".into(), None);
+    assert!(
+        matches!(reply(&mut h, "copy"), Ok(WorkflowReply::Copied(v)) if v["name"] == "error-stack-trace")
+    );
+    h.backend.workflow_delete("error-stack-trace".into());
+    assert!(matches!(
+        reply(&mut h, "del copy"),
+        Ok(WorkflowReply::Deleted(_))
+    ));
+
     // A run without a flow or URL: the payload goes in, the output comes out.
     h.backend
         .workflow_run(serde_json::json!({"workflow": "echo", "payload": "hi"}));

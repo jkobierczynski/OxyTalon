@@ -232,6 +232,33 @@ async fn workflows_from_the_cli() {
         assert_eq!(h.as_array().unwrap().len(), 0, "{h}");
         ok(&["workflow", "rm", "ro"]);
 
+        // The starter library: list, show a built-in by name, and copy one in.
+        let lib = ok(&["workflow", "library"]);
+        let names: Vec<&str> = lib
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["name"].as_str().unwrap())
+            .collect();
+        assert!(names.len() >= 10, "{lib}");
+        assert!(names.contains(&"verb-tampering"), "{lib}");
+        let shown = ok(&["workflow", "show", "jwt-none"]);
+        assert_eq!(shown["name"], "jwt-none", "{shown}");
+        ok(&["workflow", "copy", "error-stack-trace"]);
+        let list = ok(&["workflow", "list"]);
+        assert!(
+            list.as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["name"] == "error-stack-trace"),
+            "{list}"
+        );
+        ok(&["workflow", "rm", "error-stack-trace"]);
+        ok(&["workflow", "copy", "verb-tampering", "--as", "my-verbs"]);
+        let shown = ok(&["workflow", "show", "my-verbs"]);
+        assert_eq!(shown["name"], "my-verbs", "{shown}");
+        ok(&["workflow", "rm", "my-verbs"]);
+
         ok(&["workflow", "rm", "debug-banner"]);
         let (code, _) = oxy(&p, &["--json", "workflow", "show", "debug-banner"]);
         assert_ne!(code, 0);

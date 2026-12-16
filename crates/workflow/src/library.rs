@@ -1,0 +1,381 @@
+//! Built-in workflows: a static catalogue of ready-made starter workflows a
+//! tester can run by name or copy into their own saved set to edit. Like the
+//! match-and-replace presets, a built-in has no write path of its own: it is
+//! a [`Workflow`] the engine runs or a client copies, and once copied it is
+//! an ordinary saved workflow.
+//!
+//! Each entry is the workflow's JSON, so the catalogue is exactly what a
+//! person would write by hand, and a crate test checks that every one
+//! compiles. Findings a built-in raises are named `workflow/<name>/<check>`
+//! like any other.
+
+use crate::Workflow;
+
+/// A marker host used by the active probes (CORS, host-header): it is never
+/// resolved or reached — the workflows only look for it echoed back.
+pub const MARKER_HOST: &str = "oxytalon-probe.example";
+
+/// One built-in, with where a client files it.
+#[derive(Debug, Clone, Copy)]
+pub struct Builtin {
+    /// The workflow's `name` (also the catalogue id).
+    pub name: &'static str,
+    /// `passive` (a candidate passive hook, never sends) or `active` (run on
+    /// a flow; sends a few requests).
+    pub kind: Kind,
+    /// The workflow definition, as JSON.
+    pub json: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Never sends; eligible as a passive hook or a payload processor.
+    Passive,
+    /// Runs on a flow and sends a few requests.
+    Active,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Passive => "passive",
+            Kind::Active => "active",
+        }
+    }
+}
+
+impl Builtin {
+    /// Parse and check the definition.
+    pub fn workflow(&self) -> Workflow {
+        Workflow::from_json(self.json.as_bytes())
+            .unwrap_or_else(|e| panic!("built-in workflow {}: {}", self.name, e.message))
+    }
+}
+
+/// The catalogue, in the order clients show it: the passive hooks first,
+/// then the active probes.
+pub fn builtins() -> &'static [Builtin] {
+    BUILTINS
+}
+
+/// Look a built-in up by name.
+pub fn builtin(name: &str) -> Option<&'static Builtin> {
+    BUILTINS.iter().find(|b| b.name == name)
+}
+
+const BUILTINS: &[Builtin] = &[
+    Builtin {
+        name: "error-stack-trace",
+        kind: Kind::Passive,
+        json: ERROR_STACK_TRACE,
+    },
+    Builtin {
+        name: "internal-ip-leak",
+        kind: Kind::Passive,
+        json: INTERNAL_IP_LEAK,
+    },
+    Builtin {
+        name: "tech-version-disclosure",
+        kind: Kind::Passive,
+        json: TECH_VERSION_DISCLOSURE,
+    },
+    Builtin {
+        name: "secret-in-response",
+        kind: Kind::Passive,
+        json: SECRET_IN_RESPONSE,
+    },
+    Builtin {
+        name: "verb-tampering",
+        kind: Kind::Active,
+        json: VERB_TAMPERING,
+    },
+    Builtin {
+        name: "debug-params",
+        kind: Kind::Active,
+        json: DEBUG_PARAMS,
+    },
+    Builtin {
+        name: "cors-origin-reflection",
+        kind: Kind::Active,
+        json: CORS_ORIGIN_REFLECTION,
+    },
+    Builtin {
+        name: "forwarded-host-spoof",
+        kind: Kind::Active,
+        json: FORWARDED_HOST_SPOOF,
+    },
+    Builtin {
+        name: "jwt-none",
+        kind: Kind::Active,
+        json: JWT_NONE,
+    },
+    Builtin {
+        name: "forbidden-bypass",
+        kind: Kind::Active,
+        json: FORBIDDEN_BYPASS,
+    },
+    Builtin {
+        name: "idor-id-swap",
+        kind: Kind::Active,
+        json: IDOR_ID_SWAP,
+    },
+];
+
+// --- Passive hooks (never send) -----------------------------------------
+
+const ERROR_STACK_TRACE: &str = r#"{
+  "name": "error-stack-trace",
+  "description": "Flag responses that leak a stack trace, an uncaught exception or a database error. Run it as a passive hook to watch all traffic, or on one flow.",
+  "max_sends": 0,
+  "steps": [
+    {"op": "branch", "when": {"var": "response", "exists": false}, "then": "end"},
+    {"op": "finding",
+     "if": {"var": "response.body", "matches": "(?i)(stack trace|traceback \\(most recent call last\\)|at [\\w.$]+\\([\\w.]+\\.java:\\d+\\)|System\\.\\w+Exception|org\\.springframework|java\\.lang\\.[\\w.]+Exception|Microsoft OLE DB|ORA-\\d{5}|SQLSTATE\\[|PG::\\w+Error|You have an error in your SQL syntax|Warning: \\w+\\(\\) \\[|Fatal error:|Notice: Undefined|Undefined index:|<b>Warning</b>:)"},
+     "check": "stack-trace", "title": "Error or stack trace in the response at {{request.path}}",
+     "severity": "medium", "confidence": "high",
+     "detail": "The response body contains a stack trace, an uncaught exception or a database error, which can disclose source paths, SQL and internals.",
+     "evidence": "{{response.body}}"},
+    {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+const INTERNAL_IP_LEAK: &str = r#"{
+  "name": "internal-ip-leak",
+  "description": "Flag private (RFC 1918) IP addresses or internal hostnames leaked in a response. Useful as a passive hook.",
+  "max_sends": 0,
+  "steps": [
+    {"op": "branch", "when": {"var": "response", "exists": false}, "then": "end"},
+    {"op": "finding",
+     "if": {"var": "response", "matches": "(?i)(\\b10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\b|\\b192\\.168\\.\\d{1,3}\\.\\d{1,3}\\b|\\b172\\.(1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3}\\b|\\b127\\.0\\.0\\.1\\b|\\.internal\\b|\\.local\\b|\\.corp\\b|\\.intranet\\b)"},
+     "check": "internal-host", "title": "Internal address or hostname in the response at {{request.path}}",
+     "severity": "info", "confidence": "low",
+     "detail": "The response exposes a private IP range or an internal hostname. Review whether it reveals infrastructure.",
+     "evidence": "{{response}}"},
+    {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+const TECH_VERSION_DISCLOSURE: &str = r#"{
+  "name": "tech-version-disclosure",
+  "description": "Flag server and framework version banners (Server, X-Powered-By, X-AspNet-Version, X-Generator). Useful as a passive hook.",
+  "max_sends": 0,
+  "steps": [
+    {"op": "branch", "when": {"var": "response", "exists": false}, "then": "end"},
+    {"op": "extract", "from": "response", "regex": "(?im)^(?:Server|X-Powered-By|X-AspNet-Version|X-AspNetMvc-Version|X-Generator|X-Runtime): *(.+)$", "group": 1, "part": "head", "into": "banner"},
+    {"op": "branch", "when": {"var": "banner", "exists": false}, "then": "end"},
+    {"op": "finding",
+     "if": {"var": "banner", "matches": "\\d"},
+     "check": "version-banner", "title": "Technology version disclosed at {{request.path}}",
+     "severity": "info", "confidence": "high",
+     "detail": "A response header discloses the server or framework version, which helps an attacker target known vulnerabilities.",
+     "evidence": "{{banner}}"},
+    {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+const SECRET_IN_RESPONSE: &str = r#"{
+  "name": "secret-in-response",
+  "description": "Flag likely secrets in a response body: cloud keys, API tokens, private keys and hard-coded Authorization values. Useful as a passive hook. Evidence is redacted when stored.",
+  "max_sends": 0,
+  "steps": [
+    {"op": "branch", "when": {"var": "response", "exists": false}, "then": "end"},
+    {"op": "finding",
+     "if": {"var": "response.body", "matches": "(AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)"},
+     "check": "secret", "title": "Possible secret in the response at {{request.path}}",
+     "severity": "high", "confidence": "low",
+     "detail": "The response body contains a value that looks like a cloud key, API token, private key or JSON Web Token. Confirm whether it is a real secret.",
+     "evidence": "{{response.body}}"},
+    {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+// --- Active probes (run on a flow; send a few requests) ------------------
+
+const VERB_TAMPERING: &str = r#"{
+  "name": "verb-tampering",
+  "description": "Replay a GET request with other HTTP methods (POST, PUT, DELETE, PATCH) to find endpoints that do not restrict the verb. Run it on a flow.",
+  "max_sends": 4,
+  "steps": [
+    {"op": "branch", "when": {"var": "request.method", "equals": "GET", "ignore_case": true}, "then": "loop"},
+    {"op": "log", "message": "verb-tampering only rewrites GET requests; this one is {{request.method}}", "next": "end"},
+    {"id": "loop", "op": "each", "items": ["POST", "PUT", "DELETE", "PATCH"], "var": "verb", "done": "end"},
+    {"op": "replace", "input": "{{request}}", "regex": "^GET ", "with": "{{verb}} ", "into": "attack"},
+    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"op": "finding",
+     "if": {"var": "reply.status", "less_than": 400},
+     "check": "verb-accepted", "title": "{{verb}} accepted at {{request.path}} ({{reply.status}})",
+     "severity": "medium", "confidence": "low", "flow": "reply", "param": "{{verb}}",
+     "detail": "The endpoint answered a {{verb}} request that was sent in place of GET. Review whether the method should be allowed."},
+    {"op": "set", "var": "_", "value": "", "next": "loop"},
+    {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+const DEBUG_PARAMS: &str = r#"{
+  "name": "debug-params",
+  "description": "Append common debug parameters (debug=1, debug=true, test=1) to the query and flag a response that then leaks debug output. Run it on a flow.",
+  "max_sends": 3,
+  "steps": [
+    {"op": "extract", "from": "request", "regex": "^(\\S+) (\\S+) (\\S+)$", "group": 2, "part": "head", "into": "tgt"},
+    {"op": "branch", "when": {"var": "tgt", "exists": false}, "then": "end"},
+    {"op": "branch", "when": {"var": "tgt", "contains": "?"}, "then": "q", "else": "noq"},
+    {"id": "noq", "op": "set", "var": "join", "value": "?", "next": "loop"},
+    {"id": "q", "op": "set", "var": "join", "value": "&"},
+    {"id": "loop", "op": "each", "items": ["debug=1", "debug=true", "test=1"], "var": "p", "done": "end"},
+    {"op": "replace", "input": "{{request}}", "regex": "^(\\S+) \\S+", "with": "$1 {{tgt}}{{join}}{{p}}", "into": "attack"},
+    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"op": "finding",
+     "if": {"all": [{"var": "reply.status", "equals": "200"}, {"var": "reply.body", "matches": "(?i)(debug|traceback|var_dump|print_r\\(|stack trace|SQL|query:|\\bverbose\\b)"}]},
+     "check": "debug-output", "title": "Debug output exposed by {{p}} at {{request.path}}",
+     "severity": "medium", "confidence": "low", "flow": "reply", "param": "{{p}}",
+     "detail": "Appending {{p}} changed the response to include debug-looking content. Review whether a debug mode is reachable."},
+    {"op": "set", "var": "_", "value": "", "next": "loop"},
+    {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+const CORS_ORIGIN_REFLECTION: &str = r#"{
+  "name": "cors-origin-reflection",
+  "description": "Send the request with an attacker Origin header and flag a CORS policy that reflects it (especially with credentials). Run it on a flow.",
+  "max_sends": 1,
+  "steps": [
+    {"op": "replace", "input": "{{request}}", "regex": "(?i)\\r\\nOrigin: [^\\r\\n]*", "with": "", "into": "clean"},
+    {"op": "replace", "input": "{{clean}}", "regex": "\\r\\n\\r\\n", "with": "\r\nOrigin: https://oxytalon-probe.example\r\n\r\n", "into": "attack"},
+    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"op": "extract", "from": "reply", "header": "access-control-allow-origin", "into": "acao"},
+    {"op": "branch", "when": {"var": "acao", "exists": false}, "then": "end"},
+    {"op": "extract", "from": "reply", "header": "access-control-allow-credentials", "into": "acac"},
+    {"op": "finding",
+     "if": {"all": [{"var": "acao", "equals": "https://oxytalon-probe.example"}, {"var": "acac", "equals": "true", "ignore_case": true}]},
+     "check": "cors-reflect-credentials", "title": "CORS reflects any Origin with credentials at {{request.path}}",
+     "severity": "high", "confidence": "high", "flow": "reply", "param": "Origin",
+     "detail": "The response reflected the attacker Origin in Access-Control-Allow-Origin and allows credentials, so another site can read authenticated responses.",
+     "evidence": "{{acao}}"},
+    {"op": "finding",
+     "if": {"all": [{"var": "acao", "equals": "https://oxytalon-probe.example"}, {"not": {"var": "acac", "equals": "true", "ignore_case": true}}]},
+     "check": "cors-reflect", "title": "CORS reflects any Origin at {{request.path}}",
+     "severity": "medium", "confidence": "high", "flow": "reply", "param": "Origin",
+     "detail": "The response reflected the attacker Origin in Access-Control-Allow-Origin. Review the trust this grants cross-origin callers.",
+     "evidence": "{{acao}}"},
+    {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+const FORWARDED_HOST_SPOOF: &str = r#"{
+  "name": "forwarded-host-spoof",
+  "description": "Send the request with an attacker X-Forwarded-Host header and flag the value echoed into a redirect or the body (host-header injection, cache or password-reset poisoning). Run it on a flow.",
+  "max_sends": 1,
+  "steps": [
+    {"op": "replace", "input": "{{request}}", "regex": "(?i)\\r\\nX-Forwarded-Host: [^\\r\\n]*", "with": "", "into": "clean"},
+    {"op": "replace", "input": "{{clean}}", "regex": "\\r\\n\\r\\n", "with": "\r\nX-Forwarded-Host: oxytalon-probe.example\r\n\r\n", "into": "attack"},
+    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"op": "finding",
+     "if": {"any": [{"var": "reply.header.location", "contains": "oxytalon-probe.example"}, {"var": "reply.body", "contains": "oxytalon-probe.example"}]},
+     "check": "forwarded-host", "title": "X-Forwarded-Host reflected at {{request.path}}",
+     "severity": "medium", "confidence": "high", "flow": "reply", "param": "X-Forwarded-Host",
+     "detail": "The attacker X-Forwarded-Host value appeared in a redirect Location or the response body. This can enable cache poisoning or password-reset link poisoning.",
+     "evidence": "oxytalon-probe.example"},
+    {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+const JWT_NONE: &str = r#"{
+  "name": "jwt-none",
+  "description": "Take the bearer JWT from the request, forge an unsigned (alg:none) token with the same claims, replay, and flag if it is accepted. Run it on a flow that sends a JWT.",
+  "max_sends": 1,
+  "steps": [
+    {"op": "extract", "from": "request", "header": "authorization", "regex": "(?i)Bearer +[A-Za-z0-9_-]+\\.([A-Za-z0-9_-]+)\\.", "group": 1, "into": "claims"},
+    {"op": "branch", "when": {"var": "claims", "exists": false}, "then": "end"},
+    {"op": "codec", "input": "{\"alg\":\"none\",\"typ\":\"JWT\"}", "ops": ["base64url encode"], "into": "head64"},
+    {"op": "replace", "input": "{{head64}}", "regex": "=+$", "with": "", "into": "head64"},
+    {"op": "set", "var": "forged", "value": "{{head64}}.{{claims}}."},
+    {"op": "replace", "input": "{{request}}", "regex": "(?i)(Bearer +)[A-Za-z0-9_.-]+", "with": "${1}{{forged}}", "into": "attack"},
+    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"op": "finding",
+     "if": {"var": "reply.status", "less_than": 400},
+     "check": "jwt-none-accepted", "title": "Unsigned JWT (alg:none) accepted at {{request.path}} ({{reply.status}})",
+     "severity": "high", "confidence": "high", "flow": "reply", "param": "Authorization",
+     "detail": "The endpoint accepted a token whose signature was stripped and whose header set alg to none. The server does not verify the JWT signature.",
+     "evidence": "{{forged}}"},
+    {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+const FORBIDDEN_BYPASS: &str = r#"{
+  "name": "forbidden-bypass",
+  "description": "When a request was answered 401 or 403, retry path-normalisation variants (trailing slash, /., %2e, double slash) to find an access-control bypass. Run it on a forbidden flow.",
+  "max_sends": 6,
+  "steps": [
+    {"op": "branch", "when": {"var": "response.status", "in": ["401", "403"]}, "then": "path", "else": "warn"},
+    {"id": "warn", "op": "log", "message": "forbidden-bypass expects a 401/403 flow; this one is {{response.status}}", "next": "end"},
+    {"id": "path", "op": "extract", "from": "request", "regex": "^\\S+ (\\S+?)(\\?\\S*)? \\S+$", "group": 1, "part": "head", "into": "path"},
+    {"op": "extract", "from": "request", "regex": "^\\S+ \\S+?(\\?\\S*)? \\S+$", "group": 1, "part": "head", "into": "query"},
+    {"op": "branch", "when": {"var": "query", "exists": false}, "then": "noq", "else": "loop"},
+    {"id": "noq", "op": "set", "var": "query", "value": ""},
+    {"id": "loop", "op": "each", "items": ["{{path}}/", "{{path}}/.", "{{path}}%2e", "{{path}}/..;/", "{{path}}%20", "/%2e{{path}}"], "var": "variant", "done": "end"},
+    {"op": "replace", "input": "{{request}}", "regex": "^(\\S+) \\S+? (\\S+)$", "with": "$1 {{variant}}{{query}} $2", "into": "attack"},
+    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"op": "finding",
+     "if": {"var": "reply.status", "equals": "200"},
+     "check": "forbidden-bypassed", "title": "403/401 bypassed with {{variant}} at {{request.path}}",
+     "severity": "high", "confidence": "low", "flow": "reply", "param": "{{variant}}",
+     "detail": "The original request was forbidden, but a path-normalisation variant returned 200. Confirm you reached protected content."},
+    {"op": "set", "var": "_", "value": "", "next": "loop"},
+    {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+const IDOR_ID_SWAP: &str = r#"{
+  "name": "idor-id-swap",
+  "description": "Swap the 'id' query parameter for a value you give (--var id=N) and replay, to test for IDOR/BOLA. To test another parameter name, copy this workflow and edit the two regexes. Review whether you read another user's object.",
+  "max_sends": 1,
+  "params": {"id": "1"},
+  "steps": [
+    {"op": "extract", "from": "request", "regex": "[?&]id=([^&\\s]+)", "group": 1, "part": "head", "into": "orig"},
+    {"op": "branch", "when": {"var": "orig", "exists": false}, "then": "warn"},
+    {"op": "branch", "when": {"var": "orig", "equals": "{{id}}"}, "then": "same"},
+    {"op": "replace", "input": "{{request}}", "regex": "([?&]id=)[^&\\s]+", "with": "${1}{{id}}", "into": "attack"},
+    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"op": "finding",
+     "if": {"var": "reply.status", "equals": "200"},
+     "check": "idor", "title": "id={{id}} returned 200 at {{request.path}} (was id={{orig}})",
+     "severity": "medium", "confidence": "low", "flow": "reply", "param": "id",
+     "detail": "The request for another object id returned 200. Compare the body with the original to confirm you read data belonging to another user.",
+     "next": "end"},
+    {"op": "stop", "next": "end"},
+    {"id": "warn", "op": "log", "message": "no id parameter in the query", "next": "end"},
+    {"id": "same", "op": "log", "message": "the id is already {{id}}; pass a different --var id=", "next": "end"},
+    {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_builtin_compiles_and_names_match() {
+        let mut names = BTreeSet::new();
+        for b in library::builtins() {
+            let wf = b.workflow();
+            assert_eq!(wf.name, b.name, "name field matches the catalogue id");
+            assert!(names.insert(b.name), "duplicate built-in name {}", b.name);
+            // Passive built-ins must be eligible as offline hooks.
+            if b.kind == Kind::Passive {
+                assert!(!wf.sends(), "{} is passive but has a send step", b.name);
+                assert!(wf.commands().is_empty(), "{} runs a command", b.name);
+            } else {
+                assert!(wf.sends(), "{} is active but never sends", b.name);
+            }
+        }
+        assert!(names.len() >= 10, "at least ten starter workflows");
+    }
+
+    #[test]
+    fn lookup_finds_and_misses() {
+        assert!(library::builtin("jwt-none").is_some());
+        assert!(library::builtin("no-such").is_none());
+    }
+}

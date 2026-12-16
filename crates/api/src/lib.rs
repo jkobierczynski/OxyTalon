@@ -2732,6 +2732,32 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn workflow_builtins(
+        &self,
+        _req: Request<pb::WorkflowListRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, |e| Ok(e.builtin_workflows())).await?,
+        ))
+    }
+
+    async fn workflow_copy_builtin(
+        &self,
+        req: Request<pb::WorkflowCopyRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let name = r.name;
+        let save_as = (!r.save_as.is_empty()).then_some(r.save_as);
+        match self
+            .perform(&actor, Action::WorkflowCopy { name, save_as })
+            .await?
+        {
+            Outcome::Workflow(w) => Ok(json_reply(&w)),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn workflow_hooks_get(
         &self,
         _req: Request<pb::WorkflowListRequest>,

@@ -240,9 +240,63 @@ pub(crate) enum COp {
         flow: Option<String>,
         param: Option<Template>,
     },
+    Each {
+        source: Items,
+        var: String,
+        index: Option<String>,
+        done: usize,
+    },
     Log(Template),
     Output(Template),
     Stop,
+}
+
+/// Where an `each` step's items come from.
+#[derive(Debug, Clone)]
+pub(crate) enum Items {
+    Fixed(Vec<Template>),
+    Split(Template, Vec<u8>),
+}
+
+impl Items {
+    fn render(&self, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Vec<Vec<u8>>, String> {
+        let out: Vec<Vec<u8>> = match self {
+            Items::Fixed(ts) => ts.iter().map(|t| t.render(get)).collect::<Result<_, _>>()?,
+            Items::Split(t, sep) => {
+                let v = t.render(get)?;
+                split(&v, sep)
+                    .into_iter()
+                    .map(|p| p.strip_suffix(b"\r").unwrap_or(p).to_vec())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            }
+        };
+        if out.len() > crate::MAX_ITEMS {
+            return Err(format!(
+                "the list has {} items; at most {}",
+                out.len(),
+                crate::MAX_ITEMS
+            ));
+        }
+        Ok(out)
+    }
+}
+
+fn split<'a>(v: &'a [u8], sep: &[u8]) -> Vec<&'a [u8]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i + sep.len() <= v.len() {
+        if &v[i..i + sep.len()] == sep {
+            out.push(&v[start..i]);
+            i += sep.len();
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push(&v[start..]);
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -330,6 +384,8 @@ pub async fn run<H: Host>(wf: &Compiled, input: RunInput, host: &mut H) -> Repor
         return r;
     }
     let mut last_sent_flow: Option<i64> = None;
+    // The items left of each `each` step that is part way through.
+    let mut walks: BTreeMap<usize, (Vec<Vec<u8>>, usize)> = BTreeMap::new();
     let mut sends = 0u32;
     let mut pc = 0usize;
     while pc < wf.steps.len() {
@@ -660,6 +716,42 @@ pub async fn run<H: Host>(wf: &Compiled, input: RunInput, host: &mut H) -> Repor
                     flow_id,
                     step: step.label.clone(),
                 });
+            }
+            COp::Each {
+                source,
+                var,
+                index,
+                done,
+            } => {
+                if let std::collections::btree_map::Entry::Vacant(slot) = walks.entry(step.index) {
+                    match source.render(&get) {
+                        Ok(items) => {
+                            slot.insert((items, 0));
+                        }
+                        Err(e) => {
+                            r.status = fail(e);
+                            break;
+                        }
+                    }
+                }
+                let (items, at) = walks.get_mut(&step.index).expect("inserted above");
+                if *at < items.len() {
+                    let item = items[*at].clone();
+                    let n = *at;
+                    *at += 1;
+                    let set = vars.set(var, item, None).and_then(|()| match index {
+                        Some(ix) => vars.set(ix, n.to_string().into_bytes(), None),
+                        None => Ok(()),
+                    });
+                    if let Err(e) = set {
+                        r.status = fail(e);
+                        break;
+                    }
+                    goto = Some(step.index + 1);
+                } else {
+                    walks.remove(&step.index);
+                    goto = Some(*done);
+                }
             }
             COp::Log(t) => match t.render(&get) {
                 Ok(v) => {

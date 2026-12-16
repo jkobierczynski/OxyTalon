@@ -26,6 +26,16 @@ pub(crate) enum WorkflowCmd {
     Save { file: PathBuf },
     /// Delete a saved workflow. Its flows and findings stay.
     Rm { name: String },
+    /// The built-in starter workflows (read-only catalogue).
+    Library,
+    /// Copy a built-in workflow into the saved set so you can edit it.
+    Copy {
+        /// The built-in's name (see `workflow library`).
+        name: String,
+        /// Save it under a different name.
+        #[arg(long = "as", value_name = "NAME")]
+        save_as: Option<String>,
+    },
     /// Passive hooks: saved workflows that never send, run on every flow
     /// the passive scanner scans (and on rescans). Person-only.
     #[command(subcommand)]
@@ -158,6 +168,40 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
                     v["name"].as_str().unwrap_or_default()
                 )
             });
+        }
+        WorkflowCmd::Library => {
+            let v = parse(
+                c.workflow_builtins(pb::WorkflowListRequest {})
+                    .await
+                    .map_err(st)?
+                    .into_inner(),
+            )?;
+            out.ok(&v, || {
+                let list = v.as_array().cloned().unwrap_or_default();
+                list.iter()
+                    .map(|b| {
+                        format!(
+                            "{:<24} {:<8} {}",
+                            b["name"].as_str().unwrap_or_default(),
+                            b["kind"].as_str().unwrap_or_default(),
+                            b["description"].as_str().unwrap_or_default()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        WorkflowCmd::Copy { name, save_as } => {
+            let v = parse(
+                c.workflow_copy_builtin(pb::WorkflowCopyRequest {
+                    name,
+                    save_as: save_as.unwrap_or_default(),
+                })
+                .await
+                .map_err(st)?
+                .into_inner(),
+            )?;
+            out.ok(&v, || format!("copied {}", summary_line(&v)));
         }
         WorkflowCmd::Hooks(cmd) => hooks(cmd, c, out).await?,
         WorkflowCmd::Run {

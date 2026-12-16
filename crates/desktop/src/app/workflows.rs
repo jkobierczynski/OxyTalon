@@ -14,9 +14,9 @@ use super::{AMBER, App, GREEN, RED};
 use crate::client::{ApiError, WorkflowReply};
 
 /// The step operations, in the order the insert menu shows them.
-pub const OPS: [&str; 11] = [
-    "set", "extract", "codec", "replace", "branch", "send", "command", "finding", "log", "output",
-    "stop",
+pub const OPS: [&str; 12] = [
+    "set", "extract", "codec", "replace", "branch", "each", "send", "command", "finding", "log",
+    "output", "stop",
 ];
 
 /// A new workflow's text.
@@ -45,6 +45,10 @@ pub fn step_template(op: &str) -> Value {
         "branch" => {
             json!({"op": "branch", "when": {"var": "token", "exists": false}, "then": "end"})
         }
+        "each" => json!({
+            "op": "each", "items": ["GET", "POST", "PUT"], "var": "verb",
+            "index": "i", "done": "end"
+        }),
         "send" => json!({"op": "send", "request": "{{attack}}", "into": "reply"}),
         "command" => json!({
             "op": "command", "extension": "my-ext", "command": "lookup",
@@ -154,6 +158,7 @@ pub fn outline(text: &str) -> Result<Vec<String>, String> {
                     s["then"].as_str().unwrap_or("next"),
                     s["else"].as_str().unwrap_or("next")
                 ),
+                "each" => format!("each → {}", s["var"].as_str().unwrap_or("?")),
                 "finding" => s["check"].as_str().unwrap_or("?").to_string(),
                 "send" | "extract" | "codec" | "replace" => {
                     format!("→ {}", s["into"].as_str().unwrap_or("?"))
@@ -266,6 +271,10 @@ pub struct WorkflowsUi {
     report: Option<Value>,
     hooks: Vec<Value>,
     hook_filter: String,
+    /// The built-in starter workflows (BuiltinWorkflow).
+    builtins: Vec<Value>,
+    /// The starter library section is open.
+    show_builtins: bool,
     confirm_delete: bool,
     error: Option<String>,
 }
@@ -286,6 +295,7 @@ impl App {
             }
             self.backend.workflow_list();
             self.backend.workflow_hooks();
+            self.backend.workflow_builtins();
         }
     }
 
@@ -326,6 +336,13 @@ impl App {
                 w.report = Some(*v);
             }
             WorkflowReply::Hooks(h) => w.hooks = h,
+            WorkflowReply::Builtins(b) => w.builtins = b,
+            WorkflowReply::Copied(v) => {
+                let name = v["name"].as_str().unwrap_or_default().to_string();
+                self.log.info(format!("copied starter into {name}"));
+                self.backend.workflow_list();
+                self.workflows_open_builtin(&name, &v["definition"]);
+            }
         }
     }
 
@@ -363,6 +380,63 @@ impl App {
         w.check = None;
         w.report = None;
         w.confirm_delete = false;
+    }
+
+    /// Load a built-in's definition into the editor as an unsaved draft the
+    /// person can read and change (the library is read-only; copying saves it).
+    fn workflows_open_builtin(&mut self, name: &str, definition: &Value) {
+        let w = &mut self.workflows;
+        w.text = pretty_definition(definition);
+        w.selected = Some(name.to_string());
+        w.dirty = false;
+        w.check = None;
+        w.report = None;
+        w.confirm_delete = false;
+    }
+
+    /// The starter library: read-only built-ins, each previewable and
+    /// copyable into the project (copying goes through the ordinary save).
+    fn workflows_builtins_section(&mut self, ui: &mut egui::Ui) {
+        let open = egui::CollapsingHeader::new(RichText::new("Starter library").strong())
+            .default_open(self.workflows.show_builtins)
+            .show(ui, |ui| {
+                ui.weak(
+                    "Ready-made workflows. Preview loads one into the editor; Copy saves a                      copy into the project you can edit and run.",
+                );
+                let mut preview: Option<(String, Value)> = None;
+                let mut copy: Option<String> = None;
+                for b in &self.workflows.builtins {
+                    let name = b["name"].as_str().unwrap_or_default().to_string();
+                    let kind = b["kind"].as_str().unwrap_or("");
+                    let desc = b["description"].as_str().unwrap_or("");
+                    ui.horizontal(|ui| {
+                        let tag = if kind == "active" { "active" } else { "passive" };
+                        ui.weak(format!("[{tag}]"));
+                        let r = ui.selectable_label(false, &name);
+                        let r = if desc.is_empty() { r } else { r.on_hover_text(desc) };
+                        if r.clicked() {
+                            preview = Some((name.clone(), b["definition"].clone()));
+                        }
+                        if ui
+                            .small_button("Copy")
+                            .on_hover_text("Save a copy into this project")
+                            .clicked()
+                        {
+                            copy = Some(name.clone());
+                        }
+                    });
+                }
+                (preview, copy)
+            });
+        self.workflows.show_builtins = open.body_returned.is_some() || self.workflows.show_builtins;
+        if let Some((preview, copy)) = open.body_returned {
+            if let Some((name, def)) = preview {
+                self.workflows_open_builtin(&name, &def);
+            }
+            if let Some(name) = copy {
+                self.backend.workflow_copy(name, None);
+            }
+        }
     }
 
     pub(super) fn workflows_view(&mut self, ui: &mut egui::Ui) {
@@ -453,6 +527,8 @@ impl App {
         if let Some(name) = open {
             self.workflows_open(&name);
         }
+        ui.separator();
+        self.workflows_builtins_section(ui);
         ui.separator();
         ui.label(RichText::new("Passive hooks").strong())
             .on_hover_text(
