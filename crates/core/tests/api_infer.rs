@@ -173,3 +173,57 @@ async fn the_api_module_gates_inference() {
     let err = e.infer_api(&me(), &InferApiSpec::default()).unwrap_err();
     assert!(err.message.contains("api"), "{}", err.message);
 }
+
+/// The lab report's case: the same route captured on two ports of one
+/// host (and with query strings) used to abort with
+/// `two operations have the key "GET /"`. It is now one operation with
+/// both servers, and `host:port` narrows the traffic to that port.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_route_on_two_ports_is_one_operation_and_a_port_filter_narrows() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    for port in [443u16, 8180] {
+        for target in ["/", "/?page=home", "/index.php?x=1"] {
+            let mut f = flow("GET", target);
+            f.port = port;
+            record(&e, f).await;
+        }
+    }
+
+    let out = e
+        .infer_api(
+            &me(),
+            &InferApiSpec {
+                limit: 2000,
+                ..Default::default()
+            },
+        )
+        .expect("infer over both ports");
+    assert_eq!(out["operations"], 2, "{out}");
+    assert_eq!(out["servers"].as_array().unwrap().len(), 2, "{out}");
+
+    let out = e
+        .infer_api(
+            &me(),
+            &InferApiSpec {
+                hosts: vec![format!("{HOST}:8180")],
+                ..Default::default()
+            },
+        )
+        .expect("infer with a host:port filter");
+    let servers = out["servers"].as_array().unwrap();
+    assert_eq!(servers.len(), 1, "{out}");
+    assert_eq!(servers[0]["port"], 8180, "{out}");
+    assert_eq!(out["from_flows"], 3, "{out}");
+
+    let err = e
+        .infer_api(
+            &me(),
+            &InferApiSpec {
+                hosts: vec![format!("{HOST}:nope")],
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(err.message.contains("HOST:PORT"), "{}", err.message);
+}

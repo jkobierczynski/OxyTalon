@@ -142,7 +142,7 @@ pub(super) fn tools() -> Vec<Tool> {
             input_schema: obj(
                 json!({
                     "title": { "type": "string", "description": "A title for the model (default \"Inferred from traffic\")." },
-                    "hosts": { "type": "array", "items": { "type": "string" }, "description": "Only build from flows to these hosts; empty means every host with in-scope traffic." },
+                    "hosts": { "type": "array", "items": { "type": "string" }, "description": "Only build from flows to these hosts (host or host:port); empty means every host with in-scope traffic." },
                     "limit": { "type": "integer", "minimum": 0, "description": "Walk at most this many recent flows (default 20000)." },
                     "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
                 }),

@@ -1,5 +1,5 @@
 //! Build an API model from captured traffic, for an API with no
-//! description to import. Groups in-scope request lines by server and by
+//! description to import. Groups in-scope request lines by
 //! method and inferred route (`/users/42` and `/users/9` →
 //! `GET /users/{id}`), stores the result as an `inferred` model, and
 //! matches the flows against it so the coverage view and the authorization
@@ -20,8 +20,9 @@ use crate::apis::{MODULE, TOOL_SOURCES, new_api};
 pub struct InferApiSpec {
     /// A title for the model (default `Inferred from traffic`).
     pub title: Option<String>,
-    /// Only build from flows to these hosts; empty means every host that
-    /// has in-scope traffic.
+    /// Only build from flows to these hosts (`host` or `host:port`, IPv6
+    /// in brackets with a port); empty means every host that has in-scope
+    /// traffic.
     pub hosts: Vec<String>,
     /// Walk at most this many recent flows (0 = a default of 20,000).
     pub limit: u32,
@@ -46,6 +47,35 @@ fn query_names(target: &str) -> Vec<String> {
     out
 }
 
+/// A host filter as typed: `app`, `app:8180`, `[::1]:8080` or `::1`.
+/// The host is lower-cased; a port, when given, narrows to that port.
+fn host_filter(raw: &str) -> Result<(String, Option<u16>), Error> {
+    let bad = || Error::invalid(format!("host filter {raw:?}: expected HOST or HOST:PORT"));
+    let (host, port) = if let Some(rest) = raw.strip_prefix('[') {
+        // Bracketed IPv6, with or without a port.
+        let (h, after) = rest.split_once(']').ok_or_else(bad)?;
+        match after {
+            "" => (h, None),
+            p => (h, Some(p.strip_prefix(':').ok_or_else(bad)?)),
+        }
+    } else {
+        match raw.rsplit_once(':') {
+            // More than one colon and no brackets: a bare IPv6 address.
+            Some((h, _)) if h.contains(':') => (raw, None),
+            Some((h, p)) => (h, Some(p)),
+            None => (raw, None),
+        }
+    };
+    if host.is_empty() {
+        return Err(bad());
+    }
+    let port = match port {
+        Some(p) => Some(p.parse::<u16>().ok().filter(|&p| p != 0).ok_or_else(bad)?),
+        None => None,
+    };
+    Ok((host.to_ascii_lowercase(), port))
+}
+
 impl Engine {
     /// Build and store an inferred model, then match the flows against it.
     /// Returns the new model's summary as JSON. Audited `api.create` (and
@@ -57,14 +87,15 @@ impl Engine {
         } else {
             spec.limit.min(200_000)
         };
-        let hosts: Vec<String> = spec
+        let servers: Vec<(String, Option<u16>)> = spec
             .hosts
             .iter()
-            .map(|h| h.trim().to_ascii_lowercase())
+            .map(|h| h.trim())
             .filter(|h| !h.is_empty())
-            .collect();
+            .map(host_filter)
+            .collect::<Result<_, _>>()?;
 
-        let ids = self.reader().flow_ids_for_hosts(&hosts, limit)?;
+        let ids = self.reader().flow_ids_for_servers(&servers, limit)?;
         let mut reqs: Vec<ObservedRequest> = Vec::new();
         for &fid in &ids {
             // Leave out the tools' own probes: the model describes the app,
@@ -147,7 +178,25 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::query_names;
+    use super::{host_filter, query_names};
+
+    #[test]
+    fn host_filters_take_an_optional_port() {
+        assert_eq!(host_filter("App.Test").unwrap(), ("app.test".into(), None));
+        assert_eq!(
+            host_filter("192.168.56.102:8180").unwrap(),
+            ("192.168.56.102".into(), Some(8180))
+        );
+        assert_eq!(
+            host_filter("[::1]:8080").unwrap(),
+            ("::1".into(), Some(8080))
+        );
+        assert_eq!(host_filter("[::1]").unwrap(), ("::1".into(), None));
+        assert_eq!(host_filter("::1").unwrap(), ("::1".into(), None));
+        assert!(host_filter("app:x").is_err());
+        assert!(host_filter("app:0").is_err());
+        assert!(host_filter(":80").is_err());
+    }
 
     #[test]
     fn query_names_are_taken_without_values() {

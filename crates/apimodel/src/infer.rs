@@ -1,6 +1,6 @@
 //! Build an [`Api`] model from observed traffic, when there is no
-//! description to import. Requests are grouped by server and by method and
-//! inferred route (`/users/42` and `/users/9` become one
+//! description to import. Requests are grouped by method and
+//! inferred route across every server seen (`/users/42` and `/users/9` become one
 //! `GET /users/{id}` operation), so the authorization matrix and the
 //! coverage view have operations to work with even for an undocumented API.
 //!
@@ -37,9 +37,6 @@ pub struct ObservedRequest {
 
 /// A group's accumulating state: its query names and its newest flow.
 struct OpAcc {
-    scheme: String,
-    host: String,
-    port: u16,
     method: String,
     route: String,
     query: BTreeMap<String, ()>,
@@ -53,8 +50,12 @@ struct OpAcc {
 /// from as its seed. The returned `Vec<Option<i64>>` gives that seed flow
 /// per operation, in operation order, for the caller to store.
 pub fn infer_api(title: &str, reqs: &[ObservedRequest]) -> (Api, Vec<Option<i64>>) {
-    // Group by (scheme, host, port, method, inferred route).
-    let mut groups: BTreeMap<(String, String, u16, String, String), OpAcc> = BTreeMap::new();
+    // Group by method and inferred route only. An operation's key is
+    // `METHOD route` and applies to every server of the model, so the same
+    // route seen on two servers (`GET /` on port 80 and on 8180) is one
+    // operation, not two with the same key.
+    let mut groups: BTreeMap<(String, String), OpAcc> = BTreeMap::new();
+    let mut servers: Vec<Server> = Vec::new();
     for r in reqs {
         let method = r.method.trim().to_ascii_uppercase();
         if method.is_empty() || !method.bytes().all(|b| b.is_ascii_alphabetic()) {
@@ -64,17 +65,17 @@ pub fn infer_api(title: &str, reqs: &[ObservedRequest]) -> (Api, Vec<Option<i64>
             continue;
         }
         let route = infer_route(&r.path);
-        let key = (
-            r.scheme.clone(),
-            r.host.clone(),
-            r.port,
-            method.clone(),
-            route.clone(),
-        );
-        let acc = groups.entry(key).or_insert_with(|| OpAcc {
+        let server = Server {
             scheme: r.scheme.clone(),
             host: r.host.clone(),
             port: r.port,
+            base_path: String::new(),
+        };
+        if !servers.contains(&server) {
+            servers.push(server);
+        }
+        let key = (method.clone(), route.clone());
+        let acc = groups.entry(key).or_insert_with(|| OpAcc {
             method: method.clone(),
             route: route.clone(),
             query: BTreeMap::new(),
@@ -88,19 +89,7 @@ pub fn infer_api(title: &str, reqs: &[ObservedRequest]) -> (Api, Vec<Option<i64>
         acc.seed_flow = acc.seed_flow.max(r.flow_id);
     }
 
-    // Distinct servers, sorted and deduplicated.
-    let mut servers: Vec<Server> = Vec::new();
-    for acc in groups.values() {
-        let s = Server {
-            scheme: acc.scheme.clone(),
-            host: acc.host.clone(),
-            port: acc.port,
-            base_path: String::new(),
-        };
-        if !servers.contains(&s) {
-            servers.push(s);
-        }
-    }
+    // Distinct servers, sorted.
     servers.sort_by(|a, b| {
         (a.host.as_str(), a.port, a.scheme.as_str()).cmp(&(
             b.host.as_str(),
@@ -218,6 +207,47 @@ mod tests {
             .unwrap();
         assert_eq!(seeds[users], Some(20));
         api.check().unwrap();
+    }
+
+    #[test]
+    fn one_route_on_several_servers_is_one_operation() {
+        // The lab case: `GET /` on port 80 and on 8180, plain and TLS,
+        // used to give two operations with the key `GET /` and the model
+        // was refused.
+        let mut reqs = Vec::new();
+        for (i, (scheme, port)) in [("http", 80), ("http", 8180), ("https", 443)]
+            .into_iter()
+            .enumerate()
+        {
+            for (j, (path, query)) in [
+                ("/", vec!["page"]),
+                ("/", vec![]),
+                ("/index.php", vec!["x"]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                reqs.push(ObservedRequest {
+                    method: "GET".into(),
+                    scheme: scheme.into(),
+                    host: "192.168.56.102".into(),
+                    port,
+                    path: path.into(),
+                    query: query.into_iter().map(String::from).collect(),
+                    flow_id: (i * 10 + j) as i64,
+                });
+            }
+        }
+        let (api, seeds) = infer_api("inferred", &reqs);
+        api.check().unwrap();
+        let keys: Vec<&str> = api.operations.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, ["GET /", "GET /index.php"]);
+        assert_eq!(api.servers.len(), 3);
+        // The newest flow of the merged group is the seed, and the query
+        // names from every server are kept.
+        assert_eq!(seeds, [Some(21), Some(22)]);
+        assert_eq!(api.operations[0].params.len(), 1);
+        assert_eq!(api.operations[0].params[0].name, "page");
     }
 
     #[test]
