@@ -1405,6 +1405,7 @@ fn active_points_from_pb(p: Option<pb::ActivePoints>) -> oxytalon_active::PointO
         xml: p.xml.unwrap_or(d.xml),
         path: p.path.unwrap_or(d.path),
         cookies: p.cookies.unwrap_or(d.cookies),
+        graphql: p.graphql.unwrap_or(d.graphql),
         names: p.names.unwrap_or(d.names),
         headers,
     }

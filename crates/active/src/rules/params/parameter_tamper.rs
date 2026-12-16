@@ -271,6 +271,7 @@ mod tests {
         let raw = b"POST /p?a=1&b=2 HTTP/1.1\r\nHost: h\r\nCookie: s=1; t=2\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\nc=3&d=4".to_vec();
         let opts = PointOptions {
             cookies: true,
+            graphql: false,
             ..Default::default()
         };
         let pts = points(&raw, &opts);

@@ -1064,6 +1064,8 @@ message ActivePoints {
   optional bool names = 8;
   // Header names to inject into (e.g. User-Agent, Referer).
   repeated string headers = 9;
+  // GraphQL variables and inline argument literals.
+  optional bool graphql = 11;
   // Add the built-in header list (User-Agent, Referer, X-Forwarded-For).
   bool default_headers = 10;
 }

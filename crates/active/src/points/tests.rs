@@ -182,6 +182,357 @@ fn parameter_names_are_injectable() {
     );
 }
 
+fn raw_post(ct: &str, body: &str) -> Vec<u8> {
+    format!(
+        "POST /graphql HTTP/1.1\r\nHost: h\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+fn body_of(raw: &[u8]) -> String {
+    let i = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    String::from_utf8(raw[i..].to_vec()).unwrap()
+}
+
+fn content_length_ok(raw: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(raw);
+    let header = text
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Length: "));
+    let body = body_of(raw);
+    header.and_then(|v| v.trim().parse::<usize>().ok()) == Some(body.len())
+}
+
+#[test]
+fn graphql_variables_are_typed_and_round_trip() {
+    let body = r#"{"query":"query($input: UserInput, $ids: [Int], $active: Boolean) { search(input: $input, ids: $ids, active: $active) { id } }","operationName":"Q","variables":{"input":{"email":"a@b","tags":["x","y"],"age":7},"ids":[1,2],"active":true}}"#;
+    let raw = raw_post("application/json", body);
+    let pts = points(&raw, &PointOptions::default());
+    let by: std::collections::BTreeMap<String, String> =
+        pts.iter().map(|p| (p.label(), p.value.clone())).collect();
+    assert_eq!(pts.len(), 7, "{by:#?}");
+    assert_eq!(by["graphql:var:input.email"], "a@b");
+    assert_eq!(by["graphql:var:input.tags[0]"], "x");
+    assert_eq!(by["graphql:var:input.tags[1]"], "y");
+    assert_eq!(by["graphql:var:input.age"], "7");
+    assert_eq!(by["graphql:var:ids[0]"], "1");
+    assert_eq!(by["graphql:var:ids[1]"], "2");
+    assert_eq!(by["graphql:var:active"], "true");
+    assert!(pts.iter().all(|p| p.kind == PointKind::Graphql));
+    assert!(!by.keys().any(|k| k.starts_with("json:")));
+    assert!(
+        !by.keys()
+            .any(|k| k.contains("query") || k.contains("operationName"))
+    );
+
+    let email = pts
+        .iter()
+        .find(|p| p.label() == "graphql:var:input.email")
+        .unwrap();
+    let out = inject(&raw, email, "x\"y\\z", true);
+    assert!(content_length_ok(&out));
+    let v: Value = serde_json::from_slice(body_of(&out).as_bytes()).unwrap();
+    assert_eq!(v["variables"]["input"]["email"], "x\"y\\z");
+    assert_eq!(v["variables"]["input"]["age"], 7);
+    assert_eq!(v["variables"]["ids"][1], 2);
+    assert_eq!(
+        v["query"],
+        serde_json::from_str::<Value>(body).unwrap()["query"]
+    );
+
+    // inject_json can place a non-string value in a variable slot.
+    let age = pts
+        .iter()
+        .find(|p| p.label() == "graphql:var:input.age")
+        .unwrap();
+    let out = inject_json(&raw, age, |_| serde_json::json!({"$ne": null})).unwrap();
+    assert!(content_length_ok(&out));
+    let v: Value = serde_json::from_slice(body_of(&out).as_bytes()).unwrap();
+    assert_eq!(
+        v["variables"]["input"]["age"],
+        serde_json::json!({"$ne": null})
+    );
+    assert_eq!(v["variables"]["active"], true);
+}
+
+#[test]
+fn graphql_body_has_no_json_query_or_operation_name_points_and_opt_out_is_old() {
+    let body =
+        r#"{"query":"query Q { user(id: 5) { id } }","operationName":"Q","variables":{"id":5}}"#;
+    let raw = raw_post("application/json", body);
+    let pts = points(&raw, &PointOptions::default());
+    let labels: Vec<String> = pts.iter().map(InsertionPoint::label).collect();
+    assert!(
+        labels.contains(&"graphql:arg:user.id".to_string()),
+        "{labels:?}"
+    );
+    assert!(labels.contains(&"graphql:var:id".to_string()), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.starts_with("json:")), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.contains("query")), "{labels:?}");
+    assert!(
+        !labels.iter().any(|l| l.contains("operationName")),
+        "{labels:?}"
+    );
+
+    // graphql: false keeps today's JSON leaves (query, operationName, variables).
+    let opts = PointOptions {
+        graphql: false,
+        ..Default::default()
+    };
+    let old = points(&raw, &opts);
+    let old_labels: Vec<String> = old.iter().map(InsertionPoint::label).collect();
+    assert!(
+        old_labels.contains(&"json:query".to_string()),
+        "{old_labels:?}"
+    );
+    assert!(
+        old_labels.contains(&"json:operationName".to_string()),
+        "{old_labels:?}"
+    );
+    assert!(
+        old_labels.iter().any(|l| l.starts_with("json:variables")),
+        "{old_labels:?}"
+    );
+    assert!(old.iter().all(|p| p.kind == PointKind::Json));
+}
+
+#[test]
+fn graphql_inline_literals_nested_fragments_and_directives() {
+    let query = r#"query Q($id: ID!) {
+  user(id: 5, name: "bob", score: 1.5, active: true, role: ADMIN,
+       filter: {email: "e", age: 3, tags: ["t", 7]}) @include(if: true) {
+    posts(first: 10) { title }
+    ...Details
+  }
+}
+fragment Details on User { avatar(size: 64, label: "a\nb") }
+"#;
+    let body = serde_json::json!({"query": query}).to_string();
+    let raw = raw_post("application/json", &body);
+    let pts = points(&raw, &PointOptions::default());
+    let by: std::collections::BTreeMap<String, String> =
+        pts.iter().map(|p| (p.label(), p.value.clone())).collect();
+    assert_eq!(by["graphql:arg:user.id"], "5");
+    assert_eq!(by["graphql:arg:user.name"], "bob");
+    assert_eq!(by["graphql:arg:user.score"], "1.5");
+    assert_eq!(by["graphql:arg:user.active"], "true");
+    assert_eq!(by["graphql:arg:user.role"], "ADMIN");
+    assert_eq!(by["graphql:arg:user.filter.email"], "e");
+    assert_eq!(by["graphql:arg:user.filter.age"], "3");
+    assert_eq!(by["graphql:arg:user.filter.tags[0]"], "t");
+    assert_eq!(by["graphql:arg:user.filter.tags[1]"], "7");
+    assert_eq!(by["graphql:arg:user.posts.first"], "10");
+    assert_eq!(by["graphql:arg:user.avatar.size"], "64");
+    assert_eq!(by["graphql:arg:user.avatar.label"], "a\nb");
+    assert!(
+        !by.keys().any(|k| k.contains("if") || k.contains("include")),
+        "directive arguments must be skipped: {by:#?}"
+    );
+    assert_eq!(pts.len(), 12, "{by:#?}");
+
+    // Injecting any literal writes a GraphQL string literal; the query still
+    // lexes and bytes outside the range are untouched.
+    assert!(oxytalon_apimodel::graphql::lexer::lex(query).is_ok());
+    let name = pts
+        .iter()
+        .find(|p| p.label() == "graphql:arg:user.name")
+        .unwrap();
+    let range = match &name.loc {
+        Loc::GraphqlArg { range, .. } => range.clone(),
+        other => panic!("{other:?}"),
+    };
+    let payload = "x\"y\\\n\0}{";
+    let out = inject(&raw, name, payload, true);
+    assert!(content_length_ok(&out));
+    let v: Value = serde_json::from_slice(body_of(&out).as_bytes()).unwrap();
+    let new_q = v["query"].as_str().unwrap();
+    assert!(new_q.starts_with(&query[..range.start]));
+    assert!(new_q.ends_with(&query[range.end..]));
+    assert!(
+        oxytalon_apimodel::graphql::lexer::lex(new_q).is_ok(),
+        "{new_q}"
+    );
+    let toks = oxytalon_apimodel::graphql::lexer::lex(new_q).unwrap();
+    assert!(
+        toks.iter().any(
+            |t| matches!(&t.tok, oxytalon_apimodel::graphql::lexer::Tok::Str(s) if s == payload)
+        ),
+        "the payload must come back intact"
+    );
+    // An int literal also becomes a quoted string literal.
+    let id = pts
+        .iter()
+        .find(|p| p.label() == "graphql:arg:user.id")
+        .unwrap();
+    let out = inject(&raw, id, "1 OR 1", true);
+    let v: Value = serde_json::from_slice(body_of(&out).as_bytes()).unwrap();
+    let new_q = v["query"].as_str().unwrap();
+    assert!(new_q.contains("\"1 OR 1\""), "{new_q}");
+    assert!(oxytalon_apimodel::graphql::lexer::lex(new_q).is_ok());
+}
+
+#[test]
+fn graphql_hostile_payloads_stay_in_the_literal() {
+    let query = "query { user(name: \"a\") { id } }";
+    let body = serde_json::json!({"query": query}).to_string();
+    let raw = raw_post("application/json", &body);
+    let pts = points(&raw, &PointOptions::default());
+    let p = pts
+        .iter()
+        .find(|p| p.label() == "graphql:arg:user.name")
+        .unwrap();
+    for payload in ["\"", "\\", "a\nb", "\u{0}", "}{", "\"\n\\}"] {
+        let out = inject(&raw, p, payload, true);
+        assert!(content_length_ok(&out));
+        let v: Value = serde_json::from_slice(body_of(&out).as_bytes()).unwrap();
+        let q = v["query"].as_str().unwrap();
+        assert!(
+            oxytalon_apimodel::graphql::lexer::lex(q).is_ok(),
+            "{payload:?}: {q}"
+        );
+        let toks = oxytalon_apimodel::graphql::lexer::lex(q).unwrap();
+        assert!(
+            toks.iter().any(
+                |t| matches!(&t.tok, oxytalon_apimodel::graphql::lexer::Tok::Str(s) if s == payload)
+            ),
+            "{payload:?} did not come back: {q}"
+        );
+    }
+}
+
+#[test]
+fn graphql_batches_and_application_graphql_bodies() {
+    let body = serde_json::json!([
+        {"query": "{ a(x: 1) }"},
+        {"query": "{ b(y: 2, s: \"two\") }", "variables": {"z": 9}}
+    ])
+    .to_string();
+    let raw = raw_post("application/json", &body);
+    let pts = points(&raw, &PointOptions::default());
+    let labels: Vec<String> = pts.iter().map(InsertionPoint::label).collect();
+    assert!(
+        labels.contains(&"graphql[0]:arg:a.x".to_string()),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&"graphql[1]:arg:b.y".to_string()),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&"graphql[1]:arg:b.s".to_string()),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&"graphql[1]:var:z".to_string()),
+        "{labels:?}"
+    );
+    assert!(
+        labels
+            .iter()
+            .all(|l| l.starts_with("graphql[0]:") || l.starts_with("graphql[1]:")),
+        "{labels:?}"
+    );
+
+    let p = pts
+        .iter()
+        .find(|p| p.label() == "graphql[1]:arg:b.y")
+        .unwrap();
+    let out = inject(&raw, p, "9", true);
+    assert!(content_length_ok(&out));
+    let v: Value = serde_json::from_slice(body_of(&out).as_bytes()).unwrap();
+    assert_eq!(v[0]["query"], "{ a(x: 1) }");
+    assert_eq!(v[1]["query"], "{ b(y: \"9\", s: \"two\") }");
+
+    // application/graphql: the whole body is the document (inline args only).
+    let gql = "{ user(id: 5, name: \"a\") { id } }";
+    let raw = raw_post("application/graphql", gql);
+    let pts = points(&raw, &PointOptions::default());
+    let labels: Vec<String> = pts.iter().map(InsertionPoint::label).collect();
+    assert_eq!(labels, ["graphql:arg:user.id", "graphql:arg:user.name"]);
+    let p = pts
+        .iter()
+        .find(|p| p.label() == "graphql:arg:user.name")
+        .unwrap();
+    let out = inject(&raw, p, "b\"]", true);
+    assert!(content_length_ok(&out));
+    let new = body_of(&out);
+    assert_eq!(new, "{ user(id: 5, name: \"b\\\"]\") { id } }");
+    assert!(oxytalon_apimodel::graphql::lexer::lex(&new).is_ok());
+}
+
+#[test]
+fn graphql_limits_and_persisted_queries() {
+    // Over 1 MiB: the document is skipped (no inline points).
+    let big = format!(
+        "query {{ user(name: \"{}\") {{ id }} }}",
+        "a".repeat(1 << 20)
+    );
+    let body = serde_json::json!({"query": big}).to_string();
+    let raw = raw_post("application/json", &body);
+    assert!(points(&raw, &PointOptions::default()).is_empty());
+
+    // At most 256 points.
+    let args: Vec<String> = (0..300).map(|i| format!("a{i}: {i}")).collect();
+    let query = format!("query {{ f({}) }}", args.join(", "));
+    let body = serde_json::json!({"query": query}).to_string();
+    let raw = raw_post("application/json", &body);
+    let pts = points(&raw, &PointOptions::default());
+    assert_eq!(pts.len(), 256, "{} points", pts.len());
+    assert!(pts.iter().all(|p| p.kind == PointKind::Graphql));
+
+    // Persisted query: no document points, variables are still attacked.
+    let body = serde_json::json!({
+        "operationName": "Q",
+        "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "abc"}},
+        "variables": {"id": 5}
+    })
+    .to_string();
+    let raw = raw_post("application/json", &body);
+    let pts = points(&raw, &PointOptions::default());
+    let labels: Vec<String> = pts.iter().map(InsertionPoint::label).collect();
+    assert_eq!(labels, ["graphql:var:id"]);
+    assert_eq!(pts[0].value, "5");
+}
+
+fn fragment_storm(levels: usize, literal: bool) -> String {
+    let mut doc = String::from("query { ...F0 }\n");
+    for level in 0..levels {
+        doc.push_str(&format!("fragment F{level} on Query {{ "));
+        if level + 1 == levels {
+            doc.push_str(if literal { "leaf(x: 1)" } else { "leaf" });
+        } else {
+            for _ in 0..8 {
+                doc.push_str(&format!("...F{} ", level + 1));
+            }
+        }
+        doc.push_str("}\n");
+    }
+    doc
+}
+
+#[test]
+fn graphql_fragment_storm_stops_at_the_cap_and_step_budget() {
+    // Seven levels of eight spreads is enough to blow up exponentially; ten
+    // must still return immediately, both with literals (point cap) and
+    // without (step budget).
+    for literal in [true, false] {
+        let query = fragment_storm(10, literal);
+        assert!(query.len() < 1024, "{} bytes", query.len());
+        let body = serde_json::json!({"query": query}).to_string();
+        let raw = raw_post("application/json", &body);
+        let start = std::time::Instant::now();
+        let pts = points(&raw, &PointOptions::default());
+        let elapsed = start.elapsed();
+        assert!(elapsed.as_secs_f64() < 2.0, "walk took {elapsed:?}");
+        if literal {
+            assert_eq!(pts.len(), 256, "{} points", pts.len());
+        } else {
+            assert!(pts.is_empty(), "{} points", pts.len());
+        }
+    }
+}
+
 #[test]
 fn routes_collapse_ids_and_assets() {
     assert_eq!(route("/users/42/x"), "/users/{id}/x");

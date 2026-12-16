@@ -16,7 +16,7 @@
 
 pub mod checks;
 mod document;
-pub(crate) mod lexer;
+pub mod lexer;
 pub mod recover;
 mod sdl;
 

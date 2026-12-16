@@ -1736,6 +1736,25 @@ async fn an_agent_runs_an_active_scan_under_supervision() {
             let dry = m.ok("active_scan_start", json!({ "raw": raw, "dry_run": true }));
             assert_eq!(dry["job"]["state"], "preview", "{dry}");
             assert!(dry["job"]["config"]["estimated_requests"].as_u64().unwrap() > 0);
+            // The graphql point name is accepted and reaches the request plan.
+            let gql_body = r#"{"query":"query Q($name: String!) { user(name: $name) { id } search(id: 7) { id } }","variables":{"name":"alice"}}"#;
+            let gql_raw = json!({
+                "url": url,
+                "request": format!("POST /graphql HTTP/1.1\nHost: 127.0.0.1\nContent-Type: application/json\nContent-Length: {}\n\n{gql_body}", gql_body.len())
+            });
+            let gql_dry = m.ok(
+                "active_scan_start",
+                json!({ "raw": gql_raw, "points": ["graphql"], "only_rules": ["active/xss-reflected"], "dry_run": true }),
+            );
+            assert_eq!(gql_dry["job"]["state"], "preview", "{gql_dry}");
+            let labels: Vec<&str> = gql_dry["job"]["config"]["insertion_points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|p| p.as_str())
+                .collect();
+            assert!(labels.contains(&"graphql:var:name"), "{labels:?}\n{gql_dry}");
+            assert!(labels.contains(&"graphql:arg:search.id"), "{labels:?}\n{gql_dry}");
             let bad = m.err("active_scan_start", json!({ "dry_run": true }));
             assert!(bad.to_string().contains("target"), "{bad}");
             let id = m.request(

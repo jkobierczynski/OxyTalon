@@ -3584,6 +3584,7 @@ name = "oxytalon-active"
 version = "0.5.1"
 dependencies = [
  "flate2",
+ "oxytalon-apimodel",
  "oxytalon-compare",
  "oxytalon-model",
  "regex",
