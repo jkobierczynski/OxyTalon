@@ -89,6 +89,20 @@ pub struct Config {
     /// The Site map hides hosts out of scope.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sitemap_in_scope_only: bool,
+    /// How tightly History's rows are packed (`crate::layout::Density`;
+    /// empty means normal).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub history_rows: String,
+    /// How tightly the Site map tree's rows are packed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sitemap_rows: String,
+    /// Where the view menu goes: empty for a row on top, `left` for a
+    /// column on the left.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub menu_placement: String,
+    /// The view menu shows an icon before each title.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub menu_icons: bool,
     /// The Render tab lets a page's scripts run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub render_scripts: bool,

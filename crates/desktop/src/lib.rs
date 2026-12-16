@@ -15,6 +15,7 @@ pub mod export;
 pub mod find;
 pub mod fonts;
 pub mod inspector;
+pub mod layout;
 pub mod logo;
 pub mod modules;
 pub mod nav;

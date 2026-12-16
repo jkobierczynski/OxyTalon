@@ -19,6 +19,45 @@ const SALTS: [&str; MAX_STEPS] = [
     "dec-10", "dec-11", "dec-12", "dec-13", "dec-14", "dec-15",
 ];
 const PANE_H: f32 = 150.0;
+/// The heights a pane can be dragged to (before pane zoom).
+const PANE_MIN: f32 = 48.0;
+const PANE_MAX: f32 = 4000.0;
+
+/// A drag handle under a pane: dragging it makes the pane above taller or
+/// shorter (`h`, in unzoomed points), a double click puts it back.
+fn splitter(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, h: &mut f32) {
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), crate::panes::z(7.0)),
+        egui::Sense::hover(),
+    );
+    let resp = ui.interact(
+        rect,
+        ui.scope_id().with(("decoder-split", id)),
+        egui::Sense::click_and_drag(),
+    );
+    let active = resp.hovered() || resp.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    let stroke = if active {
+        ui.visuals().widgets.active.fg_stroke
+    } else {
+        ui.visuals().widgets.noninteractive.bg_stroke
+    };
+    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+    if resp.dragged() {
+        *h = drag_height(*h, resp.drag_delta().y, crate::panes::z(1.0));
+    }
+    if resp.double_clicked() {
+        *h = PANE_H;
+    }
+    resp.on_hover_text("Drag to resize; double-click resets");
+}
+
+/// The new height after dragging `dy` screen points at pane zoom `scale`.
+fn drag_height(h: f32, dy: f32, scale: f32) -> f32 {
+    (h + dy / scale.max(0.01)).clamp(PANE_MIN, PANE_MAX)
+}
 
 /// Where the Decoder's input came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +126,8 @@ struct Step {
     view: ByteEditor,
     /// An extension step waiting on the daemon.
     busy: bool,
+    /// The output pane's height (dragged with the splitter under it).
+    height: f32,
     /// The run this step's output belongs to (an extension step); a later
     /// reply with a different seq is stale and ignored.
     seq: u64,
@@ -94,6 +135,8 @@ struct Step {
 
 pub struct DecoderUi {
     input: ByteEditor,
+    /// The input pane's height (dragged with the splitter under it).
+    input_height: f32,
     steps: Vec<Step>,
     source: Option<(Source, Range<usize>)>,
     message: Option<String>,
@@ -111,6 +154,7 @@ impl Default for DecoderUi {
         input.enter_crlf = false;
         DecoderUi {
             input,
+            input_height: PANE_H,
             steps: Vec::new(),
             source: None,
             message: None,
@@ -193,6 +237,7 @@ impl DecoderUi {
             result: Ok(Vec::new()),
             view: ByteEditor::new(SALTS[i], true),
             busy: false,
+            height: PANE_H,
             seq: 0,
         });
         self.recompute(i);
@@ -538,9 +583,12 @@ impl App {
             .id_salt("decoder-steps")
             .auto_shrink(false)
             .show(ui, |ui| {
-                ui.allocate_ui(Vec2::new(w - 16.0, PANE_H), |ui| {
+                let h = crate::panes::z(d.input_height);
+                ui.allocate_ui(Vec2::new(w - 16.0, h), |ui| {
+                    ui.set_height(h);
                     changed = d.input.show(ui);
                 });
+                splitter(ui, "input", &mut d.input_height);
                 if let Some((bytes, _)) = d.input.take_to_decoder() {
                     d.input.set(bytes);
                     changed = true;
@@ -551,7 +599,6 @@ impl App {
                 let mut write_back = None;
                 let editable_source = d.source.clone().filter(|(s, _)| s.editable());
                 for (i, step) in d.steps.iter_mut().enumerate() {
-                    ui.separator();
                     ui.horizontal_wrapped(|ui| {
                         ui.strong(format!("{}.", i + 1));
                         match &step.kind {
@@ -628,12 +675,17 @@ impl App {
                         });
                     });
                     if step.result.is_ok() {
-                        ui.allocate_ui(Vec2::new(w - 16.0, PANE_H), |ui| {
+                        let h = crate::panes::z(step.height);
+                        ui.allocate_ui(Vec2::new(w - 16.0, h), |ui| {
+                            ui.set_height(h);
                             step.view.show(ui);
                         });
+                        splitter(ui, i, &mut step.height);
                         if let Some((bytes, _)) = step.view.take_to_decoder() {
                             use_as_input = Some(bytes);
                         }
+                    } else {
+                        ui.separator();
                     }
                 }
                 if let Some((i, op)) = set_op {
@@ -681,6 +733,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragging_a_splitter_follows_the_zoom_and_stays_in_bounds() {
+        assert_eq!(drag_height(150.0, 50.0, 1.0), 200.0);
+        // At 200% a 50-point drag is 25 points of unzoomed height.
+        assert_eq!(drag_height(150.0, 50.0, 2.0), 175.0);
+        assert_eq!(drag_height(150.0, -1000.0, 1.0), PANE_MIN);
+        assert_eq!(drag_height(150.0, 1e6, 1.0), PANE_MAX);
+    }
 
     #[test]
     fn chain_recomputes_and_reports_the_failing_step() {

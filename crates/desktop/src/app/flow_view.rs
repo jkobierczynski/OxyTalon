@@ -79,9 +79,10 @@ pub(super) struct DetailPane {
 }
 
 impl DetailPane {
-    fn new(salt: &'static str) -> Self {
+    fn new(salt: &'static str, pane: crate::theme::MessagePane) -> Self {
         let mut view = ByteEditor::new(salt, true).with_decoder_button();
         view.panes = Panes::Text;
+        view.pane = Some(pane);
         Self {
             mode: DetailMode::Pretty,
             original: false,
@@ -125,8 +126,8 @@ pub(super) struct Shown {
 impl FlowView {
     pub fn new(req_salt: &'static str, resp_salt: &'static str) -> Self {
         Self {
-            req: DetailPane::new(req_salt),
-            resp: DetailPane::new(resp_salt),
+            req: DetailPane::new(req_salt, crate::theme::MessagePane::Request),
+            resp: DetailPane::new(resp_salt, crate::theme::MessagePane::Response),
             offset: 0,
             show_response: false,
             inspector: None,
