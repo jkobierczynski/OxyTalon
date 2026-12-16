@@ -603,7 +603,9 @@ async fn run_step(
             if *rate > 0.0 {
                 s.rate = *rate;
             }
-            engine.start_browser_crawl(actor, s).map(|j| StepRun::Child(Box::new(j)))
+            engine
+                .start_browser_crawl(actor, s)
+                .map(|j| StepRun::Child(Box::new(j)))
         }
         PlaybookStep::JsMapFetch {
             max_requests,
@@ -621,7 +623,9 @@ async fn run_step(
             if *rate > 0.0 {
                 s.rate = *rate;
             }
-            engine.start_js_map_fetch(actor, s).map(|j| StepRun::Child(Box::new(j)))
+            engine
+                .start_js_map_fetch(actor, s)
+                .map(|j| StepRun::Child(Box::new(j)))
         }
         PlaybookStep::Discover {
             max_requests,
@@ -642,7 +646,9 @@ async fn run_step(
             if *rate > 0.0 {
                 s.rate = *rate;
             }
-            engine.start_discovery(actor, s).map(|j| StepRun::Child(Box::new(j)))
+            engine
+                .start_discovery(actor, s)
+                .map(|j| StepRun::Child(Box::new(j)))
         }
         PlaybookStep::Mine {
             max_requests,
@@ -661,7 +667,9 @@ async fn run_step(
             if *rate > 0.0 {
                 s.rate = *rate;
             }
-            engine.start_mine(actor, s).map(|j| StepRun::Child(Box::new(j)))
+            engine
+                .start_mine(actor, s)
+                .map(|j| StepRun::Child(Box::new(j)))
         }
         PlaybookStep::ActiveScan {
             max_requests,
@@ -690,7 +698,9 @@ async fn run_step(
                 found_inputs: *found_inputs,
                 scan_forms: true,
             };
-            engine.start_active(actor, s).map(|j| StepRun::Child(Box::new(j)))
+            engine
+                .start_active(actor, s)
+                .map(|j| StepRun::Child(Box::new(j)))
         }
         PlaybookStep::Report { format } => {
             let fmt = Format::parse(format.as_deref().unwrap_or("md"))?;
