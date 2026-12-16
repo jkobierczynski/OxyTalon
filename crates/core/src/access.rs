@@ -436,9 +436,8 @@ impl crate::Engine {
 impl crate::Engine {
     /// Send `request` as `profile` (the built-in unauthenticated identity
     /// strips credentials; anything else is a session profile). The recorded
-    /// flow, when the send produced a response. Shared with the
-    /// authorization-matrix job.
-    pub(crate) async fn send_under(
+    /// flow, when the send produced a response.
+    async fn send_under(
         self: &std::sync::Arc<Self>,
         actor: &oxytalon_model::Origin,
         send_target: &oxytalon_replay::Target,

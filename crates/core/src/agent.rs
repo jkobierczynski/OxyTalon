@@ -373,15 +373,6 @@ pub enum Action {
     ApiDelete {
         id: i64,
     },
-    /// Start an authorization-matrix run (API workbench D1). A Send-class
-    /// action: its cost is the planned cell count, and the approval shows
-    /// the operations, identities and limits that run.
-    ApiAuthzStart(Box<crate::api_authz::ApiAuthzSpec>),
-    /// Set (or clear) a stored API's expected authorization policy.
-    ApiAuthzPolicySet {
-        api: i64,
-        policy: Option<oxytalon_apimodel::authz::Policy>,
-    },
 }
 
 impl Action {
@@ -407,8 +398,7 @@ impl Action {
             | Action::WsReplay(_)
             | Action::TemplateScanStart(_)
             | Action::SessionMacroRun { .. }
-            | Action::WorkflowRun(_)
-            | Action::ApiAuthzStart(_) => ActionClass::Send,
+            | Action::WorkflowRun(_) => ActionClass::Send,
             Action::ExtensionCommand(spec)
                 if spec.risk() == Some(oxytalon_ext::manifest::Risk::Send) =>
             {
@@ -441,7 +431,6 @@ impl Action {
             Action::CheckSet { .. } => "scanner.passive",
             Action::HighlightRulesSet(_) => crate::highlight::MODULE,
             Action::ApiDelete { .. } => crate::apis::MODULE,
-            Action::ApiAuthzStart(_) | Action::ApiAuthzPolicySet { .. } => crate::apis::MODULE,
             _ => return None,
         })
     }
@@ -509,8 +498,6 @@ impl Action {
             Action::WorkflowSave(_) => "workflow.save",
             Action::WorkflowDelete { .. } => "workflow.delete",
             Action::ApiDelete { .. } => "api.delete",
-            Action::ApiAuthzStart(_) => "api_authz.start",
-            Action::ApiAuthzPolicySet { .. } => "api.authz.policy.set",
         }
     }
 }
@@ -568,8 +555,6 @@ pub enum Outcome {
     Workflow(Box<oxytalon_store::StoredWorkflow>),
     WorkflowDeleted(Box<oxytalon_store::StoredWorkflow>),
     ApiDeleted(Box<oxytalon_store::ApiSummary>),
-    /// A stored API's expected authorization policy as saved (or cleared).
-    ApiAuthzPolicy(serde_json::Value),
     WorkflowRan(Box<crate::workflows::WorkflowRun>),
 }
 
@@ -1058,7 +1043,6 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
-            Action::ApiAuthzStart(spec) => self.api_authz_planned(spec)?,
             Action::SmuggleScanStart(spec) => self.smuggle_planned(spec)?,
             Action::CrawlStart(spec) => {
                 let planned = spec.max_pages.min(crate::crawl::MAX_PAGES) as u64;
@@ -1551,16 +1535,6 @@ impl Engine {
                     preview.config,
                 )
             }
-            Action::ApiAuthzStart(spec) => {
-                let preview = self.preview_api_authz(actor, spec)?;
-                target = Some(preview.target.clone());
-                (
-                    preview
-                        .message
-                        .unwrap_or_else(|| "authorization matrix".into()),
-                    preview.config,
-                )
-            }
             Action::SmuggleScanStart(spec) => {
                 let preview = self.preview_smuggle(actor, spec)?;
                 target = Some(preview.target.clone());
@@ -2039,18 +2013,6 @@ impl Engine {
             Action::ApiDelete { id } => (
                 format!("delete stored API model {id}"),
                 serde_json::json!({ "id": id }),
-            ),
-            Action::ApiAuthzPolicySet { api, policy } => (
-                match policy {
-                    Some(_) => format!("set the expected authorization policy of API {api}"),
-                    None => format!("clear the expected authorization policy of API {api}"),
-                },
-                serde_json::json!({
-                    "api": api,
-                    "identities": policy.as_ref().map_or(0, |p| p.identities.len()),
-                    "rules": policy.as_ref().map_or(0, |p| p.rules.len()),
-                    "marks": policy.as_ref().map_or(0, |p| p.marks.len()),
-                }),
             ),
         };
         if let Some((json, requests)) = session_info {
@@ -2645,16 +2607,6 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.delete_api(&a, id)
                         .map(|s| Outcome::ApiDeleted(Box::new(s)))
-                }))
-                .await
-            }
-            Action::ApiAuthzStart(spec) => self
-                .start_api_authz(&a, *spec)
-                .map(|j| Outcome::Job(Box::new(j))),
-            Action::ApiAuthzPolicySet { api, policy } => {
-                blocking(Box::new(move |e| {
-                    e.set_api_authz_policy(&a, api, policy)
-                        .map(Outcome::ApiAuthzPolicy)
                 }))
                 .await
             }
