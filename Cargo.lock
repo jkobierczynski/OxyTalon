@@ -4087,6 +4087,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-verify"
+version = "0.6.0"
+dependencies = [
+ "oxytalon-compare",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oxytalon-winsec"
 version = "0.6.0"
 dependencies = [
