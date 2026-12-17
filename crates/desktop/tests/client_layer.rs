@@ -3035,3 +3035,194 @@ fn grpc_through_the_client_layer() {
     assert_eq!(j.state, "preview");
     assert_eq!(j.kind, "grpc_reflect");
 }
+
+/// The Findings view's verification panel through the client layer: how to
+/// reproduce a finding, "suppress similar", testing and saving the rules
+/// (the finding listed refuted, then given its tier back), and a retest
+/// preview that sends nothing.
+#[test]
+fn finding_verification_through_the_client_layer() {
+    use oxytalon_desktop::client::FindingsCall;
+    use oxytalon_model::{
+        CapturedMessage, Confidence, Dedup, Evidence, HttpVersion, Issue, Location, NewFlow,
+        Origin, Scheme, Severity, Taxonomy,
+    };
+
+    fn answer<T>(rx: std::sync::mpsc::Receiver<Result<T, String>>) -> T {
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("an answer")
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    // A stored flow and a finding on it, written before the daemon opens.
+    let id = {
+        let mut s = oxytalon_store::Store::open(&project).unwrap();
+        let flow = s
+            .insert_flow(&NewFlow {
+                origin: Origin::Proxy,
+                scheme: Scheme::Https,
+                host: "www.acme.test".into(),
+                port: 443,
+                ip: Some("93.184.216.34".parse().unwrap()),
+                http_version: HttpVersion::Http11,
+                method: "GET".into(),
+                target: "/page?q=1".into(),
+                request: CapturedMessage {
+                    head: b"GET /page?q=1 HTTP/1.1\r\nHost: www.acme.test\r\nCookie: sid=secret\r\n\r\n"
+                        .to_vec(),
+                    body: Vec::new(),
+                    body_truncated: false,
+                    trailers: Vec::new(),
+                },
+                response: Some(CapturedMessage {
+                    head: b"HTTP/1.1 200 OK\r\nX-Powered-By: Old/1.0\r\nContent-Length: 0\r\n\r\n"
+                        .to_vec(),
+                    body: Vec::new(),
+                    body_truncated: false,
+                    trailers: Vec::new(),
+                }),
+                status: Some(200),
+                started_ms: oxytalon_store::now_ms(),
+                ttfb_ms: Some(1),
+                duration_ms: Some(2),
+                tls: None,
+                error: None,
+                original_request: None,
+                original_response: None,
+                hooks: Vec::new(),
+            })
+            .unwrap();
+        let issue = Issue {
+            check_id: "x-powered-by".into(),
+            title: "Server leaks its software".into(),
+            severity: Severity::Low,
+            confidence: Confidence::High,
+            dedup: Dedup::Path,
+            param: None,
+            description: "d".into(),
+            remediation: "r".into(),
+            evidence: Evidence {
+                flow_id: Some(flow.0),
+                location: Location::ResponseHead,
+                start: None,
+                end: None,
+                excerpt: "X-Powered-By: Old/1.0".into(),
+            },
+            taxonomy: Taxonomy::default(),
+        };
+        let rec = s
+            .record_issues(
+                &oxytalon_store::FindingFlow {
+                    id: flow.0,
+                    scheme: Scheme::Https,
+                    host: "www.acme.test",
+                    port: 443,
+                    path: "/page",
+                    started_ms: oxytalon_store::now_ms(),
+                },
+                &[issue],
+                &Origin::System,
+            )
+            .unwrap();
+        rec[0].finding_id
+    };
+
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    // How to reproduce: the request that showed it, credentials hidden on
+    // request.
+    let p = answer(h.backend.findings_json(
+        FindingsCall::Proof,
+        serde_json::json!({ "finding_id": id, "redact": true }),
+    ));
+    assert_eq!(p["kind"], "evidence", "{p}");
+    assert_eq!(p["request"]["method"], "GET");
+    let raw = p["request"]["raw"].as_str().unwrap();
+    assert!(raw.starts_with("GET /page?q=1"), "{raw}");
+    assert!(!raw.contains("secret"), "{raw}");
+    assert!(p["request"]["curl"].as_str().unwrap().contains("curl"));
+
+    // Suppress similar: a rule for the check on the host, nothing saved.
+    let s = answer(h.backend.findings_json(
+        FindingsCall::SuppressSuggest,
+        serde_json::json!({ "finding_id": id }),
+    ));
+    assert_eq!(s["rule"]["check"], "x-powered-by", "{s}");
+    let empty = answer(
+        h.backend
+            .findings_json(FindingsCall::SuppressGet, serde_json::json!({})),
+    );
+    assert!(
+        oxytalon_desktop::app::verification::rules_from(&empty).is_empty(),
+        "{empty}"
+    );
+
+    // The editor tests and saves its drafts.
+    let rule = oxytalon_desktop::app::verification::RuleDraft::from_json(&s["rule"]);
+    let rules = oxytalon_desktop::app::verification::rules_json(std::slice::from_ref(&rule));
+    let t = answer(
+        h.backend
+            .findings_json(FindingsCall::SuppressTest, rules.clone()),
+    );
+    assert_eq!(t["tests"][0]["matches"], 1, "{t}");
+    let saved = answer(h.backend.findings_json(FindingsCall::SuppressSet, rules));
+    assert_eq!(saved["applied"]["suppressed"], 1, "{saved}");
+    let listed = |h: &mut Harness, tiers: Vec<String>| {
+        h.backend.list_findings(pb::FindingFilter {
+            tiers,
+            ..Default::default()
+        });
+        h.wait("findings", |_, m| match m {
+            Msg::Reply(Reply::Findings(f)) => Some(f.findings.clone()),
+            _ => None,
+        })
+    };
+    let all = listed(&mut h, Vec::new());
+    let f = all.iter().find(|f| f.id == id).expect("still listed");
+    assert_eq!(f.tier, "refuted");
+    assert_eq!(f.suppressed_by.as_deref(), Some(rule.id.as_str()));
+    assert!(listed(&mut h, vec!["likely".into(), "confirmed".into()]).is_empty());
+
+    // Removing the rule gives the finding its tier back.
+    let cleared = answer(h.backend.findings_json(
+        FindingsCall::SuppressSet,
+        serde_json::json!({ "rules": [] }),
+    ));
+    assert_eq!(cleared["applied"]["restored"], 1, "{cleared}");
+    let f = listed(&mut h, Vec::new())
+        .into_iter()
+        .find(|f| f.id == id)
+        .unwrap();
+    assert_ne!(f.tier, "refuted");
+    assert_eq!(f.suppressed_by, None);
+
+    // A retest preview: the plan, nothing sent.
+    let j = answer(h.backend.retest_preview(pb::StartRetestRequest {
+        finding_ids: vec![id],
+        ..Default::default()
+    }));
+    assert_eq!(
+        (j.id, j.state.as_str(), j.kind.as_str()),
+        (0, "preview", "retest")
+    );
+    assert_eq!(j.total, 1, "{:?}", j.message);
+    assert_eq!(j.sent, 0);
+    h.backend.block_on(one.finish());
+}

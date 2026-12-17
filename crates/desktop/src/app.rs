@@ -59,6 +59,7 @@ mod sessions;
 mod sitemap;
 mod smuggler;
 mod transform;
+pub mod verification;
 mod websockets;
 mod workflows;
 
@@ -566,6 +567,7 @@ pub struct App {
     agent: agent::AgentUi,
     // Findings.
     findings: findings::FindingsUi,
+    verify: verification::VerifyUi,
     /// Session profiles (the Sessions view, and the pickers).
     profiles: sessions::SessionsUi,
     /// The session profile Replay sends with (empty: none).
@@ -716,6 +718,7 @@ impl App {
             diff_title: String::new(),
             agent: agent::AgentUi::default(),
             findings: findings::FindingsUi::default(),
+            verify: verification::VerifyUi::default(),
             profiles: sessions::SessionsUi::default(),
             replay_profile: String::new(),
             fuzzer: fuzzer::FuzzerUi::default(),
@@ -846,6 +849,7 @@ impl App {
         self.diff_rows.clear();
         self.agent = agent::AgentUi::default();
         self.findings = findings::FindingsUi::default();
+        self.verify = verification::VerifyUi::default();
         self.scope = scope::ScopeUi::default();
         self.sitemap_reset();
         self.profiles = sessions::SessionsUi::default();
@@ -5252,6 +5256,8 @@ impl App {
     fn after_views(&mut self, ctx: &egui::Context) {
         let ctx = ctx.clone();
         self.decoder_pickup();
+        self.verify_poll();
+        self.verify_dialogs(&ctx);
         self.active_dialog(&ctx);
         self.smuggle_dialog(&ctx);
         self.graphql_scan_dialog(&ctx);

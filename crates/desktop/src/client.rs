@@ -317,6 +317,22 @@ pub enum ApiKind {
     Delete,
 }
 
+/// Which findings read or change [`Backend::findings_json`] makes (the
+/// JSON RPCs of the verification engine).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindingsCall {
+    /// `GetFindingProof`: how to reproduce a finding by hand.
+    Proof,
+    /// `GetSuppressRules`.
+    SuppressGet,
+    /// `SetSuppressRules`: replaces the rules and applies them.
+    SuppressSet,
+    /// `TestSuppressRules`: what each rule would match, nothing saved.
+    SuppressTest,
+    /// `SuggestSuppressRule`: a "suppress similar" rule for one finding.
+    SuppressSuggest,
+}
+
 /// Which gRPC read [`Backend::grpc_json`] makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrpcCall {
@@ -1480,6 +1496,49 @@ impl Backend {
             wake();
         });
         rx
+    }
+
+    /// A findings JSON call ([`FindingsCall`]), its answer polled by the
+    /// caller (the Findings view's verification panel and rule editor).
+    pub fn findings_json(
+        &self,
+        call: FindingsCall,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::FindingsJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match call {
+                FindingsCall::Proof => c.get_finding_proof(r).await?,
+                FindingsCall::SuppressGet => c.get_suppress_rules(r).await?,
+                FindingsCall::SuppressSet => c.set_suppress_rules(r).await?,
+                FindingsCall::SuppressTest => c.test_suppress_rules(r).await?,
+                FindingsCall::SuppressSuggest => c.suggest_suppress_rule(r).await?,
+            }
+            .into_inner();
+            serde_json::from_str(&reply.json)
+                .map_err(|e| Status::internal(format!("findings reply: {e}")))
+        })
+    }
+
+    /// Preview a retest (`StartRetest` with `dry_run`): the plan as a job
+    /// in state `preview`, polled by the caller.
+    pub fn retest_preview(
+        &self,
+        mut req: pb::StartRetestRequest,
+    ) -> Receiver<Result<pb::Job, String>> {
+        req.dry_run = true;
+        self.polled(move |mut c| async move { Ok(c.start_retest(req).await?.into_inner()) })
+    }
+
+    /// Start a retest job; it shows in the Fuzzer's job list.
+    pub fn start_retest(&self, mut req: pb::StartRetestRequest) {
+        req.dry_run = false;
+        self.call("StartRetest", move |mut c| async move {
+            let j = c.start_retest(req).await?.into_inner();
+            Ok(Reply::JobStarted(Box::new(j)))
+        });
     }
 
     /// A gRPC read (`GrpcDecode` or `GrpcSchemas`), its JSON answer polled

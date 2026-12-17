@@ -98,6 +98,10 @@ pub struct Config {
     /// The Inspector beside them is hidden.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inspector_hidden: bool,
+    /// The Findings view leaves out refuted findings (by default they are
+    /// listed, greyed out).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub findings_hide_refuted: bool,
     /// The Site map hides hosts out of scope.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sitemap_in_scope_only: bool,

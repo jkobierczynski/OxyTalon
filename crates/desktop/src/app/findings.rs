@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use egui::{Color32, RichText};
 use oxytalon_api::pb;
 
-use super::{AMBER, App, BLUE, GREEN, RED};
+use super::{AMBER, App, BLUE, GREEN, RED, verification};
 use crate::client::Reply;
 use crate::state;
 
@@ -45,8 +45,9 @@ pub struct FindingsUi {
     show: [bool; 5],
     /// Index into [`STATUSES`].
     status: usize,
-    /// List refuted findings (greyed out); off hides them.
-    show_refuted: bool,
+    /// Shown tiers among confirmed, likely and tentative (refuted is the
+    /// saved `findings_hide_refuted`).
+    tiers: [bool; 3],
     selected: Option<i64>,
     detail: Option<pb::GetFindingReply>,
     note: String,
@@ -70,7 +71,7 @@ impl Default for FindingsUi {
             counts: None,
             show: [true; 5],
             status: 0,
-            show_refuted: true,
+            tiers: [true; 3],
             selected: None,
             detail: None,
             note: String::new(),
@@ -87,7 +88,7 @@ impl Default for FindingsUi {
 }
 
 impl FindingsUi {
-    fn filter(&self) -> pb::FindingFilter {
+    fn filter(&self, show_refuted: bool) -> pb::FindingFilter {
         let all = self.show.iter().all(|s| *s);
         pb::FindingFilter {
             severities: if all {
@@ -106,28 +107,48 @@ impl FindingsUi {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .collect(),
-            tiers: if self.show_refuted {
-                Vec::new()
-            } else {
-                ["confirmed", "likely", "tentative"]
-                    .map(str::to_string)
-                    .to_vec()
-            },
+            tiers: tier_filter(self.tiers, show_refuted),
             ..Default::default()
         }
     }
 }
 
+/// The tiers to ask for: empty when every tier is shown (refuted
+/// included), else the ticked ones.
+fn tier_filter(tiers: [bool; 3], show_refuted: bool) -> Vec<String> {
+    if show_refuted && tiers.iter().all(|t| *t) {
+        return Vec::new();
+    }
+    verification::TIERS
+        .iter()
+        .zip(tiers.into_iter().chain([show_refuted]))
+        .filter(|(_, on)| *on)
+        .map(|(t, _)| t.to_string())
+        .collect()
+}
+
 impl App {
+    /// The filter the list shows (also what "Retest listed" retests).
+    fn findings_filter(&self) -> pb::FindingFilter {
+        self.findings.filter(!self.config.findings_hide_refuted)
+    }
+
+    /// How many findings the list shows.
+    pub(super) fn findings_listed(&self) -> usize {
+        self.findings.list.len()
+    }
+
     pub(super) fn findings_reload(&mut self) {
-        if self.findings.show.iter().all(|s| !s) {
+        let no_tier = self.findings.tiers.iter().all(|t| !t) && self.config.findings_hide_refuted;
+        if self.findings.show.iter().all(|s| !s) || no_tier {
             self.findings.list.clear();
         } else {
-            self.backend.list_findings(self.findings.filter());
+            self.backend.list_findings(self.findings_filter());
         }
         self.backend.passive_status();
         if let Some(id) = self.findings.selected {
             self.backend.get_finding(id);
+            self.verify_load(id);
         }
         self.findings.stale = false;
         self.findings.last_load = Some(Instant::now());
@@ -217,6 +238,7 @@ impl App {
             self.ext_views.finding_tab = None;
         }
         self.backend.get_finding(id);
+        self.verify_load(id);
     }
 
     fn set_selected_status(&mut self, status: &'static str) {
@@ -264,6 +286,7 @@ impl App {
     }
 
     pub(super) fn findings_view(&mut self, ui: &mut egui::Ui) {
+        self.verify_poll();
         self.findings_bar(ui);
         ui.separator();
         crate::panes::Pane::left("findings-list")
@@ -307,15 +330,46 @@ impl App {
                     }
                 });
             ui.separator();
-            changed |= ui
-                .checkbox(
-                    &mut self.findings.show_refuted,
-                    format!("Show refuted ({})", counts.refuted),
-                )
+            ui.strong("Verified");
+            let tn = [counts.confirmed, counts.likely, counts.tentative];
+            for (i, tier) in verification::TIERS[..3].iter().enumerate() {
+                changed |= ui
+                    .checkbox(
+                        &mut self.findings.tiers[i],
+                        RichText::new(format!("{tier} ({})", tn[i]))
+                            .color(verification::tier_color(tier)),
+                    )
+                    .changed();
+            }
+            let mut show_refuted = !self.config.findings_hide_refuted;
+            if ui
+                .checkbox(&mut show_refuted, format!("Show refuted ({})", counts.refuted))
                 .on_hover_text(
-                    "Findings a verifier showed the payload did not cause. Shown greyed out.",
+                    "Findings a verifier showed the payload did not cause, or a suppression \
+                     rule hides. Shown greyed out.",
                 )
-                .changed();
+                .changed()
+            {
+                self.config.findings_hide_refuted = !show_refuted;
+                self.save_config();
+                changed = true;
+            }
+            ui.separator();
+            if ui
+                .add_enabled(!self.findings.list.is_empty(), egui::Button::new("Retest listed…"))
+                .on_hover_text("Retest every finding the filter selects (a retest job)")
+                .clicked()
+            {
+                let filter = self.findings_filter();
+                self.open_retest(None, filter);
+            }
+            if ui
+                .button("Suppression rules…")
+                .on_hover_text("The project's false-positive suppression rules")
+                .clicked()
+            {
+                self.open_rule_editor();
+            }
             if ui.button("Refresh").clicked() {
                 changed = true;
             }
@@ -452,6 +506,15 @@ impl App {
                                         severity_color(&f.severity)
                                     }),
                             );
+                            ui.label(
+                                RichText::new(format!("{:<9}", f.tier))
+                                    .monospace()
+                                    .color(verification::tier_color(&f.tier)),
+                            )
+                            .on_hover_text(match &f.suppressed_by {
+                                Some(r) => format!("verification tier; suppressed by rule {r}"),
+                                None => "verification tier".to_string(),
+                            });
                             let mut text = format!("#{} {}", f.id, f.title);
                             if f.occurrences > 1 {
                                 text.push_str(&format!(" ×{}", f.occurrences));
@@ -528,15 +591,6 @@ impl App {
                         f.check_id, f.confidence, f.dedup
                     ),
                 );
-                if !f.tier.is_empty() {
-                    row(
-                        "Verified",
-                        match &f.tier_note {
-                            Some(n) => format!("{} ({n})", f.tier),
-                            None => f.tier.clone(),
-                        },
-                    );
-                }
                 if !f.source.is_empty() && f.source != "passive" {
                     row("Source", f.source.clone());
                 }
@@ -591,6 +645,8 @@ impl App {
                     .hint_text("note (why; kept in the audit log)"),
             );
         });
+        ui.add_space(crate::panes::z(4.0));
+        self.verify_section(ui, &f, &d.verifications);
         // Extension context actions for a finding, each running its command
         // with {"finding": id}; the result shows in a modal.
         let ext = self.modules.ext_actions("finding");
