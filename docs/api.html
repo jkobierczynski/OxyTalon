@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API workbench — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler &amp; discovery</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<a href="organizer.html">23. Organizer</a>
+<a href="logger.html">24. Logger</a>
+<a href="settings.html">25. Proxy settings</a>
+<a href="tools.html">26. Transform tags</a>
+<a href="tools.html#auth">27. Auth workbench</a>
+<a href="smuggling.html">28. Request smuggling</a>
+<a href="intel.html">29. JS Miner</a>
+<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<a class="active" href="api.html">31. API workbench</a>
+<div class="grp">Extend</div>
+<a href="extend.html">32. Modules</a>
+<a href="extend.html#workflows">33. Workflows</a>
+<a href="extend.html#playbooks">34. Playbooks</a>
+<a href="extend.html#extensions">35. Extensions</a>
+<div class="grp">Automate</div>
+<a href="agents.html">36. MCP &amp; AI agents</a>
+<a href="agents.html#remote">37. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">38. CLI reference</a>
+<a href="reference.html#query">39. Query language</a>
+<a href="reference.html#limits">40. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>31. API workbench</h1>
+<p class="tag">models, coverage, undocumented endpoints, authorization matrix, GraphQL, gRPC</p>
+<p>An imported API description is more than a list of requests to seed. The <code>api</code> module (on by default, requires Importers) keeps it as a <strong>stored API model</strong>, with its operations, parameters, schemas and security, and then measures, probes and tests the API against it. Models come from imports (OpenAPI 3, Swagger 2, GraphQL introspection or SDL, gRPC <code>.proto</code> files or descriptor sets), from gRPC server reflection, or, with no specification at all, from the traffic you captured.</p>
+
+<h2 id="models">31.1 Models</h2>
+<pre>oxytalon import add openapi.yaml --base-url https://api.example.test     <span class="c"># the requests and the model</span>
+oxytalon api infer --host 192.168.56.101                                  <span class="c"># no spec: a model from captured traffic; sends nothing</span>
+oxytalon api list
+oxytalon api show 3 --tag pets                                            <span class="c"># key, auth, tags, seed flow per operation</span>
+oxytalon api show 3 --model                                               <span class="c"># the whole model as JSON</span>
+oxytalon api rm 3                                                         <span class="c"># the import and its flows stay</span></pre>
+<p>Each operation has a key such as <code>GET /pets/{petId}</code>, says whether it is safe and whether it needs authentication, and links to the request the import built for it. <code>api infer</code> groups in-scope request lines by server and route, collapsing ids, UUIDs and tokens: <code>/users/42</code> and <code>/users/9</code> become <code>GET /users/{id}</code>. Tools' own probes are left out.</p>
+<p>A model is a scan target. <code>--api ID</code> works on <code>active scan</code>, <code>templates run</code>, <code>mine start</code> and <code>smuggle scan</code>, narrowed with <code>--operation</code>, <code>--tag</code> and <code>--api-path GLOB</code>; operations that change data are included only with <code>--include-unsafe</code>.</p>
+<pre>oxytalon active scan --api 3 --tag pets --dry-run
+oxytalon active scan --api 3 --operation 'GET /pets/{petId}'</pre>
+
+<h2 id="coverage">31.2 Coverage and conformance</h2>
+<p>Every flow is matched to the operation it called, whoever sent it: the browser, the crawler, Replay, the Fuzzer or a scan. Coverage tells you what is still untested.</p>
+<pre>oxytalon api coverage 3                      <span class="c"># per operation: hits, statuses, who sent them, as whom</span>
+oxytalon api coverage 3 --untested
+oxytalon api unmatched 3                     <span class="c"># routes on the API's host that no operation documents</span>
+oxytalon api flow 812                        <span class="c"># which operation one flow called</span>
+oxytalon api rematch 3                       <span class="c"># match stored traffic again</span>
+oxytalon api export-coverage 3 --out coverage.csv</pre>
+<p>Per operation you see the documented parameters that were sent, and which of them a tool attacked (the Fuzzer, the active scanner, Param Miner, templates, access checks or workflows). Responses are checked against the model: statuses it does not document, schema violations, and properties the schema does not declare. Two findings come from traffic (source <code>api</code>):</p>
+<table>
+<tr><th>Check</th><th>When</th><th>Severity</th></tr>
+<tr><td><code>api/undocumented-response-field</code></td><td>a 2xx response carries properties the operation's schema does not declare (CWE-213)</td><td>Info</td></tr>
+<tr><td><code>api/undocumented-endpoint</code></td><td>a successful request on the API's host matches no operation (CWE-1059)</td><td>Info; Medium (CWE-306) when its documented neighbours need authentication and the request carried none</td></tr>
+</table>
+<p>Reports (<code>oxytalon report</code>) gain an <strong>API coverage</strong> section with the untested operations.</p>
+
+<h2 id="undocumented">31.3 Undocumented endpoints</h2>
+<p>The <code>api_undocumented</code> job probes for what the model leaves out: <code>OPTIONS</code> and other methods on documented paths, neighbouring versions (<code>v2</code> next to <code>v1</code>, <code>v0</code>, <code>beta</code>, <code>internal</code>, <code>admin</code>), common actions on the description's nouns (<code>export</code>, <code>search</code>, <code>count</code>, <code>bulk</code>, <code>me</code>, <code>debug</code>), <code>.json</code> and <code>.xml</code> suffixes, and old description documents (<code>swagger.json</code>, <code>/v2/api-docs</code>, <code>openapi.yaml</code>, …).</p>
+<pre>oxytalon api undocumented 3 --dry-run          <span class="c"># the candidates; nothing sent</span>
+oxytalon api undocumented 3
+oxytalon api undocumented 3 --include-unsafe   <span class="c"># also POST, PUT, PATCH and DELETE candidates</span></pre>
+<p>Two random names are asked for first, so the host's not-found answers are known and a catch-all page reports nothing. Each candidate is judged absent, exists, protected (401/403), redirect (not followed, its <code>Location</code> kept), other, or lookalike. What exists raises <code>api/undocumented-endpoint</code>, or <code>api/exposed-description</code> for a description document.</p>
+
+<h2 id="authz">31.4 Authorization matrix</h2>
+<p>Send every operation as every identity and compare what happened with what should happen. Identities are <a href="access.html">session profiles</a> plus the built-in <code>unauthenticated</code> (no profile, <code>Cookie</code> and <code>Authorization</code> removed).</p>
+<pre>oxytalon api authz policy show 3                              <span class="c"># expected cells and where each expectation comes from</span>
+oxytalon api authz policy set 3 --file policy.json            <span class="c"># identities with roles, rules</span>
+oxytalon api authz policy mark 3 'DELETE /users/{id}' user deny
+oxytalon api authz run 3 --identity admin --identity user --identity unauthenticated --dry-run
+oxytalon api authz run 3 --identity admin --identity user --identity unauthenticated
+oxytalon api authz matrix 21                                  <span class="c"># operations × identities: expected, actual, status</span>
+oxytalon api authz policy learn 3 --job 21                    <span class="c"># turn what happened into marks</span>
+oxytalon api authz policy clear 3</pre>
+<p>A cell's expectation comes from a mark, the first policy rule that selects the operation, the operation's <code>x-roles</code>, or the model's security. When two identities each captured their own request for an operation, one is also sent with the other's object ids.</p>
+<table>
+<tr><th>Finding</th><th>Meaning</th></tr>
+<tr><td><code>api/authz/missing-authentication</code></td><td><code>unauthenticated</code> was served an operation it should be denied (CWE-306)</td></tr>
+<tr><td><code>api/authz/bfla</code></td><td>an identity was served a function it should be denied (CWE-285)</td></tr>
+<tr><td><code>api/authz/bola</code></td><td>an identity was served another identity's object (CWE-639)</td></tr>
+</table>
+<p>Breaking a <strong>saved</strong> policy is High. Without a saved policy a served cell is Low: identities of the same privilege may well see the same page, so OxyTalon will not call it a vulnerability until you say what is expected. Operations that change data are probed only with <code>--include-unsafe</code>, and then with ids that cannot exist.</p>
+
+<h2 id="graphql">31.5 GraphQL</h2>
+<pre>oxytalon import add schema.graphql --base-url http://api.example.test/graphql   <span class="c"># SDL, or an introspection result</span>
+oxytalon api graphql-scan --endpoint http://api.example.test/graphql --dry-run
+oxytalon api graphql-scan 4 --recover                   <span class="c"># introspection off: rebuild the schema from error suggestions</span>
+oxytalon api graphql-scan 4 --mutation-authz --identity unauthenticated --identity user</pre>
+<p>Coverage counts root fields and their arguments, in batches too. The <code>graphql_scan</code> job uses the stored schema, else asks for it by introspection, else (with <code>--recover</code>) rebuilds it from the server's "Did you mean" suggestions; every recovery probe selects a field that cannot exist, so nothing runs. A fetched or recovered schema is stored as a model. Then it checks depth, alias, duplication and directive limits, introspection over GET and leaked error details (<code>api/graphql/*</code> findings). The opt-in <code>--mutation-authz</code> probe sends each mutation that takes an id, with an id that cannot exist, as identities that should be denied. The active scanner attacks GraphQL variables and inline argument literals as insertion points (<code>graphql:var:…</code>, <code>graphql:arg:…</code>).</p>
+
+<h2 id="grpc">31.6 gRPC and Protocol Buffers</h2>
+<p>HTTP/2 trailers are captured, so <code>grpc-status</code> and <code>grpc-message</code> are kept and queryable: <code>resp.trailers~"grpc-status: 7"</code>.</p>
+<pre>oxytalon grpc schema add shop.proto --base-url https://grpc.example.test -I protos/
+oxytalon grpc reflect https://grpc.example.test --dry-run      <span class="c"># schemas by server reflection</span>
+oxytalon grpc schema list
+oxytalon grpc schema show 5 --message shop.Order              <span class="c"># an example message as JSON</span>
+oxytalon grpc decode --flow 640                                <span class="c"># messages as JSON; raw fields without a schema</span></pre>
+<p>Each method becomes an operation with an HTTP/2 seed request. The <code>&lt;@grpc(type)&gt;</code> and <code>&lt;@protobuf(type)&gt;</code> <a href="tools.html">transform tags</a> encode JSON with the stored schemas, so Replay and the Fuzzer send messages written as JSON. The active scanner attacks protobuf string and number fields (<code>protobuf:&lt;field path&gt;</code>, no schema needed), rewriting every length prefix.</p>
+
+<h2 id="signing">31.7 Credentials and signing</h2>
+<p>APIs usually want a token rather than a cookie. A session profile can carry a bearer token, an API key, Basic credentials or an OAuth 2 client (one token shared by every request, renewed before expiry and on a 401), and can sign every request with an HMAC or AWS Signature Version 4. Secrets are set by people only and never shown. See <a href="access.html#credentials">§20.1</a>; the identities of the authorization matrix are such profiles.</p>
+
+<h2 id="api-desktop">31.8 Desktop and agents</h2>
+<p>The desktop <strong>API</strong> view lists the stored models with tabs: <strong>Operations</strong> (coverage per operation, untested ones in red, <strong>Scan untested…</strong>), <strong>Undocumented</strong> (routes seen, and the probe), <strong>Schema</strong>, <strong>Authorization</strong> (the editable matrix: click a cell to mark it allowed or denied, run it, <strong>Learn from run</strong>), <strong>GraphQL</strong> (the schema as a tree with coverage, <strong>GraphQL scan…</strong>) and <strong>gRPC</strong> (services, methods and example messages, <strong>gRPC reflection…</strong>). History's <strong>Show operation</strong> says which operation a flow called; a gRPC flow gets a gRPC tab, and Replay and Intercept edit gRPC messages as JSON.</p>
+<p>Agents read with <code>api_list</code>, <code>api_get</code>, <code>api_coverage</code>, <code>api_unmatched</code>, <code>api_flow</code>, <code>api_authz_policy</code>, <code>api_authz_matrix</code>, <code>grpc_decode</code> and <code>grpc_schemas</code>; change with <code>api_infer</code>, <code>api_delete</code> and <code>api_authz_policy_set</code>; and start <code>api_undocumented_start</code>, <code>api_authz_start</code>, <code>graphql_scan_start</code> and <code>grpc_reflect_start</code>, each approved once with its request count as cost. The <code>api-assessment</code> and <code>multi-role-access</code> <a href="extend.html#playbooks">playbooks</a> chain these steps.</p>
+
+<h2 id="api-lab">31.9 Lab walkthrough</h2>
+<p>Metasploitable&nbsp;2 publishes no API description, which makes it a good place to try the specification-free path. Create two session profiles for DVWA (<code>admin</code> and a lower user, §20.1), browse DVWA as each, then build a model from what you captured and run the matrix:</p>
+<pre>oxytalon api infer --host 192.168.56.101
+oxytalon api coverage 1
+oxytalon api authz run 1 --identity admin --identity user --identity unauthenticated
+oxytalon api authz matrix JOB</pre>
+<p>Or let one playbook do the crawling, the model and the matrix: <code>oxytalon playbook run --template multi-role-access --seed http://192.168.56.101/dvwa/ --identity admin --identity user</code>. With no saved policy the served cells are Low; mark what each role should see (or <code>policy learn</code> from a run you trust) and run again to get High findings for real violations.</p>
+
+<div class="pager"><a href="intel.html">← JS Miner &amp; Highlighter</a><a href="extend.html">Next: Modules, workflows, playbooks, extensions →</a></div>
+</main>
+</div>
+</body>
+</html>

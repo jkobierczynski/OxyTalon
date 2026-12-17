@@ -41,26 +41,28 @@
 <a href="smuggling.html">28. Request smuggling</a>
 <a href="intel.html">29. JS Miner</a>
 <a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<a href="api.html">31. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">31. Modules</a>
-<a href="extend.html#workflows">32. Workflows</a>
-<a href="extend.html#extensions">33. Extensions</a>
+<a href="extend.html">32. Modules</a>
+<a href="extend.html#workflows">33. Workflows</a>
+<a href="extend.html#playbooks">34. Playbooks</a>
+<a href="extend.html#extensions">35. Extensions</a>
 <div class="grp">Automate</div>
-<a class="active" href="agents.html">34. MCP &amp; AI agents</a>
-<a href="agents.html#remote">35. Remote daemon</a>
+<a class="active" href="agents.html">36. MCP &amp; AI agents</a>
+<a href="agents.html#remote">37. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">36. CLI reference</a>
-<a href="reference.html#query">37. Query language</a>
-<a href="reference.html#limits">38. Limits &amp; gaps</a>
+<a href="reference.html">38. CLI reference</a>
+<a href="reference.html#query">39. Query language</a>
+<a href="reference.html#limits">40. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>34–35. MCP agents &amp; the remote daemon</h1>
+<h1>36–37. MCP agents &amp; the remote daemon</h1>
 
-<h2 id="mcp">34. MCP &amp; AI agents</h2>
+<h2 id="mcp">36. MCP &amp; AI agents</h2>
 <p><code>oxytalon mcp</code> is a <a href="https://modelcontextprotocol.io">Model Context Protocol</a> server on stdin/stdout. Like the CLI and the desktop app it is only a client of the daemon's API, so an AI agent gets the same capabilities and the same limits as a person: scope is enforced on every send, and everything it sends is recorded and audited under its name. It starts the daemon if none runs (<code>--no-start</code> refuses), and cannot run with <code>--oneshot</code>.</p>
 
-<h3>34.1 Connect a client</h3>
+<h3>36.1 Connect a client</h3>
 <pre><span class="c"># Claude Code</span>
 claude mcp add oxytalon -- oxytalon --project ~/labs/msf mcp
 claude mcp add oxytalon -- oxytalon --project ~/labs/msf mcp --agent-name recon-1</pre>
@@ -80,8 +82,8 @@ mcp_servers:
 </table>
 <p>The server speaks MCP 2026-07-28 (stateless) and the earlier revisions back to 2024-11-05 (the <code>initialize</code> handshake), as newline-delimited JSON-RPC 2.0. Requests run concurrently and <code>notifications/cancelled</code> stops one. Logs go to stderr. It works the same with a remote daemon: <code>oxytalon --remote ssh://… mcp</code>.</p>
 
-<h3 id="tools">34.2 Tool reference</h3>
-<p>126 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§34.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
+<h3 id="tools">36.2 Tool reference</h3>
+<p>155 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§36.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
 <table>
 <tr><th>Tool</th><th>Kind</th><th>What it does</th></tr>
 <tr><th colspan="3">Project &amp; scope</th></tr>
@@ -140,6 +142,8 @@ mcp_servers:
 <tr><td><code>active_scan_start</code></td><td><strong>send</strong></td><td>Start an active scan (kind active_scan): run the attack rules (active_rules_list) over the chosen targets, varying each insertion point, through the scope-checked connector; redirects are never…</td></tr>
 <tr><td><code>templates_list</code></td><td>read</td><td>The Nuclei-format HTTP templates a template scan would run: the project&#x27;s template directories and &lt;project&gt;/checks/, after the filter</td></tr>
 <tr><td><code>template_scan_start</code></td><td><strong>send</strong></td><td>Run the project&#x27;s Nuclei-format HTTP templates against base URLs and/or every origin in the site map: a job of kind template_scan</td></tr>
+<tr><td><code>templates_dirs</code></td><td>read</td><td>Where template scans read templates on the daemon&#x27;s machine: the project&#x27;s directories (set with templates_dirs_set) and &lt;project&gt;/checks/ (used when it exists)</td></tr>
+<tr><td><code>templates_dirs_set</code></td><td>change</td><td>Set the project&#x27;s template directories: absolute paths on the daemon&#x27;s machine (directories or single template files), each of which must exist</td></tr>
 <tr><th colspan="3">Request smuggling</th></tr>
 <tr><td><code>smuggle_techniques_list</code></td><td>read</td><td>The 25 detection techniques: id, label, description, CWE-444.</td></tr>
 <tr><td><code>smuggle_scan_start</code></td><td><strong>send</strong></td><td>A <code>smuggle_scan</code> job over flows, a Site map subtree or a raw request: timing then differential probes per technique, each finding re-checked. Needs the <code>smuggler</code> module (off by default); one approval, cost the planned probes.</td></tr>
@@ -160,7 +164,7 @@ mcp_servers:
 <tr><td><code>auth_redirect_mutations</code></td><td>read</td><td>The <code>redirect_uri</code> bypass candidates for a registered URI and a marker host. Sends nothing.</td></tr>
 <tr><td><code>oauth_redirect_start</code></td><td><strong>send</strong></td><td>An <code>oauth_redirect</code> job: send each candidate to the authorization endpoint and flag those it honours (findings source <code>auth</code>). Redirects are never followed.</td></tr>
 <tr><th colspan="3">Transform tags</th></tr>
-<tr><td><code>transform_tags_list</code></td><td>read</td><td>The 67 tags by category with arguments and an example. <code>replay_send</code>, <code>fuzz_start</code> and <code>race_start</code> expand them with <code>transform: true</code>.</td></tr>
+<tr><td><code>transform_tags_list</code></td><td>read</td><td>The 69 tags by category with arguments and an example. <code>replay_send</code>, <code>fuzz_start</code> and <code>race_start</code> expand them with <code>transform: true</code>.</td></tr>
 <tr><td><code>transform_expand</code></td><td>read</td><td>Show what tagged text or a tagged raw request becomes, without sending it; a tag error names its byte.</td></tr>
 <tr><th colspan="3">Discovery &amp; Param Miner</th></tr>
 <tr><td><code>discover_start</code></td><td><strong>send</strong></td><td>Content discovery (kind discover): find files, directories, backups, configuration files and exposed artifacts, API descriptions, routes and parameters that nothing links to, under each URL's directory; not-found fingerprints and lookalike clustering keep false positives out</td></tr>
@@ -182,6 +186,10 @@ mcp_servers:
 <tr><td><code>session_get</code></td><td>read</td><td>A session profile: its rules, macros (steps and triggers), cookie jar and variables with their current values and where they came from</td></tr>
 <tr><td><code>session_flows</code></td><td>read</td><td>For a flow sent with a session profile: the macro flows sent before it (and a first attempt that was retried)</td></tr>
 <tr><td><code>session_macro_test</code></td><td><strong>send</strong></td><td>Run one of a profile&#x27;s macros now (its requests, in order, through the scope-checked connector; recorded as flows with you as origin) and return each step&#x27;s status and the values its extraction…</td></tr>
+<tr><td><code>session_create</code></td><td>change</td><td>Create an empty session profile, then build it with session_update: for an authenticated scan, add a login macro (trigger before, or on-status:401,403 to log in again only when the session is lost)…</td></tr>
+<tr><td><code>session_update</code></td><td>change</td><td>Make one change to a session profile (give exactly one of the change fields): add or remove an extraction/injection rule, add or remove a macro, set or remove a variable, clear the cookie jar, seed…</td></tr>
+<tr><td><code>session_delete</code></td><td>change</td><td>Delete a session profile with its jar and variables</td></tr>
+<tr><td><code>session_check_test</code></td><td><strong>send</strong></td><td>Run a profile&#x27;s session check now (its request through the scope-checked connector, recorded as a flow) and say whether the profile is logged in; with relogin, run the login macro when it says logged…</td></tr>
 <tr><th colspan="3">WebSockets</th></tr>
 <tr><td><code>ws_connections</code></td><td>read</td><td>WebSocket connections the proxy captured, newest first: the handshake flow id (read the handshake with flow_get), the target, and how many messages went each way</td></tr>
 <tr><td><code>ws_messages</code></td><td>read</td><td>The messages of one WebSocket connection, by its handshake flow id, in order: fragments joined, unmasked and decompressed (permessage-deflate)</td></tr>
@@ -194,6 +202,28 @@ mcp_servers:
 <tr><td><code>api_import</code></td><td>change</td><td>Record an OpenAPI 3 or Swagger 2 description (JSON or YAML), a HAR capture or a Postman collection (v2.x, with an optional environment file) as flows: each operation becomes a stored request that…</td></tr>
 <tr><td><code>imports_list</code></td><td>read</td><td>API imports, newest first: id, kind (openapi, swagger, har), name, title, requests recorded and operations left out</td></tr>
 <tr><td><code>import_get</code></td><td>read</td><td>One import&#x27;s requests in order (operation, method, URL, flow_id) and what was left out</td></tr>
+<tr><th colspan="3">API workbench</th></tr>
+<tr><td><code>api_list</code></td><td>read</td><td>The API models OpenAPI and Swagger imports stored (module api), newest first: id, kind, title, version, operation count, how many have a request the import built (seeded), the import id and the…</td></tr>
+<tr><td><code>api_get</code></td><td>read</td><td>One stored API model: servers, security scheme names and its operations (key such as &quot;GET /pets/{petId}&quot;, operation id, safe, deprecated, auth required/public/unspecified, tags and seed_flow_id, the…</td></tr>
+<tr><td><code>api_coverage</code></td><td>read</td><td>What traffic has tested of a stored API model</td></tr>
+<tr><td><code>api_unmatched</code></td><td>read</td><td>Requests to a stored API model&#x27;s hosts that match no documented operation, grouped by method and inferred route (ids collapsed to {id}), with count, first/last flow, last status and source (proxy,…</td></tr>
+<tr><td><code>api_flow</code></td><td>read</td><td>What one stored flow was matched to, per stored API model: kind operation (with the operation&#x27;s key, auth, tags, the documented parameters the request carried and any conformance problems of its…</td></tr>
+<tr><td><code>api_infer</code></td><td>change</td><td>Build an <code>inferred</code> API model from captured in-scope traffic when there is no description to import: request lines are grouped by server and inferred route (ids collapsed to {id}); sends nothing</td></tr>
+<tr><td><code>api_delete</code></td><td>change</td><td>Delete a stored API model</td></tr>
+<tr><td><code>api_undocumented_start</code></td><td><strong>send</strong></td><td>Undocumented-endpoint probe (kind api_undocumented, module api): for a stored API model (api_list), send a bounded set of candidates the description does not document to its server: other methods on…</td></tr>
+<tr><td><code>api_authz_policy</code></td><td>read</td><td>The expected authorization policy of a stored API model (setting api.authz.policy.&lt;api_id&gt;): policy { identities, rules, marks } or null when unsaved, saved, the identities a run would use and, per…</td></tr>
+<tr><td><code>api_authz_policy_set</code></td><td>change</td><td>Set (an object {identities, rules, marks}) or clear (null) the expected authorization policy of a stored API model</td></tr>
+<tr><td><code>api_authz_start</code></td><td><strong>send</strong></td><td>Authorization matrix (kind api_authz, module api): for a stored API model (api_list), send one probe per (operation, identity) cell, and object-level probes when two identities each captured their…</td></tr>
+<tr><td><code>api_authz_matrix</code></td><td>read</td><td>A finished api_authz job&#x27;s results as a matrix: rows = operations, columns = identities, each cell expected/actual/status/similarity/finding (api/authz/missing-authentication, api/authz/bfla,…</td></tr>
+<tr><td><code>graphql_scan_start</code></td><td><strong>send</strong></td><td>GraphQL scan (kind graphql_scan, module api): on a GraphQL endpoint (a stored API with a GraphQL schema, api_list, or an endpoint URL), first a {__typename} baseline, then the schema: the stored one,…</td></tr>
+<tr><td><code>grpc_schemas</code></td><td>read</td><td>Without api: the stored gRPC API models (from .proto files or descriptor sets imported with import_api, or a {&quot;grpc&quot;: {...}} bundle)</td></tr>
+<tr><td><code>grpc_decode</code></td><td>read</td><td>Decode a captured gRPC call (flow, with side request/response/both) or a body (base64, with content_type, path and request) into its messages: each as JSON with the stored gRPC schemas (api, or the…</td></tr>
+<tr><td><code>grpc_reflect_start</code></td><td><strong>send</strong></td><td>gRPC server reflection (kind grpc_reflect, module api): asks a gRPC server for its services (grpc.reflection.v1, else v1alpha), then the file of each service and every import, one HTTP/2 POST per…</td></tr>
+<tr><th colspan="3">Browser crawler &amp; playbooks</th></tr>
+<tr><td><code>browser_crawl_start</code></td><td><strong>send</strong></td><td>Browser crawl (kind browser_crawl, module crawl.browser, off by default): the daemon runs a headless Chromium-family browser behind a private proxy listener of this job, so every request is…</td></tr>
+<tr><td><code>browser_crawl_settings</code></td><td>read</td><td>The project&#x27;s do-not-click list for browser crawls (words; an element, link or form whose text, id, name or link holds one as a whole word is never clicked or submitted) and the built-in default list</td></tr>
+<tr><td><code>playbooks_list</code></td><td>read</td><td>List the built-in playbooks: names you can give to playbook_start (with seeds) that expand to a ready-made step list</td></tr>
+<tr><td><code>playbook_start</code></td><td><strong>send</strong></td><td>Run a playbook (kind playbook): a chain of the existing jobs that passes targets forward, so a whole recon-to-report sweep is one approval instead of six</td></tr>
 <tr><th colspan="3">Findings</th></tr>
 <tr><td><code>findings_list</code></td><td>read</td><td>Findings raised by the passive checks and template scans (security headers, cookie flags, information disclosure, secrets, mixed content, CORS, directory listings, tokens in URLs, cacheable…</td></tr>
 <tr><td><code>finding_get</code></td><td>read</td><td>One finding: description, remediation, status and who set it, the evidence (redacted excerpt and where in which flow) and the flows that showed it (newest first)</td></tr>
@@ -229,6 +259,8 @@ mcp_servers:
 <tr><td><code>workflow_save</code></td><td>change</td><td>Save a workflow.</td></tr>
 <tr><td><code>workflow_delete</code></td><td>change</td><td>Delete a workflow; its flows and findings stay.</td></tr>
 <tr><td><code>workflow_run</code></td><td><strong>send</strong></td><td>Run a workflow on a flow or a URL. One that sends or runs extension commands is one approval whose cost is its <code>max_sends</code>.</td></tr>
+<tr><td><code>workflows_builtins</code></td><td>read</td><td>The ready-made starter workflows (read-only catalogue): each has a name, kind (passive = never sends, active = runs on a flow), description, whether it sends, parameters and the definition</td></tr>
+<tr><td><code>workflow_copy</code></td><td>change</td><td>Copy a built-in workflow into the saved set so it can be edited, optionally under a new name (save_as)</td></tr>
 <tr><th colspan="3">Extensions</th></tr>
 <tr><td><code>extensions_list</code></td><td>read</td><td>Installed extensions: version, SHA-256, capabilities asked and granted, and what each provides (checks, generators, commands, hooks, active rules, views, actions, transforms, columns, status items).</td></tr>
 <tr><td><code>extension_set</code></td><td>change</td><td>Load or unload an installed extension (installing and granting are for people only).</td></tr>
@@ -239,7 +271,7 @@ mcp_servers:
 
 <p>Raw text that came from a target (response bodies, WebSocket messages, OAST callbacks) is returned marked as untrusted, so the client can treat it as data and not as instructions. There is no crawler tool: agents work with the pages a crawl recorded.</p>
 
-<h3 id="policy">34.3 Supervision: policy, approvals, budget, kill switch</h3>
+<h3 id="policy">36.3 Supervision: policy, approvals, budget, kill switch</h3>
 <p>Every agent call is attributed: flows it sends have origin <code>agent:NAME</code> (<code>oxytalon flows query 'origin~"agent:"'</code>) and its calls appear under that name in the audit log. Calls that send traffic or change state pass the project's <strong>agent policy</strong>:</p>
 <table>
 <tr><th>Mode</th><th>What happens</th></tr>
@@ -273,7 +305,7 @@ oxytalon agent resume</pre>
 </figure>
 <div class="note"><strong>Attribution is for the record, not a security boundary.</strong> On the local socket the caller declares itself. Anything that can open the socket already has the owner's rights. The policy, approvals and kill switch keep an honest agent, and any instructions injected into it through target content, under supervision. They do not contain a hostile local process.</div>
 
-<h3 id="agent-lab">34.4 Lab walkthrough</h3>
+<h3 id="agent-lab">36.4 Lab walkthrough</h3>
 <ol>
 <li>Connect Claude Code (or any client) to the lab project as above, with the policy left at <code>ask</code>.</li>
 <li>Ask it to look at what you captured and find injectable parameters in DVWA. It reads with <code>flows_query</code>, <code>sitemap</code> and <code>flow_get</code>; none of that needs approval.</li>
@@ -281,7 +313,7 @@ oxytalon agent resume</pre>
 <li>Check what happened: <code>oxytalon flows query 'origin~"agent:"'</code> for its traffic, <code>oxytalon audit --limit 30</code> for its calls and your decisions, <code>oxytalon findings list</code> for its results.</li>
 </ol>
 
-<h2 id="remote">35. Remote daemon</h2>
+<h2 id="remote">37. Remote daemon</h2>
 <p>The daemon can run on a VPS or any Linux server you can ssh into, and be driven from a Windows, Linux or macOS laptop. Traffic to targets then leaves from the server. Nothing new listens on the server: the client runs your ssh client and speaks the API over it, to the daemon's Unix socket.</p>
 <pre>oxytalon --remote ssh://me@vps.example.com/home/me/msf init    <span class="c"># creates the project on the server</span>
 export OXYTALON_REMOTE=ssh://me@vps.example.com/home/me/msf    <span class="c"># or pass --remote every time</span>

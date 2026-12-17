@@ -41,23 +41,25 @@
 <a href="smuggling.html">28. Request smuggling</a>
 <a href="intel.html">29. JS Miner</a>
 <a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<a href="api.html">31. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">31. Modules</a>
-<a href="extend.html#workflows">32. Workflows</a>
-<a href="extend.html#extensions">33. Extensions</a>
+<a href="extend.html">32. Modules</a>
+<a href="extend.html#workflows">33. Workflows</a>
+<a href="extend.html#playbooks">34. Playbooks</a>
+<a href="extend.html#extensions">35. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">34. MCP &amp; AI agents</a>
-<a href="agents.html#remote">35. Remote daemon</a>
+<a href="agents.html">36. MCP &amp; AI agents</a>
+<a href="agents.html#remote">37. Remote daemon</a>
 <div class="grp">Reference</div>
-<a class="active" href="reference.html">36. CLI reference</a>
-<a href="reference.html#query">37. Query language</a>
-<a href="reference.html#limits">38. Limits &amp; gaps</a>
+<a class="active" href="reference.html">38. CLI reference</a>
+<a href="reference.html#query">39. Query language</a>
+<a href="reference.html#limits">40. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>36–38. Reference</h1>
+<h1>38–40. Reference</h1>
 
-<h2 id="cli">36. CLI reference</h2>
+<h2 id="cli">38. CLI reference</h2>
 <p>Every command and subcommand of <code>oxytalon</code>, generated from the binary's own help. Run <code>oxytalon COMMAND --help</code> or <code>oxytalon COMMAND SUBCOMMAND --help</code> for the options; each chapter of these docs covers its commands in detail.</p>
 <table>
 <tr><th>Command</th><th>What it is</th><th>Subcommands</th></tr>
@@ -71,7 +73,7 @@
 <tr><td><code>events</code></td><td>Live events</td><td><code>tail</code></td></tr>
 <tr><td><a href="settings.html"><code>proxy</code></a></td><td>The intercepting proxy (HTTP proxy, CONNECT and SOCKS5 on one port)</td><td><code>start</code> · <code>stop</code> · <code>status</code> · <code>forward</code> · <code>listeners</code> · <code>logging</code> · <code>response-mods</code> · <code>connection</code> · <code>defaults</code></td></tr>
 <tr><td><a href="settings.html#ca"><code>ca</code></a></td><td>The project certificate authority used for TLS interception</td><td><code>show</code> · <code>export</code> · <code>import</code> · <code>regenerate</code></td></tr>
-<tr><td><a href="proxy.html#history"><code>flows</code></a></td><td>Captured flows: query, show and tail</td><td><code>query</code> · <code>show</code> · <code>mark</code> · <code>reindex</code> · <code>tail</code></td></tr>
+<tr><td><a href="proxy.html#history"><code>flows</code></a></td><td>Captured flows: query, show and tail</td><td><code>query</code> · <code>show</code> · <code>grep</code> · <code>mark</code> · <code>reindex</code> · <code>tail</code></td></tr>
 <tr><td><a href="proxy.html#intercept"><code>intercept</code></a></td><td>The intercept queue: hold proxied messages until forwarded or dropped</td><td><code>on</code> · <code>off</code> · <code>status</code> · <code>list</code> · <code>show</code> · <code>forward</code> · <code>drop</code> · <code>rules</code></td></tr>
 <tr><td><a href="proxy.html#intercept"><code>rules</code></a></td><td>Match-and-replace rules, applied in order to every proxied message</td><td><code>list</code> · <code>add</code> · <code>edit</code> · <code>enable</code> · <code>disable</code> · <code>move</code> · <code>rm</code> · <code>presets</code> · <code>preset</code></td></tr>
 <tr><td><a href="websockets.html"><code>wsrules</code></a></td><td>WebSocket match-and-replace rules, applied in order to every relayed WebSocket message</td><td><code>list</code> · <code>add</code> · <code>edit</code> · <code>enable</code> · <code>disable</code> · <code>move</code> · <code>rm</code></td></tr>
@@ -89,9 +91,10 @@
 <tr><td><a href="replay.html#race"><code>race</code></a></td><td>Race: send N copies (or variants) of a request so they arrive together (HTTP/1.x last-byte sync, HTTP/2 single packet) and print the timing</td><td></td></tr>
 <tr><td><a href="scanning.html"><code>active</code></a></td><td>Active scans: run the attack rules over flows, a site-map subtree or a raw request; status, results, cancel, rules and policy</td><td><code>scan</code> · <code>status</code> · <code>results</code> · <code>cancel</code> · <code>rules</code> · <code>policy</code></td></tr>
 <tr><td><a href="smuggling.html"><code>smuggle</code></a></td><td>HTTP request smuggling: detection, differential testing and reproducible verification over flows, a site-map subtree or a raw request; status, results, cancel,…</td><td><code>scan</code> · <code>status</code> · <code>results</code> · <code>cancel</code> · <code>techniques</code></td></tr>
-<tr><td><a href="scanning.html#crawl"><code>crawl</code></a></td><td>Crawl: walk a site from seed URLs through the scope-checked connector, recording each page as a flow; status, results, cancel</td><td><code>start</code> · <code>status</code> · <code>results</code> · <code>cancel</code></td></tr>
+<tr><td><a href="scanning.html#crawl"><code>crawl</code></a></td><td>Crawl: walk a site from seed URLs through the scope-checked connector, recording each page as a flow; status, results, cancel</td><td><code>start</code> · <code>status</code> · <code>results</code> · <code>cancel</code> · <code>browser</code> · <code>states</code> · <code>endpoints</code> · <code>do-not-click</code></td></tr>
 <tr><td><a href="scanning.html#crawl"><code>discover</code></a></td><td>Content discovery: find files, directories, backups, configuration files, routes and parameters nothing links to; status, results, cancel</td><td><code>start</code> · <code>status</code> · <code>results</code> · <code>cancel</code></td></tr>
 <tr><td><a href="scanning.html#miner"><code>mine</code></a></td><td>Param Miner: find the hidden query, form, JSON, header and cookie inputs of endpoints; status, results, cancel, the inventory of inputs found and the names learned…</td><td><code>start</code> · <code>status</code> · <code>results</code> · <code>cancel</code> · <code>inputs</code> · <code>words</code> · <code>auto</code> · <code>queue</code></td></tr>
+<tr><td><a href="extend.html#playbooks"><code>playbook</code></a></td><td>Playbooks: run a chain of jobs (crawl, discover, mine, scan, report) that passes targets forward, under one approval</td><td><code>templates</code> · <code>run</code> · <code>status</code> · <code>results</code> · <code>cancel</code></td></tr>
 <tr><td><a href="sequencer.html"><code>sequencer</code></a></td><td>Sequencer: capture tokens (session cookies, reset and CSRF tokens) by sending one request many times, and analyse their randomness; <code>analyze FILE</code> works without a project</td><td><code>capture</code> · <code>analyze</code> · <code>status</code> · <code>tokens</code> · <code>cancel</code></td></tr>
 <tr><td><a href="comparer.html"><code>compare</code></a></td><td>Comparer: compare responses at byte, word and structure (JSON, XML, HTML) level, dynamic values ignored: stored flows, one request sent under several identities, or…</td><td><code>flows</code> · <code>identities</code> · <code>files</code></td></tr>
 <tr><td><a href="access.html"><code>access</code></a></td><td>Access-control comparison: replay flows under test identities and flag replies served the same protected resource (broken access control)</td><td><code>run</code> · <code>horizontal</code> · <code>vertical</code></td></tr>
@@ -104,9 +107,11 @@
 <tr><td><a href="oast.html"><code>oast</code></a></td><td>Out-of-band callbacks (OAST) for blind checks: configure the provider (off by default; interactsh or a self-hosted listener), status with a sample callback URL, and a…</td><td><code>configure</code> · <code>status</code> · <code>test</code> · <code>new</code> · <code>payloads</code> · <code>show</code> · <code>interactions</code></td></tr>
 <tr><td><a href="organizer.html"><code>organizer</code></a></td><td>The Organizer: save flows, findings and job results as items; collections, tags, statuses, highlights and notes; links to endpoints, identities, findings and…</td><td><code>save</code> · <code>list</code> · <code>show</code> · <code>edit</code> · <code>tag</code> · <code>note</code> · <code>link</code> · <code>rm</code> · <code>overview</code> · <code>collection</code> · <code>compare</code> · <code>export</code></td></tr>
 <tr><td><a href="logger.html"><code>logger</code></a></td><td>The Logger: one timeline over requests (with the component, job, identity and test that sent each), findings, OAST callbacks, jobs and audited actions, filtered; a…</td><td><code>timeline</code> · <code>tail</code> · <code>trace</code></td></tr>
-<tr><td><a href="extend.html#workflows"><code>workflow</code></a></td><td>Workflows: small step graphs (extract, decode, transform, branch, send, raise finding) stored as data. Check, save, list, show, delete and run them on a flow or…</td><td><code>list</code> · <code>show</code> · <code>check</code> · <code>save</code> · <code>rm</code> · <code>hooks</code> · <code>run</code></td></tr>
+<tr><td><a href="extend.html#workflows"><code>workflow</code></a></td><td>Workflows: small step graphs (extract, decode, transform, branch, send, raise finding) stored as data. Check, save, list, show, delete and run them on a flow or…</td><td><code>list</code> · <code>show</code> · <code>check</code> · <code>save</code> · <code>rm</code> · <code>library</code> · <code>copy</code> · <code>hooks</code> · <code>run</code></td></tr>
 <tr><td><a href="tools.html#auth"><code>auth</code></a></td><td>Auth workbench (SAML / OAuth2 / OIDC): inspect and mint JWTs, analyse OAuth/OIDC flows, check PKCE, inspect, verify and build replay templates for SAML, and generate…</td><td><code>token</code> · <code>oauth</code> · <code>pkce</code> · <code>saml</code> · <code>redirect</code> · <code>redirect-scan</code></td></tr>
 <tr><td><a href="intel.html"><code>js</code></a></td><td>JS Miner: what the analysis of captured JavaScript found (assets, endpoints, params, hosts, secrets, maps, weaknesses), and an on-demand analysis. Reads only</td><td><code>assets</code> · <code>asset</code> · <code>items</code> · <code>analyze</code> · <code>fetch-maps</code></td></tr>
+<tr><td><a href="api.html"><code>api</code></a></td><td>API workbench: the API models OpenAPI and Swagger imports stored (operations, servers, security). Scans take one with <code>--api ID</code></td><td><code>list</code> · <code>show</code> · <code>rm</code> · <code>coverage</code> · <code>unmatched</code> · <code>rematch</code> · <code>infer</code> · <code>flow</code> · <code>undocumented</code> · <code>graphql-scan</code> · <code>export-coverage</code> · <code>authz</code></td></tr>
+<tr><td><a href="api.html#grpc"><code>grpc</code></a></td><td>gRPC: schemas from <code>.proto</code> files or a descriptor set stored as API models (with HTTP/2 seed requests), and decoding of captured gRPC messages, with or without a schema…</td><td><code>schema</code> · <code>decode</code> · <code>reflect</code></td></tr>
 <tr><td><a href="tools.html"><code>transform</code></a></td><td>Transform tags (Hackvertor-style <code>&lt;@base64&gt;..&lt;/@base64&gt;</code>, nested layers of URL, base64, HTML, hex and more): the tag list and an expansion preview. Sends expand them…</td><td><code>tags</code> · <code>expand</code></td></tr>
 <tr><td><a href="extend.html"><code>modules</code></a></td><td>The modules the daemon runs with and what each registers</td><td><code>list</code> · <code>show</code> · <code>enable</code> · <code>disable</code> · <code>loadable</code></td></tr>
 <tr><td><a href="proxy.html#network"><code>network</code></a></td><td>Network settings: how targets are reached (hostname resolution overrides, upstream proxies). Changing them is person-only and audited; none widens scope</td><td><code>show</code> · <code>hosts</code> · <code>upstream</code> · <code>passthrough</code> · <code>certs</code></td></tr>
@@ -114,14 +119,14 @@
 <tr><td><a href="proxy.html#history"><code>sitemap</code></a></td><td>The site map: hosts, then path segments, built from recorded flows, with counts, methods, status classes and scope refusals per node. Without --host it starts at the…</td><td></td></tr>
 <tr><td><a href="proxy.html#decoder"><code>decode</code></a></td><td>Decode bytes through a chain of steps, on this machine, without a daemon: <code>oxytalon decode base64 gzip --in body.bin</code>, <code>oxytalon decode --smart -t &#x27;JTNDYiUzRQ==&#x27;</code>.…</td><td></td></tr>
 <tr><td><a href="proxy.html#decoder"><code>encode</code></a></td><td>Encode or hash bytes through a chain of steps, on this machine, without a daemon: <code>oxytalon encode url -t &#x27;a b&amp;c&#x27;</code>. Codecs: url, url-full, base64, base64url, hex,…</td><td></td></tr>
-<tr><td><a href="access.html"><code>session</code></a></td><td>Session profiles: a cookie jar, variables (CSRF tokens), extraction and injection rules and macros (log in, fetch a fresh token), used with <code>--session-profile</code> by…</td><td><code>new</code> · <code>list</code> · <code>show</code> · <code>rm</code> · <code>rule</code> · <code>macro</code> · <code>jar</code> · <code>var</code> · <code>track</code> · <code>flows</code></td></tr>
+<tr><td><a href="access.html"><code>session</code></a></td><td>Session profiles: a cookie jar, variables (CSRF tokens), extraction and injection rules and macros (log in, fetch a fresh token), used with <code>--session-profile</code> by…</td><td><code>new</code> · <code>list</code> · <code>show</code> · <code>rm</code> · <code>rule</code> · <code>macro</code> · <code>check</code> · <code>jar</code> · <code>var</code> · <code>track</code> · <code>flows</code> · <code>credential</code> · <code>signer</code> · <code>secret</code> · <code>token</code></td></tr>
 </table>
 
 <h3>Global options</h3>
 <table>
 <tr><th>Option</th><th>Meaning</th></tr>
 <tr><td><code>-p</code>, <code>--project DIR</code></td><td>the project directory (env <code>OXYTALON_PROJECT</code>; default the current directory)</td></tr>
-<tr><td><code>--remote ssh://[user@]host[:port]/path</code></td><td>a project on another machine, over ssh (env <code>OXYTALON_REMOTE</code>); with <code>--remote-bin</code>, <code>--ssh</code>, <code>--ssh-mode</code> (<a href="agents.html#remote">chapter 35</a>)</td></tr>
+<tr><td><code>--remote ssh://[user@]host[:port]/path</code></td><td>a project on another machine, over ssh (env <code>OXYTALON_REMOTE</code>); with <code>--remote-bin</code>, <code>--ssh</code>, <code>--ssh-mode</code> (<a href="agents.html#remote">chapter 37</a>)</td></tr>
 <tr><td><code>--json</code></td><td>print the JSON envelope even on a terminal</td></tr>
 <tr><td><code>--no-start</code></td><td>do not start a daemon if none is running</td></tr>
 <tr><td><code>--oneshot</code></td><td>run the engine inside this process for one command, then exit (CI and containers); fails if a daemon holds the project</td></tr>
@@ -138,20 +143,21 @@
 </table>
 <p><strong>Without a project or daemon:</strong> <code>decode</code>, <code>encode</code>, <code>sequencer analyze FILE</code> and <code>compare files</code> work on any machine. The desktop app is <code>oxytalon-desktop [--project DIR | --remote URL] [--view NAME]</code>.</p>
 
-<h2 id="query">37. Flow query language</h2>
+<h2 id="query">39. Flow query language</h2>
 <p>One filter language for the History filter, <code>flows query</code> and <code>flows tail</code>, intercept and rule filters, <code>sitemap --filter</code> and agents' <code>flows_query</code>.</p>
 <table>
 <tr><th>Field</th><th>Meaning</th><th>Operators</th></tr>
 <tr><td><code>id</code>, <code>port</code>, <code>status</code></td><td>integers</td><td><code>:</code> <code>=</code> <code>!=</code> <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code></td></tr>
 <tr><td><code>host</code>, <code>scheme</code>, <code>content_type</code></td><td>text, case-insensitive; <code>content_type</code> is the response media type</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
 <tr><td><code>method</code>, <code>path</code>, <code>target</code>, <code>origin</code>, <code>ip</code>, <code>error</code></td><td>text; <code>path</code> is the target before <code>?</code>; <code>origin</code> is <code>user:NAME</code>, <code>agent:NAME</code> or <code>system</code></td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
-<tr><td><code>component</code></td><td>text, case-insensitive: what sent the flow (<code>proxy</code>, <code>replay</code>, <code>fuzz</code>, <code>race</code>, <code>active</code>, <code>template</code>, <code>crawl</code>, <code>discover</code>, <code>miner</code>, <code>smuggle</code>, <code>auth</code>, <code>jsminer</code>, <code>workflow</code>, <code>ext:&lt;id&gt;</code>, <code>sequencer</code>, <code>access</code>, <code>compare</code>, <code>websocket</code>, <code>macro</code>, <code>import</code>; <a href="logger.html#sources">§24.1</a>)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
+<tr><td><code>component</code></td><td>text, case-insensitive: what sent the flow (<code>proxy</code>, <code>replay</code>, <code>fuzz</code>, <code>race</code>, <code>active</code>, <code>template</code>, <code>crawl</code>, <code>discover</code>, <code>miner</code>, <code>smuggle</code>, <code>auth</code>, <code>jsminer</code>, <code>workflow</code>, <code>ext:&lt;id&gt;</code>, <code>sequencer</code>, <code>access</code>, <code>compare</code>, <code>websocket</code>, <code>macro</code>, <code>import</code>, <code>crawler</code>, <code>graphql</code>, <code>grpc</code>, <code>session-token</code>, <code>session-check</code>; <a href="logger.html#sources">§24.1</a>)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
 <tr><td><code>job</code></td><td>integer: the job that sent it</td><td><code>:</code> <code>=</code> <code>!=</code> <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code></td></tr>
 <tr><td><code>identity</code>, <code>test</code></td><td>text: the session profile or user it was sent as; the test case (<code>#7 1'</code>, a replay session, <code>login step 1</code>)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
 <tr><td><code>highlight</code></td><td>text, case-insensitive: the colour set with <code>flows mark</code> or in History (<code>red</code> … <code>gray</code>, or <code>#rrggbb</code>)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
 <tr><td><code>auto_highlight</code>, <code>extract</code></td><td>text: the Highlighter's colour; the ids of the rules that extracted something, as <code>,id,id,</code> (<code>extract~",jwt,"</code>; <a href="intel.html#highlighter">§30</a>)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
 <tr><td><code>comment</code>, <code>title</code></td><td>text: the flow's comment; the <code>&lt;title&gt;</code> of an HTML response (flows recorded from this version on)</td><td><code>:</code> <code>=</code> <code>!=</code> <code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
 <tr><td><code>req.head</code>, <code>resp.head</code>, <code>req.body</code>, <code>resp.body</code></td><td>bytes; bodies searched decoded</td><td><code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
+<tr><td><code>req.trailers</code>, <code>resp.trailers</code></td><td>text, case-insensitive: HTTP/2 trailers (<code>resp.trailers~"grpc-status: 7"</code>)</td><td><code>~</code> <code>!~</code> <code>~~</code> <code>!~~</code></td></tr>
 </table>
 <ul>
 <li><code>:</code> is equality where <code>*</code> matches anything (<code>host:*.example.test</code>); <code>=</code> is exact equality.</li>
@@ -177,17 +183,19 @@ identity:bob AND NOT component:proxy
 content_type:application/json AND NOT path~/static/
 (host:*.example.test OR ip:10.0.0.5) AND "password"</pre>
 
-<h2 id="limits">38. Limits &amp; gaps</h2>
+<h2 id="limits">40. Limits &amp; gaps</h2>
 <p>What OxyTalon does not do yet, said plainly. <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/ROADMAP.md"><code>docs/ROADMAP.md</code></a> has the order of work.</p>
 <ul>
-<li><strong>OAST over DNS:</strong> the self-hosted listener receives HTTP only; DNS callbacks need interactsh. Nuclei templates that use interactsh are skipped.</li>
+<li><strong>OAST over DNS:</strong> the self-hosted listener answers DNS for a zone delegated to it, but the daemon must receive the packets itself (no relay for a daemon behind NAT), and there is no SMTP. Nuclei templates that use interactsh are skipped.</li>
 <li><strong>HTTP/2 replay</strong> is not byte-exact: an HTTP/2 request is held as rendered header lines and sent with an HTTP/2 client, which lower-cases header names. (The request-smuggling scanner has its own raw HTTP/2 layer for malformed headers.)</li>
 <li><strong>WebSockets over HTTP/2</strong> (RFC 8441) are not captured; intercept rules, match-and-replace rules, the Highlighter and extension hooks do not see WebSocket messages.</li>
-<li><strong>Crawler:</strong> static only (links, forms, robots.txt, sitemaps); no JavaScript-driven crawl yet, and no MCP tool.</li>
+<li><strong>Browser crawler:</strong> menus that only open on hover or behind a custom widget can be missed; every action replays its path from the start (deep clicks cost requests again); popups and new windows are not followed; the project's match-and-replace, hooks and intercept do not apply to its traffic.</li>
 <li><strong>Content discovery:</strong> GET only, one request at a time; routes are read from quoted strings, not by running JavaScript (JS Miner reads them statically too).</li>
 <li><strong>Scanner:</strong> no active CSRF verification, no "retest this finding" and no verification tiers yet. Rules that need a logged-in scan session or an RSA key search are not ported (<code>docs/CHECKS.md</code> lists every rule not ported, with the reason).</li>
 <li><strong>Fuzzer:</strong> no automatic retries or back-off on 429 (discovery and Param Miner do wait out throttling).</li>
-<li><strong>Auth workbench:</strong> ES256 and EdDSA tokens are shown but not verified or signed.</li>
+<li><strong>Auth workbench and session profiles:</strong> ES256 and EdDSA tokens are shown but not verified or signed; OAuth 2 has no authorization-code + PKCE grant and no private-key JWT client authentication; macro steps are not signed by a request signer.</li>
+<li><strong>API workbench:</strong> GraphQL variables declared but not given, and GraphQL sent by GET, get no insertion point; gRPC insertion points are schema-less (field numbers, not names), and compressed frames and gRPC-Web text are skipped; Param Miner finds on documented operations do not raise an undocumented-parameter finding yet.</li>
+<li><strong>Active scanner budget:</strong> on a flaky target, retries and re-checks use up the request budget, so a scan can stop before every rule ran; raise <code>--max-requests</code> or narrow the target.</li>
 <li><strong>Transform tags:</strong> expanded in Replay, the Fuzzer and races, not in traffic typed in the browser.</li>
 <li><strong>Decoder:</strong> no MD5 or SHA-1 (and template DSL functions that need them make a template skip).</li>
 <li><strong>Managed browser:</strong> Chromium-family only (no Firefox); a few start-up background requests reach the proxy and are refused by scope. The Render tab draws a picture of the page, not a live page.</li>
@@ -196,10 +204,10 @@ content_type:application/json AND NOT path~/static/
 <li><strong>Remote daemon:</strong> one ssh login per CLI command (use ssh's <code>ControlMaster</code>).</li>
 <li><strong>Agents:</strong> attribution on the local socket is self-declared, a record rather than a security boundary. The MCP server speaks stdio only (no HTTP transport).</li>
 <li><strong>Extensions:</strong> bundles are not signed (a project must allow unsigned bundles); no charts or hex viewers in the widget vocabulary; no Python guests.</li>
-<li><strong>Not built:</strong> a CI baseline mode that fails only on new findings, and the SPA crawler.</li>
+<li><strong>Not built:</strong> a CI baseline mode that fails only on new findings.</li>
 <li><strong>Deferred:</strong> HTTP/3 and QUIC, team or multi-user engagements, PDF or Word reports, CVSS 4.0. Burp extension compatibility will not be done.</li>
 </ul>
-<p class="note">Commands and options in these docs were checked against the <code>oxytalon</code> 0.5.0 binary from the repository on 12 December 2026. The worked examples use Metasploitable&nbsp;2 at <code>192.168.56.101</code>; some screenshots were taken against a local lab origin standing in for it.</p>
+<p class="note">Commands and options in these docs were checked against the <code>oxytalon</code> 0.6.0 binary from the repository on 17 December 2026. The worked examples use Metasploitable&nbsp;2 at <code>192.168.56.101</code>; some screenshots were taken against a local lab origin standing in for it.</p>
 
 <div class="pager"><a href="agents.html">← Agents</a><a href="index.html">← Start</a></div>
 </main>

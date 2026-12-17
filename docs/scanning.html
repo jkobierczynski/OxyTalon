@@ -41,17 +41,19 @@
 <a href="smuggling.html">28. Request smuggling</a>
 <a href="intel.html">29. JS Miner</a>
 <a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<a href="api.html">31. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">31. Modules</a>
-<a href="extend.html#workflows">32. Workflows</a>
-<a href="extend.html#extensions">33. Extensions</a>
+<a href="extend.html">32. Modules</a>
+<a href="extend.html#workflows">33. Workflows</a>
+<a href="extend.html#playbooks">34. Playbooks</a>
+<a href="extend.html#extensions">35. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">34. MCP &amp; AI agents</a>
-<a href="agents.html#remote">35. Remote daemon</a>
+<a href="agents.html">36. MCP &amp; AI agents</a>
+<a href="agents.html#remote">37. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">36. CLI reference</a>
-<a href="reference.html#query">37. Query language</a>
-<a href="reference.html#limits">38. Limits &amp; gaps</a>
+<a href="reference.html">38. CLI reference</a>
+<a href="reference.html#query">39. Query language</a>
+<a href="reference.html#limits">40. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -197,13 +199,49 @@ oxytalon crawl cancel 2</pre>
 <tr><td><code>--session-profile</code></td><td></td><td>crawl logged in</td></tr>
 </table>
 <p>URLs are canonicalised and de-duplicated, so each resource is visited once. A page outside the engagement is refused, counted and listed, never fetched.</p>
-<p><strong>Desktop.</strong> The <strong>Crawler</strong> view takes seed URLs (or use <strong>Crawl from here…</strong> on a Site map node), limits, a session profile and options, with <strong>Preview</strong> and <strong>Start crawl</strong>. Pages appear as they are fetched, with status, depth and how each was found (seed, link, form, sitemap). <strong>Pause</strong>, <strong>Resume</strong> and <strong>Cancel</strong> control a running crawl; <strong>Active scan…</strong> scans every page it fetched; <strong>Show in History</strong> filters History to them; <strong>Crawl again…</strong> refills the form. There is no MCP tool for the crawler: agents work with the pages it recorded.</p>
+<p><strong>Desktop.</strong> The <strong>Crawler</strong> view takes seed URLs (or use <strong>Crawl from here…</strong> on a Site map node), limits, a session profile and options, with <strong>Preview</strong> and <strong>Start crawl</strong>. Pages appear as they are fetched, with status, depth and how each was found (seed, link, form, sitemap). <strong>Pause</strong>, <strong>Resume</strong> and <strong>Cancel</strong> control a running crawl; <strong>Active scan…</strong> scans every page it fetched; <strong>Show in History</strong> filters History to them; <strong>Crawl again…</strong> refills the form. The link crawler has no MCP tool: agents work with the pages it recorded, or run the browser crawler below.</p>
 <figure>
 <img src="screenshots/crawler.png" alt="The Crawler view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>The Crawler: seeds, limits and the pages fetched.</figcaption>
 </figure>
 
 <p><strong>Lab walkthrough.</strong> Crawl DVWA with a session profile (<a href="access.html">chapter 20</a>) so the logged-in pages under <code>/dvwa/vulnerabilities/</code> are found. Add a deny rule for <code>/dvwa/logout.php</code> to the engagement (see <a href="index.html#start">chapter 4</a>) or the crawl logs itself out. Then select the crawl's pages and start an active scan over them.</p>
+
+<h3 id="browser-crawl">Browser crawler (JavaScript applications)</h3>
+<p>The link crawler sees only what the HTML links to. Single-page applications build their screens with JavaScript, so their routes, views and API calls appear only when something is clicked. The <strong>browser crawler</strong> (module <code>crawl.browser</code>, off by default) drives a headless Chromium-family browser on the daemon's machine over the DevTools Protocol (a pipe, never a debugging port). It follows links and client-side routes, clicks buttons, menus and tabs, fills and submits GET forms, and records every request the browser makes.</p>
+<pre>oxytalon modules enable crawl.browser
+oxytalon crawl browser http://192.168.56.101/mutillidae/ --dry-run           <span class="c"># the browser found and the limits; nothing sent</span>
+oxytalon crawl browser http://192.168.56.101/dvwa/ --session-profile dvwa-admin --max-states 150 --rate 5
+oxytalon crawl browser http://192.168.56.101/mutillidae/ --form-value username=test --js-seeds
+oxytalon crawl states 14                     <span class="c"># each screen with the actions that reach it</span>
+oxytalon crawl endpoints 14 --dynamic        <span class="c"># requests only scripts made</span>
+oxytalon crawl do-not-click show             <span class="c"># also add WORD, rm WORD, set, reset</span></pre>
+<table>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>--max-states</code></td><td>300</td><td>distinct screens to reach</td></tr>
+<tr><td><code>--max-depth</code></td><td>5</td><td>actions from a seed</td></tr>
+<tr><td><code>--max-actions</code></td><td>40</td><td>actions tried per screen</td></tr>
+<tr><td><code>--max-requests</code></td><td>2000</td><td>every request the browser makes, scripts' included</td></tr>
+<tr><td><code>--rate</code></td><td>10/s</td><td>requests per second</td></tr>
+<tr><td><code>--form-value NAME=VALUE</code></td><td></td><td>values for form fields (others get values by type and name)</td></tr>
+<tr><td><code>--submit-posts</code></td><td>off</td><td>also submit POST forms</td></tr>
+<tr><td><code>--js-seeds</code></td><td>off</td><td>when out of actions, visit the endpoints JS Miner found in the crawled scripts</td></tr>
+<tr><td><code>--load-assets</code></td><td>off</td><td>load images, fonts and media (blocked otherwise, to spare the budget)</td></tr>
+<tr><td><code>--session-profile</code></td><td></td><td>crawl logged in</td></tr>
+</table>
+<ul>
+<li><strong>One action at a time.</strong> Each action replays its whole path from a blank page and waits until the network is quiet, so every request belongs to the action that caused it, and every screen can be reached again from its recorded path.</li>
+<li><strong>Screens, not URLs.</strong> A state is the route (ids collapsed) plus the shape of the page: the same screen with other text counts once, and a click that changes the page on the same URL is a new screen.</li>
+<li><strong>Scope.</strong> The browser's only way out is a private proxy listener of the job, so scope is checked on every resolved address and the budget and rate apply to every request.</li>
+<li><strong>The do-not-click list</strong> (project-wide; only a person changes it) keeps the crawler off logout, delete, remove, checkout, pay, send, publish and similar controls, matched as whole words in text, id, name and link. What it skipped is listed.</li>
+<li><strong>Staying logged in.</strong> When an answer looks logged out, or the profile's session check (<a href="access.html#session-check">§20.1</a>) says so, the crawler runs the login macro and repeats the interrupted action (at most 20 re-logins per crawl, counted against the budget).</li>
+<li><strong>Endpoints.</strong> Every request grouped by method and route with its parameters; <strong>dynamic</strong> ones were requested only by scripts, never by a link or form.</li>
+</ul>
+<p><strong>Desktop.</strong> The Crawler view's <strong>Browser (JavaScript)</strong> mode has the same form, the do-not-click list editor, and tabs for the requests (with the action that caused each), the screens with their action paths, the endpoints (dynamic ones in blue) and what was left alone. Agents use <code>browser_crawl_start</code> (approved once, <code>max_requests</code> as its cost) and <code>browser_crawl_settings</code> (read-only).</p>
+<figure>
+<img src="screenshots/desktop/crawler-browser-screens.png" alt="The browser crawler's screens" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>A browser crawl: each screen reached, with the actions that reach it.</figcaption>
+</figure>
 
 <h3 id="discover">15.1 Content discovery</h3>
 <p>The crawler finds what is linked. <strong>Content discovery</strong> finds what is not: forgotten directories and pages, backups (<code>index.php.bak</code>, <code>index.php~</code>, <code>.index.php.swp</code>), configuration files and exposed artifacts (<code>.env</code>, <code>.git/HEAD</code>, <code>web.config</code>, <code>WEB-INF/web.xml</code>, database dumps, logs), API descriptions and framework endpoints (<code>swagger.json</code>, <code>openapi.json</code>, <code>actuator/env</code>, <code>graphql</code>), routes named in JavaScript, JSON and HTML, and parameters an endpoint reads. It is the equivalent of Burp's Content discovery, and is most useful on older or poorly documented applications.</p>
