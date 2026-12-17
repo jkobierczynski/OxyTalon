@@ -3083,6 +3083,7 @@ mod tests {
             "highlight_rules_list",
             "extracts_list",
             "highlight_rule_test",
+            "finding_proof",
             "suppress_rules_list",
             "suppress_rules_test",
             "suppress_rule_suggest",

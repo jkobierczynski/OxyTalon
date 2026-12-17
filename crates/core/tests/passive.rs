@@ -286,7 +286,14 @@ async fn passive_scan_dedup_rescan_triage_and_reports() {
         ReportFormat::Json,
         ReportFormat::Sarif,
     ] {
-        let r = e.report(&me, format, &FindingFilter::default()).unwrap();
+        let r = e
+            .report(
+                &me,
+                format,
+                &FindingFilter::default(),
+                oxytalon_model::Tier::Refuted,
+            )
+            .unwrap();
         assert_eq!(
             r.findings,
             e.findings(&FindingFilter::default()).unwrap().len()
@@ -303,7 +310,14 @@ async fn passive_scan_dedup_rescan_triage_and_reports() {
         min_severity: Some(oxytalon_model::Severity::High),
         ..Default::default()
     };
-    let r = e.report(&me, ReportFormat::Json, &high).unwrap();
+    let r = e
+        .report(
+            &me,
+            ReportFormat::Json,
+            &high,
+            oxytalon_model::Tier::Refuted,
+        )
+        .unwrap();
     let v: serde_json::Value = serde_json::from_str(&r.content).unwrap();
     assert!(
         v["findings"]

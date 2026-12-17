@@ -1,124 +1,34 @@
 //! A flow as something to paste elsewhere: its URL, or a bash `curl`
-//! command that sends the same request.
+//! command that sends the same request (`oxytalon_http::curl`).
 
 use crate::client::WholeFlow;
-
-/// The authority of a URL: the host (bracketed when IPv6) and the port
-/// when it is not the scheme's default.
-fn authority(scheme: &str, host: &str, port: u32) -> String {
-    let host = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
-    let default = (scheme == "https" && port == 443) || (scheme == "http" && port == 80);
-    if default || port == 0 {
-        host
-    } else {
-        format!("{host}:{port}")
-    }
-}
+use oxytalon_http::curl;
 
 /// The URL a flow requested. An absolute-form target (a forward proxy
 /// request) is the URL itself.
 pub fn flow_url(scheme: &str, host: &str, port: u32, target: &str) -> String {
-    if target.contains("://") && !target.starts_with('/') {
-        return target.to_string();
-    }
-    let path = if target.starts_with('/') { target } else { "/" };
-    format!("{scheme}://{}{path}", authority(scheme, host, port))
+    curl::url(scheme, host, port, target)
 }
 
-/// `bytes` as one bash word: single quotes when that is exact, else
-/// `$'...'` with escapes. A NUL cannot be in a bash word; callers pipe
-/// such bytes instead (see [`printf_format`]).
-pub fn sh_quote(bytes: &[u8]) -> String {
-    if let Ok(s) = std::str::from_utf8(bytes)
-        && !s.contains('\'')
-        && !s.chars().any(char::is_control)
-    {
-        return format!("'{s}'");
-    }
-    let mut out = String::from("$'");
-    for chunk in bytes.utf8_chunks() {
-        for c in chunk.valid().chars() {
-            match c {
-                '\\' => out.push_str("\\\\"),
-                '\'' => out.push_str("\\'"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                c if c.is_control() => {
-                    let mut buf = [0u8; 4];
-                    for b in c.encode_utf8(&mut buf).bytes() {
-                        out.push_str(&format!("\\x{b:02x}"));
-                    }
-                }
-                c => out.push(c),
-            }
-        }
-        for b in chunk.invalid() {
-            out.push_str(&format!("\\x{b:02x}"));
-        }
-    }
-    out.push('\'');
-    out
-}
-
-/// A `printf` format that prints exactly `bytes`, NULs included.
-fn printf_format(bytes: &[u8]) -> String {
-    let mut out = String::from("'");
-    for &b in bytes {
-        match b {
-            b'%' => out.push_str("%%"),
-            b'\\' => out.push_str("\\\\"),
-            0x20..=0x7e if b != b'\'' => out.push(b as char),
-            _ => out.push_str(&format!("\\x{b:02x}")),
-        }
-    }
-    out.push('\'');
-    out
-}
-
-/// The headers a client should send to repeat the flow's request, as
-/// (name, value, the whole line). `Content-Length` is left to the client;
-/// `Host` is kept only when it differs from the URL's authority;
-/// `Proxy-Connection` is dropped, and `Transfer-Encoding` when the body is
-/// sent de-chunked. HTTP/2 pseudo-headers are skipped.
-fn request_headers(w: &WholeFlow) -> Vec<(&[u8], &[u8], &[u8])> {
+/// The flow's request as [`curl::Request`].
+fn request(w: &WholeFlow) -> curl::Request<'_> {
     let f = &w.flow;
-    let host = authority(&f.scheme, &f.host, f.port);
-    let head = &w.request.0;
-    let mut lines = head.split(|b| *b == b'\n');
-    // An HTTP/1 head starts with the request line; an HTTP/2 one with
-    // pseudo-headers, skipped below.
-    if !head.starts_with(b":") {
-        lines.next();
+    curl::Request {
+        scheme: &f.scheme,
+        host: &f.host,
+        port: f.port,
+        http_version: &f.http_version,
+        method: &f.method,
+        target: &f.target,
+        head: &w.request.0,
+        body: request_body(w),
+        dechunked: w.request_dechunked.is_some(),
     }
-    let mut out = Vec::new();
-    for line in lines {
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        if line.is_empty() {
-            break;
-        }
-        if line.starts_with(b":") {
-            continue;
-        }
-        let Some(colon) = line.iter().position(|b| *b == b':') else {
-            continue;
-        };
-        let (name, value) = (line[..colon].trim_ascii(), line[colon + 1..].trim_ascii());
-        let is = |n: &str| name.eq_ignore_ascii_case(n.as_bytes());
-        if is("content-length")
-            || is("proxy-connection")
-            || (is("host") && value.eq_ignore_ascii_case(host.as_bytes()))
-            || (is("transfer-encoding") && w.request_dechunked.is_some())
-        {
-            continue;
-        }
-        out.push((name, value, line));
-    }
-    out
+}
+
+/// The headers a client should send to repeat the flow's request.
+fn request_headers(w: &WholeFlow) -> Vec<(&[u8], &[u8], &[u8])> {
+    request(w).headers()
 }
 
 /// The body to send: de-chunked when chunked framing was all decoding undid.
@@ -127,42 +37,12 @@ fn request_body(w: &WholeFlow) -> &[u8] {
 }
 
 fn url_of(w: &WholeFlow) -> String {
-    let f = &w.flow;
-    flow_url(&f.scheme, &f.host, f.port, &f.target)
+    request(w).url()
 }
 
-/// A bash command that sends the flow's request again with curl: the same
-/// method, URL, HTTP version, headers (see [`request_headers`]) and body.
+/// A bash command that sends the flow's request again with curl.
 pub fn curl_command(w: &WholeFlow) -> String {
-    let f = &w.flow;
-    let body = request_body(w);
-    let mut args: Vec<String> = vec!["curl --path-as-is -i -s -k".into()];
-    match f.http_version.as_str() {
-        "HTTP/2" => args[0].push_str(" --http2"),
-        "HTTP/1.0" => args[0].push_str(" --http1.0"),
-        _ => {}
-    }
-    if f.method.eq_ignore_ascii_case("HEAD") {
-        args[0].push_str(" --head");
-    } else {
-        args.push(format!("-X {}", sh_quote(f.method.as_bytes())));
-    }
-    for (_, _, line) in request_headers(w) {
-        args.push(format!("-H {}", sh_quote(line)));
-    }
-    let piped = body.contains(&0);
-    if piped {
-        args.push("--data-binary @-".into());
-    } else if !body.is_empty() {
-        args.push(format!("--data-binary {}", sh_quote(body)));
-    }
-    args.push(sh_quote(url_of(w).as_bytes()));
-    let cmd = args.join(" \\\n    ");
-    if piped {
-        format!("printf {} | {cmd}", printf_format(body))
-    } else {
-        cmd
-    }
+    curl::command(&request(w))
 }
 
 /// A Python string literal (`'...'`) for text.
@@ -348,16 +228,6 @@ mod tests {
             flow_url("https", "a.test", 443, "a.test:443"),
             "https://a.test/"
         );
-    }
-
-    #[test]
-    fn words_are_quoted_for_bash() {
-        assert_eq!(sh_quote(b"plain text"), "'plain text'");
-        assert_eq!(sh_quote(b"it's"), r"$'it\'s'");
-        assert_eq!(sh_quote(b"a\r\nb\\c"), r"$'a\r\nb\\c'");
-        assert_eq!(sh_quote(b"\xff\x01x"), r"$'\xff\x01x'");
-        assert_eq!(sh_quote("é".as_bytes()), "'é'");
-        assert_eq!(printf_format(b"%\x00'a\\"), r"'%%\x00\x27a\\'");
     }
 
     #[test]

@@ -1352,7 +1352,7 @@ async fn run_step(
             {
                 filter.host = Some(pat);
             }
-            let report = engine.report(actor, fmt, &filter)?;
+            let report = engine.report(actor, fmt, &filter, oxytalon_model::Tier::Likely)?;
             Ok(StepRun::Report(format!(
                 "{} finding(s), {} bytes of {}",
                 report.findings,

@@ -205,6 +205,111 @@ impl Proof {
         }
     }
 
+    /// What the response must show, in one sentence for a person
+    /// reproducing the finding by hand.
+    pub fn look_for(&self) -> String {
+        let at = self.point_phrase();
+        match &self.kind {
+            ProofKind::Reflection { template, marker } => format!(
+                "Send `{template}`{at} with `{{canary}}` replaced by a random word: the response \
+                 body contains `{marker}` with that word, unescaped."
+            ),
+            ProofKind::Error { signatures } => {
+                let sigs: Vec<String> = signatures.iter().map(|s| format!("/{s}/")).collect();
+                format!(
+                    "Send {}{at}: the response shows an error matching {}.",
+                    self.payload_phrase(),
+                    sigs.join(" or ")
+                )
+            }
+            ProofKind::Boolean {
+                true_template,
+                false_template,
+            } => format!(
+                "Send `{true_template}`{at} with `{{a}}` and `{{b}}` the same number: the response is \
+                 the same as the original request's. Send `{false_template}` with two different \
+                 numbers: it differs."
+            ),
+            ProofKind::Timing { template } => format!(
+                "Send `{template}`{at} with `{{delay}}` set to 3, then 6: the response comes that \
+                 many seconds later."
+            ),
+            ProofKind::Oob { template } => format!(
+                "Send `{template}`{at} with `{{oob}}` replaced by a host you watch (an OAST \
+                 payload): the target calls it back."
+            ),
+            ProofKind::Content { signature } => format!(
+                "Request {}: the response matches /{signature}/.",
+                self.target
+                    .as_deref()
+                    .map(|t| format!("`{t}`"))
+                    .unwrap_or_else(|| "the URL".into())
+            ),
+            ProofKind::Generic => match &self.evidence {
+                Some(e) => format!(
+                    "Send {}{at}: the response shows {}.",
+                    self.payload_phrase(),
+                    if self.evidence_regex {
+                        format!("a match for /{e}/")
+                    } else {
+                        format!("`{e}`")
+                    }
+                ),
+                None => format!(
+                    "Send {}{at} and compare the response.",
+                    self.payload_phrase()
+                ),
+            },
+        }
+    }
+
+    /// The request that must not show it, when the kind has one.
+    pub fn control(&self) -> Option<String> {
+        let original = match &self.original {
+            Some(o) => format!("the original value `{o}`"),
+            None => "the original value".to_string(),
+        };
+        match &self.kind {
+            ProofKind::Reflection { .. } => {
+                Some("Escaped output (`&lt;` for `<`) does not count.".into())
+            }
+            ProofKind::Error { .. } => Some(format!(
+                "With {original}, or a harmless value of the same length, no such error appears."
+            )),
+            ProofKind::Boolean { .. } => Some(
+                "Repeat with other numbers: true stays the same and false differs every time."
+                    .into(),
+            ),
+            ProofKind::Timing { .. } => Some(format!("With {original} the response is fast.")),
+            ProofKind::Oob { .. } => None,
+            ProofKind::Content { .. } => Some(
+                "A made-up name with the same extension next to it does not match, and does not \
+                 look like this page."
+                    .into(),
+            ),
+            ProofKind::Generic => self
+                .evidence
+                .as_ref()
+                .map(|_| format!("With {original} it does not.")),
+        }
+    }
+
+    /// ` at query:id` when the proof names a point.
+    fn point_phrase(&self) -> String {
+        self.point
+            .as_deref()
+            .map(|p| format!(" at `{p}`"))
+            .unwrap_or_default()
+    }
+
+    /// `` the payload `x` `` or `the request`.
+    fn payload_phrase(&self) -> String {
+        match &self.payload {
+            Some(p) => format!("the payload `{p}`"),
+            None => "the request".to_string(),
+        }
+    }
+
     /// Checks templates, patterns and limits. Every verifier needs a proof
     /// that passes.
     pub fn check(&self) -> Result<(), String> {

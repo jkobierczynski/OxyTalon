@@ -3029,6 +3029,17 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn get_finding_proof(
+        &self,
+        req: Request<pb::FindingsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::reproduce::FindingProofReq =
+            from_json(&req.into_inner().json, "finding proof request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.finding_proof_json(&r)).await?,
+        ))
+    }
+
     async fn api_flow(
         &self,
         req: Request<pb::ApiJsonRequest>,
@@ -3625,7 +3636,11 @@ impl OxyTalon for Service {
         let r = req.into_inner();
         let format = oxytalon_core::ReportFormat::parse(&r.format).map_err(to_status)?;
         let filter = convert::finding_filter_from_pb(r.filter, 0, 0).map_err(to_status)?;
-        let report = blocking(&self.engine, move |e| e.report(&actor, format, &filter)).await?;
+        let min_tier = convert::min_tier_from_pb(&r.min_tier).map_err(to_status)?;
+        let report = blocking(&self.engine, move |e| {
+            e.report(&actor, format, &filter, min_tier)
+        })
+        .await?;
         Ok(Response::new(convert::report_to_pb(report)))
     }
 }

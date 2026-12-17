@@ -326,6 +326,29 @@ pub fn redact_header_line(line: &str) -> String {
     format!("{}: {redacted}", name.trim())
 }
 
+/// A request head (HTTP/1 request line and headers, or a rendered HTTP/2
+/// head) with credentials redacted line by line ([`redact_header_line`];
+/// the request line and pseudo-headers through [`redact_secrets`]).
+pub fn redact_request_head(head: &str) -> String {
+    let mut out = String::with_capacity(head.len());
+    for (i, line) in head.split_inclusive('\n').enumerate() {
+        let (text, end) = match line.strip_suffix("\r\n") {
+            Some(t) => (t, "\r\n"),
+            None => match line.strip_suffix('\n') {
+                Some(t) => (t, "\n"),
+                None => (line, ""),
+            },
+        };
+        if text.is_empty() || (i == 0 && !text.starts_with(':')) || text.starts_with(':') {
+            out.push_str(&redact_secrets(text));
+        } else {
+            out.push_str(&redact_header_line(text));
+        }
+        out.push_str(end);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -448,5 +471,26 @@ mod tests {
             "Authorization: Basic dX...[redacted, 20 chars]"
         );
         assert_eq!(redact_header_line("Server: nginx/1.2"), "Server: nginx/1.2");
+    }
+
+    #[test]
+    fn request_heads_lose_their_credentials() {
+        let h = redact_request_head(
+            "GET /a?id=1 HTTP/1.1\r\nHost: a.test\r\nCookie: sid=abcdef123456\r\n\
+             Authorization: Bearer verysecrettoken\r\n\r\n",
+        );
+        assert!(
+            h.starts_with("GET /a?id=1 HTTP/1.1\r\nHost: a.test\r\n"),
+            "{h}"
+        );
+        assert!(
+            h.contains("Cookie: sid=") && !h.contains("abcdef123456"),
+            "{h}"
+        );
+        assert!(
+            h.contains("Authorization: Bearer ") && !h.contains("verysecrettoken"),
+            "{h}"
+        );
+        assert!(h.ends_with("\r\n\r\n"), "{h:?}");
     }
 }

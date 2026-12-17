@@ -4,11 +4,12 @@
 //! go through serde_json. Evidence excerpts are redacted again here, so a
 //! report never holds a secret in full even if a stored excerpt did.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use oxytalon_model::{FindingStatus, Severity, Tier};
 use oxytalon_store::Finding;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::redact::redact_secrets;
@@ -78,11 +79,87 @@ pub struct ReportInput {
     /// Human-readable filters applied (empty: all findings).
     pub filters: Vec<String>,
     pub audit: AuditCheck,
-    /// Most severe first.
+    /// The lowest tier in the report's body: findings below it are listed
+    /// in the appendix.
+    pub min_tier: Tier,
+    /// Most severe first. At `min_tier` or above.
     pub findings: Vec<Finding>,
+    /// Findings below `min_tier` (tentative, refuted), most severe first:
+    /// listed for completeness, without details.
+    pub appendix: Vec<Finding>,
+    /// How to reproduce each finding of the body, by finding id.
+    pub reproduce: BTreeMap<i64, Reproduction>,
     /// Coverage of the stored API models (API workbench), when any.
     pub api_coverage: Vec<ApiCoverageSummary>,
 }
+
+/// How to reproduce a finding by hand: the request, what to look for, the
+/// control, and the last verification (`oxytalon findings proof`, the
+/// reports' "How to reproduce").
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Reproduction {
+    pub finding_id: i64,
+    /// The proof's kind (`reflection`, `error`, `boolean`, `timing`, `oob`,
+    /// `content`, `generic`), or `evidence` for a finding without one.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<String>,
+    /// The request that showed it (the evidence flow's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<ReproRequest>,
+    /// What the response must show.
+    pub look_for: String,
+    /// What must not show it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<String>,
+    /// The newest verification or retest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verification: Option<ReproVerification>,
+    /// The stored proof, as the verifier reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<serde_json::Value>,
+}
+
+/// A request to send again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReproRequest {
+    pub flow_id: i64,
+    pub method: String,
+    pub url: String,
+    pub http_version: String,
+    /// The request as text (lossy for binary), cut at [`MAX_REPRO_REQUEST`].
+    pub raw: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// A bash curl command (none for requests over [`MAX_CURL_REQUEST`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curl: Option<String>,
+    /// Credentials (cookies, Authorization, recognised secrets) were
+    /// redacted: send it with your own session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redacted: bool,
+}
+
+/// One verification of a finding, as a reproduction shows it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReproVerification {
+    pub ts_ms: i64,
+    /// `scan`, `retest`, `manual`, `suppress`.
+    pub trigger: String,
+    pub verifier: String,
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flows: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Most bytes of a request a reproduction shows.
+pub const MAX_REPRO_REQUEST: usize = 8 * 1024;
+/// Largest request a reproduction gives a curl command for.
+pub const MAX_CURL_REQUEST: usize = 64 * 1024;
 
 /// What traffic tested of one stored API model.
 #[derive(Debug, Clone, Serialize)]
@@ -286,10 +363,11 @@ fn markdown(r: &ReportInput) -> String {
     );
     let _ = writeln!(
         o,
-        "| Findings | {} ({}) |\n",
+        "| Findings | {} ({}) |",
         r.findings.len(),
         summary_line(r)
     );
+    let _ = writeln!(o, "| Reporting tier | {} |\n", escape_md(&tier_line(r)));
     let _ = writeln!(o, "## Scope\n");
     if r.scope.is_empty() {
         let _ = writeln!(o, "No scope recorded.\n");
@@ -299,14 +377,15 @@ fn markdown(r: &ReportInput) -> String {
     }
     let _ = writeln!(
         o,
-        "\n## Summary\n\n| # | Severity | Status | Finding | URL | Seen |\n| --- | --- | --- | --- | --- | --- |"
+        "\n## Summary\n\n| # | Severity | Verified | Status | Finding | URL | Seen |\n| --- | --- | --- | --- | --- | --- | --- |"
     );
     for f in &r.findings {
         let _ = writeln!(
             o,
-            "| {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} |",
             f.id,
             f.severity.as_str(),
+            f.tier.as_str(),
             status_label(f.status),
             escape_md(&f.title),
             escape_md(&f.url),
@@ -384,6 +463,9 @@ fn markdown(r: &ReportInput) -> String {
             f.evidence.location.as_str(),
             md_code(&excerpt(f))
         );
+        if let Some(rep) = r.reproduce.get(&f.id) {
+            repro_md(&mut o, rep);
+        }
         let _ = writeln!(o, "**Remediation:** {}\n", escape_md(&f.remediation));
         if !f.taxonomy.references.is_empty() {
             let _ = writeln!(o, "**References:**\n");
@@ -393,7 +475,127 @@ fn markdown(r: &ReportInput) -> String {
             let _ = writeln!(o);
         }
     }
+    if !r.appendix.is_empty() {
+        let _ = writeln!(
+            o,
+            "## Appendix: below the reporting tier\n\n{}\n\n| # | Severity | Verified | Status | Finding | URL |\n| --- | --- | --- | --- | --- | --- |",
+            escape_md(APPENDIX_NOTE)
+        );
+        for f in &r.appendix {
+            let _ = writeln!(
+                o,
+                "| {} | {} | {} | {} | {} | {} |",
+                f.id,
+                f.severity.as_str(),
+                escape_md(&tier_label(f)),
+                status_label(f.status),
+                escape_md(&f.title),
+                escape_md(&f.url)
+            );
+        }
+    }
     o
+}
+
+const APPENDIX_NOTE: &str = "Findings the scanner could not reproduce (tentative) or that verification \
+     refuted. Listed for completeness; they are not reported as vulnerabilities.";
+
+/// `likely and above (3 more in the appendix)`.
+fn tier_line(r: &ReportInput) -> String {
+    let mut s = if r.min_tier == Tier::Refuted {
+        "every tier".to_string()
+    } else {
+        format!("{} and above", r.min_tier.as_str())
+    };
+    if !r.appendix.is_empty() {
+        s.push_str(&format!(" ({} more in the appendix)", r.appendix.len()));
+    }
+    s
+}
+
+/// `confirmed by error, 2026-12-17 10:00:00 UTC (scan), flows 4, 5`.
+fn verification_line(v: &ReproVerification) -> String {
+    let mut s = format!(
+        "{} by {}, {} ({})",
+        v.outcome,
+        v.verifier,
+        utc(v.ts_ms),
+        v.trigger
+    );
+    if !v.flows.is_empty() {
+        let f: Vec<String> = v.flows.iter().map(i64::to_string).collect();
+        s.push_str(&format!(", flows {}", f.join(", ")));
+    }
+    if let Some(n) = &v.note {
+        s.push_str(&format!(": {n}"));
+    }
+    s
+}
+
+fn request_line(q: &ReproRequest) -> String {
+    let mut s = format!("flow {}, {} {}", q.flow_id, q.method, q.url);
+    if q.redacted {
+        s.push_str("; credentials redacted, send it with your own session");
+    }
+    if q.truncated {
+        s.push_str(&format!("; cut at {} KiB", MAX_REPRO_REQUEST / 1024));
+    }
+    s
+}
+
+fn repro_md(o: &mut String, rep: &Reproduction) {
+    let _ = writeln!(o, "**How to reproduce:**\n");
+    let mut n = 1;
+    if let Some(q) = &rep.request {
+        let _ = writeln!(
+            o,
+            "{n}. Send this request ({}):\n\n{}\n",
+            escape_md(&request_line(q)),
+            md_code(&redact_secrets(&q.raw))
+        );
+        if let Some(c) = &q.curl {
+            let _ = writeln!(o, "   With curl:\n\n{}\n", md_code(c));
+        }
+        n += 1;
+    }
+    let _ = writeln!(o, "{n}. {}", escape_md(&rep.look_for));
+    n += 1;
+    if let Some(c) = &rep.control {
+        let _ = writeln!(o, "{n}. Control: {}", escape_md(c));
+    }
+    if let Some(v) = &rep.last_verification {
+        let _ = writeln!(
+            o,
+            "\nLast verification: {}",
+            escape_md(&verification_line(v))
+        );
+    }
+    let _ = writeln!(o);
+}
+
+fn repro_html(o: &mut String, rep: &Reproduction) {
+    let e = escape_html;
+    let _ = writeln!(o, "<p><strong>How to reproduce:</strong></p>\n<ol>");
+    if let Some(q) = &rep.request {
+        let _ = writeln!(
+            o,
+            "<li>Send this request ({}):<pre>{}</pre>",
+            e(&request_line(q)),
+            e(&redact_secrets(&q.raw))
+        );
+        if let Some(c) = &q.curl {
+            let _ = writeln!(o, "With curl:<pre>{}</pre>", e(c));
+        }
+        let _ = writeln!(o, "</li>");
+    }
+    let _ = writeln!(o, "<li>{}</li>", e(&rep.look_for));
+    if let Some(c) = &rep.control {
+        let _ = writeln!(o, "<li>Control: {}</li>", e(c));
+    }
+    let _ = writeln!(o, "</ol>");
+    if let Some(v) = &rep.last_verification {
+        let _ = writeln!(o, "<p>Last verification: {}</p>", e(&verification_line(v)));
+    }
 }
 
 /// `template git-config (tags: config, exposure)` for template findings,
@@ -458,7 +660,7 @@ pre{background:#f6f8fa;border:1px solid #d0d7de;padding:.6em;white-space:pre-wra
 .sev{display:inline-block;padding:0 .5em;border-radius:.6em;color:#fff;font-weight:600;font-size:.85em}\
 .critical{background:#7d1a1a}.high{background:#c62828}.medium{background:#d9730d}.low{background:#2f6fb5}.info{background:#6b7280}\
 .finding{border:1px solid #d0d7de;border-radius:6px;padding:.2em 1em 1em;margin:1em 0}.bad{color:#c62828;font-weight:600}.ok{color:#1a7f37;font-weight:600}\
-dl{display:grid;grid-template-columns:max-content auto;gap:.2em 1em}dt{font-weight:600}dd{margin:0}";
+.below{color:#6b7280}dl{display:grid;grid-template-columns:max-content auto;gap:.2em 1em}dt{font-weight:600}dd{margin:0}";
 
 fn html(r: &ReportInput) -> String {
     let e = escape_html;
@@ -510,6 +712,7 @@ fn html(r: &ReportInput) -> String {
         "Findings",
         &e(&format!("{} ({})", r.findings.len(), summary_line(r))),
     );
+    row(&mut o, "Reporting tier", &e(&tier_line(r)));
     let _ = writeln!(o, "</table>\n<h2>Scope</h2>");
     if r.scope.is_empty() {
         let _ = writeln!(o, "<p>No scope recorded.</p>");
@@ -522,12 +725,13 @@ fn html(r: &ReportInput) -> String {
     }
     let _ = writeln!(
         o,
-        "<h2>Summary</h2>\n<table>\n<tr><th>#</th><th>Severity</th><th>Status</th><th>Finding</th><th>URL</th><th>Seen</th></tr>"
+        "<h2>Summary</h2>\n<table>\n<tr><th>#</th><th>Severity</th><th>Verified</th><th>Status</th><th>Finding</th><th>URL</th><th>Seen</th></tr>"
     );
     for f in &r.findings {
         let _ = writeln!(
             o,
-            "<tr><td><a href=\"#f{id}\">{id}</a></td><td><span class=\"sev {s}\">{s}</span></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td><a href=\"#f{id}\">{id}</a></td><td><span class=\"sev {s}\">{s}</span></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            e(f.tier.as_str()),
             e(status_label(f.status)),
             e(&f.title),
             e(&f.url),
@@ -615,6 +819,9 @@ fn html(r: &ReportInput) -> String {
             e(f.evidence.location.as_str()),
             e(&excerpt(f))
         );
+        if let Some(rep) = r.reproduce.get(&f.id) {
+            repro_html(&mut o, rep);
+        }
         let _ = writeln!(
             o,
             "<p><strong>Remediation:</strong> {}</p>",
@@ -630,6 +837,26 @@ fn html(r: &ReportInput) -> String {
         }
         let _ = writeln!(o, "</div>");
     }
+    if !r.appendix.is_empty() {
+        let _ = writeln!(
+            o,
+            "<h2>Appendix: below the reporting tier</h2>\n<p>{}</p>\n<table>\n<tr><th>#</th><th>Severity</th><th>Verified</th><th>Status</th><th>Finding</th><th>URL</th></tr>",
+            e(APPENDIX_NOTE)
+        );
+        for f in &r.appendix {
+            let _ = writeln!(
+                o,
+                "<tr class=\"below\"><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                f.id,
+                e(f.severity.as_str()),
+                e(&tier_label(f)),
+                e(status_label(f.status)),
+                e(&f.title),
+                e(&f.url)
+            );
+        }
+        let _ = writeln!(o, "</table>");
+    }
     let _ = writeln!(o, "</body>\n</html>");
     o
 }
@@ -642,10 +869,17 @@ fn tier_label(f: &Finding) -> String {
     }
 }
 
-fn finding_json(f: &Finding) -> serde_json::Value {
+fn finding_json(f: &Finding, rep: Option<&Reproduction>) -> serde_json::Value {
     let mut v = serde_json::to_value(f).unwrap_or_default();
     if let Some(ev) = v.get_mut("evidence").and_then(|e| e.get_mut("excerpt")) {
         *ev = json!(excerpt(f));
+    }
+    if let Some(rep) = rep {
+        let mut rep = rep.clone();
+        if let Some(q) = rep.request.as_mut() {
+            q.raw = redact_secrets(&q.raw).into_owned();
+        }
+        v["reproduce"] = json!(rep);
     }
     v
 }
@@ -666,9 +900,11 @@ fn json_report(r: &ReportInput) -> serde_json::Value {
             "filters": r.filters,
             "audit": r.audit,
             "counts": Severity::ALL.iter().map(|s| (s.as_str().to_string(), json!(c[s.rank() as usize]))).collect::<serde_json::Map<_, _>>(),
-            "tiers": Tier::ALL.iter().map(|t| (t.as_str().to_string(), json!(r.findings.iter().filter(|f| f.tier == *t).count()))).collect::<serde_json::Map<_, _>>(),
+            "tiers": Tier::ALL.iter().map(|t| (t.as_str().to_string(), json!(r.findings.iter().chain(&r.appendix).filter(|f| f.tier == *t).count()))).collect::<serde_json::Map<_, _>>(),
+            "min_tier": r.min_tier.as_str(),
         },
-        "findings": r.findings.iter().map(finding_json).collect::<Vec<_>>(),
+        "findings": r.findings.iter().map(|f| finding_json(f, r.reproduce.get(&f.id))).collect::<Vec<_>>(),
+        "appendix": r.appendix.iter().map(|f| finding_json(f, None)).collect::<Vec<_>>(),
         "api_coverage": r.api_coverage,
     })
 }
@@ -678,6 +914,19 @@ fn sarif_level(s: Severity) -> &'static str {
         Severity::Critical | Severity::High => "error",
         Severity::Medium => "warning",
         Severity::Low | Severity::Info => "note",
+    }
+}
+
+/// A result's level: the severity's, at most `note` for a tentative
+/// finding and `none` for a refuted one (when the report includes them).
+fn sarif_result_level(f: &Finding) -> &'static str {
+    match f.tier {
+        Tier::Refuted => "none",
+        Tier::Tentative => match sarif_level(f.severity) {
+            "error" | "warning" => "note",
+            l => l,
+        },
+        Tier::Likely | Tier::Confirmed => sarif_level(f.severity),
     }
 }
 
@@ -731,7 +980,7 @@ fn sarif(r: &ReportInput) -> serde_json::Value {
             let mut result = json!({
                 "ruleId": f.check_id,
                 "ruleIndex": rule_index(&f.check_id),
-                "level": sarif_level(f.severity),
+                "level": sarif_result_level(f),
                 "kind": if f.status == FindingStatus::Fixed { "pass" } else { "fail" },
                 "message": { "text": format!("{} at {}", f.title, f.url) },
                 "locations": [{
@@ -809,6 +1058,8 @@ fn sarif(r: &ReportInput) -> serde_json::Value {
                 "filters": r.filters,
                 "audit": r.audit,
                 "generatedBy": r.generated_by,
+                "minTier": r.min_tier.as_str(),
+                "belowMinTier": r.appendix.len(),
             },
         }],
     })
@@ -893,6 +1144,42 @@ mod tests {
                 finding(1, Severity::Low, "hsts"),
                 finding(3, Severity::Info, "hsts"),
             ],
+            min_tier: Tier::Likely,
+            appendix: vec![Finding {
+                tier: Tier::Tentative,
+                ..finding(4, Severity::High, "active/sqli")
+            }],
+            reproduce: BTreeMap::from([(
+                2,
+                Reproduction {
+                    finding_id: 2,
+                    kind: "error".into(),
+                    point: Some("query:id".into()),
+                    payload: Some("1'".into()),
+                    request: Some(ReproRequest {
+                        flow_id: 9,
+                        method: "GET".into(),
+                        url: format!("https://a.test/?q={XSS}"),
+                        http_version: "HTTP/1.1".into(),
+                        raw: "GET /?id=1' HTTP/1.1\r\nHost: a.test\r\nX-K: AKIAIOSFODNN7EXAMPLE\r\n\r\n"
+                            .into(),
+                        truncated: false,
+                        curl: Some("curl -X 'GET' 'https://a.test/?id=1'\\''".into()),
+                        redacted: true,
+                    }),
+                    look_for: format!("the body shows {XSS}"),
+                    control: Some("with the original value it does not".into()),
+                    last_verification: Some(ReproVerification {
+                        ts_ms: 1_700_000_000_000,
+                        trigger: "scan".into(),
+                        verifier: "error".into(),
+                        outcome: "confirmed".into(),
+                        flows: vec![10, 11],
+                        note: None,
+                    }),
+                    proof: None,
+                },
+            )]),
             api_coverage: vec![ApiCoverageSummary {
                 api_id: 4,
                 title: format!("Pets {XSS}"),
@@ -922,7 +1209,7 @@ mod tests {
         const TAGS: &[&str] = &[
             "!doctype", "html", "head", "meta", "title", "style", "body", "h1", "h2", "h3",
             "table", "tr", "th", "td", "ul", "li", "a", "span", "div", "dl", "dt", "dd", "p",
-            "pre", "strong",
+            "pre", "strong", "ol",
         ];
         for tag in h.split('<').skip(1) {
             let tag = &tag[..tag.find('>').expect("every < is a closed tag")];
@@ -1010,6 +1297,42 @@ mod tests {
             ..i
         };
         assert!(!render(&none, Format::Markdown).contains("API coverage"));
+    }
+
+    #[test]
+    fn reproduction_and_appendix_are_reported() {
+        let i = input();
+        for f in [Format::Markdown, Format::Html] {
+            let out = render(&i, f);
+            assert!(out.contains("How to reproduce"), "{f:?}");
+            assert!(out.contains("Appendix: below the reporting tier"), "{f:?}");
+            assert!(out.contains("likely and above"), "{f:?}");
+            assert!(out.contains("1 more in the appendix"), "{f:?}");
+            assert!(out.contains("flows 10, 11"), "{f:?}");
+            assert!(out.contains("credentials redacted"), "{f:?}");
+            assert!(!out.contains("AKIAIOSFODNN7EXAMPLE"), "{f:?}");
+        }
+        let html = render(&i, Format::Html);
+        assert!(!html.contains("<script>"), "{html}");
+        let v: serde_json::Value = serde_json::from_str(&render(&i, Format::Json)).unwrap();
+        assert_eq!(v["report"]["min_tier"], "likely");
+        assert_eq!(v["appendix"][0]["id"], 4);
+        assert_eq!(v["report"]["tiers"]["tentative"], 1);
+        assert_eq!(v["findings"][0]["reproduce"]["kind"], "error");
+        assert!(v["findings"][1].get("reproduce").is_none());
+        let sarif: serde_json::Value = serde_json::from_str(&render(&i, Format::Sarif)).unwrap();
+        let run = &sarif["runs"][0];
+        assert_eq!(run["results"].as_array().unwrap().len(), 3);
+        assert_eq!(run["properties"]["belowMinTier"], 1);
+        // Tentative and refuted findings, when a report includes them,
+        // are capped at note and none.
+        let mut t = finding(5, Severity::High, "x");
+        t.tier = Tier::Tentative;
+        assert_eq!(sarif_result_level(&t), "note");
+        t.tier = Tier::Refuted;
+        assert_eq!(sarif_result_level(&t), "none");
+        t.tier = Tier::Confirmed;
+        assert_eq!(sarif_result_level(&t), "error");
     }
 
     #[test]

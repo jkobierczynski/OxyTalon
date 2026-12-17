@@ -23,6 +23,7 @@
 
 pub mod body;
 pub mod capture;
+pub mod curl;
 pub mod decode;
 pub mod failure;
 pub mod framing;

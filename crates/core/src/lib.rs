@@ -62,6 +62,7 @@ pub mod playbook;
 pub mod presets;
 pub mod proxy;
 pub mod replay;
+pub mod reproduce;
 mod resign;
 pub mod response_mods;
 pub mod retest;
