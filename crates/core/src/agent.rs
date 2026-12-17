@@ -1764,6 +1764,7 @@ impl Engine {
                         "profiles": spec.profiles,
                         "methods": spec.methods,
                         "similarity": spec.similarity,
+                        "expect_denied": spec.expect_denied,
                     }),
                 )
             }
@@ -1850,6 +1851,7 @@ impl Engine {
                         "profiles": spec.profiles,
                         "baseline_profile": spec.baseline_profile,
                         "similarity": spec.similarity,
+                        "expect_denied": spec.expect_denied,
                     }),
                 )
             }

@@ -11,8 +11,13 @@
 //! equivalent response, access control is not enforced for that request, which
 //! is reported.
 //!
-//! The verdict is a heuristic (statuses and body similarity), so findings are
-//! Medium confidence and carry the numbers for a person to confirm. This module
+//! The verdict is a heuristic (statuses and body similarity): it cannot tell a
+//! page the test identity must not see from one every identity may see (a
+//! shared page, or users of the same role). So a match is only High when the
+//! person says the test identities should be denied ([`AccessSpec::expect_denied`],
+//! [`VerticalSpec::expect_denied`]); without that expectation it is Low, low
+//! confidence, for a person to confirm. This is the rule the API authorization
+//! matrix applies without a saved policy. Findings carry the numbers. This module
 //! holds the pure comparison; the job that selects flows, replays and records
 //! lives in [`crate::jobs`].
 
@@ -172,6 +177,10 @@ pub struct AccessSpec {
     pub baseline_profile: Option<String>,
     /// Body similarity at or above which two 2xx replies are the same resource.
     pub similarity: f64,
+    /// The person states the test identities should be denied these
+    /// resources (a role model). A same-resource match is then High; without
+    /// it, Low (equal identities may legitimately see the same page).
+    pub expect_denied: bool,
 }
 
 /// One flow replayed under one test profile, and how it compared.
@@ -257,6 +266,10 @@ pub struct VerticalSpec {
     /// the common verbs: GET, POST, PUT, PATCH, DELETE.
     pub methods: Vec<String>,
     pub similarity: f64,
+    /// The person states the identities are of lower privilege and should be
+    /// denied the request. A same-resource match is then High; without it,
+    /// Low (identities of equal privilege see the same page).
+    pub expect_denied: bool,
 }
 
 /// One vertical variant replayed under one identity, and how it compared.
@@ -400,7 +413,13 @@ impl crate::Engine {
                 if let AccessVerdict::SameResource { similarity } = verdict
                     && let Some(fid) = test_flow_id
                 {
-                    let issue = access_issue(profile, &path, baseline_status, similarity);
+                    let issue = access_issue(
+                        profile,
+                        &path,
+                        baseline_status,
+                        similarity,
+                        spec.expect_denied,
+                    );
                     let recorded = self.store().record_access_issues(
                         &oxytalon_store::FindingFlow {
                             id: fid,
@@ -707,7 +726,14 @@ impl crate::Engine {
                 if let AccessVerdict::SameResource { similarity } = verdict
                     && let Some(fid) = test_flow_id
                 {
-                    let issue = vertical_issue(profile, &path, &method, base.status, similarity);
+                    let issue = vertical_issue(
+                        profile,
+                        &path,
+                        &method,
+                        base.status,
+                        similarity,
+                        spec.expect_denied,
+                    );
                     let recorded = self.store().record_access_issues(
                         &oxytalon_store::FindingFlow {
                             id: fid,
@@ -808,8 +834,11 @@ fn vertical_issue(
     method: &str,
     status: u16,
     similarity: f64,
+    expect_denied: bool,
 ) -> oxytalon_model::Issue {
-    use oxytalon_model::{Confidence, Dedup, Evidence, Issue, Location, Severity, Taxonomy};
+    use oxytalon_model::{Dedup, Evidence, Issue, Location, Taxonomy};
+    let (severity, confidence, title, basis) =
+        grading(expect_denied, "Vertical privilege escalation");
     let how = if method == "route" {
         "with its original method".to_string()
     } else {
@@ -817,15 +846,15 @@ fn vertical_issue(
     };
     Issue {
         check_id: VERTICAL_CHECK_ID.to_string(),
-        title: "Vertical privilege escalation".to_string(),
-        severity: Severity::High,
-        confidence: Confidence::Medium,
+        title,
+        severity,
+        confidence,
         dedup: Dedup::Path,
         param: Some(profile.to_string()),
         description: format!(
             "Replaying this request as the lower identity \"{profile}\" {how} returned \
              HTTP {status} with a response {:.0}% similar to the original. The server serves a \
-             higher-privilege request to an identity that should not have it.",
+             higher-privilege request to an identity that should not have it.{basis}",
             similarity * 100.0
         ),
         remediation: "Enforce role checks server-side on this route and method, not only on \
@@ -853,21 +882,62 @@ fn vertical_issue(
     }
 }
 
+/// Severity, confidence, title and a sentence on the basis of a same-resource
+/// match. High only when the person said the identity should be denied;
+/// otherwise Low and low confidence, since identities of the same role (or a
+/// shared page) are served the same resource by design.
+fn grading(
+    expect_denied: bool,
+    title: &str,
+) -> (
+    oxytalon_model::Severity,
+    oxytalon_model::Confidence,
+    String,
+    &'static str,
+) {
+    use oxytalon_model::{Confidence, Severity};
+    if expect_denied {
+        (
+            Severity::High,
+            Confidence::Medium,
+            title.to_string(),
+            " The scan was told this identity should be denied the request.",
+        )
+    } else {
+        (
+            Severity::Low,
+            Confidence::Low,
+            format!("{title} (unconfirmed)"),
+            " The scan was not told that this identity should be denied, so this may be a \
+             page every identity may see, or identities of equal privilege: confirm that it \
+             should be denied, then run the scan again with the expectation set (CLI \
+             --expect-denied) to rate it High.",
+        )
+    }
+}
+
 /// Build the finding for a resource served to a test identity it should not be.
-fn access_issue(profile: &str, path: &str, status: u16, similarity: f64) -> oxytalon_model::Issue {
-    use oxytalon_model::{Confidence, Dedup, Evidence, Issue, Location, Severity, Taxonomy};
+fn access_issue(
+    profile: &str,
+    path: &str,
+    status: u16,
+    similarity: f64,
+    expect_denied: bool,
+) -> oxytalon_model::Issue {
+    use oxytalon_model::{Dedup, Evidence, Issue, Location, Taxonomy};
+    let (severity, confidence, title, basis) = grading(expect_denied, "Broken access control");
     Issue {
         check_id: CHECK_ID.to_string(),
-        title: "Broken access control".to_string(),
-        severity: Severity::High,
-        confidence: Confidence::Medium,
+        title,
+        severity,
+        confidence,
         dedup: Dedup::Path,
         param: Some(profile.to_string()),
         description: format!(
             "Replaying this request as the test identity \"{profile}\" returned \
              HTTP {status} with a response {:.0}% similar to the baseline identity's. \
              The resource appears to be served regardless of who asks, so access \
-             control is not enforced for this request.",
+             control is not enforced for this request.{basis}",
             similarity * 100.0
         ),
         remediation: "Enforce an authorization check on this request server-side, \

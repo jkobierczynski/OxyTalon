@@ -38,6 +38,12 @@ pub(crate) struct RunArgs {
     /// resource. Default 0.90.
     #[arg(long)]
     similarity: Option<f64>,
+    /// The test identities should be denied these requests (they are of lower
+    /// privilege, or anonymous): a same-resource match is then High. Without
+    /// it, matches are Low, low confidence, since identities of equal
+    /// privilege may see the same page.
+    #[arg(long = "expect-denied")]
+    expect_denied: bool,
 }
 
 pub(crate) async fn access(cmd: AccessCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
@@ -77,6 +83,7 @@ pub(crate) async fn access(cmd: AccessCmd, c: &mut Client, out: &Output) -> Resu
                     .flat_map(|m| m.split(',').map(str::trim).map(str::to_string))
                     .collect(),
                 similarity: a.similarity.unwrap_or(0.0),
+                expect_denied: a.expect_denied,
             };
             let reply = c.run_vertical_scan(req).await.map_err(st)?.into_inner();
             out.ok(&reply, || human_vertical(&reply));
@@ -87,6 +94,7 @@ pub(crate) async fn access(cmd: AccessCmd, c: &mut Client, out: &Output) -> Resu
                 profiles: a.profiles,
                 baseline_profile: a.baseline_profile,
                 similarity: a.similarity.unwrap_or(0.0),
+                expect_denied: a.expect_denied,
             };
             let reply = c.run_access_scan(req).await.map_err(st)?.into_inner();
             out.ok(&reply, || human_report(&reply));
@@ -128,6 +136,12 @@ pub(crate) struct VerticalArgs {
     /// resource. Default 0.90.
     #[arg(long)]
     similarity: Option<f64>,
+    /// The test identities should be denied these requests (they are of lower
+    /// privilege, or anonymous): a same-resource match is then High. Without
+    /// it, matches are Low, low confidence, since identities of equal
+    /// privilege may see the same page.
+    #[arg(long = "expect-denied")]
+    expect_denied: bool,
 }
 
 fn verdict_text(verdict: &str, similarity: f64, status: u32, baseline: u32) -> String {

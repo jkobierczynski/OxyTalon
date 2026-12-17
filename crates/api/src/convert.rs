@@ -1606,7 +1606,7 @@ pub fn findings_diff_to_pb(r: oxytalon_core::scan::FindingsDiffReport) -> pb::Fi
         now_to_ms: r.now_to_ms,
         still_present: f(r.diff.still),
         new: f(r.diff.new),
-        fixed: f(r.diff.fixed),
+        not_seen: f(r.diff.not_seen),
         reopened: f(r.diff.reopened),
     }
 }
@@ -3008,6 +3008,7 @@ pub fn vertical_spec_from_pb(r: pb::RunVerticalScanRequest) -> oxytalon_core::ac
         profiles: r.profiles,
         methods: r.methods,
         similarity: r.similarity,
+        expect_denied: r.expect_denied,
     }
 }
 
@@ -3055,6 +3056,7 @@ pub fn access_spec_from_pb(r: pb::RunAccessScanRequest) -> oxytalon_core::access
         profiles: r.profiles,
         baseline_profile: r.baseline_profile,
         similarity: r.similarity,
+        expect_denied: r.expect_denied,
     }
 }
 
