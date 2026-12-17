@@ -451,6 +451,39 @@ impl crate::FlowReader {
         rows.collect::<Result<_, _>>().map_err(db_err)
     }
 
+    /// The newest `limit` flows with a response to any of `servers` (every
+    /// server when empty), newest first. A server is a host and, when
+    /// given, a port: `("app", None)` takes every port of `app`,
+    /// `("app", Some(8180))` only that one.
+    pub fn flow_ids_for_servers(
+        &self,
+        servers: &[(String, Option<u16>)],
+        limit: u32,
+    ) -> Result<Vec<i64>, Error> {
+        let mut sql = String::from("SELECT id FROM flows WHERE has_response = 1");
+        let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        if !servers.is_empty() {
+            let mut ors = Vec::new();
+            for (host, port) in servers {
+                args.push(host.to_ascii_lowercase().into());
+                match port {
+                    Some(p) => {
+                        args.push(i64::from(*p).into());
+                        ors.push("(lower(host) = ? AND port = ?)");
+                    }
+                    None => ors.push("lower(host) = ?"),
+                }
+            }
+            sql.push_str(&format!(" AND ({})", ors.join(" OR ")));
+        }
+        sql.push_str(&format!(" ORDER BY id DESC LIMIT {limit}"));
+        let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(args.iter()), |r| r.get(0))
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
     /// A model's operation hits, grouped (most per operation first).
     pub fn api_hit_groups(&self, api_id: i64) -> Result<Vec<ApiHitGroup>, Error> {
         let mut stmt = self

@@ -74,8 +74,8 @@ pub(crate) enum ApiCmd {
         /// A title for the model (default "Inferred from traffic").
         #[arg(long)]
         title: Option<String>,
-        /// Only build from flows to this host (repeatable; default every
-        /// host with in-scope traffic).
+        /// Only build from flows to this host, `HOST` or `HOST:PORT`
+        /// (repeatable; default every host with in-scope traffic).
         #[arg(long = "host")]
         hosts: Vec<String>,
         /// Walk at most this many recent flows (default 20000).
