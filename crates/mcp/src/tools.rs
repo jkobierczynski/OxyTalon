@@ -585,7 +585,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "findings_diff",
             "Diff two scans' findings",
-            "Scan-to-scan diff: which findings the later scan saw again (still present), which are new, which the later scan did not see again (fixed, left open so the retest is on you), and which had been marked fixed and came back (reopened). Both scans are finished job ids (job_status lists them; findings from any source count). Read-only. Each row like findings_list.",
+            "Scan-to-scan diff: which findings the later scan saw again (still present), which are new, which the later scan did not see again (not_seen: not a sign it was fixed, the later scan may not have reached it; left open so the retest is on you), and which had been marked fixed and came back (reopened). Both scans are finished job ids (job_status lists them; findings from any source count). Read-only. Each row like findings_list.",
             obj(
                 json!({
                     "was_job_id": { "type": "integer", "description": "The earlier scan's job id." },
@@ -2612,7 +2612,10 @@ async fn findings_diff(ctx: &Ctx, a: &Args<'_>) -> R {
         "now_job_id": r.now_job_id,
         "still_present": class("still present", &r.still_present),
         "new": class("new", &r.new),
-        "fixed": class("fixed: seen by the earlier scan, not the later one", &r.fixed),
+        "not_seen": class(
+            "not seen: seen by the earlier scan, not the later one (it may not have been reached; retest before calling it fixed)",
+            &r.not_seen,
+        ),
         "reopened": class("marked fixed, seen again", &r.reopened),
         "note": UNTRUSTED,
     }))

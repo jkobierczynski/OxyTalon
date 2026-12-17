@@ -1466,6 +1466,10 @@ message RunAccessScanRequest {
   // Body similarity at or above which two 2xx replies are the same resource
   // (0 uses the default, 0.90).
   double similarity = 4;
+  // The test identities should be denied these resources (a role model): a
+  // same-resource match is then High. Unset, it is Low, low confidence:
+  // identities of equal privilege may see the same page.
+  bool expect_denied = 5;
 }
 message AccessScanReply {
   repeated AccessComparison comparisons = 1;
@@ -1533,6 +1537,9 @@ message RunVerticalScanRequest {
   // GET, POST, PUT, PATCH and DELETE.
   repeated string methods = 3;
   double similarity = 4;
+  // The identities are of lower privilege and should be denied the request:
+  // a same-resource match is then High. Unset, it is Low, low confidence.
+  bool expect_denied = 5;
 }
 message VerticalScanReply {
   repeated VerticalComparison comparisons = 1;
@@ -1696,7 +1703,10 @@ message FindingsDiffReply {
   int64 now_to_ms = 6;
   repeated Finding still_present = 7;
   repeated Finding new = 8;
-  repeated Finding fixed = 9;
+  // Seen by the earlier scan only. Not a verdict that it was remediated:
+  // the later scan may not have reached it. (Named `fixed` before 0.6.0;
+  // same field number, so older clients still read it.)
+  repeated Finding not_seen = 9;
   repeated Finding reopened = 10;
 }
 message ListFindingsRequest {

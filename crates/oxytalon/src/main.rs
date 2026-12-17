@@ -2669,8 +2669,8 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
                 s.push_str(&class("Still present", &r.still_present));
                 s.push_str(&class("New", &r.new));
                 s.push_str(&class(
-                    "Fixed (seen by the earlier scan, not the later one)",
-                    &r.fixed,
+                    "Not seen (by the later scan; retest before calling it fixed)",
+                    &r.not_seen,
                 ));
                 s.push_str(&class("Reopened (marked fixed, seen again)", &r.reopened));
                 s

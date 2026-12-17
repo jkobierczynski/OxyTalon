@@ -53,6 +53,9 @@ pub struct AccessDialog {
     swaps: String,
     /// For the vertical mode: methods to swap to (comma separated).
     methods: String,
+    /// The identities should be denied the request (a role model): matches
+    /// are then High instead of Low.
+    expect_denied: bool,
     busy: bool,
     pub(super) error: Option<String>,
 }
@@ -71,6 +74,7 @@ impl App {
             profiles: "unauthenticated".to_string(),
             swaps: String::new(),
             methods: String::new(),
+            expect_denied: false,
             busy: false,
             error: None,
         });
@@ -164,6 +168,19 @@ impl App {
                                 .hint_text(
                                     "comma separated; empty = GET, POST, PUT, PATCH, DELETE",
                                 ),
+                        );
+                        ui.end_row();
+                    }
+                    if d.mode != Mode::Horizontal {
+                        ui.label("");
+                        ui.checkbox(
+                            &mut d.expect_denied,
+                            "These identities should be denied (rate matches High)",
+                        )
+                        .on_hover_text(
+                            "Without it, a same-resource reply is a Low, unconfirmed finding: \
+                             identities of equal privilege, or a page everyone may see, get the \
+                             same reply by design.",
                         );
                         ui.end_row();
                     }
@@ -264,6 +281,7 @@ impl App {
         let swaps_text = d.swaps.clone();
         let methods_text = d.methods.clone();
         let flow = d.flow;
+        let expect_denied = d.expect_denied;
         if let Some(dd) = &mut self.access.dialog {
             dd.busy = true;
             dd.error = None;
@@ -281,6 +299,7 @@ impl App {
                         .collect(),
                     baseline_profile: None,
                     similarity: 0.0,
+                    expect_denied,
                 });
             }
             Mode::Horizontal => {
@@ -328,6 +347,7 @@ impl App {
                         .map(str::to_string)
                         .collect(),
                     similarity: 0.0,
+                    expect_denied,
                 });
             }
         }

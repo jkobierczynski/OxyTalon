@@ -30,6 +30,7 @@ pub(super) fn tools() -> Vec<Tool> {
     let similarity = json!({
         "similarity": { "type": "number", "minimum": 0, "maximum": 1, "description": "Body similarity at or above which two 2xx replies count as the same resource (default 0.90)." }
     });
+    let expect_denied = json!({ "type": "boolean", "description": "Set when the test identities should be denied these requests (lower privilege or anonymous, per the engagement's role model): a match is then High. Unset, a match is Low with low confidence, because identities of equal privilege, or a page everyone may see, give the same reply by design." });
     vec![
         Tool {
             name: "access_run",
@@ -41,6 +42,7 @@ pub(super) fn tools() -> Vec<Tool> {
                     "profiles": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Test identities to replay each flow under." },
                     "baseline_profile": { "type": "string", "description": "Establish the baseline under this profile instead of the recorded request as-is." },
                     "similarity": similarity["similarity"].clone(),
+                    "expect_denied": expect_denied.clone(),
                 }),
                 &["flows", "profiles"],
             ),
@@ -77,6 +79,7 @@ pub(super) fn tools() -> Vec<Tool> {
                     "profiles": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Lower-privilege identities to replay as." },
                     "methods": { "type": "array", "items": { "type": "string" }, "description": "Methods to swap to; the request's own method is skipped. Default GET, POST, PUT, PATCH, DELETE." },
                     "similarity": similarity["similarity"].clone(),
+                    "expect_denied": expect_denied,
                 }),
                 &["flow", "profiles"],
             ),
@@ -134,6 +137,7 @@ async fn access_run(ctx: &Ctx, a: &Args<'_>) -> R {
         profiles: a.strs("profiles")?,
         baseline_profile: a.str("baseline_profile")?,
         similarity: similarity(a)?,
+        expect_denied: a.bool("expect_denied")?.unwrap_or(false),
     };
     let r = ctx
         .client()
@@ -197,6 +201,7 @@ async fn access_vertical(ctx: &Ctx, a: &Args<'_>) -> R {
         profiles: a.strs("profiles")?,
         methods: a.strs("methods")?,
         similarity: similarity(a)?,
+        expect_denied: a.bool("expect_denied")?.unwrap_or(false),
     };
     let r = ctx
         .client()

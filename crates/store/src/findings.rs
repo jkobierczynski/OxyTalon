@@ -372,8 +372,9 @@ pub struct FindingDiff {
     pub still: Vec<Finding>,
     /// Seen by the later scan only, never marked fixed.
     pub new: Vec<Finding>,
-    /// Seen by the earlier scan only.
-    pub fixed: Vec<Finding>,
+    /// Seen by the earlier scan only. Not "fixed": the later scan may simply
+    /// not have reached it, so the retest is on you.
+    pub not_seen: Vec<Finding>,
     /// Marked fixed, seen again by the later scan.
     pub reopened: Vec<Finding>,
 }
@@ -615,16 +616,37 @@ impl Store {
             let mut evidence = issue.evidence.clone();
             evidence.flow_id = Some(flow.id);
             let evidence_json = to_json(&evidence)?;
-            let existing: Option<(i64, String, Option<i64>, i64)> = tx
+            let existing: Option<(i64, String, Option<i64>, i64, i64)> = tx
                 .query_row(
-                    "SELECT id, status, status_ms, occurrences FROM findings WHERE dedup_key = ?1",
+                    "SELECT id, status, status_ms, occurrences, severity_rank
+                     FROM findings WHERE dedup_key = ?1",
                     [&key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()
                 .map_err(db_err)?;
             let (id, new, status, status_ms, count) = match existing {
-                Some((id, status, status_ms, count)) => (id, false, status, status_ms, count),
+                Some((id, status, status_ms, count, rank)) => {
+                    // An access-control match is Low until a scan is told the
+                    // identity should be denied; that scan raises the same
+                    // finding to its severity (never lowers it).
+                    if source == Some(SOURCE_ACCESS) && i64::from(issue.severity.rank()) > rank {
+                        tx.execute(
+                            "UPDATE findings SET title = ?2, severity = ?3, severity_rank = ?4,
+                                confidence = ?5, description = ?6 WHERE id = ?1",
+                            params![
+                                id,
+                                issue.title,
+                                issue.severity.as_str(),
+                                issue.severity.rank(),
+                                issue.confidence.as_str(),
+                                issue.description,
+                            ],
+                        )
+                        .map_err(db_err)?;
+                    }
+                    (id, false, status, status_ms, count)
+                }
                 None => {
                     tx.execute(
                         "INSERT INTO findings (dedup_key, check_id, title, severity, severity_rank,
@@ -824,7 +846,7 @@ impl Store {
         Ok(FindingDiff {
             still: q(true, true, false, false)?,
             new: q(false, true, true, false)?,
-            fixed: q(true, false, false, false)?,
+            not_seen: q(true, false, false, false)?,
             reopened: q(false, true, false, true)?,
         })
     }
@@ -1435,10 +1457,10 @@ mod tests {
         let ids = |v: &[Finding]| -> Vec<i64> { v.iter().map(|f| f.id).collect() };
         assert_eq!(d.still.len(), 1, "{d:?}");
         assert_eq!(d.new.len(), 1);
-        assert_eq!(d.fixed.len(), 1);
+        assert_eq!(d.not_seen.len(), 1);
 
         // A person marks the fixed finding fixed; scan 3 sees it again.
-        let a = ids(&d.fixed)[0];
+        let a = ids(&d.not_seen)[0];
         s.set_finding_status(&me, a, FindingStatus::Fixed, Some("patched"))
             .unwrap();
         std::thread::sleep(Duration::from_millis(3));
@@ -1461,6 +1483,6 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(d.still.is_empty() && d.new.is_empty() && d.fixed.is_empty());
+        assert!(d.still.is_empty() && d.new.is_empty() && d.not_seen.is_empty());
     }
 }

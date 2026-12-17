@@ -70,6 +70,8 @@ fn api_site(method: &str, path: &str) -> (u16, &'static str, &'static str) {
             "",
             r#"{"openapi":"3.0.0","info":{"title":"internal admin","version":"0.9"},"paths":{"/admin/users":{}}}"#,
         ),
+        // A trailing-slash redirect: not taken for an endpoint.
+        ("GET", "/api/v1/pets/search") => (301, "Location: /api/v1/pets/search/\r\n", ""),
         ("GET", "/api/v1/orders/1/cancel") => (405, "Allow: POST\r\n", "method not allowed"),
         ("DELETE", "/api/v1/pets/1") => (204, "", ""),
         _ => (404, "", "Not Found"),
@@ -274,6 +276,20 @@ async fn undocumented_endpoints_are_found_and_a_catch_all_twin_is_quiet() {
             .iter()
             .all(|f| f.path != "/api/v1/orders/{id}/cancel" && f.path != "/api/v1/orders/1/cancel"),
         "{found:#?}"
+    );
+    // A redirect is a `redirect` verdict, kept with its Location, no finding.
+    assert!(
+        found.iter().all(|f| f.path != "/api/v1/pets/search"),
+        "{found:#?}"
+    );
+    assert_eq!(summary["verdicts"]["redirect"], 1, "{summary:#}");
+    assert!(
+        summary["found"].as_array().unwrap().iter().any(|f| {
+            f["path"] == "/api/v1/pets/search"
+                && f["verdict"] == "redirect"
+                && f["location"] == "/api/v1/pets/search/"
+        }),
+        "{summary:#}"
     );
     assert_eq!(found.len(), 3, "{found:#?}\n{summary:#}");
     assert_eq!(summary["new_findings"], 3, "{summary:#}");

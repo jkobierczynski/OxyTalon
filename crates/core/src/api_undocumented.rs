@@ -10,7 +10,10 @@
 //! fingerprints content discovery and the active scanner share):
 //!
 //! - `absent`: 404, 405, 410 or 501, or alike to a not-found answer;
-//! - `exists`: a success (2xx) or a redirect not alike to a not-found one;
+//! - `exists`: a success (2xx) not alike to a not-found one;
+//! - `redirect`: a redirect (3xx) not alike to a not-found one. Not followed
+//!   and raises nothing: a trailing-slash or login redirect says little about
+//!   whether an endpoint is there. Its `Location` is kept for a person;
 //! - `protected`: 401, 403 or 407 (there, but not for this identity);
 //! - `other`: anything else (a 400 or a 5xx), kept for a person to read.
 //!
@@ -337,6 +340,7 @@ impl Engine {
 enum Verdict {
     Absent,
     Exists,
+    Redirect,
     Protected,
     Other,
     Lookalike,
@@ -347,6 +351,7 @@ impl Verdict {
         match self {
             Verdict::Absent => "absent",
             Verdict::Exists => "exists",
+            Verdict::Redirect => "redirect",
             Verdict::Protected => "protected",
             Verdict::Other => "other",
             Verdict::Lookalike => "lookalike",
@@ -365,6 +370,8 @@ struct Print {
 struct Answer {
     status: u16,
     location: String,
+    /// The `Location` header as sent, for a person to read.
+    redirect_to: String,
     allow: String,
     body: String,
 }
@@ -382,9 +389,11 @@ fn answer(
         .map(|r| r.head.as_slice())
         .unwrap_or(&[]);
     let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let location = header_value(head, "location");
     Answer {
         status,
-        location: notfound::norm_location(&header_value(head, "location"), path, name),
+        location: notfound::norm_location(&location, path, name),
+        redirect_to: location,
         allow: header_value(head, "allow"),
         body: notfound::mask_body(masker, &body, &notfound::target_names(path)),
     }
@@ -411,8 +420,10 @@ fn judge(method: &str, a: &Answer, prints: &[Print]) -> Verdict {
             });
             if like_not_found {
                 Verdict::Absent
-            } else if (200..400).contains(&s) {
+            } else if (200..300).contains(&s) {
                 Verdict::Exists
+            } else if (300..400).contains(&s) {
+                Verdict::Redirect
             } else {
                 Verdict::Other
             }
@@ -666,18 +677,24 @@ async fn run(
                 "path": c.path,
                 "from": c.from,
                 "verdict": d.verdict.as_str(),
+                "location": (d.verdict == Verdict::Redirect).then_some(&d.answer.redirect_to),
                 "allow": (!d.answer.allow.is_empty()).then_some(&d.answer.allow),
                 "allow_undocumented": allow_undocumented,
             })),
         });
         let raises = d.verdict == Verdict::Exists && c.method != "OPTIONS";
-        if matches!(d.verdict, Verdict::Exists | Verdict::Protected) && found.len() < MAX_LISTED {
+        if matches!(
+            d.verdict,
+            Verdict::Exists | Verdict::Redirect | Verdict::Protected
+        ) && found.len() < MAX_LISTED
+        {
             found.push(serde_json::json!({
                 "method": c.method,
                 "path": c.path,
                 "kind": c.kind.as_str(),
                 "status": d.answer.status,
                 "verdict": d.verdict.as_str(),
+                "location": (d.verdict == Verdict::Redirect).then_some(&d.answer.redirect_to),
                 "flow": d.flow_id,
             }));
         }
@@ -842,6 +859,7 @@ mod tests {
         Answer {
             status,
             location: String::new(),
+            redirect_to: String::new(),
             allow: String::new(),
             body: body.into(),
         }
@@ -869,6 +887,10 @@ mod tests {
             judge("GET", &a(200, "{\"items\":[1,2,3],\"total\":3}"), &prints),
             Verdict::Exists
         );
+        // A redirect (say, to the same path with a trailing slash) is not
+        // taken for an endpoint.
+        assert_eq!(judge("GET", &a(301, ""), &prints), Verdict::Redirect);
+        assert_eq!(judge("GET", &a(302, ""), &prints), Verdict::Redirect);
         assert_eq!(judge("GET", &a(500, "boom"), &prints), Verdict::Other);
         assert_eq!(judge("GET", &a(0, ""), &prints), Verdict::Other);
         // A HEAD answer has no body: a catch-all's status is enough.

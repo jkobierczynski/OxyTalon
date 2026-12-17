@@ -359,8 +359,8 @@ impl App {
                             class(ui, "New", &d.new);
                             class(
                                 ui,
-                                "Fixed (seen by the earlier scan, not the later one)",
-                                &d.fixed,
+                                "Not seen (by the later scan; retest before calling it fixed)",
+                                &d.not_seen,
                             );
                             class(ui, "Reopened (marked fixed, seen again)", &d.reopened);
                         });

@@ -247,6 +247,7 @@ async fn replaying_admin_flows_as_a_lower_role_flags_only_the_broken_one() {
                 profiles: vec!["user".into()],
                 baseline_profile: None,
                 similarity: 0.0,
+                expect_denied: false,
             },
         )
         .await
@@ -281,6 +282,36 @@ async fn replaying_admin_flows_as_a_lower_role_flags_only_the_broken_one() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].check_id, "access/broken-access-control");
     assert_eq!(found[0].param.as_deref(), Some("user"));
+    // Not told the user should be denied: equal identities may share the
+    // page, so the match is Low and unconfirmed.
+    assert_eq!(found[0].severity, oxytalon_model::Severity::Low);
+    assert_eq!(found[0].confidence, oxytalon_model::Confidence::Low);
+    assert!(found[0].title.contains("unconfirmed"), "{}", found[0].title);
+
+    // Told the user should be denied: the same finding is raised to High.
+    let again = e
+        .access_scan(
+            &me(),
+            AccessSpec {
+                flows: vec![admin],
+                profiles: vec!["user".into()],
+                baseline_profile: None,
+                similarity: 0.0,
+                expect_denied: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(again.findings, 0, "the same finding, not a new one");
+    let found = e
+        .findings(&FindingFilter {
+            source: Some(oxytalon_store::SOURCE_ACCESS.into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].severity, oxytalon_model::Severity::High);
+    assert_eq!(found[0].title, "Broken access control");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -297,6 +328,7 @@ async fn an_unreachable_profile_is_an_error() {
                 profiles: vec!["ghost".into()],
                 baseline_profile: None,
                 similarity: 0.0,
+                expect_denied: false,
             },
         )
         .await
@@ -321,6 +353,7 @@ async fn the_builtin_unauthenticated_identity_replays_without_credentials() {
                 profiles: vec!["unauthenticated".into()],
                 baseline_profile: None,
                 similarity: 0.0,
+                expect_denied: false,
             },
         )
         .await
@@ -503,6 +536,7 @@ async fn a_vertical_check_flags_an_unchecked_method_for_a_lower_identity() {
                 profiles: vec!["user".into()],
                 methods: vec!["POST".into()],
                 similarity: 0.0,
+                expect_denied: true,
             },
         )
         .await
@@ -537,6 +571,7 @@ async fn a_vertical_check_flags_an_unchecked_method_for_a_lower_identity() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].check_id, "access/vertical-escalation");
     assert_eq!(found[0].param.as_deref(), Some("user"));
+    assert_eq!(found[0].severity, oxytalon_model::Severity::High);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
