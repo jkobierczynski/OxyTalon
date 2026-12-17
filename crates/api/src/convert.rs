@@ -1788,6 +1788,17 @@ pub fn report_to_pb(r: Report) -> pb::GenerateReportReply {
         media_type: r.media_type.to_string(),
         findings: r.findings as u32,
         content: r.content,
+        below_min_tier: r.below_min_tier as u32,
+    }
+}
+
+/// A report's lowest tier in its body: empty is `likely` (lower tiers go
+/// in the appendix), `all` every tier.
+pub fn min_tier_from_pb(name: &str) -> Result<Tier, Error> {
+    match name.trim() {
+        "" => Ok(Tier::Likely),
+        n if n.eq_ignore_ascii_case("all") => Ok(Tier::Refuted),
+        n => Tier::parse(n),
     }
 }
 

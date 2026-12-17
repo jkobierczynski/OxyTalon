@@ -712,6 +712,16 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(r["job"]["state"], "preview", "{r}");
         assert_eq!(m.err("retest_start", json!({}))["code"], "invalid_argument");
 
+        // --- Proof: how to reproduce a finding, nothing sent.
+        let pr = m.ok("finding_proof", json!({ "finding_id": fid, "redact": true }));
+        assert_eq!(pr["finding_id"], fid, "{pr}");
+        assert!(pr["look_for"].is_string(), "{pr}");
+        assert_eq!(pr["request"]["redacted"], true, "{pr}");
+        assert_eq!(
+            m.err("finding_proof", json!({ "finding_id": 999_999 }))["code"],
+            "not_found"
+        );
+
         // --- Out of scope stays refused after approval.
         let c = m.ok(
             "replay_create",

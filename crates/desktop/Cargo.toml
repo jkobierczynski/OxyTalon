@@ -20,6 +20,7 @@ egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
 oxytalon-api.workspace = true
 oxytalon-codec.workspace = true
 oxytalon-compare.workspace = true
+oxytalon-http.workspace = true
 oxytalon-browser.workspace = true
 oxytalon-model.workspace = true
 oxytalon-sequencer.workspace = true
@@ -38,7 +39,6 @@ oxytalon-winsec.workspace = true
 [dev-dependencies]
 oxytalon-core.workspace = true
 oxytalon-ext.workspace = true
-oxytalon-http.workspace = true
 oxytalon-proxy.workspace = true
 oxytalon-session.workspace = true
 oxytalon-store.workspace = true

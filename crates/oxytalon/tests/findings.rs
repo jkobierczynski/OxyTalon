@@ -499,6 +499,34 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
         assert_eq!(code, 0, "{v}");
         assert!(v["data"]["total"].as_u64().unwrap() >= 1, "{v}");
 
+        // Proof: how to reproduce it by hand, nothing sent.
+        let (code, v) = oxy(
+            p,
+            &["findings", "proof", &csp.to_string(), "--format", "json"],
+        );
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["finding_id"], csp, "{v}");
+        assert_eq!(v["data"]["kind"], "evidence", "{v}");
+        assert!(
+            v["data"]["request"]["raw"]
+                .as_str()
+                .unwrap()
+                .starts_with("GET "),
+            "{v}"
+        );
+        assert!(
+            v["data"]["request"]["curl"]
+                .as_str()
+                .unwrap()
+                .starts_with("curl "),
+            "{v}"
+        );
+        let (code, v) = oxy(p, &["findings", "proof", &csp.to_string(), "--redact"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["request"]["redacted"], true, "{v}");
+        let (code, _) = oxy(p, &["findings", "proof", "999999"]);
+        assert_eq!(code, 3, "unknown finding");
+
         // Checks: list, disable, enable.
         let (_, v) = oxy(p, &["checks", "list"]);
         let checks = v["data"]["checks"].as_array().unwrap();
@@ -552,6 +580,8 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
                     format,
                     "--out",
                     path.to_str().unwrap(),
+                    "--min-tier",
+                    "all",
                 ],
             );
             assert_eq!(code, 0, "{v}");
@@ -587,6 +617,34 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
                 _ => {}
             }
         }
+        // By default the body holds likely and confirmed findings and the
+        // appendix the rest.
+        let path = p.join("default.md");
+        let (code, v) = oxy(
+            p,
+            &["report", "--format", "md", "--out", path.to_str().unwrap()],
+        );
+        assert_eq!(code, 0, "{v}");
+        let body = v["data"]["findings"].as_u64().unwrap();
+        let below = v["data"]["below_min_tier"].as_u64().unwrap();
+        assert_eq!(body + below, total, "{v}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().contains("Appendix"),
+            below > 0
+        );
+        let (code, _) = oxy(
+            p,
+            &[
+                "report",
+                "--format",
+                "md",
+                "--out",
+                path.to_str().unwrap(),
+                "--min-tier",
+                "bogus",
+            ],
+        );
+        assert_ne!(code, 0, "an unknown tier is refused");
         let path = p.join("high.json");
         let (_, v) = oxy(
             p,
@@ -598,6 +656,8 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
                 path.to_str().unwrap(),
                 "--min-severity",
                 "high",
+                "--min-tier",
+                "all",
             ],
         );
         assert_eq!(v["data"]["findings"].as_u64().unwrap() as usize, high);

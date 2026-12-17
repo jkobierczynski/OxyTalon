@@ -20,7 +20,9 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use oxytalon_model::{Error, ErrorCode, FindingStatus, Origin, Scope, ScopeLayers, SystemScope};
+use oxytalon_model::{
+    Error, ErrorCode, FindingStatus, Origin, Scope, ScopeLayers, SystemScope, Tier,
+};
 use oxytalon_scan::report::{AuditCheck, Format, ReportInput};
 use oxytalon_scan::{Check, CheckInfo, Exchange, Message};
 use oxytalon_store::{
@@ -96,6 +98,8 @@ pub struct Report {
     pub format: Format,
     pub media_type: &'static str,
     pub findings: usize,
+    /// Findings below the report's lowest tier, listed in its appendix.
+    pub below_min_tier: usize,
     #[serde(skip)]
     pub content: String,
 }
@@ -869,8 +873,13 @@ impl Engine {
         actor: &Origin,
         format: Format,
         filter: &FindingFilter,
+        min_tier: Tier,
     ) -> Result<Report, Error> {
-        let findings = self.findings(filter)?;
+        let (findings, appendix): (Vec<_>, Vec<_>) = self
+            .findings(filter)?
+            .into_iter()
+            .partition(|f| f.tier >= min_tier);
+        let reproduce = self.reproductions(&findings)?;
         let api_coverage = self.api_coverage_summaries();
         let store = self.store();
         let audit = match store.verify_audit() {
@@ -896,7 +905,10 @@ impl Engine {
             generated_by: actor.to_string(),
             filters: describe_filter(filter),
             audit,
+            min_tier,
             findings,
+            appendix,
+            reproduce,
             api_coverage,
         };
         let content = oxytalon_scan::report::render(&input, format);
@@ -906,6 +918,8 @@ impl Engine {
             &serde_json::json!({
                 "format": format,
                 "findings": input.findings.len(),
+                "min_tier": min_tier.as_str(),
+                "below_min_tier": input.appendix.len(),
                 "filters": input.filters,
                 "audit_ok": input.audit.ok,
                 "bytes": content.len(),
@@ -916,6 +930,7 @@ impl Engine {
             format,
             media_type: format.media_type(),
             findings: input.findings.len(),
+            below_min_tier: input.appendix.len(),
             content,
         })
     }

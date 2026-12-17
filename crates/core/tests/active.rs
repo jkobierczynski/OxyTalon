@@ -548,6 +548,7 @@ async fn finds_each_vulnerability_and_nothing_on_the_safe_twin() {
             &me(),
             oxytalon_scan::report::Format::Sarif,
             &FindingFilter::default(),
+            oxytalon_model::Tier::Refuted,
         )
         .unwrap();
     let sarif: serde_json::Value = serde_json::from_str(&r.content).unwrap();
@@ -556,6 +557,7 @@ async fn finds_each_vulnerability_and_nothing_on_the_safe_twin() {
             &me(),
             oxytalon_scan::report::Format::Markdown,
             &FindingFilter::default(),
+            oxytalon_model::Tier::Refuted,
         )
         .unwrap();
     assert!(
@@ -1267,6 +1269,78 @@ async fn findings_are_verified_before_they_are_recorded() {
     .unwrap();
     assert_eq!(proof["kind"]["kind"], "error", "{proof}");
     assert_eq!(proof["point"], "query:id", "{proof}");
+
+    // How to reproduce it: the attack request, what to look for, the
+    // control and the verification. A read: nothing is sent.
+    let rep = engine.reproduction(f[0].id, false).unwrap();
+    assert_eq!(rep.kind, "error", "{rep:?}");
+    let q = rep.request.as_ref().expect("the attack request");
+    assert!(q.raw.starts_with("GET /vuln/item?id="), "{q:?}");
+    assert!(
+        q.curl.as_deref().unwrap().starts_with("curl --path-as-is"),
+        "{q:?}"
+    );
+    assert!(!q.redacted);
+    assert!(rep.look_for.contains("`query:id`"), "{rep:?}");
+    assert!(rep.control.is_some(), "{rep:?}");
+    let last = rep.last_verification.as_ref().unwrap();
+    assert_eq!(
+        (last.outcome.as_str(), last.trigger.as_str()),
+        ("confirmed", "scan")
+    );
+    let json = engine
+        .finding_proof_json(&oxytalon_core::reproduce::FindingProofReq {
+            finding_id: f[0].id,
+            redact: true,
+        })
+        .unwrap();
+    assert_eq!(json["request"]["redacted"], true, "{json}");
+
+    // Reports: the confirmed finding in the body with how to reproduce it;
+    // the scan without verification left its finding tentative, so it goes
+    // in the appendix unless every tier is asked for.
+    use oxytalon_model::Tier;
+    use oxytalon_scan::report::Format;
+    let md = engine
+        .report(
+            &me(),
+            Format::Markdown,
+            &FindingFilter::default(),
+            Tier::Likely,
+        )
+        .unwrap();
+    assert_eq!((md.findings, md.below_min_tier), (1, 0));
+    assert!(md.content.contains("How to reproduce"), "{}", md.content);
+    let md = off
+        .report(
+            &me(),
+            Format::Markdown,
+            &FindingFilter::default(),
+            Tier::Likely,
+        )
+        .unwrap();
+    assert_eq!((md.findings, md.below_min_tier), (0, 1));
+    assert!(md.content.contains("Appendix"), "{}", md.content);
+    let sarif = off
+        .report(
+            &me(),
+            Format::Sarif,
+            &FindingFilter::default(),
+            Tier::Likely,
+        )
+        .unwrap();
+    let sarif: serde_json::Value = serde_json::from_str(&sarif.content).unwrap();
+    assert!(sarif["runs"][0]["results"].as_array().unwrap().is_empty());
+    let all = off
+        .report(
+            &me(),
+            Format::Sarif,
+            &FindingFilter::default(),
+            Tier::Refuted,
+        )
+        .unwrap();
+    let all: serde_json::Value = serde_json::from_str(&all.content).unwrap();
+    assert_eq!(all["runs"][0]["results"][0]["level"], "note", "{all:#}");
 
     // The plan names the verification and its share of the estimate.
     let mut s = one_rule_spec(port, "/vuln/item?id=1", "active/sql-injection");

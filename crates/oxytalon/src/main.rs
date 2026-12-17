@@ -45,6 +45,7 @@ mod network;
 mod oast;
 mod organizer;
 mod playbook;
+mod proof;
 mod response_mods;
 mod retest;
 mod sequencer;
@@ -262,6 +263,11 @@ enum Command {
         out: PathBuf,
         #[command(flatten)]
         filter: FindingFilterArgs,
+        /// The lowest tier in the report's body (`confirmed`, `likely`,
+        /// `tentative`, `refuted`, or `all`); findings below it are listed
+        /// in an appendix (SARIF leaves them out).
+        #[arg(long, default_value = "likely")]
+        min_tier: String,
     },
     /// Fuzz jobs: insertion points, payloads, attack types; status, results,
     /// pause, resume, cancel. `fuzz list` shows every job, races included.
@@ -595,6 +601,20 @@ enum FindingsCmd {
         all: bool,
         #[command(flatten)]
         opts: retest::RetestArgs,
+    },
+    /// How to reproduce a finding by hand: the request that showed it,
+    /// what the response must show, the control and the last
+    /// verification. Nothing is sent.
+    Proof {
+        id: i64,
+        /// `text` (all of it), `raw` (the request only), `curl` (a bash
+        /// curl command) or `json`.
+        #[arg(long, default_value = "text", value_parser = ["text", "raw", "curl", "json"])]
+        format: String,
+        /// Hide credentials (cookie values, Authorization, recognised
+        /// secrets), for sharing.
+        #[arg(long)]
+        redact: bool,
     },
 }
 
@@ -1443,6 +1463,10 @@ fn cli_main() -> ExitCode {
     ) || matches!(&cli.command, Command::Report { out, .. } if out.as_os_str() == "-")
         || matches!(
             &cli.command,
+            Command::Findings(FindingsCmd::Proof { format, .. }) if format == "raw" || format == "curl"
+        )
+        || matches!(
+            &cli.command,
             Command::Organizer(organizer::OrganizerCmd::Export { out, .. }) if out.as_os_str() == "-"
         );
     let out = Output {
@@ -2255,7 +2279,18 @@ waiting for the browser to exit..."
             format,
             out: file,
             filter,
-        } => report(&format, &file, &filter, &mut client().await?, out).await?,
+            min_tier,
+        } => {
+            report(
+                &format,
+                &file,
+                &filter,
+                &min_tier,
+                &mut client().await?,
+                out,
+            )
+            .await?
+        }
         Command::Rules(cmd) => rules(cmd, &mut client().await?, out).await?,
         Command::Wsrules(cmd) => wsrules(cmd, &mut client().await?, out).await?,
         Command::Replay(cmd) => replay(cmd, &mut client().await?, out).await?,
@@ -2893,6 +2928,17 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
             let filter = (ids.is_empty()).then(|| filter.to_pb());
             retest::retest(c, out, ids, filter, opts).await?;
         }
+        FindingsCmd::Proof { id, format, redact } => {
+            let out = if format == "json" {
+                &Output {
+                    json: true,
+                    project: out.project.clone(),
+                }
+            } else {
+                out
+            };
+            proof::proof(c, out, id, &format, redact).await?;
+        }
     }
     Ok(())
 }
@@ -3087,6 +3133,7 @@ async fn report(
     format: &str,
     file: &Path,
     filter: &FindingFilterArgs,
+    min_tier: &str,
     c: &mut Client,
     out: &Output,
 ) -> Result<(), Error> {
@@ -3094,6 +3141,7 @@ async fn report(
         .generate_report(pb::GenerateReportRequest {
             format: format.to_string(),
             filter: Some(filter.to_pb()),
+            min_tier: min_tier.to_string(),
         })
         .await
         .map_err(st)?
@@ -3113,16 +3161,24 @@ async fn report(
         "format": r.format,
         "media_type": r.media_type,
         "findings": r.findings,
+        "below_min_tier": r.below_min_tier,
         "bytes": r.content.len(),
         "out": file,
     });
     out.ok(&data, || {
-        format!(
+        let mut s = format!(
             "wrote {} report with {} findings to {}",
             r.format,
             r.findings,
             file.display()
-        )
+        );
+        if r.below_min_tier > 0 {
+            s.push_str(&format!(
+                " ({} below --min-tier {min_tier} in the appendix)",
+                r.below_min_tier
+            ));
+        }
+        s
     });
     Ok(())
 }
