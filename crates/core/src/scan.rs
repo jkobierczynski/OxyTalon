@@ -652,7 +652,6 @@ impl Engine {
         })
     }
 
-    /// Every check, with whether it is enabled here.
     /// Whether the passive check that raises `check` raises it on `ex`
     /// (for retests: whatever the check's on/off switch says).
     pub(crate) fn passive_raises(&self, ex: &Exchange<'_>, check: &str) -> bool {
@@ -669,6 +668,7 @@ impl Engine {
             .any(|i| i.check_id == check)
     }
 
+    /// Every check, with whether it is enabled here.
     pub fn checks(&self) -> Vec<CheckView> {
         let disabled = self.passive.disabled();
         self.passive

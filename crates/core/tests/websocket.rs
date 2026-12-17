@@ -104,6 +104,14 @@ async fn origin() -> u16 {
                 s.write_all(&frame(true, 8, false, b"\x03\xe8done", None))
                     .await
                     .unwrap();
+                // Close gracefully: closing with the client's Close frame
+                // still unread sends an RST on Windows, which can discard
+                // our Close before the proxy reads it.
+                let _ = s.shutdown().await;
+                let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                    while matches!(s.read(&mut chunk).await, Ok(n) if n > 0) {}
+                })
+                .await;
                 return;
             }
             let n = s.read(&mut chunk).await.unwrap();
