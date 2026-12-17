@@ -297,6 +297,16 @@ fn describe_filter(f: &FindingFilter) -> Vec<String> {
     if let Some(c) = &f.check_id {
         out.push(format!("check {c}"));
     }
+    if !f.tiers.is_empty() {
+        out.push(format!(
+            "tier in {}",
+            f.tiers
+                .iter()
+                .map(|t| t.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     out
 }
 

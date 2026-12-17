@@ -5,7 +5,7 @@
 
 use oxytalon_model::{
     Confidence, Dedup, Error, ErrorCode, Evidence, FindingStatus, Issue, Origin, Scheme, Severity,
-    Taxonomy,
+    Taxonomy, Tier,
 };
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
@@ -110,6 +110,188 @@ pub(crate) const PAYLOAD_MIGRATION: &str = r#"
 ALTER TABLE findings ADD COLUMN payload TEXT;
 "#;
 
+/// Migration 34: verification. Every finding has a tier (how far it was
+/// verified, apart from the person's status), set at first from its
+/// confidence and source ([`initial_tier`]); `tier_note` says why it has
+/// the tier it has. `proof_json` (the steps that reproduce it) and
+/// `suppressed_by` (the suppression rule that hid it) are filled by the
+/// verification engine and suppression rules. `finding_verifications` is
+/// each finding's verification history. Refuted findings stay listed
+/// (clients grey them out); a tier filter narrows.
+pub(crate) const TIER_MIGRATION: &str = r#"
+ALTER TABLE findings ADD COLUMN tier TEXT NOT NULL DEFAULT 'tentative';
+ALTER TABLE findings ADD COLUMN tier_note TEXT;
+ALTER TABLE findings ADD COLUMN proof_json TEXT;
+ALTER TABLE findings ADD COLUMN suppressed_by TEXT;
+UPDATE findings SET tier = CASE
+    WHEN source = 'smuggle' AND confidence = 'high' THEN 'confirmed'
+    WHEN confidence = 'high' THEN 'likely'
+    WHEN confidence = 'medium'
+        AND coalesce(source, 'passive') IN ('passive', 'template', 'api', 'highlight', 'jsminer', 'sequencer')
+        THEN 'likely'
+    ELSE 'tentative'
+END;
+CREATE INDEX findings_tier ON findings (tier);
+
+CREATE TABLE finding_verifications (
+    id          INTEGER PRIMARY KEY,
+    finding_id  INTEGER NOT NULL REFERENCES findings(id),
+    ts_ms       INTEGER NOT NULL,
+    actor       TEXT NOT NULL,
+    job_id      INTEGER,
+    trigger     TEXT NOT NULL,
+    verifier    TEXT NOT NULL,
+    outcome     TEXT NOT NULL,
+    tier_before TEXT NOT NULL,
+    tier_after  TEXT NOT NULL,
+    flows_json  TEXT NOT NULL,
+    note        TEXT
+);
+CREATE INDEX finding_verifications_finding ON finding_verifications (finding_id, id);
+"#;
+
+/// Sources whose findings are observations of traffic, not the answer to an
+/// attack: a medium-confidence one is `likely` from the start. Everything
+/// else is `tentative` until verified (the SQL in [`TIER_MIGRATION`] says
+/// the same for findings stored before it).
+const OBSERVING_SOURCES: [&str; 6] = [
+    SOURCE_PASSIVE,
+    SOURCE_TEMPLATE,
+    SOURCE_API,
+    SOURCE_HIGHLIGHT,
+    SOURCE_JSMINER,
+    SOURCE_SEQUENCER,
+];
+
+/// The tier a finding starts with, before any verification: the smuggler's
+/// all-rounds result is confirmed, high confidence is likely, medium is
+/// likely for observations and tentative for attack results, low is
+/// tentative.
+pub fn initial_tier(confidence: Confidence, source: &str) -> Tier {
+    match confidence {
+        Confidence::High if source == SOURCE_SMUGGLE => Tier::Confirmed,
+        Confidence::High => Tier::Likely,
+        Confidence::Medium if OBSERVING_SOURCES.contains(&source) => Tier::Likely,
+        _ => Tier::Tentative,
+    }
+}
+
+/// Why a finding has its first tier, for `tier_note`.
+fn initial_note(tier: Tier) -> &'static str {
+    match tier {
+        Tier::Confirmed => "confirmed by the scanner's own repeated rounds",
+        Tier::Likely => "not verified; the rule's evidence is strong",
+        _ => "not verified",
+    }
+}
+
+/// What triggered a verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyTrigger {
+    /// Verified by the scan that raised it.
+    Scan,
+    /// A retest job.
+    Retest,
+    /// A person set the tier by hand (audited).
+    Manual,
+}
+
+impl VerifyTrigger {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VerifyTrigger::Scan => "scan",
+            VerifyTrigger::Retest => "retest",
+            VerifyTrigger::Manual => "manual",
+        }
+    }
+}
+
+/// What a verification concluded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyOutcome {
+    /// An independent check reproduced it.
+    Confirmed,
+    /// It came back, but nothing independent confirmed it.
+    Reproduced,
+    /// Could not tell (unstable endpoint, errors, budget): the tier stays.
+    Inconclusive,
+    /// The payload did not cause it.
+    Refuted,
+}
+
+impl VerifyOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VerifyOutcome::Confirmed => "confirmed",
+            VerifyOutcome::Reproduced => "reproduced",
+            VerifyOutcome::Inconclusive => "inconclusive",
+            VerifyOutcome::Refuted => "refuted",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, Error> {
+        [
+            VerifyOutcome::Confirmed,
+            VerifyOutcome::Reproduced,
+            VerifyOutcome::Inconclusive,
+            VerifyOutcome::Refuted,
+        ]
+        .into_iter()
+        .find(|o| o.as_str() == s.trim())
+        .ok_or_else(|| Error::invalid(format!("unknown verification outcome {s:?}")))
+    }
+
+    /// The tier this outcome gives a finding that had `before`.
+    pub fn tier(self, before: Tier) -> Tier {
+        match self {
+            VerifyOutcome::Confirmed => Tier::Confirmed,
+            VerifyOutcome::Reproduced => Tier::Likely,
+            VerifyOutcome::Inconclusive => before,
+            VerifyOutcome::Refuted => Tier::Refuted,
+        }
+    }
+}
+
+/// One verification of a finding, to be recorded.
+#[derive(Debug, Clone)]
+pub struct NewVerification<'a> {
+    pub finding_id: i64,
+    pub actor: &'a Origin,
+    pub job_id: Option<i64>,
+    pub trigger: VerifyTrigger,
+    /// The verifier that ran (`reflection`, `boolean`, ..., or `person`).
+    pub verifier: &'a str,
+    pub outcome: VerifyOutcome,
+    /// For [`VerifyTrigger::Manual`]: the tier the person chose (the outcome
+    /// is then only recorded). Otherwise the outcome decides.
+    pub tier: Option<Tier>,
+    /// The flows the verification sent.
+    pub flows: &'a [i64],
+    pub note: Option<&'a str>,
+}
+
+/// One row of a finding's verification history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Verification {
+    pub id: i64,
+    pub finding_id: i64,
+    pub ts_ms: i64,
+    pub actor: String,
+    pub job_id: Option<i64>,
+    pub trigger: VerifyTrigger,
+    pub verifier: String,
+    pub outcome: VerifyOutcome,
+    pub tier_before: Tier,
+    pub tier_after: Tier,
+    pub flows: Vec<i64>,
+    pub note: Option<String>,
+}
+
+/// Verifications [`Store::finding`] returns (newest first).
+pub const VERIFICATIONS_SHOWN: usize = 50;
+
 /// Occurrences that keep their own evidence; later ones are counted and
 /// linked to their flow only, so a noisy site does not grow the database.
 pub const OCCURRENCE_EVIDENCE_MAX: i64 = 20;
@@ -126,6 +308,10 @@ pub struct Finding {
     pub title: String,
     pub severity: Severity,
     pub confidence: Confidence,
+    /// How far it was verified (see [`Tier`]).
+    pub tier: Tier,
+    /// Why it has that tier (the verifier's reason, or how it started).
+    pub tier_note: Option<String>,
     pub scheme: String,
     pub host: String,
     pub port: u16,
@@ -181,6 +367,8 @@ pub struct FindingDetail {
     pub finding: Finding,
     /// Newest first, at most [`OCCURRENCES_SHOWN`].
     pub occurrences: Vec<Occurrence>,
+    /// Newest first, at most [`VERIFICATIONS_SHOWN`].
+    pub verifications: Vec<Verification>,
 }
 
 /// Which findings to list. Empty lists mean "any".
@@ -194,6 +382,9 @@ pub struct FindingFilter {
     pub check_id: Option<String>,
     /// `passive` or `template`.
     pub source: Option<String>,
+    /// Only these tiers. Empty means every tier: refuted findings are
+    /// listed too (clients show them greyed out).
+    pub tiers: Vec<Tier>,
     /// 0 means [`MAX_FINDINGS_LIMIT`].
     pub limit: usize,
     pub offset: usize,
@@ -207,6 +398,7 @@ impl FindingFilter {
             && self.host.as_ref().is_none_or(|h| h.matches(&f.host))
             && self.check_id.as_ref().is_none_or(|c| *c == f.check_id)
             && self.source.as_ref().is_none_or(|s| *s == f.source)
+            && (self.tiers.is_empty() || self.tiers.contains(&f.tier))
     }
 }
 
@@ -241,6 +433,8 @@ pub struct FindingCounts {
     /// Per severity, info to critical.
     pub by_severity: [u64; 5],
     pub open: u64,
+    /// Per tier, refuted to confirmed (refuted ones are in `total` too).
+    pub by_tier: [u64; 4],
 }
 
 /// Check, host, path (empty for host-wide checks) and parameter, joined by
@@ -301,7 +495,7 @@ fn parse_enum<T: serde::de::DeserializeOwned>(s: &str, what: &str) -> rusqlite::
 const COLS: &str = "id, dedup_key, check_id, title, severity, confidence, scheme, host, port, path, \
     param, url, description, remediation, evidence_json, status, status_by, status_ms, status_note, \
     raised_by, occurrences, first_flow_id, last_flow_id, created_ms, updated_ms, zap_alert, cwe, wasc, \
-    references_json, source, template_json, payload";
+    references_json, source, template_json, payload, tier, tier_note";
 
 fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
     let key: String = r.get(1)?;
@@ -359,6 +553,8 @@ fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
             .get::<_, Option<String>>(30)?
             .and_then(|j| serde_json::from_str(&j).ok()),
         payload: r.get(31)?,
+        tier: parse_enum(&r.get::<_, String>(32)?, "tier")?,
+        tier_note: r.get(33)?,
     })
 }
 
@@ -417,6 +613,14 @@ fn filter_sql(filter: &FindingFilter, args: &mut Vec<rusqlite::types::Value>) ->
             " AND coalesce(source, '{SOURCE_PASSIVE}') = {}",
             arg(src.clone().into())
         ));
+    }
+    if !filter.tiers.is_empty() {
+        let list: Vec<String> = filter
+            .tiers
+            .iter()
+            .map(|t| arg(t.as_str().to_string().into()))
+            .collect();
+        sql.push_str(&format!(" AND tier IN ({})", list.join(",")));
     }
     sql
 }
@@ -616,17 +820,38 @@ impl Store {
             let mut evidence = issue.evidence.clone();
             evidence.flow_id = Some(flow.id);
             let evidence_json = to_json(&evidence)?;
-            let existing: Option<(i64, String, Option<i64>, i64, i64)> = tx
+            let tier = initial_tier(issue.confidence, source.unwrap_or(SOURCE_PASSIVE));
+            let existing: Option<(i64, String, Option<i64>, i64, i64, String)> = tx
                 .query_row(
-                    "SELECT id, status, status_ms, occurrences, severity_rank
+                    "SELECT id, status, status_ms, occurrences, severity_rank, tier
                      FROM findings WHERE dedup_key = ?1",
                     [&key],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
                 )
                 .optional()
                 .map_err(db_err)?;
             let (id, new, status, status_ms, count) = match existing {
-                Some((id, status, status_ms, count, rank)) => {
+                Some((id, status, status_ms, count, rank, was)) => {
+                    // A stronger result raises the tier (the smuggler
+                    // confirming what an earlier scan only suspected), never
+                    // a refuted one: that needs a verification or a person.
+                    let was = Tier::parse(&was).unwrap_or(Tier::Tentative);
+                    if was != Tier::Refuted && tier > was {
+                        tx.execute(
+                            "UPDATE findings SET tier = ?2, tier_note = ?3 WHERE id = ?1",
+                            params![id, tier.as_str(), initial_note(tier)],
+                        )
+                        .map_err(db_err)?;
+                    }
                     // An access-control match is Low until a scan is told the
                     // identity should be denied; that scan raises the same
                     // finding to its severity (never lowers it).
@@ -652,9 +877,10 @@ impl Store {
                         "INSERT INTO findings (dedup_key, check_id, title, severity, severity_rank,
                             confidence, scheme, host, port, path, param, url, description,
                             remediation, evidence_json, raised_by, created_ms, updated_ms,
-                            zap_alert, cwe, wasc, references_json, source, template_json, payload)
+                            zap_alert, cwe, wasc, references_json, source, template_json, payload,
+                            tier, tier_note)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                            ?16, ?17, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                            ?16, ?17, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
                         params![
                             key,
                             issue.check_id,
@@ -682,6 +908,8 @@ impl Store {
                             source,
                             template_json,
                             payload,
+                            tier.as_str(),
+                            initial_note(tier),
                         ],
                     )
                     .map_err(db_err)?;
@@ -881,9 +1109,11 @@ impl Store {
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
+        let verifications = self.verifications(id, VERIFICATIONS_SHOWN)?;
         Ok(FindingDetail {
             finding,
             occurrences,
+            verifications,
         })
     }
 
@@ -931,23 +1161,157 @@ impl Store {
         Ok(self.finding(id)?.finding)
     }
 
+    /// Record one verification of a finding and set its tier, in one
+    /// transaction. The tier is the outcome's ([`VerifyOutcome::tier`]),
+    /// or for a [`VerifyTrigger::Manual`] one the tier the person chose,
+    /// audited as `finding.set_tier`. Machine verifications are not audited
+    /// (like findings themselves); their flows are recorded.
+    pub fn record_verification(&mut self, v: &NewVerification<'_>) -> Result<Verification, Error> {
+        let note = v.note.map(str::trim).filter(|n| !n.is_empty());
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let (check, before): (String, String) = tx
+            .query_row(
+                "SELECT check_id, tier FROM findings WHERE id = ?1",
+                [v.finding_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::NotFound,
+                    format!("no finding with id {}", v.finding_id),
+                )
+            })?;
+        let before = Tier::parse(&before).unwrap_or(Tier::Tentative);
+        let after = match (v.trigger, v.tier) {
+            (VerifyTrigger::Manual, Some(t)) => t,
+            (VerifyTrigger::Manual, None) => {
+                return Err(Error::invalid("a manual verification names the tier"));
+            }
+            _ => v.outcome.tier(before),
+        };
+        let now = now_ms();
+        let flows = to_json(&v.flows)?;
+        tx.execute(
+            "INSERT INTO finding_verifications (finding_id, ts_ms, actor, job_id, trigger,
+                verifier, outcome, tier_before, tier_after, flows_json, note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                v.finding_id,
+                now,
+                v.actor.to_string(),
+                v.job_id,
+                v.trigger.as_str(),
+                v.verifier,
+                v.outcome.as_str(),
+                before.as_str(),
+                after.as_str(),
+                flows,
+                note,
+            ],
+        )
+        .map_err(db_err)?;
+        let id = tx.last_insert_rowid();
+        let tier_note = note.map(str::to_string).unwrap_or_else(|| {
+            format!(
+                "{} by {} ({})",
+                v.outcome.as_str(),
+                v.verifier,
+                v.trigger.as_str()
+            )
+        });
+        tx.execute(
+            "UPDATE findings SET tier = ?2, tier_note = ?3, updated_ms = ?4 WHERE id = ?1",
+            params![v.finding_id, after.as_str(), tier_note, now],
+        )
+        .map_err(db_err)?;
+        if v.trigger == VerifyTrigger::Manual {
+            append_audit_tx(
+                &tx,
+                v.actor,
+                "finding.set_tier",
+                &serde_json::json!({
+                    "id": v.finding_id,
+                    "check": check,
+                    "from": before.as_str(),
+                    "to": after.as_str(),
+                    "note": note,
+                }),
+                "ok",
+            )?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(Verification {
+            id,
+            finding_id: v.finding_id,
+            ts_ms: now,
+            actor: v.actor.to_string(),
+            job_id: v.job_id,
+            trigger: v.trigger,
+            verifier: v.verifier.to_string(),
+            outcome: v.outcome,
+            tier_before: before,
+            tier_after: after,
+            flows: v.flows.to_vec(),
+            note: note.map(str::to_string),
+        })
+    }
+
+    /// A finding's verification history, newest first, at most `limit`.
+    pub fn verifications(&self, finding_id: i64, limit: usize) -> Result<Vec<Verification>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, finding_id, ts_ms, actor, job_id, trigger, verifier, outcome,
+                    tier_before, tier_after, flows_json, note
+                 FROM finding_verifications WHERE finding_id = ?1 ORDER BY id DESC LIMIT ?2",
+            )
+            .map_err(db_err)?;
+        stmt.query_map(params![finding_id, limit as i64], |r| {
+            Ok(Verification {
+                id: r.get(0)?,
+                finding_id: r.get(1)?,
+                ts_ms: r.get(2)?,
+                actor: r.get(3)?,
+                job_id: r.get(4)?,
+                trigger: parse_enum(&r.get::<_, String>(5)?, "trigger")?,
+                verifier: r.get(6)?,
+                outcome: parse_enum(&r.get::<_, String>(7)?, "outcome")?,
+                tier_before: parse_enum(&r.get::<_, String>(8)?, "tier")?,
+                tier_after: parse_enum(&r.get::<_, String>(9)?, "tier")?,
+                flows: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
+                note: r.get(11)?,
+            })
+        })
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)
+    }
+
     pub fn finding_counts(&self) -> Result<FindingCounts, Error> {
         let mut c = FindingCounts::default();
         let mut stmt = self
             .conn
-            .prepare("SELECT severity_rank, status = 'open', count(*) FROM findings GROUP BY 1, 2")
+            .prepare(
+                "SELECT severity_rank, status = 'open', tier, count(*) FROM findings GROUP BY 1, 2, 3",
+            )
             .map_err(db_err)?;
         let rows = stmt
             .query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, bool>(1)?,
-                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
                 ))
             })
             .map_err(db_err)?;
         for row in rows {
-            let (rank, open, n) = row.map_err(db_err)?;
+            let (rank, open, tier, n) = row.map_err(db_err)?;
+            if let Ok(t) = Tier::parse(&tier) {
+                c.by_tier[t as usize] += n.max(0) as u64;
+            }
             let n = n.max(0) as u64;
             c.total += n;
             if let Some(slot) = c.by_severity.get_mut(rank.clamp(0, 4) as usize) {
@@ -1041,6 +1405,229 @@ mod tests {
             path,
             started_ms: now_ms(),
         }
+    }
+
+    #[test]
+    fn findings_start_with_a_tier_the_migration_agrees_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let sources = [
+            None,
+            Some(SOURCE_ACTIVE),
+            Some(SOURCE_SMUGGLE),
+            Some(SOURCE_TEMPLATE),
+            Some(SOURCE_MINER),
+            Some(SOURCE_API),
+        ];
+        let mut n = 0;
+        for src in sources {
+            for conf in [Confidence::Low, Confidence::Medium, Confidence::High] {
+                n += 1;
+                let mut i = issue(&format!("c{n}"), Dedup::Path, None);
+                i.confidence = conf;
+                s.record_issues_from(
+                    &flow(n, "acme.test", "/"),
+                    &[i],
+                    &[],
+                    &[],
+                    src,
+                    &Origin::System,
+                )
+                .unwrap();
+            }
+        }
+        let all = |s: &Store| {
+            let mut v = s
+                .findings(&FindingFilter {
+                    tiers: Tier::ALL.to_vec(),
+                    ..Default::default()
+                })
+                .unwrap();
+            v.sort_by_key(|f| f.id);
+            v
+        };
+        let stored = all(&s);
+        assert_eq!(stored.len(), 18);
+        for f in &stored {
+            assert_eq!(
+                f.tier,
+                initial_tier(f.confidence, &f.source),
+                "{}",
+                f.check_id
+            );
+        }
+        assert_eq!(stored[2].tier, Tier::Likely, "passive high");
+        assert_eq!(
+            stored[1].tier,
+            Tier::Likely,
+            "passive medium is an observation"
+        );
+        assert_eq!(
+            stored[4].tier,
+            Tier::Tentative,
+            "active medium is unverified"
+        );
+        assert_eq!(stored[8].tier, Tier::Confirmed, "smuggler all rounds");
+        assert_eq!(stored[0].tier_note.as_deref(), Some("not verified"));
+        // The migration's backfill gives findings stored before it the same tier.
+        let start = TIER_MIGRATION.find("UPDATE findings SET tier").unwrap();
+        let end = start + TIER_MIGRATION[start..].find("END;").unwrap() + 4;
+        s.conn
+            .execute_batch("UPDATE findings SET tier = 'refuted';")
+            .unwrap();
+        s.conn.execute_batch(&TIER_MIGRATION[start..end]).unwrap();
+        let backfilled: Vec<Tier> = all(&s).iter().map(|f| f.tier).collect();
+        let expected: Vec<Tier> = stored.iter().map(|f| f.tier).collect();
+        assert_eq!(backfilled, expected);
+    }
+
+    #[test]
+    fn tiers_rise_with_stronger_results_and_verifications_set_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let mut weak = issue("smuggle/cl.te", Dedup::Path, Some("cl.te"));
+        weak.confidence = Confidence::Low;
+        let r = s
+            .record_smuggle_issues(
+                &flow(1, "acme.test", "/"),
+                &[weak.clone()],
+                &[],
+                &Origin::System,
+            )
+            .unwrap();
+        let id = r[0].finding_id;
+        assert_eq!(s.finding(id).unwrap().finding.tier, Tier::Tentative);
+        // A later scan confirms it: the tier rises, never falls.
+        let mut strong = weak.clone();
+        strong.confidence = Confidence::High;
+        s.record_smuggle_issues(&flow(2, "acme.test", "/"), &[strong], &[], &Origin::System)
+            .unwrap();
+        assert_eq!(s.finding(id).unwrap().finding.tier, Tier::Confirmed);
+        s.record_smuggle_issues(
+            &flow(3, "acme.test", "/"),
+            &[weak.clone()],
+            &[],
+            &Origin::System,
+        )
+        .unwrap();
+        assert_eq!(s.finding(id).unwrap().finding.tier, Tier::Confirmed);
+
+        // A refuting verification keeps it listed, with the reason.
+        let actor = Origin::System;
+        let v = s
+            .record_verification(&NewVerification {
+                finding_id: id,
+                actor: &actor,
+                job_id: Some(9),
+                trigger: VerifyTrigger::Retest,
+                verifier: "timing",
+                outcome: VerifyOutcome::Refuted,
+                tier: None,
+                flows: &[11, 12],
+                note: Some("the control was as slow"),
+            })
+            .unwrap();
+        assert_eq!(
+            (v.tier_before, v.tier_after),
+            (Tier::Confirmed, Tier::Refuted)
+        );
+        assert_eq!(s.findings(&FindingFilter::default()).unwrap().len(), 1);
+        assert!(
+            s.findings(&FindingFilter {
+                tiers: vec![Tier::Confirmed, Tier::Likely],
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+        );
+        let refuted = s
+            .findings(&FindingFilter {
+                tiers: vec![Tier::Refuted],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(refuted.len(), 1);
+        assert_eq!(
+            refuted[0].tier_note.as_deref(),
+            Some("the control was as slow")
+        );
+        // Even a stronger scan result does not lift a refuted finding.
+        let mut strong = weak.clone();
+        strong.confidence = Confidence::High;
+        s.record_smuggle_issues(&flow(4, "acme.test", "/"), &[strong], &[], &Origin::System)
+            .unwrap();
+        assert_eq!(s.finding(id).unwrap().finding.tier, Tier::Refuted);
+        // An inconclusive run keeps the tier; no audit for machine runs.
+        let audit_before = s.audit_entries(1000).unwrap().len();
+        s.record_verification(&NewVerification {
+            finding_id: id,
+            actor: &actor,
+            job_id: None,
+            trigger: VerifyTrigger::Scan,
+            verifier: "generic",
+            outcome: VerifyOutcome::Inconclusive,
+            tier: None,
+            flows: &[],
+            note: None,
+        })
+        .unwrap();
+        assert_eq!(s.finding(id).unwrap().finding.tier, Tier::Refuted);
+        assert_eq!(s.audit_entries(1000).unwrap().len(), audit_before);
+
+        // A person sets it by hand: audited.
+        let person = Origin::User("t".into());
+        assert!(
+            s.record_verification(&NewVerification {
+                finding_id: id,
+                actor: &person,
+                job_id: None,
+                trigger: VerifyTrigger::Manual,
+                verifier: "person",
+                outcome: VerifyOutcome::Confirmed,
+                tier: None,
+                flows: &[],
+                note: None,
+            })
+            .is_err()
+        );
+        s.record_verification(&NewVerification {
+            finding_id: id,
+            actor: &person,
+            job_id: None,
+            trigger: VerifyTrigger::Manual,
+            verifier: "person",
+            outcome: VerifyOutcome::Confirmed,
+            tier: Some(Tier::Likely),
+            flows: &[],
+            note: Some("reproduced it in the browser"),
+        })
+        .unwrap();
+        let d = s.finding(id).unwrap();
+        assert_eq!(d.finding.tier, Tier::Likely);
+        assert_eq!(d.verifications.len(), 3);
+        assert_eq!(d.verifications[0].trigger, VerifyTrigger::Manual);
+        assert_eq!(d.verifications[2].flows, [11, 12]);
+        let audit = s.audit_entries(1000).unwrap();
+        let last = audit.last().unwrap();
+        assert_eq!(last.action, "finding.set_tier");
+        assert_eq!(last.args["from"], "refuted");
+        assert_eq!(last.args["to"], "likely");
+        let c = s.finding_counts().unwrap();
+        assert_eq!(c.by_tier[Tier::Likely as usize], 1);
+        assert!(
+            s.record_verification(&NewVerification {
+                finding_id: 999,
+                actor: &actor,
+                job_id: None,
+                trigger: VerifyTrigger::Scan,
+                verifier: "generic",
+                outcome: VerifyOutcome::Confirmed,
+                tier: None,
+                flows: &[],
+                note: None,
+            })
+            .is_err()
+        );
     }
 
     #[test]

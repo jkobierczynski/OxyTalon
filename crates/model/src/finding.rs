@@ -86,6 +86,55 @@ impl Confidence {
     }
 }
 
+/// How far a finding has been verified: the machine's evidence, apart from
+/// the person's triage status. Ordered weakest first, so a later, stronger
+/// result can raise it (`refuted` is below everything: it is the verifier
+/// saying the payload did not cause it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tier {
+    /// A verifier showed the payload did not cause it (the control showed it
+    /// too, or it did not come back). Still listed; clients grey it out.
+    Refuted,
+    /// Seen once and not verified.
+    Tentative,
+    /// The signal came back, or it is an observed fact, but nothing
+    /// independent confirmed it.
+    Likely,
+    /// Reproduced by an independent check (a fresh payload against a
+    /// control) or an out-of-band callback.
+    Confirmed,
+}
+
+impl Tier {
+    pub const ALL: [Tier; 4] = [
+        Tier::Confirmed,
+        Tier::Likely,
+        Tier::Tentative,
+        Tier::Refuted,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tier::Refuted => "refuted",
+            Tier::Tentative => "tentative",
+            Tier::Likely => "likely",
+            Tier::Confirmed => "confirmed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, Error> {
+        Self::ALL
+            .into_iter()
+            .find(|t| t.as_str().eq_ignore_ascii_case(s.trim()))
+            .ok_or_else(|| {
+                Error::invalid(format!(
+                    "unknown tier {s:?}; use confirmed, likely, tentative or refuted"
+                ))
+            })
+    }
+}
+
 /// Where a finding stands in triage. Every change is audited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -251,6 +300,10 @@ mod tests {
             serde_json::to_value(FindingStatus::FalsePositive).unwrap(),
             "false_positive"
         );
+        assert_eq!(Tier::parse(" Likely ").unwrap(), Tier::Likely);
+        assert!(Tier::parse("firm").is_err());
+        assert!(Tier::Refuted < Tier::Tentative && Tier::Likely < Tier::Confirmed);
+        assert_eq!(serde_json::to_value(Tier::Confirmed).unwrap(), "confirmed");
         assert_eq!(clip("abcdef", 5), "ab...");
         assert_eq!(clip("ééé", 4), "...");
     }

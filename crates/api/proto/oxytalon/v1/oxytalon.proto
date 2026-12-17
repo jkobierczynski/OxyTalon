@@ -1685,6 +1685,10 @@ message FindingFilter {
   // "passive", "template", "active", "access", "sequencer", "workflow",
   // "extension" or "miner".
   optional string source = 6;
+  // "confirmed", "likely", "tentative", "refuted" (comma-separated or
+  // repeated), or "all". Empty: every tier (refuted findings included;
+  // clients show them greyed out).
+  repeated string tiers = 7;
 }
 message FindingsDiffRequest {
   // The earlier scan's job id and the later scan's job id (any job that
@@ -1723,6 +1727,11 @@ message FindingCounts {
   uint64 medium = 5;
   uint64 high = 6;
   uint64 critical = 7;
+  // Per verification tier (refuted findings are in `total` too).
+  uint64 confirmed = 8;
+  uint64 likely = 9;
+  uint64 tentative = 10;
+  uint64 refuted = 11;
 }
 message ListFindingsReply {
   repeated Finding findings = 1;
@@ -1787,6 +1796,12 @@ message Finding {
   optional string template_json = 31;
   // Active findings: the attack payload that triggered it (redacted).
   optional string payload = 32;
+  // How far it was verified: "confirmed" (reproduced by an independent
+  // check), "likely", "tentative" (not verified) or "refuted" (the payload
+  // did not cause it). Apart from `status`, which is the person's triage.
+  string tier = 33;
+  // Why it has that tier.
+  optional string tier_note = 34;
 }
 message Occurrence {
   int64 flow_id = 1;
@@ -1799,6 +1814,27 @@ message GetFindingReply {
   Finding finding = 1;
   // Newest first, at most 50.
   repeated Occurrence occurrences = 2;
+  // Newest first, at most 50.
+  repeated FindingVerification verifications = 3;
+}
+// One verification of a finding.
+message FindingVerification {
+  int64 id = 1;
+  int64 ts_ms = 2;
+  string actor = 3;
+  optional int64 job_id = 4;
+  // "scan", "retest" or "manual".
+  string trigger = 5;
+  // The verifier that ran ("reflection", "boolean", ...; "person" for a
+  // tier set by hand).
+  string verifier = 6;
+  // "confirmed", "reproduced", "inconclusive" or "refuted".
+  string outcome = 7;
+  string tier_before = 8;
+  string tier_after = 9;
+  // The flows it sent.
+  repeated int64 flows = 10;
+  optional string note = 11;
 }
 message SetFindingStatusRequest {
   int64 id = 1;
