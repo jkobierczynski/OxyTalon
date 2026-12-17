@@ -2043,6 +2043,9 @@ async fn run_active(
         opts,
         session: session.clone(),
         oast: oast.clone(),
+        verify_sent: std::sync::atomic::AtomicU64::new(0),
+        verify_budget: crate::active::verify_budget(spec.verification, spec.limits.max_requests),
+        verdicts: Mutex::new(std::collections::BTreeMap::new()),
     });
     let prep = Arc::new(prep);
     let spec = Arc::new(spec);
@@ -2182,6 +2185,7 @@ async fn run_active(
             let rule_id: &'static str = rule.id();
             let eff = spec.policy.effective(rule.as_ref());
             let point = unit.point.map(|pi| prep.points[unit.target][pi].clone());
+            let unit_point = point.clone();
             let probe = ActiveProbe {
                 shared: shared.clone(),
                 target: target_for(&tgt.target),
@@ -2213,6 +2217,31 @@ async fn run_active(
                 rule.scan(&cx).await;
                 (cx.take_findings(), cx.take_oob_watches())
             };
+            // Re-test each finding with its proof before it is recorded.
+            let mut verified = Vec::with_capacity(findings.len());
+            for (i, f) in findings.iter().enumerate() {
+                let shown = evidence_shown(&probe, f, &engine.decode_limits());
+                let seed = crate::scan_verify::seed(id, unit.target << 16 | unit.rule, i);
+                let v = crate::scan_verify::verify(
+                    &probe,
+                    spec.verification,
+                    &tgt.request,
+                    unit_point.as_ref(),
+                    f,
+                    shown,
+                    seed,
+                )
+                .await;
+                if let Some(v) = &v {
+                    *shared
+                        .verdicts
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .entry(v.outcome.verdict.as_str())
+                        .or_insert(0) += 1;
+                }
+                verified.push(v);
+            }
             let registered = unit_oast
                 .map(|u| u.registered.into_inner().unwrap_or_else(|p| p.into_inner()))
                 .unwrap_or_default();
@@ -2242,6 +2271,7 @@ async fn run_active(
                         buffer,
                         rule_id,
                         findings,
+                        verified,
                         &mut watch_findings,
                         record_all,
                         &result_seq,
@@ -2430,6 +2460,30 @@ fn stop_message(shared: &ActiveShared) -> Option<String> {
     }
 }
 
+/// Whether a finding's evidence shows in the answer that backs it (head or
+/// decoded body), so a generic re-test can look for it.
+fn evidence_shown(
+    probe: &ActiveProbe,
+    f: &oxytalon_active::Finding,
+    limits: &oxytalon_http::DecodeLimits,
+) -> bool {
+    let ev = f.evidence.trim();
+    if ev.is_empty() {
+        return false;
+    }
+    let buf = probe.buffer.lock().unwrap_or_else(|p| p.into_inner());
+    f.evidence_flow_ids.iter().any(|&i| {
+        buf.get(i as usize).is_some_and(|flow| {
+            let r = response_from_flow(flow, limits);
+            r.body_str().contains(ev)
+                || r.status_line.contains(ev)
+                || r.headers
+                    .iter()
+                    .any(|(k, v)| v.contains(ev) || format!("{k}: {v}").contains(ev))
+        })
+    })
+}
+
 fn update_active_progress(
     t: &Tracker,
     shared: &ActiveShared,
@@ -2478,6 +2532,11 @@ fn update_active_progress(
             "failure_samples": failure_samples,
             "baseline_notes": baseline_notes,
             "new_findings": new_findings.load(Ordering::SeqCst),
+            "verification": {
+                "requests": shared.verify_sent.load(Ordering::SeqCst).min(shared.verify_budget),
+                "budget": shared.verify_budget,
+                "verdicts": shared.verdicts.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            },
         }));
     }
     t.flush(false);

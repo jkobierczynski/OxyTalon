@@ -202,6 +202,12 @@ pub(crate) struct ScanArgs {
     /// targets (on by default, so form-body parameters are probed).
     #[arg(long = "no-scan-forms")]
     no_scan_forms: bool,
+    /// Re-test each finding before it is recorded, which sets its tier:
+    /// `standard` (Medium and above, within a fifth of --max-requests),
+    /// `thorough` (everything, more rounds, within half) or `off`.
+    #[arg(long = "verify", value_name = "LEVEL", default_value = "standard",
+          value_parser = ["off", "standard", "thorough"])]
+    verify: String,
 }
 
 impl ScanArgs {
@@ -397,6 +403,7 @@ pub(crate) async fn active(cmd: ActiveCmd, c: &mut Client, out: &Output) -> Resu
                 dry_run,
                 found_inputs: args.found_inputs,
                 scan_forms: Some(!args.no_scan_forms),
+                verification: args.verify.clone(),
             };
             let job = c.start_active_scan(req).await.map_err(st)?.into_inner();
             if dry_run || no_wait {

@@ -21,7 +21,7 @@ use crate::client::{ApiError, Reply};
 /// The timeline's kinds (the daemon's `LOG_KINDS`).
 const LOG_KINDS: [&str; 5] = ["request", "finding", "callback", "job", "action"];
 /// Components that send requests (the daemon's `FLOW_COMPONENTS`).
-const FLOW_COMPONENTS: [&str; 16] = [
+const FLOW_COMPONENTS: [&str; 17] = [
     "proxy",
     "replay",
     "fuzz",
@@ -38,6 +38,7 @@ const FLOW_COMPONENTS: [&str; 16] = [
     "import",
     "workflow",
     "miner",
+    "verify",
 ];
 
 /// Entries per page asked for.

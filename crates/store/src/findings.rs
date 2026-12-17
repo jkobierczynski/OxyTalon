@@ -1258,6 +1258,38 @@ impl Store {
         })
     }
 
+    /// Keep how a finding is re-tested (`oxytalon-verify`'s proof, as JSON).
+    /// Not audited (machine data, like the finding itself).
+    pub fn set_finding_proof(&self, finding_id: i64, proof_json: &str) -> Result<(), Error> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE findings SET proof_json = ?2 WHERE id = ?1",
+                params![finding_id, proof_json],
+            )
+            .map_err(db_err)?;
+        if n == 0 {
+            return Err(Error::new(
+                ErrorCode::NotFound,
+                format!("no finding with id {finding_id}"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// A finding's stored proof (JSON), if it has one.
+    pub fn finding_proof(&self, finding_id: i64) -> Result<Option<String>, Error> {
+        self.conn
+            .query_row(
+                "SELECT proof_json FROM findings WHERE id = ?1",
+                [finding_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(db_err)
+            .map(Option::flatten)
+    }
+
     /// A finding's verification history, newest first, at most `limit`.
     pub fn verifications(&self, finding_id: i64, limit: usize) -> Result<Vec<Verification>, Error> {
         let mut stmt = self

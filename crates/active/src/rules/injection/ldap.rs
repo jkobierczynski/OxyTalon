@@ -18,6 +18,7 @@ use regex::Regex;
 use super::super::common::{Differential, Kept, by_strength, control_token, point};
 use crate::probe::BoxFuture;
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
+use crate::verify::{Proof, ProofKind};
 
 const DESC: &str = "LDAP Injection may be possible. It may be possible for an attacker to bypass authentication \
     controls, and to view and modify arbitrary data in the LDAP directory.";
@@ -224,10 +225,17 @@ async fn error_based(cx: &Cx<'_>) -> bool {
             return false;
         }
         let (implementation, pattern) = ERRORS[i];
-        let f = ERROR_ALERT
+        let mut f = ERROR_ALERT
             .raise(Some(param.clone()), evidence)
             .payload(attack.clone())
             .other_info(error_info(&param, implementation, pattern));
+        let mut proof = Proof::new(ProofKind::Error {
+            signatures: vec![pattern.to_string()],
+        });
+        proof.payload = Some(attack.clone());
+        if proof.check().is_ok() {
+            f = f.proof(proof);
+        }
         cx.report(f, &resp);
         return true;
     }

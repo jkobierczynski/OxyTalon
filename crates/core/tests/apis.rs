@@ -112,6 +112,7 @@ fn api_target(api: i64, filter: ApiFilter) -> ActiveSpec {
         session: None,
         found_inputs: false,
         scan_forms: false,
+        verification: oxytalon_core::active::VerifyLevel::Off,
     }
 }
 

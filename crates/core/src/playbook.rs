@@ -1182,6 +1182,7 @@ async fn run_step(
                 session: session.clone(),
                 found_inputs: *found_inputs,
                 scan_forms: true,
+                verification: crate::active::VerifyLevel::Standard,
             };
             engine
                 .start_active(actor, s)
@@ -1239,6 +1240,7 @@ async fn run_step(
                 session: session.clone(),
                 found_inputs: false,
                 scan_forms: false,
+                verification: crate::active::VerifyLevel::Standard,
             };
             engine
                 .start_active(actor, s)

@@ -16,6 +16,7 @@ use crate::diff::same_page;
 use crate::probe::{BoxFuture, Response};
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
 use crate::util::control_token;
+use crate::verify::{Proof, ProofKind};
 
 const DESCRIPTION: &str = "SQL injection may be possible. A SQL injection attack consists of insertion or \"injection\" \
     of a SQL query via the input data from the client to the application, letting an attacker read or modify data in \
@@ -134,6 +135,39 @@ impl ActiveRule for SqlInjection {
     }
 }
 
+/// How to re-test an error-based finding: the payload again, with the
+/// database's own error patterns as the signature.
+fn error_proof(db: &str, attack: &str) -> Option<Proof> {
+    let (_, re) = RDBMS.iter().find(|(n, _)| *n == db)?;
+    let mut p = Proof::new(ProofKind::Error {
+        signatures: vec![re.as_str().to_string()],
+    });
+    p.payload = Some(attack.to_string());
+    p.check().ok().map(|()| p)
+}
+
+/// How to re-test a boolean finding: fresh numbers in the same conditions,
+/// `{a}={a}` true and `{a}={b}` false. `value` is the original value the
+/// conditions follow.
+fn boolean_proof(value: &str, true_cond: &str, false_cond: &str) -> Option<Proof> {
+    let t = true_cond.strip_prefix(value)?.replace('1', "{a}");
+    let f = false_cond
+        .strip_prefix(value)?
+        .replace('1', "{a}")
+        .replace('2', "{b}");
+    let esc = |s: &str| s.replace('{', "{{").replace('}', "}}");
+    // An original value with braces would read as placeholders: skip.
+    if esc(value) != value {
+        return None;
+    }
+    let mut p = Proof::new(ProofKind::Boolean {
+        true_template: format!("{value}{t}"),
+        false_template: format!("{value}{f}"),
+    });
+    p.payload = Some(true_cond.to_string());
+    p.check().ok().map(|()| p)
+}
+
 /// An RDBMS error in `resp` not already in the baseline body.
 fn new_error(resp: &Response, baseline: &str) -> Option<(&'static str, String)> {
     let body = resp.body_str();
@@ -173,6 +207,7 @@ async fn run(cx: &Cx<'_>) {
                 if let Ok(c) = cx.send_payload(&control).await
                     && new_error(&c, &baseline).is_some_and(|(n, _)| n == name)
                 {
+                    let proof = error_proof(name, &attack);
                     let finding = ALERT
                         .raise(Some(cx.point().label()), evidence)
                         .payload(attack)
@@ -182,6 +217,10 @@ async fn run(cx: &Cx<'_>) {
                             "RDBMS [{name}] likely: an error message appeared for the metacharacter but not for the \
                              original value, and again for a random value with the same character."
                         ));
+                    let finding = match proof {
+                        Some(p) => finding.proof(p),
+                        None => finding,
+                    };
                     cx.report(finding, &resp);
                     return;
                 }
@@ -226,7 +265,13 @@ async fn boolean_based(cx: &Cx<'_>, value: &str) {
         if !same(&base, value, &f, &and_false) {
             // Data existed: AND false restricted it. Confirm with a repeat.
             if confirm(cx, value, &and_true, &and_false, true).await {
-                report_boolean(cx, &and_true, &and_false, &t);
+                report_boolean(
+                    cx,
+                    &and_true,
+                    &and_false,
+                    &t,
+                    boolean_proof(value, &and_true, &and_false),
+                );
                 return;
             }
             continue;
@@ -238,7 +283,7 @@ async fn boolean_based(cx: &Cx<'_>, value: &str) {
         if !same(&base, value, &o, &or_true)
             && confirm(cx, value, &and_false, &or_true, false).await
         {
-            report_boolean(cx, &or_true, &and_false, &o);
+            report_boolean(cx, &or_true, &and_false, &o, None);
             return;
         }
     }
@@ -265,7 +310,13 @@ async fn confirm(cx: &Cx<'_>, value: &str, keep: &str, change: &str, _data: bool
     }
 }
 
-fn report_boolean(cx: &Cx<'_>, true_cond: &str, false_cond: &str, resp: &Response) {
+fn report_boolean(
+    cx: &Cx<'_>,
+    true_cond: &str,
+    false_cond: &str,
+    resp: &Response,
+    proof: Option<Proof>,
+) {
     let finding = ALERT
         .raise(Some(cx.point().label()), String::new())
         .payload(true_cond.to_string())
@@ -275,6 +326,10 @@ fn report_boolean(cx: &Cx<'_>, true_cond: &str, false_cond: &str, resp: &Respons
             "The page was manipulated with the boolean conditions [{true_cond}] and [{false_cond}]: one kept the \
              original results and the other changed them, confirmed by a repeat."
         ));
+    let finding = match proof {
+        Some(p) => finding.proof(p),
+        None => finding,
+    };
     cx.report(finding, resp);
 }
 
@@ -284,6 +339,30 @@ mod tests {
     use crate::points::{PointKind, PointOptions, points};
     use crate::policy::{Strength, Threshold};
     use crate::probe::{FakeProbe, ProbeError, Response};
+
+    #[test]
+    fn proofs_carry_fresh_number_templates_and_the_database_pattern() {
+        let p = boolean_proof("7", "7' AND '1'='1' -- ", "7' AND '1'='2' -- ").unwrap();
+        let ProofKind::Boolean {
+            true_template,
+            false_template,
+        } = &p.kind
+        else {
+            panic!("{p:?}");
+        };
+        assert_eq!(true_template, "7' AND '{a}'='{a}' -- ");
+        assert_eq!(false_template, "7' AND '{a}'='{b}' -- ");
+        // The original value keeps its digits.
+        let p = boolean_proof("12", "12 AND 1=1", "12 AND 1=2").unwrap();
+        let ProofKind::Boolean { true_template, .. } = &p.kind else {
+            panic!("{p:?}");
+        };
+        assert_eq!(true_template, "12 AND {a}={a}");
+        assert!(boolean_proof("{x}", "{x} AND 1=1", "{x} AND 1=2").is_none());
+        let p = error_proof("MySQL", "1'").unwrap();
+        assert_eq!(p.payload.as_deref(), Some("1'"));
+        assert!(error_proof("Nope", "1'").is_none());
+    }
 
     fn resp(status: u16, body: &str) -> Response {
         let mut r = Response::new(

@@ -77,7 +77,14 @@ async fn run(cx: &Cx<'_>) {
             if !ct.is_empty() && not_found.page_200(&resp) && matches(&ct, resp.body_str()) {
                 let evidence: String = resp.body_str().chars().take(100).collect();
                 cx.report(
-                    ALERT.raise(None::<String>, evidence).payload(path.clone()),
+                    ALERT
+                        .raise(None::<String>, evidence)
+                        .payload(path.clone())
+                        .proof(crate::verify::Proof::new(
+                            crate::verify::ProofKind::Content {
+                                signature: JSON_PAYLOAD.as_str().to_string(),
+                            },
+                        )),
                     &resp,
                 );
                 break;

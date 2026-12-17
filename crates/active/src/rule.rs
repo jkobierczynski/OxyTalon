@@ -12,6 +12,7 @@ use crate::oast::{Oast, OastProbe};
 use crate::points::{self, InsertionPoint};
 use crate::policy::{Strength, Threshold};
 use crate::probe::{BoxFuture, Probe, ProbeError, Response};
+use oxytalon_verify::{Differential, Proof, Seen};
 
 /// What one invocation of a rule covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -104,6 +105,8 @@ impl AlertDef {
             other_info: None,
             evidence_flow_ids: Vec::new(),
             attack_request: Vec::new(),
+            proof: None,
+            proof_raw: false,
         }
     }
 }
@@ -124,6 +127,12 @@ pub struct Finding {
     pub evidence_flow_ids: Vec<i64>,
     /// The attacking request as sent, set by [`Cx::report`].
     pub attack_request: Vec<u8>,
+    /// How the finding is re-tested (see `oxytalon-verify`). A finding
+    /// without one gets a generic proof: the attack again, and the original
+    /// value as the control.
+    pub proof: Option<Proof>,
+    /// The proof's values go in unescaped (the rule used `send_payload_raw`).
+    pub proof_raw: bool,
 }
 
 impl Finding {
@@ -145,6 +154,22 @@ impl Finding {
 
     pub fn location(mut self, l: Location) -> Self {
         self.location = l;
+        self
+    }
+
+    /// How to re-test this finding; values are escaped for the insertion
+    /// point, as [`Cx::send_payload`] does.
+    pub fn proof(mut self, p: Proof) -> Self {
+        self.proof = Some(p);
+        self.proof_raw = false;
+        self
+    }
+
+    /// Like [`Finding::proof`], with values inserted unescaped, as
+    /// [`Cx::send_payload_raw`] does.
+    pub fn proof_raw(mut self, p: Proof) -> Self {
+        self.proof = Some(p);
+        self.proof_raw = true;
         self
     }
 }
@@ -347,8 +372,46 @@ impl<'a> Cx<'a> {
         std::mem::take(&mut self.findings.lock().unwrap())
     }
 
+    /// Whether two answers are the same page (masked comparison, status
+    /// included; see `oxytalon_verify::Differential`). `a_sent` and `b_sent`
+    /// are the values each request carried, masked out of its own answer.
+    pub fn same_answer(&self, a: &Response, a_sent: &str, b: &Response, b_sent: &str) -> bool {
+        let d = Differential::new();
+        let (a, b) = (seen(a), seen(b));
+        d.same(&a, &b, &[a_sent, b_sent])
+    }
+
+    /// Whether two answers clearly differ (another status, or well below the
+    /// similarity of [`Cx::same_answer`]). Neither "same" nor "differs" is
+    /// possible: in between, nothing can be concluded.
+    pub fn different_answer(&self, a: &Response, a_sent: &str, b: &Response, b_sent: &str) -> bool {
+        let d = Differential::new();
+        let (a, b) = (seen(a), seen(b));
+        d.differs(&a, &b, &[a_sent, b_sent])
+    }
+
     /// How many findings were below the threshold and so not raised.
     pub fn below_threshold(&self) -> usize {
         *self.below_threshold.lock().unwrap()
+    }
+}
+
+/// A response as the verifiers see it.
+pub fn seen(r: &Response) -> Seen {
+    let mut head = r.status_line.clone();
+    head.push_str("\r\n");
+    for (k, v) in &r.headers {
+        head.push_str(k);
+        head.push_str(": ");
+        head.push_str(v);
+        head.push_str("\r\n");
+    }
+    Seen {
+        status: Some(r.status),
+        head,
+        body: String::from_utf8_lossy(&r.body[..r.body.len().min(oxytalon_verify::KEEP_BODY)])
+            .into_owned(),
+        elapsed_ms: r.duration.as_millis() as u64,
+        ..Seen::default()
     }
 }

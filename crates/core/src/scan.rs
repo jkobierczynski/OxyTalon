@@ -821,6 +821,11 @@ impl Engine {
         self.store().finding(id)
     }
 
+    /// How a finding is re-tested (its proof, as JSON), when it has one.
+    pub fn finding_proof(&self, id: i64) -> Result<Option<String>, Error> {
+        self.store().finding_proof(id)
+    }
+
     /// Change a finding's status (audited). Through [`Engine::perform`] for agents.
     pub(crate) fn set_finding_status(
         &self,

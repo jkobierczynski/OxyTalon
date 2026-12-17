@@ -45,6 +45,7 @@ fn active_spec() -> ActiveSpec {
         session: None,
         found_inputs: false,
         scan_forms: false,
+        verification: oxytalon_core::active::VerifyLevel::Off,
     }
 }
 

@@ -304,6 +304,7 @@ fn spec_for(url: String, target: &str) -> ActiveSpec {
         session: None,
         found_inputs: false,
         scan_forms: false,
+        verification: oxytalon_core::active::VerifyLevel::Off,
     }
 }
 
@@ -952,6 +953,7 @@ async fn forms_on_a_page_are_scanned_as_extra_targets() {
         session: None,
         found_inputs: false,
         scan_forms,
+        verification: oxytalon_core::active::VerifyLevel::Off,
     };
 
     // Off: the GET page has only static HTML, no injectable point: no finding.
@@ -1191,4 +1193,165 @@ async fn dropped_probes_are_recorded_in_the_failure_samples() {
         }),
         "a dropped passwd probe should be sampled with its request: {summary:#}"
     );
+}
+
+/// Verification (scanner verification engine, V4): a finding is re-tested
+/// with its proof before it is recorded, through the scan's own limits; the
+/// outcome sets its tier, the proof is kept, and the re-test's exchanges are
+/// flows of component `verify`. With verification off the tier stays as the
+/// rule's confidence gives it.
+#[tokio::test]
+async fn findings_are_verified_before_they_are_recorded() {
+    use oxytalon_core::active::VerifyLevel;
+    let (port, _seen) = origin().await;
+
+    // Off: tentative (a Medium-confidence attack finding), no history.
+    let dir = tempfile::tempdir().unwrap();
+    let off = engine(dir.path(), port);
+    let done = scan(
+        &off,
+        one_rule_spec(port, "/vuln/item?id=1", "active/sql-injection"),
+    )
+    .await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let f = active_findings(&off);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].tier, oxytalon_model::Tier::Tentative);
+    assert!(off.finding(f[0].id).unwrap().verifications.is_empty());
+    assert!(
+        off.query_flows("component:verify", 100, None, false)
+            .unwrap()
+            .flows
+            .is_empty()
+    );
+
+    // Standard: the error proof confirms it.
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let mut s = one_rule_spec(port, "/vuln/item?id=1", "active/sql-injection");
+    s.verification = VerifyLevel::Standard;
+    let done = scan(&engine, s).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let summary = done.summary.clone().unwrap();
+    assert_eq!(
+        summary["verification"]["verdicts"]["confirmed"], 1,
+        "{summary}"
+    );
+    let budget = summary["verification"]["budget"].as_u64().unwrap();
+    assert_eq!(budget, limits().max_requests / 5, "{summary}");
+    let f = active_findings(&engine);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].tier, oxytalon_model::Tier::Confirmed, "{:?}", f[0]);
+    let detail = engine.finding(f[0].id).unwrap();
+    let v = &detail.verifications;
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert_eq!(v[0].verifier, "error");
+    assert_eq!(v[0].outcome, oxytalon_store::VerifyOutcome::Confirmed);
+    assert_eq!(v[0].trigger, oxytalon_store::VerifyTrigger::Scan);
+    assert_eq!(v[0].job_id, Some(done.id));
+    let verify_flows = engine
+        .query_flows("component:verify", 100, None, false)
+        .unwrap()
+        .flows;
+    assert!(!verify_flows.is_empty());
+    let ids: Vec<i64> = verify_flows.iter().map(|f| f.id).collect();
+    for id in &v[0].flows {
+        assert!(ids.contains(id), "{id} not a verify flow: {ids:?}");
+    }
+    let proof: serde_json::Value = serde_json::from_str(
+        &engine
+            .finding_proof(f[0].id)
+            .unwrap()
+            .expect("the proof is kept"),
+    )
+    .unwrap();
+    assert_eq!(proof["kind"]["kind"], "error", "{proof}");
+    assert_eq!(proof["point"], "query:id", "{proof}");
+
+    // The plan names the verification and its share of the estimate.
+    let mut s = one_rule_spec(port, "/vuln/item?id=1", "active/sql-injection");
+    s.verification = VerifyLevel::Standard;
+    let prep = engine.prepare_active(&s).unwrap();
+    assert!(prep.verify_reserve > 0);
+    assert!(
+        prep.summary().contains("verification standard"),
+        "{}",
+        prep.summary()
+    );
+}
+
+/// A finding the re-test cannot reproduce is kept, refuted: an endpoint that
+/// answers every path with the same listing-like page.
+#[tokio::test]
+async fn a_catch_all_finding_is_refuted_and_kept() {
+    use oxytalon_core::active::VerifyLevel;
+    let port = catch_all_origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let mut s = one_rule_spec(port, "/files/report.pdf", "active/directory-browsing");
+    s.verification = VerifyLevel::Standard;
+    let done = scan(&engine, s).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let f = active_findings(&engine);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].tier, oxytalon_model::Tier::Refuted, "{:?}", f[0]);
+    let v = engine.finding(f[0].id).unwrap().verifications;
+    assert_eq!(v[0].verifier, "content");
+    assert!(
+        v[0].note.as_deref().unwrap_or("").contains("random name"),
+        "{v:?}"
+    );
+}
+
+/// Every path answers 200 with a page that has a "Parent Directory" link
+/// (a soft-404 the rule's own not-found check cannot tell apart).
+async fn catch_all_origin() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let mut got = Vec::new();
+                loop {
+                    let Ok(n) = sock.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    got.extend_from_slice(&buf[..n]);
+                    while let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&got[..end]).to_string();
+                        got.drain(..end + 4);
+                        let path = head
+                            .split(' ')
+                            .nth(1)
+                            .unwrap_or("/")
+                            .split('?')
+                            .next()
+                            .unwrap_or("/")
+                            .to_string();
+                        let body = if path.ends_with('/') {
+                            "<html><body><h1>Files</h1><a href=\"..\">Parent Directory</a></body></html>"
+                                .to_string()
+                        } else {
+                            format!("<html><body><h1>{path}</h1><p>Welcome</p></body></html>")
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if sock.write_all(resp.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    port
 }

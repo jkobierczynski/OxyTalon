@@ -31,6 +31,8 @@ pub mod rules;
 pub mod timing;
 pub mod util;
 
+/// Proofs and verifiers (`Finding::proof`).
+pub use oxytalon_verify as verify;
 pub use points::{InsertionPoint, PointKind, PointOptions, points};
 pub use policy::{Effective, Policy, RuleSetting, Strength, Threshold};
 pub use probe::{BoxFuture, Probe, ProbeError, Response};

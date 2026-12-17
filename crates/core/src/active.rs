@@ -98,6 +98,28 @@ pub struct ActiveSpec {
     /// so form-body parameters are probed even when only the page (not the
     /// submitted form) was recorded. On by default.
     pub scan_forms: bool,
+    /// How hard findings are re-tested before they are recorded: `standard`
+    /// verifies Medium and above within a fifth of the request budget,
+    /// `thorough` everything within half of it, `off` nothing.
+    pub verification: VerifyLevel,
+}
+
+/// How hard a scan verifies its findings.
+pub use oxytalon_verify::Level as VerifyLevel;
+
+/// The share of a scan's request budget verification may use.
+pub(crate) fn verify_share(level: VerifyLevel) -> (u64, u64) {
+    match level {
+        VerifyLevel::Off => (0, 1),
+        VerifyLevel::Standard => (1, 5),
+        VerifyLevel::Thorough => (1, 2),
+    }
+}
+
+/// Requests verification may send in a scan with this budget.
+pub(crate) fn verify_budget(level: VerifyLevel, max_requests: u64) -> u64 {
+    let (n, d) = verify_share(level);
+    max_requests * n / d
 }
 
 /// At most this many form targets are derived from one page.
@@ -125,6 +147,9 @@ pub struct PreparedActive {
     pub estimated_requests: u64,
     /// Whether any enabled rule is intrusive.
     pub has_intrusive: bool,
+    pub verification: VerifyLevel,
+    /// Of `estimated_requests`, what verification is expected to add.
+    pub verify_reserve: u64,
 }
 
 /// How many requests one rule unit is expected to send, by scope — a rough
@@ -158,12 +183,21 @@ impl PreparedActive {
             format!("OPT-IN to intrusive rules ({}); ", intrusive.join(", "))
         };
         format!(
-            "{opt_in}active scan: {} target(s), {} rule(s) ({}), {} insertion point(s); ~{} request(s){}",
+            "{opt_in}active scan: {} target(s), {} rule(s) ({}), {} insertion point(s); ~{} request(s){}{}",
             self.targets.len(),
             self.rules.len(),
             rule_names.join(", "),
             self.points.iter().map(Vec::len).sum::<usize>(),
             self.estimated_requests,
+            if self.verification == VerifyLevel::Off {
+                "; verification off".to_string()
+            } else {
+                format!(
+                    " (verification {}: up to ~{} of them)",
+                    self.verification.as_str(),
+                    self.verify_reserve
+                )
+            },
             if self.has_intrusive {
                 "; includes INTRUSIVE rules"
             } else {
@@ -187,6 +221,8 @@ impl PreparedActive {
             "units": self.units.len(),
             "estimated_requests": self.estimated_requests,
             "has_intrusive": self.has_intrusive,
+            "verification": self.verification.as_str(),
+            "verify_reserve": self.verify_reserve,
         })
     }
 }
@@ -318,6 +354,11 @@ pub(crate) struct ActiveShared {
     /// The out-of-band callback backend handed to rules that need it, started
     /// only when a rule in the scan asks for OAST and the project has it on.
     pub oast: Option<std::sync::Arc<RuleOast>>,
+    /// Requests verification has sent, and the most it may.
+    pub verify_sent: AtomicU64,
+    pub verify_budget: u64,
+    /// Verifications by verdict, for the summary.
+    pub verdicts: Mutex<std::collections::BTreeMap<&'static str, u64>>,
 }
 
 /// Adapts the daemon's OAST backend to the active crate's I/O-free
@@ -623,7 +664,33 @@ impl av::Probe for ActiveProbe {
         &'a self,
         raw: &'a [u8],
     ) -> av::BoxFuture<'a, Result<av::Response, av::ProbeError>> {
-        Box::pin(async move {
+        Box::pin(self.send_with(raw, None))
+    }
+
+    fn stopped(&self) -> bool {
+        self.shared.is_stopped()
+    }
+}
+
+impl ActiveProbe {
+    /// Send through the scan's limits; `timeout` replaces the scan's read
+    /// timeout (timing verification waits longer than its delay).
+    pub(crate) async fn send_with(
+        &self,
+        raw: &[u8],
+        timeout: Option<Duration>,
+    ) -> Result<av::Response, av::ProbeError> {
+        let custom;
+        let opts = match timeout {
+            Some(t) => {
+                let mut o = self.shared.opts.clone();
+                o.timeout = t.max(o.timeout);
+                custom = o;
+                &custom
+            }
+            None => &self.shared.opts,
+        };
+        {
             let mut last_msg = String::new();
             for attempt in 0..PROBE_ATTEMPTS {
                 if self.shared.is_stopped() {
@@ -660,21 +727,14 @@ impl av::Probe for ActiveProbe {
                     Some(u) => self
                         .shared
                         .engine
-                        .session_send(
-                            u,
-                            &self.shared.opts.origin,
-                            &self.target,
-                            raw,
-                            &self.shared.opts,
-                            true,
-                        )
+                        .session_send(u, &opts.origin, &self.target, raw, opts, true)
                         .await
                         .map(|s| (s.sent, s.links)),
                     None => oxytalon_replay::send(
                         self.shared.engine.connector(),
                         &self.target,
                         raw,
-                        &self.shared.opts,
+                        opts,
                     )
                     .await
                     .map(|s| (s, Vec::new())),
@@ -729,11 +789,7 @@ impl av::Probe for ActiveProbe {
             // loop type-checks.
             self.shared.note_failure(&last_msg, raw);
             Err(av::ProbeError::Failed(last_msg))
-        })
-    }
-
-    fn stopped(&self) -> bool {
-        self.shared.is_stopped()
+        }
     }
 }
 
@@ -934,7 +990,13 @@ impl Engine {
         }
         // Each target is probed once for its baseline, too.
         estimated += targets.len() as u64;
-        let estimated = estimated.min(spec.limits.max_requests);
+        // Verification re-tests findings: a share of the rules' requests,
+        // at most its share of the budget.
+        let (n, d) = verify_share(spec.verification);
+        let verify_reserve = (estimated * n)
+            .div_ceil(d)
+            .min(verify_budget(spec.verification, spec.limits.max_requests));
+        let estimated = (estimated + verify_reserve).min(spec.limits.max_requests);
         let has_intrusive = rules.iter().any(|r| r.intrusive());
         Ok(PreparedActive {
             targets,
@@ -943,6 +1005,8 @@ impl Engine {
             units,
             estimated_requests: estimated,
             has_intrusive,
+            verification: spec.verification,
+            verify_reserve,
         })
     }
 
@@ -1074,6 +1138,7 @@ impl Engine {
         buffer: Vec<NewFlow>,
         rule_id: &str,
         findings: Vec<av::Finding>,
+        verified: Vec<Option<crate::scan_verify::Verified>>,
         watches: &mut [av::Finding],
         record_all: bool,
         result_seq: &AtomicU64,
@@ -1090,6 +1155,14 @@ impl Engine {
         if record_all {
             wanted.extend(0..buffer.len());
         }
+        // Verification exchanges are recorded on their own (component
+        // `verify`), never as the rule's probes.
+        let verify_idx: std::collections::BTreeSet<usize> = verified
+            .iter()
+            .flatten()
+            .flat_map(|v| v.flows.iter().map(|(i, _)| *i))
+            .collect();
+        wanted.retain(|i| !verify_idx.contains(i));
         // Persist and remember local index -> real flow id.
         let mut ids: HashMap<usize, i64> = HashMap::new();
         for idx in wanted {
@@ -1132,9 +1205,26 @@ impl Engine {
                 .filter_map(|i| ids.get(&(*i as usize)).copied())
                 .collect();
         }
+        let mut verify_ids: HashMap<usize, i64> = HashMap::new();
+        for v in verified.iter().flatten() {
+            for (idx, note) in &v.flows {
+                let Some(flow) = buffer.get(*idx) else {
+                    continue;
+                };
+                let source = oxytalon_store::FlowSource {
+                    component: "verify".into(),
+                    job_id: Some(job_id),
+                    identity: None,
+                    test: Some(format!("{rule_id}: {note}").chars().take(200).collect()),
+                };
+                verify_ids.insert(*idx, self.store_flow_as(flow, source)?);
+            }
+        }
         let mut out = ActiveRecorded::default();
         let (scheme, host, port, path) = finding_place(target);
+        let mut verified = verified.into_iter();
         for (f, r) in findings.iter().zip(&results) {
+            let v = verified.next().flatten();
             let flow_ids: Vec<i64> = f
                 .evidence_flow_ids
                 .iter()
@@ -1157,10 +1247,54 @@ impl Engine {
                 path: path.clone(),
             };
             let (new, first) = self.record_pending_finding(&pending)?;
+            if let (Some(fid), Some(v)) = (first, v) {
+                self.record_scan_verification(job_id, actor, fid, &v, &verify_ids)?;
+            }
             out.new += new;
             out.finding_ids.push(first);
         }
         Ok(out)
+    }
+}
+
+impl Engine {
+    /// Keep a finding's proof and record its verification (which sets the
+    /// tier).
+    fn record_scan_verification(
+        &self,
+        job_id: i64,
+        actor: &Origin,
+        finding_id: i64,
+        v: &crate::scan_verify::Verified,
+        flow_ids: &HashMap<usize, i64>,
+    ) -> Result<(), Error> {
+        use oxytalon_active::verify::Verdict;
+        use oxytalon_store::{NewVerification, VerifyOutcome, VerifyTrigger};
+        let flows: Vec<i64> = v
+            .flows
+            .iter()
+            .filter_map(|(i, _)| flow_ids.get(i).copied())
+            .collect();
+        let outcome = match v.outcome.verdict {
+            Verdict::Confirmed => VerifyOutcome::Confirmed,
+            Verdict::Reproduced => VerifyOutcome::Reproduced,
+            Verdict::Inconclusive => VerifyOutcome::Inconclusive,
+            Verdict::Refuted => VerifyOutcome::Refuted,
+        };
+        let mut store = self.store();
+        store.set_finding_proof(finding_id, &v.proof_json)?;
+        store.record_verification(&NewVerification {
+            finding_id,
+            actor,
+            job_id: Some(job_id),
+            trigger: VerifyTrigger::Scan,
+            verifier: &v.outcome.verifier,
+            outcome,
+            tier: None,
+            flows: &flows,
+            note: Some(&v.outcome.note),
+        })?;
+        Ok(())
     }
 }
 
@@ -1349,6 +1483,8 @@ mod tests {
             units: Vec::new(),
             estimated_requests: 7,
             has_intrusive,
+            verification: VerifyLevel::Standard,
+            verify_reserve: 1,
         }
     }
 

@@ -4,9 +4,11 @@
 //! vulnerable endpoint and the lookalikes that trip scanners: escaped output,
 //! a page that echoes everything, a catch-all 200, a WAF block page, a page
 //! with a random token, a page that always talks about SQL, and so on. Each
-//! endpoint is scanned with only its rule switched on, and the outcome of every
-//! case (found or not, and at which tier) is written as a table to
-//! `docs/SCANNER_QUALITY.md`.
+//! endpoint is scanned with only its rule switched on, with verification at
+//! its default (`standard`), and the outcome of every case (found or not, and
+//! at which tier) is written as a table to `docs/SCANNER_QUALITY.md`. A
+//! finding verification refuted does not count as raised: it is listed
+//! greyed out, not as an issue.
 //!
 //! The table is the gate: a change that makes a vulnerable endpoint go
 //! unnoticed, or a lookalike raise a finding, changes the table, and this test
@@ -735,6 +737,9 @@ fn spec(port: u16, target: &str, rule: &str) -> ActiveSpec {
         session: None,
         found_inputs: false,
         scan_forms: false,
+        // As a scan runs by default: every finding of Medium and above is
+        // re-tested before it is recorded.
+        verification: oxytalon_core::active::VerifyLevel::Standard,
     }
 }
 
@@ -792,13 +797,26 @@ struct Row {
     found: Vec<String>,
 }
 
+impl Row {
+    /// Raised and not refuted.
+    fn raised(&self) -> bool {
+        self.found.iter().any(|t| !t.starts_with("refuted"))
+    }
+
+    fn confirmed(&self) -> bool {
+        self.found.iter().any(|t| t.starts_with("confirmed"))
+    }
+}
+
 fn verdict(r: &Row) -> String {
     let tiers = r.found.join(", ");
-    match (r.vulnerable, r.found.is_empty()) {
-        (true, false) => format!("found ({tiers})"),
-        (true, true) => "**missed**".into(),
-        (false, true) => "quiet".into(),
-        (false, false) => format!("**false positive** ({tiers})"),
+    match (r.vulnerable, r.raised(), r.found.is_empty()) {
+        (true, true, _) => format!("found ({tiers})"),
+        (true, false, false) => format!("**missed** (verification refuted it: {tiers})"),
+        (true, false, true) => "**missed**".into(),
+        (false, false, true) => "quiet".into(),
+        (false, false, false) => format!("quiet (raised, then refuted: {tiers})"),
+        (false, true, _) => format!("**false positive** ({tiers})"),
     }
 }
 
@@ -810,14 +828,16 @@ fn pct(n: usize, d: usize) -> String {
 
 fn document(rows: &[Row]) -> String {
     let vulnerable = rows.iter().filter(|r| r.vulnerable).count();
-    let tp = rows
+    let tp = rows.iter().filter(|r| r.vulnerable && r.raised()).count();
+    let confirmed = rows
         .iter()
-        .filter(|r| r.vulnerable && !r.found.is_empty())
+        .filter(|r| r.vulnerable && r.confirmed())
         .count();
     let lookalikes = rows.iter().filter(|r| !r.vulnerable).count();
-    let fp = rows
+    let fp = rows.iter().filter(|r| !r.vulnerable && r.raised()).count();
+    let refuted = rows
         .iter()
-        .filter(|r| !r.vulnerable && !r.found.is_empty())
+        .filter(|r| !r.vulnerable && !r.raised() && !r.found.is_empty())
         .count();
 
     let mut d = String::new();
@@ -829,8 +849,11 @@ fn document(rows: &[Row]) -> String {
         "Each benchmarked active rule is run alone against a lab endpoint that has the bug and against \
          lookalikes that do not but tend to fool scanners. The lab is `crates/core/tests/scanner_quality.rs`; \
          the test fails when the results differ from this page, so a change that loses a true positive or adds \
-         a false positive shows up here in review. A case counts as found when the rule raised any finding on \
-         that endpoint, whatever its tier; the tier and severity are given in brackets.\n\n",
+         a false positive shows up here in review. Scans run with verification at its default (`standard`: \
+         findings of Medium and above are re-tested with fresh payloads against controls before they are \
+         recorded). A case counts as found when the rule raised a finding on that endpoint that verification \
+         did not refute; the tier and severity are given in brackets. Refuted findings are kept (listed greyed \
+         out), so they are shown too.\n\n",
     );
     d.push_str("## Summary\n\n");
     d.push_str("| | Cases | Found | Recall / false-positive rate |\n|---|---|---|---|\n");
@@ -846,7 +869,8 @@ fn document(rows: &[Row]) -> String {
     );
     let _ = writeln!(
         d,
-        "\nPrecision over these cases: {} ({tp} true of {} raised).\n",
+        "\nPrecision over these cases: {} ({tp} true of {} raised). Verification confirmed {confirmed} of the \
+         {tp} found and refuted {refuted} lookalike finding(s).\n",
         pct(tp, tp + fp),
         tp + fp
     );

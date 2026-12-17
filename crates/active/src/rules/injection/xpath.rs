@@ -17,6 +17,7 @@ use super::super::common::{Differential, Kept, by_strength};
 use crate::policy::Strength;
 use crate::probe::BoxFuture;
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
+use crate::verify::{Proof, ProofKind};
 
 static ALERT: AlertDef = AlertDef {
     alert_ref: "90021",
@@ -176,9 +177,16 @@ async fn run(cx: &Cx<'_>) {
         if let Ok(resp) = cx.send_payload(payload).await
             && let Some(error) = new_error(resp.body_str(), &original)
         {
-            let f = ALERT
+            let mut proof = Proof::new(ProofKind::Error {
+                signatures: vec![regex::escape(error)],
+            });
+            proof.payload = Some(payload.to_string());
+            let mut f = ALERT
                 .raise(Some(cx.point().label()), error)
                 .payload(payload);
+            if proof.check().is_ok() {
+                f = f.proof(proof);
+            }
             cx.report(f, &resp);
             return;
         }
