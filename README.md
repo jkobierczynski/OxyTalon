@@ -111,7 +111,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**Transform tags**](docs/FEATURES.md#transform-tags) | 67 Hackvertor-style tags (`<@base64>…</@base64>`) expanded in Replay, Fuzzer and race sends. |
 | [**Comparer**](docs/FEATURES.md#comparer-response-differential-analysis) | Word and structure diffs with dynamic values masked, across flows and identities. |
 | [**Sequencer**](docs/FEATURES.md#sequencer-token-randomness) | Token capture and randomness analysis (bit-level tests, FIPS 140-2). |
-| [**Session handling**](docs/FEATURES.md#session-handling-csrf-tokens-cookie-jar-macros) | Cookie jar, macros, CSRF token extraction and injection for every tool. |
+| [**Session handling**](docs/FEATURES.md#session-handling-csrf-tokens-cookie-jar-macros) | Cookie jar, macros, CSRF tokens, bearer/API-key/OAuth 2 credentials, HMAC and AWS SigV4 signing, and a session check that logs in again. |
 | [**Auth workbench**](docs/FEATURES.md#auth-workbench-jwt-oauth-20-oidc-saml) | JWT attacks, OAuth/OIDC and PKCE checks, SAML signature verification and XSW, `redirect_uri` bypass scan. |
 
 ### 🎯 Scanning and attacks
@@ -129,10 +129,11 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 
 | Module | What it does |
 | --- | --- |
-| [**Crawler**](docs/FEATURES.md#crawler) | Links, forms, `robots.txt` and sitemaps, within limits and scope. |
+| [**Crawler**](docs/FEATURES.md#crawler) | Links, forms, `robots.txt` and sitemaps; a headless-browser crawler for JavaScript applications that clicks through screens and logs in again mid-crawl. |
 | [**Content discovery**](docs/FEATURES.md#content-discovery) | Wordlist discovery of files, backups, routes and parameters, with false-positive clustering. |
 | [**Param Miner**](docs/FEATURES.md#param-miner-hidden-inputs) | Hidden query, body, JSON, header and cookie inputs; names learned from traffic; cache-key (poisoning) analysis. |
-| [**API import**](docs/FEATURES.md#api-import-openapi-swagger-har-postman-graphql) | OpenAPI, Swagger, HAR, Postman and GraphQL introspection as ready-to-scan requests. |
+| [**API import**](docs/FEATURES.md#api-import-openapi-swagger-har-postman-graphql) | OpenAPI, Swagger, HAR, Postman, GraphQL and gRPC (`.proto`) as ready-to-scan requests. |
+| [**API security workbench**](docs/FEATURES.md#api-security-workbench) | Stored API models (imported or inferred from traffic), coverage and conformance, undocumented endpoints, an authorization matrix (BOLA, BFLA, missing authentication), GraphQL and gRPC testing. |
 | [**JS Miner**](docs/FEATURES.md#js-miner) | Endpoints, parameters, secrets, DOM XSS sinks and source maps from every script seen. |
 
 ### 📋 Findings and evidence
@@ -148,7 +149,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 
 | Module | What it does |
 | --- | --- |
-| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 126 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
+| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 155 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
 | [**Agent policy**](docs/FEATURES.md#approvals-and-agent-policy) | Ask or auto mode, approval queue with exact bytes, hourly budgets, kill switch; every action attributed and audited. |
 
 ### 🧩 Modules and extensibility
@@ -156,9 +157,10 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | Module | What it does |
 | --- | --- |
 | [**Modules**](docs/FEATURES.md#modules) | Every feature switched per project; intrusive ones start off. |
-| [**Workflows**](docs/FEATURES.md#workflows) | JSON step programs: send, extract, decode, branch, raise findings; as passive hooks or payload processors. |
+| [**Workflows**](docs/FEATURES.md#workflows) | JSON step programs: send, extract, decode, branch, loop, raise findings; as passive hooks or payload processors; a starter library of eleven. |
+| [**Playbooks**](docs/FEATURES.md#playbooks) | Chains of jobs (crawl, discovery, mining, scans, API tests, report) under one approval, with four built in. |
 | [**Extensions**](docs/FEATURES.md#extensions-webassembly) | Sandboxed WebAssembly components: checks, hooks, active rules, commands and views; Rust SDK included. |
-| [**Desktop app**](docs/FEATURES.md#the-desktop-app) | egui app with themes, per-pane zoom, find bars, an Inspector and keyboard navigation everywhere. |
+| [**Desktop app**](docs/FEATURES.md#the-desktop-app) | egui app with dark and light themes, syntax colours, per-pane zoom, find bars, a selection menu, an Inspector and keyboard navigation everywhere. |
 | [**Remote daemon**](docs/FEATURES.md#remote-daemon-hostingervps) | Run the daemon on a VPS and drive it over ssh from any client. |
 
 ## Install

@@ -41,17 +41,19 @@
 <a href="smuggling.html">28. Request smuggling</a>
 <a href="intel.html">29. JS Miner</a>
 <a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<a href="api.html">31. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">31. Modules</a>
-<a href="extend.html#workflows">32. Workflows</a>
-<a href="extend.html#extensions">33. Extensions</a>
+<a href="extend.html">32. Modules</a>
+<a href="extend.html#workflows">33. Workflows</a>
+<a href="extend.html#playbooks">34. Playbooks</a>
+<a href="extend.html#extensions">35. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">34. MCP &amp; AI agents</a>
-<a href="agents.html#remote">35. Remote daemon</a>
+<a href="agents.html">36. MCP &amp; AI agents</a>
+<a href="agents.html#remote">37. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">36. CLI reference</a>
-<a href="reference.html#query">37. Query language</a>
-<a href="reference.html#limits">38. Limits &amp; gaps</a>
+<a href="reference.html">38. CLI reference</a>
+<a href="reference.html#query">39. Query language</a>
+<a href="reference.html#limits">40. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -119,6 +121,30 @@ oxytalon session flows 812                     <span class="c"># the macro flows
 <figcaption><strong>Test macro</strong>: each step's status and the values it extracted.</figcaption>
 </figure>
 
+<h3 id="credentials">Credentials and request signing</h3>
+<p>A profile can also authenticate and sign every request it prepares, which is what most APIs need instead of a cookie:</p>
+<pre>oxytalon session credential bearer api                             <span class="c"># secret token in Authorization: Bearer</span>
+oxytalon session credential api-key api X-Api-Key --in header      <span class="c"># or --in query, --in cookie (secret api_key)</span>
+oxytalon session credential basic api alice                        <span class="c"># secret password</span>
+oxytalon session credential oauth2 api --token-url https://idp.example.test/token --client-id cli --scope read
+oxytalon session secret set api client_secret --from-env CLIENT_SECRET   <span class="c"># or --stdin; never on the command line</span>
+oxytalon session token fetch api                                   <span class="c"># test the OAuth 2 credential now</span>
+oxytalon session signer hmac api --parts method,path,query,timestamp,body_sha256 --timestamp-header X-Timestamp
+oxytalon session signer aws-sigv4 api --access-key-id AKIAEXAMPLE --region eu-west-1 --service execute-api
+oxytalon session signer resign api api.example.test                <span class="c"># the proxy signs browser requests to this host again</span></pre>
+<ul>
+<li><strong>OAuth 2</strong> (client credentials, password or refresh-token grant): one access token is shared by every concurrent request, renewed before it expires and once when a response is refused (<code>--refresh-on</code>, default 401). Token requests are kept in History <strong>masked</strong> (secrets and issued tokens replaced) unless <code>--record as-sent</code> or <code>none</code>.</li>
+<li><strong>Signers</strong> sign last, after the credential: an <strong>HMAC</strong> (SHA-256 or SHA-512) over a canonical string you describe, or <strong>AWS Signature Version 4</strong>. With <code>signer resign</code>, the proxy signs requests to the listed hosts again after match-and-replace and Intercept edits, so a signed API can still be tested by hand.</li>
+<li><strong>Secrets</strong> (<code>token</code>, <code>api_key</code>, <code>password</code>, <code>client_secret</code>, <code>refresh_token</code>, <code>signing_key</code>, <code>aws_secret_key</code>, <code>aws_session_token</code>) live in their own table. Only a person sets them; they are never shown, never given to an agent, and the audit log records only their names.</li>
+</ul>
+
+<h3 id="session-check">Session check and re-login</h3>
+<p>A <strong>session check</strong> is a request that tells whether the profile is still logged in, plus the macro that logs in again when it is not:</p>
+<pre>oxytalon session check set dvwa-admin --request flow:31 --logged-in --status 200 --match 'Logout' --every 50 --login login
+oxytalon session check run dvwa-admin --relogin     <span class="c"># check now; log in again if it says logged out</span>
+oxytalon session check rm dvwa-admin</pre>
+<p>It runs before every Nth request the profile prepares (<code>--every</code>; 0 = only on demand). The browser crawler (§15) runs it between actions and after an answer that looks logged out, logs in again and repeats the interrupted action. Check and login requests are recorded and count against budgets. The Sessions view has <strong>Credential</strong>, <strong>Request signer</strong>, <strong>Secrets</strong> (masked fields) and <strong>Session check</strong> sections; agents test the check with <code>session_check_test</code>.</p>
+
 <h2 id="run">20.2 Identity replay (broken access control)</h2>
 <p>Browse the app as a privileged user so its requests are recorded. Then, for each chosen flow, <code>access run</code> replays the request to get a <strong>baseline</strong> (as captured, or under <code>--baseline-profile</code>), then once per test identity, and compares each reply to the baseline.</p>
 <pre>oxytalon access run --flow 42 --flow 43 --profile dvwa-gordon --profile unauthenticated
@@ -126,10 +152,12 @@ oxytalon access run --flow 42 --profile unauthenticated --baseline-profile dvwa-
 oxytalon access run --flow 42 --profile dvwa-gordon --similarity 0.95     <span class="c"># stricter "same resource"</span></pre>
 <table>
 <tr><th>Verdict</th><th>When</th><th>Finding</th></tr>
-<tr><td><span class="bad">same resource</span></td><td>same status class, and a 2xx body at least <code>--similarity</code> (default 0.90) similar to the baseline's</td><td><strong>Broken access control</strong> (<code>access/broken-access-control</code>, High, CWE-285)</td></tr>
+<tr><td><span class="bad">same resource</span></td><td>same status class, and a 2xx body at least <code>--similarity</code> (default 0.90) similar to the baseline's</td><td><strong>Broken access control</strong> (<code>access/broken-access-control</code>, CWE-285): High with <code>--expect-denied</code>, else Low <em>(unconfirmed)</em></td></tr>
 <tr><td><span class="good">enforced</span></td><td>a deny or a login redirect (401, 403, 3xx)</td><td>none</td></tr>
 <tr><td>different</td><td>same status, different content (each identity's own data)</td><td>none</td></tr>
 </table>
+<p>A match alone cannot tell a page the identity must not see from one every identity may see (a shared page, or users of the same role). So say what you expect: with <code>--expect-denied</code> (the test identities should be denied: lower privilege or anonymous) a match is <strong>High</strong>; without it, <strong>Low</strong> and titled <em>(unconfirmed)</em>. Running again with <code>--expect-denied</code> raises the stored finding to High. The API authorization matrix (<a href="api.html#authz">§31.4</a>) follows the same rule without a saved policy.</p>
+<pre>oxytalon access run --flow 42 --profile dvwa-gordon --profile unauthenticated --expect-denied</pre>
 <p>Findings are recorded under the <code>access</code> source (<code>oxytalon findings list --source access</code>) with the numbers for a person to confirm. The scan is one audited action (<code>access.scan</code>); its replays go through the scope-checked connector.</p>
 
 <h2 id="horizontal">20.3 Horizontal IDOR</h2>
@@ -140,12 +168,12 @@ oxytalon access horizontal --flow 42 --swap unauthenticated=51 --similarity 0.95
 <p>A request with no id-shaped slot is refused with a message.</p>
 
 <h2 id="vertical">20.4 Vertical privilege checks</h2>
-<p>Does an admin function only hide its link from ordinary users? <code>access vertical</code> replays a higher-privilege request as each lower identity, as captured and with each other HTTP method (default GET, POST, PUT, PATCH, DELETE; the request's own method is skipped). An equivalent reply is flagged as <code>access/vertical-escalation</code>.</p>
+<p>Does an admin function only hide its link from ordinary users? <code>access vertical</code> replays a higher-privilege request as each lower identity, as captured and with each other HTTP method (default GET, POST, PUT, PATCH, DELETE; the request's own method is skipped). An equivalent reply is flagged as <code>access/vertical-escalation</code>, High with <code>--expect-denied</code> and Low (unconfirmed) without, as for <code>access run</code>.</p>
 <pre>oxytalon access vertical --flow 77 --profile dvwa-gordon --profile unauthenticated
-oxytalon access vertical --flow 77 --profile dvwa-gordon --methods GET,DELETE</pre>
+oxytalon access vertical --flow 77 --profile dvwa-gordon --methods GET,DELETE --expect-denied</pre>
 
 <h2 id="matrix">20.5 The dialog and the matrix</h2>
-<p>In History, select a flow and press <strong>Access check…</strong>. The dialog has the three modes: <strong>Identity replay</strong>, <strong>Horizontal IDOR</strong> and <strong>Vertical checks</strong>. Identities are comma-separated (the built-in <code>unauthenticated</code> included); the horizontal mode takes one swap per line (<code>profile=flow[,flow…]</code>); the vertical mode a method list. <strong>Run</strong> fills the <strong>matrix</strong>: rows are what was replayed, columns the identities, and each cell is <code>verdict · status · similarity</code>, <span class="bad">same resource</span> in red, <span class="good">enforced</span> in green, amber for different content.</p>
+<p>In History, select a flow and press <strong>Access check…</strong>. The dialog has the three modes: <strong>Identity replay</strong>, <strong>Horizontal IDOR</strong> and <strong>Vertical checks</strong>. Identities are comma-separated (the built-in <code>unauthenticated</code> included); the horizontal mode takes one swap per line (<code>profile=flow[,flow…]</code>); the vertical mode a method list. Tick <strong>These identities should be denied</strong> for the identity-replay and vertical modes to rate matches High. <strong>Run</strong> fills the <strong>matrix</strong>: rows are what was replayed, columns the identities, and each cell is <code>verdict · status · similarity</code>, <span class="bad">same resource</span> in red, <span class="good">enforced</span> in green, amber for different content.</p>
 <figure>
 <img src="screenshots/access-dialog.png" alt="The Access check dialog" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>The Access check dialog (Identity replay mode) on a lab flow.</figcaption>
@@ -164,7 +192,7 @@ oxytalon access vertical --flow 77 --profile dvwa-gordon --methods GET,DELETE</p
 oxytalon session new dvwa-gordon &amp;&amp; oxytalon session jar seed dvwa-gordon --from-flow G</pre></li>
 <li><strong>Stay logged in.</strong> Add the admin's login POST as a macro that runs when DVWA sends you back to its login page: <code>oxytalon session macro add dvwa-admin relogin --step flow:LOGIN --trigger 'on-match:Location: login\.php'</code> (the regex is checked against the response head and body). Check it with <code>session macro run dvwa-admin relogin</code>.</li>
 <li><strong>Is login enforced?</strong> <code>access run --flow ID --profile unauthenticated</code> on DVWA's SQL-injection page. DVWA redirects anonymous users to its login page, so expect <span class="good">enforced</span>.</li>
-<li><strong>Are roles enforced?</strong> Run the same with <code>--profile dvwa-gordon</code>. DVWA gives every user the same pages, so expect <span class="bad">same resource</span> on most of them. Whether that is a finding depends on the application's intended roles, which is why each finding asks a person to confirm.</li>
+<li><strong>Are roles enforced?</strong> Run the same with <code>--profile dvwa-gordon</code>. DVWA gives every user the same pages, so expect <span class="bad">same resource</span> on most of them, recorded as Low <em>(unconfirmed)</em>. Whether that is a finding depends on the application's intended roles: add <code>--expect-denied</code> only for pages the lower user must not see.</li>
 <li><strong>Tomcat Manager.</strong> Log in to <code>http://192.168.56.101:8180/manager/html</code> as <code>tomcat:tomcat</code>, then <code>access vertical --flow ID --profile unauthenticated</code>. Expect 401 for every method: enforced.</li>
 <li><strong>Horizontal IDOR.</strong> Metasploitable's apps mostly key records by user name rather than by id, so the horizontal check finds few id-shaped slots there and refuses those requests. Try it on any page whose URL carries a numeric id, or on a local lab with per-user objects.</li>
 </ol>

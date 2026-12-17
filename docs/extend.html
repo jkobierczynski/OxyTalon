@@ -41,24 +41,26 @@
 <a href="smuggling.html">28. Request smuggling</a>
 <a href="intel.html">29. JS Miner</a>
 <a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<a href="api.html">31. API workbench</a>
 <div class="grp">Extend</div>
-<a class="active" href="extend.html">31. Modules</a>
-<a href="extend.html#workflows">32. Workflows</a>
-<a href="extend.html#extensions">33. Extensions</a>
+<a class="active" href="extend.html">32. Modules</a>
+<a href="extend.html#workflows">33. Workflows</a>
+<a href="extend.html#playbooks">34. Playbooks</a>
+<a href="extend.html#extensions">35. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">34. MCP &amp; AI agents</a>
-<a href="agents.html#remote">35. Remote daemon</a>
+<a href="agents.html">36. MCP &amp; AI agents</a>
+<a href="agents.html#remote">37. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">36. CLI reference</a>
-<a href="reference.html#query">37. Query language</a>
-<a href="reference.html#limits">38. Limits &amp; gaps</a>
+<a href="reference.html">38. CLI reference</a>
+<a href="reference.html#query">39. Query language</a>
+<a href="reference.html#limits">40. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>31–33. Modules, workflows &amp; extensions</h1>
-<p>How to shape OxyTalon for an engagement: switch features on and off per project, write small checks and tools as JSON workflows, and load sandboxed WebAssembly extensions. All three go through the same scope check, agent policy and audit log as everything else.</p>
+<h1>32–35. Modules, workflows, playbooks &amp; extensions</h1>
+<p>How to shape OxyTalon for an engagement: switch features on and off per project, write small checks and tools as JSON workflows, chain whole assessments as playbooks, and load sandboxed WebAssembly extensions. All of them go through the same scope check, agent policy and audit log as everything else.</p>
 
-<h2 id="modules">31. Modules</h2>
+<h2 id="modules">32. Modules</h2>
 <p>Every feature that has a tab or a context action belongs to a module. <strong>Core</strong> modules are always on (proxy and History, Replay, Agents, Findings, Fuzzer, Decoder, Sessions, Organizer, Workflows, Logger). <strong>Built-in</strong> modules can be switched per project; the intrusive or noisy ones start off:</p>
 <table>
 <tr><th>Module</th><th>Id</th><th>New projects</th></tr>
@@ -71,6 +73,7 @@
 <tr><td>Sequencer</td><td><code>sequencer</code></td><td>on</td></tr>
 <tr><td>Comparer</td><td><code>compare</code></td><td>on</td></tr>
 <tr><td>Importers</td><td><code>import</code></td><td>on</td></tr>
+<tr><td>API workbench (requires Importers)</td><td><code>api</code></td><td>on</td></tr>
 <tr><td>Managed browser</td><td><code>browser</code></td><td>on</td></tr>
 <tr><td>Transform tags</td><td><code>transform</code></td><td>on</td></tr>
 <tr><td>Active scanner</td><td><code>scanner.active</code></td><td><strong>off</strong></td></tr>
@@ -78,6 +81,7 @@
 <tr><td>Discovery</td><td><code>discover</code></td><td><strong>off</strong></td></tr>
 <tr><td>Attack surface (Param Miner; requires Discovery)</td><td><code>attack-surface</code></td><td><strong>off</strong></td></tr>
 <tr><td>Request smuggling</td><td><code>smuggler</code></td><td><strong>off</strong></td></tr>
+<tr><td>Browser crawler (requires Crawler)</td><td><code>crawl.browser</code></td><td><strong>off</strong></td></tr>
 </table>
 <pre>oxytalon modules list
 oxytalon modules enable scanner.active           <span class="c"># enabling attack-surface enables discover with it</span>
@@ -86,7 +90,7 @@ oxytalon init --all-modules                      <span class="c"># or: init --en
 oxytalon modules loadable --deny smuggler        <span class="c"># people only: never load it in this project</span></pre>
 <p>A call into an off module is refused with a message naming the module and the command that turns it on. Turning a module off does not delete its data or findings, and does not cancel a job that is already running. Agents switch modules with approval (<code>module_set</code>); the loadable list is for people only. In the desktop app the Project view has a <strong>Modules</strong> grid, and the tab bar shows only the views of modules that are on.</p>
 
-<h2 id="workflows">32. Workflows</h2>
+<h2 id="workflows">33. Workflows</h2>
 <p>A workflow is a small program written as JSON steps: extract a value, decode or transform it, branch, send a request, raise a finding. It is the quickest way to turn a manual check into something repeatable, without writing Rust.</p>
 <pre>{
   "name": "jwt-none",
@@ -116,12 +120,44 @@ oxytalon fuzz start --from-flow 42 --payloads file:ids.txt --payload-workflow si
 <li><strong>On demand</strong>, on a flow (its request, response and target) or a URL. Every send goes through the scope-checked connector and is recorded with component <code>workflow</code>; findings have source <code>workflow</code>. <code>max_sends</code> caps a run and is its cost for an agent.</li>
 <li><strong>As passive hooks</strong>: workflows that never send run on every flow the passive scanner scans, with an optional filter (people only).</li>
 <li><strong>As payload processors</strong> in the Fuzzer: each payload goes through the workflow before it is placed.</li>
-<li>A <code>command</code> step runs an extension's command (§33).</li>
+<li>A <code>command</code> step runs an extension's command (§35).</li>
 </ul>
 <p>The steps, conditions and templates are documented in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/WORKFLOWS.md"><code>docs/WORKFLOWS.md</code></a>. The desktop <strong>Workflows</strong> view has the list, a JSON editor with step templates and an outline, Check, Save, Run and the hooks.</p>
 <img src="screenshots/desktop/workflows.png" alt="The Workflows view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 
-<h2 id="extensions">33. Extensions</h2>
+<h3>Starter library</h3>
+<p>Eleven ready-made workflows ship built in, as a read-only catalogue. Run one by name; to change one, copy it into the project first. A saved workflow of the same name wins over a built-in.</p>
+<table>
+<tr><th>Kind</th><th>Workflows</th></tr>
+<tr><td>passive (never send; usable as hooks)</td><td><code>error-stack-trace</code>, <code>internal-ip-leak</code>, <code>tech-version-disclosure</code>, <code>secret-in-response</code></td></tr>
+<tr><td>active (run on a flow)</td><td><code>verb-tampering</code>, <code>debug-params</code>, <code>cors-origin-reflection</code>, <code>forwarded-host-spoof</code>, <code>jwt-none</code>, <code>forbidden-bypass</code>, <code>idor-id-swap</code></td></tr>
+</table>
+<pre>oxytalon workflow library
+oxytalon workflow show forbidden-bypass
+oxytalon workflow run cors-origin-reflection --flow 42
+oxytalon workflow copy idor-id-swap --as idor-orders     <span class="c"># an editable copy in the project</span></pre>
+<p>The <code>each</code> step loops over a list (fixed items, or a value split into lines) and jumps on when it is done. In the desktop the library is the <strong>Starter library</strong> section of the Workflows view (preview or Copy); agents use <code>workflows_builtins</code> and <code>workflow_copy</code>.</p>
+
+<h2 id="playbooks">34. Playbooks</h2>
+<p>A playbook chains jobs. It starts each step, waits for it to finish and passes what it found to the next: the hosts and subtrees, the new flows, an API model. An agent needs <strong>one approval</strong> for the summed worst-case request cost of all the steps, and nothing starts before it. Every child job shows in the job list and sends through the scope-checked connector; cancelling the playbook cancels the step that is running.</p>
+<table>
+<tr><th>Built-in playbook</th><th>Steps</th></tr>
+<tr><td><code>new-target-sweep</code></td><td>browser crawl with JS Miner seeds → source maps → content discovery → Param Miner → active scan including the hidden inputs found → report</td></tr>
+<tr><td><code>api-assessment</code></td><td>API coverage → undocumented endpoints → authorization matrix → active scan of the model → report (needs <code>--api</code>)</td></tr>
+<tr><td><code>multi-role-access</code></td><td>browser crawl as each identity → inferred API model → authorization matrix → report (no specification needed)</td></tr>
+<tr><td><code>infrastructure-sweep</code></td><td>request smuggling → cache-key analysis → host-header checks → report (intrusive)</td></tr>
+</table>
+<pre>oxytalon playbook templates
+oxytalon playbook run --template new-target-sweep --seed http://192.168.56.101/mutillidae/ --dry-run   <span class="c"># steps and the estimate</span>
+oxytalon playbook run --template multi-role-access --seed http://192.168.56.101/dvwa/ --identity admin --identity user
+oxytalon playbook run --template api-assessment --api 3 --identity alice --identity bob
+oxytalon playbook run --step crawl --step discover --step active --seed http://192.168.56.101/   <span class="c"># your own chain</span>
+oxytalon playbook status 30 --wait
+oxytalon playbook results 30
+oxytalon playbook cancel 30</pre>
+<p>Steps by name: <code>crawl</code>, <code>crawl-roles</code>, <code>js-maps</code>, <code>discover</code>, <code>mine</code>, <code>active</code>, <code>smuggle</code>, <code>host-header</code>, <code>infer</code>, <code>api-rematch</code>, <code>api-undocumented</code>, <code>api-authz</code>. A report step is added last unless <code>--no-report</code> (<code>--report-format md|html|json|sarif</code>). <code>--session-profile</code> runs every sending step under a profile, <code>--intrusive</code> lets the active-scan step use intrusive rules, and <code>--cache</code> adds cache-key analysis to the mine step. The modules a playbook's steps need must be on. Agents use <code>playbooks_list</code> and <code>playbook_start</code> (try <code>dry_run</code> first).</p>
+
+<h2 id="extensions">35. Extensions</h2>
 <p>Extensions are WebAssembly components run in a sandbox with no files, no network and no system access of their own. They get only the capabilities a person grants: <code>log</code>, <code>storage</code> (a key-value store in the project), <code>http-send</code> (send through the connector, only inside a command of risk <code>send</code>), <code>probe</code> (for active rules) and <code>traffic</code> (to hook proxied messages). Fuel, memory and output are limited per call; a faulting extension stops alone.</p>
 <table>
 <tr><th>An extension can provide</th><th>Where it shows</th></tr>
@@ -144,7 +180,7 @@ oxytalon ext rm payloads --purge</pre>
 <p>Installing, granting and removing are for people only; agents can load and unload (<code>extension_set</code>) and run commands under the policy. Two examples ship in <code>extensions/</code>: a JWT workbench (commands and views) and a payload library (generator, storage, status item). Build them with <code>extensions/scripts/build.sh</code>. Writing your own takes the Rust SDK (<a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/EXTENSION_SDK.md"><code>docs/EXTENSION_SDK.md</code></a>) or the TypeScript template; the UI vocabulary is in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/EXTENSION_UI.md"><code>docs/EXTENSION_UI.md</code></a>. The desktop's Project view has an <strong>Extensions</strong> section to install, grant, switch, read logs and run commands.</p>
 <img src="screenshots/desktop/jwt-workbench.png" alt="The JWT workbench extension" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 
-<div class="pager"><a href="intel.html">← JS Miner &amp; Highlighter</a><a href="agents.html">Next: MCP &amp; agents →</a></div>
+<div class="pager"><a href="api.html">← API workbench</a><a href="agents.html">Next: MCP &amp; agents →</a></div>
 </main>
 </div>
 </body>

@@ -22,13 +22,13 @@ Every feature is available from the CLI, the desktop app and (where it makes sen
 4. [Scanning and attacks](#scanning-and-attacks)
    [Fuzzer and race mode](#fuzzer-and-race-mode) · [Active scanning](#active-scanning) · [Templates (Nuclei format)](#templates-nuclei-format) · [Request smuggling](#request-smuggling) · [Access-control comparison](#access-control-comparison) · [Out-of-band testing (OAST)](#out-of-band-testing-oast)
 5. [Discovery and attack surface](#discovery-and-attack-surface)
-   [Crawler](#crawler) · [Content discovery](#content-discovery) · [Param Miner (hidden inputs)](#param-miner-hidden-inputs) · [API import (OpenAPI, Swagger, HAR, Postman, GraphQL)](#api-import-openapi-swagger-har-postman-graphql) · [JS Miner](#js-miner)
+   [Crawler](#crawler) · [Content discovery](#content-discovery) · [Param Miner (hidden inputs)](#param-miner-hidden-inputs) · [API import (OpenAPI, Swagger, HAR, Postman, GraphQL)](#api-import-openapi-swagger-har-postman-graphql) · [API security workbench](#api-security-workbench) · [JS Miner](#js-miner)
 6. [Findings and evidence](#findings-and-evidence)
    [Passive checks, findings and reports](#passive-checks-findings-and-reports) · [Highlighter & Extractor](#highlighter--extractor) · [Organizer (structured investigation)](#organizer-structured-investigation) · [Logger (traffic observability)](#logger-traffic-observability)
 7. [AI agents](#ai-agents)
    [AI agents (MCP)](#ai-agents-mcp) · [Approvals and agent policy](#approvals-and-agent-policy)
 8. [Modules, workflows and extensions](#modules-workflows-and-extensions)
-   [Modules](#modules) · [Workflows](#workflows) · [Extensions (WebAssembly)](#extensions-webassembly)
+   [Modules](#modules) · [Workflows](#workflows) · [Playbooks](#playbooks) · [Extensions (WebAssembly)](#extensions-webassembly)
 9. [Desktop app](#desktop-app)
 10. [Architecture](#architecture)
 
@@ -438,7 +438,7 @@ The desktop app's **Decoder** view (Ctrl+9) does the same: Decode, Encode and Ha
 
 ### Transform tags
 
-Hackvertor-style tags you write inside a request, expanded when it is sent: `<@base64><@urlencode>admin'--</@urlencode></@base64>` nests encodings inside-out. 67 tags in eight groups: encode, decode, convert, string, hash (SHA-2 and HMAC), compress, generate (random values, timestamps) and variables. The full table is in [TRANSFORM.md](TRANSFORM.md).
+Hackvertor-style tags you write inside a request, expanded when it is sent: `<@base64><@urlencode>admin'--</@urlencode></@base64>` nests encodings inside-out. 69 tags in eight groups: encode, decode, convert, string, hash (SHA-2 and HMAC), compress, generate (random values, timestamps) and variables; `<@grpc(type)>` and `<@protobuf(type)>` turn JSON into a message of a stored gRPC schema. The full table is in [TRANSFORM.md](TRANSFORM.md).
 
 ```
 oxytalon transform tags --category encode              # the catalogue
@@ -529,6 +529,40 @@ oxytalon session flows FLOW_ID   # the macro flows sent for a request
 - **Track browser cookies**: `session track lab HOST|*.DOMAIN` makes proxied traffic to those hosts update the jar (cookies the browser sends and `Set-Cookie` it receives). `jar seed --from-flow ID` takes one flow's cookies.
 - **Storage and audit**: profiles live in the project (migration 9: `session_profiles`, `session_flows`). Definition changes are audited (`session.create`, `session.delete`, `session.rule.add|remove`, `session.macro.add|remove`, `session.jar.clear|seed|use`, `session.var.set` without the value, `session.track.set`, `session.macro.run`); the jar and variables change with traffic and are not audited, like flows. `replay.send` audit entries name the profile and the macro flows.
 - **Agents**: `sessions_list`, `session_get` and `session_flows` are read-only MCP tools; `session_macro_test` runs a macro (a send). `replay_send`, `fuzz_start` and `race_start` take `session_profile`. A send with a profile is **one approval** showing the main request and every macro request (`extra_requests`); the approved send runs the profile definition the person saw, and the budget counts the macro requests too (at most: an on-match macro and its retry are counted for every request). Changing a profile goes through the approval queue as a state change.
+
+#### Credentials and request signing
+
+A profile can also authenticate and sign every request it prepares, which is what most APIs need instead of cookies:
+
+```
+oxytalon session credential bearer api                             # secret `token` in Authorization: Bearer
+oxytalon session credential api-key api X-Api-Key --in header      # or query, cookie (secret `api_key`)
+oxytalon session credential basic api alice                        # secret `password`
+oxytalon session credential oauth2 api --token-url https://idp/token --client-id cli --scope read
+oxytalon session secret set api client_secret --from-env CLIENT_SECRET   # or --stdin; never on the command line
+oxytalon session token fetch api                                   # test the OAuth 2 credential now
+oxytalon session signer hmac api --parts method,path,query,timestamp,body_sha256 --timestamp-header X-Ts
+oxytalon session signer aws-sigv4 api --access-key-id AKIA... --region eu-west-1 --service execute-api
+oxytalon session signer resign api api.acme.test                   # also re-sign proxied requests to this host
+```
+
+- **OAuth 2** (client credentials, password or refresh-token grant): one access token is shared by every concurrent request, renewed before it expires and once when a response is refused (`--refresh-on`, default 401), with a rotated refresh token kept. Token requests are recorded **masked** by default (secrets and issued tokens replaced; `--record as-sent|none`).
+- **Signers** sign last, after the credential: an **HMAC** (SHA-256 or SHA-512) over a canonical string you describe, or **AWS Signature Version 4** (checked against the AWS test suite, session tokens included). The proxy can sign browser requests to listed hosts again after match-and-replace and Intercept edits, so a signed API stays testable by hand.
+- **Secrets** (`token`, `api_key`, `password`, `client_secret`, `refresh_token`, `signing_key`, `aws_secret_key`, `aws_session_token`) live in their own table. Only a person sets them; they are never shown, returned to an agent or written to the audit log (which records the name only).
+
+#### Session check and re-login
+
+A **session check** is a request that tells whether the profile is still logged in, and the macro that logs in again when it is not:
+
+```
+oxytalon session check set lab --request flow:31 --logged-in --status 200 --match 'Sign out' --every 50 --login login
+oxytalon session check run lab --relogin       # check now; log in again if it says logged out
+oxytalon session check rm lab
+```
+
+It runs before every Nth request the profile prepares (`--every`; 0 only on demand), and the [browser crawler](#browser-crawler-javascript-applications) runs it between actions and after an answer that looks logged out. Check and login requests are recorded and counted against budgets. Agents test it with `session_check_test`.
+
+The Sessions view has **Credential**, **Request signer**, **Secrets** (masked fields) and **Session check** sections.
 
 The desktop app's **Sessions** view (Ctrl+0) lists profiles and shows their rules, macros (steps added from the History selection or the open replay session), variables with where they came from, and the cookie jar; **Test macro** runs a macro and shows each step's status and the values extracted. Replay and the Fuzzer have a session picker. Screenshots: `docs/screenshots/desktop/sessions-*.png`.
 
@@ -742,7 +776,33 @@ By default a crawl stays on the seed hosts (`--cross-host` and `--host NAME` wid
 
 In the desktop app, the **Crawler** tab does the same: type seed URLs (or use **Crawl from here…** on a Site map node), set the limits, session profile and options, then **Preview** the plan or **Start crawl**. The crawl's pages appear as they are fetched, with their status, depth and how each was found (seed, link, form, sitemap); click one to open it in History. **Pause**, **Resume** and **Cancel** control a running crawl, **Active scan…** scans every page it fetched (you review the plan first), **Show in History** filters History to them, and **Crawl again…** puts a crawl's settings back in the form.
 
-There is no MCP tool for the crawler yet: agents work with the pages a crawl recorded, through `flows_query` and the other flow tools.
+The link crawler has no MCP tool: agents work with the pages it recorded through `flows_query` and the other flow tools, or run the browser crawler below.
+
+#### Browser crawler (JavaScript applications)
+
+The link crawler sees only what the HTML links to. Single-page applications build their screens with JavaScript, so their routes, views and API calls appear only when something clicks. The **browser crawler** drives a headless Chromium-family browser on the daemon's machine over the DevTools Protocol (a pipe, never a debugging port) and explores the application the way a person would: it follows links and client-side routes, clicks buttons, menus and tabs, fills and submits GET forms, and records every request the browser makes.
+
+```
+oxytalon modules enable crawl.browser                               # off by default; also enables crawl
+oxytalon crawl browser https://app.acme.test/ --dry-run             # plan: the browser found, limits; nothing sent
+oxytalon crawl browser https://app.acme.test/ --max-states 200 --max-requests 3000 --session-profile alice
+oxytalon crawl browser https://app.acme.test/ --form-value email=test@acme.test --js-seeds
+oxytalon crawl states 14                                            # each screen with the actions that reach it
+oxytalon crawl endpoints 14 --dynamic                               # API calls only scripts made
+oxytalon crawl do-not-click show|add WORD|rm WORD|reset             # words the crawler never clicks
+```
+
+- **One action at a time.** Each action replays its whole path from a blank page, waits until the network is quiet, then reads the page. So every request belongs to the action that caused it (the job's results name it), and every screen can be reached again from its recorded path.
+- **Screens, not URLs.** A state is the route (ids collapsed) plus the shape of the page, so the same screen with other text counts once and a click that changes the page on the same URL counts as a new screen.
+- **Scope, budget and rate.** The browser's only way out is a private proxy listener of the job, so scope is checked on every resolved address, and the request budget (`--max-requests`, default 2000) and rate apply to every request, scripts' included. Images, fonts and media are blocked unless `--load-assets`.
+- **What it leaves alone.** A project-wide **do-not-click list** (logout, delete, remove, checkout, pay, buy, subscribe, send, publish and similar words, matched as whole words in text, id, name and link) keeps it off destructive controls; what it skipped is listed. POST forms are submitted only with `--submit-posts`, and forms needing a password or file upload without a value you gave are skipped.
+- **Logged in, and staying logged in.** `--session-profile` prepares every request with the profile (cookies, tokens, signers). When a response looks logged out, or the profile's [session check](#session-check-and-re-login) says so, the crawler runs the login macro and repeats the interrupted action (at most 20 re-logins per crawl, counted against the budget).
+- **JS Miner seeds.** With `--js-seeds`, when the crawler runs out of actions it visits the endpoints JS Miner found in the crawled scripts (GET only, on the crawl's hosts).
+- **Endpoints.** Every request the browser made, grouped by method and route with its parameters; **dynamic** ones were requested only by scripts, never by a link or form, and are the usual blind spots of a link crawler.
+
+In the desktop app, the Crawler view's **Browser (JavaScript)** mode has the same form, the do-not-click list editor, and tabs for the requests, the screens with their action paths, the endpoints (dynamic ones highlighted) and what was left alone. Agents use `browser_crawl_start` (a send action, approved once with `max_requests` as its cost) and `browser_crawl_settings` (read-only; only a person changes the do-not-click list).
+
+![Browser crawl: the screens reached and the action path of each](screenshots/desktop/crawler-browser-screens.png)
 
 ### Content discovery
 
@@ -842,7 +902,77 @@ oxytalon import add collection.postman_collection.json --env staging.postman_env
 oxytalon import add introspection.json --base-url https://api.example.test/graphql --include-unsafe
 ```
 
-The file's kind is recognised from its content (`log`, `openapi`, `swagger`, `item` or `__schema` at the top).
+- **GraphQL SDL and gRPC.** A GraphQL schema in SDL text and gRPC `.proto` files or descriptor sets are imported too (`oxytalon grpc schema add` reads a `.proto` file with its imports). These, OpenAPI and Swagger imports also store an **API model**: see the [API security workbench](#api-security-workbench).
+
+The file's kind is recognised from its content (`log`, `openapi`, `swagger`, `item` or `__schema` at the top, GraphQL SDL keywords, `.proto` syntax).
+
+### API security workbench
+
+An imported description is more than a list of requests to seed: the module `api` (on by default) keeps it as a **stored API model** (operations, parameters, schemas, security) and measures, probes and tests the API against it. The models come from imports (OpenAPI, Swagger, GraphQL introspection or SDL, gRPC `.proto` files or descriptor sets, gRPC server reflection) or, with no specification, from traffic.
+
+```
+oxytalon import add openapi.yaml --base-url https://api.acme.test   # stores the model with its seed requests
+oxytalon api infer --host api.acme.test                             # no spec: a model from captured traffic
+oxytalon api list ; oxytalon api show 3 --tag pets                  # operations: key, auth, tags, seed flow
+oxytalon api coverage 3 --untested                                  # what nothing has reached yet
+oxytalon api unmatched 3                                            # routes on the API's host no operation documents
+oxytalon api flow 812                                               # which operation a flow called
+oxytalon api export-coverage 3 --out coverage.csv
+oxytalon active scan --api 3 --tag pets                             # scans take a model as their target
+```
+
+- **Models.** Each operation has a key such as `GET /pets/{petId}`, its parameters and schemas, whether it is safe and whether it needs authentication. `api infer` groups captured in-scope request lines by server and route, collapsing ids (`/users/42` and `/users/9` become `GET /users/{id}`), and sends nothing. A model can be the target of an active scan, a template scan, Param Miner and the smuggler (`--api ID`, narrowed with `--operation`, `--tag` and `--api-path`; operations that change data only with `--include-unsafe`).
+- **Coverage and conformance.** Every flow is matched to the operation it called, whoever sent it. `api coverage` shows per operation the hits, statuses, which tools and identities sent them, and which documented parameters were seen and which were attacked. Responses are checked against their schemas: undocumented statuses, schema violations, and properties the schema does not declare. A 2xx response with undeclared properties raises `api/undocumented-response-field`; a successful request on the API's host that no operation documents raises `api/undocumented-endpoint` (Medium when its documented neighbours need authentication and the request carried none). Reports gain an **API coverage** section.
+- **Undocumented endpoints.** `oxytalon api undocumented ID` probes for what the model leaves out: other methods on documented paths, neighbouring versions (`v0`, `beta`, `internal`, `admin`), common actions on the description's nouns (`export`, `search`, `count`, `bulk`, `me`, `debug`), `.json`/`.xml` suffixes and old description documents. It learns the host's not-found answers first, so catch-all pages report nothing; redirects are listed and not followed. Unsafe methods are sent only with `--include-unsafe`.
+
+```
+oxytalon api undocumented 3 --dry-run                     # the candidates; nothing sent
+oxytalon api undocumented 3 --include-unsafe
+```
+
+#### Authorization matrix
+
+Send every operation as every identity and compare what happened with what should happen. Identities are session profiles plus the built-in `unauthenticated`.
+
+```
+oxytalon api authz policy show 3                         # expected cells and where each expectation comes from
+oxytalon api authz policy set 3 --file policy.json       # identities, roles and rules
+oxytalon api authz policy mark 3 'DELETE /users/{id}' alice deny
+oxytalon api authz run 3 --identity alice --identity bob --identity admin
+oxytalon api authz matrix 21                             # operations × identities: expected, actual, status
+oxytalon api authz policy learn 3 --job 21               # turn a run's results into marks
+```
+
+The expectation of a cell comes from a mark, a policy rule, the operation's `x-roles`, or the model's security. Objects are probed too: when two identities each captured their own request, one is sent with the other's object ids. Findings: `api/authz/missing-authentication` (CWE-306), `api/authz/bfla` (function level, CWE-285) and `api/authz/bola` (object level, CWE-639). A violation of a saved policy is High; without a saved policy a match is Low, because identities of equal privilege may see the same page. Unsafe operations are probed only when asked, and then with ids that cannot exist.
+
+#### GraphQL
+
+GraphQL schemas come from an introspection result or SDL text (`import add schema.graphql --base-url https://api.acme.test/graphql`). Coverage counts root fields and their arguments, even in batches.
+
+```
+oxytalon api graphql-scan --endpoint https://api.acme.test/graphql --dry-run
+oxytalon api graphql-scan 4 --recover                    # introspection off: recover the schema from error suggestions
+oxytalon api graphql-scan 4 --mutation-authz --identity unauthenticated --identity alice
+```
+
+The `graphql_scan` job takes the stored schema, else asks for it by introspection, else (with `--recover`) rebuilds it from the server's "Did you mean" suggestions; every recovery probe selects a field that cannot exist, so nothing is executed. A fetched or recovered schema is stored as a model. It then checks depth, alias, duplication and directive limits, introspection over GET and leaked error details. The opt-in `--mutation-authz` probe sends each mutation that takes an id, with an id that cannot exist, as identities that should be denied, and reports those that were not. The active scanner attacks GraphQL variables and inline argument literals as insertion points.
+
+#### gRPC and Protocol Buffers
+
+HTTP/2 trailers are captured, so gRPC's `grpc-status` and `grpc-message` are kept and can be queried (`resp.trailers~"grpc-status: 7"`).
+
+```
+oxytalon grpc schema add shop.proto --base-url https://grpc.acme.test   # with its imports (-I DIR)
+oxytalon grpc reflect https://grpc.acme.test                              # schemas by server reflection
+oxytalon grpc schema list ; oxytalon grpc schema show 5 --message shop.Order
+oxytalon grpc decode --flow 640                                           # messages as JSON, or raw fields without a schema
+```
+
+Each method becomes an operation with an HTTP/2 seed request. The `<@grpc(type)>` and `<@protobuf(type)>` [transform tags](#transform-tags) turn JSON into wire bytes with the stored schemas, so Replay and the Fuzzer can send messages written as JSON, and the desktop edits gRPC messages as JSON in Replay and Intercept. The active scanner attacks protobuf string and number fields (`protobuf:<field path>`, no schema needed), rewriting every length prefix.
+
+#### In the desktop app and for agents
+
+The **API** view lists the stored models with tabs **Operations** (coverage per operation, untested ones in red, **Scan untested…**), **Undocumented** (routes seen and the probe), **Schema**, **Authorization** (the editable matrix: click a cell to mark it, run, learn from a run), **GraphQL** (the schema as a tree with coverage, **GraphQL scan…**) and **gRPC** (services, methods and example messages, **gRPC reflection…**). History's **Show operation** says which operation a flow called. Agents use `api_list`, `api_get`, `api_coverage`, `api_unmatched`, `api_flow`, `api_authz_policy`, `api_authz_matrix`, `grpc_decode` and `grpc_schemas` (read-only), `api_infer`, `api_delete` and `api_authz_policy_set` (changes), and the jobs `api_undocumented_start`, `api_authz_start`, `graphql_scan_start` and `grpc_reflect_start`, each approved once with its request count as cost. Findings have the source `api` (`findings list --source api`).
 
 ### JS Miner
 
@@ -986,21 +1116,23 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 126 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 155 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
 | Start here | `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check` |
 | Traffic | `flows_query`, `flow_get`, `flows_grep` (matches with context in stored heads and bodies), `flow_diff`, `sitemap`, `audit_tail`, `flows_mark` (change: highlight and comment flows) |
-| Replay | `replay_list`, `replay_get`, `replay_create` (change), `replay_edit` (change), `replay_send` (send) |
+| Replay | `replay_list`, `replay_get`, `replay_create` (change), `replay_edit`, `replay_settings` (changes), `replay_send` (send) |
 | Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_drop` (change), `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
 | Jobs | `fuzz_start`, `race_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel`, `jobs_delete` (change); `active_rules_list`, `templates_list`, `templates_dirs`; `templates_dirs_set` (change) |
 | Findings | `findings_list`, `findings_diff`, `finding_get`, `finding_set_status` (change) |
 | Access control | `access_run`, `access_horizontal`, `access_vertical` (sends) |
 | Comparer and Sequencer | `compare_flows`, `compare_identities` (send), `sequencer_analyze` |
-| Sessions | `sessions_list`, `session_get`, `session_flows`, `session_macro_test` (send) |
-| WebSockets | `ws_connections`, `ws_messages`, `ws_send` (send) |
+| Sessions | `sessions_list`, `session_get`, `session_flows`; `session_create`, `session_update`, `session_delete` (changes; credentials, signers and secrets are for people only); `session_macro_test`, `session_check_test` (sends) |
+| WebSockets | `ws_connections`, `ws_messages`, `ws_rules_list`; `ws_rule_add`, `ws_rule_set_enabled`, `ws_rule_remove` (changes); `ws_send` (send) |
 | API import | `api_import` (change; sends nothing), `imports_list`, `import_get` |
+| API workbench | `api_list`, `api_get`, `api_coverage`, `api_unmatched`, `api_flow`, `api_authz_policy`, `api_authz_matrix`, `grpc_decode`, `grpc_schemas`; `api_infer`, `api_delete`, `api_authz_policy_set` (changes); `api_undocumented_start`, `api_authz_start`, `graphql_scan_start`, `grpc_reflect_start` (sends) |
+| Crawling and playbooks | `browser_crawl_settings`, `playbooks_list`; `browser_crawl_start`, `playbook_start` (sends) |
 | OAST | `oast_new_payload` (change; sends nothing), `oast_payloads`, `oast_interactions` |
 | Organizer | `organizer_save`, `organizer_update`, `organizer_collection` (changes; send nothing, not held), `organizer_delete` (change), `organizer_list`, `organizer_get`, `organizer_overview`, `organizer_compare`, `organizer_export` |
 | Logger | `logger_timeline` (requests with component, job, identity and test; findings, callbacks, jobs and audited actions; filtered and paged), `logger_trace` (a flow from request to finding, or a finding back to its flows) |
@@ -1010,9 +1142,9 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | JS Miner | `js_assets_list`, `js_asset_get`, `js_items_list`, `js_analyze`; `js_map_fetch_start` (send) |
 | Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
 | Transform tags | `transform_tags_list`, `transform_expand` |
-| Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`; `workflow_save`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
+| Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflows_builtins`; `workflow_save`, `workflow_copy`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
 | Modules and extensions | `modules_list`, `module_set` (change); `extensions_list`, `extension_set` (change), `extension_generate`, `extension_view`, `extension_command` |
-| Proxy settings | `intercept_rules_list`, `intercept_rules_set` (change), `ca_info`, `proxy_listeners_list`, `proxy_logging_show`, `response_mods_show`, `proxy_connection_show`, `project_defaults_show`, `rule_presets_list`, `network_settings`, `ws_rules_list` |
+| Proxy settings | `intercept_rules_list`, `intercept_rules_set` (change), `ca_info`, `proxy_listeners_list`, `proxy_logging_show`, `response_mods_show`, `proxy_connection_show`, `project_defaults_show`, `rule_presets_list`, `network_settings` |
 | Approvals | `approval_status` |
 
 Each tool carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`; exactly the *send* tools are open-world. Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
@@ -1071,7 +1203,7 @@ Switch features per project and add your own.
 
 ### Modules
 
-Every feature with a tab or a context action belongs to a module, switched per project. The intrusive or noisy ones start off: the active scanner, OAST, discovery, Attack surface (Param Miner) and request smuggling.
+Every feature with a tab or a context action belongs to a module, switched per project. The intrusive or noisy ones start off: the active scanner, OAST, discovery, Attack surface (Param Miner), request smuggling and the browser crawler.
 
 ```
 oxytalon modules list
@@ -1096,6 +1228,36 @@ oxytalon fuzz start ... --payload-workflow wrap   # process every Fuzzer payload
 
 Every send goes through the scope-checked connector; an agent's sending run needs approval, with the definition fixed. The desktop's **Workflows** view has an editor with step templates, an outline, and runs with their report.
 
+A **starter library** of eleven read-only workflows ships built in: four passive (stack traces, internal IPs, version banners, secrets in responses) and seven active (verb tampering, debug parameters, CORS origin reflection, `X-Forwarded-Host` spoofing, JWT `alg:none`, 401/403 bypass, IDOR id swap). Run one by name, or copy it into the project to change it. An `each` step loops over a list.
+
+```
+oxytalon workflow library
+oxytalon workflow run cors-origin-reflection --flow 42
+oxytalon workflow copy idor-id-swap --as idor-orders
+```
+
+### Playbooks
+
+A playbook chains jobs: it starts each step, waits for it to finish, and passes what it found to the next (hosts and subtrees, new flows, an API model). An agent needs **one approval** for the summed worst-case request cost of every step, and nothing starts before it.
+
+```
+oxytalon playbook templates
+oxytalon playbook run --template new-target-sweep --seed https://app.acme.test/ --dry-run
+oxytalon playbook run --template api-assessment --api 3 --identity alice --identity bob
+oxytalon playbook run --template multi-role-access --seed https://app.acme.test/ --identity alice --identity admin
+oxytalon playbook run --step crawl --step mine --step active --seed https://app.acme.test/   # your own chain
+oxytalon playbook status 30 --wait ; oxytalon playbook results 30 ; oxytalon playbook cancel 30
+```
+
+| Playbook | Steps |
+| --- | --- |
+| `new-target-sweep` | browser crawl with JS Miner seeds, source maps, content discovery, Param Miner, an active scan that includes the hidden inputs found, a report |
+| `api-assessment` | API coverage, undocumented endpoints, the authorization matrix, an active scan of the model, a report |
+| `multi-role-access` | a browser crawl as each identity, an inferred API model, the authorization matrix, a report (no specification needed) |
+| `infrastructure-sweep` | request smuggling, cache-key analysis, host-header checks, a report (intrusive) |
+
+Steps by name: `crawl`, `crawl-roles`, `js-maps`, `discover`, `mine`, `active`, `smuggle`, `host-header`, `infer`, `api-rematch`, `api-undocumented`, `api-authz`; a report is added last unless `--no-report`. Every child job appears in the job list and sends through the scope-checked connector; cancelling the playbook cancels the running step. `--session-profile`, `--intrusive` and `--cache` apply to the steps that take them. Agents use `playbooks_list` and `playbook_start`.
+
 ### Extensions (WebAssembly)
 
 Extensions are WebAssembly components (`oxytalon:extension` WIT interface) run in a sandbox with no WASI, no files and no network of their own. They can provide passive checks, payload generators, commands, traffic hooks, active scan rules and views (tool tabs, tabs on a flow or finding, settings panels), and add context actions, Decoder transforms, History columns and status-bar items to the existing views ([EXTENSION_UI.md](EXTENSION_UI.md)). They get only the capabilities a person grants (`log`, `storage`, `http-send`, `probe`, `traffic`).
@@ -1114,13 +1276,17 @@ Limits are enforced by the host: fuel per call, memory, output sizes. A faulting
 
 ### The desktop app
 
-`oxytalon-desktop --project DIR` (or `--remote ssh://...`) is a gRPC client of the daemon with no engine logic of its own: it starts the daemon if needed and reconnects when it goes away. Each module adds its tab: History, Proxy, Replay, Project, Agent, Findings, Fuzzer, Site map, Decoder, Transform, Sessions, WebSockets, Imports, Crawler, Discovery, Attack surface, Sequencer, Comparer, Auth, JS Miner, Smuggler, Collaborator, Organizer, Highlighter, Workflows, Logger, and one per extension view. Right-click a tab to move it.
+`oxytalon-desktop --project DIR` (or `--remote ssh://...`) is a gRPC client of the daemon with no engine logic of its own: it starts the daemon if needed and reconnects when it goes away. Each module adds its tab: History, Proxy, Replay, Project, Agent, Findings, Fuzzer, Site map, Decoder, Transform, Sessions, WebSockets, Imports, API, Crawler, Discovery, Attack surface, Sequencer, Comparer, Auth, JS Miner, Smuggler, Collaborator, Organizer, Highlighter, Workflows, Logger, and one per extension view. Right-click a tab to move it.
 
 - **Message editor**: exact bytes with text and hex panes, CR LF kept on paste; Pretty (JSON re-indented), Raw, Hex and **Render** (the page drawn by a headless browser, offline and without scripts unless you allow them); a **find bar** with regex and case options in every editor (Ctrl+F).
 - **gRPC**: a gRPC tab in the flow detail for gRPC and gRPC-Web bodies (messages as JSON with a stored schema, numbered fields without one, the call's status); **Edit as JSON** in Replay and Intercept encodes edited messages back with the schema; the API view's gRPC tab lists services, methods and message types with example messages, and its **gRPC reflection** form fetches a server's schemas.
 - **Inspector**: request and response attributes, query, body and JSON parameters, cookies and headers as name/value rows, URL-decoded.
 - **History**: 27 columns to choose from plus header columns, highlights and comments, multi-select with a bulk menu, copy as curl, Python or PowerShell, follow at the live end.
-- **Appearance** (the **Aa** button, Ctrl+,): grouped themes, colour overrides per pane, a font and size per kind of text, whole-UI zoom; the Windows title bar follows the theme.
+- **Selection menu**: right-click a selection (or a whole message) to send it to Replay, the Fuzzer, the Comparer, the Decoder or an active scan, copy it as curl, hex or encoded, or, in Replay and Intercept, convert it in place (URL, HTML, Base64, hex, JavaScript) or wrap it in a transform tag. The Inspector's **Selection** section decodes what is selected (URL, HTML, Base64, hex, JavaScript escapes, JWT).
+- **Filter window** (the funnel beside History's and the Site map's filter): request type, MIME types, status classes, methods, a search term, extensions, annotations and ports, turned into a flow query you can see; **Convert to query** moves it into the filter field to edit by hand.
+- **Appearance** (the **Aa** button, Ctrl+,): grouped themes, dark and light (Rosé Pine Dawn, Tokyo Night Light, Everforest light, Ayu light, Paper, Snow, Ivory, High contrast light and more), colour overrides per pane, separate request and response pane colours, a font and size per kind of text, **text weight** (thin to bold, so light themes are not faint), whole-UI zoom; the Windows title bar follows the theme.
+- **Syntax colours** in every message editor: the HTTP head, and HTML, JavaScript, JSON and CSS bodies, with 18 colour schemes (or the theme's own).
+- **Layout**: request and response side by side, stacked or in tabs, with a split you drag (Replay has its own Rows/Columns switch); Normal, Compact or Dense rows in History and the Site map; the view menu as a top row or a left column with the status at its foot, with or without icons; resizable Decoder panes.
 - **Pane zoom**: Ctrl+wheel over a pane zooms only that pane (50% to 300%); Ctrl+middle-click resets it.
 - **Keyboard**: arrows, Page Up/Down and Home/End move through every list or scroll the pane under the pointer.
 
@@ -1143,12 +1309,15 @@ The full design and the reasons behind it are in [design.md](design.md).
 | `crates/session` | Session handling building blocks, no I/O: RFC 6265 cookie jar, extractors (regex, form input, meta, JSON path, header, cookie), byte-exact injectors, placeholders, rule and macro definitions. |
 | `crates/fuzz` | Fuzzer building blocks, no I/O: insertion points (marked and automatic), attack plans, payload sources and processors, grep, rate limiter. |
 | `crates/codec` | The Decoder: URL, base64, hex, HTML, JS escapes, decompression, JWT and SHA-2, as a chain of steps with smart decode. No I/O. Used by the CLI and the desktop app. |
+| `crates/cdp` | Headless Chromium over the DevTools Protocol (a pipe, never a port): browser discovery, marked profiles, launch, pages, commands and events; used by the browser crawler, and its discovery and profiles by the managed browser and the Render tab. |
 | `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
 | `crates/active` | The active scanner, no I/O: insertion points (query, path, form, JSON, GraphQL variables and inline literals, XML, multipart, cookies, headers, names) with injection and re-encoding, the `ActiveRule` trait over a `Probe`, the scan policy, comparison, timing and canary helpers, and the rules (ZAP ports by way of brainproxy). The engine sends. |
 | `crates/crawl` | The crawler's decisions, no I/O: URL canonicalisation, link, form, `robots.txt` and sitemap extraction, the frontier and its limits. The engine fetches. |
 | `crates/discover` | Content discovery's decisions, no I/O: the built-in wordlists, not-found fingerprints, recursion, backups, routes from responses, parameter batches and bisection, lookalike clustering. The engine sends. |
 | `crates/sequencer` | Token randomness analysis, no I/O: character- and bit-level tests, FIPS 140-2, compression, sequences and duplicates, and token extraction from responses. The engine captures. |
 | `crates/compare` | The Comparer, no I/O: byte, word (Myers) and structure (JSON, XML, HTML paths) comparison of responses, dynamic values (timestamps, ids, tokens, CSRF tokens, dynamic headers) masked, verdicts and summaries. The engine loads and sends. |
+| `crates/apimodel` | API models, no I/O: the stored model, a JSON Schema validator, the router that matches requests to operations, the OpenAPI/Swagger reader, route inference, coverage observations, the authorization policy, undocumented-endpoint candidates, and GraphQL (lexer, SDL and introspection, document generation, schema recovery, checks). |
+| `crates/grpc` | gRPC and Protocol Buffers, no I/O: gRPC and gRPC-Web framing, compression and status, a schema-less protobuf decoder, `.proto` and descriptor-set schemas (protox), proto3 JSON both ways, server reflection. |
 | `crates/import` | API import, no I/O: OpenAPI 3 and Swagger 2 (JSON or YAML), HAR, Postman collections (v2.x, with environments) and GraphQL introspection results turned into HTTP/1.1 requests with example values. The engine records them as flows. |
 | `crates/checks` | The Nuclei-format template engine, no I/O: parsing (serde-saphyr) with skip reasons, the DSL, matchers, extractors and request building; requests go out through a `Transport` the engine provides. Adapted from brainproxy. |
 | `crates/oast` | Out-of-band callbacks: the `Oast` trait (with batched polling and re-adoption of a listener's ids), the interactsh client (registration, polling, RSA-OAEP and AES-CFB decryption) and the self-hosted HTTP listener. Talks to OAST servers directly, not through the scope-checked connector (they are not targets). |
