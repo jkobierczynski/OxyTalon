@@ -195,6 +195,8 @@ pub enum VerifyTrigger {
     Retest,
     /// A person set the tier by hand (audited).
     Manual,
+    /// A suppression rule or a storm changed it (`crate::suppress`).
+    Suppress,
 }
 
 impl VerifyTrigger {
@@ -203,6 +205,7 @@ impl VerifyTrigger {
             VerifyTrigger::Scan => "scan",
             VerifyTrigger::Retest => "retest",
             VerifyTrigger::Manual => "manual",
+            VerifyTrigger::Suppress => "suppress",
         }
     }
 }
@@ -314,6 +317,10 @@ pub struct Finding {
     pub tier: Tier,
     /// Why it has that tier (the verifier's reason, or how it started).
     pub tier_note: Option<String>,
+    /// The suppression rule that hides or downgrades it (see
+    /// [`crate::suppress`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suppressed_by: Option<String>,
     pub scheme: String,
     pub host: String,
     pub port: u16,
@@ -497,7 +504,7 @@ fn parse_enum<T: serde::de::DeserializeOwned>(s: &str, what: &str) -> rusqlite::
 const COLS: &str = "id, dedup_key, check_id, title, severity, confidence, scheme, host, port, path, \
     param, url, description, remediation, evidence_json, status, status_by, status_ms, status_note, \
     raised_by, occurrences, first_flow_id, last_flow_id, created_ms, updated_ms, zap_alert, cwe, wasc, \
-    references_json, source, template_json, payload, tier, tier_note";
+    references_json, source, template_json, payload, tier, tier_note, suppressed_by";
 
 fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
     let key: String = r.get(1)?;
@@ -557,6 +564,7 @@ fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
         payload: r.get(31)?,
         tier: parse_enum(&r.get::<_, String>(32)?, "tier")?,
         tier_note: r.get(33)?,
+        suppressed_by: r.get(34)?,
     })
 }
 
@@ -809,8 +817,11 @@ impl Store {
         }
         let now = now_ms();
         let host = flow.host.to_ascii_lowercase();
+        let rules = self.live_suppress()?;
         let tx = self.conn.transaction().map_err(db_err)?;
         let mut out = Vec::with_capacity(issues.len());
+        // Checks with a new per-path finding on this host: storm candidates.
+        let mut storm_checks: Vec<&str> = Vec::new();
         for (n, issue) in issues.iter().enumerate() {
             let template_json = details
                 .get(n)
@@ -823,9 +834,20 @@ impl Store {
             evidence.flow_id = Some(flow.id);
             let evidence_json = to_json(&evidence)?;
             let tier = initial_tier(issue.confidence, source.unwrap_or(SOURCE_PASSIVE));
-            let existing: Option<(i64, String, Option<i64>, i64, i64, String)> = tx
+            #[allow(clippy::type_complexity)]
+            let existing: Option<(
+                i64,
+                String,
+                Option<i64>,
+                i64,
+                i64,
+                String,
+                Option<String>,
+                Option<String>,
+            )> = tx
                 .query_row(
-                    "SELECT id, status, status_ms, occurrences, severity_rank, tier
+                    "SELECT id, status, status_ms, occurrences, severity_rank, tier,
+                        suppress_action, suppressed_tier
                      FROM findings WHERE dedup_key = ?1",
                     [&key],
                     |r| {
@@ -836,23 +858,48 @@ impl Store {
                             r.get(3)?,
                             r.get(4)?,
                             r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
                         ))
                     },
                 )
                 .optional()
                 .map_err(db_err)?;
             let (id, new, status, status_ms, count) = match existing {
-                Some((id, status, status_ms, count, rank, was)) => {
+                Some((id, status, status_ms, count, rank, was, action, own)) => {
                     // A stronger result raises the tier (the smuggler
                     // confirming what an earlier scan only suspected), never
                     // a refuted one: that needs a verification or a person.
-                    let was = Tier::parse(&was).unwrap_or(Tier::Tentative);
-                    if was != Tier::Refuted && tier > was {
-                        tx.execute(
-                            "UPDATE findings SET tier = ?2, tier_note = ?3 WHERE id = ?1",
-                            params![id, tier.as_str(), initial_note(tier)],
-                        )
-                        .map_err(db_err)?;
+                    // A suppressed finding keeps its rule's cap; the raise
+                    // goes to the tier it gets back without the rule.
+                    match action.as_deref() {
+                        None => {
+                            let was = Tier::parse(&was).unwrap_or(Tier::Tentative);
+                            if was != Tier::Refuted && tier > was {
+                                tx.execute(
+                                    "UPDATE findings SET tier = ?2, tier_note = ?3 WHERE id = ?1",
+                                    params![id, tier.as_str(), initial_note(tier)],
+                                )
+                                .map_err(db_err)?;
+                            }
+                        }
+                        Some(a) => {
+                            let own = own
+                                .as_deref()
+                                .and_then(|t| Tier::parse(t).ok())
+                                .unwrap_or(Tier::Tentative);
+                            if own != Tier::Refuted && tier > own {
+                                tx.execute(
+                                    "UPDATE findings SET tier = ?2, suppressed_tier = ?3 WHERE id = ?1",
+                                    params![
+                                        id,
+                                        crate::suppress::effective(tier, Some(a)).as_str(),
+                                        tier.as_str()
+                                    ],
+                                )
+                                .map_err(db_err)?;
+                            }
+                        }
                     }
                     // An access-control match is Low until a scan is told the
                     // identity should be denied; that scan raises the same
@@ -915,7 +962,32 @@ impl Store {
                         ],
                     )
                     .map_err(db_err)?;
-                    (tx.last_insert_rowid(), true, "open".to_string(), None, 0)
+                    let id = tx.last_insert_rowid();
+                    let target = crate::suppress::SuppressTarget {
+                        check: &issue.check_id,
+                        host: &host,
+                        path: flow.path,
+                        param: issue.param.as_deref(),
+                        source: source.unwrap_or(SOURCE_PASSIVE),
+                        evidence: &issue.evidence.excerpt,
+                    };
+                    if let Some(rule) = rules.matching(&target) {
+                        crate::suppress::suppress_tx(
+                            &tx,
+                            &Origin::System,
+                            id,
+                            rule,
+                            tier,
+                            tier,
+                            now,
+                        )?;
+                    }
+                    if issue.dedup == Dedup::Path
+                        && !storm_checks.contains(&issue.check_id.as_str())
+                    {
+                        storm_checks.push(&issue.check_id);
+                    }
+                    (id, true, "open".to_string(), None, 0)
                 }
             };
             let keep = (count < OCCURRENCE_EVIDENCE_MAX).then_some(evidence_json.as_str());
@@ -966,6 +1038,9 @@ impl Store {
                 new_occurrence: linked,
                 reopened,
             });
+        }
+        for check in storm_checks {
+            crate::suppress::storm_tx(&tx, check, &host)?;
         }
         tx.commit().map_err(db_err)?;
         Ok(out)
@@ -1171,11 +1246,11 @@ impl Store {
     pub fn record_verification(&mut self, v: &NewVerification<'_>) -> Result<Verification, Error> {
         let note = v.note.map(str::trim).filter(|n| !n.is_empty());
         let tx = self.conn.transaction().map_err(db_err)?;
-        let (check, before): (String, String) = tx
+        let (check, before, action, own): (String, String, Option<String>, Option<String>) = tx
             .query_row(
-                "SELECT check_id, tier FROM findings WHERE id = ?1",
+                "SELECT check_id, tier, suppress_action, suppressed_tier FROM findings WHERE id = ?1",
                 [v.finding_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .map_err(db_err)?
@@ -1186,13 +1261,20 @@ impl Store {
                 )
             })?;
         let before = Tier::parse(&before).unwrap_or(Tier::Tentative);
-        let after = match (v.trigger, v.tier) {
+        // A suppressed finding is verified on the tier it has without its
+        // rule; the rule still caps what is shown.
+        let own = match (&action, own.as_deref()) {
+            (Some(_), Some(t)) => Tier::parse(t).unwrap_or(before),
+            _ => before,
+        };
+        let machine = match (v.trigger, v.tier) {
             (VerifyTrigger::Manual, Some(t)) => t,
             (VerifyTrigger::Manual, None) => {
                 return Err(Error::invalid("a manual verification names the tier"));
             }
-            _ => v.outcome.tier(before),
+            _ => v.outcome.tier(own),
         };
+        let after = crate::suppress::effective(machine, action.as_deref());
         let now = now_ms();
         let flows = to_json(&v.flows)?;
         tx.execute(
@@ -1215,19 +1297,28 @@ impl Store {
         )
         .map_err(db_err)?;
         let id = tx.last_insert_rowid();
-        let tier_note = note.map(str::to_string).unwrap_or_else(|| {
-            format!(
-                "{} by {} ({})",
-                v.outcome.as_str(),
-                v.verifier,
-                v.trigger.as_str()
+        if action.is_some() {
+            // The note keeps naming the rule; the history row has the result.
+            tx.execute(
+                "UPDATE findings SET tier = ?2, suppressed_tier = ?3, updated_ms = ?4 WHERE id = ?1",
+                params![v.finding_id, after.as_str(), machine.as_str(), now],
             )
-        });
-        tx.execute(
-            "UPDATE findings SET tier = ?2, tier_note = ?3, updated_ms = ?4 WHERE id = ?1",
-            params![v.finding_id, after.as_str(), tier_note, now],
-        )
-        .map_err(db_err)?;
+            .map_err(db_err)?;
+        } else {
+            let tier_note = note.map(str::to_string).unwrap_or_else(|| {
+                format!(
+                    "{} by {} ({})",
+                    v.outcome.as_str(),
+                    v.verifier,
+                    v.trigger.as_str()
+                )
+            });
+            tx.execute(
+                "UPDATE findings SET tier = ?2, tier_note = ?3, updated_ms = ?4 WHERE id = ?1",
+                params![v.finding_id, after.as_str(), tier_note, now],
+            )
+            .map_err(db_err)?;
+        }
         if v.trigger == VerifyTrigger::Manual {
             append_audit_tx(
                 &tx,
@@ -2105,5 +2196,176 @@ mod tests {
             )
             .unwrap();
         assert!(d.still.is_empty() && d.new.is_empty() && d.not_seen.is_empty());
+    }
+
+    fn tier_of(s: &Store, id: i64) -> (Tier, Option<String>) {
+        let f = s.finding(id).unwrap().finding;
+        (f.tier, f.suppressed_by)
+    }
+
+    #[test]
+    fn suppression_rules_hide_downgrade_and_give_tiers_back() {
+        use crate::suppress::{SuppressAction, SuppressRule};
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let person = Origin::User("jurgen".into());
+        let a = s
+            .record_issues(
+                &flow(1, "acme.test", "/a"),
+                &[issue("zap/10038", Dedup::Path, None)],
+                &Origin::System,
+            )
+            .unwrap()[0]
+            .finding_id;
+        let b = s
+            .record_issues(
+                &flow(2, "acme.test", "/b"),
+                &[issue("zap/10020", Dedup::Path, Some("header:x"))],
+                &Origin::System,
+            )
+            .unwrap()[0]
+            .finding_id;
+        assert_eq!(tier_of(&s, a), (Tier::Likely, None));
+        let hide = SuppressRule {
+            id: "csp".into(),
+            enabled: true,
+            check: Some("ZAP/10038".into()),
+            host: Some("*.test".into()),
+            path: None,
+            param: None,
+            source: Some("passive".into()),
+            evidence: Some("^HTTP$".into()),
+            action: SuppressAction::Hide,
+            note: "accepted risk".into(),
+        };
+        let down = SuppressRule {
+            id: "hdr".into(),
+            check: None,
+            source: None,
+            host: None,
+            evidence: None,
+            param: Some("header:*".into()),
+            action: SuppressAction::Downgrade,
+            note: String::new(),
+            ..hide.clone()
+        };
+        // A test reads only.
+        let t = s
+            .test_suppress_rules(vec![hide.clone(), down.clone()])
+            .unwrap();
+        assert_eq!((t[0].matches, t[0].finding_ids.clone()), (1, vec![a]));
+        assert_eq!((t[1].matches, t[1].first), (1, 1));
+        assert_eq!(tier_of(&s, a).1, None);
+
+        let (_, applied) = s
+            .set_suppress_rules(&person, vec![hide.clone(), down.clone()])
+            .unwrap();
+        assert_eq!((applied.suppressed, applied.restored), (2, 0));
+        assert_eq!(tier_of(&s, a), (Tier::Refuted, Some("csp".into())));
+        assert_eq!(tier_of(&s, b), (Tier::Tentative, Some("hdr".into())));
+        let f = s.finding(a).unwrap();
+        assert!(f.finding.tier_note.unwrap().contains("accepted risk"));
+        assert_eq!(f.verifications[0].trigger, VerifyTrigger::Suppress);
+        assert_eq!(f.verifications[0].verifier, "suppress:csp");
+        let audit = s.audit_entries(10).unwrap();
+        let e = audit
+            .iter()
+            .find(|e| e.action == "findings.suppress.set")
+            .unwrap();
+        assert_eq!(e.actor, person.to_string());
+        assert_eq!(e.args["suppressed"], 2);
+
+        // A new finding the rule matches is suppressed as it is recorded.
+        let c = s
+            .record_issues(
+                &flow(3, "www.acme.test", "/c"),
+                &[issue("zap/10038", Dedup::Path, None)],
+                &Origin::System,
+            )
+            .unwrap()[0]
+            .finding_id;
+        assert_eq!(tier_of(&s, c), (Tier::Refuted, Some("csp".into())));
+
+        // A verification while suppressed counts, under the cap.
+        s.record_verification(&NewVerification {
+            finding_id: b,
+            actor: &Origin::System,
+            job_id: None,
+            trigger: VerifyTrigger::Retest,
+            verifier: "generic",
+            outcome: VerifyOutcome::Confirmed,
+            tier: None,
+            flows: &[],
+            note: None,
+        })
+        .unwrap();
+        assert_eq!(tier_of(&s, b), (Tier::Tentative, Some("hdr".into())));
+
+        // Taking the rules away gives each its own tier back.
+        let (_, applied) = s.set_suppress_rules(&person, vec![]).unwrap();
+        assert_eq!((applied.suppressed, applied.restored), (0, 3));
+        assert_eq!(tier_of(&s, a), (Tier::Likely, None));
+        assert_eq!(tier_of(&s, b), (Tier::Confirmed, None));
+        assert_eq!(tier_of(&s, c), (Tier::Likely, None));
+        // Saving the same rules twice changes nothing the second time.
+        s.set_suppress_rules(&person, vec![down.clone()]).unwrap();
+        let (_, again) = s.set_suppress_rules(&person, vec![down]).unwrap();
+        assert_eq!((again.suppressed, again.restored), (0, 0));
+        assert_eq!(again.by_rule["hdr"], 1);
+        // A bad rule saves nothing.
+        assert!(
+            s.set_suppress_rules(
+                &person,
+                vec![SuppressRule {
+                    evidence: Some("(".into()),
+                    ..hide
+                }]
+            )
+            .is_err()
+        );
+        assert_eq!(s.suppress_rules().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_storm_of_one_evidence_is_downgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let paths: Vec<&'static str> = (0..25)
+            .map(|i| &*Box::leak(format!("/p{i}").into_boxed_str()))
+            .collect();
+        let mut ids = Vec::new();
+        for (n, p) in paths.iter().enumerate() {
+            let mut i = issue("zap/90022", Dedup::Path, None);
+            if n == 0 {
+                i.evidence.excerpt = "different".into();
+            }
+            ids.push(
+                s.record_issues(&flow(n as i64 + 1, "acme.test", p), &[i], &Origin::System)
+                    .unwrap()[0]
+                    .finding_id,
+            );
+        }
+        // At 21 paths it storms: the shared evidence is downgraded, the
+        // odd one keeps its tier.
+        assert_eq!(tier_of(&s, ids[0]).0, Tier::Likely);
+        for id in &ids[1..] {
+            let f = s.finding(*id).unwrap();
+            assert_eq!(f.finding.tier, Tier::Tentative, "finding {id}");
+            assert!(f.finding.tier_note.unwrap().starts_with("storm:"));
+        }
+        assert_eq!(
+            s.finding(ids[24]).unwrap().verifications[0].verifier,
+            "storm"
+        );
+        // Another host is not part of it.
+        let other = s
+            .record_issues(
+                &flow(99, "other.test", "/p0"),
+                &[issue("zap/90022", Dedup::Path, None)],
+                &Origin::System,
+            )
+            .unwrap()[0]
+            .finding_id;
+        assert_eq!(tier_of(&s, other).0, Tier::Likely);
     }
 }

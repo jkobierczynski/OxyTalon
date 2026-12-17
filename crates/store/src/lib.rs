@@ -33,6 +33,7 @@ pub mod rules;
 mod sessions;
 mod settings;
 pub mod sitemap;
+pub mod suppress;
 mod workflows;
 pub mod ws;
 
@@ -98,6 +99,10 @@ pub use rules::{
 };
 pub use sessions::{SessionFlowLink, StoredProfile};
 pub use sitemap::{SiteMapPage, SiteMapQuery, SiteNode, StatusCounts};
+pub use suppress::{
+    STORM_PATHS, SUPPRESS_RULES_MAX, SUPPRESS_SETTING, SuppressAction, SuppressApplied,
+    SuppressRule, SuppressTest,
+};
 pub use workflows::StoredWorkflow;
 
 pub const DB_FILE: &str = "project.db";
@@ -177,6 +182,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     apis::MULTI_HITS_MIGRATION,
     flows::TRAILERS_MIGRATION,
     findings::TIER_MIGRATION,
+    suppress::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -206,6 +212,8 @@ pub struct Store {
     conn: Connection,
     /// Caps decoding of stored bodies for search.
     decode_limits: oxytalon_http::DecodeLimits,
+    /// The suppression rules as last read (the stored text and compiled).
+    suppress_cache: Option<(String, std::sync::Arc<suppress::CompiledSuppress>)>,
 }
 
 pub(crate) fn db_err(e: rusqlite::Error) -> Error {
@@ -264,6 +272,7 @@ impl Store {
             dir: dir.to_path_buf(),
             conn,
             decode_limits: oxytalon_http::DecodeLimits::default(),
+            suppress_cache: None,
         };
         store.migrate()?;
         Ok(store)

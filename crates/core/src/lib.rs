@@ -69,6 +69,7 @@ mod scan_verify;
 pub mod sequencer;
 pub mod session;
 pub mod smuggle;
+pub mod suppress;
 pub mod templates;
 pub mod transform;
 pub mod wordlists;
@@ -265,6 +266,8 @@ pub enum EventKind {
     ResponseModsChanged,
     /// The HTTP version and connection settings changed (`proxy.connection`).
     ProxyConnectionChanged,
+    /// The findings' suppression rules changed (and were applied).
+    SuppressRulesChanged,
     /// A passive check was enabled or disabled.
     CheckChanged {
         id: String,

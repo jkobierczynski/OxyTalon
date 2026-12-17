@@ -340,6 +340,9 @@ pub enum Action {
     },
     /// Replace the Highlighter's rules.
     HighlightRulesSet(Vec<oxytalon_highlight::Rule>),
+    /// Replace the findings' suppression rules (applied to every stored
+    /// finding).
+    SuppressRulesSet(Vec<oxytalon_store::SuppressRule>),
     /// Replace the interception rule tables.
     InterceptRulesSet(crate::intercept_rules::InterceptRules),
     /// Enable or disable a passive check.
@@ -530,6 +533,7 @@ impl Action {
             Action::OrganizerDelete { .. } => "organizer.delete",
             Action::OrganizerDeleteCollection { .. } => "organizer.collection.delete",
             Action::HighlightRulesSet(_) => "highlight.rules.set",
+            Action::SuppressRulesSet(_) => "findings.suppress.set",
             Action::InterceptRulesSet(_) => "intercept.rules.set",
             Action::CheckSet { enabled: true, .. } => "scan.check.enable",
             Action::CheckSet { .. } => "scan.check.disable",
@@ -580,6 +584,7 @@ pub enum Outcome {
     Finding(Box<oxytalon_store::Finding>),
     Check(Box<crate::scan::CheckView>),
     Highlight(Box<crate::highlight::HighlightRules>),
+    Suppress(Box<crate::suppress::SuppressRules>),
     TemplateSettings(Box<crate::templates::TemplateSettings>),
     InterceptRules(Box<crate::intercept_rules::InterceptRulesView>),
     Module(Box<crate::modules::ModuleInfo>),
@@ -2026,6 +2031,43 @@ impl Engine {
                 ),
                 serde_json::json!({ "rules": rules }),
             ),
+            Action::SuppressRulesSet(rules) => (
+                format!(
+                    "replace the findings' suppression rules and apply them to every stored finding ({} rules: {})",
+                    rules.len(),
+                    rules
+                        .iter()
+                        .take(20)
+                        .map(|r| {
+                            let mut parts = Vec::new();
+                            for (k, v) in [
+                                ("check", &r.check),
+                                ("host", &r.host),
+                                ("path", &r.path),
+                                ("param", &r.param),
+                                ("source", &r.source),
+                                ("evidence", &r.evidence),
+                            ] {
+                                if let Some(v) = v {
+                                    parts.push(format!(
+                                        "{k}={}",
+                                        v.chars().take(80).collect::<String>()
+                                    ));
+                                }
+                            }
+                            format!(
+                                "{} {}{} [{}]",
+                                r.id,
+                                r.action.as_str(),
+                                if r.enabled { "" } else { " (off)" },
+                                parts.join(" ")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                serde_json::json!({ "rules": rules }),
+            ),
             Action::CheckSet { id, enabled } => (
                 format!(
                     "{} passive check {id:?}",
@@ -2796,6 +2838,13 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.set_highlight_rules(&a, rules)
                         .map(|r| Outcome::Highlight(Box::new(r)))
+                }))
+                .await
+            }
+            Action::SuppressRulesSet(rules) => {
+                blocking(Box::new(move |e| {
+                    e.set_suppress_rules(&a, rules)
+                        .map(|r| Outcome::Suppress(Box::new(r)))
                 }))
                 .await
             }

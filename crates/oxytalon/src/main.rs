@@ -49,6 +49,7 @@ mod response_mods;
 mod sequencer;
 mod session;
 mod smuggle;
+mod suppress;
 mod templates;
 mod transform;
 mod wordlists;
@@ -554,6 +555,10 @@ enum FindingsCmd {
         #[arg(long)]
         note: Option<String>,
     },
+    /// False-positive suppression rules: hide (refuted) or downgrade
+    /// (tentative) findings matching a pattern, here and in later scans.
+    #[command(subcommand)]
+    Suppress(suppress::SuppressCmd),
 }
 
 #[derive(Subcommand)]
@@ -2727,6 +2732,9 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
                 if let Some(p) = &f.param {
                     s.push_str(&format!("  parameter: {p}\n"));
                 }
+                if let Some(r) = &f.suppressed_by {
+                    s.push_str(&format!("  suppressed by rule: {r}\n"));
+                }
                 let class = classification(f.zap_alert.as_deref(), f.cwe, f.wasc);
                 if !class.is_empty() {
                     s.push_str(&format!("  classification: {class}\n"));
@@ -2818,8 +2826,18 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
                 .await
                 .map_err(st)?
                 .into_inner();
-            out.ok(&f, || format!("finding {} is now {}", f.id, f.status));
+            out.ok(&f, || {
+                let mut s = format!("finding {} is now {}", f.id, f.status);
+                if f.status == "false_positive" {
+                    s.push_str(&format!(
+                        "\nsuppress others like it: oxytalon findings suppress similar {}",
+                        f.id
+                    ));
+                }
+                s
+            });
         }
+        FindingsCmd::Suppress(cmd) => suppress::suppress(cmd, c, out).await?,
     }
     Ok(())
 }

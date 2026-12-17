@@ -1015,7 +1015,10 @@ impl App {
             // See `agent_event`.
             K::ApprovalRequested(_) | K::ApprovalDecided(_) | K::AgentPolicyChanged(_) => {}
             // See `findings_event`.
-            K::FindingRaised(_) | K::FindingChanged(_) | K::CheckChanged(_) => {}
+            K::FindingRaised(_)
+            | K::FindingChanged(_)
+            | K::CheckChanged(_)
+            | K::SuppressRulesChanged(_) => {}
             K::JobUpdated(u) => {
                 self.fuzzer_event(&u);
                 self.api_authz_event(&u);

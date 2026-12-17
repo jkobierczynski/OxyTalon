@@ -145,7 +145,9 @@ impl App {
                 }
                 self.findings.stale = true;
             }
-            K::FindingChanged(_) | K::CheckChanged(_) => self.findings.stale = true,
+            K::FindingChanged(_) | K::CheckChanged(_) | K::SuppressRulesChanged(_) => {
+                self.findings.stale = true
+            }
             _ => {}
         }
     }

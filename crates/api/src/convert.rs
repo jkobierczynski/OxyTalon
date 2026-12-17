@@ -241,6 +241,7 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         }
         EventKind::ProxyLoggingChanged => Kind::ProxyLoggingChanged(pb::ProxyLoggingChanged {}),
         EventKind::ResponseModsChanged => Kind::ResponseModsChanged(pb::ResponseModsChanged {}),
+        EventKind::SuppressRulesChanged => Kind::SuppressRulesChanged(pb::SuppressRulesChanged {}),
         EventKind::ProxyConnectionChanged => {
             Kind::ProxyConnectionChanged(pb::ProxyConnectionChanged {})
         }
@@ -1676,6 +1677,7 @@ pub fn finding_to_pb(f: Finding) -> pb::Finding {
         payload: f.payload,
         tier: f.tier.as_str().to_string(),
         tier_note: f.tier_note,
+        suppressed_by: f.suppressed_by,
     }
 }
 

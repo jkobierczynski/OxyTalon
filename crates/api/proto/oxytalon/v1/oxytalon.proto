@@ -391,6 +391,18 @@ service OxyTalon {
   // Triage: open, confirmed, false_positive or fixed (audited as
   // `finding.set_status`). For agents this passes the agent policy.
   rpc SetFindingStatus(SetFindingStatusRequest) returns (Finding);
+  // False-positive suppression rules (setting `findings.suppress`), as
+  // JSON. Get: `{}` -> `{"rules": [...]}`. Set: `{"rules": [...]}` replaces
+  // them and applies them to every stored finding (`hide` makes a match
+  // refuted, `downgrade` caps it at tentative; audited
+  // `findings.suppress.set`; agents pass the policy) -> `{"rules",
+  // "applied"}`. Test: `{"rules": [...]}` -> per rule what it would match,
+  // nothing saved. Suggest: `{"finding_id": N}` -> a "suppress similar"
+  // rule built from that finding and what it would match, not saved.
+  rpc GetSuppressRules(FindingsJsonRequest) returns (OrganizerJsonReply);
+  rpc SetSuppressRules(FindingsJsonRequest) returns (OrganizerJsonReply);
+  rpc TestSuppressRules(FindingsJsonRequest) returns (OrganizerJsonReply);
+  rpc SuggestSuppressRule(FindingsJsonRequest) returns (OrganizerJsonReply);
   // The passive checks and whether each is enabled in this project.
   rpc ListChecks(ListChecksRequest) returns (ListChecksReply);
   // Enable or disable a check (audited as `scan.check.enable|disable`). For
@@ -1445,6 +1457,7 @@ message ApiTarget {
   bool include_unsafe = 5;
 }
 message ApiJsonRequest { string json = 1; }
+message FindingsJsonRequest { string json = 1; }
 message PlaybookJsonRequest { string json = 1; }
 message ListPlaybooksRequest {}
 message SubtreeTarget {
@@ -1806,6 +1819,8 @@ message Finding {
   string tier = 33;
   // Why it has that tier.
   optional string tier_note = 34;
+  // The suppression rule that hides ("refuted") or downgrades it.
+  optional string suppressed_by = 35;
 }
 message Occurrence {
   int64 flow_id = 1;
@@ -2476,8 +2491,12 @@ message Event {
     ProxyLoggingChanged proxy_logging_changed = 62;
     ResponseModsChanged response_mods_changed = 63;
     ProxyConnectionChanged proxy_connection_changed = 64;
+    SuppressRulesChanged suppress_rules_changed = 65;
   }
 }
+// The findings' suppression rules changed and were applied to the stored
+// findings (tiers may have changed): call GetSuppressRules and list again.
+message SuppressRulesChanged {}
 // The project CA was imported or regenerated: call GetCaInfo again, and
 // relaunch managed browsers (the leaf key changed).
 message CaChanged {}

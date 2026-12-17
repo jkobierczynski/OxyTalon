@@ -138,6 +138,19 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.unwrap()
 }
 
+/// The id of the csp finding.
+fn v_csp(p: &Path) -> i64 {
+    let (_, v) = oxy(p, &["findings", "list", "--limit", "500"]);
+    v["data"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["check_id"] == "csp")
+        .unwrap_or_else(|| panic!("no csp finding: {v}"))["id"]
+        .as_i64()
+        .unwrap()
+}
+
 fn check_ids(v: &serde_json::Value) -> Vec<String> {
     let mut ids: Vec<String> = v["data"]["findings"]
         .as_array()
@@ -383,6 +396,86 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
         assert_eq!(v["data"]["findings"].as_array().unwrap().len(), all);
         let (code, _) = oxy(p, &["findings", "list", "--tier", "certain"]);
         assert_ne!(code, 0);
+
+        // Suppression rules: suggest from a finding, dry run, add (applied
+        // to stored findings, which stay listed as refuted), export and
+        // import, disable (tier back), clear.
+        let csp = v_csp(p);
+        let (code, v) = oxy(p, &["findings", "suppress", "similar", &csp.to_string()]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["rule"]["check"], "csp", "{v}");
+        assert!(v["data"]["test"]["matches"].as_u64().unwrap() >= 1, "{v}");
+        let (code, v) = oxy(
+            p,
+            &[
+                "findings",
+                "suppress",
+                "add",
+                "csp-ok",
+                "--check",
+                "csp",
+                "--dry-run",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        let n = v["data"]["tests"][0]["matches"].as_u64().unwrap();
+        assert!(n >= 1, "{v}");
+        let (_, v) = oxy(p, &["findings", "suppress", "list"]);
+        assert!(
+            v["data"]["rules"].as_array().unwrap().is_empty(),
+            "dry run saves nothing"
+        );
+        let (code, _) = oxy(
+            p,
+            &["findings", "suppress", "add", "nothing", "--note", "x"],
+        );
+        assert_ne!(code, 0, "a rule matching everything is refused");
+        let (code, v) = oxy(
+            p,
+            &[
+                "findings", "suppress", "add", "csp-ok", "--check", "csp", "--note", "accepted",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["applied"]["suppressed"].as_u64(), Some(n), "{v}");
+        let (_, v) = oxy(p, &["findings", "show", &csp.to_string()]);
+        assert_eq!(v["data"]["finding"]["tier"], "refuted", "{v}");
+        assert_eq!(v["data"]["finding"]["suppressed_by"], "csp-ok", "{v}");
+        let (_, v) = oxy(p, &["findings", "list", "--limit", "500"]);
+        assert_eq!(v["data"]["findings"].as_array().unwrap().len(), all);
+        let (_, v) = oxy(p, &["findings", "list", "--hide-refuted", "--limit", "500"]);
+        assert_eq!(
+            v["data"]["findings"].as_array().unwrap().len() as u64,
+            all as u64 - n
+        );
+        let export = p.join("suppress.json");
+        let (code, _) = oxy(
+            p,
+            &[
+                "findings",
+                "suppress",
+                "export",
+                "--out",
+                export.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, 0);
+        let (code, _) = oxy(p, &["findings", "suppress", "rm", "csp-ok"]);
+        assert_eq!(code, 0);
+        let (code, v) = oxy(
+            p,
+            &["findings", "suppress", "import", export.to_str().unwrap()],
+        );
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["rules"][0]["id"], "csp-ok", "{v}");
+        let (code, v) = oxy(p, &["findings", "suppress", "disable", "csp-ok"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["applied"]["restored"].as_u64(), Some(n), "{v}");
+        let (code, _) = oxy(p, &["findings", "suppress", "clear"]);
+        assert_ne!(code, 0, "clear needs --yes");
+        let (code, v) = oxy(p, &["findings", "suppress", "clear", "--yes"]);
+        assert_eq!(code, 0, "{v}");
+        assert!(v["data"]["rules"].as_array().unwrap().is_empty());
 
         // Checks: list, disable, enable.
         let (_, v) = oxy(p, &["checks", "list"]);

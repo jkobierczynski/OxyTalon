@@ -102,6 +102,14 @@ fn from_json<T: serde::de::DeserializeOwned>(json: &str, what: &str) -> Result<T
     serde_json::from_str(json).map_err(|e| Status::invalid_argument(format!("invalid {what}: {e}")))
 }
 
+/// The rules a set or test request carries.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuppressRulesReq {
+    #[serde(default)]
+    rules: Vec<oxytalon_store::SuppressRule>,
+}
+
 fn json_reply<T: serde::Serialize>(v: &T) -> Response<pb::OrganizerJsonReply> {
     Response::new(pb::OrganizerJsonReply {
         json: serde_json::to_string(v).unwrap_or_default(),
@@ -2950,6 +2958,54 @@ impl OxyTalon for Service {
             Outcome::ApiDeleted(s) => Ok(json_reply(&s)),
             o => Err(unexpected(o)),
         }
+    }
+
+    async fn get_suppress_rules(
+        &self,
+        _req: Request<pb::FindingsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, |e| e.suppress_rules()).await?,
+        ))
+    }
+
+    async fn set_suppress_rules(
+        &self,
+        req: Request<pb::FindingsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: SuppressRulesReq = from_json(&req.into_inner().json, "suppression rules")?;
+        match self
+            .perform(&actor, Action::SuppressRulesSet(r.rules))
+            .await?
+        {
+            Outcome::Suppress(r) => Ok(json_reply(&r)),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn test_suppress_rules(
+        &self,
+        req: Request<pb::FindingsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: SuppressRulesReq = from_json(&req.into_inner().json, "suppression rules")?;
+        let tests = blocking(&self.engine, move |e| e.test_suppress_rules(r.rules)).await?;
+        Ok(json_reply(&serde_json::json!({ "tests": tests })))
+    }
+
+    async fn suggest_suppress_rule(
+        &self,
+        req: Request<pb::FindingsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Req {
+            finding_id: i64,
+        }
+        let r: Req = from_json(&req.into_inner().json, "suppress similar request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.suggest_suppress_rule(r.finding_id)).await?,
+        ))
     }
 
     async fn api_flow(
