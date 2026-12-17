@@ -166,6 +166,14 @@ pub struct Proof {
     /// An out-of-band callback already arrived for the rule's payload.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub oob_seen: bool,
+    /// The insertion point's value before the attack, for the baseline and
+    /// control requests of a later retest (which starts from the attack's
+    /// request).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
+    /// Values go in as written, not encoded for the location.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raw: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<ProofStep>,
 }
@@ -181,6 +189,8 @@ impl Proof {
             evidence: None,
             evidence_regex: false,
             oob_seen: false,
+            original: None,
+            raw: false,
             steps: Vec::new(),
         }
     }

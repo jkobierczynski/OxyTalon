@@ -222,6 +222,10 @@ pub enum VerifyOutcome {
     Inconclusive,
     /// The payload did not cause it.
     Refuted,
+    /// A retest did not see it again: perhaps fixed, perhaps not reached.
+    /// The tier stays; the status changes only when asked
+    /// ([`FindingStatus::Fixed`]).
+    NotReproduced,
 }
 
 impl VerifyOutcome {
@@ -231,6 +235,7 @@ impl VerifyOutcome {
             VerifyOutcome::Reproduced => "reproduced",
             VerifyOutcome::Inconclusive => "inconclusive",
             VerifyOutcome::Refuted => "refuted",
+            VerifyOutcome::NotReproduced => "not_reproduced",
         }
     }
 
@@ -240,6 +245,7 @@ impl VerifyOutcome {
             VerifyOutcome::Reproduced,
             VerifyOutcome::Inconclusive,
             VerifyOutcome::Refuted,
+            VerifyOutcome::NotReproduced,
         ]
         .into_iter()
         .find(|o| o.as_str() == s.trim())
@@ -253,7 +259,7 @@ impl VerifyOutcome {
             // A reproduction never lowers a confirmed finding.
             VerifyOutcome::Reproduced if before == Tier::Confirmed => Tier::Confirmed,
             VerifyOutcome::Reproduced => Tier::Likely,
-            VerifyOutcome::Inconclusive => before,
+            VerifyOutcome::Inconclusive | VerifyOutcome::NotReproduced => before,
             VerifyOutcome::Refuted => Tier::Refuted,
         }
     }
@@ -321,6 +327,9 @@ pub struct Finding {
     /// [`crate::suppress`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suppressed_by: Option<String>,
+    /// Its newest retest, if it had one (see [`LastRetest`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_retest: Option<LastRetest>,
     pub scheme: String,
     pub host: String,
     pub port: u16,
@@ -359,6 +368,38 @@ pub struct Finding {
     pub last_flow_id: Option<i64>,
     pub created_ms: i64,
     pub updated_ms: i64,
+}
+
+/// A finding's newest retest: its outcome (`confirmed` and `reproduced`
+/// mean still present), when, and the retest job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LastRetest {
+    pub outcome: VerifyOutcome,
+    pub ts_ms: i64,
+    pub job_id: Option<i64>,
+}
+
+impl LastRetest {
+    /// `still_present`, `not_reproduced` or `inconclusive`.
+    pub fn verdict(&self) -> &'static str {
+        match self.outcome {
+            VerifyOutcome::Confirmed | VerifyOutcome::Reproduced => "still_present",
+            VerifyOutcome::NotReproduced | VerifyOutcome::Refuted => "not_reproduced",
+            VerifyOutcome::Inconclusive => "inconclusive",
+        }
+    }
+
+    fn parse(text: &str) -> Option<LastRetest> {
+        let mut it = text.split('|');
+        let outcome = VerifyOutcome::parse(it.next()?).ok()?;
+        let ts_ms = it.next()?.parse().ok()?;
+        let job_id = it.next().and_then(|j| j.parse().ok());
+        Some(LastRetest {
+            outcome,
+            ts_ms,
+            job_id,
+        })
+    }
 }
 
 /// One flow that showed a finding.
@@ -504,7 +545,9 @@ fn parse_enum<T: serde::de::DeserializeOwned>(s: &str, what: &str) -> rusqlite::
 const COLS: &str = "id, dedup_key, check_id, title, severity, confidence, scheme, host, port, path, \
     param, url, description, remediation, evidence_json, status, status_by, status_ms, status_note, \
     raised_by, occurrences, first_flow_id, last_flow_id, created_ms, updated_ms, zap_alert, cwe, wasc, \
-    references_json, source, template_json, payload, tier, tier_note, suppressed_by";
+    references_json, source, template_json, payload, tier, tier_note, suppressed_by, \
+    (SELECT v.outcome || '|' || v.ts_ms || '|' || IFNULL(v.job_id, '') FROM finding_verifications v \
+     WHERE v.finding_id = findings.id AND v.trigger = 'retest' ORDER BY v.id DESC LIMIT 1)";
 
 fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
     let key: String = r.get(1)?;
@@ -565,6 +608,10 @@ fn finding_row(r: &Row<'_>) -> rusqlite::Result<Finding> {
         tier: parse_enum(&r.get::<_, String>(32)?, "tier")?,
         tier_note: r.get(33)?,
         suppressed_by: r.get(34)?,
+        last_retest: r
+            .get::<_, Option<String>>(35)?
+            .as_deref()
+            .and_then(LastRetest::parse),
     })
 }
 

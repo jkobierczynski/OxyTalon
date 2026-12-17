@@ -547,6 +547,38 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "retest_start",
+            title: "Retest findings",
+            description: "Retest recorded findings (kind retest): each one's proof runs again with fresh canaries and controls (active findings verified by their scan; out-of-band ones ask a fresh callback), a passive finding's check runs on a fresh answer, and other findings' evidence is looked for. Each request goes through the scope-checked connector and is a flow with component verify. Each finding gets a verification row: still present (confirmed/reproduced, the tier follows), not_reproduced (perhaps fixed, perhaps not reached; the tier stays) or inconclusive; finding_get shows it and findings_list/findings_diff rows carry last_retest. Statuses change only with mark_fixed (not reproduced -> fixed, fixed but still present -> open). Smuggler, access-control, Param Miner, auth and sequencer findings are skipped (run their scan again); requests other than GET/HEAD/OPTIONS only with allow_unsafe. Give finding_ids, or a filter. Under policy ask a person approves it once, with the findings fixed; your budget must cover the planned requests. Use dry_run first.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "finding_ids": { "type": "array", "items": { "type": "integer" }, "description": "Findings by id; empty: those the filter selects." },
+                        "min_severity": { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] },
+                        "statuses": { "type": "array", "items": { "type": "string", "enum": ["open", "confirmed", "false_positive", "fixed"] } },
+                        "host": { "type": "string", "description": "example.com or *.example.com" },
+                        "check_id": { "type": "string" },
+                        "source": { "type": "string", "enum": oxytalon_api::convert::FINDING_SOURCES },
+                        "tiers": { "type": "array", "items": { "type": "string", "enum": ["confirmed", "likely", "tentative", "refuted", "all"] } },
+                        "thorough": { "type": "boolean", "description": "More rounds per finding." },
+                        "mark_fixed": { "type": "boolean", "description": "Mark findings not reproduced fixed, and fixed ones still present open." },
+                        "allow_unsafe": { "type": "boolean", "description": "Also resend requests whose method is not GET, HEAD or OPTIONS." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 5)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "The most requests (default 1000)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "dry_run": { "type": "boolean", "description": "Show the plan (which findings, how, what is skipped and why); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &[],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
             name: "js_map_fetch_start",
             title: "Fetch referenced source maps",
             description: "Fetch the source maps scripts reference but no browser loaded (kind js_map_fetch, JS Miner's one sending part): one GET per map URL through the scope-checked connector, each a flow with component jsminer. A map that comes back is analysed like a captured one (its application sources become assets; js_assets_list kind=map / kind=source, js_items_list) and may raise findings (findings_list source=jsminer, e.g. jsminer/source-map-exposed); its scripts become map_state fetched, and a referenced map that is not there marks them missing. Give assets (script hashes or 8+ hex prefixes from js_assets_list) or nothing for every script whose map is referenced; guess also tries <script URL>.map. Under policy ask a person approves it once, with the URLs fixed; your budget must cover one request per map URL. Use dry_run first to see the URLs.",
@@ -701,6 +733,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "browser_crawl_settings" => browser_crawl_settings(ctx, a).await,
         "smuggle_techniques_list" => smuggle_techniques_list(ctx, a).await,
         "js_map_fetch_start" => js_map_fetch_start(ctx, a).await,
+        "retest_start" => retest_start(ctx, a).await,
         "miner_inputs_list" => miner_inputs_list(ctx, a).await,
         "miner_words_list" => miner_words_list(ctx, a).await,
         "miner_auto_show" => miner_auto_show(ctx, a).await,
@@ -1931,6 +1964,68 @@ async fn smuggle_techniques_list(ctx: &Ctx, _a: &Args<'_>) -> R {
             "cwe": t.cwe,
         })).collect::<Vec<_>>()
     }))
+}
+
+async fn retest_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let ids = super::access::ints_of(a, "finding_ids")?;
+    let filter = pb::FindingFilter {
+        severities: Vec::new(),
+        min_severity: a.str("min_severity")?,
+        statuses: a.strs("statuses")?,
+        host: a.str("host")?,
+        check_id: a.str("check_id")?,
+        source: a.str("source")?,
+        tiers: a.strs("tiers")?,
+    };
+    let narrows = filter.min_severity.is_some()
+        || !filter.statuses.is_empty()
+        || filter.host.is_some()
+        || filter.check_id.is_some()
+        || filter.source.is_some()
+        || !filter.tiers.is_empty();
+    if ids.is_empty() && !narrows {
+        return Err(ToolError::invalid(
+            "give finding_ids or a filter (min_severity, statuses, host, check_id, source, tiers)",
+        ));
+    }
+    let req = pb::StartRetestRequest {
+        filter: ids.is_empty().then_some(filter),
+        finding_ids: ids,
+        level: if a.flag("thorough")? {
+            "thorough"
+        } else {
+            "standard"
+        }
+        .into(),
+        mark_fixed: a.flag("mark_fixed")?,
+        allow_unsafe: a.flag("allow_unsafe")?,
+        rate_per_s: a.num("rate_per_s")?.unwrap_or(0.0),
+        max_requests: a.uint("max_requests")?.unwrap_or(0),
+        timeout_ms: 0,
+        max_duration_ms: match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        session_profile: a.str("session_profile")?,
+        dry_run,
+    };
+    let r = ctx.client().start_retest(ctx.req(req)).await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call retest_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end; its summary lists each finding's verdict); finding_get shows the verification row; job_cancel id={id} stops it"
+        ));
+    }
+    Ok(v)
 }
 
 async fn js_map_fetch_start(ctx: &Ctx, a: &Args<'_>) -> R {

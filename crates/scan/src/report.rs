@@ -831,6 +831,7 @@ mod tests {
             tier: Tier::Likely,
             tier_note: Some(format!("not verified {XSS}")),
             suppressed_by: None,
+            last_retest: None,
             scheme: "https".into(),
             host: "www.acme.test".into(),
             port: 443,

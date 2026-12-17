@@ -589,7 +589,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "findings_diff",
             "Diff two scans' findings",
-            "Scan-to-scan diff: which findings the later scan saw again (still present), which are new, which the later scan did not see again (not_seen: not a sign it was fixed, the later scan may not have reached it; left open so the retest is on you), and which had been marked fixed and came back (reopened). Both scans are finished job ids (job_status lists them; findings from any source count). Read-only. Each row like findings_list.",
+            "Scan-to-scan diff: which findings the later scan saw again (still present), which are new, which the later scan did not see again (not_seen: not a sign it was fixed, the later scan may not have reached it; left open so the retest is on you), and which had been marked fixed and came back (reopened). Each row carries last_retest when the finding was retested (retest_start). Both scans are finished job ids (job_status lists them; findings from any source count). Read-only. Each row like findings_list.",
             obj(
                 json!({
                     "was_job_id": { "type": "integer", "description": "The earlier scan's job id." },
@@ -2551,7 +2551,20 @@ fn finding_row(f: &pb::Finding) -> Value {
     if let Some(r) = &f.suppressed_by {
         v["suppressed_by"] = json!(r);
     }
+    if let Some(r) = &f.last_retest {
+        v["last_retest"] = retest_json(r);
+    }
     v
+}
+
+/// A finding's newest retest.
+fn retest_json(r: &pb::FindingRetest) -> Value {
+    json!({
+        "verdict": r.verdict,
+        "outcome": r.outcome,
+        "ts_ms": r.ts_ms,
+        "job_id": (r.job_id > 0).then_some(r.job_id),
+    })
 }
 
 async fn findings_list(ctx: &Ctx, a: &Args<'_>) -> R {
@@ -2656,6 +2669,7 @@ async fn finding_get(ctx: &Ctx, a: &Args<'_>) -> R {
             "tier": f.tier,
             "tier_note": f.tier_note.as_deref().map(|n| clip(n, MAX_FIELD)),
             "suppressed_by": f.suppressed_by,
+            "last_retest": f.last_retest.as_ref().map(retest_json),
             "status": f.status,
             "status_by": f.status_by,
             "status_note": f.status_note.as_deref().map(|n| clip(n, MAX_FIELD)),

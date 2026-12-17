@@ -403,6 +403,10 @@ service OxyTalon {
   rpc SetSuppressRules(FindingsJsonRequest) returns (OrganizerJsonReply);
   rpc TestSuppressRules(FindingsJsonRequest) returns (OrganizerJsonReply);
   rpc SuggestSuppressRule(FindingsJsonRequest) returns (OrganizerJsonReply);
+  // Retest recorded findings: re-run each one's proof, its passive check or
+  // a look for its evidence on fresh requests (a job of kind `retest`).
+  // dry_run previews it (id 0, state preview).
+  rpc StartRetest(StartRetestRequest) returns (Job);
   // The passive checks and whether each is enabled in this project.
   rpc ListChecks(ListChecksRequest) returns (ListChecksReply);
   // Enable or disable a check (audited as `scan.check.enable|disable`). For
@@ -1821,6 +1825,39 @@ message Finding {
   optional string tier_note = 34;
   // The suppression rule that hides ("refuted") or downgrades it.
   optional string suppressed_by = 35;
+  // Its newest retest, if it had one.
+  FindingRetest last_retest = 36;
+}
+// A finding's newest retest.
+message FindingRetest {
+  // confirmed, reproduced, not_reproduced or inconclusive.
+  string outcome = 1;
+  // still_present, not_reproduced or inconclusive.
+  string verdict = 2;
+  int64 ts_ms = 3;
+  int64 job_id = 4;
+}
+message StartRetestRequest {
+  // Findings by id; empty: those the filter selects.
+  repeated int64 finding_ids = 1;
+  FindingFilter filter = 2;
+  // standard (default) or thorough.
+  string level = 3;
+  // Mark findings not reproduced fixed, and fixed ones still present open.
+  bool mark_fixed = 4;
+  // Also resend requests whose method is not GET, HEAD or OPTIONS.
+  bool allow_unsafe = 5;
+  // Requests per second (0: 5).
+  double rate_per_s = 6;
+  // The most requests (0: 1000; at most 10000).
+  uint64 max_requests = 7;
+  // Per-request timeout in milliseconds (0: 20000).
+  uint64 timeout_ms = 8;
+  // Stop after this long (0: no limit).
+  uint64 max_duration_ms = 9;
+  // Send with this session profile.
+  optional string session_profile = 10;
+  bool dry_run = 11;
 }
 message Occurrence {
   int64 flow_id = 1;

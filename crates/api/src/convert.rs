@@ -1678,6 +1678,12 @@ pub fn finding_to_pb(f: Finding) -> pb::Finding {
         tier: f.tier.as_str().to_string(),
         tier_note: f.tier_note,
         suppressed_by: f.suppressed_by,
+        last_retest: f.last_retest.map(|r| pb::FindingRetest {
+            outcome: r.outcome.as_str().into(),
+            verdict: r.verdict().into(),
+            ts_ms: r.ts_ms,
+            job_id: r.job_id.unwrap_or(0),
+        }),
     }
 }
 
@@ -2114,6 +2120,46 @@ pub fn js_map_fetch_spec_from_pb(
         session: session_sel(r.session_profile),
         resolved: None,
     }
+}
+
+/// A retest's spec. Findings by id win over the filter; without either the
+/// engine refuses it.
+pub fn retest_spec_from_pb(
+    r: pb::StartRetestRequest,
+) -> Result<oxytalon_core::retest::RetestSpec, Error> {
+    let d = oxytalon_core::retest::RetestSpec::default();
+    let filter = if r.finding_ids.is_empty() {
+        r.filter
+            .map(|f| finding_filter_from_pb(Some(f), 0, 0))
+            .transpose()?
+    } else {
+        None
+    };
+    Ok(oxytalon_core::retest::RetestSpec {
+        findings: r.finding_ids,
+        filter,
+        level: verify_level(&r.level)?,
+        mark_fixed: r.mark_fixed,
+        allow_unsafe: r.allow_unsafe,
+        rate: if r.rate_per_s <= 0.0 {
+            d.rate
+        } else {
+            r.rate_per_s
+        },
+        max_requests: if r.max_requests == 0 {
+            d.max_requests
+        } else {
+            r.max_requests
+        },
+        timeout_ms: if r.timeout_ms == 0 {
+            d.timeout_ms
+        } else {
+            r.timeout_ms
+        },
+        max_duration_ms: r.max_duration_ms,
+        session: session_sel(r.session_profile),
+        resolved: None,
+    })
 }
 
 pub fn miner_input_to_pb(i: oxytalon_core::mine::MinerInput) -> pb::MinerInput {

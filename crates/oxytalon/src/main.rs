@@ -46,6 +46,7 @@ mod oast;
 mod organizer;
 mod playbook;
 mod response_mods;
+mod retest;
 mod sequencer;
 mod session;
 mod smuggle;
@@ -501,7 +502,28 @@ struct FindingFilterArgs {
     hide_refuted: bool,
 }
 
+/// ` (retest: still_present, job 12)` for a finding retested, else nothing.
+fn retest_note(r: Option<&pb::FindingRetest>) -> String {
+    match r {
+        Some(r) if r.job_id > 0 => format!("  (retest: {}, job {})", r.verdict, r.job_id),
+        Some(r) => format!("  (retest: {})", r.verdict),
+        None => String::new(),
+    }
+}
+
 impl FindingFilterArgs {
+    /// Whether any filter flag was given.
+    fn narrows(&self) -> bool {
+        !self.severity.is_empty()
+            || self.min_severity.is_some()
+            || !self.status.is_empty()
+            || self.host.is_some()
+            || self.check.is_some()
+            || self.source.is_some()
+            || !self.tier.is_empty()
+            || self.hide_refuted
+    }
+
     fn to_pb(&self) -> pb::FindingFilter {
         pb::FindingFilter {
             severities: self.severity.clone(),
@@ -559,6 +581,21 @@ enum FindingsCmd {
     /// (tentative) findings matching a pattern, here and in later scans.
     #[command(subcommand)]
     Suppress(suppress::SuppressCmd),
+    /// Retest findings: re-run each one's proof (fresh canaries and
+    /// controls), its passive check or a look for its evidence on fresh
+    /// requests, and record whether it is still present. Statuses change
+    /// only with --mark-fixed.
+    Retest {
+        /// Finding ids; without any, the findings the filter selects.
+        ids: Vec<i64>,
+        #[command(flatten)]
+        filter: FindingFilterArgs,
+        /// With no ids and no filter: every finding (at most 500).
+        #[arg(long, conflicts_with = "ids")]
+        all: bool,
+        #[command(flatten)]
+        opts: retest::RetestArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2688,8 +2725,12 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
                     let mut s = format!("\n{name} ({}):\n", list.len());
                     for f in list {
                         s.push_str(&format!(
-                            "  #{} {} [{}] {}\n",
-                            f.id, f.severity, f.check_id, f.url
+                            "  #{} {} [{}] {}{}\n",
+                            f.id,
+                            f.severity,
+                            f.check_id,
+                            f.url,
+                            retest_note(f.last_retest.as_ref())
                         ));
                     }
                     s
@@ -2838,6 +2879,20 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
             });
         }
         FindingsCmd::Suppress(cmd) => suppress::suppress(cmd, c, out).await?,
+        FindingsCmd::Retest {
+            ids,
+            filter,
+            all,
+            opts,
+        } => {
+            if ids.is_empty() && !all && !filter.narrows() {
+                return Err(Error::invalid(
+                    "name finding ids, a filter (--severity, --host, --check, ...) or --all",
+                ));
+            }
+            let filter = (ids.is_empty()).then(|| filter.to_pb());
+            retest::retest(c, out, ids, filter, opts).await?;
+        }
     }
     Ok(())
 }
