@@ -101,7 +101,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
 }
 
 /// An array of flow ids.
-fn ints_of(a: &Args<'_>, k: &str) -> Result<Vec<i64>, ToolError> {
+pub(super) fn ints_of(a: &Args<'_>, k: &str) -> Result<Vec<i64>, ToolError> {
     match a.0.get(k) {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(v)) => v

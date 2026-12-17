@@ -707,6 +707,11 @@ async fn an_agent_works_under_supervision() {
         let (code, v) = oxy(&pp, &dd, &["findings", "suppress", "clear", "--yes"]);
         assert_eq!(code, 0, "{v}");
 
+        // --- Retest: a dry run shows the plan; nothing named is refused.
+        let r = m.ok("retest_start", json!({ "finding_ids": [fid], "dry_run": true }));
+        assert_eq!(r["job"]["state"], "preview", "{r}");
+        assert_eq!(m.err("retest_start", json!({}))["code"], "invalid_argument");
+
         // --- Out of scope stays refused after approval.
         let c = m.ok(
             "replay_create",

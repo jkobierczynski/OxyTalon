@@ -288,6 +288,11 @@ pub enum Action {
     /// action: its cost is one request per map URL, and the URLs are fixed
     /// when it is held.
     JsMapFetch(Box<crate::jsmap_fetch::JsMapFetchSpec>),
+    /// Retest recorded findings (scanner verification). A Send-class
+    /// action: its cost is the planned requests, the findings are fixed
+    /// when it is held, and with `mark_fixed` it also changes statuses
+    /// (the approval says so).
+    RetestStart(Box<crate::retest::RetestSpec>),
     /// Replay flows under test identities and flag broken access control.
     /// A Send-class action: its cost is one request per flow per identity
     /// (plus the baseline).
@@ -423,6 +428,7 @@ impl Action {
             | Action::ApiAuthzStart(_)
             | Action::SmuggleScanStart(_)
             | Action::JsMapFetch(_)
+            | Action::RetestStart(_)
             | Action::CrawlStart(_)
             | Action::BrowserCrawlStart(_)
             | Action::DiscoverStart(_)
@@ -507,6 +513,7 @@ impl Action {
             Action::ApiAuthzPolicySet { .. } => "api.authz.policy.set",
             Action::SmuggleScanStart(_) => "smuggle.start",
             Action::JsMapFetch(_) => "jsmap.fetch.start",
+            Action::RetestStart(_) => "retest.start",
             Action::CrawlStart(_) => "crawl.start",
             Action::BrowserCrawlStart(_) => "browser_crawl.start",
             Action::DiscoverStart(_) => "discover.start",
@@ -1083,6 +1090,12 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::RetestStart(spec) => {
+                let planned = self.retest_planned(spec)?;
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
             Action::JsMapFetch(spec) => {
                 let planned = self.js_map_fetch_planned(spec)?;
                 let extra = snapshot_session(self, &mut spec.session)?
@@ -1341,6 +1354,7 @@ impl Engine {
             Action::GraphqlScanStart(spec) => spec.session.as_ref(),
             Action::GrpcReflectStart(spec) => spec.session.as_ref(),
             Action::JsMapFetch(spec) => spec.session.as_ref(),
+            Action::RetestStart(spec) => spec.session.as_ref(),
             Action::CrawlStart(spec) => spec.session.as_ref(),
             Action::BrowserCrawlStart(spec) => spec.session.as_ref(),
             Action::DiscoverStart(spec) => spec.session.as_ref(),
@@ -1617,6 +1631,14 @@ impl Engine {
                 target = Some(preview.target.clone());
                 (
                     preview.message.unwrap_or_else(|| "playbook".into()),
+                    preview.config,
+                )
+            }
+            Action::RetestStart(spec) => {
+                let preview = self.preview_retest(actor, spec)?;
+                target = Some(preview.target.clone());
+                (
+                    preview.message.unwrap_or_else(|| "retest findings".into()),
                     preview.config,
                 )
             }
@@ -2725,6 +2747,9 @@ impl Engine {
             }
             Action::SmuggleScanStart(spec) => self
                 .start_smuggle(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::RetestStart(spec) => self
+                .start_retest(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::JsMapFetch(spec) => self
                 .start_js_map_fetch(&a, *spec)

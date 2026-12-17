@@ -71,6 +71,10 @@ pub(crate) fn proof_for(
     if p.target.is_none() {
         p.target = Some(crate::active::request_target(&f.attack_request));
     }
+    if p.original.is_none() {
+        p.original = point.map(|pt| pt.value.clone());
+    }
+    p.raw = f.proof_raw;
     p.check().ok().map(|()| p)
 }
 

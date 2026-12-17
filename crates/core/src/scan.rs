@@ -652,6 +652,22 @@ impl Engine {
         })
     }
 
+    /// Whether the passive check that raises `check` raises it on `ex`
+    /// (for retests: whatever the check's on/off switch says).
+    pub(crate) fn passive_raises(&self, ex: &Exchange<'_>, check: &str) -> bool {
+        let own = self.passive.checks.iter().filter(|c| c.info().id == check);
+        if oxytalon_scan::run_checks(own.map(|c| &**c), ex)
+            .iter()
+            .any(|i| i.check_id == check)
+        {
+            return true;
+        }
+        // A check may raise issues under ids other than its own.
+        oxytalon_scan::run_checks(self.passive.checks.iter().map(|c| &**c), ex)
+            .iter()
+            .any(|i| i.check_id == check)
+    }
+
     /// Every check, with whether it is enabled here.
     pub fn checks(&self) -> Vec<CheckView> {
         let disabled = self.passive.disabled();

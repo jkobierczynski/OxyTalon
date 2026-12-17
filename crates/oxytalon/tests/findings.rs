@@ -477,6 +477,28 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
         assert_eq!(code, 0, "{v}");
         assert!(v["data"]["rules"].as_array().unwrap().is_empty());
 
+        // Retest: needs ids, a filter or --all; a dry run plans the
+        // passive check's re-sends and sends nothing.
+        let (code, _) = oxy(p, &["findings", "retest"]);
+        assert_ne!(code, 0, "nothing named");
+        let (code, v) = oxy(p, &["findings", "retest", &csp.to_string(), "--dry-run"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["state"], "preview", "{v}");
+        assert_eq!(v["data"]["kind"], "retest", "{v}");
+        let (code, v) = oxy(
+            p,
+            &[
+                "findings",
+                "retest",
+                "--check",
+                "csp",
+                "--thorough",
+                "--dry-run",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        assert!(v["data"]["total"].as_u64().unwrap() >= 1, "{v}");
+
         // Checks: list, disable, enable.
         let (_, v) = oxy(p, &["checks", "list"]);
         let checks = v["data"]["checks"].as_array().unwrap();

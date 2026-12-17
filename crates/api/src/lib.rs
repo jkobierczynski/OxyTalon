@@ -1959,6 +1959,27 @@ impl OxyTalon for Service {
         Ok(json_reply(&oxytalon_core::playbook::playbook_templates()))
     }
 
+    async fn start_retest(
+        &self,
+        req: Request<pb::StartRetestRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dry_run = r.dry_run;
+        let spec = convert::retest_spec_from_pb(r).map_err(to_status)?;
+        if dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_retest(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::RetestStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn start_js_map_fetch(
         &self,
         req: Request<pb::StartJsMapFetchRequest>,
