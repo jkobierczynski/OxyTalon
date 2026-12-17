@@ -45,10 +45,12 @@ pub enum Section {
     Logging,
     ResponseMods,
     Connection,
+    /// The findings' suppression rules (`findings.suppress`).
+    Suppress,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Section::Interception,
         Section::MatchReplace,
         Section::WsMatchReplace,
@@ -56,6 +58,7 @@ impl Section {
         Section::Logging,
         Section::ResponseMods,
         Section::Connection,
+        Section::Suppress,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -67,6 +70,7 @@ impl Section {
             Section::Logging => "logging",
             Section::ResponseMods => "response_mods",
             Section::Connection => "connection",
+            Section::Suppress => "suppress",
         }
     }
 
@@ -106,6 +110,8 @@ pub struct DefaultsFile {
     pub response_mods: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suppress: Option<serde_json::Value>,
 }
 
 impl DefaultsFile {
@@ -118,6 +124,7 @@ impl DefaultsFile {
             Section::Logging => &mut self.logging,
             Section::ResponseMods => &mut self.response_mods,
             Section::Connection => &mut self.connection,
+            Section::Suppress => &mut self.suppress,
         }
     }
 
@@ -130,6 +137,7 @@ impl DefaultsFile {
             Section::Logging => self.logging.as_ref(),
             Section::ResponseMods => self.response_mods.as_ref(),
             Section::Connection => self.connection.as_ref(),
+            Section::Suppress => self.suppress.as_ref(),
         }
     }
 
@@ -350,6 +358,7 @@ impl Engine {
                     to_json(&m)?
                 }
                 Section::Connection => to_json(&self.proxy_connection()?.settings)?,
+                Section::Suppress => to_json(&self.store().suppress_rules()?)?,
             };
             *d.slot(*s) = Some(value);
         }
@@ -515,6 +524,11 @@ fn apply_one(
         Section::Connection => {
             let c: crate::connection::ConnectionSettings = parse(s, v)?;
             set(store, crate::connection::SETTING, to_json(&c)?)
+        }
+        Section::Suppress => {
+            let rules: Vec<oxytalon_store::SuppressRule> = parse(s, v)?;
+            store.set_suppress_rules(&actor, rules)?;
+            store.append_audit(&actor, "defaults.apply", &args, "ok")
         }
         Section::ResponseMods => {
             let m: ResponseMods = parse(s, v)?;

@@ -25,6 +25,7 @@ mod logger;
 mod oast;
 mod organizer;
 mod sessions;
+mod suppress;
 mod templates;
 mod transform;
 
@@ -131,6 +132,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(apis::tools());
     all.extend(transform::tools());
     all.extend(grep::tools());
+    all.extend(suppress::tools());
     all
 }
 
@@ -1344,6 +1346,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "flows_mark" => flows_mark(ctx, &a).await,
         n if transform::handles(n) => transform::call(ctx, n, &a).await,
         n if grep::handles(n) => grep::call(ctx, n, &a).await,
+        n if suppress::handles(n) => suppress::call(ctx, n, &a).await,
         other => match access::call(ctx, other, &a).await {
             Some(r) => r,
             None => match jobs::call(ctx, other, &a).await {
@@ -2533,7 +2536,7 @@ fn evidence_json(e: &pb::Evidence) -> Value {
 }
 
 fn finding_row(f: &pb::Finding) -> Value {
-    json!({
+    let mut v = json!({
         "id": f.id,
         "severity": f.severity,
         "tier": f.tier,
@@ -2544,7 +2547,11 @@ fn finding_row(f: &pb::Finding) -> Value {
         "url": clip(&f.url, 300),
         "param": f.param.as_deref().map(|p| clip(p, 200)),
         "occurrences": f.occurrences,
-    })
+    });
+    if let Some(r) = &f.suppressed_by {
+        v["suppressed_by"] = json!(r);
+    }
+    v
 }
 
 async fn findings_list(ctx: &Ctx, a: &Args<'_>) -> R {
@@ -2648,6 +2655,7 @@ async fn finding_get(ctx: &Ctx, a: &Args<'_>) -> R {
             "confidence": f.confidence,
             "tier": f.tier,
             "tier_note": f.tier_note.as_deref().map(|n| clip(n, MAX_FIELD)),
+            "suppressed_by": f.suppressed_by,
             "status": f.status,
             "status_by": f.status_by,
             "status_note": f.status_note.as_deref().map(|n| clip(n, MAX_FIELD)),
@@ -2925,7 +2933,16 @@ async fn finding_set_status(ctx: &Ctx, a: &Args<'_>) -> R {
         }))
         .await;
     match r {
-        Ok(f) => Ok(json!({ "finding": finding_row(&f.into_inner()) })),
+        Ok(f) => {
+            let f = f.into_inner();
+            let mut v = json!({ "finding": finding_row(&f) });
+            if f.status == "false_positive" {
+                v["next"] = json!(
+                    "suppress_rule_suggest with this id builds a rule for findings like it (show it to the tester before saving)"
+                );
+            }
+            Ok(v)
+        }
         Err(s) => pending_or(ctx, a, s, DEFAULT_PART_BYTES).await,
     }
 }
@@ -3052,6 +3069,9 @@ mod tests {
             "highlight_rules_list",
             "extracts_list",
             "highlight_rule_test",
+            "suppress_rules_list",
+            "suppress_rules_test",
+            "suppress_rule_suggest",
             "flows_query",
             "sitemap",
             "flow_get",
@@ -3173,6 +3193,7 @@ mod tests {
             "finding_set_status",
             "module_set",
             "highlight_rules_set",
+            "suppress_rules_set",
             "extension_set",
             "session_macro_test",
             "session_check_test",

@@ -687,6 +687,26 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(f["finding"]["status_by"], format!("agent:{AGENT}"));
         assert_eq!(m.err("finding_get", json!({ "id": 999 }))["code"], "not_found");
 
+        // --- Suppress similar: a read; saving rules waits for a person.
+        let sug = m.ok("suppress_rule_suggest", json!({ "finding_id": fid }));
+        assert_eq!(sug["rule"]["check"], "server-banner", "{sug}");
+        assert_eq!(sug["test"]["finding_ids"], json!([fid]), "{sug}");
+        let t = m.ok("suppress_rules_test", json!({ "rules": [sug["rule"]] }));
+        assert_eq!(t["tests"][0]["matches"], 1, "{t}");
+        let held = m.ok("suppress_rules_set", json!({ "rules": [sug["rule"]], "wait_s": 0 }));
+        assert_eq!(held["status"], "pending", "{held}");
+        assert!(m.ok("suppress_rules_list", json!({}))["rules"].as_array().unwrap().is_empty());
+        let sid = held["approval_id"].as_u64().unwrap();
+        let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &sid.to_string()]);
+        assert_eq!(code, 0, "{v}");
+        let f = m.ok("finding_get", json!({ "id": fid }));
+        assert_eq!(f["finding"]["tier"], "refuted", "{f}");
+        assert_eq!(f["finding"]["suppressed_by"], sug["rule"]["id"], "{f}");
+        let l = m.ok("findings_list", json!({ "check_id": "server-banner", "hide_refuted": true }));
+        assert!(l["findings"].as_array().unwrap().is_empty(), "{l}");
+        let (code, v) = oxy(&pp, &dd, &["findings", "suppress", "clear", "--yes"]);
+        assert_eq!(code, 0, "{v}");
+
         // --- Out of scope stays refused after approval.
         let c = m.ok(
             "replay_create",

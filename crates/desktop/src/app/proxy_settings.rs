@@ -148,7 +148,7 @@ impl ConnectionUi {
 }
 
 /// The sections of the defaults file, with their labels.
-pub(crate) const DEFAULT_SECTIONS: [(&str, &str); 7] = [
+pub(crate) const DEFAULT_SECTIONS: [(&str, &str); 8] = [
     ("interception", "Interception rules"),
     ("match_replace", "HTTP match and replace"),
     ("ws_match_replace", "WebSocket match and replace"),
@@ -156,6 +156,7 @@ pub(crate) const DEFAULT_SECTIONS: [(&str, &str); 7] = [
     ("logging", "History logging"),
     ("response_mods", "Response modification"),
     ("connection", "HTTP version and connections"),
+    ("suppress", "Findings suppression rules"),
 ];
 
 /// The user's defaults for new projects: what the file holds and which
@@ -163,7 +164,7 @@ pub(crate) const DEFAULT_SECTIONS: [(&str, &str); 7] = [
 pub(crate) struct DefaultsUi {
     reply: Option<pb::ProjectDefaults>,
     /// Ticked sections, in [`DEFAULT_SECTIONS`] order.
-    picked: [bool; 6],
+    picked: [bool; DEFAULT_SECTIONS.len()],
     /// Clear was pressed once: the next click clears.
     clear_armed: bool,
 }
@@ -172,7 +173,7 @@ impl Default for DefaultsUi {
     fn default() -> Self {
         Self {
             reply: None,
-            picked: [true; 6],
+            picked: [true; DEFAULT_SECTIONS.len()],
             clear_armed: false,
         }
     }
@@ -1348,7 +1349,7 @@ mod tests {
     fn defaults_sections_send_all_as_empty_and_none_as_nothing() {
         let mut u = DefaultsUi::default();
         assert_eq!(u.sections(), Some(Vec::new()));
-        u.picked = [false; 6];
+        u.picked = [false; DEFAULT_SECTIONS.len()];
         assert_eq!(u.sections(), None);
         u.picked[1] = true;
         u.picked[3] = true;

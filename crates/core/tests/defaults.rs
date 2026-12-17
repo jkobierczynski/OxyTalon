@@ -95,6 +95,11 @@ async fn a_saved_project_becomes_the_defaults_of_the_next() {
         ..Default::default()
     };
     e.set_proxy_connection(&me(), conn).unwrap();
+    let suppress: oxytalon_store::SuppressRule = serde_json::from_value(serde_json::json!({
+        "id": "csp", "check": "zap/10038", "action": "downgrade", "note": "accepted"
+    }))
+    .unwrap();
+    e.set_suppress_rules(&me(), vec![suppress.clone()]).unwrap();
 
     // Agents may read, never save or clear.
     let agent = Origin::Agent("bot".into());
@@ -145,6 +150,7 @@ async fn a_saved_project_becomes_the_defaults_of_the_next() {
     assert!(enabled("unhide-hidden"));
     assert!(!enabled("remove-js"), "risky toggles never travel");
     assert_eq!(n.proxy_connection().unwrap().settings, conn);
+    assert_eq!(n.suppress_rules().unwrap().rules, vec![suppress]);
     let audit = serde_json::to_string(&n.audit(100).unwrap()).unwrap();
     assert!(audit.contains("defaults.apply"), "{audit}");
     // Changing the defaults later changes no project.
