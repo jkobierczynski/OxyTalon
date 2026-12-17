@@ -92,11 +92,15 @@ fn bind_error(proto: &str, addr: SocketAddr, e: &std::io::Error) -> Error {
     }
 }
 
+/// Attempts to find a port free for both UDP and TCP when the port is 0.
+const PORT_ATTEMPTS: usize = 256;
+
 /// Bind UDP and TCP on the same address. With port 0 the TCP socket takes
-/// the port the UDP socket got (tried a few times, since another program can
-/// hold it for TCP).
+/// the port the UDP socket got, tried again with another port when that one
+/// is taken for TCP by another program or refused (Windows reserves ranges
+/// of TCP ports, error 10013, and hands out UDP ports from inside them).
 pub(super) async fn bind(listen: SocketAddr) -> Result<Bound> {
-    for attempt in 0..8 {
+    for attempt in 0..PORT_ATTEMPTS {
         let udp = UdpSocket::bind(listen)
             .await
             .map_err(|e| bind_error("udp", listen, &e))?;
@@ -107,8 +111,11 @@ pub(super) async fn bind(listen: SocketAddr) -> Result<Bound> {
             Ok(tcp) => return Ok(Bound { udp, tcp }),
             Err(e)
                 if listen.port() == 0
-                    && e.kind() == std::io::ErrorKind::AddrInUse
-                    && attempt < 7 =>
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+                    )
+                    && attempt + 1 < PORT_ATTEMPTS =>
             {
                 continue;
             }
