@@ -24,7 +24,7 @@ use oxytalon_core::{
 };
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{
-    Error, Evidence, FindingStatus, HttpVersion, Rule, Scope, ScopeLayers, Severity,
+    Error, Evidence, FindingStatus, HttpVersion, Rule, Scope, ScopeLayers, Severity, Tier,
 };
 use oxytalon_net::AddressDecision;
 use std::path::PathBuf;
@@ -1580,9 +1580,28 @@ pub fn finding_filter_from_pb(
                 )));
             }
         },
+        tiers: tiers_from_pb(&f.tiers)?,
         limit: limit as usize,
         offset: offset as usize,
     })
+}
+
+/// Tier names (comma-separated or repeated); `all` (or none) is every tier.
+pub fn tiers_from_pb(names: &[String]) -> Result<Vec<Tier>, Error> {
+    let mut out = Vec::new();
+    for name in names.iter().flat_map(|s| s.split(',')).map(str::trim) {
+        if name.is_empty() {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("all") {
+            return Ok(Tier::ALL.to_vec());
+        }
+        let t = Tier::parse(name)?;
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    Ok(out)
 }
 
 pub fn evidence_to_pb(e: Evidence) -> pb::Evidence {
@@ -1645,6 +1664,8 @@ pub fn finding_to_pb(f: Finding) -> pb::Finding {
         source: f.source,
         template_json: f.template.map(|v| v.to_string()),
         payload: f.payload,
+        tier: f.tier.as_str().to_string(),
+        tier_note: f.tier_note,
     }
 }
 
@@ -1660,6 +1681,23 @@ pub fn finding_detail_to_pb(d: FindingDetail) -> pb::GetFindingReply {
                 evidence: o.evidence.map(evidence_to_pb),
             })
             .collect(),
+        verifications: d
+            .verifications
+            .into_iter()
+            .map(|v| pb::FindingVerification {
+                id: v.id,
+                ts_ms: v.ts_ms,
+                actor: v.actor,
+                job_id: v.job_id,
+                trigger: v.trigger.as_str().to_string(),
+                verifier: v.verifier,
+                outcome: v.outcome.as_str().to_string(),
+                tier_before: v.tier_before.as_str().to_string(),
+                tier_after: v.tier_after.as_str().to_string(),
+                flows: v.flows,
+                note: v.note,
+            })
+            .collect(),
     }
 }
 
@@ -1672,6 +1710,10 @@ pub fn finding_counts_to_pb(c: FindingCounts) -> pb::FindingCounts {
         medium: c.by_severity[2],
         high: c.by_severity[3],
         critical: c.by_severity[4],
+        confirmed: c.by_tier[Tier::Confirmed as usize],
+        likely: c.by_tier[Tier::Likely as usize],
+        tentative: c.by_tier[Tier::Tentative as usize],
+        refuted: c.by_tier[Tier::Refuted as usize],
     }
 }
 
@@ -3721,6 +3763,20 @@ mod tests {
         assert_eq!(json["data"]["base64"], "/wBhYg==");
         assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(super::base64(b"f"), "Zg==");
+    }
+
+    #[test]
+    fn tiers_are_parsed_and_all_includes_refuted() {
+        use oxytalon_model::Tier;
+        let t =
+            |v: &[&str]| super::tiers_from_pb(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(t(&[]).unwrap(), Vec::<Tier>::new());
+        assert_eq!(
+            t(&["confirmed,likely", " likely "]).unwrap(),
+            [Tier::Confirmed, Tier::Likely]
+        );
+        assert_eq!(t(&["all"]).unwrap(), Tier::ALL.to_vec());
+        assert!(t(&["certain"]).is_err());
     }
 
     #[test]

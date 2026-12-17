@@ -12,7 +12,7 @@ pub mod ws;
 pub use error::{Error, ErrorCode};
 pub use finding::{
     Confidence, Dedup, EVIDENCE_MAX, Evidence, FindingStatus, Issue, Location, Severity, Taxonomy,
-    clip,
+    Tier, clip,
 };
 pub use flow::{CapturedMessage, FlowId, HookEvent, HttpVersion, NewFlow, Scheme, TlsInfo};
 pub use replay::{FollowRedirects, MAX_REDIRECTS, ReplaySettings};

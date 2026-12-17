@@ -42,10 +42,11 @@ pub use apis::{
 };
 pub use blob::BlobStore;
 pub use findings::{
-    Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, Occurrence,
-    Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_API, SOURCE_AUTH, SOURCE_EXTENSION,
-    SOURCE_HIGHLIGHT, SOURCE_JSMINER, SOURCE_MINER, SOURCE_PASSIVE, SOURCE_SEQUENCER,
-    SOURCE_SMUGGLE, SOURCE_TEMPLATE, SOURCE_WORKFLOW,
+    Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow,
+    NewVerification, Occurrence, Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_API, SOURCE_AUTH,
+    SOURCE_EXTENSION, SOURCE_HIGHLIGHT, SOURCE_JSMINER, SOURCE_MINER, SOURCE_PASSIVE,
+    SOURCE_SEQUENCER, SOURCE_SMUGGLE, SOURCE_TEMPLATE, SOURCE_WORKFLOW, VERIFICATIONS_SHOWN,
+    Verification, VerifyOutcome, VerifyTrigger, initial_tier,
 };
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
@@ -175,6 +176,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     sessions::SECRETS_MIGRATION,
     apis::MULTI_HITS_MIGRATION,
     flows::TRAILERS_MIGRATION,
+    findings::TIER_MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

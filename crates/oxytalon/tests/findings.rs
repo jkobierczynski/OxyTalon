@@ -362,6 +362,28 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
             total - 1
         );
 
+        // Verification tiers: passive observations start likely or
+        // tentative; nothing is confirmed or refuted before verification.
+        let (_, v) = oxy(p, &["findings", "list", "--limit", "500"]);
+        let all = v["data"]["findings"].as_array().unwrap().len();
+        for f in v["data"]["findings"].as_array().unwrap() {
+            assert!(
+                matches!(f["tier"].as_str(), Some("likely" | "tentative")),
+                "{f}"
+            );
+        }
+        let counts = &v["data"]["counts"];
+        assert_eq!(
+            counts["likely"].as_u64().unwrap() + counts["tentative"].as_u64().unwrap(),
+            counts["total"].as_u64().unwrap()
+        );
+        let (_, v) = oxy(p, &["findings", "list", "--tier", "confirmed"]);
+        assert!(v["data"]["findings"].as_array().unwrap().is_empty(), "{v}");
+        let (_, v) = oxy(p, &["findings", "list", "--hide-refuted", "--limit", "500"]);
+        assert_eq!(v["data"]["findings"].as_array().unwrap().len(), all);
+        let (code, _) = oxy(p, &["findings", "list", "--tier", "certain"]);
+        assert_ne!(code, 0);
+
         // Checks: list, disable, enable.
         let (_, v) = oxy(p, &["checks", "list"]);
         let checks = v["data"]["checks"].as_array().unwrap();

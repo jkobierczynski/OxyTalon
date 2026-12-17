@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use oxytalon_model::{FindingStatus, Severity};
+use oxytalon_model::{FindingStatus, Severity, Tier};
 use oxytalon_store::Finding;
 use serde::Serialize;
 use serde_json::json;
@@ -342,6 +342,7 @@ fn markdown(r: &ReportInput) -> String {
             f.severity.as_str(),
             f.confidence.as_str()
         );
+        let _ = writeln!(o, "- **Verified:** {}", escape_md(&tier_label(f)));
         let _ = writeln!(
             o,
             "- **Status:** {}{}",
@@ -582,6 +583,7 @@ fn html(r: &ReportInput) -> String {
             dl(&mut o, "Note", n.clone());
         }
         dl(&mut o, "Confidence", f.confidence.as_str().to_string());
+        dl(&mut o, "Verified", tier_label(f));
         dl(&mut o, "Check", f.check_id.clone());
         if let Some(t) = template_line(f) {
             dl(&mut o, "Source", t);
@@ -632,6 +634,14 @@ fn html(r: &ReportInput) -> String {
     o
 }
 
+/// `confirmed (reproduced by reflection)`: the tier and why.
+fn tier_label(f: &Finding) -> String {
+    match &f.tier_note {
+        Some(n) => format!("{} ({n})", f.tier.as_str()),
+        None => f.tier.as_str().to_string(),
+    }
+}
+
 fn finding_json(f: &Finding) -> serde_json::Value {
     let mut v = serde_json::to_value(f).unwrap_or_default();
     if let Some(ev) = v.get_mut("evidence").and_then(|e| e.get_mut("excerpt")) {
@@ -656,6 +666,7 @@ fn json_report(r: &ReportInput) -> serde_json::Value {
             "filters": r.filters,
             "audit": r.audit,
             "counts": Severity::ALL.iter().map(|s| (s.as_str().to_string(), json!(c[s.rank() as usize]))).collect::<serde_json::Map<_, _>>(),
+            "tiers": Tier::ALL.iter().map(|t| (t.as_str().to_string(), json!(r.findings.iter().filter(|f| f.tier == *t).count()))).collect::<serde_json::Map<_, _>>(),
         },
         "findings": r.findings.iter().map(finding_json).collect::<Vec<_>>(),
         "api_coverage": r.api_coverage,
@@ -735,6 +746,7 @@ fn sarif(r: &ReportInput) -> serde_json::Value {
                     "findingId": f.id,
                     "severity": f.severity.as_str(),
                     "confidence": f.confidence.as_str(),
+                    "tier": f.tier.as_str(),
                     "status": f.status.as_str(),
                     "occurrences": f.occurrences,
                     "evidenceFlowId": f.evidence.flow_id,
@@ -816,6 +828,8 @@ mod tests {
             title: format!("Title {XSS}"),
             severity: sev,
             confidence: Confidence::High,
+            tier: Tier::Likely,
+            tier_note: Some(format!("not verified {XSS}")),
             scheme: "https".into(),
             host: "www.acme.test".into(),
             port: 443,
@@ -1003,6 +1017,8 @@ mod tests {
         assert_eq!(v["report"]["counts"]["high"], 1);
         assert_eq!(v["findings"].as_array().unwrap().len(), 3);
         assert_eq!(v["findings"][0]["status"], "false_positive");
+        assert_eq!(v["findings"][0]["tier"], "likely");
+        assert_eq!(v["report"]["tiers"]["likely"], 3);
         assert_eq!(v["findings"][0]["cwe"], 319);
         assert_eq!(v["findings"][0]["zap_alert"], "10035-1");
         assert!(!v.to_string().contains("AKIAIOSFODNN7EXAMPLE"));

@@ -490,6 +490,14 @@ struct FindingFilterArgs {
     /// smuggle.
     #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(oxytalon_api::convert::FINDING_SOURCES.iter().copied()))]
     source: Option<String>,
+    /// Only these verification tiers (confirmed, likely, tentative, refuted;
+    /// comma-separated or repeated). Default: every tier.
+    #[arg(long, value_delimiter = ',')]
+    tier: Vec<String>,
+    /// Leave out refuted findings (a verifier showed the payload did not
+    /// cause them). They are listed by default.
+    #[arg(long, conflicts_with = "tier")]
+    hide_refuted: bool,
 }
 
 impl FindingFilterArgs {
@@ -501,6 +509,11 @@ impl FindingFilterArgs {
             host: self.host.clone(),
             check_id: self.check.clone(),
             source: self.source.clone(),
+            tiers: if self.hide_refuted {
+                vec!["confirmed,likely,tentative".into()]
+            } else {
+                self.tier.clone()
+            },
         }
     }
 }
@@ -2583,9 +2596,10 @@ fn human_findings(fs: &[pb::Finding]) -> String {
     fs.iter()
         .map(|f| {
             format!(
-                "{:>5}  {:<8} {:<14} {:>5}x  {}  {}{}",
+                "{:>5}  {:<8} {:<9} {:<14} {:>5}x  {}  {}{}",
                 f.id,
                 f.severity,
+                f.tier,
                 f.status,
                 f.occurrences,
                 clip(&f.title, 70),
@@ -2602,8 +2616,18 @@ fn human_findings(fs: &[pb::Finding]) -> String {
 
 fn human_counts(c: &pb::FindingCounts) -> String {
     format!(
-        "{} findings ({} open): {} critical, {} high, {} medium, {} low, {} info",
-        c.total, c.open, c.critical, c.high, c.medium, c.low, c.info
+        "{} findings ({} open): {} critical, {} high, {} medium, {} low, {} info; {} confirmed, {} likely, {} tentative, {} refuted",
+        c.total,
+        c.open,
+        c.critical,
+        c.high,
+        c.medium,
+        c.low,
+        c.info,
+        c.confirmed,
+        c.likely,
+        c.tentative,
+        c.refuted
     )
 }
 
@@ -2687,11 +2711,13 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
                     return String::new();
                 };
                 let mut s = format!(
-                    "#{} {}\n  severity: {} (confidence {})\n  status: {}{}{}\n  check: {}\n  url: {}\n",
+                    "#{} {}\n  severity: {} (confidence {})\n  tier: {}{}\n  status: {}{}{}\n  check: {}\n  url: {}\n",
                     f.id,
                     f.title,
                     f.severity,
                     f.confidence,
+                    f.tier,
+                    f.tier_note.as_deref().map(|n| format!(" ({n})")).unwrap_or_default(),
                     f.status,
                     f.status_by.as_deref().map(|b| format!(" by {b}")).unwrap_or_default(),
                     f.status_note.as_deref().map(|n| format!(": {n}")).unwrap_or_default(),
@@ -2744,6 +2770,30 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
                 }
                 if let Some(e) = &f.evidence {
                     s.push_str(&format!("\nEvidence: {}\n", human_evidence(e)));
+                }
+                if !r.verifications.is_empty() {
+                    s.push_str("\nVerifications (newest first):\n");
+                    for v in &r.verifications {
+                        s.push_str(&format!(
+                            "  {} {} by {} ({}{}): {} -> {}{}{}\n",
+                            crate::session::when(v.ts_ms),
+                            v.outcome,
+                            v.verifier,
+                            v.trigger,
+                            v.job_id.map(|j| format!(", job {j}")).unwrap_or_default(),
+                            v.tier_before,
+                            v.tier_after,
+                            v.note.as_deref().map(|n| format!(", {n}")).unwrap_or_default(),
+                            if v.flows.is_empty() {
+                                String::new()
+                            } else {
+                                format!(
+                                    ", flows {}",
+                                    v.flows.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+                                )
+                            },
+                        ));
+                    }
                 }
                 if !r.occurrences.is_empty() {
                     s.push_str(&format!(

@@ -45,6 +45,8 @@ pub struct FindingsUi {
     show: [bool; 5],
     /// Index into [`STATUSES`].
     status: usize,
+    /// List refuted findings (greyed out); off hides them.
+    show_refuted: bool,
     selected: Option<i64>,
     detail: Option<pb::GetFindingReply>,
     note: String,
@@ -68,6 +70,7 @@ impl Default for FindingsUi {
             counts: None,
             show: [true; 5],
             status: 0,
+            show_refuted: true,
             selected: None,
             detail: None,
             note: String::new(),
@@ -103,6 +106,13 @@ impl FindingsUi {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .collect(),
+            tiers: if self.show_refuted {
+                Vec::new()
+            } else {
+                ["confirmed", "likely", "tentative"]
+                    .map(str::to_string)
+                    .to_vec()
+            },
             ..Default::default()
         }
     }
@@ -294,6 +304,16 @@ impl App {
                             .changed();
                     }
                 });
+            ui.separator();
+            changed |= ui
+                .checkbox(
+                    &mut self.findings.show_refuted,
+                    format!("Show refuted ({})", counts.refuted),
+                )
+                .on_hover_text(
+                    "Findings a verifier showed the payload did not cause. Shown greyed out.",
+                )
+                .changed();
             if ui.button("Refresh").clicked() {
                 changed = true;
             }
@@ -417,13 +437,18 @@ impl App {
                 }
                 for f in &self.findings.list {
                     let selected = Some(f.id) == self.findings.selected;
+                    let refuted = f.tier == "refuted";
                     let r = ui
                         .horizontal(|ui| {
                             ui.label(
                                 RichText::new(format!("{:<8}", f.severity))
                                     .monospace()
                                     .strong()
-                                    .color(severity_color(&f.severity)),
+                                    .color(if refuted {
+                                        Color32::GRAY
+                                    } else {
+                                        severity_color(&f.severity)
+                                    }),
                             );
                             let mut text = format!("#{} {}", f.id, f.title);
                             if f.occurrences > 1 {
@@ -432,10 +457,15 @@ impl App {
                             let mut rt = RichText::new(text);
                             if matches!(f.status.as_str(), "false_positive" | "fixed") {
                                 rt = rt.weak().strikethrough();
+                            } else if refuted {
+                                rt = rt.weak().italics();
                             }
-                            let resp = ui
-                                .selectable_label(selected, rt)
-                                .on_hover_text(format!("{} · {}", f.url, status_label(&f.status)));
+                            let resp = ui.selectable_label(selected, rt).on_hover_text(format!(
+                                "{} · {} · {}",
+                                f.url,
+                                status_label(&f.status),
+                                f.tier
+                            ));
                             ui.label(RichText::new(format!("{}{}", f.host, f.path)).weak());
                             resp
                         })
@@ -496,6 +526,15 @@ impl App {
                         f.check_id, f.confidence, f.dedup
                     ),
                 );
+                if !f.tier.is_empty() {
+                    row(
+                        "Verified",
+                        match &f.tier_note {
+                            Some(n) => format!("{} ({n})", f.tier),
+                            None => f.tier.clone(),
+                        },
+                    );
+                }
                 if !f.source.is_empty() && f.source != "passive" {
                     row("Source", f.source.clone());
                 }
