@@ -198,6 +198,18 @@ async fn an_unkeyed_header_is_found_and_the_keyed_twin_is_quiet() {
         oxytalon_model::Severity::High,
         "reflected => High"
     );
+    // Verified: tested again alone with a fresh buster and canary, sent as
+    // flows of component `verify`.
+    assert_eq!(f.tier, oxytalon_model::Tier::Confirmed, "{f:?}");
+    let detail = engine.finding(f.id).unwrap();
+    let v = &detail.verifications[0];
+    assert_eq!(v.verifier, "cache-retest");
+    assert!(!v.flows.is_empty());
+    let verify_flows = engine
+        .query_flows("component:verify", 100, None, false)
+        .unwrap()
+        .flows;
+    assert_eq!(verify_flows.len(), v.flows.len(), "{verify_flows:?}");
 
     // The job recorded flows for its probes; the bare URL is only ever the
     // detection requests (no buster), never a write carrying the canary.

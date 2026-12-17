@@ -1619,7 +1619,9 @@ async fn an_agent_runs_templates_under_supervision() {
     })
     .await;
     assert_eq!(pending["action"], "template_scan.start");
-    assert_eq!(pending["cost"], 2, "{pending}");
+    // Two template requests plus up to four to verify matches (two runs
+    // of each template): the approval's cost covers verification too.
+    assert_eq!(pending["cost"], 6, "{pending}");
     let summary = pending["summary"].as_str().unwrap();
     assert!(
         summary.starts_with("OPT-IN"),
@@ -1651,9 +1653,11 @@ async fn an_agent_runs_templates_under_supervision() {
             let s = m.ok("job_status", json!({ "id": job, "wait_s": 30 }));
             assert_eq!(s["job"]["state"], "done", "{s}");
             assert_eq!(s["job"]["kind"], "template_scan");
-            assert_eq!(s["job"]["sent"], 2);
+            // The high-severity match is verified (a re-run and a
+            // not-found control); the low one is not at the standard level.
+            assert_eq!(s["job"]["sent"], 4, "{s}");
             assert_eq!(s["job"]["summary"]["matches"], 2, "{s}");
-            assert_eq!(received.lock().unwrap().len(), 2);
+            assert_eq!(received.lock().unwrap().len(), 4);
             let f = m.ok("findings_list", json!({ "source": "template" }));
             let rows = f["findings"].as_array().unwrap();
             assert_eq!(rows.len(), 2, "{f}");

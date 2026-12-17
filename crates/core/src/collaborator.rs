@@ -288,6 +288,7 @@ impl Engine {
                         );
                         if let (_, Some(fid)) = self.record_pending_finding(&pending)? {
                             self.store().set_oast_finding(&id, fid)?;
+                            self.note_oob_callback(fid, &pending, &kinds.join(", "));
                         }
                     }
                     Err(e) => {
@@ -341,6 +342,21 @@ impl Engine {
             }
         }
         Ok((new, first))
+    }
+
+    /// A callback for a payload's own random id arrived: that confirms the
+    /// finding (verifier `oob-callback`), whenever it came.
+    pub(crate) fn note_oob_callback(&self, finding_id: i64, p: &PendingFinding, kinds: &str) {
+        crate::scan_verify::note_verification(
+            self,
+            finding_id,
+            &p.actor,
+            Some(p.job_id),
+            "oob-callback",
+            oxytalon_store::VerifyOutcome::Confirmed,
+            &p.flow_ids,
+            &format!("an out-of-band callback ({kinds}) arrived for the payload's own random id"),
+        );
     }
 
     /// An active scan stopped polling these payloads: the watcher takes

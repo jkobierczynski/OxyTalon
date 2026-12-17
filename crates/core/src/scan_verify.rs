@@ -49,7 +49,7 @@ pub(crate) fn proof_for(
     evidence_in_response: bool,
 ) -> Option<Proof> {
     let mut p = match f.proof.clone() {
-        Some(p) if point.is_some() || !needs_point(&p.kind) => p,
+        Some(p) if point.is_some() || !needs_point(&p.kind) || p.oob_seen => p,
         _ => {
             if f.evidence.trim().is_empty() || !evidence_in_response {
                 return None;
@@ -86,10 +86,23 @@ pub(crate) async fn verify(
     evidence_in_response: bool,
     seed: u64,
 ) -> Option<Verified> {
-    if !wants(level, f) || f.attack_request.is_empty() {
+    // A callback that already arrived for the payload's own id costs no
+    // request to confirm, so it is recorded even with verification off.
+    let seen_oob = f
+        .proof
+        .as_ref()
+        .is_some_and(|p| p.oob_seen && matches!(p.kind, ProofKind::Oob { .. }));
+    if (!seen_oob && !wants(level, f)) || f.attack_request.is_empty() {
         return None;
     }
     let proof = proof_for(f, point, evidence_in_response)?;
+    // A callback that already arrived for the payload's own id is the
+    // proof: no re-send inside the scan, at any level.
+    let level = if proof.oob_seen && matches!(proof.kind, ProofKind::Oob { .. }) {
+        VerifyLevel::Standard
+    } else {
+        level
+    };
     let opts = oxytalon_active::verify::Options {
         level,
         seed,
@@ -225,6 +238,40 @@ pub(crate) fn sibling_request(raw: &[u8], name: &str) -> Vec<u8> {
     }
     out.extend_from_slice(&raw[head_end..]);
     out
+}
+
+/// What a scan already knows about a finding, recorded as a verification
+/// (trigger `scan`) without sending anything: the smuggler's rounds, Param
+/// Miner's canaries and confirmation rounds, an access scan's expectation,
+/// a saved authorization policy. The outcome sets the tier as any
+/// verification does; a failure is logged, never fatal to the scan.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn note_verification(
+    engine: &crate::Engine,
+    finding_id: i64,
+    actor: &oxytalon_model::Origin,
+    job_id: Option<i64>,
+    verifier: &str,
+    outcome: oxytalon_store::VerifyOutcome,
+    flows: &[i64],
+    note: &str,
+) {
+    let r = engine
+        .store()
+        .record_verification(&oxytalon_store::NewVerification {
+            finding_id,
+            actor,
+            job_id,
+            trigger: oxytalon_store::VerifyTrigger::Scan,
+            verifier,
+            outcome,
+            tier: None,
+            flows,
+            note: Some(note),
+        });
+    if let Err(e) = r {
+        tracing::warn!(finding_id, error = %e.message, "verification not recorded");
+    }
 }
 
 /// A seed for one finding's verification: fresh per scan and finding.

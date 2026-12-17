@@ -226,6 +226,16 @@ async fn a_dns_only_callback_confirms_log4shell_and_the_twin_stays_quiet() {
         "{:?}",
         found[0].payload
     );
+    // A callback for the payload's own id is the proof: confirmed, in the
+    // scan or from the end-of-scan sweep.
+    assert_eq!(
+        found[0].tier,
+        oxytalon_model::Tier::Confirmed,
+        "{:?}",
+        found[0]
+    );
+    let v = &engine.finding(found[0].id).unwrap().verifications[0];
+    assert!(v.verifier == "oob" || v.verifier == "oob-callback", "{v:?}");
     let got = engine
         .oast_interactions(&OastInteractionFilter {
             job_id: Some(done.id),

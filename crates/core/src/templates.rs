@@ -37,11 +37,12 @@ use oxytalon_model::{
     Origin, Scheme, Severity, Taxonomy, clip,
 };
 use oxytalon_replay::SendOptions;
-use oxytalon_store::{FindingFlow, JobProgress, JobRecord, SessionTarget, now_ms};
+use oxytalon_store::{FindingFlow, JobProgress, JobRecord, SessionTarget, VerifyOutcome, now_ms};
 use serde::Serialize;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
+use crate::active::VerifyLevel;
 use crate::jobs::{
     Control, LiveJob, StopOn, Tracker, account, cancelled, empty_result, progress_of, record,
     runnable, sha256_hex,
@@ -144,6 +145,12 @@ pub struct TemplateScanSpec {
     /// Already planned: what an approval holds, so the approved scan runs
     /// exactly the templates and targets the person saw.
     pub resolved: Option<Arc<TemplatePlan>>,
+    /// Which matches are verified: run the template again, then once more
+    /// below a path that does not exist (a not-found control). `standard`
+    /// (the default) verifies Medium severity and up, `thorough` every
+    /// match, `off` none. At most a fifth (thorough: half) of the request
+    /// cap goes to it.
+    pub verification: VerifyLevel,
 }
 
 /// What a scan will run.
@@ -171,9 +178,18 @@ pub struct TemplatePlan {
     pub opted_in: Vec<String>,
     pub filter: Filter,
     pub limits: TemplateLimits,
+    pub verification: VerifyLevel,
+    /// Requests set aside to verify matches, on top of `planned`: within
+    /// `max_requests`, so the scan never sends more than an approval's cost.
+    pub verify_budget: u64,
 }
 
 impl TemplatePlan {
+    /// Every request the scan may send: the plan plus verification.
+    pub fn cost(&self) -> u64 {
+        self.planned.saturating_add(self.verify_budget)
+    }
+
     pub fn template_count(&self) -> usize {
         self.templates.len()
     }
@@ -205,6 +221,8 @@ impl TemplatePlan {
             "opted_in": self.opted_in,
             "filter": self.filter,
             "limits": self.limits,
+            "verification": self.verification.as_str(),
+            "verify_budget": self.verify_budget,
         })
     }
 
@@ -239,8 +257,25 @@ impl TemplatePlan {
             self.limits.per_host,
             self.limits.rate_per_s,
         ));
+        if self.verification != VerifyLevel::Off {
+            s.push_str(&format!(
+                "; matches verified ({}: run again and against a not-found path, up to {} more request(s))",
+                self.verification.as_str(),
+                self.verify_budget
+            ));
+        }
         s
     }
+}
+
+/// Requests set aside to verify matches: the level's share of
+/// `max_requests`, at most two more runs of every template on every target,
+/// and never past `max_requests` together with the plan.
+fn template_verify_budget(spec: &TemplateScanSpec, estimate: u64) -> u64 {
+    let max = spec.limits.max_requests;
+    crate::active::verify_budget(spec.verification, max)
+        .min(estimate.saturating_mul(2))
+        .min(max.saturating_sub(estimate.min(max)))
 }
 
 /// What `templates check` reports.
@@ -625,6 +660,8 @@ impl Engine {
             templates,
             filter: spec.filter.clone(),
             limits: spec.limits.clone(),
+            verification: spec.verification,
+            verify_budget: template_verify_budget(spec, estimate),
         }))
     }
 
@@ -936,6 +973,9 @@ struct Shared {
     max: u64,
     seq: AtomicU64,
     ctl: watch::Receiver<Control>,
+    /// Requests verification sent, and how many it may.
+    verify_used: AtomicU64,
+    verify_max: u64,
 }
 
 impl Shared {
@@ -948,7 +988,12 @@ impl Shared {
             .clone()
     }
 
-    async fn send(&self, template: &str, req: Request) -> Result<Response, SendError> {
+    async fn send(
+        &self,
+        template: &str,
+        req: Request,
+        verify: Option<&str>,
+    ) -> Result<Response, SendError> {
         let mut ctl = self.ctl.clone();
         if !runnable(&mut ctl, &self.t).await || self.t.stop_reason().is_some() {
             return Err(SendError::Stopped);
@@ -1012,6 +1057,15 @@ impl Shared {
             "method": req.method,
             "url": redact_url_query(&req.url),
         }));
+        if verify.is_some() {
+            result.extra = Some(serde_json::json!({
+                "template": template,
+                "method": req.method,
+                "url": redact_url_query(&req.url),
+                "phase": "verify",
+                "note": verify,
+            }));
+        }
         let sent = tokio::select! {
             r = oxytalon_replay::send(self.engine.connector(), &target, &req.bytes, &opts) => r,
             _ = cancelled(self.ctl.clone()) => return Err(SendError::Stopped),
@@ -1031,9 +1085,19 @@ impl Shared {
         };
         let refused = sent.refusal.as_ref().map(|e| e.message.clone());
         let flow = sent.flow.clone();
-        let r = record(&self.engine, sent, result, &[], None)
-            .await
-            .map_err(|e| SendError::Failed(e.message))?;
+        let r = match verify {
+            None => record(&self.engine, sent, result, &[], None).await,
+            Some(note) => {
+                let source = oxytalon_store::FlowSource {
+                    component: "verify".into(),
+                    job_id: Some(self.id),
+                    identity: None,
+                    test: Some(format!("{template}: {note}").chars().take(200).collect()),
+                };
+                crate::jobs::record_as(&self.engine, sent, result, source).await
+            }
+        }
+        .map_err(|e| SendError::Failed(e.message))?;
         account(&self.t, &r, &StopOn::default());
         if let Some(why) = refused {
             return Err(SendError::Refused(why));
@@ -1063,6 +1127,24 @@ impl Shared {
 struct RunTransport {
     shared: Arc<Shared>,
     template: Arc<str>,
+    /// A verification run: its note, and the flows it sent.
+    verify: Option<Arc<str>>,
+    flows: Arc<Mutex<Vec<i64>>>,
+}
+
+impl RunTransport {
+    fn new(shared: Arc<Shared>, template: &str, verify: Option<&str>) -> Self {
+        RunTransport {
+            shared,
+            template: Arc::from(template),
+            verify: verify.map(Arc::from),
+            flows: Arc::default(),
+        }
+    }
+
+    fn flows(&self) -> Vec<i64> {
+        self.flows.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
 }
 
 impl Transport for RunTransport {
@@ -1070,8 +1152,136 @@ impl Transport for RunTransport {
         &self,
         req: &Request,
     ) -> impl std::future::Future<Output = Result<Response, SendError>> + Send {
-        let (shared, template, req) = (self.shared.clone(), self.template.clone(), req.clone());
-        async move { shared.send(&template, req).await }
+        let (shared, template, req, verify, flows) = (
+            self.shared.clone(),
+            self.template.clone(),
+            req.clone(),
+            self.verify.clone(),
+            self.flows.clone(),
+        );
+        async move {
+            if verify.is_some()
+                && shared.verify_used.fetch_add(1, Ordering::SeqCst) >= shared.verify_max
+            {
+                return Err(SendError::Failed(
+                    "the scan's verification budget ran out".into(),
+                ));
+            }
+            let r = shared.send(&template, req, verify.as_deref()).await;
+            if verify.is_some()
+                && let Ok(resp) = &r
+                && let Some(id) = resp.flow_id
+            {
+                flows.lock().unwrap_or_else(|p| p.into_inner()).push(id);
+            }
+            r
+        }
+    }
+}
+
+/// Whether a scan at `level` verifies matches of a template of `severity`.
+fn wants(level: VerifyLevel, severity: Severity) -> bool {
+    match level {
+        VerifyLevel::Off => false,
+        VerifyLevel::Standard => severity >= Severity::Medium,
+        VerifyLevel::Thorough => true,
+    }
+}
+
+/// The path of a URL without its query, trailing `/` dropped.
+fn bare_path(url: &str) -> String {
+    request_path(url).trim_end_matches('/').to_string()
+}
+
+/// A template's matches verified: run it again on the target, then below
+/// a random path that does not exist. Matching again and not on the
+/// control confirms it; matching on the control too (a catch-all that
+/// answers anything this way) refutes it; not matching again is
+/// inconclusive. A template whose matches are on the target's own URL (or
+/// that names the host's root, so the control asks the same path) gets no
+/// control and is at best reproduced.
+async fn verify_template(
+    shared: &Arc<Shared>,
+    tpl: &Template,
+    target: &Target,
+    matches: &[Match],
+    seed: u64,
+) -> (VerifyOutcome, String, Vec<i64>) {
+    let mut flows = Vec::new();
+    let per_run = tpl.requests.max(1);
+    let used = shared.verify_used.load(Ordering::SeqCst);
+    if used.saturating_add(per_run.saturating_mul(2)) > shared.verify_max {
+        return (
+            VerifyOutcome::Inconclusive,
+            "the scan's verification budget ran out".into(),
+            flows,
+        );
+    }
+    let again_t = RunTransport::new(shared.clone(), &tpl.id, Some("run again"));
+    let again = oxytalon_checks::run::run(tpl, target, &again_t).await;
+    flows.extend(again_t.flows());
+    if again.matches.is_empty() {
+        return (
+            VerifyOutcome::Inconclusive,
+            "a second run did not match again".into(),
+            flows,
+        );
+    }
+    let base = target.path.trim_end_matches('/').to_string();
+    let matched: HashSet<String> = matches.iter().map(|m| bare_path(&m.request.url)).collect();
+    if matched.iter().all(|p| *p == base) {
+        return (
+            VerifyOutcome::Reproduced,
+            "matched again on a second run; it tests the target URL itself, so no not-found control"
+                .into(),
+            flows,
+        );
+    }
+    let name = format!("oxv{:08x}", (seed ^ (seed >> 32)) as u32);
+    let control = Target {
+        path: format!("{base}/{name}"),
+        ..target.clone()
+    };
+    let control_t = RunTransport::new(shared.clone(), &tpl.id, Some("not-found control"));
+    let ctl = oxytalon_checks::run::run(tpl, &control, &control_t).await;
+    flows.extend(control_t.flows());
+    let elsewhere: Vec<String> = ctl
+        .matches
+        .iter()
+        .map(|m| bare_path(&m.request.url))
+        .filter(|p| !matched.contains(p))
+        .collect();
+    if let Some(p) = elsewhere.first() {
+        return (
+            VerifyOutcome::Refuted,
+            format!(
+                "matched as well on a path that does not exist ({p}): the server answers anything this way"
+            ),
+            flows,
+        );
+    }
+    if ctl.matches.is_empty() && control_t.flows().is_empty() {
+        return (
+            VerifyOutcome::Reproduced,
+            "matched again on a second run; the not-found control could not be sent".into(),
+            flows,
+        );
+    }
+    if ctl.matches.is_empty() {
+        (
+            VerifyOutcome::Confirmed,
+            format!(
+                "matched again on a second run, and not below a path that does not exist (/{name})"
+            ),
+            flows,
+        )
+    } else {
+        (
+            VerifyOutcome::Reproduced,
+            "matched again; the control asked the same paths (the template names the host root)"
+                .into(),
+            flows,
+        )
     }
 }
 
@@ -1128,6 +1338,8 @@ async fn run_scan(
         max: limits.max_requests,
         seq: AtomicU64::new(0),
         ctl: ctl.clone(),
+        verify_used: AtomicU64::new(0),
+        verify_max: plan.verify_budget,
     });
     let matches: Arc<Mutex<Vec<MatchSummary>>> = Arc::default();
     let counts: Arc<Mutex<(u64, u64)>> = Arc::default(); // (matches, runs done)
@@ -1142,6 +1354,7 @@ async fn run_scan(
         }
     }
     let total_runs = work.len() as u64;
+    let verification = plan.verification;
     for (tpl, target) in work {
         if !runnable(&mut ctl, &t).await {
             was_cancelled = true;
@@ -1172,11 +1385,9 @@ async fn run_scan(
             engine.clone(),
         );
         set.spawn(async move {
-            let transport = RunTransport {
-                shared: shared.clone(),
-                template: Arc::from(tpl.id.as_str()),
-            };
+            let transport = RunTransport::new(shared.clone(), &tpl.id, None);
             let report = oxytalon_checks::run::run(&tpl, &target, &transport).await;
+            let mut finding_ids: Vec<i64> = Vec::new();
             for m in &report.matches {
                 let finding = {
                     let (engine, actor, tpl2, m2) =
@@ -1196,10 +1407,37 @@ async fn run_scan(
                     flow_id: m.flow_id,
                     finding_id: finding,
                 };
+                if let Some(f) = finding
+                    && !finding_ids.contains(&f)
+                {
+                    finding_ids.push(f);
+                }
                 let mut list = matches.lock().unwrap_or_else(|p| p.into_inner());
                 if list.len() < MATCHES_KEPT {
                     list.push(summary);
                 }
+            }
+            if !finding_ids.is_empty() && wants(verification, template_severity(tpl.severity)) {
+                let seed = crate::scan_verify::seed(id, finding_ids.len(), now_ms() as usize);
+                let (outcome, note, flows) =
+                    verify_template(&shared, &tpl, &target, &report.matches, seed).await;
+                let (engine, actor, verifier) =
+                    (engine.clone(), shared.actor.clone(), "template-rerun");
+                let _ = tokio::task::spawn_blocking(move || {
+                    for f in finding_ids {
+                        crate::scan_verify::note_verification(
+                            &engine,
+                            f,
+                            &actor,
+                            Some(id),
+                            verifier,
+                            outcome,
+                            &flows,
+                            &note,
+                        );
+                    }
+                })
+                .await;
             }
             let (n_matches, runs) = {
                 let mut c = counts.lock().unwrap_or_else(|p| p.into_inner());

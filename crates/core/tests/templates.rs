@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use oxytalon_core::active::VerifyLevel;
 use oxytalon_core::agent::{Action, Performed, PolicyMode};
 use oxytalon_core::jobs::JobOp;
 use oxytalon_core::templates::{TemplateFilter, TemplateLimits, TemplateScanSpec, TemplateTargets};
@@ -241,6 +242,8 @@ fn spec(dirs: Vec<PathBuf>, urls: Vec<String>) -> TemplateScanSpec {
         },
         limits: fast(),
         resolved: None,
+        // Request counts below are exact; verification has its own test.
+        verification: VerifyLevel::Off,
     }
 }
 
@@ -704,4 +707,93 @@ async fn cancel_stops_a_scan_and_nothing_follows() {
         n,
         "nothing is sent after cancel"
     );
+}
+
+/// An origin that answers every path with a Git config: a catch-all.
+async fn catch_all() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = c.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{GIT_CONFIG}",
+                    GIT_CONFIG.len()
+                );
+                let _ = c.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn matches_are_verified_with_a_not_found_control() {
+    let (planted, seen) = origin(true).await;
+    let lookalike = catch_all().await;
+    let git = || vec![fixture("http/exposures/configs/git-config.yaml")];
+    // Findings are keyed by host, not port: one project per origin.
+    let run = |port: u16, level: VerifyLevel| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path(), &[port]);
+        let mut s = spec(git(), vec![format!("http://127.0.0.1:{port}/")]);
+        s.verification = level;
+        let job = engine.start_template_scan(&me(), s).await.unwrap();
+        let done = wait_done(&engine, job.id).await;
+        assert_eq!(done.state, "done", "{:?}", done.message);
+        let f = template_findings(&engine);
+        assert_eq!(f.len(), 1, "{f:?}");
+        (dir, engine, done, f[0].clone())
+    };
+
+    // The real one: the scan's request, the run again and the control.
+    let (_d, engine, done, real) = run(planted, VerifyLevel::Standard).await;
+    assert_eq!(done.sent, 3, "{done:?}");
+    let control: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(l, _)| l.clone())
+        .filter(|l| l.contains("/oxv"))
+        .collect();
+    assert_eq!(control.len(), 1, "{control:?}");
+    assert!(control[0].ends_with("/.git/config HTTP/1.1"), "{control:?}");
+    assert_eq!(real.tier, oxytalon_model::Tier::Confirmed, "{real:?}");
+    let detail = engine.finding(real.id).unwrap();
+    let v = &detail.verifications[0];
+    assert_eq!(v.verifier, "template-rerun");
+    assert_eq!(v.job_id, Some(done.id));
+    assert_eq!(v.flows.len(), 2);
+    // The verification flows are tagged `verify`.
+    let ids: Vec<i64> = engine
+        .query_flows("component:verify", 100, None, false)
+        .unwrap()
+        .flows
+        .iter()
+        .map(|f| f.id)
+        .collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    for id in &v.flows {
+        assert!(ids.contains(id), "{id} not a verify flow: {ids:?}");
+    }
+
+    // A catch-all matches below a path that does not exist too: refuted,
+    // and still listed.
+    let (_d, _e, done, fake) = run(lookalike, VerifyLevel::Standard).await;
+    assert_eq!(done.sent, 3, "{done:?}");
+    assert_eq!(fake.tier, oxytalon_model::Tier::Refuted, "{fake:?}");
+    assert!(
+        fake.tier_note
+            .as_deref()
+            .unwrap_or("")
+            .contains("does not exist"),
+        "{fake:?}"
+    );
+
+    // Off: nothing more is sent and the tier stays where it started.
+    let (_d, _e, done, f) = run(lookalike, VerifyLevel::Off).await;
+    assert_eq!(done.sent, 1, "{done:?}");
+    assert_eq!(f.tier, oxytalon_model::Tier::Likely, "{f:?}");
 }

@@ -435,6 +435,14 @@ impl crate::Engine {
                     )?;
                     for rec in &recorded {
                         report.findings += u64::from(rec.new);
+                        expectation_note(
+                            self,
+                            rec.finding_id,
+                            actor,
+                            fid,
+                            spec.expect_denied,
+                            similarity,
+                        );
                     }
                 }
 
@@ -749,6 +757,14 @@ impl crate::Engine {
                     )?;
                     for rec in &recorded {
                         report.findings += u64::from(rec.new);
+                        expectation_note(
+                            self,
+                            rec.finding_id,
+                            actor,
+                            fid,
+                            spec.expect_denied,
+                            similarity,
+                        );
                     }
                 }
                 report.comparisons.push(VerticalComparison {
@@ -886,6 +902,47 @@ fn vertical_issue(
 /// match. High only when the person said the identity should be denied;
 /// otherwise Low and low confidence, since identities of the same role (or a
 /// shared page) are served the same resource by design.
+/// What an access scan knows about a same-resource match, as a
+/// verification: an identity the scan was told should be denied was served
+/// the same page (reproduced: likely); with no expectation, identities of
+/// equal privilege see the same page, so it stays tentative and says how
+/// to settle it.
+fn expectation_note(
+    engine: &crate::Engine,
+    finding_id: i64,
+    actor: &oxytalon_model::Origin,
+    flow_id: i64,
+    expect_denied: bool,
+    similarity: f64,
+) {
+    let (outcome, note) = if expect_denied {
+        (
+            oxytalon_store::VerifyOutcome::Reproduced,
+            format!(
+                "served the same page ({:.0}% alike) to an identity the scan was told should be denied",
+                similarity * 100.0
+            ),
+        )
+    } else {
+        (
+            oxytalon_store::VerifyOutcome::Inconclusive,
+            "no expectation given: identities of equal privilege see the same page; \
+             scan again with expect_denied when the identity should be refused"
+                .to_string(),
+        )
+    };
+    crate::scan_verify::note_verification(
+        engine,
+        finding_id,
+        actor,
+        None,
+        "access-expectation",
+        outcome,
+        &[flow_id],
+        &note,
+    );
+}
+
 fn grading(
     expect_denied: bool,
     title: &str,

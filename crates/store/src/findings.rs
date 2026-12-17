@@ -247,6 +247,8 @@ impl VerifyOutcome {
     pub fn tier(self, before: Tier) -> Tier {
         match self {
             VerifyOutcome::Confirmed => Tier::Confirmed,
+            // A reproduction never lowers a confirmed finding.
+            VerifyOutcome::Reproduced if before == Tier::Confirmed => Tier::Confirmed,
             VerifyOutcome::Reproduced => Tier::Likely,
             VerifyOutcome::Inconclusive => before,
             VerifyOutcome::Refuted => Tier::Refuted,

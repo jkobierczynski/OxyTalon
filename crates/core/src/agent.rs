@@ -1194,7 +1194,7 @@ impl Engine {
                 crate::templates::agent_dirs(actor, &spec.dirs)?;
                 let plan = self.plan_template_scan(spec).await?;
                 spec.resolved = Some(plan.clone());
-                plan.planned
+                plan.cost()
             }
             Action::TemplateDirsSet { dirs } => {
                 // Refuse a list that would fail before a person sees it.

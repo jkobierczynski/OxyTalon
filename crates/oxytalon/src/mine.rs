@@ -73,6 +73,12 @@ pub(crate) struct MineArgs {
     /// own random cache buster, so the bare URL is never written to.
     #[arg(long)]
     cache: bool,
+    /// Verify cache findings, which sets their tier: each unkeyed input is
+    /// tested again alone with a fresh buster and canary. `standard`,
+    /// `thorough` or `off`.
+    #[arg(long = "verify", value_name = "LEVEL", default_value = "standard",
+          value_parser = ["off", "standard", "thorough"])]
+    verify: String,
 }
 
 fn read_names(files: &[PathBuf], into: &mut Vec<String>) -> Result<(), Error> {
@@ -130,6 +136,7 @@ impl MineArgs {
             session_profile: self.session_profile.clone(),
             dry_run,
             cache: self.cache,
+            verification: self.verify.clone(),
         })
     }
 }

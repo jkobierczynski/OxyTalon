@@ -44,6 +44,8 @@ pub struct MineDialog {
     rate: f64,
     max_minutes: u64,
     cache: bool,
+    /// Index into [`super::active::VERIFICATION`].
+    verification: usize,
     session_profile: String,
     busy: bool,
     plan: Option<Result<pb::Job, String>>,
@@ -65,6 +67,7 @@ impl MineDialog {
             rate: 10.0,
             max_minutes: 0,
             cache: false,
+            verification: 1,
             session_profile: String::new(),
             busy: false,
             plan: None,
@@ -129,6 +132,7 @@ impl MineDialog {
                 .filter(|s| !s.is_empty()),
             dry_run,
             cache: self.cache,
+            verification: super::active::VERIFICATION[self.verification].into(),
         }
     }
 }
@@ -323,6 +327,20 @@ impl App {
                         "also test for unkeyed inputs (web cache poisoning)",
                     );
                     ui.end_row();
+                    if d.cache {
+                        ui.label("Verify findings");
+                        ui.horizontal(|ui| {
+                            for (i, s) in super::active::VERIFICATION.iter().enumerate() {
+                                ui.radio_value(&mut d.verification, i, *s);
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "Test each unkeyed input again alone, with a fresh cache buster and \
+                             canary; the outcome sets its tier. Off skips it.",
+                        );
+                        ui.end_row();
+                    }
                 });
             if d.cache {
                 ui.label(

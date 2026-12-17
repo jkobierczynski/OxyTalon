@@ -28,10 +28,12 @@ use oxytalon_model::{
     Confidence, Dedup, Error, Evidence, Issue, Location as EvLocation, Origin, Severity, Taxonomy,
 };
 use oxytalon_replay::SendOptions;
-use oxytalon_store::{FindingFlow, FlowSource, JobRecord, JobResult, NewMinerInput, now_ms};
+use oxytalon_store::{
+    FindingFlow, FlowSource, JobRecord, JobResult, NewMinerInput, VerifyOutcome, now_ms,
+};
 
 use crate::Engine;
-use crate::active::{ActiveTarget, ActiveTargetSel};
+use crate::active::{ActiveTarget, ActiveTargetSel, VerifyLevel};
 use crate::crawl::{header_value, response_parts};
 use crate::jobs::{Control, LiveJob, Tracker, cancelled, progress_of, runnable};
 use crate::session::{SessionSel, SessionUse};
@@ -62,6 +64,9 @@ const SUMMARY_ENDPOINTS: usize = 50;
 /// Requests one endpoint's cache-key analysis may send (bounded by what is
 /// left of the job budget).
 const CACHE_PER_ENDPOINT: usize = 80;
+/// Requests one unkeyed input's verification may send: detection, the
+/// buster and one write with its read-back.
+const CACHE_VERIFY_MAX: usize = 24;
 
 /// What to mine and how.
 #[derive(Debug, Clone)]
@@ -97,6 +102,13 @@ pub struct MineSpec {
     /// poisonable. Off by default; every probe carries its own random cache
     /// buster, so the bare URL is never written to.
     pub cache: bool,
+    /// Which findings are verified before the job ends: at `standard`
+    /// (the default) unkeyed inputs (Medium and up) are tested again alone
+    /// with a fresh cache buster and canary; `thorough` is the same (hidden
+    /// inputs are Info and already confirmed by the search's own rounds);
+    /// `off` verifies nothing. At most a fifth (thorough: half) of the
+    /// request budget goes to it.
+    pub verification: VerifyLevel,
 }
 
 impl Default for MineSpec {
@@ -117,6 +129,7 @@ impl Default for MineSpec {
             max_duration_ms: 0,
             session: None,
             cache: false,
+            verification: VerifyLevel::Standard,
         }
     }
 }
@@ -270,6 +283,7 @@ impl MineSpec {
             "max_duration_ms": self.max_duration_ms,
             "session": self.session.as_ref().map(|s| &s.profile),
             "cache": self.cache,
+            "verification": self.verification.as_str(),
         })
     }
 
@@ -289,7 +303,10 @@ impl MineSpec {
             what.push("built-in lists".to_string());
         }
         if self.cache {
-            what.push("cache-key analysis".to_string());
+            what.push(match self.verification {
+                VerifyLevel::Off => "cache-key analysis".to_string(),
+                l => format!("cache-key analysis, findings verified ({})", l.as_str()),
+            });
         }
         let first = targets.first().map(endpoint_text).unwrap_or_default();
         format!(
@@ -511,6 +528,8 @@ async fn run_mine(
     let mut stop_all: Option<String> = None;
 
     let mut weak_total = 0u64;
+    let verify_cap = crate::active::verify_budget(spec.verification, budget as u64) as usize;
+    let mut verify_sent = 0usize;
     let summary = |reports: &[EndpointSummary], done: usize, found: u64, weak: u64, rate: f64| {
         serde_json::json!({
             "endpoints": targets.len(),
@@ -754,103 +773,37 @@ async fn run_mine(
                     ^ (now_ms() as u64);
                 let cmax = CACHE_PER_ENDPOINT.min(left);
                 if let Ok(mut cache) = Cache::new(&base.request, &cands, seed, cmax) {
-                    let mut cflows: HashMap<u64, i64> = HashMap::new();
-                    loop {
-                        if !runnable(&mut ctl, &t).await {
-                            was_cancelled = true;
-                            break 'endpoints;
-                        }
-                        if matches!(live.actor, Origin::Agent(_)) && engine.agents_stopped() {
-                            was_cancelled = true;
-                            break 'endpoints;
-                        }
-                        if sent as usize >= budget {
-                            break;
-                        }
-                        let probe = match cache.step() {
-                            CacheStep::Done => break,
-                            CacheStep::Wait => break,
-                            CacheStep::Send(p) => p,
-                        };
-                        let wait = min_interval.saturating_sub(last_send.elapsed());
-                        if !wait.is_zero() {
-                            tokio::select! {
-                                _ = tokio::time::sleep(wait) => {}
-                                _ = cancelled(ctl.clone()) => { was_cancelled = true; break 'endpoints; }
-                            }
-                        }
-                        last_send = Instant::now();
-                        let result = match &session {
-                            Some(u) => engine
-                                .session_send(u, &live.actor, &target, &probe.raw, &send_opts, true)
-                                .await
-                                .map(|s| s.sent),
-                            None => {
-                                oxytalon_replay::send(
-                                    engine.connector(),
-                                    &target,
-                                    &probe.raw,
-                                    &send_opts,
-                                )
-                                .await
-                            }
-                        };
-                        sent += 1;
-                        let sent_flow = match result {
-                            Ok(s) => s,
-                            Err(e) => {
-                                errors += 1;
-                                tracing::warn!(job = id, error = %e.message, "cache probe send failed");
-                                break;
-                            }
-                        };
-                        match engine.store_flow_as(
-                            &sent_flow.flow,
-                            FlowSource {
-                                component: "miner".into(),
-                                job_id: Some(id),
-                                identity: spec.session.as_ref().map(|s| s.profile.clone()),
-                                test: Some(probe.note.chars().take(200).collect()),
-                            },
-                        ) {
-                            Ok(fid) => {
-                                cflows.insert(probe.id, fid);
-                            }
-                            Err(e) => {
-                                tracing::warn!(job = id, error = %e.message, "cache probe flow not stored")
-                            }
-                        }
-                        if sent_flow.refusal.is_some() {
-                            refused += 1;
-                            break;
-                        }
-                        let Some(resp) = &sent_flow.flow.response else {
-                            errors += 1;
-                            break;
-                        };
-                        let (status, _, body) = response_parts(&sent_flow.flow, &limits);
-                        let headers = oxytalon_compare::headers(&resp.head);
-                        let obs = CacheObs {
-                            status: Some(status),
-                            headers: &headers,
-                            body: &body,
-                            elapsed_ms: 0,
-                        };
-                        cache.record(probe.id, &obs);
-                        {
-                            let mut p = t.lock();
-                            p.sent = sent;
-                            p.refused = refused;
-                            p.errors = errors;
-                        }
-                        t.flush(false);
+                    let cx = CacheCx {
+                        engine: &engine,
+                        id,
+                        live: &live,
+                        t: &t,
+                        session: session.as_deref(),
+                        identity: spec.session.as_ref().map(|s| s.profile.clone()),
+                        target: &target,
+                        send_opts: &send_opts,
+                        limits: &limits,
+                        min_interval,
+                    };
+                    let mut n = Counts {
+                        sent,
+                        refused,
+                        errors,
+                        last_send,
+                    };
+                    let run =
+                        drive_cache(&mut cache, &cx, &mut ctl, &mut n, budget, "miner", "").await;
+                    (sent, refused, errors, last_send) = (n.sent, n.refused, n.errors, n.last_send);
+                    if run.cancelled {
+                        was_cancelled = true;
+                        break 'endpoints;
                     }
                     let creport = cache.report();
                     for uf in &creport.findings {
                         found += 1;
                         seq += 1;
-                        let flow_id = cflows.get(&uf.probe).copied();
-                        record_cache_find(
+                        let flow_id = run.flows.get(&uf.probe).copied();
+                        let finding = record_cache_find(
                             &engine,
                             id,
                             seq,
@@ -860,6 +813,101 @@ async fn run_mine(
                             &path,
                             uf,
                             flow_id,
+                        );
+                        // Verification: the whole test again for this input
+                        // alone, with a fresh cache buster and canary.
+                        let Some(fid) = finding else { continue };
+                        if !wants_cache(spec.verification, uf) {
+                            continue;
+                        }
+                        let allowance = verify_cap
+                            .saturating_sub(verify_sent)
+                            .min(budget.saturating_sub(sent as usize))
+                            .min(CACHE_VERIFY_MAX);
+                        let Some(location) = oxytalon_miner::Location::from_label(&uf.location)
+                        else {
+                            continue;
+                        };
+                        let cand = CacheCandidate {
+                            location,
+                            name: uf.name.clone(),
+                        };
+                        let vseed = crate::scan_verify::seed(id, ei, seq as usize);
+                        let (outcome, note, vflows) = if allowance < 4 {
+                            (
+                                VerifyOutcome::Inconclusive,
+                                "the scan's verification budget ran out".to_string(),
+                                Vec::new(),
+                            )
+                        } else {
+                            match Cache::retest(&base.request, cand, vseed, allowance) {
+                                Err(e) => (VerifyOutcome::Inconclusive, e, Vec::new()),
+                                Ok(mut again) => {
+                                    let mut n = Counts {
+                                        sent,
+                                        refused,
+                                        errors,
+                                        last_send,
+                                    };
+                                    let vrun = drive_cache(
+                                        &mut again,
+                                        &cx,
+                                        &mut ctl,
+                                        &mut n,
+                                        budget,
+                                        "verify",
+                                        "miner/unkeyed-input: ",
+                                    )
+                                    .await;
+                                    verify_sent += (n.sent - sent) as usize;
+                                    (sent, refused, errors, last_send) =
+                                        (n.sent, n.refused, n.errors, n.last_send);
+                                    if vrun.cancelled {
+                                        was_cancelled = true;
+                                        break 'endpoints;
+                                    }
+                                    let vflows: Vec<i64> = vrun.flows.values().copied().collect();
+                                    let again = again.report();
+                                    let hit = again
+                                        .findings
+                                        .iter()
+                                        .any(|g| g.location == uf.location && g.name == uf.name);
+                                    if hit {
+                                        (
+                                            VerifyOutcome::Confirmed,
+                                            "a second test with a fresh cache buster and canary \
+                                             was served the poisoned answer again"
+                                                .to_string(),
+                                            vflows,
+                                        )
+                                    } else {
+                                        (
+                                            VerifyOutcome::Inconclusive,
+                                            match &again.stopped {
+                                                Some(why) => {
+                                                    format!("the second test stopped: {why}")
+                                                }
+                                                None => {
+                                                    "the second test did not see it again (caches \
+                                                         expire and vary; check by hand)"
+                                                        .to_string()
+                                                }
+                                            },
+                                            vflows,
+                                        )
+                                    }
+                                }
+                            }
+                        };
+                        crate::scan_verify::note_verification(
+                            &engine,
+                            fid,
+                            &live.actor,
+                            Some(id),
+                            "cache-retest",
+                            outcome,
+                            &vflows,
+                            &note,
                         );
                     }
                 }
@@ -887,6 +935,151 @@ async fn run_mine(
         p.summary = Some(summary(&reports, done, found, weak_total, rate));
     }
     t.finish(&live, was_cancelled, None);
+}
+
+/// Whether an unkeyed input is verified at `level`.
+fn wants_cache(level: VerifyLevel, _uf: &Unkeyed) -> bool {
+    // Unkeyed inputs are Medium or High: verified at standard and thorough.
+    level != VerifyLevel::Off
+}
+
+/// What every cache probe of a job shares.
+struct CacheCx<'a> {
+    engine: &'a Arc<Engine>,
+    id: i64,
+    live: &'a LiveJob,
+    t: &'a Tracker,
+    session: Option<&'a SessionUse>,
+    identity: Option<String>,
+    target: &'a oxytalon_replay::Target,
+    send_opts: &'a SendOptions,
+    limits: &'a oxytalon_http::DecodeLimits,
+    min_interval: Duration,
+}
+
+/// The job's running counts.
+struct Counts {
+    sent: u64,
+    refused: u64,
+    errors: u64,
+    last_send: Instant,
+}
+
+/// What [`drive_cache`] did.
+struct CacheRun {
+    /// Probe id to the flow that recorded it.
+    flows: HashMap<u64, i64>,
+    cancelled: bool,
+}
+
+/// Drive a cache-key analysis to its end through the job's send path
+/// (scope-checked, rate-limited, cancel and kill switch), while fewer than
+/// `max` requests are sent in all. Flows are stored as `component`, their
+/// test the probe's note after `prefix`.
+async fn drive_cache(
+    cache: &mut Cache,
+    cx: &CacheCx<'_>,
+    ctl: &mut tokio::sync::watch::Receiver<Control>,
+    n: &mut Counts,
+    max: usize,
+    component: &str,
+    prefix: &str,
+) -> CacheRun {
+    let mut run = CacheRun {
+        flows: HashMap::new(),
+        cancelled: false,
+    };
+    loop {
+        if !runnable(ctl, cx.t).await {
+            run.cancelled = true;
+            return run;
+        }
+        if matches!(cx.live.actor, Origin::Agent(_)) && cx.engine.agents_stopped() {
+            run.cancelled = true;
+            return run;
+        }
+        if n.sent as usize >= max {
+            break;
+        }
+        let probe = match cache.step() {
+            CacheStep::Done | CacheStep::Wait => break,
+            CacheStep::Send(p) => p,
+        };
+        let wait = cx.min_interval.saturating_sub(n.last_send.elapsed());
+        if !wait.is_zero() {
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = cancelled(ctl.clone()) => { run.cancelled = true; return run; }
+            }
+        }
+        n.last_send = Instant::now();
+        let result = match cx.session {
+            Some(u) => cx
+                .engine
+                .session_send(u, &cx.live.actor, cx.target, &probe.raw, cx.send_opts, true)
+                .await
+                .map(|s| s.sent),
+            None => {
+                oxytalon_replay::send(cx.engine.connector(), cx.target, &probe.raw, cx.send_opts)
+                    .await
+            }
+        };
+        n.sent += 1;
+        let sent_flow = match result {
+            Ok(s) => s,
+            Err(e) => {
+                n.errors += 1;
+                tracing::warn!(job = cx.id, error = %e.message, "cache probe send failed");
+                break;
+            }
+        };
+        match cx.engine.store_flow_as(
+            &sent_flow.flow,
+            FlowSource {
+                component: component.into(),
+                job_id: Some(cx.id),
+                identity: cx.identity.clone(),
+                test: Some(
+                    format!("{prefix}{}", probe.note)
+                        .chars()
+                        .take(200)
+                        .collect(),
+                ),
+            },
+        ) {
+            Ok(fid) => {
+                run.flows.insert(probe.id, fid);
+            }
+            Err(e) => {
+                tracing::warn!(job = cx.id, error = %e.message, "cache probe flow not stored")
+            }
+        }
+        if sent_flow.refusal.is_some() {
+            n.refused += 1;
+            break;
+        }
+        let Some(resp) = &sent_flow.flow.response else {
+            n.errors += 1;
+            break;
+        };
+        let (status, _, body) = response_parts(&sent_flow.flow, cx.limits);
+        let headers = oxytalon_compare::headers(&resp.head);
+        let obs = CacheObs {
+            status: Some(status),
+            headers: &headers,
+            body: &body,
+            elapsed_ms: 0,
+        };
+        cache.record(probe.id, &obs);
+        {
+            let mut p = cx.t.lock();
+            p.sent = n.sent;
+            p.refused = n.refused;
+            p.errors = n.errors;
+        }
+        cx.t.flush(false);
+    }
+    run
 }
 
 /// Store one find: job result, inventory row and finding.
@@ -954,7 +1147,7 @@ fn record_find(
         return;
     };
     let issue = input_issue(&location, f, fid, weak);
-    let _ = engine.store().record_miner_issues(
+    let recorded = engine.store().record_miner_issues(
         &FindingFlow {
             id: fid,
             scheme: base.target.scheme,
@@ -967,6 +1160,48 @@ fn record_find(
         &[Some(format!("{}={}", f.name, f.value))],
         actor,
     );
+    if let Some(r) = recorded.ok().and_then(|r| r.into_iter().next()) {
+        let (verifier, outcome, note) = find_verdict(f, weak);
+        crate::scan_verify::note_verification(
+            engine,
+            r.finding_id,
+            actor,
+            Some(job),
+            verifier,
+            outcome,
+            &[fid],
+            &note,
+        );
+    }
+}
+
+/// What the search already knows about a find, as a verification: a
+/// random canary that came back confirms the input; a change that held in
+/// the search's confirmation rounds reproduced it; a weak signal is left
+/// tentative with the reason.
+fn find_verdict(f: &Find, weak: Option<&str>) -> (&'static str, VerifyOutcome, String) {
+    if let Some(w) = weak {
+        return (
+            "miner-rounds",
+            VerifyOutcome::Inconclusive,
+            format!("weak signal: {w}"),
+        );
+    }
+    if matches!(f.signal, oxytalon_miner::Signal::Reflected { .. }) {
+        return (
+            "canary",
+            VerifyOutcome::Confirmed,
+            "a random canary value sent in this input came back in the response".to_string(),
+        );
+    }
+    (
+        "miner-rounds",
+        VerifyOutcome::Reproduced,
+        format!(
+            "the change held in the search's confirmation rounds: {}",
+            f.reason
+        ),
+    )
 }
 
 /// Store one cache finding: a job result and a finding (source `miner`,
@@ -984,7 +1219,7 @@ fn record_cache_find(
     path: &str,
     uf: &Unkeyed,
     flow_id: Option<i64>,
-) {
+) -> Option<i64> {
     let _ = engine.store().insert_job_result(&JobResult {
         job_id: job,
         seq,
@@ -1008,11 +1243,9 @@ fn record_cache_find(
             "reason": uf.reason,
         })),
     });
-    let Some(fid) = flow_id else {
-        return;
-    };
+    let fid = flow_id?;
     let issue = cache_issue(uf, fid);
-    let _ = engine.store().record_miner_issues(
+    let recorded = engine.store().record_miner_issues(
         &FindingFlow {
             id: fid,
             scheme: base.target.scheme,
@@ -1025,6 +1258,7 @@ fn record_cache_find(
         &[Some(format!("{} {}", uf.location, uf.name))],
         actor,
     );
+    recorded.ok()?.first().map(|r| r.finding_id)
 }
 
 /// The finding for an unkeyed (poisonable) input.

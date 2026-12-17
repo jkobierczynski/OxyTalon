@@ -79,6 +79,23 @@ impl Location {
         }
     }
 
+    /// The place a [`Location::label`] names.
+    pub fn from_label(label: &str) -> Option<Location> {
+        let label = label.trim();
+        if let Some(path) = label.strip_prefix("json:") {
+            return Some(Location::Json(
+                path.split('.').map(str::to_string).collect(),
+            ));
+        }
+        Some(match LocationKind::parse(label)? {
+            LocationKind::Query => Location::Query,
+            LocationKind::Form => Location::Form,
+            LocationKind::Json => Location::Json(Vec::new()),
+            LocationKind::Header => Location::Header,
+            LocationKind::Cookie => Location::Cookie,
+        })
+    }
+
     /// Whether `name` can be sent here as it is.
     pub fn accepts(&self, name: &str) -> bool {
         if name.is_empty() || name.len() > 200 {

@@ -448,6 +448,23 @@ async fn a_saved_policy_gives_high_or_medium_findings_and_a_matrix() {
             .all(|f| matches!(f.severity, Severity::High | Severity::Medium)),
         "{bfla:#?}"
     );
+    // The saved policy denies these cells: reproduced, so likely, with
+    // the policy named in the finding's history.
+    // (Unsafe operations, probed with an id that does not exist, stay
+    // tentative.)
+    for f in missing.iter().chain(bfla.iter()) {
+        let v = &e.finding(f.id).unwrap().verifications[0];
+        assert_eq!(v.verifier, "authz-policy");
+        if f.confidence == oxytalon_model::Confidence::Medium {
+            assert_eq!(f.tier, oxytalon_model::Tier::Likely, "{f:?}");
+            assert!(
+                v.note.as_deref().unwrap_or("").contains("saved policy"),
+                "{v:?}"
+            );
+        } else {
+            assert_eq!(f.tier, oxytalon_model::Tier::Tentative, "{f:?}");
+        }
+    }
     assert!(
         found(&all, "api/authz/missing-authentication", "/api/v1/public").is_empty(),
         "public route: {all:#?}"
