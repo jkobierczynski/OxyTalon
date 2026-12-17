@@ -71,11 +71,15 @@ async fn run(cx: &Cx<'_>) {
         return;
     }
     if let Some((evidence, confidence)) = detect(resp.body_str()) {
+        let signature = format!("(?i){}", regex::escape(&evidence));
         cx.report(
             ALERT
                 .raise(None::<String>, evidence)
                 .payload(dir)
-                .confidence(confidence),
+                .confidence(confidence)
+                .proof(crate::verify::Proof::new(
+                    crate::verify::ProofKind::Content { signature },
+                )),
             &resp,
         );
     }

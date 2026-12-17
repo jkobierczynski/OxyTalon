@@ -81,7 +81,15 @@ async fn run(cx: &Cx<'_>) {
         return;
     };
     if !is_false_positive(&resp) {
-        cx.report(ALERT.raise(None::<String>, resp.status_line.clone()), &resp);
+        let proof = crate::verify::Proof::new(crate::verify::ProofKind::Content {
+            signature: r"(?im)^\s*(addtype|allow|deny|errordocument|files|limit|options|order|redirect|require|rewritecond|rewriterule)\s".to_string(),
+        });
+        cx.report(
+            ALERT
+                .raise(None::<String>, resp.status_line.clone())
+                .proof(proof),
+            &resp,
+        );
     }
 }
 

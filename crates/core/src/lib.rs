@@ -65,6 +65,7 @@ pub mod replay;
 mod resign;
 pub mod response_mods;
 pub mod scan;
+mod scan_verify;
 pub mod sequencer;
 pub mod session;
 pub mod smuggle;

@@ -14,6 +14,7 @@ use crate::html::{self, Context};
 use crate::probe::BoxFuture;
 use crate::probe::Response;
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
+use crate::verify::{Proof, ProofKind};
 
 pub(crate) const DESCRIPTION: &str = "Cross-site Scripting (XSS) is an attack technique that involves echoing attacker-supplied \
     code into a user's browser instance. When an attacker gets a user's browser to execute their code, the code runs \
@@ -161,10 +162,36 @@ async fn run(cx: &Cx<'_>) {
                 .payload(payload.clone())
                 .confidence(Confidence::Medium)
                 .location(Location::ResponseBody);
+            let finding = match reflection_proof(&payload, &needle) {
+                Some(p) => finding.proof(p),
+                None => finding,
+            };
             cx.report(finding, &resp);
             return;
         }
     }
+}
+
+/// How to re-test a reflection: the payload with a fresh canary in its
+/// script call, which must come back unescaped with the active bytes.
+fn reflection_proof(payload: &str, needle: &str) -> Option<Proof> {
+    let call = ["alert(1)", "prompt()"]
+        .into_iter()
+        .find(|c| payload.contains(c))?;
+    const CANARY_CALL: &str = "alert({canary})";
+    let template = payload.replacen(call, CANARY_CALL, 1);
+    let marker = if needle.contains(call) {
+        needle.replacen(call, CANARY_CALL, 1)
+    } else {
+        // The handler payloads: from the needle to the end of the call.
+        let start = template.find(needle)?;
+        let end = template.find(CANARY_CALL)? + CANARY_CALL.len();
+        template.get(start..end)?.to_string()
+    };
+    let mut p = Proof::new(ProofKind::Reflection { template, marker });
+    p.payload = Some(payload.to_string());
+    p.evidence = Some(needle.to_string());
+    p.check().ok().map(|()| p)
 }
 
 /// Whether the payload, found in this context, would run.
@@ -188,6 +215,29 @@ mod tests {
     use crate::points::{PointKind, PointOptions, points};
     use crate::policy::{Strength, Threshold};
     use crate::probe::{FakeProbe, ProbeError};
+
+    #[test]
+    fn reflection_proofs_put_a_canary_in_the_call() {
+        let p = reflection_proof(SCRIPT_PAYLOAD, SCRIPT_PAYLOAD).unwrap();
+        let ProofKind::Reflection { template, marker } = &p.kind else {
+            panic!("{p:?}");
+        };
+        assert_eq!(template, "<scrIpt>alert({canary});</scRipt>");
+        assert_eq!(marker, template);
+        let img = format!("\">{IMG_PAYLOAD}");
+        let p = reflection_proof(&img, IMG_PAYLOAD).unwrap();
+        let ProofKind::Reflection { template, marker } = &p.kind else {
+            panic!("{p:?}");
+        };
+        assert_eq!(template, "\"><img src=x onerror=alert({canary})>");
+        assert_eq!(marker, "<img src=x onerror=alert({canary})>");
+        // The handler payload: from the needle to the end of the call.
+        let p = reflection_proof("' onmouseover='alert(1)' x='", "onmouseover=").unwrap();
+        let ProofKind::Reflection { marker, .. } = &p.kind else {
+            panic!("{p:?}");
+        };
+        assert_eq!(marker, "onmouseover='alert({canary})");
+    }
 
     fn html_resp(body: &str) -> Response {
         let mut r = Response::new(

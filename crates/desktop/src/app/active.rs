@@ -11,6 +11,8 @@ use super::{AMBER, App, RED, View};
 use crate::client::{ApiError, Reply};
 
 const STRENGTHS: [&str; 4] = ["low", "medium", "high", "insane"];
+/// Verification levels, as the daemon names them.
+const VERIFICATION: [&str; 3] = ["off", "standard", "thorough"];
 const THRESHOLDS: [&str; 3] = ["low", "medium", "high"];
 const POINTS: [&str; 10] = [
     "query",
@@ -76,6 +78,8 @@ pub struct ActiveDialog {
     target: Target,
     strength: usize,
     threshold: usize,
+    /// Index into [`VERIFICATION`].
+    verification: usize,
     intrusive: bool,
     /// (rule, on) from `ListActiveRules`.
     rules: Vec<(pb::ActiveRuleInfo, bool)>,
@@ -100,6 +104,7 @@ impl ActiveDialog {
             target,
             strength: 1,
             threshold: 0,
+            verification: 1,
             intrusive: false,
             rules: Vec::new(),
             points: [
@@ -213,6 +218,7 @@ impl ActiveDialog {
             record_all: self.record_all,
             found_inputs: self.found_inputs,
             scan_forms: Some(self.scan_forms),
+            verification: VERIFICATION[self.verification].into(),
             session_profile: Some(self.session_profile.trim().to_string())
                 .filter(|s| !s.is_empty()),
             dry_run,
@@ -353,6 +359,17 @@ impl App {
                             ui.radio_value(&mut d.threshold, i, *s);
                         }
                     });
+                    ui.end_row();
+                    ui.label("Verify findings");
+                    ui.horizontal(|ui| {
+                        for (i, s) in VERIFICATION.iter().enumerate() {
+                            ui.radio_value(&mut d.verification, i, *s);
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Re-test each finding with fresh payloads against controls before it is                          recorded; the outcome sets its tier (confirmed, likely, tentative,                          refuted). Standard re-tests Medium and above within a fifth of the                          request budget; thorough re-tests everything, with more rounds, within                          half of it.",
+                    );
                     ui.end_row();
                     ui.label("Rules");
                     ui.vertical(|ui| {

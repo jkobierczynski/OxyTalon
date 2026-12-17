@@ -1497,7 +1497,17 @@ pub fn active_spec_from_pb(r: pb::StartActiveScanRequest) -> Result<ActiveSpec, 
         session: session_sel(r.session_profile),
         found_inputs: r.found_inputs,
         scan_forms: r.scan_forms.unwrap_or(true),
+        verification: verify_level(&r.verification)?,
     })
+}
+
+/// A scan's verification level; empty is the default (`standard`).
+pub fn verify_level(s: &str) -> Result<oxytalon_core::active::VerifyLevel, Error> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(oxytalon_core::active::VerifyLevel::default());
+    }
+    oxytalon_core::active::VerifyLevel::parse(s).map_err(Error::invalid)
 }
 
 pub fn active_rule_info_to_pb(r: oxytalon_core::active::ActiveRuleInfo) -> pb::ActiveRuleInfo {

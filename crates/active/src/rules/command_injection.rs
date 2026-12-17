@@ -16,6 +16,7 @@ use regex::Regex;
 use crate::encode::unescape_html4;
 use crate::probe::{BoxFuture, Response};
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
+use crate::verify::{Proof, ProofKind};
 
 const DESCRIPTION: &str = "Attack technique used for unauthorized execution of operating system commands. This is \
     possible when an application accepts untrusted input to build operating system commands in an insecure manner.";
@@ -212,6 +213,16 @@ fn commented(payload: &str, os: &Os) -> Option<String> {
 }
 
 /// The body as text, HTML entities resolved in HTML responses.
+/// How to re-test an injected command: the attack again must show the
+/// command's output, and a benign value of the same length must not.
+fn output_proof(pattern: &str, attack: &str) -> Option<Proof> {
+    let mut p = Proof::new(ProofKind::Error {
+        signatures: vec![pattern.to_string()],
+    });
+    p.payload = Some(attack.to_string());
+    p.check().ok().map(|()| p)
+}
+
 fn content(resp: &Response) -> String {
     let body = resp.body_str();
     if resp.content_type().contains("html") {
@@ -261,6 +272,7 @@ async fn test_os(cx: &Cx<'_>, os: &Os, count: usize) -> bool {
                 },
                 None => "",
             };
+            let proof = output_proof(ctrl.as_str(), &attack);
             let finding = ALERT
                 .raise(Some(cx.point().label()), m.as_str().to_string())
                 .payload(attack.clone())
@@ -269,6 +281,10 @@ async fn test_os(cx: &Cx<'_>, os: &Os, count: usize) -> bool {
                 .other_info(format!(
                     "The scan retrieved the output of a command by sending [{attack}].{note}"
                 ));
+            let finding = match proof {
+                Some(p) => finding.proof(p),
+                None => finding,
+            };
             cx.report(finding, &resp);
             return true;
         }

@@ -15,6 +15,7 @@ use crate::encode::unescape_html4;
 use crate::policy::Strength;
 use crate::probe::{BoxFuture, Response};
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
+use crate::verify::{Proof, ProofKind};
 
 const DESCRIPTION: &str = "The Path Traversal attack technique allows an attacker access to files, directories and \
     commands that potentially reside outside the web document root directory. An attacker may manipulate a URL so the \
@@ -209,6 +210,16 @@ async fn run(cx: &Cx<'_>) {
     }
 }
 
+/// How to re-test a traversal: the payload again must show the same file
+/// contents, and a benign value of the same length must not.
+fn signature_proof(evidence: &str, value: &str) -> Option<Proof> {
+    let mut p = Proof::new(ProofKind::Error {
+        signatures: vec![regex::escape(evidence)],
+    });
+    p.payload = Some(value.to_string());
+    p.check().ok().map(|()| p)
+}
+
 /// Send `value`; true when a finding was raised (or the scan stopped).
 async fn check(cx: &Cx<'_>, value: &str, matcher: Matcher, base: &str) -> bool {
     if cx.stopped() {
@@ -227,6 +238,7 @@ async fn check(cx: &Cx<'_>, value: &str, matcher: Matcher, base: &str) -> bool {
     let Some(evidence) = matcher.find(&contents_to_match(&resp)) else {
         return false;
     };
+    let proof = signature_proof(&evidence, value);
     let finding = ALERT
         .raise(Some(cx.point().label()), evidence)
         .payload(value.to_string())
@@ -236,6 +248,10 @@ async fn check(cx: &Cx<'_>, value: &str, matcher: Matcher, base: &str) -> bool {
             "The payload [{value}] made the application return contents that only appear when a file or directory \
              outside the web root is read."
         ));
+    let finding = match proof {
+        Some(p) => finding.proof(p),
+        None => finding,
+    };
     cx.report(finding, &resp);
     true
 }

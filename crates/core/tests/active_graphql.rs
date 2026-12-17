@@ -227,6 +227,7 @@ fn spec(port: u16, points: PointOptions) -> ActiveSpec {
         session: None,
         found_inputs: false,
         scan_forms: false,
+        verification: oxytalon_core::active::VerifyLevel::Off,
     }
 }
 

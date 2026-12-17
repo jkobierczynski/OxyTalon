@@ -305,6 +305,21 @@ impl Machine for ErrorSig {
             ));
         }
         let hits = attacks.iter().filter(|id| self.hit(cx.get(**id))).count();
+        // A filter that blocks the payload with an error page naming the
+        // attack ("SQL syntax is not permitted") is not the error itself.
+        if hits > 0
+            && attacks
+                .iter()
+                .all(|id| matches!(cx.get(*id).status, Some(403 | 406 | 418 | 429)))
+        {
+            return Some((
+                Verdict::Inconclusive,
+                format!(
+                    "the payload was blocked ({}): the page may be a filter's, not the error itself",
+                    cx.get(attacks[0]).status.unwrap_or(0)
+                ),
+            ));
+        }
         Some(if hits == attacks.len() {
             (
                 Verdict::Confirmed,

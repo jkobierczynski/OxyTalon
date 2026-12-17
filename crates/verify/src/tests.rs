@@ -193,6 +193,23 @@ fn an_error_for_any_new_value_is_refuted() {
 }
 
 #[test]
+fn a_blocked_payload_is_not_confirmed() {
+    // A filter's 403 page that names the attack looks like the error.
+    let out = run(&error_proof(), &Options::default(), |_, g| {
+        if value(g).contains('\'') {
+            Resp {
+                status: 403,
+                ..ok("Request blocked: error in your SQL syntax is not permitted")
+            }
+        } else {
+            ok("<h1>Item 1</h1>")
+        }
+    });
+    assert_eq!(out.verdict, Verdict::Inconclusive, "{}", out.note);
+    assert!(out.note.contains("blocked"), "{}", out.note);
+}
+
+#[test]
 fn an_error_that_does_not_come_back_is_refuted() {
     let out = run(&error_proof(), &Options::default(), |_, _| ok("item"));
     assert_eq!(out.verdict, Verdict::Refuted);

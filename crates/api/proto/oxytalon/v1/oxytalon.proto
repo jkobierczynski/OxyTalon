@@ -1197,6 +1197,10 @@ message StartActiveScanRequest {
   // (so form-body parameters are probed even when only the page was recorded).
   // Unset means on.
   optional bool scan_forms = 13;
+  // How findings are re-tested before they are recorded: "off", "standard"
+  // (Medium and above, within a fifth of the request budget) or "thorough"
+  // (everything, within half of it). Empty means "standard".
+  string verification = 15;
 }
 message StartCrawlRequest {
   // Absolute http(s) seed URLs.
