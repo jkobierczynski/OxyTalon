@@ -556,10 +556,35 @@ pub(crate) async fn param_oob_check(
     match oast.poll(&probe).await {
         Ok(hits) if !hits.is_empty() => {
             let kinds = kinds_note(&hits);
-            cx.report(finding(&kinds), &resp);
+            let mut f = finding(&kinds);
+            if let Some(p) = oob_proof(&probe, &payload) {
+                f = f.proof_raw(p);
+            }
+            cx.report(f, &resp);
         }
         _ => cx.watch_oast(probe.clone(), finding(""), &resp),
     }
+}
+
+/// The proof of a finding whose payload already called back: the payload
+/// with the probe's URL (or host) as `{oob}`. `None` when the payload does
+/// not carry either.
+pub(crate) fn oob_proof(
+    probe: &crate::oast::OastProbe,
+    payload: &str,
+) -> Option<crate::verify::Proof> {
+    use crate::verify::{Proof, ProofKind};
+    let template = if payload.contains(&probe.url) {
+        payload.replace(&probe.url, "{oob}")
+    } else if !probe.host.is_empty() && payload.contains(&probe.host) {
+        payload.replace(&probe.host, "{oob}")
+    } else {
+        return None;
+    };
+    let mut p = Proof::new(ProofKind::Oob { template });
+    p.payload = Some(payload.to_string());
+    p.oob_seen = true;
+    p.check().ok().map(|()| p)
 }
 
 /// A short note of the protocols a set of callbacks arrived over.

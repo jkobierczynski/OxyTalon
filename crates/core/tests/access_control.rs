@@ -287,6 +287,7 @@ async fn replaying_admin_flows_as_a_lower_role_flags_only_the_broken_one() {
     assert_eq!(found[0].severity, oxytalon_model::Severity::Low);
     assert_eq!(found[0].confidence, oxytalon_model::Confidence::Low);
     assert!(found[0].title.contains("unconfirmed"), "{}", found[0].title);
+    assert_eq!(found[0].tier, oxytalon_model::Tier::Tentative);
 
     // Told the user should be denied: the same finding is raised to High.
     let again = e
@@ -312,6 +313,12 @@ async fn replaying_admin_flows_as_a_lower_role_flags_only_the_broken_one() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].severity, oxytalon_model::Severity::High);
     assert_eq!(found[0].title, "Broken access control");
+    // The expectation is the evidence: likely, with both scans in the
+    // finding's history.
+    assert_eq!(found[0].tier, oxytalon_model::Tier::Likely);
+    let v = e.finding(found[0].id).unwrap().verifications;
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert!(v.iter().all(|v| v.verifier == "access-expectation"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

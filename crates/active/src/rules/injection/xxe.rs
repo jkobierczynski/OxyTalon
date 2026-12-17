@@ -229,6 +229,10 @@ async fn oob_test(cx: &Cx<'_>) {
                 probe.url,
                 kinds_note(&hits)
             ));
+            let finding = match crate::rules::common::oob_proof(&probe, &payload) {
+                Some(p) => finding.proof_raw(p),
+                None => finding,
+            };
             cx.report(finding, &resp);
         }
         _ => cx.watch_oast(probe.clone(), oob_finding(&probe, &payload), &resp),

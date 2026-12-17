@@ -102,6 +102,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "max_requests": { "type": "integer", "minimum": 1, "maximum": 1000000, "description": "Hard cap, redirects included (default 10000)." },
                         "timeout_s": { "type": "number", "minimum": 0.001, "maximum": 600, "description": "Per request (default 10)." },
                         "dry_run": { "type": "boolean", "description": "Return the plan; send nothing." },
+                        "verification": { "type": "string", "enum": ["off", "standard", "thorough"], "description": "How matches are verified, which sets their tier (confirmed, likely, tentative, refuted): the template runs again, then below a path that does not exist (a catch-all that matches there too is refuted). standard (default) verifies Medium and above within a fifth of max_requests; thorough every match within half; off none." },
                         "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
                     }),
                 ),
@@ -252,6 +253,7 @@ async fn template_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
             timeout_ms,
         }),
         dry_run,
+        verification: a.str("verification")?.unwrap_or_default(),
     };
     let r = ctx.client().start_template_scan(ctx.req(req)).await;
     if dry_run {

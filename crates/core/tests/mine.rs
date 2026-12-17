@@ -351,6 +351,15 @@ async fn finds_hidden_inputs_of_every_kind_and_nothing_on_the_twin() {
             .any(|f| f.check_id == "miner/param" && f.param.as_deref() == Some("query:debug")),
         "{findings:?}"
     );
+    // Tiers from what the search knows: a reflected canary confirms the
+    // input, a change that held in the confirmation rounds is likely.
+    let by = |param: &str| findings.iter().find(|f| f.param.as_deref() == Some(param));
+    let beta = by("cookie:beta").expect("the reflected cookie");
+    assert_eq!(beta.tier, oxytalon_model::Tier::Confirmed, "{beta:?}");
+    let v = &engine.finding(beta.id).unwrap().verifications[0];
+    assert_eq!(v.verifier, "canary");
+    let debug = by("query:debug").unwrap();
+    assert_eq!(debug.tier, oxytalon_model::Tier::Likely, "{debug:?}");
     let audit = engine.audit(20).unwrap();
     assert!(audit.iter().any(|a| a.action == "mine.start"), "audited");
 
@@ -563,6 +572,7 @@ async fn many_names_with_one_effect_are_recorded_as_weak() {
         let p = f.param.as_deref().unwrap();
         assert!(p.starts_with("cookie:c"), "{p}");
         assert_eq!(f.confidence, Confidence::Low, "{f:?}");
+        assert_eq!(f.tier, oxytalon_model::Tier::Tentative, "{f:?}");
         assert!(f.title.contains("weak signal"), "{}", f.title);
         assert!(
             f.description.contains("6 names at cookie"),

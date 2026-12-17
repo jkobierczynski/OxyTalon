@@ -12,7 +12,7 @@ use crate::client::{ApiError, Reply};
 
 const STRENGTHS: [&str; 4] = ["low", "medium", "high", "insane"];
 /// Verification levels, as the daemon names them.
-const VERIFICATION: [&str; 3] = ["off", "standard", "thorough"];
+pub(crate) const VERIFICATION: [&str; 3] = ["off", "standard", "thorough"];
 const THRESHOLDS: [&str; 3] = ["low", "medium", "high"];
 const POINTS: [&str; 10] = [
     "query",

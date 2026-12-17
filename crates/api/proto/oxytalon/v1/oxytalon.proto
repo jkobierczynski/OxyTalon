@@ -3678,6 +3678,10 @@ message StartTemplateScanRequest {
   TemplateTargets targets = 3;
   TemplateScanLimits limits = 4;
   bool dry_run = 5;
+  // How matches are verified: "off", "standard" (Medium and above) or
+  // "thorough" (every match): the template runs again, then below a path
+  // that does not exist. Empty means "standard".
+  string verification = 6;
 }
 message GetTemplateSettingsRequest {}
 message SetTemplateSettingsRequest {
@@ -3759,6 +3763,10 @@ message StartMineRequest {
   // Off by default. Every probe carries its own random cache buster, so the
   // bare URL is never written to.
   bool cache = 18;
+  // How cache findings are verified: "off", "standard" or "thorough" (both
+  // test an unkeyed input again alone, with a fresh buster and canary).
+  // Empty means "standard".
+  string verification = 20;
 }
 message ListMinerInputsRequest {
   // Only this host (empty: all).

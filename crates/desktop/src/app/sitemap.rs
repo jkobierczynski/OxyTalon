@@ -71,6 +71,8 @@ pub struct TemplateDialog {
     per_host: u32,
     rate: f64,
     max_requests: u64,
+    /// Index into [`super::active::VERIFICATION`].
+    verification: usize,
     busy: bool,
     plan: Option<Result<pb::Job, String>>,
 }
@@ -93,6 +95,7 @@ impl TemplateDialog {
             per_host: 4,
             rate: 10.0,
             max_requests: 10_000,
+            verification: 1,
             busy: false,
             plan: None,
         }
@@ -150,6 +153,7 @@ impl TemplateDialog {
                 timeout_ms: 0,
             }),
             dry_run,
+            verification: super::active::VERIFICATION[self.verification].into(),
         }
     }
 }
@@ -481,6 +485,20 @@ impl App {
                         ui.label("max requests");
                         ui.add(egui::DragValue::new(&mut d.max_requests).range(1..=1_000_000));
                     });
+                    ui.end_row();
+                    ui.label("Verify matches");
+                    ui.horizontal(|ui| {
+                        for (i, s) in super::active::VERIFICATION.iter().enumerate() {
+                            ui.radio_value(&mut d.verification, i, *s);
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Run each matching template again, then below a path that does not \
+                         exist; the outcome sets the finding's tier (a catch-all that matches \
+                         there too is refuted). Standard verifies Medium and above within a \
+                         fifth of the request budget; thorough every match within half of it.",
+                    );
                     ui.end_row();
                 });
             if !d.include_tags.trim().is_empty() {

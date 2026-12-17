@@ -116,6 +116,13 @@ pub(crate) enum TemplatesCmd {
         /// Wait for the scan to end, then print its matches.
         #[arg(long)]
         wait: bool,
+        /// Verify matches, which sets their tier: run the template again,
+        /// then below a path that does not exist. `standard` (Medium and
+        /// above, within a fifth of --max-requests), `thorough` (every
+        /// match, within half) or `off`.
+        #[arg(long = "verify", value_name = "LEVEL", default_value = "standard",
+              value_parser = ["off", "standard", "thorough"])]
+        verify: String,
     },
     /// A scan's state and progress.
     Status {
@@ -420,6 +427,7 @@ pub(crate) async fn templates(
             timeout,
             dry_run,
             wait: wait_for,
+            verify,
         } => {
             let req = pb::StartTemplateScanRequest {
                 dirs: absolute(&templates)?,
@@ -438,6 +446,7 @@ pub(crate) async fn templates(
                     timeout_ms: timeout_ms(timeout)?,
                 }),
                 dry_run,
+                verification: verify,
             };
             let mut j = c.start_template_scan(req).await.map_err(st)?.into_inner();
             if dry_run {

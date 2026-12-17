@@ -542,6 +542,21 @@ async fn a_desync_is_confirmed_and_the_safe_twin_is_quiet() {
             .any(|(c, conf)| c == "smuggle/cl.te" && *conf == Confidence::High),
         "CL.TE must be confirmed (High): {got:?}"
     );
+    // Every round reproduced it: confirmed, and the history says why.
+    let f = engine
+        .findings(&oxytalon_store::FindingFilter {
+            source: Some("smuggle".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .find(|f| f.check_id == "smuggle/cl.te")
+        .unwrap();
+    assert_eq!(f.tier, oxytalon_model::Tier::Confirmed, "{f:?}");
+    let v = &engine.finding(f.id).unwrap().verifications[0];
+    assert_eq!(v.verifier, "smuggle-rounds");
+    assert_eq!(v.outcome, oxytalon_store::VerifyOutcome::Confirmed);
+    assert!(!v.flows.is_empty());
 
     // The summary counts results by verdict, and a result row per finding
     // carries it, so confirmed desyncs read apart from candidates.

@@ -29,7 +29,8 @@ use oxytalon_model::{
 };
 use oxytalon_replay::{SendOptions, Target};
 use oxytalon_store::{
-    ApiOperationRow, FindingFlow, FlowSource, JobProgress, JobRecord, JobResult, now_ms,
+    ApiOperationRow, FindingFlow, FlowSource, JobProgress, JobRecord, JobResult, VerifyOutcome,
+    now_ms,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -822,9 +823,8 @@ fn raise(
     base: &str,
     template: &str,
     probe_flow: i64,
-    identity: &str,
-    op_key: &str,
-    issue_identity: &str,
+    job_id: i64,
+    known: (VerifyOutcome, String),
     issue: impl FnOnce(i64) -> Issue,
 ) -> Option<String> {
     let path = format!("{base}{template}");
@@ -838,13 +838,26 @@ fn raise(
         path: &path,
         started_ms: now_ms(),
     };
-    let _ = (identity, op_key);
-    match engine
+    // Bound first: the store's guard must be gone before the arms use it.
+    let recorded = engine
         .store()
-        .record_api_issues(&ff, std::slice::from_ref(&issue), actor)
-    {
+        .record_api_issues(&ff, std::slice::from_ref(&issue), actor);
+    match recorded {
         Ok(recorded) => {
             for r in recorded {
+                // What the matrix knows decides the tier: a saved policy
+                // that denies the cell, or an object handed to another
+                // identity, reproduced it; otherwise it stays tentative.
+                crate::scan_verify::note_verification(
+                    engine,
+                    r.finding_id,
+                    actor,
+                    Some(job_id),
+                    "authz-policy",
+                    known.0,
+                    &[probe_flow],
+                    &known.1,
+                );
                 if r.new || r.reopened {
                     engine.publish(
                         actor,
@@ -860,7 +873,6 @@ fn raise(
                     );
                 }
             }
-            let _ = issue_identity;
             Some(check)
         }
         Err(e) => {
@@ -1213,6 +1225,28 @@ async fn run(
                 status.unwrap_or(0),
                 sim
             );
+            let known = if !saved {
+                (
+                    VerifyOutcome::Inconclusive,
+                    "no saved policy: the identity may be allowed; save a policy that denies it"
+                        .to_string(),
+                )
+            } else if cell.unsafe_op {
+                (
+                    VerifyOutcome::Inconclusive,
+                    "an unsafe operation, probed with an id that does not exist".to_string(),
+                )
+            } else {
+                (
+                    VerifyOutcome::Reproduced,
+                    format!(
+                        "the saved policy denies \"{}\" ({}), yet it answered HTTP {} ({actual})",
+                        cell.identity,
+                        expected.source,
+                        status.unwrap_or(0)
+                    ),
+                )
+            };
             if let Some(issued) = raise(
                 &engine,
                 &live.actor,
@@ -1220,9 +1254,8 @@ async fn run(
                 &base,
                 &row.template,
                 fid,
-                &cell.identity,
-                &cell.op_key,
-                &cell.identity,
+                id,
+                known,
                 |probe| {
                     issue_for(
                         check,
@@ -1502,9 +1535,14 @@ async fn run(
                 &base,
                 &row.template,
                 fid,
-                &cell.requester,
-                &cell.op_key,
-                &cell.requester,
+                id,
+                (
+                    VerifyOutcome::Reproduced,
+                    format!(
+                        "\"{}\" was served \"{}\"'s object after swapping in its id",
+                        cell.requester, cell.owner
+                    ),
+                ),
                 |probe| {
                     issue_for(
                         "api/authz/bola",

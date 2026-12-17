@@ -227,6 +227,19 @@ impl Cache {
         })
     }
 
+    /// Test `candidate` alone again (no built-in suspects): a retest of
+    /// an unkeyed input with fresh busters and canaries from `seed`.
+    pub fn retest(
+        raw: &[u8],
+        candidate: Candidate,
+        seed: u64,
+        max_requests: usize,
+    ) -> Result<Cache, String> {
+        let mut c = Cache::new(raw, &[], seed, max_requests)?;
+        c.candidates = vec![candidate];
+        Ok(c)
+    }
+
     pub fn report(&self) -> CacheReport {
         let mut r = self.report.clone();
         r.buster = self

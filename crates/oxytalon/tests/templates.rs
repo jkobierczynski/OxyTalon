@@ -199,7 +199,7 @@ async fn templates_from_the_cli() {
     assert_eq!(v["data"]["total"], 1);
     assert!(received.lock().unwrap().is_empty());
 
-    // run --wait: one request, one match, one finding.
+    // run --wait: one request, one match, one finding (no verification).
     let (code, v) = run(s(&[
         "templates",
         "run",
@@ -208,6 +208,8 @@ async fn templates_from_the_cli() {
         "--wait",
         "--rate",
         "100",
+        "--verify",
+        "off",
     ]))
     .await;
     assert_eq!(code, 0, "{v}");

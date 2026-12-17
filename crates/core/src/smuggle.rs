@@ -32,7 +32,9 @@ use oxytalon_replay::Target;
 use oxytalon_smuggle::detect::{Limits as DetectLimits, SmuggleObs, StepObs};
 use oxytalon_smuggle::technique::{Technique, catalogue};
 use oxytalon_smuggle::{Finding, Smuggle, SmuggleProbe, SmuggleReport, SmuggleStep};
-use oxytalon_store::{FindingFlow, FlowSource, JobProgress, JobRecord, JobResult, now_ms};
+use oxytalon_store::{
+    FindingFlow, FlowSource, JobProgress, JobRecord, JobResult, VerifyOutcome, now_ms,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 
@@ -646,13 +648,57 @@ fn record_findings(
         };
         let issue = smuggle_issue(f, flow_id);
         let payload = Some(String::from_utf8_lossy(&f.proof_request).into_owned());
-        match engine.store().record_smuggle_issues(
+        // Bound first: the store's guard must be gone before the arms use it.
+        let recorded = engine.store().record_smuggle_issues(
             &flow,
             std::slice::from_ref(&issue),
             std::slice::from_ref(&payload),
             actor,
-        ) {
-            Ok(_) => tally.recorded += 1,
+        );
+        match recorded {
+            Ok(rec) => {
+                tally.recorded += 1;
+                // The rounds the stepper ran are the verification: every
+                // round reproduced confirms it; fewer, or timing alone,
+                // leave its tier (tentative) and say why.
+                let evidence: Vec<i64> = f
+                    .evidence_probes
+                    .iter()
+                    .filter_map(|p| flows.get(p).copied())
+                    .collect();
+                let (outcome, note) = match verdict {
+                    Verdict::Confirmed => (
+                        VerifyOutcome::Confirmed,
+                        format!(
+                            "the desync reproduced in every one of {} differential rounds",
+                            f.verified_rounds
+                        ),
+                    ),
+                    Verdict::Possible => (
+                        VerifyOutcome::Inconclusive,
+                        format!(
+                            "the desync reproduced in {} differential rounds, not all of them",
+                            f.verified_rounds
+                        ),
+                    ),
+                    Verdict::Candidate => (
+                        VerifyOutcome::Inconclusive,
+                        "timing only: the differential did not reproduce".to_string(),
+                    ),
+                };
+                if let Some(r) = rec.first() {
+                    crate::scan_verify::note_verification(
+                        engine,
+                        r.finding_id,
+                        actor,
+                        Some(job_id),
+                        "smuggle-rounds",
+                        outcome,
+                        &evidence,
+                        &note,
+                    );
+                }
+            }
             Err(e) => tracing::warn!("smuggle: could not record a finding: {e}"),
         }
         *seq += 1;

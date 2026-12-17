@@ -1487,6 +1487,39 @@ pub(crate) async fn record(
     .map_err(|e| Error::internal(e.to_string()))?
 }
 
+/// Like [`record`], for a tool's own probe (a verification): the flow is
+/// stored with `source` (not passively scanned).
+pub(crate) async fn record_as(
+    engine: &Arc<Engine>,
+    sent: oxytalon_replay::Sent,
+    mut result: JobResult,
+    source: oxytalon_store::FlowSource,
+) -> Result<JobResult, Error> {
+    if let Some(e) = &sent.refusal {
+        result.refused = true;
+        result.error = Some(e.message.clone());
+    } else {
+        let m = metrics(&sent.flow, &[], &engine.decode_limits());
+        result.status = m.status;
+        result.length = m.length;
+        result.time_ms = m.time_ms;
+        result.words = m.words;
+        result.lines = m.lines;
+        result.error = sent.flow.error.clone();
+    }
+    let engine = engine.clone();
+    let flow = sent.flow;
+    tokio::task::spawn_blocking(move || {
+        if !result.refused {
+            result.flow_id = Some(engine.store_flow_as(&flow, source)?);
+        }
+        engine.store().insert_job_result(&result)?;
+        Ok(result)
+    })
+    .await
+    .map_err(|e| Error::internal(e.to_string()))?
+}
+
 pub(crate) fn empty_result(job_id: i64, seq: u64, payloads: Vec<Option<String>>) -> JobResult {
     JobResult {
         job_id,
@@ -2412,11 +2445,15 @@ async fn sweep_oob(
                 continue;
             }
             let p = oob_pending(id, actor, &w, &hits);
+            let mut kinds: Vec<String> = hits.iter().map(|h| h.kind.as_str().to_string()).collect();
+            kinds.sort_unstable();
+            kinds.dedup();
             let (engine, probe_id) = (engine.clone(), w.probe.id.clone());
             let recorded = tokio::task::spawn_blocking(move || {
                 let r = engine.record_pending_finding(&p)?;
                 if let (_, Some(fid)) = r {
                     engine.store().set_oast_finding(&probe_id, fid)?;
+                    engine.note_oob_callback(fid, &p, &kinds.join(", "));
                 }
                 Ok::<_, oxytalon_model::Error>(r)
             })
