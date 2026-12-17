@@ -41,17 +41,19 @@
 <a href="smuggling.html">28. Request smuggling</a>
 <a href="intel.html">29. JS Miner</a>
 <a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<a href="api.html">31. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">31. Modules</a>
-<a href="extend.html#workflows">32. Workflows</a>
-<a href="extend.html#extensions">33. Extensions</a>
+<a href="extend.html">32. Modules</a>
+<a href="extend.html#workflows">33. Workflows</a>
+<a href="extend.html#playbooks">34. Playbooks</a>
+<a href="extend.html#extensions">35. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">34. MCP &amp; AI agents</a>
-<a href="agents.html#remote">35. Remote daemon</a>
+<a href="agents.html">36. MCP &amp; AI agents</a>
+<a href="agents.html#remote">37. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">36. CLI reference</a>
-<a href="reference.html#query">37. Query language</a>
-<a href="reference.html#limits">38. Limits &amp; gaps</a>
+<a href="reference.html">38. CLI reference</a>
+<a href="reference.html#query">39. Query language</a>
+<a href="reference.html#limits">40. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -88,7 +90,7 @@ curl --socks5-hostname 127.0.0.1:8080 http://192.168.56.101/mutillidae/
 oxytalon ca export --out ca.pem            <span class="c"># for HTTPS targets</span>
 curl -x http://127.0.0.1:8080 --cacert ca.pem https://www.example.test/
 oxytalon proxy stop</pre>
-<p>A client that trusts the exported CA accepts every certificate the proxy mints for it, so trust it only in a client or profile you use for testing. The proxy listens on loopback; for a daemon on another machine use <code>oxytalon --remote ... proxy forward</code> (<a href="agents.html#remote">chapter 35</a>).</p>
+<p>A client that trusts the exported CA accepts every certificate the proxy mints for it, so trust it only in a client or profile you use for testing. The proxy listens on loopback; for a daemon on another machine use <code>oxytalon --remote ... proxy forward</code> (<a href="agents.html#remote">chapter 37</a>).</p>
 
 <h3 id="network">5.3 Network settings</h3>
 <p>Network settings change how every tool reaches targets (proxy, replay, fuzzer, scanners, extensions), like Burp's <em>Network &rarr; Connections</em>. Only a person changes them, every change is audited, and none of them widens scope: every address is still checked against scope.</p>
@@ -183,7 +185,7 @@ oxytalon diff 41 42                                 <span class="c"># responses 
 <p><code>flows show</code> never returns unbounded output, except with <code>--raw</code>, which writes the whole message as captured and nothing else. <code>oxytalon flows reindex</code> decodes the bodies of flows recorded by an older version so they can be searched decoded; it is resumable.</p>
 
 <h3 id="query">6.4 The query language</h3>
-<p>The same filter works in the desktop, the CLI, intercept and rule filters, and for agents. Full grammar in <a href="reference.html#query">chapter 37</a>.</p>
+<p>The same filter works in the desktop, the CLI, intercept and rule filters, and for agents. Full grammar in <a href="reference.html#query">chapter 39</a>.</p>
 <table>
 <tr><th>Field</th><th>Type</th><th>Operators</th></tr>
 <tr><td><code>id</code>, <code>port</code>, <code>status</code></td><td>integer</td><td><code>:</code> <code>=</code> <code>!=</code> <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code></td></tr>

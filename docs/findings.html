@@ -41,17 +41,19 @@
 <a href="smuggling.html">28. Request smuggling</a>
 <a href="intel.html">29. JS Miner</a>
 <a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<a href="api.html">31. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">31. Modules</a>
-<a href="extend.html#workflows">32. Workflows</a>
-<a href="extend.html#extensions">33. Extensions</a>
+<a href="extend.html">32. Modules</a>
+<a href="extend.html#workflows">33. Workflows</a>
+<a href="extend.html#playbooks">34. Playbooks</a>
+<a href="extend.html#extensions">35. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">34. MCP &amp; AI agents</a>
-<a href="agents.html#remote">35. Remote daemon</a>
+<a href="agents.html">36. MCP &amp; AI agents</a>
+<a href="agents.html#remote">37. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">36. CLI reference</a>
-<a href="reference.html#query">37. Query language</a>
-<a href="reference.html#limits">38. Limits &amp; gaps</a>
+<a href="reference.html">38. CLI reference</a>
+<a href="reference.html#query">39. Query language</a>
+<a href="reference.html#limits">40. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -89,7 +91,7 @@ oxytalon findings diff --was 5 --now 9 --min-severity high</pre>
 <tr><th>Group</th><th>Meaning</th></tr>
 <tr><td>still</td><td>seen by both scans</td></tr>
 <tr><td>new</td><td>seen by the later scan only</td></tr>
-<tr><td>fixed</td><td>seen by the earlier scan only</td></tr>
+<tr><td>not seen</td><td>seen by the earlier scan only. Not a sign it was fixed: the later scan may not have reached it, so it stays open until you retest. (Called <code>fixed</code> before 0.6.0; the MCP key is now <code>not_seen</code>.)</td></tr>
 <tr><td>reopened</td><td>marked fixed, but the later scan saw it again</td></tr>
 </table>
 <p>In the desktop Findings view, <strong>Diff two scans</strong> does the same.</p>
@@ -125,7 +127,8 @@ oxytalon report --format html --out confirmed.html --status confirmed --min-seve
 <tr><td>OpenAPI 3.x, Swagger 2.0 (JSON or YAML)</td><td>each operation, with example values from the schema (<code>example</code>, <code>default</code>, <code>enum</code>, else built from type and format); <code>$ref</code>s followed, <code>allOf</code> merged; path, query, header and cookie parameters filled; JSON, form, multipart or XML bodies built</td></tr>
 <tr><td>HAR 1.2</td><td>each recorded entry, with its response when the capture has one (the passive checks run on those responses)</td></tr>
 <tr><td>Postman collection v2.x</td><td>each request, folders included; <code>{{variables}}</code> from the collection, overridden by <code>--env</code>; auth and bodies kept</td></tr>
-<tr><td>GraphQL introspection result</td><td>each query root field, as a <code>POST</code> with a generated document selecting scalar and enum fields a few levels deep, with example arguments</td></tr>
+<tr><td>GraphQL introspection result or SDL text</td><td>each query root field, as a <code>POST</code> with a generated document selecting scalar and enum fields a few levels deep, every argument passed as a variable</td></tr>
+<tr><td>gRPC <code>.proto</code> files or a descriptor set</td><td>each method, as an HTTP/2 <code>POST</code> with an example message (<code>oxytalon grpc schema add FILE --base-url URL</code> reads a file with its imports)</td></tr>
 </table>
 <pre>oxytalon import add openapi.yaml --dry-run                             <span class="c"># preview: requests, left out, hosts outside scope</span>
 oxytalon import add openapi.yaml --base-url http://192.168.56.101:8080
@@ -141,6 +144,7 @@ oxytalon active scan --from-flow 41 --from-flow 42</pre>
 <li><strong>Base URL.</strong> <code>--base-url</code> replaces the file's scheme, host and port; a path in it replaces the API's base path. It is needed when the file names no server or a relative one, and always for GraphQL (<code>/graphql</code> when the URL has no path).</li>
 <li><strong>Scope.</strong> Hosts outside scope are listed. Their requests are still recorded, but sending them is refused.</li>
 <li><strong>Limits.</strong> At most 32&nbsp;MiB of input and 10&nbsp;000 operations per import.</li>
+<li><strong>API models.</strong> OpenAPI, Swagger, GraphQL and gRPC imports also store the description as an API model, used for coverage, undocumented-endpoint probes, the authorization matrix and GraphQL and gRPC testing: see the <a href="api.html">API workbench</a> (chapter 31). With no description at all, <code>oxytalon api infer</code> builds a model from captured traffic.</li>
 </ul>
 <p><strong>Desktop.</strong> The <strong>Imports</strong> view takes a file path (or a file dropped on the window), an optional name, base URL and Postman environment, and <em>include unsafe</em>, with <strong>Preview</strong> and <strong>Import</strong>. The file is read on your machine, so it works with a remote daemon too. Each import lists its requests (click one to open it in History); <strong>Show in History</strong> filters History to them and <strong>Active scan…</strong> plans a scan over all of them. Agents use MCP <code>api_import</code> (the file as <code>path</code> or <code>content</code>), <code>imports_list</code> and <code>import_get</code>.</p>
 <figure>

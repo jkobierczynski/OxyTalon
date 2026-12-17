@@ -41,17 +41,19 @@
 <a href="smuggling.html">28. Request smuggling</a>
 <a href="intel.html">29. JS Miner</a>
 <a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
+<a href="api.html">31. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">31. Modules</a>
-<a href="extend.html#workflows">32. Workflows</a>
-<a href="extend.html#extensions">33. Extensions</a>
+<a href="extend.html">32. Modules</a>
+<a href="extend.html#workflows">33. Workflows</a>
+<a href="extend.html#playbooks">34. Playbooks</a>
+<a href="extend.html#extensions">35. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">34. MCP &amp; AI agents</a>
-<a href="agents.html#remote">35. Remote daemon</a>
+<a href="agents.html">36. MCP &amp; AI agents</a>
+<a href="agents.html#remote">37. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">36. CLI reference</a>
-<a href="reference.html#query">37. Query language</a>
-<a href="reference.html#limits">38. Limits &amp; gaps</a>
+<a href="reference.html">38. CLI reference</a>
+<a href="reference.html#query">39. Query language</a>
+<a href="reference.html#limits">40. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -69,7 +71,7 @@
 <tr><td>identity</td><td>The session profile or user it was sent as: a fuzz job's <code>--session</code>, a replay sent with a profile, a macro's profile, the identity an access check or comparison ran as</td></tr>
 <tr><td>test</td><td>The test case: <code>#SEQ PAYLOAD</code> for a job result (<code>#7 1' OR '1'='1</code>), the replay session's name, <code>MACRO step N</code>, the imported operation, the access check's case</td></tr>
 </table>
-<p>They are set when the flow is stored. Flows recorded by an older version are filled in when the project is opened, from what links them (job results, replay sends, session macros, imports; proxied flows from their origin); flows that nothing links keep them empty. The same four are fields of the query language (<a href="reference.html#query">chapter 37</a>), so History, <code>flows query</code>, intercept and rule filters can use them:</p>
+<p>They are set when the flow is stored. Flows recorded by an older version are filled in when the project is opened, from what links them (job results, replay sends, session macros, imports; proxied flows from their origin); flows that nothing links keep them empty. The same four are fields of the query language (<a href="reference.html#query">chapter 39</a>), so History, <code>flows query</code>, intercept and rule filters can use them:</p>
 <pre>oxytalon flows query 'component:fuzz AND job=12 AND status&gt;=500'
 oxytalon flows query 'identity:bob AND path~/api/orders'
 oxytalon flows query 'NOT component:proxy AND origin~"agent:"'   <span class="c"># what agents sent themselves</span></pre>
@@ -134,7 +136,7 @@ sent by fuzz, for user:local, job 12, as admin, test #7 1'
 <p><code>oxytalon logger trace --finding ID</code> starts from a finding: it prints the finding, every flow that showed it, and the trace of the flow that raised it. <code>--json</code> gives the whole record, with the hook events, macro links, job result, OAST payloads and Organizer items as separate fields.</p>
 
 <h2 id="logger-agents">24.5 Agents</h2>
-<p>Agents read the Logger with two read-only MCP tools (<a href="agents.html#tools">§34.2</a>): <code>logger_timeline</code> (the filters above, a cursor to page back, and <code>newer</code> with the <code>latest</code> cursor to see only what happened since the last call) and <code>logger_trace</code> (a <code>flow_id</code> or a <code>finding_id</code>). They are never held for approval. An agent can check what its own job sent, see which identity a request ran as, or follow a finding back to the request that raised it before it writes it up.</p>
+<p>Agents read the Logger with two read-only MCP tools (<a href="agents.html#tools">§36.2</a>): <code>logger_timeline</code> (the filters above, a cursor to page back, and <code>newer</code> with the <code>latest</code> cursor to see only what happened since the last call) and <code>logger_trace</code> (a <code>flow_id</code> or a <code>finding_id</code>). They are never held for approval. An agent can check what its own job sent, see which identity a request ran as, or follow a finding back to the request that raised it before it writes it up.</p>
 <p>Because every agent call is audited, <code>oxytalon logger timeline --origin agent:NAME</code> is also the record of what an agent did: the tools it called, the requests it sent and the approvals it waited for.</p>
 
 <h2 id="logger-lab">24.6 Lab walkthrough</h2>
