@@ -88,10 +88,16 @@ pub(crate) fn machine(
 ) -> Result<Box<dyn Machine + std::marker::Send>, String> {
     let level = opts.level;
     Ok(match &proof.kind {
-        ProofKind::Reflection { template, marker } => Box::new(Reflection {
+        ProofKind::Reflection {
+            template,
+            marker,
+            stored,
+        } => Box::new(Reflection {
             template: template.clone(),
             marker: marker.clone(),
+            stored: *stored,
             rounds: level.pick(1, 2),
+            sent: Vec::new(),
             probes: Vec::new(),
         }),
         ProofKind::Error { signatures } => Box::new(ErrorSig {
@@ -159,7 +165,7 @@ pub(crate) fn machine(
 pub(crate) fn planned(proof: &Proof, opts: &Options) -> usize {
     let l = opts.level;
     match &proof.kind {
-        ProofKind::Reflection { .. } => l.pick(1, 2),
+        ProofKind::Reflection { stored, .. } => l.pick(1, 2) * if *stored { 2 } else { 1 },
         ProofKind::Error { .. } => 1 + l.pick(2, 3) + l.pick(1, 2),
         ProofKind::Boolean { .. } => 2 + 2 * l.pick(3, 5),
         ProofKind::Timing { .. } => 1 + 2 * opts.delays.len() * l.pick(1, 2),
@@ -175,11 +181,16 @@ pub(crate) fn planned(proof: &Proof, opts: &Options) -> usize {
     }
 }
 
-/// A fresh canary in the payload's shape must come back unescaped.
+/// A fresh canary in the payload's shape must come back unescaped: in the
+/// answer to the injection, or for a stored value in the page requested
+/// again with the original value right after it.
 struct Reflection {
     template: String,
     marker: String,
+    stored: bool,
     rounds: usize,
+    /// Every request sent (injections and the pages asked for again).
+    sent: Vec<u32>,
     /// (probe, the marker it must bring back)
     probes: Vec<(u32, String)>,
 }
@@ -200,11 +211,25 @@ impl Machine for Reflection {
                     Send::Inject { value },
                     format!("reflection round {}", r + 1),
                 );
+                self.sent.push(id);
+                // The page asked for again: where a stored value shows.
+                let id = if self.stored {
+                    cx.push(
+                        Role::Confirm,
+                        Send::Original,
+                        format!("stored round {}: page again", r + 1),
+                    )
+                } else {
+                    id
+                };
+                if self.stored {
+                    self.sent.push(id);
+                }
                 self.probes.push((id, marker));
             }
             return None;
         }
-        let ids: Vec<u32> = self.probes.iter().map(|p| p.0).collect();
+        let ids = self.sent.clone();
         let back = self
             .probes
             .iter()

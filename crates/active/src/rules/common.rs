@@ -512,12 +512,15 @@ impl<'a> Differential<'a> {
 /// reports `alert` immediately when a callback is already in, or hands the probe
 /// to the engine's end-of-scan sweep for a late one. Does nothing when the
 /// project has no OAST configured. The finding names the insertion point and
-/// carries the payload that was sent.
+/// carries the payload that was sent. With `encode` the payload is escaped for
+/// its location (markup with spaces and quotes); without it, it goes in as
+/// written (lookup strings a server must see verbatim).
 pub(crate) async fn param_oob_check(
     cx: &crate::rule::Cx<'_>,
     alert: &'static crate::rule::AlertDef,
     build: impl Fn(&crate::oast::OastProbe) -> Vec<String>,
     note: &str,
+    encode: bool,
 ) {
     let Some(oast) = cx.oast() else {
         return;
@@ -535,7 +538,12 @@ pub(crate) async fn param_oob_check(
         if cx.stopped() {
             return;
         }
-        if let Ok(resp) = cx.send_payload_raw(payload).await {
+        let sent = if encode {
+            cx.send_payload(payload).await
+        } else {
+            cx.send_payload_raw(payload).await
+        };
+        if let Ok(resp) = sent {
             last = Some((resp, payload.clone()));
         }
     }

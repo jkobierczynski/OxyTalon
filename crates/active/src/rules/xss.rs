@@ -188,7 +188,11 @@ fn reflection_proof(payload: &str, needle: &str) -> Option<Proof> {
         let end = template.find(CANARY_CALL)? + CANARY_CALL.len();
         template.get(start..end)?.to_string()
     };
-    let mut p = Proof::new(ProofKind::Reflection { template, marker });
+    let mut p = Proof::new(ProofKind::Reflection {
+        template,
+        marker,
+        stored: false,
+    });
     p.payload = Some(payload.to_string());
     p.evidence = Some(needle.to_string());
     p.check().ok().map(|()| p)
@@ -219,14 +223,20 @@ mod tests {
     #[test]
     fn reflection_proofs_put_a_canary_in_the_call() {
         let p = reflection_proof(SCRIPT_PAYLOAD, SCRIPT_PAYLOAD).unwrap();
-        let ProofKind::Reflection { template, marker } = &p.kind else {
+        let ProofKind::Reflection {
+            template, marker, ..
+        } = &p.kind
+        else {
             panic!("{p:?}");
         };
         assert_eq!(template, "<scrIpt>alert({canary});</scRipt>");
         assert_eq!(marker, template);
         let img = format!("\">{IMG_PAYLOAD}");
         let p = reflection_proof(&img, IMG_PAYLOAD).unwrap();
-        let ProofKind::Reflection { template, marker } = &p.kind else {
+        let ProofKind::Reflection {
+            template, marker, ..
+        } = &p.kind
+        else {
             panic!("{p:?}");
         };
         assert_eq!(template, "\"><img src=x onerror=alert({canary})>");

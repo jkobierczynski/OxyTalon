@@ -21,6 +21,7 @@ use crate::html::renders_as_html;
 use crate::rule::{AlertDef, Cx};
 use crate::rules::xss::{DESCRIPTION, REFERENCES, SOLUTION};
 use crate::util::rand_u64;
+use crate::verify::{Proof, ProofKind};
 
 static HTML_ALERT: AlertDef = AlertDef {
     alert_ref: "40014-1",
@@ -97,7 +98,8 @@ async fn run(cx: &Cx<'_>) {
         &NOT_HTML_ALERT
     };
     let f = alert
-        .raise(Some(cx.point().label()), probe)
+        .raise(Some(cx.point().label()), probe.clone())
+        .proof(stored_proof(&payload, &probe, &marker))
         .payload(payload)
         .location(Location::ResponseBody)
         .other_info(
@@ -105,6 +107,20 @@ async fn run(cx: &Cx<'_>) {
              (same-URL persistence).",
         );
     cx.report(f, &resp);
+}
+
+/// A fresh marker in the payload's shape must show on the page asked for
+/// again: a generic proof would send the original value as its control and
+/// find the payload still stored there, refuting a real finding.
+fn stored_proof(payload: &str, probe: &str, marker: &str) -> Proof {
+    let mut p = Proof::new(ProofKind::Reflection {
+        template: payload.replace(marker, "{canary}"),
+        marker: probe.replace(marker, "{canary}"),
+        stored: true,
+    });
+    p.payload = Some(payload.to_string());
+    p.evidence = Some(probe.to_string());
+    p
 }
 
 probe_rule!(StoredXss, "active/stored-xss", "Cross Site Scripting (Persistent)", zap: 40014, cwe: 79, wasc: 8,
@@ -182,6 +198,24 @@ mod tests {
     #[tokio::test]
     async fn escaped_or_dropped_is_quiet() {
         assert_eq!(scan_rule(false, "text/html").await, 0);
+    }
+
+    #[test]
+    fn the_proof_asks_for_the_page_again() {
+        let p = stored_proof(
+            "'\"><script>oxss1</script>",
+            "<script>oxss1</script>",
+            "oxss1",
+        );
+        assert_eq!(
+            p.kind,
+            ProofKind::Reflection {
+                template: "'\"><script>{canary}</script>".into(),
+                marker: "<script>{canary}</script>".into(),
+                stored: true,
+            }
+        );
+        assert!(p.check().is_ok());
     }
 
     #[test]

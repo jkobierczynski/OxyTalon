@@ -109,8 +109,15 @@ pub struct ProofStep {
 pub enum ProofKind {
     /// The payload came back unescaped. `template` is the payload with
     /// `{canary}` where its marker goes; `marker` what must come back
-    /// (also with `{canary}`).
-    Reflection { template: String, marker: String },
+    /// (also with `{canary}`). `stored`: the value persists, so the marker
+    /// must come back when the page is requested again with the original
+    /// value (stored XSS), not in the answer to the injection itself.
+    Reflection {
+        template: String,
+        marker: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stored: bool,
+    },
     /// An error signature appeared. Re-sent with the proof's payload; a
     /// benign value of the same length and the baseline must not show it.
     Error { signatures: Vec<String> },
@@ -210,9 +217,22 @@ impl Proof {
     pub fn look_for(&self) -> String {
         let at = self.point_phrase();
         match &self.kind {
-            ProofKind::Reflection { template, marker } => format!(
+            ProofKind::Reflection {
+                template,
+                marker,
+                stored: false,
+            } => format!(
                 "Send `{template}`{at} with `{{canary}}` replaced by a random word: the response \
                  body contains `{marker}` with that word, unescaped."
+            ),
+            ProofKind::Reflection {
+                template,
+                marker,
+                stored: true,
+            } => format!(
+                "Send `{template}`{at} with `{{canary}}` replaced by a random word, then request \
+                 the page again with the original value: its body contains `{marker}` with that \
+                 word, unescaped."
             ),
             ProofKind::Error { signatures } => {
                 let sigs: Vec<String> = signatures.iter().map(|s| format!("/{s}/")).collect();
@@ -331,7 +351,9 @@ impl Proof {
             }
         };
         match &self.kind {
-            ProofKind::Reflection { template, marker } => {
+            ProofKind::Reflection {
+                template, marker, ..
+            } => {
                 needs("the reflection template", template, "{canary}")?;
                 needs("the reflection marker", marker, "{canary}")?;
             }

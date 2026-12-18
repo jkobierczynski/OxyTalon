@@ -54,6 +54,7 @@ async fn scan(cx: &Cx<'_>) {
         &ALERT,
         payloads,
         "A script/image marker loading an out-of-band host was injected into this insertion point; a callback means the markup was rendered in a browser.",
+        true,
     )
     .await;
 }
@@ -107,7 +108,14 @@ mod tests {
         let (findings, watches, sent) = run_param_oob(&OutOfBandXss, "/s?q=1", false).await;
         assert!(findings.is_empty());
         assert_eq!(watches.len(), 1);
-        assert!(sent.iter().any(|s| s.contains("<script src")), "{sent:?}");
+        // Escaped for the query, so the markup arrives whole (a raw space
+        // would end the request target).
+        assert!(sent.iter().any(|s| s.contains("%3Cscript")), "{sent:?}");
+        assert!(
+            sent.iter()
+                .all(|s| s.lines().next().unwrap().split(' ').count() == 3),
+            "{sent:?}"
+        );
     }
 
     #[tokio::test]

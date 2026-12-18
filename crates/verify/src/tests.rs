@@ -97,6 +97,7 @@ fn reflection() -> Proof {
         ..Proof::new(ProofKind::Reflection {
             template: "\"><{canary}>".into(),
             marker: "<{canary}>".into(),
+            stored: false,
         })
     }
 }
@@ -128,6 +129,49 @@ fn a_failed_request_is_inconclusive_not_refuted() {
     });
     assert_eq!(out.verdict, Verdict::Inconclusive);
     assert!(out.note.contains("reset"), "{}", out.note);
+}
+
+fn stored() -> Proof {
+    let mut p = reflection();
+    p.kind = ProofKind::Reflection {
+        template: "\"><{canary}>".into(),
+        marker: "<{canary}>".into(),
+        stored: true,
+    };
+    p
+}
+
+#[test]
+fn a_stored_value_is_confirmed_from_the_page_asked_for_again() {
+    for opts in [Options::default(), thorough()] {
+        // A guestbook: every value is kept and the page lists them all,
+        // unescaped. The original value stays listed too, which is what
+        // made a generic proof refute stored XSS.
+        let mut kept: Vec<String> = Vec::new();
+        let out = run(&stored(), &opts, |_, g| {
+            kept.push(value(g).to_string());
+            ok(format!("<ul><li>{}</li></ul>", kept.join("</li><li>")))
+        });
+        assert_eq!(out.verdict, Verdict::Confirmed, "{}", out.note);
+    }
+}
+
+#[test]
+fn a_stored_proof_needs_the_value_on_the_page_asked_for_again() {
+    // Reflected only: the injection's own answer shows it, the page asked
+    // for again does not.
+    let out = run(&stored(), &Options::default(), |_, g| {
+        ok(format!("<p>Thanks for: {}</p>", value(g)))
+    });
+    assert_eq!(out.verdict, Verdict::Refuted, "{}", out.note);
+    // Kept but escaped.
+    let mut kept: Vec<String> = Vec::new();
+    let out = run(&stored(), &Options::default(), |_, g| {
+        kept.push(escape(value(g)));
+        ok(kept.join("<br>"))
+    });
+    assert_eq!(out.verdict, Verdict::Refuted, "{}", out.note);
+    assert!(stored().look_for().contains("request the page again"));
 }
 
 #[test]
@@ -618,6 +662,7 @@ fn proofs_are_checked() {
         Proof::new(ProofKind::Reflection {
             template: "<x>".into(),
             marker: "<{canary}>".into(),
+            stored: false,
         }),
         Proof::new(ProofKind::Error {
             signatures: vec!["sql".into()],
@@ -730,6 +775,7 @@ fn proofs_say_what_to_look_for_and_the_control() {
     let r = Proof::new(ProofKind::Reflection {
         template: "<b>{canary}</b>".into(),
         marker: "<b>{canary}</b>".into(),
+        stored: false,
     });
     assert!(
         r.look_for().contains("`<b>{canary}</b>`"),
