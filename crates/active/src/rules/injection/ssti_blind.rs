@@ -139,7 +139,7 @@ async fn confirm(cx: &Cx<'_>, make: impl Fn(u64) -> String) -> Option<(String, R
                 return None;
             }
             payload = make(secs);
-            let slow = cx.send_payload(&payload).await.ok()?;
+            let slow = cx.send_payload_delayed(&payload, delay).await.ok()?;
             let control = cx.send_payload(&make(0)).await.ok()?;
             rounds.push((slow.duration, control.duration));
             last_slow = Some(slow);

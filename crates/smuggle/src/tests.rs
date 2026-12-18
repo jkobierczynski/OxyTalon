@@ -275,6 +275,99 @@ fn a_real_desync_is_still_caught_on_a_dynamic_echo_page() {
     assert!(f.signal.contains("differential"));
 }
 
+/// Drive a `ClTe` scan whose timing probe hangs (so the differential rounds
+/// run) and whose differential answers `attack` then `victim` every round.
+fn run_custom_differential(attack: StepObs, victim: StepObs) -> crate::SmuggleReport {
+    let mut s = Smuggle::new(
+        HOST,
+        TARGET,
+        "http",
+        vec![Technique::ClTe],
+        Limits::default(),
+        42,
+    );
+    let mut guard = 0;
+    loop {
+        guard += 1;
+        assert!(guard < 10_000, "stepper did not terminate");
+        match s.step() {
+            SmuggleStep::Send(probe) => {
+                let note = &probe.note;
+                let obs = if note == "baseline" || note == "control" {
+                    SmuggleObs {
+                        steps: vec![ok(200, b"<html>home</html>", 10)],
+                        ..Default::default()
+                    }
+                } else if note.ends_with("timing") {
+                    SmuggleObs {
+                        steps: vec![hang(5_000)],
+                        ..Default::default()
+                    }
+                } else {
+                    SmuggleObs {
+                        steps: vec![attack.clone(), victim.clone()],
+                        ..Default::default()
+                    }
+                };
+                s.record(probe.id, &obs);
+            }
+            SmuggleStep::Wait => panic!("Wait with no outstanding probe"),
+            SmuggleStep::Done => break,
+        }
+    }
+    s.report()
+}
+
+#[test]
+fn a_hang_only_follow_up_does_not_confirm() {
+    // The attack is accepted, but the follow-up only ever hangs — no answered,
+    // attributable response. A hang leaves the connection waiting; it is a
+    // candidate, not a confirmed desync (an ordinary origin erroring on the
+    // malformed request looks like this).
+    let report = run_custom_differential(ok(200, b"<html>home</html>", 11), hang(10_000));
+    assert_eq!(report.findings.len(), 1);
+    let f = &report.findings[0];
+    assert_eq!(
+        f.confidence,
+        Confidence::Medium,
+        "a hang-only follow-up must not confirm: {f:?}"
+    );
+    assert_eq!(f.severity, Severity::Medium);
+    assert!(f.detail.contains("possible"));
+}
+
+#[test]
+fn a_rejected_attack_does_not_confirm() {
+    // The follow-up's status changes (200 -> 404) every round, but the attack
+    // request itself is rejected with 400: the malformed request never passed
+    // a front-end, so the difference is a single-origin artifact. Possible,
+    // not confirmed.
+    let report = run_custom_differential(
+        ok(400, b"<html>bad</html>", 11),
+        ok(404, b"<html>nope</html>", 11),
+    );
+    assert_eq!(report.findings.len(), 1);
+    let f = &report.findings[0];
+    assert_eq!(
+        f.confidence,
+        Confidence::Medium,
+        "a rejected attack must not confirm: {f:?}"
+    );
+}
+
+#[test]
+fn an_accepted_attack_with_an_answered_difference_confirms() {
+    // The control case for the two above: attack accepted (200), follow-up
+    // answered with a changed status (403). This is the real desync signal and
+    // must still confirm.
+    let report = run_custom_differential(
+        ok(200, b"<html>home</html>", 11),
+        ok(403, b"<html>forbidden</html>", 11),
+    );
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(report.findings[0].confidence, Confidence::High);
+}
+
 #[test]
 fn timing_only_is_low_confidence() {
     let lab = Lab {

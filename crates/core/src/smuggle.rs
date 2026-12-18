@@ -674,13 +674,7 @@ fn record_findings(
                             f.verified_rounds
                         ),
                     ),
-                    Verdict::Possible => (
-                        VerifyOutcome::Inconclusive,
-                        format!(
-                            "the desync reproduced in {} differential rounds, not all of them",
-                            f.verified_rounds
-                        ),
-                    ),
+                    Verdict::Possible => (VerifyOutcome::Inconclusive, f.detail.clone()),
                     Verdict::Candidate => (
                         VerifyOutcome::Inconclusive,
                         "timing only: the differential did not reproduce".to_string(),

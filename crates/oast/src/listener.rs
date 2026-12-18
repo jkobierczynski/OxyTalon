@@ -27,7 +27,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use oxytalon_model::{Error, ErrorCode};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, oneshot};
 
 mod dns;
@@ -354,9 +354,22 @@ async fn serve(
         };
         let state = state.clone();
         tokio::spawn(async move {
+            // Record the interaction straight off the socket, by peeking the
+            // request without consuming it, *before* handing the connection to
+            // hyper. A blind callback often sends its request and closes at
+            // once without reading the reply; with unread response bytes
+            // pending that close is an abortive RST, and hyper can drop the
+            // connection — losing the interaction — before it dispatches the
+            // service. Peeking first captures the request regardless of
+            // whether the client ever reads the response, so hyper only has to
+            // produce the reply (for the clients that do read it).
+            let recorded = Arc::new(AtomicBool::new(false));
+            peek_record(&stream, peer, &state, wildcard, &recorded).await;
+            let rec = recorded.clone();
             let service = hyper::service::service_fn(move |req| {
                 let state = state.clone();
-                async move { Ok::<_, Infallible>(handle(req, peer, &state, wildcard).await) }
+                let rec = rec.clone();
+                async move { Ok::<_, Infallible>(handle(req, peer, &state, wildcard, &rec).await) }
             });
             let _ = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
@@ -391,11 +404,142 @@ fn find_id<'a>(host: &'a str, path: &'a str, wildcard: bool) -> Vec<String> {
     out
 }
 
+/// Peek the request off the socket without consuming it, parse its head, and
+/// record the interaction if it carries a known probe id — before hyper sees
+/// the connection. This is what makes a send-and-close callback (one that
+/// never reads the reply) record reliably: it does not depend on hyper driving
+/// the connection to completion. Sets `recorded` so [`handle`] does not record
+/// it a second time. Best effort: a request that has not fully arrived, or
+/// that carries no known id, is left to hyper.
+async fn peek_record(
+    stream: &TcpStream,
+    peer: SocketAddr,
+    state: &Shared,
+    wildcard: bool,
+    recorded: &AtomicBool,
+) {
+    let mut buf = vec![0u8; MAX_RAW];
+    // Peek until the header block has arrived (or the buffer is full, or we
+    // time out). `peek` does not consume, so hyper still reads the whole
+    // request afterwards; between peeks we yield so this does not spin.
+    let n = match tokio::time::timeout(READ_TIMEOUT, async {
+        loop {
+            match stream.peek(&mut buf).await {
+                Ok(0) => return 0usize,
+                Ok(n) => {
+                    if n == buf.len() || find_header_end(&buf[..n]).is_some() {
+                        return n;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(_) => return 0,
+            }
+        }
+    })
+    .await
+    {
+        Ok(n) if n > 0 => n,
+        _ => return,
+    };
+    let bytes = &buf[..n];
+    let Some((method, uri, version, headers)) = parse_request_head(bytes) else {
+        return;
+    };
+    let host = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map(|(_, v)| v.clone())
+        .or_else(|| {
+            // An absolute-form request-target carries the authority in the URI.
+            uri.split("://")
+                .nth(1)
+                .map(|rest| rest.split('/').next().unwrap_or("").to_string())
+        })
+        .unwrap_or_default();
+    let path = uri
+        .split_once("://")
+        .map(|(_, rest)| rest.split_once('/').map_or("/", |(_, p)| p))
+        .map(|p| {
+            if p.starts_with('/') {
+                p.to_string()
+            } else {
+                format!("/{p}")
+            }
+        })
+        .unwrap_or_else(|| uri.clone());
+    let candidates = find_id(&host, &path, wildcard);
+    let known = {
+        let s = lock(state);
+        candidates.into_iter().find(|c| s.probes.contains_key(c))
+    };
+    let Some(id) = known else {
+        return;
+    };
+    let mut raw = format!("{method} {uri} {version}\r\n");
+    for (k, v) in &headers {
+        raw.push_str(k);
+        raw.push_str(": ");
+        raw.push_str(v);
+        raw.push_str("\r\n");
+    }
+    raw.push_str("\r\n");
+    // Whatever body bytes already arrived in the peek.
+    if let Some(end) = find_header_end(bytes) {
+        raw.push_str(&String::from_utf8_lossy(&bytes[end..]));
+    }
+    let i = Interaction {
+        kind: InteractionKind::Http,
+        remote_addr: peer.to_string(),
+        at: SystemTime::now(),
+        raw: cap_raw(raw),
+    };
+    lock(state).record(&id, i);
+    recorded.store(true, Ordering::SeqCst);
+    tracing::debug!(%peer, "OAST listener: interaction recorded (peek)");
+}
+
+/// The byte just past the `\r\n\r\n` that ends a request head, if present.
+fn find_header_end(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+}
+
+/// Parse a request head into method, target, version and header pairs. Lenient
+/// (this only feeds id matching and the recorded raw); hyper remains the real
+/// parser for the response.
+#[allow(clippy::type_complexity)]
+fn parse_request_head(bytes: &[u8]) -> Option<(String, String, String, Vec<(String, String)>)> {
+    let end = find_header_end(bytes)?;
+    let head = std::str::from_utf8(&bytes[..end]).ok()?;
+    let mut lines = head.split("\r\n");
+    let start = lines.next()?;
+    let mut parts = start.split(' ');
+    let method = parts.next()?.to_string();
+    let uri = parts.next()?.to_string();
+    let version = parts.next().unwrap_or("HTTP/1.1").to_string();
+    if method.is_empty() || uri.is_empty() {
+        return None;
+    }
+    let mut headers = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            headers.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    Some((method, uri, version, headers))
+}
+
 async fn handle(
     req: hyper::Request<Incoming>,
     peer: SocketAddr,
     state: &Shared,
     wildcard: bool,
+    recorded: &AtomicBool,
 ) -> hyper::Response<Full<Bytes>> {
     let host = req
         .headers()
@@ -409,7 +553,11 @@ async fn handle(
         let s = lock(state);
         candidates.into_iter().find(|c| s.probes.contains_key(c))
     };
-    if let Some(id) = known {
+    // `peek_record` may already have recorded this interaction off the raw
+    // socket; don't record it twice.
+    if let Some(id) = known
+        && !recorded.swap(true, Ordering::SeqCst)
+    {
         let mut raw = format!("{} {} {:?}\r\n", req.method(), req.uri(), req.version());
         for (k, v) in req.headers() {
             raw.push_str(k.as_str());
@@ -513,6 +661,45 @@ mod tests {
         assert!(l.register().await.is_err());
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_client_that_closes_without_reading_is_recorded() {
+        // A blind callback often sends its request and closes the socket at
+        // once, never reading the reply (`s.send(); s.close()`). With unread
+        // response bytes pending, that close is an abortive RST, not a clean
+        // FIN. The interaction must still be recorded.
+        let l = SelfHostedListener::bind(config(false)).await.unwrap();
+        let addr = l.local_addr();
+        let p = l.register().await.unwrap();
+
+        for _ in 0..5 {
+            let s = tokio::net::TcpStream::connect(addr).await.unwrap();
+            // Reset, not a graceful close, on drop (set_linger(0) sends an RST,
+            // which is what loses the interaction with a hyper-only reader).
+            #[allow(deprecated)]
+            s.set_linger(Some(Duration::ZERO)).unwrap();
+            let req = format!("GET /{} HTTP/1.1\r\nHost: oast.example.com\r\n\r\n", p.id);
+            s.try_write(req.as_bytes()).unwrap();
+            // Drop at once without reading the response.
+            drop(s);
+        }
+
+        // The listener needs a moment to accept and parse each connection.
+        let mut got = Vec::new();
+        for _ in 0..50 {
+            got.extend(l.poll(&p).await.unwrap());
+            if got.len() >= 5 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            got.len(),
+            5,
+            "every send-and-close callback must be recorded, got {}",
+            got.len()
+        );
     }
 
     #[tokio::test]

@@ -344,6 +344,58 @@ impl<'a> Cx<'a> {
         self.probe.send(&req).await
     }
 
+    /// How long to wait for a probe that deliberately pauses the server for
+    /// `delay`: the delay itself, plus a headroom covering a normal response
+    /// time (twice the baseline, at least three seconds). Without this a
+    /// time-based payload races the scan's ordinary read timeout and its pause
+    /// is misread as a dead connection.
+    fn delayed_timeout(&self, delay: std::time::Duration) -> std::time::Duration {
+        let headroom = self
+            .base_response()
+            .duration
+            .saturating_mul(2)
+            .max(std::time::Duration::from_secs(5));
+        delay + headroom
+    }
+
+    /// Send a raw request, waiting long enough for a server paused by `delay`.
+    pub async fn send_delayed(
+        &self,
+        request: Vec<u8>,
+        delay: std::time::Duration,
+    ) -> Result<Response, ProbeError> {
+        self.probe
+            .send_within(&request, self.delayed_timeout(delay))
+            .await
+    }
+
+    /// Send the base request with the insertion point set to `value` (escaped),
+    /// waiting long enough for a server paused by `delay`. Use this for the
+    /// *slow* probe of a time-based check; the control stays on [`send_payload`].
+    pub async fn send_payload_delayed(
+        &self,
+        value: &str,
+        delay: std::time::Duration,
+    ) -> Result<Response, ProbeError> {
+        let req = points::inject(&self.base_request, self.point(), value, true);
+        self.probe
+            .send_within(&req, self.delayed_timeout(delay))
+            .await
+    }
+
+    /// Like [`Cx::send_payload_delayed`] but `value` is inserted without
+    /// escaping.
+    pub async fn send_payload_raw_delayed(
+        &self,
+        value: &str,
+        delay: std::time::Duration,
+    ) -> Result<Response, ProbeError> {
+        let req = points::inject(&self.base_request, self.point(), value, false);
+        self.probe
+            .send_within(&req, self.delayed_timeout(delay))
+            .await
+    }
+
     /// Raise `finding`, backed by `resp`. A finding whose confidence is below
     /// the scan threshold is counted, not raised.
     pub fn report(&self, mut finding: Finding, resp: &Response) {
@@ -413,5 +465,80 @@ pub fn seen(r: &Response) -> Seen {
             .into_owned(),
         elapsed_ms: r.duration.as_millis() as u64,
         ..Seen::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::{Strength, Threshold};
+    use crate::probe::{BoxFuture, ProbeError};
+    use std::sync::Mutex as StdMutex;
+    use std::time::Duration;
+
+    /// A probe that records the `at_least` of each `send_within` call, so a
+    /// test can check a time-based rule asks for a long-enough timeout.
+    struct TimeoutCapture {
+        within: StdMutex<Vec<Duration>>,
+        plain: StdMutex<usize>,
+    }
+
+    impl Probe for TimeoutCapture {
+        fn send<'a>(&'a self, raw: &'a [u8]) -> BoxFuture<'a, Result<Response, ProbeError>> {
+            *self.plain.lock().unwrap() += 1;
+            let mut r = Response::new(200, Vec::new(), b"ok".to_vec());
+            r.request = raw.to_vec();
+            r.duration = Duration::from_millis(40);
+            Box::pin(async move { Ok(r) })
+        }
+
+        fn send_within<'a>(
+            &'a self,
+            raw: &'a [u8],
+            at_least: Duration,
+        ) -> BoxFuture<'a, Result<Response, ProbeError>> {
+            self.within.lock().unwrap().push(at_least);
+            self.send(raw)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delayed_send_asks_for_the_delay_plus_headroom() {
+        let probe = TimeoutCapture {
+            within: StdMutex::new(Vec::new()),
+            plain: StdMutex::new(0),
+        };
+        let base = {
+            let mut r = Response::new(200, Vec::new(), b"ok".to_vec());
+            r.duration = Duration::from_millis(50);
+            r
+        };
+        let cx = Cx::new(
+            &probe,
+            b"GET /?id=1 HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
+            base,
+            None,
+            Strength::Low,
+            Threshold::Low,
+        );
+        let delay = Duration::from_secs(10);
+        cx.send_delayed(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(), delay)
+            .await
+            .unwrap();
+        let asked = {
+            let within = probe.within.lock().unwrap();
+            assert_eq!(within.len(), 1, "the delayed send goes through send_within");
+            within[0]
+        };
+        // 10 s delay + at least a 5 s headroom floor.
+        assert!(
+            asked >= delay + Duration::from_secs(5),
+            "a {delay:?} delay must wait well past it, got {asked:?}"
+        );
+        // The ordinary send still uses the plain, un-extended path.
+        cx.send(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(*probe.plain.lock().unwrap(), 2);
     }
 }

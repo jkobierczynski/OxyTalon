@@ -190,9 +190,31 @@ enum Pending {
 struct Cur {
     delayed: bool,
     rounds_done: usize,
+    /// Rounds that showed any trustworthy difference (strong or weak).
     rounds_positive: usize,
+    /// Rounds whose difference was a *strong*, attributable desync signal: the
+    /// attack request was accepted and the follow-up came back with a
+    /// different, answered response. Only an all-strong result confirms.
+    rounds_strong: usize,
     evidence: Vec<u64>,
     proof: Vec<u8>,
+}
+
+/// Why a differential round counted, if it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffSignal {
+    /// No trustworthy difference.
+    None,
+    /// A difference consistent with a desync but not, on its own, proof that a
+    /// smuggled request was processed: the follow-up merely hung, or the attack
+    /// request was itself rejected (a direct framing error). Against a single
+    /// origin these happen without any exploitable front-end/back-end desync,
+    /// so they stay a candidate and never confirm.
+    Weak,
+    /// The attack request was accepted and the follow-up came back with a
+    /// different, answered response — the smuggled bytes affected the next
+    /// request. This is the signal a real desync reproduces.
+    Strong,
 }
 
 pub struct Smuggle {
@@ -463,8 +485,13 @@ impl Smuggle {
             }
             Some(Pending::Diff) => {
                 self.cur.rounds_done += 1;
-                if self.is_differential(obs) {
-                    self.cur.rounds_positive += 1;
+                match self.diff_signal(obs) {
+                    DiffSignal::Strong => {
+                        self.cur.rounds_positive += 1;
+                        self.cur.rounds_strong += 1;
+                    }
+                    DiffSignal::Weak => self.cur.rounds_positive += 1,
+                    DiffSignal::None => {}
                 }
             }
             None => {}
@@ -515,26 +542,31 @@ impl Smuggle {
         self.cmp.compare(&a, &b).verdict != Verdict::Different
     }
 
-    /// The differential probe is positive when the follow-up shows a
-    /// *trustworthy* sign of a smuggled request: it hung, or its status code
-    /// changed (when the two clean responses already agree on status), or its
-    /// content differs on an endpoint whose two clean responses did not.
-    ///
-    /// A same-status content difference on an endpoint that already varies
-    /// its content clean-to-clean (`phpinfo.php` echoing `REMOTE_PORT`, a page
-    /// reflecting a timestamp or a per-request nonce) is ordinary variation,
-    /// not desync, and must not count — that was the source of confirmed-High
-    /// false positives on ordinary pages.
-    fn is_differential(&self, obs: &SmuggleObs) -> bool {
+    /// Classify a differential round. A follow-up that shows a *trustworthy*
+    /// sign of a smuggled request (a status change when the clean responses
+    /// agree on status, or a content difference on an endpoint whose two clean
+    /// responses did not) is a difference; it is **strong** — the signal a
+    /// real desync reproduces — only when the attack request was itself
+    /// accepted and the follow-up came back with an answered response. A hung
+    /// follow-up, or one that differs only because the attack request was
+    /// rejected outright, is a **weak** candidate: against a single origin
+    /// (`phpinfo.php` echoing `REMOTE_PORT`, a server that errors on or hangs
+    /// over the malformed request) these happen with no exploitable
+    /// front-end/back-end desync, so they must not confirm — that was the
+    /// source of the confirmed-High false positives on ordinary servers.
+    fn diff_signal(&self, obs: &SmuggleObs) -> DiffSignal {
         if obs.refused || obs.error.is_some() {
-            return false;
+            return DiffSignal::None;
         }
         let Some(victim) = obs.steps.last() else {
-            return false;
+            return DiffSignal::None;
         };
-        // A hang on the follow-up is a reliable desync signal.
+        // A hang on the follow-up is consistent with a desync, but also with
+        // the attack simply leaving the connection waiting for more of its own
+        // body. Without an answered, attributable response it is only a
+        // candidate, never a confirmation.
         if victim.timed_out {
-            return true;
+            return DiffSignal::Weak;
         }
         // No response at all for the follow-up (the connection closed before
         // answering it) is not a desync differential — only a hung or a
@@ -542,10 +574,10 @@ impl Smuggle {
         // "different from the baseline" would be a false positive on a server
         // that simply closes the connection.
         if victim.status.is_none() {
-            return false;
+            return DiffSignal::None;
         }
         let Some(base) = self.baseline.as_ref() else {
-            return false;
+            return DiffSignal::None;
         };
         let base_status = status_of(&base.head);
         // A status-code change is a reliable signal, but only when the two
@@ -556,34 +588,74 @@ impl Smuggle {
             .control
             .as_ref()
             .is_some_and(|c| status_of(&c.head) == base_status);
-        if clean_status_agree && victim.status != base_status {
-            return true;
+        let answered_different = if clean_status_agree && victim.status != base_status {
+            true
+        } else if !self.endpoint_stable() {
+            // A content difference counts only when the endpoint is stable
+            // clean-to-clean; otherwise the difference is ordinary variation.
+            false
+        } else {
+            let a = Response {
+                status: base_status,
+                head: &base.head,
+                body: &base.body,
+                time_ms: None,
+            };
+            let b = Response {
+                status: victim.status,
+                head: &victim.head,
+                body: &victim.body,
+                time_ms: None,
+            };
+            self.cmp.compare(&a, &b).verdict == Verdict::Different
+        };
+        if !answered_different {
+            return DiffSignal::None;
         }
-        // A content difference counts only when the endpoint is stable
-        // clean-to-clean; otherwise the difference is ordinary variation.
-        if !self.endpoint_stable() {
+        // The follow-up came back different. A genuine front-end/back-end
+        // desync accepts the attack (the front-end forwards a complete, valid
+        // request) and corrupts only the follow-up. If the attack request was
+        // itself rejected — a direct framing error, no response, or a hang —
+        // the malformed request never passed a front-end, so its body cannot
+        // have poisoned a later request: a single-origin artifact, not a
+        // confirmed desync.
+        if self.attack_accepted(obs) {
+            DiffSignal::Strong
+        } else {
+            DiffSignal::Weak
+        }
+    }
+
+    /// Whether the attack request (the first awaited response of a
+    /// differential probe) was accepted rather than rejected outright. A real
+    /// desync's front-end answers it normally; a direct framing rejection, a
+    /// hang or no response means the malformed request got no further than the
+    /// first hop.
+    fn attack_accepted(&self, obs: &SmuggleObs) -> bool {
+        // The attack is the first awaited response, the follow-up the last;
+        // both are read, so a differential probe has at least two steps.
+        if obs.steps.len() < 2 {
             return false;
         }
-        let a = Response {
-            status: base_status,
-            head: &base.head,
-            body: &base.body,
-            time_ms: None,
+        let attack = &obs.steps[0];
+        if attack.timed_out {
+            return false;
+        }
+        let Some(status) = attack.status else {
+            return false;
         };
-        let b = Response {
-            status: victim.status,
-            head: &victim.head,
-            body: &victim.body,
-            time_ms: None,
-        };
-        self.cmp.compare(&a, &b).verdict == Verdict::Different
+        // Framing / bad-request rejections: the attack did not pass a hop that
+        // would forward its body to a back-end.
+        !matches!(status, 400 | 411 | 413 | 414 | 421 | 431 | 501 | 505)
     }
 
     fn finish_technique(&mut self, technique: &Technique) {
+        let strong = self.cur.rounds_strong;
         let positive = self.cur.rounds_positive;
         let done = self.cur.rounds_done;
-        if positive == done && done > 0 {
-            // Every round reproduced the difference: confirmed.
+        if done > 0 && strong == done {
+            // Every round reproduced an attributable, attack-accepted desync:
+            // confirmed.
             let detail = format!(
                 "{} confirmed: {} in all {done} verification rounds",
                 technique.label(),
@@ -602,18 +674,31 @@ impl Smuggle {
                 verified_rounds: done,
             });
         } else if positive > 0 {
-            // The difference appeared but did not reproduce every time.
+            // A difference appeared, but not an attributable desync in every
+            // round: it did not reproduce every time, or the signal was only a
+            // hang or a rejected attack (a single-origin artifact). Possible,
+            // not confirmed — it needs manual review.
+            let detail = if positive == done {
+                format!(
+                    "{} possible: a differential response reproduced in all {done} rounds but \
+                     was not an attributable desync (the follow-up hung, or the attack request \
+                     was rejected rather than forwarded); confirm by hand before reporting",
+                    technique.label()
+                )
+            } else {
+                format!(
+                    "{} possible: a differential response appeared in {positive} of {done} \
+                     rounds but did not reproduce every time",
+                    technique.label()
+                )
+            };
             self.findings.push(Finding {
                 technique: technique.id(),
                 label: technique.label().into(),
                 severity: Severity::Medium,
                 confidence: Confidence::Medium,
                 signal: technique.signal().into(),
-                detail: format!(
-                    "{} possible: a differential response appeared in {positive} of {done} \
-                     rounds but did not reproduce every time",
-                    technique.label()
-                ),
+                detail,
                 cwe: technique.cwe(),
                 evidence_probes: self.cur.evidence.clone(),
                 proof_request: self.cur.proof.clone(),
