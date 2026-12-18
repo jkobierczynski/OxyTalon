@@ -471,6 +471,10 @@ impl Engine {
     /// anything: id 0, state `preview`.
     pub fn preview_retest(&self, actor: &Origin, spec: &RetestSpec) -> Result<JobRecord, Error> {
         let plan = self.plan_retest(spec)?;
+        // A misspelt profile shows here, not only when the job starts.
+        if let Some(sel) = &spec.session {
+            self.session_use(sel)?;
+        }
         Ok(JobRecord {
             id: 0,
             kind: KIND.into(),
