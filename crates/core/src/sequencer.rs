@@ -446,6 +446,7 @@ async fn run_capture(
             error: None,
             refused: false,
             extra: None,
+            outcome: None,
         };
         match sample.sent {
             Err(e) => {

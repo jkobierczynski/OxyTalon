@@ -681,6 +681,7 @@ async fn run(
                 "allow": (!d.answer.allow.is_empty()).then_some(&d.answer.allow),
                 "allow_undocumented": allow_undocumented,
             })),
+            outcome: None,
         });
         let raises = d.verdict == Verdict::Exists && c.method != "OPTIONS";
         if matches!(

@@ -240,6 +240,29 @@ async fn fuzz_and_race_from_the_cli() {
     // Both payloads change the echoed length; only 404 changes the status.
     assert_eq!(v["data"]["results"].as_array().unwrap().len(), 2, "{v}");
 
+    // Every request was answered: all tested, none left to continue.
+    let (_, v) = blocking({
+        let (pp, j) = (pp.clone(), job_s.clone());
+        move || oxy(&pp, &["fuzz", "results", &j, "--outcome", "tested"])
+    })
+    .await;
+    let rows = v["data"]["results"].as_array().unwrap();
+    assert!(rows.len() >= 2, "{v}");
+    assert!(rows.iter().all(|r| r["outcome"] == "tested"), "{v}");
+    let (_, v) = blocking({
+        let (pp, j) = (pp.clone(), job_s.clone());
+        move || oxy(&pp, &["fuzz", "results", &j, "--untested"])
+    })
+    .await;
+    assert_eq!(v["data"]["results"].as_array().unwrap().len(), 0, "{v}");
+    let (code, v) = blocking({
+        let (pp, j) = (pp.clone(), job_s.clone());
+        move || oxy(&pp, &["fuzz", "continue", &j])
+    })
+    .await;
+    assert_ne!(code, 0, "{v}");
+    assert!(v.to_string().contains("nothing to continue"), "{v}");
+
     // Clusters: the 404 is a kind of its own, compared with the baseline.
     let (code, v) = blocking({
         let (pp, j) = (pp.clone(), job_s.clone());

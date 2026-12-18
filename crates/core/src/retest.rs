@@ -785,6 +785,7 @@ async fn run_retest(
                 "flows": j.flows,
                 "status_set": status_change,
             })),
+            outcome: None,
         });
         if results.len() < SUMMARY_RESULTS {
             results.push(serde_json::json!({

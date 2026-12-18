@@ -426,6 +426,7 @@ async fn run_js_map_fetch(
                     "guessed": mt.guessed,
                     "scripts": mt.scripts,
                 })),
+                outcome: None,
             });
         };
 

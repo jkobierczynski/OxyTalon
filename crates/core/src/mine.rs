@@ -1125,6 +1125,7 @@ fn record_find(
             "reason": f.reason,
             "weak": weak,
         })),
+        outcome: None,
     });
     let scheme = base.target.scheme.as_str();
     if let Err(e) = engine.store().record_miner_input(&NewMinerInput {
@@ -1242,6 +1243,7 @@ fn record_cache_find(
             "signal": uf.signal,
             "reason": uf.reason,
         })),
+        outcome: None,
     });
     let fid = flow_id?;
     let issue = cache_issue(uf, fid);

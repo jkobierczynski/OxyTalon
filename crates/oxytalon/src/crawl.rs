@@ -471,6 +471,7 @@ pub(crate) async fn crawl(cmd: CrawlCmd, c: &mut Client, out: &Output) -> Result
         CrawlCmd::Results { id, limit, offset } => {
             let r = c
                 .list_job_results(pb::ListJobResultsRequest {
+                    outcomes: Vec::new(),
                     job_id: id,
                     filter: String::new(),
                     sort: String::new(),

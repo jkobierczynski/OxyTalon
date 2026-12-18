@@ -972,7 +972,7 @@ async fn an_agent_fuzzes_and_races_under_supervision() {
                 .iter()
                 .map(|t| t["name"].as_str().unwrap().to_string())
                 .collect();
-            for t in ["fuzz_start", "race_start", "jobs_list", "job_status", "job_results", "job_cancel", "jobs_delete"] {
+            for t in ["fuzz_start", "race_start", "jobs_list", "job_status", "job_results", "job_cancel", "jobs_delete", "fuzz_continue"] {
                 assert!(names.iter().any(|n| n == t), "{t} missing");
             }
             // A dry run sends nothing and needs no approval.
@@ -1045,6 +1045,13 @@ async fn an_agent_fuzzes_and_races_under_supervision() {
             assert_eq!(r["results"].as_array().unwrap().len(), 2);
             assert_eq!(r["next_offset"], 2);
             assert_eq!(r["results"][0]["payloads"][0], "x%20y");
+            assert_eq!(r["results"][0]["outcome"], "tested", "{r}");
+            // Every request was answered: nothing untested, nothing to
+            // continue (refused before any approval is held).
+            let r = m.ok("job_results", json!({ "id": job, "untested": true }));
+            assert_eq!(r["results"].as_array().unwrap().len(), 0, "{r}");
+            let e = m.err("fuzz_continue", json!({ "id": job }));
+            assert_eq!(e["code"], "invalid_argument", "{e}");
             // Clustering reads the results without approval.
             let c = m.ok("job_clusters", json!({ "job_id": job, "similarity": 0.5 }));
             assert_eq!(

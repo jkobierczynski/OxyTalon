@@ -1140,6 +1140,7 @@ pub fn job_result_to_pb(r: JobResultRow) -> pb::JobResult {
         error: r.error,
         refused: r.refused,
         extra_json: r.extra.map(|e| e.to_string()),
+        outcome: r.outcome.unwrap_or_default(),
     }
 }
 
@@ -1242,7 +1243,11 @@ pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
                 .collect::<Result<_, _>>()?,
             error_rate: l.stop_error_rate,
             max_time_ms: l.stop_time_ms,
+            throttled: l.stop_throttled,
         },
+        max_retries: l.max_retries.unwrap_or(defaults.max_retries),
+        endpoint_rate: l.endpoint_rate,
+        adaptive: l.adaptive.unwrap_or(defaults.adaptive),
     };
     let points = if r.auto_points {
         PointSpec::Auto(

@@ -643,6 +643,7 @@ impl Runner {
             error: None,
             refused: false,
             extra: Some(extra),
+            outcome: None,
         });
     }
 

@@ -446,6 +446,7 @@ pub(crate) async fn sequencer(
             loop {
                 let r = c
                     .list_job_results(pb::ListJobResultsRequest {
+                        outcomes: Vec::new(),
                         job_id: id,
                         filter: String::new(),
                         sort: String::new(),

@@ -36,6 +36,7 @@ pub mod ext_rules;
 pub mod ext_views;
 pub mod extensions;
 pub mod flow_search;
+pub mod fuzz_run;
 pub mod graphql_scan;
 pub mod grpc;
 pub mod grpc_reflect;
@@ -481,6 +482,9 @@ pub struct Engine {
     agents: Mutex<agent::AgentState>,
     /// Running jobs' control handles.
     jobs: Mutex<jobs::LiveJobs>,
+    /// Hosts a throttled fuzz job paused (`host:port` to until when), so
+    /// every fuzz job to that host waits too.
+    host_pauses: Mutex<fuzz_run::HostPauses>,
     /// The passive scanner's queue, checks and counters.
     passive: scan::Passive,
     /// The modules and what they register.
@@ -669,6 +673,7 @@ impl Engine {
             intercept: Mutex::new(hooks::Intercept::default()),
             agents: Mutex::new(agent::AgentState::new(agent_policy)),
             jobs: Mutex::new(jobs::LiveJobs::new()),
+            host_pauses: Mutex::new(fuzz_run::HostPauses::new()),
             passive: scan::Passive::new(disabled_checks),
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
             highlight: Mutex::new(Arc::new(highlight::LiveRules::default())),

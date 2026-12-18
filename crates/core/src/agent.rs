@@ -241,6 +241,12 @@ pub enum Action {
     /// Start a fuzz job. When held for approval, its source is resolved to
     /// the target and bytes the person sees.
     FuzzStart(Box<FuzzSpec>),
+    /// Continue a fuzz job that ended before it tested every request: send
+    /// the requests without a result and those that ended throttled or
+    /// unreachable. The cost is what is left.
+    FuzzContinue {
+        id: i64,
+    },
     /// Start a race. Resolved like `FuzzStart` when held.
     RaceStart(Box<RaceSpec>),
     /// Start a crawl. Resolved like other jobs when held: the person
@@ -419,6 +425,7 @@ impl Action {
         match self {
             Action::ReplaySend { .. }
             | Action::FuzzStart(_)
+            | Action::FuzzContinue { .. }
             | Action::RaceStart(_)
             | Action::ActiveScanStart(_)
             | Action::OAuthRedirectStart(_)
@@ -503,6 +510,7 @@ impl Action {
             Action::WsRuleMove { .. } => "ws_match_replace.move",
             Action::WsRuleDelete { .. } => "ws_match_replace.delete",
             Action::FuzzStart(_) => "fuzz.start",
+            Action::FuzzContinue { .. } => "fuzz.continue",
             Action::RaceStart(_) => "race.start",
             Action::ActiveScanStart(_) => "active.start",
             Action::OAuthRedirectStart(_) => "oauth_redirect.start",
@@ -1076,6 +1084,17 @@ impl Engine {
                     .map_or(0, |c| c.extra_requests(planned));
                 planned.saturating_add(extra)
             }
+            Action::FuzzContinue { id } => {
+                let plan = self.plan_continue_fuzz(actor, *id)?;
+                let extra = match &plan.spec.session {
+                    Some(s) => self
+                        .session_config(&s.profile)?
+                        .1
+                        .extra_requests(plan.remaining),
+                    None => 0,
+                };
+                plan.remaining.saturating_add(extra)
+            }
             Action::RaceStart(spec) => {
                 let (target, request) = self.resolve_job_source(&spec.source)?;
                 spec.source = JobSource::Resolved { target, request };
@@ -1543,6 +1562,30 @@ impl Engine {
                 ));
                 request = Some(prep.marked());
                 (prep.summary(spec), prep.config(spec))
+            }
+            Action::FuzzContinue { id } => {
+                let plan = self.plan_continue_fuzz(actor, *id)?;
+                target = Some(plan.job.target.clone());
+                request = Some(plan.job.request.clone());
+                (
+                    format!(
+                        "continue fuzz job {id} ({}): send the {} request(s) it has not tested, {} of them throttled or unreachable before; requests already tested are not sent again{}",
+                        plan.job.state,
+                        plan.remaining,
+                        plan.retried,
+                        plan.spec
+                            .session
+                            .as_ref()
+                            .map(|s| format!("; session profile {}", s.profile))
+                            .unwrap_or_default()
+                    ),
+                    serde_json::json!({
+                        "job_id": id,
+                        "remaining": plan.remaining,
+                        "retried": plan.retried,
+                        "total": plan.job.total,
+                    }),
+                )
             }
             Action::RaceStart(spec) => {
                 let prep = self.prepare_race(spec)?;
@@ -2690,6 +2733,13 @@ impl Engine {
             Action::FuzzStart(spec) => {
                 let engine = self.clone();
                 tokio::task::spawn_blocking(move || engine.start_fuzz(&a, *spec))
+                    .await
+                    .map_err(|e| Error::internal(e.to_string()))?
+                    .map(|j| Outcome::Job(Box::new(j)))
+            }
+            Action::FuzzContinue { id } => {
+                let engine = self.clone();
+                tokio::task::spawn_blocking(move || engine.continue_fuzz(&a, id))
                     .await
                     .map_err(|e| Error::internal(e.to_string()))?
                     .map(|j| Outcome::Job(Box::new(j)))

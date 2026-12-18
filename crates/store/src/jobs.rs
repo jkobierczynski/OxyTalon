@@ -59,6 +59,31 @@ CREATE UNIQUE INDEX job_results_seq ON job_results (job_id, seq);
 CREATE INDEX job_results_flow ON job_results (flow_id);
 "#;
 
+/// Migration 36: what became of each request (`job_results.outcome`:
+/// `tested`, `failed`, `throttled`, `unreachable`, `not_sent`, `refused`;
+/// NULL for job kinds that do not say) and what a fuzz job needs to be
+/// continued after it ended (`jobs.resume_json`). Results stored before are
+/// given an outcome from what they hold; an old 429 was a throttled answer,
+/// not a test.
+pub(crate) const OUTCOME_MIGRATION: &str = r#"
+ALTER TABLE job_results ADD COLUMN outcome TEXT;
+UPDATE job_results SET outcome = CASE
+    WHEN refused THEN 'refused'
+    WHEN status = 429 THEN 'throttled'
+    WHEN status IS NOT NULL THEN 'tested'
+    WHEN error IS NOT NULL AND flow_id IS NULL THEN 'not_sent'
+    WHEN error IS NOT NULL THEN 'failed'
+    ELSE 'tested'
+END
+WHERE job_id IN (SELECT id FROM jobs WHERE kind = 'fuzz');
+ALTER TABLE jobs ADD COLUMN resume_json TEXT;
+CREATE INDEX job_results_outcome ON job_results (job_id, outcome);
+"#;
+
+/// Outcomes that mean "never tested, try again": continuing a job sends
+/// these again.
+pub const RETRY_OUTCOMES: [&str; 2] = ["throttled", "unreachable"];
+
 /// Job states. `interrupted` is set on jobs that were queued, running or
 /// paused when the daemon stopped.
 pub const JOB_STATES: [&str; 7] = [
@@ -146,6 +171,10 @@ pub struct JobResult {
     pub refused: bool,
     /// Kind-specific data (race timing).
     pub extra: Option<serde_json::Value>,
+    /// What became of the request (fuzz jobs): `tested`, `failed` (sent,
+    /// no answer), `throttled`, `unreachable`, `not_sent` or `refused`.
+    /// `None` for job kinds that do not say.
+    pub outcome: Option<String>,
 }
 
 /// Columns results can be sorted on.
@@ -203,6 +232,8 @@ pub struct ResultQuery {
     pub anomalies_only: bool,
     /// Only results where a grep rule matched.
     pub matched_only: bool,
+    /// Only results with one of these outcomes (empty: any).
+    pub outcomes: Vec<String>,
 }
 
 /// A page of results.
@@ -248,7 +279,7 @@ fn job(r: &Row<'_>) -> rusqlite::Result<JobRecord> {
 }
 
 const RESULT_COLS: &str = "r.job_id, r.seq, r.flow_id, r.payloads_json, r.status, r.length, \
-    r.time_ms, r.words, r.lines, r.matches_json, r.anomalies, r.error, r.refused, r.extra_json";
+    r.time_ms, r.words, r.lines, r.matches_json, r.anomalies, r.error, r.refused, r.extra_json, r.outcome";
 
 fn result(r: &Row<'_>) -> rusqlite::Result<JobResult> {
     let list = |i: usize| -> rusqlite::Result<Vec<Option<String>>> {
@@ -277,6 +308,7 @@ fn result(r: &Row<'_>) -> rusqlite::Result<JobResult> {
         error: r.get(11)?,
         refused: r.get(12)?,
         extra: json_col(r, 13)?,
+        outcome: r.get(14)?,
     })
 }
 
@@ -381,8 +413,9 @@ impl Store {
             .execute(
                 "INSERT INTO job_results (job_id, seq, flow_id, payloads_json, status, length,
                     time_ms, words, lines, matched, matches_json, anomalies, error, refused,
-                    extra_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    extra_json, outcome)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                    ?16)",
                 params![
                     r.job_id,
                     r.seq as i64,
@@ -399,6 +432,7 @@ impl Store {
                     r.error,
                     r.refused,
                     r.extra.as_ref().map(|e| e.to_string()),
+                    r.outcome,
                 ],
             )
             .map_err(db_err)?;
@@ -406,6 +440,110 @@ impl Store {
             crate::logger::tag_job_flow(&self.conn, flow, r.job_id, r.seq, &r.payloads)?;
         }
         Ok(())
+    }
+
+    /// Keep what continuing this job needs (written once, at start).
+    pub fn set_job_resume(&self, id: i64, resume: &str) -> Result<(), Error> {
+        self.conn
+            .execute(
+                "UPDATE jobs SET resume_json = ?1 WHERE id = ?2",
+                params![resume, id],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// What continuing this job needs, if it was kept.
+    pub fn job_resume(&self, id: i64) -> Result<Option<String>, Error> {
+        self.conn
+            .query_row("SELECT resume_json FROM jobs WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| not_found(id))
+    }
+
+    /// How many of a job's results have each outcome (NULL as `""`).
+    pub fn job_outcome_counts(&self, id: i64) -> Result<Vec<(String, u64)>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT coalesce(outcome, ''), count(*) FROM job_results WHERE job_id = ?1
+                 GROUP BY 1 ORDER BY 1",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as u64)))
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// The request indexes of a job that are done: every result but the
+    /// [`RETRY_OUTCOMES`].
+    pub fn job_seqs_done(&self, id: i64) -> Result<Vec<u64>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT seq FROM job_results WHERE job_id = ?1
+                 AND coalesce(outcome, '') NOT IN ('throttled', 'unreachable') ORDER BY seq",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([id], |r| Ok(r.get::<_, i64>(0)?.max(0) as u64))
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// Reopen a finished job to send what it has not tested yet: drop its
+    /// [`RETRY_OUTCOMES`] results, count the rest again, set it `queued`,
+    /// and audit `audit_action` with `audit_args` (plus `job_id` and
+    /// `dropped`), in one transaction. Returns the job and the results
+    /// dropped.
+    pub fn continue_job(
+        &mut self,
+        actor: &Origin,
+        id: i64,
+        audit_action: &str,
+        audit_args: &serde_json::Value,
+    ) -> Result<(JobRecord, u64), Error> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let state: String = tx
+            .query_row("SELECT state FROM jobs WHERE id = ?1", [id], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| not_found(id))?;
+        if job_state_live(&state) {
+            return Err(Error::new(
+                ErrorCode::Conflict,
+                format!("job {id} is {state}; it can be continued once it has ended"),
+            ));
+        }
+        let dropped = tx
+            .execute(
+                "DELETE FROM job_results WHERE job_id = ?1
+                 AND outcome IN ('throttled', 'unreachable')",
+                [id],
+            )
+            .map_err(db_err)? as u64;
+        tx.execute(
+            "UPDATE jobs SET state = 'queued', finished_ms = NULL, message = NULL,
+                sent = (SELECT count(*) FROM job_results WHERE job_id = ?1 AND NOT refused),
+                refused = (SELECT count(*) FROM job_results WHERE job_id = ?1 AND refused),
+                errors = (SELECT count(*) FROM job_results WHERE job_id = ?1 AND NOT refused
+                    AND outcome IN ('failed', 'unreachable'))
+             WHERE id = ?1",
+            [id],
+        )
+        .map_err(db_err)?;
+        let mut args = audit_args.clone();
+        if let Some(m) = args.as_object_mut() {
+            m.insert("job_id".into(), id.into());
+            m.insert("dropped".into(), dropped.into());
+        }
+        append_audit_tx(&tx, actor, audit_action, &args, "ok")?;
+        tx.commit().map_err(db_err)?;
+        Ok((self.job(id)?, dropped))
     }
 
     /// Mark jobs left live by a previous daemon as `interrupted`, audited.
@@ -576,6 +714,14 @@ impl FlowReader {
         if q.matched_only {
             cond.push_str(" AND r.matched = 1");
         }
+        if !q.outcomes.is_empty() {
+            let list: Vec<String> = q
+                .outcomes
+                .iter()
+                .map(|o| param(SqlValue::Text(o.clone())))
+                .collect();
+            cond.push_str(&format!(" AND r.outcome IN ({})", list.join(", ")));
+        }
         if let Some(c) = &compiled {
             cond.push_str(&format!(
                 " AND r.flow_id IN (SELECT id FROM flows WHERE {})",
@@ -728,6 +874,7 @@ mod tests {
             error: None,
             refused: flow_id.is_none(),
             extra: None,
+            outcome: None,
         }
     }
 
