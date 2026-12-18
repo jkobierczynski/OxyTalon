@@ -207,6 +207,11 @@ async fn an_active_finding_is_retested_with_its_proof_and_marked_fixed_only_when
     assert_eq!(preview.total, 1);
     assert!(preview.config["planned_requests"].as_u64().unwrap() > 0);
 
+    // A profile that does not exist is refused by the preview already.
+    let mut bad = quick(vec![id]);
+    bad.session = Some(oxytalon_core::session::SessionSel::named("no-such-profile"));
+    assert!(e.preview_retest(&me(), &bad).is_err());
+
     // Still vulnerable: still present, status untouched.
     let done = retest(&e, quick(vec![id])).await;
     let s = done.summary.clone().unwrap();
