@@ -14,8 +14,8 @@ pub(crate) struct RetestArgs {
     /// More rounds per finding.
     #[arg(long)]
     thorough: bool,
-    /// Mark findings not reproduced `fixed`, and fixed ones still present
-    /// `open` (audited).
+    /// Mark findings not reproduced `fixed` (audited). Fixed findings still
+    /// present are always reopened.
     #[arg(long)]
     mark_fixed: bool,
     /// Also resend requests whose method is not GET, HEAD or OPTIONS.

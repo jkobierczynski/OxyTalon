@@ -255,11 +255,9 @@ async fn an_active_finding_is_retested_with_its_proof_and_marked_fixed_only_when
             .contains("not reproduced")
     );
 
-    // It came back: reopened.
+    // It came back: reopened, even without mark_fixed.
     lab.fixed.store(false, Ordering::SeqCst);
-    let mut s = quick(vec![id]);
-    s.mark_fixed = true;
-    let done = retest(&e, s).await;
+    let done = retest(&e, quick(vec![id])).await;
     assert_eq!(done.summary.clone().unwrap()["reopened"], 1);
     assert_eq!(e.finding(id).unwrap().finding.status, FindingStatus::Open);
     let audit = e.audit(50).unwrap();

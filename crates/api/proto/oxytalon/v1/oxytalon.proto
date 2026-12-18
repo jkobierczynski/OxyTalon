@@ -1848,7 +1848,8 @@ message StartRetestRequest {
   FindingFilter filter = 2;
   // standard (default) or thorough.
   string level = 3;
-  // Mark findings not reproduced fixed, and fixed ones still present open.
+  // Mark findings not reproduced fixed. Fixed findings still present are
+  // always reopened.
   bool mark_fixed = 4;
   // Also resend requests whose method is not GET, HEAD or OPTIONS.
   bool allow_unsafe = 5;
