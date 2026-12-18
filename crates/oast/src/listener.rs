@@ -477,7 +477,10 @@ async fn peek_record(
     };
     let mut raw = format!("{method} {uri} {version}\r\n");
     for (k, v) in &headers {
-        raw.push_str(k);
+        // Lower-case the header name to match how hyper records it (the http
+        // crate normalises header names), so a recorded request reads the same
+        // whichever path captured it.
+        raw.push_str(&k.to_ascii_lowercase());
         raw.push_str(": ");
         raw.push_str(v);
         raw.push_str("\r\n");
