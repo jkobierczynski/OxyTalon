@@ -10,10 +10,10 @@ Time-based rules run at Low strength (one 5 s delay, the fewest templates). Out-
 
 | | Cases | Found | Recall / false-positive rate |
 |---|---|---|---|
-| Vulnerable endpoints | 38 | 38 | recall 100% |
-| Lookalikes | 71 | 1 | false positives 1% |
+| Vulnerable endpoints | 39 | 39 | recall 100% |
+| Lookalikes | 74 | 1 | false positives 1% |
 
-Precision over these cases: 97% (38 true of 39 raised). Verification confirmed 16 of the 38 found and refuted 4 lookalike finding(s).
+Precision over these cases: 98% (39 true of 40 raised). Verification confirmed 17 of the 39 found and refuted 4 lookalike finding(s).
 
 ## Per rule
 
@@ -33,6 +33,10 @@ Precision over these cases: 97% (38 true of 39 raised). Verification confirmed 1
 | `active/path-traversal` | lookalike `waf` | a `../` gives a 403 block page | quiet |
 | `active/command-injection` | vulnerable | `cat /etc/passwd` right after a shell separator runs | found (confirmed high) |
 | `active/command-injection` | lookalike `echo` | says "unknown host <host>" with the value unescaped | quiet |
+| `active/backslash` | vulnerable | a lone trailing backslash in `q` breaks a quoted string (a 500); a doubled one is inert | found (confirmed medium) |
+| `active/backslash` | lookalike `echo` | echoes `q` unescaped, backslashes and all | quiet |
+| `active/backslash` | lookalike `random` | every page carries a fresh random token | quiet |
+| `active/backslash` | lookalike `catch-all` | always answers the same page | quiet |
 | `active/ssti` | vulnerable | `{{a*b}}` and `${a*b}` in `name` are evaluated | found (likely high) |
 | `active/ssti` | lookalike `echo` | echoes `name` unescaped | quiet |
 | `active/ssti` | lookalike `random` | every page carries fresh random numbers | quiet |

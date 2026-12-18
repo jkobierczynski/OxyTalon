@@ -160,6 +160,18 @@ const CASES: &[Case] = &[
         ..PLAIN
     },
     Case {
+        rule: "active/backslash",
+        case: "backslash",
+        target: "/find?q=widget",
+        vulnerable: "a lone trailing backslash in `q` breaks a quoted string (a 500); a doubled one is inert",
+        lookalikes: &[
+            ("echo", "echoes `q` unescaped, backslashes and all"),
+            ("random", "every page carries a fresh random token"),
+            ("catch-all", "always answers the same page"),
+        ],
+        ..PLAIN
+    },
+    Case {
         rule: "active/ssti",
         case: "ssti",
         target: "/greet?name=world",
@@ -807,6 +819,28 @@ fn app(target: &str, head: &[String], body: &[u8]) -> Answer {
                 "vuln" if runs => answer(200, "text/plain", format!("PING example.com\n{PASSWD}")),
                 "vuln" => answer(200, "text/plain", "PING example.com: 64 bytes\n"),
                 "echo" => html(format!("<p>unknown host {host}</p>")),
+                _ => not_found(),
+            }
+        }
+        "backslash" if rest == "/find" => {
+            let q = param(target, "q");
+            // A quoted-string parser: an odd number of trailing backslashes
+            // leaves the string unterminated and breaks the query; an even
+            // number is an inert literal.
+            let odd = q.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
+            match variant {
+                "vuln" if odd => answer(
+                    500,
+                    "text/html",
+                    "<html><body>Internal Server Error</body></html>",
+                ),
+                "vuln" => html("<p>Results: apple, pear, plum</p>"),
+                "echo" => html(format!("<p>You searched for {q}. 12 results.</p>")),
+                "random" => html(format!(
+                    "<p>Results: apple, pear, plum</p><p>sid {}</p>",
+                    random()
+                )),
+                "catch-all" => html("<p>Welcome to the shop</p>"),
                 _ => not_found(),
             }
         }

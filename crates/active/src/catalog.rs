@@ -28,6 +28,10 @@ const DOCS: &[(&str, &str)] = &[
         "Feedback-based: appends shell metacharacters (`;`, `&`, `|`, `&&`, `||`, backticks, newline, quote breakouts) with a harmless read-only command for Unix (`cat /etc/passwd`, and `id` for targets that filter the passwd read), Windows (`type %SYSTEMROOT%\\\\win.ini`) and PowerShell (`get-help`). Raised when the command's output appears and the same payload with the command commented out does not show it (so a page that echoes the input is not reported).",
     ),
     (
+        "active/backslash",
+        "Backslash-powered differential scanning (payload-free): sends a pair of inputs that differ only in whether a trailing backslash breaks the surrounding quoted-string syntax (a lone backslash breaks it, a doubled one is inert) and watches whether the server's answer changes. First checks the endpoint is stable; then, with a fresh marker each round, raises a finding only when the syntax-breaking input consistently changes the response while the inert one does not, so a parser is treating the value as code even before any known payload or error message. Confirmed with a boolean proof the verification engine re-runs. Finds injection whose exact class (SQL, a template engine, an expression language, a shell) still has to be pinned down.",
+    ),
+    (
         "active/command-injection-timing",
         "Time-based (blind): when no command output reaches the response, appends a pause command (`sleep n` on Unix, `timeout /T n` or `ping -n` on Windows, `start-sleep -s n` in PowerShell) wrapped in shell metacharacters, and confirms the value controls the response time by sending a slow and a zero-delay payload and comparing over repeated rounds. Intrusive (sleeps on the server).",
     ),
