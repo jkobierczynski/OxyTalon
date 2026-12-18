@@ -227,3 +227,113 @@ async fn one_route_on_two_ports_is_one_operation_and_a_port_filter_narrows() {
         .unwrap_err();
     assert!(err.message.contains("HOST:PORT"), "{}", err.message);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn not_found_answers_and_discovery_guesses_are_no_operations() {
+    use oxytalon_store::{FlowSource, JobResult};
+    let dir = tempfile::tempdir().unwrap();
+    // The tools' flows are stored as the jobs store them, before the
+    // engine opens the project.
+    {
+        let mut s = Store::create(dir.path()).unwrap();
+        let mut tagged = |mut f: NewFlow, component: &str| {
+            f.origin = me();
+            let id = s.insert_flow(&f).unwrap().0;
+            s.tag_flow(id, &FlowSource::new(component)).unwrap();
+            id
+        };
+        // Content discovery: a random name answered by a catch-all page,
+        // a missed guess, and a hit it recorded.
+        let catch_all = tagged(
+            flow("GET", "/twiki/bin/attach/Main/e5amvsoz0q8i"),
+            "discover",
+        );
+        let missed = tagged(with_status(flow("GET", "/backup.zip"), 404), "discover");
+        let hit = tagged(flow("GET", "/admin/export"), "discover");
+        // The verifier's random sibling and an active-scan probe.
+        tagged(flow("GET", "/api/oxv1a2b3c"), "verify");
+        tagged(flow("GET", "/api/users/%27"), "active");
+        let job = s
+            .create_job(
+                &me(),
+                "discover",
+                "https://app.acme.test/",
+                b"",
+                &serde_json::json!({}),
+                3,
+                "discover.start",
+                &serde_json::json!({}),
+            )
+            .unwrap();
+        s.insert_job_result(&JobResult {
+            job_id: job.id,
+            seq: 1,
+            flow_id: Some(hit),
+            payloads: vec![Some("admin/export".into())],
+            status: Some(200),
+            length: Some(2),
+            time_ms: Some(2),
+            words: None,
+            lines: None,
+            matches: Vec::new(),
+            anomalies: Vec::new(),
+            error: None,
+            refused: false,
+            extra: None,
+        })
+        .unwrap();
+        assert!(catch_all != missed);
+    }
+    let e = Engine::open(
+        dir.path(),
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let scope: Scope = serde_json::from_str(r#"{"allow":[{"host":"*.acme.test"}]}"#).unwrap();
+    e.new_engagement(&me(), "acme", scope).unwrap();
+
+    // Browser traffic: a real page, one answered "not found", one gone,
+    // one with a refused method, and one never answered.
+    record(&e, flow("GET", "/api/users/42")).await;
+    record(&e, with_status(flow("GET", "/robots.txt"), 404)).await;
+    record(&e, with_status(flow("GET", "/old"), 410)).await;
+    record(&e, with_status(flow("DELETE", "/api/users/42"), 405)).await;
+    record(&e, with_status(flow("POST", "/login"), 302)).await;
+
+    let out = e.infer_api(&me(), &InferApiSpec::default()).expect("infer");
+    let req: oxytalon_core::apis::GetApiReq =
+        serde_json::from_value(serde_json::json!({ "id": out["id"], "model": true })).unwrap();
+    let model = e.api_json(&req).unwrap();
+    let mut keys: Vec<String> = model["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["key"].as_str().unwrap().to_string())
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        ["GET /admin/export", "GET /api/users/{id}", "POST /login"],
+        "{out}"
+    );
+    assert_eq!(out["left_out"]["not_found"], 3, "{out}");
+    assert_eq!(out["left_out"]["discovery_misses"], 2, "{out}");
+    assert_eq!(out["left_out"]["tool_probes"], 2, "{out}");
+}
+
+fn with_status(mut f: NewFlow, status: u16) -> NewFlow {
+    let reason = match status {
+        302 => "Found",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        410 => "Gone",
+        _ => "Status",
+    };
+    f.status = Some(status);
+    if let Some(r) = f.response.as_mut() {
+        r.head = format!("HTTP/1.1 {status} {reason}\r\nContent-Length: 2\r\n\r\n").into_bytes();
+    }
+    f
+}

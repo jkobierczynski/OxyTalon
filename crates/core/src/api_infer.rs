@@ -3,12 +3,14 @@
 //! method and inferred route (`/users/42` and `/users/9` →
 //! `GET /users/{id}`), stores the result as an `inferred` model, and
 //! matches the flows against it so the coverage view and the authorization
-//! matrix have operations to work with. Sends nothing.
+//! matrix have operations to work with. Requests answered "not found"
+//! (404, 405, 410, 501) or not at all, the tools' own probes and content
+//! discovery's guesses that found nothing are left out. Sends nothing.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use oxytalon_apimodel::infer::{ObservedRequest, infer_api};
+use oxytalon_apimodel::infer::{ObservedRequest, infer_api, is_evidence};
 use oxytalon_model::{Error, Origin};
 
 use crate::Engine;
@@ -26,6 +28,12 @@ pub struct InferApiSpec {
     pub hosts: Vec<String>,
     /// Walk at most this many recent flows (0 = a default of 20,000).
     pub limit: u32,
+}
+
+/// Components whose requests are never evidence of an operation: the
+/// tools' own probes, and the verifier's controls (random sibling names).
+fn is_probe(component: &str) -> bool {
+    TOOL_SOURCES.contains(&component) || component == "verify"
 }
 
 /// The query parameter names of a request target, in order, without values.
@@ -96,14 +104,23 @@ impl Engine {
             .collect::<Result<_, _>>()?;
 
         let ids = self.reader().flow_ids_for_servers(&servers, limit)?;
+        // Content discovery guesses names: only the ones it found count.
+        let discovered = self.reader().job_result_flow_ids("discover")?;
         let mut reqs: Vec<ObservedRequest> = Vec::new();
+        let (mut probes, mut guesses, mut not_found) = (0u64, 0u64, 0u64);
         for &fid in &ids {
             // Leave out the tools' own probes: the model describes the app,
             // not what a scan sent at it.
-            if let Ok(Some(c)) = self.reader().flow_component(fid)
-                && TOOL_SOURCES.contains(&c.as_str())
-            {
-                continue;
+            match self.reader().flow_component(fid) {
+                Ok(Some(c)) if is_probe(&c) => {
+                    probes += 1;
+                    continue;
+                }
+                Ok(Some(c)) if c == "discover" && !discovered.contains(&fid) => {
+                    guesses += 1;
+                    continue;
+                }
+                _ => {}
             }
             let Ok(flow) = self.reader().flow(fid) else {
                 continue;
@@ -120,6 +137,12 @@ impl Engine {
             if !in_scope {
                 continue;
             }
+            // A request answered "not found" (or not at all) shows no
+            // operation: scanners' and crawlers' misses stay out.
+            if !is_evidence(flow.status) {
+                not_found += 1;
+                continue;
+            }
             reqs.push(ObservedRequest {
                 method: flow.method.clone(),
                 scheme: flow.scheme.as_str().to_string(),
@@ -128,12 +151,14 @@ impl Engine {
                 path: flow.path.clone(),
                 query: query_names(&flow.target),
                 flow_id: fid,
+                status: flow.status,
             });
         }
         if reqs.is_empty() {
             return Err(Error::invalid(
-                "no in-scope captured traffic to infer an API from \
-                 (crawl or proxy the app first)",
+                "no in-scope captured traffic answered by the app to infer an \
+                 API from (crawl or proxy the app first; requests answered \
+                 \"not found\" and the tools' probes do not count)",
             ));
         }
 
@@ -171,6 +196,11 @@ impl Engine {
                 "port": s.port,
             })).collect::<Vec<_>>(),
             "from_flows": reqs.len(),
+            "left_out": {
+                "tool_probes": probes,
+                "discovery_misses": guesses,
+                "not_found": not_found,
+            },
             "matched": matched["matched"],
         }))
     }

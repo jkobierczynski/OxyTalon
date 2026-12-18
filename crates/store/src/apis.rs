@@ -4,6 +4,8 @@
 //! An operation that the import turned into a request names that seed flow.
 //! Creating and deleting a model are audited (`api.create`, `api.delete`).
 
+use std::collections::HashSet;
+
 use oxytalon_model::{Error, ErrorCode, NewFlow, Origin};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -480,6 +482,23 @@ impl crate::FlowReader {
         let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(args.iter()), |r| r.get(0))
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// The flows jobs of `kind` recorded as results: for content
+    /// discovery (`discover`), its hits. A guess it judged absent has no
+    /// result.
+    pub fn job_result_flow_ids(&self, kind: &str) -> Result<HashSet<i64>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT r.flow_id FROM job_results r JOIN jobs j ON j.id = r.job_id
+                  WHERE j.kind = ?1 AND r.flow_id IS NOT NULL",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([kind], |r| r.get::<_, i64>(0))
             .map_err(db_err)?;
         rows.collect::<Result<_, _>>().map_err(db_err)
     }
