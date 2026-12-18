@@ -15,6 +15,7 @@
 //! connector, so scope is enforced after DNS and nothing leaves that path;
 //! tests use a fake probe and the rules never do I/O themselves.
 
+pub mod backslash;
 pub mod canary;
 #[cfg(test)]
 mod catalog;
