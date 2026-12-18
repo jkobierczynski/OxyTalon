@@ -52,6 +52,7 @@ async fn scan(cx: &Cx<'_>) {
         &ALERT,
         payloads,
         "A Log4j JNDI lookup pointing at an out-of-band host was injected into this insertion point.",
+        false,
     )
     .await;
 }

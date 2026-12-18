@@ -4,14 +4,16 @@
 
 Each benchmarked active rule is run alone against a lab endpoint that has the bug and against lookalikes that do not but tend to fool scanners. The lab is `crates/core/tests/scanner_quality.rs`; the test fails when the results differ from this page, so a change that loses a true positive or adds a false positive shows up here in review. Scans run with verification at its default (`standard`: findings of Medium and above are re-tested with fresh payloads against controls before they are recorded). A case counts as found when the rule raised a finding on that endpoint that verification did not refute; the tier and severity are given in brackets. Refuted findings are kept (listed greyed out), so they are shown too.
 
+Time-based rules run at Low strength (one 5 s delay, the fewest templates). Out-of-band rules run with a self-hosted OAST provider on loopback (HTTP and a DNS zone); a vulnerable lab endpoint makes the HTTP request or DNS lookup a vulnerable server would. Host-wide rules get a lab listener per endpoint.
+
 ## Summary
 
 | | Cases | Found | Recall / false-positive rate |
 |---|---|---|---|
-| Vulnerable endpoints | 15 | 15 | recall 100% |
-| Lookalikes | 33 | 1 | false positives 3% |
+| Vulnerable endpoints | 38 | 38 | recall 100% |
+| Lookalikes | 71 | 1 | false positives 1% |
 
-Precision over these cases: 94% (15 true of 16 raised). Verification confirmed 10 of the 15 found and refuted 4 lookalike finding(s).
+Precision over these cases: 97% (38 true of 39 raised). Verification confirmed 16 of the 38 found and refuted 4 lookalike finding(s).
 
 ## Per rule
 
@@ -65,9 +67,70 @@ Precision over these cases: 94% (15 true of 16 raised). Verification confirmed 1
 | `active/spring-actuator` | vulnerable | `actuator/health` answers | found (confirmed medium) |
 | `active/spring-actuator` | lookalike `catch-all-json` | every path answers the same JSON | quiet (raised, then refuted: refuted medium) |
 | `active/spring-actuator` | lookalike `echo-json` | every path answers JSON naming the path | quiet (raised, then refuted: refuted medium) |
+| `active/sqli-mysql-timing` | vulnerable | `sleep(N)` in `id` makes MySQL wait N seconds | found (tentative high) |
+| `active/sqli-mysql-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
+| `active/sqli-postgresql-timing` | vulnerable | `pg_sleep(N)` in `id` makes PostgreSQL wait N seconds | found (tentative high) |
+| `active/sqli-postgresql-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
+| `active/sqli-oracle-timing` | vulnerable | `DBMS_SESSION.SLEEP(N)` in `id` makes Oracle wait N seconds | found (tentative high) |
+| `active/sqli-oracle-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
+| `active/sqli-mssql-timing` | vulnerable | `WAITFOR DELAY 'h:m:s'` in `id` makes SQL Server wait | found (tentative high) |
+| `active/sqli-mssql-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
+| `active/sqli-hypersonic-timing` | vulnerable | `"java.lang.Thread.sleep"(ms)` in `id` makes HSQLDB wait | found (tentative high) |
+| `active/sqli-hypersonic-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
+| `active/sqli-sqlite-timing` | vulnerable | a recursive CTE of N rows in `id` takes N / 2,000,000 seconds | found (tentative high) |
+| `active/sqli-sqlite-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
+| `active/sqli-sqlite-timing` | lookalike `slow` | every answer takes 5.5 s, whatever the value | quiet |
+| `active/command-injection-timing` | vulnerable | `sleep N` right after a shell separator runs | found (tentative high) |
+| `active/command-injection-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
+| `active/ssrf` | vulnerable | fetches the URL in `url` (an HTTP callback) | found (confirmed high) |
+| `active/ssrf` | lookalike `echo` | says "could not fetch <url>" with the value unescaped | quiet |
+| `active/ssrf` | lookalike `allowlist` | fetches only `example.test` URLs | quiet |
+| `active/xxe` | vulnerable | resolves external entities and echoes the element (`file:///etc/passwd` comes back) | found (likely high) |
+| `active/xxe` | lookalike `echo` | echoes the XML it got, escaped, entities unresolved | quiet |
+| `active/xxe` | lookalike `no-dtd` | refuses any document with a DOCTYPE (400) | quiet |
+| `active/xxe` | vulnerable | resolves external entities, shows nothing (an HTTP callback) | found (confirmed high) |
+| `active/xxe` | lookalike `no-dtd` | refuses any document with a DOCTYPE (400) | quiet |
+| `active/stored-xss` | vulnerable | stores `comment` and lists every comment unescaped | found (confirmed high) |
+| `active/stored-xss` | lookalike `escaped` | stores `comment` and lists every comment HTML-escaped | quiet |
+| `active/stored-xss` | lookalike `reflected` | shows only this request's comment, unescaped; stores nothing | quiet |
+| `active/oob-xss` | vulnerable | stores `msg` for an admin page that renders it unescaped (its browser loads the script) | found (confirmed high) |
+| `active/oob-xss` | lookalike `escaped` | the admin page shows `msg` HTML-escaped | quiet |
+| `active/jwt` | vulnerable | reads the bearer token's claims without checking its signature | found (tentative high) |
+| `active/jwt` | lookalike `verified` | accepts only the token it issued | quiet |
+| `active/jwt` | lookalike `ignores-token` | answers the same with or without a token | quiet |
+| `active/graphql` | vulnerable | introspection, field suggestions, batching and GET queries all allowed | found (likely low, likely low, tentative low, tentative low) |
+| `active/graphql` | lookalike `hardened` | no introspection or suggestions, no batches, at most 5 aliases, JSON POST only | quiet |
+| `active/graphql` | lookalike `catch-all-json` | every request answers the same JSON with `data` | quiet |
+| `active/nosql-mongodb` | vulnerable | `user[$ne]=` and friends become MongoDB operators | found (likely high) |
+| `active/nosql-mongodb` | lookalike `echo` | lists the parameters it got, HTML-escaped | quiet |
+| `active/nosql-mongodb` | lookalike `strict` | ignores bracketed names (`user` is then missing) | quiet |
+| `active/nosql-mongodb` | lookalike `random` | every page carries a fresh random token | quiet |
+| `active/log4shell` | vulnerable | logs `q` with a vulnerable Log4j (the JNDI host is looked up in DNS) | found (confirmed high) |
+| `active/log4shell` | lookalike `echo` | echoes `q` HTML-escaped and looks nothing up | quiet |
+| `active/log4shell` | lookalike `waf` | a `${jndi:` gives a 403 block page | quiet |
+| `active/text4shell` | vulnerable | interpolates `name` with a vulnerable Commons Text (`${url:..}` fetched, `${dns:..}` looked up) | found (confirmed high) |
+| `active/text4shell` | lookalike `echo` | echoes `name` HTML-escaped | quiet |
+| `active/httpoxy` | vulnerable | takes the `Proxy` header as its outbound proxy (the proxy host is looked up) | found (likely high) |
+| `active/httpoxy` | lookalike `stripped` | drops the `Proxy` header | quiet |
+| `active/backup-files` | vulnerable | `page.php.bak` is served | found (tentative medium) |
+| `active/backup-files` | lookalike `catch-all` | every path answers the same 200 page | quiet |
+| `active/backup-files` | lookalike `catch-all-echo` | every path answers 200 naming the path | quiet |
+| `active/backup-files` | lookalike `redirect` | every other path redirects to the login page | quiet |
+| `active/source-code-disclosure-git` | vulnerable | `.git/index` and the page's loose object are served | found (tentative high) |
+| `active/source-code-disclosure-git` | lookalike `catch-all` | every path answers the same 200 page | quiet |
+| `active/source-code-disclosure-git` | lookalike `index-only` | `.git/index` is served, its objects are not | quiet |
+| `active/source-code-disclosure-svn` | vulnerable | `.svn/text-base/page.php.svn-base` is served | found (likely medium) |
+| `active/source-code-disclosure-svn` | lookalike `catch-all` | every path answers the same 200 page | quiet |
+| `active/source-code-disclosure-svn` | lookalike `forbidden` | `.svn` answers 403 | quiet |
+| `active/source-code-disclosure-cve-2012-1823` | vulnerable | `?-s` gives the page's highlighted PHP source | found (tentative high) |
+| `active/source-code-disclosure-cve-2012-1823` | lookalike `ignores-query` | `?-s` gives the ordinary page | quiet |
+| `active/source-code-disclosure-cve-2012-1823` | lookalike `docs` | every page shows highlighted PHP examples | quiet |
+| `active/cloud-metadata` | vulnerable | `Host: 169.254.169.254` is proxied to the AWS metadata service | found (likely high) |
+| `active/cloud-metadata` | lookalike `catch-all` | every host and path answers the same home page | quiet |
+| `active/cloud-metadata` | lookalike `echo-host` | says "no site for <host><path>" | quiet |
 
 ## Not in the benchmark yet
 
-Time-based rules (each confirmation waits seconds): `active/command-injection-timing`, `active/nosql-mongodb-timing`, `active/sqli-hypersonic-timing`, `active/sqli-mssql-timing`, `active/sqli-mysql-timing`, `active/sqli-oracle-timing`, `active/sqli-postgresql-timing`, `active/sqli-sqlite-timing`, `active/ssti-blind`.
+Time-based rules (each confirmation waits seconds): `active/nosql-mongodb-timing`, `active/ssti-blind`.
 
-Other rules: `active/backup-files`, `active/buffer-overflow`, `active/cloud-metadata`, `active/code-injection`, `active/cross-domain-policy`, `active/elmah`, `active/expression-language`, `active/file-upload`, `active/forbidden-bypass`, `active/format-string`, `active/get-for-post`, `active/graphql`, `active/hidden-files`, `active/hql-injection`, `active/httpoxy`, `active/insecure-http-methods`, `active/jwt`, `active/log4shell`, `active/nosql-mongodb`, `active/oob-xss`, `active/padding-oracle`, `active/parameter-pollution`, `active/parameter-tamper`, `active/rce-cve-2012-1823`, `active/relative-path-confusion`, `active/remote-file-include`, `active/server-side-include`, `active/shellshock`, `active/slacker-cookie`, `active/soap-action-spoofing`, `active/soap-xml-injection`, `active/source-code-disclosure-cve-2012-1823`, `active/source-code-disclosure-git`, `active/source-code-disclosure-svn`, `active/spring4shell`, `active/ssrf`, `active/stored-xss`, `active/text4shell`, `active/trace-axd`, `active/user-agent`, `active/web-cache-deception`, `active/web-inf`, `active/xslt-injection`, `active/xxe`.
+Other rules: `active/buffer-overflow`, `active/code-injection`, `active/cross-domain-policy`, `active/elmah`, `active/expression-language`, `active/file-upload`, `active/forbidden-bypass`, `active/format-string`, `active/get-for-post`, `active/hidden-files`, `active/hql-injection`, `active/insecure-http-methods`, `active/padding-oracle`, `active/parameter-pollution`, `active/parameter-tamper`, `active/rce-cve-2012-1823`, `active/relative-path-confusion`, `active/remote-file-include`, `active/server-side-include`, `active/shellshock`, `active/slacker-cookie`, `active/soap-action-spoofing`, `active/soap-xml-injection`, `active/spring4shell`, `active/trace-axd`, `active/user-agent`, `active/web-cache-deception`, `active/web-inf`, `active/xslt-injection`.

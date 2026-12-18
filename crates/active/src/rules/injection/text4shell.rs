@@ -50,6 +50,7 @@ async fn scan(cx: &Cx<'_>) {
         &ALERT,
         payloads,
         "An Apache Commons Text url/dns interpolator pointing at an out-of-band host was injected into this insertion point.",
+        false,
     )
     .await;
 }

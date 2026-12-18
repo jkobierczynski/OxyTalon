@@ -130,11 +130,14 @@ enum Step {
 
 async fn all_data(cx: &Cx<'_>, param: &str, value: &str) -> Step {
     let base = cx.base_response();
+    // The operator goes after the parameter's own name, not its label
+    // (`user[$ne]`, never `query:user[$ne]`).
+    let plain = &cx.point().name;
     for (suffix, injected) in ALL_DATA {
         if cx.stopped() {
             return Step::Done;
         }
-        let name = format!("{param}{suffix}");
+        let name = format!("{plain}{suffix}");
         let Some(request) = points::inject_named(cx.base_request(), cx.point(), &name, injected)
         else {
             return Step::Next;
@@ -145,7 +148,7 @@ async fn all_data(cx: &Cx<'_>, param: &str, value: &str) -> Step {
         if !changed(&resp, base) {
             continue;
         }
-        let proofs = [format!("{param}[$eq]"), format!("{param}[$in][]")]
+        let proofs = [format!("{plain}[$eq]"), format!("{plain}[$in][]")]
             .iter()
             .filter_map(|n| points::inject_named(cx.base_request(), cx.point(), n, value))
             .collect();
@@ -440,7 +443,9 @@ mod tests {
             let t = target(raw);
             let q = t.split_once('?').map(|(_, q)| q).unwrap_or("");
             // `$ne` logs in; everything else (incl. the $eq/$in counter-proof) is denied.
-            if q.contains("%5B%24ne%5D") || q.contains("[$ne]") {
+            // The operator follows the parameter's own name, as a PHP or
+            // Express back end reads it.
+            if q.starts_with("user%5B%24ne%5D=") || q.starts_with("user[$ne]=") {
                 Ok(resp(200, "<p>Welcome admin</p>"))
             } else {
                 Ok(resp(401, "<p>Denied</p>"))
