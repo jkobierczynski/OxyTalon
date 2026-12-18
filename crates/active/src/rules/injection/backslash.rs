@@ -12,7 +12,8 @@
 
 use oxytalon_model::{Confidence, Severity};
 
-use crate::backslash::{Backslash, Options, Role, Step};
+use crate::backslash::{self, Backslash, Options, Role, Step};
+use crate::policy::Strength;
 use crate::probe::{BoxFuture, Response};
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, Finding, seen};
 use oxytalon_verify::{Proof, ProofKind};
@@ -79,7 +80,8 @@ impl ActiveRule for BackslashPowered {
     }
 
     fn max_requests(&self) -> Option<u64> {
-        Some(Backslash::planned(Options::default()) as u64)
+        // The worst case: the full narrowing set (run from Medium up).
+        Some(Backslash::planned(options_for(Strength::Medium)) as u64)
     }
 
     fn scan<'a>(&'a self, cx: &'a Cx<'a>) -> BoxFuture<'a, ()> {
@@ -87,18 +89,17 @@ impl ActiveRule for BackslashPowered {
     }
 }
 
-/// A boolean proof that re-runs the differential: the inert input (the "true"
-/// side) must answer like the baseline and the syntax-breaking input (the
-/// "false" side) must differ, every round. `{a}`/`{b}` are fresh numbers the
-/// verifier fills in, so each round carries its own marker; they sit before
-/// the trailing backslashes, so only the backslash parity decides whether the
-/// input breaks the surrounding syntax. The engine fills in the point and the
-/// original value from the finding, and injects escaped as this rule does.
-fn boolean_proof(original: &str, payload: &str) -> Proof {
-    // A doubled (even) trailing backslash is an inert literal; a lone (odd)
-    // one breaks a quoted string.
-    let true_template = format!("{original}{{a}}{{b}}\\\\");
-    let false_template = format!("{original}{{a}}{{b}}\\");
+/// A boolean proof that re-runs the differential of the family that fired: the
+/// inert input (the "true" side, the control suffix) must answer like the
+/// baseline and the syntax-breaking input (the "false" side, the break suffix)
+/// must differ. `{a}`/`{b}` are fresh numbers the verifier fills in, so each
+/// round carries its own marker; they sit before the suffix, so only the
+/// suffix decides whether the input breaks the surrounding syntax. The engine
+/// fills in the point and the original value from the finding, and injects
+/// escaped as this rule does.
+fn boolean_proof(original: &str, payload: &str, break_suffix: &str, control_suffix: &str) -> Proof {
+    let true_template = format!("{original}{{a}}{{b}}{control_suffix}");
+    let false_template = format!("{original}{{a}}{{b}}{break_suffix}");
     let mut p = Proof::new(ProofKind::Boolean {
         true_template,
         false_template,
@@ -107,9 +108,24 @@ fn boolean_proof(original: &str, payload: &str) -> Proof {
     p
 }
 
+/// The family set for a strength: Low runs the core backslash pair only; from
+/// Medium up the context-narrowing families (single/double quote, markup) are
+/// added, so the finding can pin the class and rise to High confidence.
+fn options_for(strength: Strength) -> Options {
+    let families = if strength >= Strength::Medium {
+        backslash::NARROWING
+    } else {
+        backslash::CORE
+    };
+    Options {
+        families,
+        ..Options::default()
+    }
+}
+
 async fn run(cx: &Cx<'_>) {
     let original = cx.point().value.clone();
-    let mut bp = Backslash::new(&original, Options::default());
+    let mut bp = Backslash::new(&original, options_for(cx.strength()));
     // Keep each probe's response so the finding can cite the real exchanges.
     let mut responses: Vec<(Role, Response)> = Vec::new();
 
@@ -148,14 +164,27 @@ async fn run(cx: &Cx<'_>) {
     };
 
     let payload = report.break_value.clone().unwrap_or_default();
+    // A narrowing family pinned the context: name it and trust it more.
+    let confidence = if report.confident {
+        Confidence::High
+    } else {
+        Confidence::Low
+    };
     let mut finding: Finding = ALERT
         .raise(Some(cx.point().label()), report.note.clone())
         .payload(payload.clone())
-        .confidence(Confidence::Low);
+        .confidence(confidence);
+    if !report.families.is_empty() {
+        finding = finding.other_info(format!("families: {}", report.families.join(", ")));
+    }
 
-    let proof = boolean_proof(&original, &payload);
-    if proof.check().is_ok() {
-        finding = finding.proof(proof);
+    if let (Some(break_suffix), Some(control_suffix)) =
+        (report.proof_break_suffix, report.proof_control_suffix)
+    {
+        let proof = boolean_proof(&original, &payload, break_suffix, control_suffix);
+        if proof.check().is_ok() {
+            finding = finding.proof(proof);
+        }
     }
 
     // Cite the control exchange too, so both halves of the pair are kept.
@@ -266,6 +295,36 @@ mod tests {
             Some(ProofKind::Boolean { .. })
         ));
         // The proof must validate.
+        assert!(f.proof.as_ref().unwrap().check().is_ok());
+    }
+
+    /// A single-quoted-string parser: a lone trailing backslash or a lone
+    /// single quote breaks it; doubled ones are inert. It never echoes.
+    fn single_quote(value: &str) -> Response {
+        let bs = value.bytes().rev().take_while(|&b| b == b'\\').count();
+        let sq = value.bytes().rev().take_while(|&b| b == b'\'').count();
+        if bs % 2 == 1 || sq % 2 == 1 {
+            let mut r = Response::new(500, vec![], b"SQL error: unterminated string".to_vec());
+            r.status_line = "HTTP/1.1 500 Internal Server Error".into();
+            r
+        } else {
+            ok("Results: apple, pear, plum")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_narrowing_family_pins_the_class_and_raises_confidence() {
+        // scan_with drives the rule at Medium strength, so the narrowing
+        // families run and the single-quote one fires.
+        let findings = scan_with(single_quote).await;
+        assert_eq!(findings.len(), 1);
+        let f = &findings[0];
+        assert_eq!(f.confidence, Confidence::High, "the class was pinned");
+        let info = f.other_info.as_deref().unwrap_or("");
+        assert!(info.contains("backslash"), "{info}");
+        assert!(info.contains("single-quote"), "{info}");
+        // The payload backing the boolean proof is still the backslash pair.
+        assert!(f.payload.ends_with('\\'));
         assert!(f.proof.as_ref().unwrap().check().is_ok());
     }
 

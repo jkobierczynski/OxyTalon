@@ -163,11 +163,22 @@ const CASES: &[Case] = &[
         rule: "active/backslash",
         case: "backslash",
         target: "/find?q=widget",
-        vulnerable: "a lone trailing backslash in `q` breaks a quoted string (a 500); a doubled one is inert",
+        vulnerable: "a lone backslash or single quote in `q` breaks a single-quoted query (a 500); doubled ones are inert — narrows to a quoted string",
         lookalikes: &[
             ("echo", "echoes `q` unescaped, backslashes and all"),
             ("random", "every page carries a fresh random token"),
             ("catch-all", "always answers the same page"),
+        ],
+        ..PLAIN
+    },
+    Case {
+        rule: "active/backslash",
+        case: "bsmarkup",
+        target: "/doc?q=widget",
+        vulnerable: "a bare `<` in `q` makes the markup malformed (a 400); its entity `&lt;` is fine — narrows to a markup context (the backslash never breaks it)",
+        lookalikes: &[
+            ("escaped", "reflects `q` HTML-escaped"),
+            ("plain", "echoes `q` as text/plain"),
         ],
         ..PLAIN
     },
@@ -824,15 +835,19 @@ fn app(target: &str, head: &[String], body: &[u8]) -> Answer {
         }
         "backslash" if rest == "/find" => {
             let q = param(target, "q");
-            // A quoted-string parser: an odd number of trailing backslashes
-            // leaves the string unterminated and breaks the query; an even
-            // number is an inert literal.
-            let odd = q.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
+            // A single-quoted-string parser: an odd number of trailing
+            // backslashes or single quotes leaves the string unterminated and
+            // breaks the query; doubled (escaped) ones are inert. Both the
+            // backslash family and the single-quote family fire, narrowing the
+            // class to a quoted string.
+            let bs = q.bytes().rev().take_while(|&b| b == b'\\').count();
+            let sq = q.bytes().rev().take_while(|&b| b == b'\'').count();
+            let breaks = bs % 2 == 1 || sq % 2 == 1;
             match variant {
-                "vuln" if odd => answer(
+                "vuln" if breaks => answer(
                     500,
                     "text/html",
-                    "<html><body>Internal Server Error</body></html>",
+                    "<html><body>SQL error: unterminated quoted string</body></html>",
                 ),
                 "vuln" => html("<p>Results: apple, pear, plum</p>"),
                 "echo" => html(format!("<p>You searched for {q}. 12 results.</p>")),
@@ -841,6 +856,23 @@ fn app(target: &str, head: &[String], body: &[u8]) -> Answer {
                     random()
                 )),
                 "catch-all" => html("<p>Welcome to the shop</p>"),
+                _ => not_found(),
+            }
+        }
+        "bsmarkup" if rest == "/doc" => {
+            let q = param(target, "q");
+            // A markup parser: a bare angle bracket makes the document
+            // malformed; the entity form is inert. A backslash or quote is just
+            // a literal here, so only the markup family fires.
+            match variant {
+                "vuln" if q.contains('<') => answer(
+                    400,
+                    "text/html",
+                    "<html><body>Bad Request: malformed markup</body></html>",
+                ),
+                "vuln" => html("<p>Document stored.</p>"),
+                "escaped" => html(format!("<p>Document: {}</p>", escape(&q))),
+                "plain" => answer(200, "text/plain", format!("Document: {q}\n")),
                 _ => not_found(),
             }
         }
