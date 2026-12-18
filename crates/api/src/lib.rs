@@ -2486,6 +2486,18 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn continue_fuzz(
+        &self,
+        req: Request<pb::ContinueFuzzRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let id = req.into_inner().id;
+        match self.perform(&actor, Action::FuzzContinue { id }).await? {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn delete_jobs(
         &self,
         req: Request<pb::DeleteJobsRequest>,
@@ -3312,6 +3324,7 @@ impl OxyTalon for Service {
             limit: r.limit as usize,
             anomalies_only: r.anomalies_only,
             matched_only: r.matched_only,
+            outcomes: oxytalon_core::jobs::parse_outcomes(&r.outcomes).map_err(to_status)?,
         };
         let page = blocking(&self.engine, move |e| e.job_results(r.job_id, q)).await?;
         Ok(Response::new(pb::ListJobResultsReply {

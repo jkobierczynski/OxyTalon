@@ -14,6 +14,9 @@
 //!   access over the request index, so the total is known up front and any
 //!   request can be rebuilt from its index.
 //! - [`rate`]: a token-bucket rate limiter.
+//! - [`throttle`]: throttled answers versus results, `Retry-After`,
+//!   backoff with jitter, adaptive concurrency and rate, per-endpoint pauses,
+//!   and what became of each request ([`Outcome`]).
 //! - [`grep`]: literal or regex matches and extracts on responses, and the
 //!   word and line counts shown per result.
 
@@ -22,9 +25,11 @@ pub mod grep;
 pub mod payload;
 pub mod rate;
 pub mod template;
+pub mod throttle;
 
 pub use attack::{Attack, Plan};
 pub use grep::{Grep, GrepKind, count_lines, count_words};
 pub use payload::{PayloadSet, Processor, Source};
 pub use rate::RateLimiter;
 pub use template::{AutoKind, Markers, Point, Template};
+pub use throttle::{Adaptive, Outcome, Pacer, Throttle};

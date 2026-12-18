@@ -213,6 +213,7 @@ pub(crate) async fn playbook(cmd: PlaybookCmd, c: &mut Client, out: &Output) -> 
         PlaybookCmd::Results { id, limit, offset } => {
             let r = c
                 .list_job_results(pb::ListJobResultsRequest {
+                    outcomes: Vec::new(),
                     job_id: id,
                     filter: String::new(),
                     sort: String::new(),

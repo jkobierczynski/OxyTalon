@@ -437,6 +437,7 @@ async fn run_oauth_redirect(
                 "probe": label,
                 "location": obs.location,
             })),
+            outcome: None,
         });
 
         {

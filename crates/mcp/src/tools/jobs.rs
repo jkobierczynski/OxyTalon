@@ -81,6 +81,10 @@ pub(super) fn tools() -> Vec<Tool> {
                             "stop_on_status": { "type": "array", "items": { "type": "integer" }, "description": "End the job when a response has one of these statuses (429, 503...)." },
                             "stop_error_rate": { "type": "number", "minimum": 0, "maximum": 1, "description": "End the job when this share of requests fail (after 20)." },
                             "stop_time_ms": { "type": "integer", "minimum": 1, "description": "End the job when a response takes this long." },
+                            "max_retries": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Times a throttled (429, a 503 or WAF block page asking to slow down) or unreachable request is sent again after waiting (Retry-After, else exponential backoff with jitter); default 4. A throttled answer is never a result: it is recorded with outcome throttled, not tested." },
+                            "endpoint_rate": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second per endpoint (method and route), besides rate_per_s for the whole host." },
+                            "adaptive": { "type": "boolean", "description": "Default true: halve concurrency and rate when throttled, grow them back slowly while answers are good." },
+                            "stop_throttled": { "type": "integer", "minimum": 1, "description": "End the job after this many throttled answers in a row (default 50); fuzz_continue sends what was not tested later." },
                             "ws": { "type": "object", "properties": { "settle_ms": { "type": "integer", "minimum": 1, "maximum": 30000, "description": "Quiet time to wait for the server's replies after the payload message (default 1000)." }, "message": { "type": "string", "description": "Send this message instead of the connection's last client message; mark the insertion points in it (utf8)." } }, "additionalProperties": false, "description": "Fuzz a WebSocket message instead of an HTTP request: from_flow is a captured WebSocket handshake flow, the insertion points are marked in its last client message (or ws.message), and every payload goes out on a new connection after the client's earlier messages. Results count the server's replies." },
                             "grep": { "type": "array", "items": { "type": "object", "properties": { "pattern": { "type": "string" }, "regex": { "type": "boolean" } }, "required": ["pattern"], "additionalProperties": false }, "description": "Look for text (case-insensitive) or a regex (first group extracted) in each response." },
                             "baseline": { "type": "boolean", "description": "Send the unmodified request first; results then flag status and length that differ from it." },
@@ -159,12 +163,27 @@ pub(super) fn tools() -> Vec<Tool> {
                     "filter": { "type": "string" },
                     "anomalies_only": { "type": "boolean" },
                     "matched_only": { "type": "boolean" },
+                    "outcomes": { "type": "array", "items": { "type": "string", "enum": ["tested", "failed", "throttled", "unreachable", "not_sent", "refused"] }, "description": "Only rows with these outcomes: tested (answered, a real result), failed (sent, no answer: may be the payload's effect), throttled and unreachable (never tested; fuzz_continue sends them again), not_sent, refused (out of scope)." },
+                    "untested": { "type": "boolean", "description": "Only requests that were never tested (throttled, unreachable, not_sent)." },
                     "offset": { "type": "integer", "minimum": 0 },
                     "limit": { "type": "integer", "minimum": 1, "maximum": MAX_RESULTS, "description": "Rows (default 20, max 100)." }
                 }),
                 &["id"],
             ),
         ),
+        Tool {
+            name: "fuzz_continue",
+            title: "Continue a fuzz job",
+            description: "Continue an ended fuzz job (stopped by throttling, cancelled, failed or interrupted by a daemon stop): send only the requests it never tested (no result yet, or throttled or unreachable); requests already tested are never sent again. Same job id, same limits. Under policy ask a person approves it; your budget must cover the remaining requests. Use job_status to see how many are untested first.",
+            input_schema: obj(
+                merge(json!({ "id": { "type": "integer" } }), wait.clone()),
+                &["id"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
         Tool {
             name: "job_cancel",
             title: "Cancel a job",
@@ -715,6 +734,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "job_status" => job_status(ctx, a).await,
         "job_results" => job_results(ctx, a).await,
         "job_cancel" => job_cancel(ctx, a).await,
+        "fuzz_continue" => fuzz_continue(ctx, a).await,
         "jobs_delete" => jobs_delete(ctx, a).await,
         "active_scan_start" => active_scan_start(ctx, a).await,
         "active_rules_list" => active_rules_list(ctx, a).await,
@@ -874,6 +894,7 @@ fn result_json(r: &pb::JobResult) -> Value {
         "flow_id": r.flow_id,
         "payloads": r.payloads.iter().map(text).collect::<Vec<_>>(),
         "status": r.status,
+        "outcome": r.outcome,
         "length": r.length,
         "time_ms": r.time_ms,
         "words": r.words,
@@ -1051,6 +1072,12 @@ async fn fuzz_start(ctx: &Ctx, a: &Args<'_>) -> R {
             stop_on_status,
             stop_error_rate: a.num("stop_error_rate")?,
             stop_time_ms: a.uint("stop_time_ms")?,
+            max_retries: a
+                .uint("max_retries")?
+                .map(|n| n.min(u64::from(u32::MAX)) as u32),
+            endpoint_rate: a.num("endpoint_rate")?,
+            adaptive: a.bool("adaptive")?,
+            stop_throttled: a.uint("stop_throttled")?,
         }),
         grep,
         update_content_length: a.flag("update_content_length")?,
@@ -1175,6 +1202,7 @@ async fn job_results(ctx: &Ctx, a: &Args<'_>) -> R {
             limit,
             anomalies_only: a.flag("anomalies_only")?,
             matched_only: a.flag("matched_only")?,
+            outcomes: job_outcomes(a)?,
         }))
         .await?
         .into_inner();
@@ -1190,6 +1218,33 @@ async fn job_results(ctx: &Ctx, a: &Args<'_>) -> R {
         .map_or(n == u64::from(limit), |t| offset + n < t);
     if more {
         v["next_offset"] = json!(offset + n);
+    }
+    Ok(v)
+}
+
+fn job_outcomes(a: &Args<'_>) -> Result<Vec<String>, ToolError> {
+    let mut v = a.strs("outcomes")?;
+    if a.flag("untested")? {
+        for o in ["throttled", "unreachable", "not_sent"] {
+            if !v.iter().any(|x| x == o) {
+                v.push(o.to_string());
+            }
+        }
+    }
+    Ok(v)
+}
+
+async fn fuzz_continue(ctx: &Ctx, a: &Args<'_>) -> R {
+    let id = a.req_int("id")?;
+    let r = ctx
+        .client()
+        .continue_fuzz(ctx.req(pb::ContinueFuzzRequest { id }))
+        .await;
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id}, read job_results id={id} (untested=true lists what is still untested)"
+        ));
     }
     Ok(v)
 }
@@ -1434,6 +1489,7 @@ async fn active_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
             stop_on_status: Vec::new(),
             stop_error_rate: None,
             stop_time_ms: None,
+            ..Default::default()
         }),
         per_host: a.uint("per_host")?.unwrap_or(0),
         max_duration_ms,

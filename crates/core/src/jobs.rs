@@ -118,7 +118,8 @@ impl Default for PointSpec {
 }
 
 /// Conditions that end a job early (state `done`, with the reason).
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct StopOn {
     /// Stop when a response has one of these status codes.
     pub statuses: Vec<u16>,
@@ -128,16 +129,34 @@ pub struct StopOn {
     pub error_rate: Option<f64>,
     /// Stop when a response takes at least this long.
     pub max_time_ms: Option<u64>,
+    /// Stop the job when this many requests in a row end throttled (every
+    /// retry throttled). Fuzz jobs only; `None` means
+    /// [`crate::fuzz_run::DEFAULT_STOP_THROTTLED`], 0 never. A job stopped
+    /// so can be continued later.
+    pub throttled: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct JobLimits {
+    /// Requests in flight at most.
     pub concurrency: u32,
+    /// Requests per second to the target host at most.
     pub rate_per_s: f64,
-    /// The hard cap on requests (baseline included).
+    /// The hard cap on requests (baseline included; retries not counted).
     pub max_requests: u64,
     pub timeout_ms: u64,
     pub stop: StopOn,
+    /// Fuzz jobs: times a throttled or unreachable request is sent again
+    /// (after `Retry-After` or exponential backoff with jitter).
+    pub max_retries: u32,
+    /// Fuzz jobs: requests per second to one endpoint (method and route) at
+    /// most, if limited.
+    pub endpoint_rate: Option<f64>,
+    /// Fuzz jobs: halve concurrency and rate on throttling and grow them
+    /// back while answers are good (never above `concurrency` and
+    /// `rate_per_s`).
+    pub adaptive: bool,
 }
 
 impl Default for JobLimits {
@@ -148,6 +167,9 @@ impl Default for JobLimits {
             max_requests: DEFAULT_MAX_REQUESTS,
             timeout_ms: DEFAULT_JOB_TIMEOUT_MS,
             stop: StopOn::default(),
+            max_retries: oxytalon_fuzz::throttle::DEFAULT_MAX_RETRIES,
+            endpoint_rate: None,
+            adaptive: true,
         }
     }
 }
@@ -179,6 +201,19 @@ impl JobLimits {
             && !(0.0..=1.0).contains(&r)
         {
             return Err(Error::invalid("the error rate must be between 0 and 1"));
+        }
+        if self.max_retries > oxytalon_fuzz::throttle::MAX_RETRIES {
+            return Err(Error::invalid(format!(
+                "max_retries must be 0 to {}",
+                oxytalon_fuzz::throttle::MAX_RETRIES
+            )));
+        }
+        if let Some(r) = self.endpoint_rate
+            && !(r > 0.0 && r <= MAX_RATE)
+        {
+            return Err(Error::invalid(format!(
+                "the endpoint rate must be above 0 and at most {MAX_RATE} requests per second"
+            )));
         }
         Ok(())
     }
@@ -798,6 +833,13 @@ impl Engine {
                 "settle_ms": w.settle.as_millis() as u64,
             })),
         });
+        let resume = crate::fuzz_run::ResumeDoc::of(self, &spec, &prep.target, &{
+            let (_, request) = match &spec.ws {
+                None => self.resolve_job_source(&spec.source)?,
+                Some(_) => (prep.target.clone(), Vec::new()),
+            };
+            request
+        })?;
         let job = self.store().create_job(
             actor,
             "fuzz",
@@ -808,14 +850,32 @@ impl Engine {
             "fuzz.start",
             &args,
         )?;
-        let (live, rx) = self.register_job(job.id, actor);
-        self.publish_job(&job.actor, job.id, "fuzz", &progress_of(&job));
-        let engine = self.clone();
-        let id = job.id;
-        tokio::spawn(async move {
-            run_fuzz(engine, id, Arc::new(prep), spec, session, live, rx).await;
-        });
+        match serde_json::to_string(&resume) {
+            Ok(r) => self.store().set_job_resume(job.id, &r)?,
+            Err(e) => tracing::warn!(job = job.id, error = %e, "fuzz job cannot be continued"),
+        }
+        self.spawn_fuzz(actor, job.id, prep, spec, session, None);
         Ok(job)
+    }
+
+    /// Run a created (or continued) fuzz job.
+    pub(crate) fn spawn_fuzz(
+        self: &Arc<Self>,
+        actor: &Origin,
+        id: i64,
+        prep: PreparedFuzz,
+        spec: FuzzSpec,
+        session: Option<Arc<SessionUse>>,
+        resumed: Option<crate::fuzz_run::Resumed>,
+    ) {
+        let (live, rx) = self.register_job(id, actor);
+        if let Ok(job) = self.store().job(id) {
+            self.publish_job(&job.actor, id, "fuzz", &progress_of(&job));
+        }
+        let engine = self.clone();
+        tokio::spawn(async move {
+            run_fuzz(engine, id, Arc::new(prep), spec, session, live, rx, resumed).await;
+        });
     }
 
     /// Start a race now, as `actor`.
@@ -1034,10 +1094,15 @@ impl Engine {
         }
         let live = self.live_jobs().get(&id).cloned();
         let Some(live) = live.filter(|_| oxytalon_store::job_state_live(&job.state)) else {
+            let hint = if job.kind == "fuzz" && op == JobOp::Resume {
+                "; to send what it has not tested, continue it (oxytalon fuzz continue)"
+            } else {
+                ""
+            };
             return Err(Error::new(
                 ErrorCode::Conflict,
                 format!(
-                    "job {id} is {}; only live jobs can be controlled",
+                    "job {id} is {}; only live jobs can be controlled{hint}",
                     job.state
                 ),
             ));
@@ -1125,6 +1190,22 @@ impl Engine {
     pub(crate) fn agents_stopped(&self) -> bool {
         self.agent_policy().policy.stopped
     }
+}
+
+/// Check result outcome names (`not-sent` is taken for `not_sent`).
+pub fn parse_outcomes(names: &[String]) -> Result<Vec<String>, Error> {
+    names
+        .iter()
+        .map(|n| {
+            oxytalon_fuzz::Outcome::parse(n.trim())
+                .map(|o| o.as_str().to_string())
+                .ok_or_else(|| {
+                    Error::invalid(format!(
+                        "unknown outcome {n:?}; use tested, failed, throttled, unreachable, not_sent or refused"
+                    ))
+                })
+        })
+        .collect()
 }
 
 pub(crate) fn parse_actor(s: &str) -> Origin {
@@ -1271,6 +1352,15 @@ pub(crate) async fn runnable(ctl: &mut watch::Receiver<Control>, t: &Tracker) ->
             Control::Cancel => return false,
         }
     }
+}
+
+/// Wait while the job is paused (the job loop reports the state). `false`
+/// when it was cancelled.
+pub(crate) async fn until_running(mut ctl: watch::Receiver<Control>) -> bool {
+    matches!(
+        ctl.wait_for(|c| *c != Control::Pause).await.map(|c| *c),
+        Ok(Control::Run)
+    )
 }
 
 pub(crate) async fn cancelled(mut ctl: watch::Receiver<Control>) {
@@ -1452,9 +1542,14 @@ pub(crate) async fn record(
     matchers: &[Matcher],
     baseline: Baseline,
 ) -> Result<JobResult, Error> {
+    // A throttled answer is not a test: no grep matches, no anomaly hints.
+    let throttled = result.outcome.as_deref() == Some("throttled");
     if let Some(e) = &sent.refusal {
         result.refused = true;
         result.error = Some(e.message.clone());
+        if result.outcome.is_some() {
+            result.outcome = Some("refused".into());
+        }
     } else {
         let m = metrics(&sent.flow, matchers, &engine.decode_limits());
         result.status = m.status;
@@ -1462,9 +1557,15 @@ pub(crate) async fn record(
         result.time_ms = m.time_ms;
         result.words = m.words;
         result.lines = m.lines;
-        result.matches = m.matches;
-        result.error = sent.flow.error.clone();
-        if let Some((status, length)) = baseline {
+        if throttled {
+            result.matches = matchers.iter().map(|_| None).collect();
+        } else {
+            result.matches = m.matches;
+        }
+        if result.error.is_none() {
+            result.error = sent.flow.error.clone();
+        }
+        if let Some((status, length)) = baseline.filter(|_| !throttled) {
             if result.status != status {
                 result.anomalies.push("status".into());
             }
@@ -1536,12 +1637,17 @@ pub(crate) fn empty_result(job_id: i64, seq: u64, payloads: Vec<Option<String>>)
         error: None,
         refused: false,
         extra: None,
+        outcome: None,
     }
 }
 
-/// Count a result and check the stop conditions.
+/// Count a result and check the stop conditions. With an outcome, only
+/// `failed` and `unreachable` count as errors (a throttled answer is not).
 pub(crate) fn account(t: &Tracker, r: &JobResult, stop: &StopOn) {
-    let errored = !r.refused && r.error.is_some();
+    let errored = match r.outcome.as_deref() {
+        Some(o) => matches!(o, "failed" | "unreachable"),
+        None => !r.refused && r.error.is_some(),
+    };
     let (sent, errors) = {
         let mut p = t.lock();
         if r.refused {
@@ -1578,6 +1684,7 @@ pub(crate) fn account(t: &Tracker, r: &JobResult, stop: &StopOn) {
     t.flush(false);
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_fuzz(
     engine: Arc<Engine>,
     id: i64,
@@ -1586,21 +1693,62 @@ async fn run_fuzz(
     session: Option<Arc<SessionUse>>,
     live: Arc<LiveJob>,
     mut ctl: watch::Receiver<Control>,
+    resumed: Option<crate::fuzz_run::Resumed>,
 ) {
+    use crate::fuzz_run::{Judged, Reliability, endpoint_key, judge};
+    use oxytalon_fuzz::Outcome;
+
+    let mut progress = JobProgress {
+        state: "running".into(),
+        total: prep.planned,
+        started_ms: Some(now_ms()),
+        ..Default::default()
+    };
+    if let Some(r) = &resumed {
+        progress.sent = r.record.sent;
+        progress.refused = r.record.refused;
+        progress.errors = r.record.errors;
+        progress.started_ms = r.record.started_ms.or(progress.started_ms);
+    }
     let t = Arc::new(Tracker {
         engine: engine.clone(),
         id,
         kind: "fuzz",
         actor: live.actor.to_string(),
-        p: Mutex::new(JobProgress {
-            state: "running".into(),
-            total: prep.planned,
-            started_ms: Some(now_ms()),
-            ..Default::default()
-        }),
+        p: Mutex::new(progress),
         last: Mutex::new(Instant::now()),
         stop: Mutex::new(None),
     });
+    let rel = Reliability::new(
+        engine.clone(),
+        format!(
+            "{}:{}",
+            prep.target.host.to_ascii_lowercase(),
+            prep.target.port
+        ),
+        &spec.limits,
+    );
+    let (done, start_baseline) = match resumed {
+        Some(r) => {
+            let mut st = rel.stats();
+            st.outcomes = r.outcomes;
+            st.continued = r.continued;
+            drop(st);
+            (r.done, r.baseline)
+        }
+        None => (Default::default(), None),
+    };
+    let summary = |rel: &Reliability, baseline: Baseline| {
+        let mut s = rel.summary();
+        if let (Some((status, length)), Some(m)) = (baseline, s.as_object_mut()) {
+            m.insert(
+                "baseline".into(),
+                json!({ "status": status, "length": length }),
+            );
+        }
+        s
+    };
+    t.lock().summary = Some(summary(&rel, start_baseline));
     t.flush(true);
     let is_agent = matches!(live.actor, Origin::Agent(_));
     let mut opts = SendOptions::new(live.actor.clone());
@@ -1608,14 +1756,15 @@ async fn run_fuzz(
     opts.timeout = Duration::from_millis(spec.limits.timeout_ms);
     let opts = Arc::new(opts);
     let target = Arc::new(target_of(&prep.target));
-    let sem = Arc::new(Semaphore::new(spec.limits.concurrency as usize));
-    let mut limiter = RateLimiter::new(spec.limits.rate_per_s, 1);
-    let baseline: Arc<Mutex<Baseline>> = Arc::new(Mutex::new(None));
+    let baseline: Arc<Mutex<Baseline>> = Arc::new(Mutex::new(start_baseline));
     let mut set: JoinSet<Result<(), Error>> = JoinSet::new();
     let mut was_cancelled = false;
     let mut failure = None;
 
     for seq in 0..prep.planned {
+        if done.contains(&seq) {
+            continue;
+        }
         if !runnable(&mut ctl, &t).await {
             was_cancelled = true;
             break;
@@ -1629,16 +1778,21 @@ async fn run_fuzz(
             was_cancelled = true;
             break;
         }
-        let delay = limiter.acquire(Instant::now());
-        if !delay.is_zero() {
+        // Requests in flight wait out a pause holding their slot: show the
+        // pause while waiting for one.
+        let permit = loop {
             tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
-                _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }
+                p = rel.gate.acquire() => break Some(p),
+                c = ctl.changed() => {
+                    if c.is_err() || !runnable(&mut ctl, &t).await {
+                        break None;
+                    }
+                }
             }
-        }
-        let permit = tokio::select! {
-            p = sem.clone().acquire_owned() => p.expect("the semaphore stays open"),
-            _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }
+        };
+        let Some(permit) = permit else {
+            was_cancelled = true;
+            break;
         };
         // A pause, a cancel or a stop condition may have come while waiting.
         if !runnable(&mut ctl, &t).await {
@@ -1655,7 +1809,7 @@ async fn run_fuzz(
             prep.plan.payloads(seq - u64::from(spec.baseline))
         };
         let task = {
-            let (engine, prep, t, opts, target, baseline, ctl, session) = (
+            let (engine, prep, t, opts, target, baseline, ctl, session, rel) = (
                 engine.clone(),
                 prep.clone(),
                 t.clone(),
@@ -1664,11 +1818,34 @@ async fn run_fuzz(
                 baseline.clone(),
                 ctl.clone(),
                 session.clone(),
+                rel.clone(),
             );
             let stop = spec.limits.stop.clone();
             let transform = spec.transform;
             async move {
                 let _permit = permit;
+                // Count a result that was never sent and store it.
+                let not_sent = |mut result: JobResult, e: String, refused: bool| {
+                    let (engine, t, rel, stop) =
+                        (engine.clone(), t.clone(), rel.clone(), stop.clone());
+                    async move {
+                        let o = if refused {
+                            Outcome::Refused
+                        } else {
+                            Outcome::NotSent
+                        };
+                        result.refused = refused;
+                        result.error = Some(e);
+                        result.outcome = Some(o.as_str().into());
+                        let r = result.clone();
+                        tokio::task::spawn_blocking(move || engine.store().insert_job_result(&r))
+                            .await
+                            .map_err(|e| Error::internal(e.to_string()))??;
+                        rel.settle(o, None);
+                        account(&t, &result, &stop);
+                        Ok::<(), Error>(())
+                    }
+                };
                 let payloads = match &prep.payload_workflow {
                     Some(wf) => {
                         let processed: Result<Vec<Option<Vec<u8>>>, String> = payloads
@@ -1682,16 +1859,7 @@ async fn run_fuzz(
                                     .iter()
                                     .map(|p| p.as_deref().map(payload_text))
                                     .collect();
-                                let mut result = empty_result(id, seq, texts);
-                                result.error = Some(e);
-                                let (engine2, r) = (engine.clone(), result.clone());
-                                tokio::task::spawn_blocking(move || {
-                                    engine2.store().insert_job_result(&r)
-                                })
-                                .await
-                                .map_err(|e| Error::internal(e.to_string()))??;
-                                account(&t, &result, &stop);
-                                return Ok(());
+                                return not_sent(empty_result(id, seq, texts), e, false).await;
                             }
                         }
                     }
@@ -1707,18 +1875,8 @@ async fn run_fuzz(
                 let transformed = if transform {
                     match engine.transform_request(&bytes) {
                         Ok(t) => t,
-                        Err(e) => {
-                            // A payload made the tags invalid: not sent.
-                            result.error = Some(e.message);
-                            let (engine2, r) = (engine.clone(), result.clone());
-                            tokio::task::spawn_blocking(move || {
-                                engine2.store().insert_job_result(&r)
-                            })
-                            .await
-                            .map_err(|e| Error::internal(e.to_string()))??;
-                            account(&t, &result, &stop);
-                            return Ok(());
-                        }
+                        // A payload made the tags invalid: not sent.
+                        Err(e) => return not_sent(result, e.message, false).await,
                     }
                 } else {
                     None
@@ -1729,7 +1887,7 @@ async fn run_fuzz(
                 let result = if let Some(ws) = &prep.ws {
                     // One WebSocket connection per payload: the handshake,
                     // the client's earlier messages, then the payload.
-                    match ws_payload(
+                    let mut r = match ws_payload(
                         &engine,
                         ws,
                         session.as_ref(),
@@ -1746,61 +1904,139 @@ async fn run_fuzz(
                     {
                         Some(r) => r,
                         None => return Ok::<(), Error>(()),
-                    }
+                    };
+                    let o = if r.refused {
+                        Outcome::Refused
+                    } else if r.error.is_some() && r.status.is_none() {
+                        Outcome::Failed
+                    } else {
+                        Outcome::Tested
+                    };
+                    r.outcome = Some(o.as_str().into());
+                    rel.settle(o, r.status);
+                    r
                 } else {
-                    let send = async {
-                        match &session {
-                            Some(u) => engine
-                                .session_send(u, &opts.origin, &target, &bytes, &opts, true)
-                                .await
-                                .map(|s| (s.sent, s.links)),
-                            None => {
-                                oxytalon_replay::send(engine.connector(), &target, &bytes, &opts)
+                    let key = endpoint_key(&bytes);
+                    let mut attempt = 0u32;
+                    loop {
+                        if !rel.turn(&key, &ctl).await || !until_running(ctl.clone()).await {
+                            return Ok(());
+                        }
+                        let send = async {
+                            match &session {
+                                Some(u) => engine
+                                    .session_send(u, &opts.origin, &target, &bytes, &opts, true)
                                     .await
-                                    .map(|s| (s, Vec::new()))
-                            }
-                        }
-                    };
-                    let sent = tokio::select! {
-                        r = send => r,
-                        _ = cancelled(ctl) => return Ok::<(), Error>(()),
-                    };
-                    match sent {
-                        Ok((mut sent, links)) => {
-                            if let Some(x) = &transformed {
-                                x.mark(&mut sent.flow, opts.capture_limit);
-                            }
-                            let base = *baseline.lock().unwrap_or_else(|p| p.into_inner());
-                            let r = record(&engine, sent, result, &prep.matchers, base).await?;
-                            if !links.is_empty() {
-                                let (engine, main) = (engine.clone(), r.flow_id);
-                                tokio::task::spawn_blocking(move || {
-                                    engine.link_session(&links, main)
-                                })
+                                    .map(|s| (s.sent, s.links)),
+                                None => oxytalon_replay::send(
+                                    engine.connector(),
+                                    &target,
+                                    &bytes,
+                                    &opts,
+                                )
                                 .await
-                                .map_err(|e| Error::internal(e.to_string()))??;
+                                .map(|s| (s, Vec::new())),
                             }
-                            if is_baseline && !r.refused {
-                                *baseline.lock().unwrap_or_else(|p| p.into_inner()) =
-                                    Some((r.status, r.length));
+                        };
+                        let sent = tokio::select! {
+                            r = send => r,
+                            _ = cancelled(ctl.clone()) => return Ok::<(), Error>(()),
+                        };
+                        let (mut sent, links) = match sent {
+                            Ok(s) => s,
+                            // The request cannot be built (an HTTP/2 head that
+                            // does not parse with this payload), or a session
+                            // macro step was refused: the request was not sent.
+                            Err(e) => {
+                                let refused = e.code == ErrorCode::OutOfScope;
+                                return not_sent(result, e.message, refused).await;
                             }
-                            r
+                        };
+                        if let Some(x) = &transformed {
+                            x.mark(&mut sent.flow, opts.capture_limit);
                         }
-                        // The request cannot be built (an HTTP/2 head that does
-                        // not parse with this payload), or a session macro step
-                        // was refused: the request was not sent.
-                        Err(e) => {
-                            result.refused = e.code == ErrorCode::OutOfScope;
-                            result.error = Some(e.message);
+                        let judged = if sent.refusal.is_some() {
+                            Judged::Answer
+                        } else {
+                            judge(&sent)
+                        };
+                        let again = matches!(judged, Judged::Throttled(_) | Judged::Unreachable(_))
+                            && attempt < rel.max_retries
+                            // A status the job stops on is not waited out.
+                            && !sent.flow.status.is_some_and(|s| stop.statuses.contains(&s))
+                            && t.stop_reason().is_none()
+                            && *ctl.borrow() != Control::Cancel;
+                        if again {
+                            // Keep the attempt's flow (it is traffic), then
+                            // wait and send again.
+                            let wait = rel.backoff(&key, &judged, attempt);
+                            attempt += 1;
                             let engine2 = engine.clone();
-                            let r = result.clone();
+                            let flow = sent.flow;
                             tokio::task::spawn_blocking(move || {
-                                engine2.store().insert_job_result(&r)
+                                let id = engine2.record_flow(flow)?.0;
+                                if !links.is_empty() {
+                                    engine2.link_session(&links, Some(id))?;
+                                }
+                                Ok::<(), Error>(())
                             })
                             .await
                             .map_err(|e| Error::internal(e.to_string()))??;
-                            result
+                            if matches!(judged, Judged::Unreachable(_)) {
+                                // Not a throttle: no pause was set, so wait here.
+                                tokio::select! {
+                                    _ = tokio::time::sleep(wait) => {}
+                                    _ = cancelled(ctl.clone()) => return Ok(()),
+                                }
+                            }
+                            continue;
                         }
+                        let outcome = match &judged {
+                            _ if sent.refusal.is_some() => Outcome::Refused,
+                            Judged::Answer => Outcome::Tested,
+                            Judged::Failed => Outcome::Failed,
+                            Judged::Throttled(_) => Outcome::Throttled,
+                            Judged::Unreachable(_) => Outcome::Unreachable,
+                        };
+                        if let Judged::Throttled(th) = &judged {
+                            // Count the last throttled answer too.
+                            rel.backoff(&key, &judged, attempt);
+                            result.error = Some(format!(
+                                "throttled ({}){}; not tested",
+                                th.reason,
+                                if attempt > 0 {
+                                    format!(" on all {} attempts", attempt + 1)
+                                } else {
+                                    String::new()
+                                }
+                            ));
+                        }
+                        if let Judged::Unreachable(e) = &judged
+                            && attempt > 0
+                        {
+                            result.error =
+                                Some(format!("{e} (on all {} attempts); not tested", attempt + 1));
+                        }
+                        if attempt > 0 {
+                            result.extra = Some(json!({ "attempts": attempt + 1 }));
+                        }
+                        result.outcome = Some(outcome.as_str().into());
+                        let base = *baseline.lock().unwrap_or_else(|p| p.into_inner());
+                        let r = record(&engine, sent, result, &prep.matchers, base).await?;
+                        if !links.is_empty() {
+                            let (engine, main) = (engine.clone(), r.flow_id);
+                            tokio::task::spawn_blocking(move || engine.link_session(&links, main))
+                                .await
+                                .map_err(|e| Error::internal(e.to_string()))??;
+                        }
+                        if is_baseline && outcome == Outcome::Tested {
+                            *baseline.lock().unwrap_or_else(|p| p.into_inner()) =
+                                Some((r.status, r.length));
+                        }
+                        if let Some(why) = rel.settle(outcome, r.status) {
+                            t.request_stop(why);
+                        }
+                        break r;
                     }
                 };
                 account(&t, &result, &stop);
@@ -1824,6 +2060,8 @@ async fn run_fuzz(
         if failure.is_some() {
             break;
         }
+        let b = *baseline.lock().unwrap_or_else(|p| p.into_inner());
+        t.lock().summary = Some(summary(&rel, b));
     }
     // Let requests in flight finish, unless cancelled.
     loop {
@@ -1839,11 +2077,8 @@ async fn run_fuzz(
             _ = cancelled(ctl.clone()), if !was_cancelled => was_cancelled = true,
         }
     }
-    if let Some((status, length)) = *baseline.lock().unwrap_or_else(|p| p.into_inner()) {
-        t.lock().summary = Some(serde_json::json!({
-            "baseline": { "status": status, "length": length }
-        }));
-    }
+    let b = *baseline.lock().unwrap_or_else(|p| p.into_inner());
+    t.lock().summary = Some(summary(&rel, b));
     t.finish(&live, was_cancelled, failure);
 }
 

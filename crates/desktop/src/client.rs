@@ -2445,6 +2445,17 @@ impl Backend {
         });
     }
 
+    /// Continue an ended fuzz job: send only what it never tested.
+    pub fn continue_fuzz(&self, id: i64) {
+        self.call("ContinueFuzz", move |mut c| async move {
+            let j = c
+                .continue_fuzz(pb::ContinueFuzzRequest { id })
+                .await?
+                .into_inner();
+            Ok(Reply::Job(Box::new(j)))
+        });
+    }
+
     /// Remove finished jobs and their results: `ids`, or every finished
     /// job with `all`.
     pub fn delete_jobs(&self, ids: Vec<i64>, all: bool) {

@@ -59,6 +59,7 @@ fn job_result(job_id: i64, seq: u64, flow_id: i64, payload: &str) -> crate::JobR
         error: None,
         refused: false,
         extra: None,
+        outcome: None,
     }
 }
 

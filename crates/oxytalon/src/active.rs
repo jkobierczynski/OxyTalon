@@ -265,6 +265,7 @@ impl ScanArgs {
             stop_on_status: Vec::new(),
             stop_error_rate: None,
             stop_time_ms: None,
+            ..Default::default()
         }
     }
 }

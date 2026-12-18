@@ -599,6 +599,7 @@ async fn run_discovery(
                 error: None,
                 refused: false,
                 extra: Some(hit_extra(h)),
+                outcome: None,
             });
         }
         if let Some(secs) = outcome.backoff_s {

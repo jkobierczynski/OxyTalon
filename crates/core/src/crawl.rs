@@ -451,6 +451,7 @@ async fn run_crawl(
                 error: sent_flow.flow.error.clone(),
                 refused: refused_here,
                 extra: Some(serde_json::json!({ "url": req.url.to_string(), "depth": req.depth })),
+                outcome: None,
             });
             if !refused_here {
                 crawl.record(&req, status, &content_type, &body);

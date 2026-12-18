@@ -1025,6 +1025,7 @@ async fn run(
                         "similarity": null,
                         "kind": if cell.unsafe_op { "unsafe" } else { "cell" },
                     })),
+                    outcome: None,
                 });
                 seq += 1;
                 continue;
@@ -1308,6 +1309,7 @@ async fn run(
                 "kind": if cell.unsafe_op { "unsafe" } else { "cell" },
                 "finding": finding,
             })),
+            outcome: None,
         });
         seq += 1;
         {
@@ -1385,6 +1387,7 @@ async fn run(
                         "similarity": null,
                         "kind": "bola",
                     })),
+                    outcome: None,
                 });
                 seq += 1;
                 continue;
@@ -1440,6 +1443,7 @@ async fn run(
                     "similarity": null,
                     "kind": "bola",
                 })),
+                outcome: None,
             });
             seq += 1;
             continue;
@@ -1595,6 +1599,7 @@ async fn run(
                 "kind": "bola",
                 "finding": finding,
             })),
+            outcome: None,
         });
         seq += 1;
         {

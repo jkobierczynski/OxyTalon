@@ -87,7 +87,7 @@ pub fn validate_session_name(name: &str) -> Result<(), Error> {
 }
 
 /// Where a session's request goes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct SessionTarget {
     pub scheme: Scheme,
     pub host: String,

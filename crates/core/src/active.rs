@@ -1202,6 +1202,7 @@ impl Engine {
                     error: flow.error.clone(),
                     refused: false,
                     extra: None,
+                    outcome: None,
                 })?;
                 ids.insert(idx, id);
             }

@@ -280,6 +280,7 @@ async fn not_found_answers_and_discovery_guesses_are_no_operations() {
             error: None,
             refused: false,
             extra: None,
+            outcome: None,
         })
         .unwrap();
         assert!(catch_all != missed);

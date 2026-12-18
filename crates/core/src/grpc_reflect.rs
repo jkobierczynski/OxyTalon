@@ -427,6 +427,7 @@ impl Runner {
             },
             refused: false,
             extra: Some(extra),
+            outcome: None,
         });
     }
 }

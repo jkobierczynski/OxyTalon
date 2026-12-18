@@ -24,6 +24,11 @@ impl RateLimiter {
         }
     }
 
+    /// Change the rate (0: no limit); slots already taken stay taken.
+    pub fn set_rate(&mut self, per_second: f64) {
+        self.per_second = per_second.max(0.0);
+    }
+
     /// Take a slot at `now`: returns how long to wait before sending. The
     /// slot is taken either way, so callers that wait stay in order.
     pub fn acquire(&mut self, now: Instant) -> Duration {

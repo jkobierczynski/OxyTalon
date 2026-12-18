@@ -677,6 +677,7 @@ impl FlowSink for Sink {
                 error,
                 refused,
                 extra: Some(json!({ "method": method, "url": url, "state": state })),
+                outcome: None,
             });
         });
     }

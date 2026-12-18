@@ -71,6 +71,9 @@ impl Default for SetForm {
     }
 }
 
+/// Outcomes of requests that were never tested.
+pub const UNTESTED: [&str; 3] = ["throttled", "unreachable", "not_sent"];
+
 pub const AUTO_KINDS: [&str; 5] = ["query", "form", "json", "cookie", "header"];
 pub const ATTACKS: [&str; 4] = ["sniper", "battering_ram", "pitchfork", "cluster_bomb"];
 
@@ -95,6 +98,14 @@ pub struct Form {
     /// Percent of failed requests.
     pub stop_error_pct: String,
     pub stop_time_ms: String,
+    /// Retries of a throttled or unreachable request (empty: 4).
+    pub retries: String,
+    /// Requests per second per endpoint (empty: none).
+    pub endpoint_rate: String,
+    /// Slow down when throttled, speed up again while answers are good.
+    pub adaptive: bool,
+    /// Throttled answers in a row that end the job (empty: 50).
+    pub stop_throttled: String,
     /// One rule per line.
     pub grep: String,
     pub grep_regex: bool,
@@ -137,6 +148,10 @@ impl Default for Form {
             stop_status: String::new(),
             stop_error_pct: String::new(),
             stop_time_ms: String::new(),
+            retries: "4".into(),
+            endpoint_rate: String::new(),
+            adaptive: true,
+            stop_throttled: String::new(),
             grep: String::new(),
             grep_regex: false,
             update_cl: false,
@@ -302,6 +317,10 @@ impl Form {
                 stop_error_rate: num::<f64>(&self.stop_error_pct, "stop error rate")?
                     .map(|p| p / 100.0),
                 stop_time_ms: num(&self.stop_time_ms, "stop time")?,
+                max_retries: num(&self.retries, "retries")?,
+                endpoint_rate: num(&self.endpoint_rate, "endpoint rate")?,
+                adaptive: Some(self.adaptive),
+                stop_throttled: num(&self.stop_throttled, "stop when throttled")?,
             }),
             grep: self
                 .grep
@@ -407,6 +426,8 @@ pub struct Results {
     pub filter_error: Option<String>,
     pub anomalies_only: bool,
     pub matched_only: bool,
+    /// Only requests never tested (throttled, unreachable, not sent).
+    pub untested_only: bool,
 }
 
 impl Results {
@@ -427,6 +448,11 @@ impl Results {
                 limit,
                 anomalies_only: self.anomalies_only,
                 matched_only: self.matched_only,
+                outcomes: if self.untested_only {
+                    UNTESTED.iter().map(|o| o.to_string()).collect()
+                } else {
+                    Vec::new()
+                },
             },
         )
     }
@@ -630,6 +656,12 @@ fn opt<T: ToString>(v: Option<T>) -> String {
     v.map(|v| v.to_string()).unwrap_or_default()
 }
 
+/// A result row for a request that was never tested (throttled,
+/// unreachable or not sent): it says nothing about the payload.
+fn untested(r: &pb::JobResult) -> bool {
+    UNTESTED.contains(&r.outcome.as_str())
+}
+
 fn payload_text(r: &pb::JobResult) -> String {
     r.payloads
         .iter()
@@ -712,6 +744,7 @@ impl Col {
             Col::Seq => r.seq.to_string(),
             Col::Payloads => payload_text(r),
             Col::Status if r.refused => "refused".into(),
+            Col::Status if untested(r) => r.outcome.replace('_', " "),
             Col::Status => opt(r.status),
             Col::Length => opt(r.length),
             Col::Time => opt(r.time_ms),
@@ -1429,6 +1462,18 @@ impl App {
                     field(ui, "Stop on status", &mut form.stop_status, "429, 503");
                     field(ui, "Stop at error %", &mut form.stop_error_pct, "");
                     field(ui, "Stop at time ms", &mut form.stop_time_ms, "");
+                    field(ui, "Retries when throttled", &mut form.retries, "4");
+                    field(ui, "Requests / s per endpoint", &mut form.endpoint_rate, "");
+                    field(ui, "Stop after N throttled", &mut form.stop_throttled, "50");
+                    ui.label("Adaptive speed");
+                    changed |= ui
+                        .checkbox(&mut form.adaptive, "")
+                        .on_hover_text(
+                            "Halve concurrency and rate when the server throttles, grow them \
+                             back slowly while answers are good",
+                        )
+                        .changed();
+                    ui.end_row();
                 }
             });
         if mode == Mode::Fuzz {
@@ -1638,6 +1683,19 @@ impl App {
             {
                 self.backend.control_job(id, "cancel");
             }
+            if job.kind == "fuzz"
+                && !live
+                && job.state != "done"
+                && ui
+                    .button("Continue")
+                    .on_hover_text(
+                        "Send the requests this job never tested (no result, throttled or \
+                         unreachable); tested ones are not sent again",
+                    )
+                    .clicked()
+            {
+                self.backend.continue_fuzz(id);
+            }
             if ui
                 .add_enabled(!live, egui::Button::new("Remove"))
                 .on_hover_text("Remove this job and its results; its flows stay in History")
@@ -1714,6 +1772,13 @@ impl App {
             }
             apply |= ui.checkbox(&mut r.anomalies_only, "anomalies").changed();
             apply |= ui.checkbox(&mut r.matched_only, "grep matched").changed();
+            apply |= ui
+                .checkbox(&mut r.untested_only, "untested")
+                .on_hover_text(
+                    "Only requests that were never tested: throttled, unreachable or not sent \
+                     (Continue sends the throttled and unreachable ones again)",
+                )
+                .changed();
             let f = &mut self.fuzzer;
             if ui
                 .selectable_label(f.show_clusters, "Group by kind")
@@ -2150,6 +2215,7 @@ impl App {
                         Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(w - 4.0, row_h()));
                     let color = match c {
                         Col::Status if row.refused => RED,
+                        Col::Status if untested(row) => AMBER,
                         Col::Status => status_color(row.status, row.error.is_some(), text_color),
                         Col::Hints => AMBER,
                         Col::Error => RED,

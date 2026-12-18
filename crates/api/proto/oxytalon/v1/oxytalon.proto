@@ -366,6 +366,12 @@ service OxyTalon {
   // Pause, resume or cancel a live job. An agent may pause or cancel its own
   // jobs without approval; resuming asks like any change.
   rpc ControlJob(ControlJobRequest) returns (Job);
+  // Continue a fuzz job that ended (interrupted, cancelled, stopped on
+  // throttling) before it tested every request: send the requests without a
+  // result and those that ended throttled or unreachable, with the job's own
+  // settings. Requests already tested are not sent again. An agent continues
+  // only its own jobs, under approval at the cost of what is left.
+  rpc ContinueFuzz(ContinueFuzzRequest) returns (Job);
   // Remove finished jobs and their results (the flows they recorded stay).
   // Named jobs must exist and be finished; `all` removes every finished job
   // and lists the live ones it left. An agent removes only its own jobs.
@@ -1065,6 +1071,19 @@ message JobLimits {
   optional double stop_error_rate = 6;
   // Stop when a response takes at least this long.
   optional uint64 stop_time_ms = 7;
+  // Fuzz jobs: times a throttled (429, a WAF's rate limit) or unreachable
+  // request is sent again, after Retry-After or exponential backoff with
+  // jitter. Unset: 4; at most 10.
+  optional uint32 max_retries = 8;
+  // Fuzz jobs: requests per second to one endpoint (method and route) at
+  // most. Unset: no per-endpoint limit (rate_per_s is the host's).
+  optional double endpoint_rate = 9;
+  // Fuzz jobs: halve concurrency and rate on throttling and grow them back
+  // while answers are good. Unset: on.
+  optional bool adaptive = 10;
+  // Fuzz jobs: stop when this many requests in a row end throttled (the
+  // job can be continued later). Unset: 50; 0: never.
+  optional uint64 stop_throttled = 11;
 }
 message StartFuzzRequest {
   JobSource source = 1;
@@ -1632,6 +1651,7 @@ message Job {
 message ListJobsRequest { uint32 limit = 1; }
 message ListJobsReply { repeated Job jobs = 1; }
 message GetJobRequest { int64 id = 1; }
+message ContinueFuzzRequest { int64 id = 1; }
 message ControlJobRequest {
   int64 id = 1;
   // "pause", "resume" or "cancel".
@@ -1659,6 +1679,9 @@ message ListJobResultsRequest {
   uint32 limit = 6;
   bool anomalies_only = 7;
   bool matched_only = 8;
+  // Only results with one of these outcomes: "tested", "failed",
+  // "throttled", "unreachable", "not_sent", "refused".
+  repeated string outcomes = 9;
 }
 message OptionalText { optional string value = 1; }
 message JobResult {
@@ -1680,8 +1703,15 @@ message JobResult {
   repeated string anomalies = 10;
   optional string error = 11;
   bool refused = 12;
-  // Race: release_offset_us, ttfb_us, done_us.
+  // Race: release_offset_us, ttfb_us, done_us. Fuzz: attempts, when a
+  // request was sent more than once.
   optional string extra_json = 13;
+  // Fuzz jobs: what became of the request. "tested" (answered), "failed"
+  // (sent, no answer: may be the payload's effect), "throttled" (every
+  // attempt rate limited: not tested), "unreachable" (never reached the
+  // target: not tested), "not_sent" (could not be built), "refused" (scope).
+  // Empty for other job kinds.
+  string outcome = 14;
 }
 message ListJobResultsReply {
   repeated JobResult results = 1;

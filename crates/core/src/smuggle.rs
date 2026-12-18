@@ -492,6 +492,7 @@ async fn run_smuggle(
                     "probe": label,
                     "timed_out": run.obs.steps.iter().any(|s| s.timed_out),
                 })),
+                outcome: None,
             });
 
             scan.record(probe.id, &run.obs);
@@ -719,6 +720,7 @@ fn record_findings(
                 "signal": f.signal,
                 "rounds": f.verified_rounds,
             })),
+            outcome: None,
         });
     }
 }

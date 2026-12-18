@@ -231,6 +231,7 @@ fn findings_and_results_are_saved_with_their_links() {
         error: None,
         refused: false,
         extra: None,
+        outcome: None,
     })
     .unwrap();
     let r = s

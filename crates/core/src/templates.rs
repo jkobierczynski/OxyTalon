@@ -122,6 +122,7 @@ impl TemplateLimits {
             max_requests: self.max_requests,
             timeout_ms: self.timeout_ms,
             stop: StopOn::default(),
+            ..Default::default()
         }
         .validate()?;
         if self.per_host == 0 || self.per_host > crate::jobs::MAX_CONCURRENCY {

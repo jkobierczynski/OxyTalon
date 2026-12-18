@@ -138,6 +138,23 @@ pub(crate) enum FuzzCmd {
         /// Stop when a response takes at least this many milliseconds.
         #[arg(long)]
         stop_time_ms: Option<u64>,
+        /// Times a throttled (429, a WAF's rate limit) or unreachable
+        /// request is sent again, after Retry-After or exponential backoff
+        /// with jitter (0 to 10). A throttled answer is never a result.
+        #[arg(long, default_value_t = 4)]
+        retries: u32,
+        /// Requests per second to one endpoint (method and route) at most;
+        /// --rate is the host's.
+        #[arg(long, value_name = "PER_S")]
+        endpoint_rate: Option<f64>,
+        /// Keep concurrency and rate fixed (by default they halve on
+        /// throttling and grow back while answers are good).
+        #[arg(long)]
+        no_adaptive: bool,
+        /// Stop when this many requests in a row end throttled (default 50,
+        /// 0 never); `fuzz continue` sends them later.
+        #[arg(long, value_name = "N")]
+        stop_throttled: Option<u64>,
         /// Case-insensitive text to look for in each response (repeatable).
         #[arg(long)]
         grep: Vec<String>,
@@ -209,6 +226,14 @@ pub(crate) enum FuzzCmd {
         /// Only results where a grep rule matched.
         #[arg(long)]
         matched: bool,
+        /// Only results with these outcomes (comma-separated): tested,
+        /// failed, throttled, unreachable, not_sent, refused.
+        #[arg(long, value_delimiter = ',')]
+        outcome: Vec<String>,
+        /// Only requests never tested (throttled, unreachable, not sent,
+        /// refused).
+        #[arg(long, conflicts_with = "outcome")]
+        untested: bool,
     },
     /// Group a job's responses by kind (status and word similarity,
     /// timestamps, ids and tokens ignored), compare each kind with the
@@ -231,6 +256,16 @@ pub(crate) enum FuzzCmd {
     Pause { id: i64 },
     /// Resume a paused job.
     Resume { id: i64 },
+    /// Continue a fuzz job that ended (interrupted, cancelled, stopped on
+    /// throttling): send the requests it has not tested (no result yet, or
+    /// throttled or unreachable) with its own settings. Requests already
+    /// tested are not sent again.
+    Continue {
+        id: i64,
+        /// Wait for the job to end, then print its summary.
+        #[arg(long)]
+        wait: bool,
+    },
     /// Cancel a job; requests in flight are abandoned.
     Cancel { id: i64 },
     /// Remove finished jobs and their results (the flows stay).
@@ -434,6 +469,55 @@ fn human_job(j: &pb::Job) -> String {
             s["final_writes"],
             s["final_bytes"]
         );
+    } else if j.kind == "fuzz" && s.get("outcomes").is_some() {
+        let outcomes = s["outcomes"]
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .map(|(k, v)| format!("{v} {k}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        text += &format!(
+            "\noutcomes {}",
+            if outcomes.is_empty() {
+                "-".into()
+            } else {
+                outcomes
+            }
+        );
+        if s["untested"].as_u64().unwrap_or(0) > 0 {
+            text += &format!(
+                "\n         {} not tested: `oxytalon fuzz results {} --untested`, `oxytalon fuzz continue {}` sends them",
+                s["untested"], j.id, j.id
+            );
+        }
+        if s["throttled_answers"].as_u64().unwrap_or(0) > 0
+            || s["retries"].as_u64().unwrap_or(0) > 0
+        {
+            text += &format!(
+                "\nthrottle {} throttled answers, {} retries, {} endpoint and {} host pauses, waited {} ms; now {} in flight at {}/s{}{}",
+                s["throttled_answers"],
+                s["retries"],
+                s["endpoint_pauses"],
+                s["host_pauses"],
+                s["waited_ms"],
+                s["concurrency"],
+                s["rate_per_s"],
+                s["waf"]
+                    .as_str()
+                    .map(|w| format!("; WAF: {w}"))
+                    .unwrap_or_default(),
+                s["last_throttle"]
+                    .as_str()
+                    .map(|r| format!("; last: {r}"))
+                    .unwrap_or_default(),
+            );
+        }
+        if let Some(b) = s.get("baseline") {
+            text += &format!("\nbaseline status {} length {}", b["status"], b["length"]);
+        }
     } else if !s.is_null() {
         text += &format!("\nsummary  {s}");
     }
@@ -474,6 +558,8 @@ fn human_results(r: &pb::ListJobResultsReply, race: bool) -> String {
         }
         if x.refused {
             hints = "refused".into();
+        } else if !x.outcome.is_empty() && x.outcome != "tested" {
+            hints = x.outcome.clone();
         }
         let line = if race {
             let e: serde_json::Value = x
@@ -562,6 +648,10 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
             stop_on_status,
             stop_error_rate,
             stop_time_ms,
+            retries,
+            endpoint_rate,
+            no_adaptive,
+            stop_throttled,
             grep,
             grep_regex,
             update_content_length,
@@ -617,6 +707,10 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                     stop_on_status,
                     stop_error_rate,
                     stop_time_ms,
+                    max_retries: Some(retries),
+                    endpoint_rate,
+                    adaptive: Some(!no_adaptive),
+                    stop_throttled,
                 }),
                 grep,
                 update_content_length,
@@ -679,6 +773,8 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
             offset,
             anomalies,
             matched,
+            outcome,
+            untested,
         } => {
             let job = c
                 .get_job(pb::GetJobRequest { id })
@@ -695,6 +791,13 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                     limit,
                     anomalies_only: anomalies,
                     matched_only: matched,
+                    outcomes: if untested {
+                        ["throttled", "unreachable", "not_sent"]
+                            .map(String::from)
+                            .to_vec()
+                    } else {
+                        outcome
+                    },
                 })
                 .await
                 .map_err(st)?
@@ -703,6 +806,26 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
         }
         FuzzCmd::Pause { id } => control(c, out, id, "pause").await?,
         FuzzCmd::Resume { id } => control(c, out, id, "resume").await?,
+        FuzzCmd::Continue { id, wait: wait_for } => {
+            let mut j = c
+                .continue_fuzz(pb::ContinueFuzzRequest { id })
+                .await
+                .map_err(st)?
+                .into_inner();
+            if wait_for {
+                j = wait(c, j.id).await?;
+            }
+            out.ok(&j, || {
+                let mut t = human_job(&j);
+                if !wait_for {
+                    t += &format!(
+                        "\ncontinuing: watch with `oxytalon fuzz status {} --wait`",
+                        j.id
+                    );
+                }
+                t
+            });
+        }
         FuzzCmd::Cancel { id } => control(c, out, id, "cancel").await?,
         FuzzCmd::Rm { ids, all } => {
             let r = c
