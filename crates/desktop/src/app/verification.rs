@@ -773,7 +773,7 @@ impl App {
                     ui.label("Status");
                     ui.checkbox(
                         &mut d.mark_fixed,
-                        "Mark not reproduced findings fixed, and reopen fixed ones still present",
+                        "Mark not reproduced findings fixed (fixed ones still present are always reopened)",
                     );
                     ui.end_row();
                     ui.label("Methods");

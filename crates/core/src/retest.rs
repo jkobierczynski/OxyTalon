@@ -17,10 +17,9 @@
 //! The outcome is a row in the finding's verification history (trigger
 //! `retest`): `confirmed` or `reproduced` (still present; the tier follows
 //! as for a scan), `not_reproduced` (not seen again: perhaps fixed, perhaps
-//! not reached; the tier stays) or `inconclusive`. Only with `mark_fixed`
-//! does a retest change statuses: a finding not reproduced becomes `fixed`,
-//! a `fixed` one still present goes back to `open` (each audited
-//! `finding.set_status`).
+//! not reached; the tier stays) or `inconclusive`. A `fixed` finding that
+//! is still present always goes back to `open`; with `mark_fixed` a finding
+//! not reproduced also becomes `fixed` (each audited `finding.set_status`).
 //!
 //! Every request goes through the scope-checked connector, is a flow of
 //! component `verify` (test `retest #<finding>: <step>`) and counts against
@@ -214,9 +213,7 @@ impl RetestPlan {
             ));
         }
         if spec.mark_fixed {
-            m.push_str(
-                "; MARKS FIXED the findings not reproduced and reopens fixed ones still present",
-            );
+            m.push_str("; MARKS FIXED the findings not reproduced");
         }
         if spec.allow_unsafe {
             m.push_str("; OPT-IN to resending unsafe methods");
@@ -720,11 +717,13 @@ async fn run_retest(
             tracing::warn!(job = id, finding = item.finding, "retest not recorded: {e}");
         }
         let mut status_change = None;
-        if spec.mark_fixed {
+        {
             let change = match (verdict, item.status) {
-                ("not_reproduced", Some(s)) if s != FindingStatus::Fixed => {
+                ("not_reproduced", Some(s)) if spec.mark_fixed && s != FindingStatus::Fixed => {
                     Some((FindingStatus::Fixed, "not reproduced"))
                 }
+                // A finding someone called fixed that is still there is
+                // reopened whatever `mark_fixed` says.
                 ("still_present", Some(FindingStatus::Fixed)) => {
                     Some((FindingStatus::Open, "still present"))
                 }

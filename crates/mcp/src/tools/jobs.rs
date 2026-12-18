@@ -549,7 +549,7 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "retest_start",
             title: "Retest findings",
-            description: "Retest recorded findings (kind retest): each one's proof runs again with fresh canaries and controls (active findings verified by their scan; out-of-band ones ask a fresh callback), a passive finding's check runs on a fresh answer, and other findings' evidence is looked for. Each request goes through the scope-checked connector and is a flow with component verify. Each finding gets a verification row: still present (confirmed/reproduced, the tier follows), not_reproduced (perhaps fixed, perhaps not reached; the tier stays) or inconclusive; finding_get shows it and findings_list/findings_diff rows carry last_retest. Statuses change only with mark_fixed (not reproduced -> fixed, fixed but still present -> open). Smuggler, access-control, Param Miner, auth and sequencer findings are skipped (run their scan again); requests other than GET/HEAD/OPTIONS only with allow_unsafe. Give finding_ids, or a filter. Under policy ask a person approves it once, with the findings fixed; your budget must cover the planned requests. Use dry_run first.",
+            description: "Retest recorded findings (kind retest): each one's proof runs again with fresh canaries and controls (active findings verified by their scan; out-of-band ones ask a fresh callback), a passive finding's check runs on a fresh answer, and other findings' evidence is looked for. Each request goes through the scope-checked connector and is a flow with component verify. Each finding gets a verification row: still present (confirmed/reproduced, the tier follows), not_reproduced (perhaps fixed, perhaps not reached; the tier stays) or inconclusive; finding_get shows it and findings_list/findings_diff rows carry last_retest. A fixed finding still present is reopened; with mark_fixed, findings not reproduced are marked fixed. Smuggler, access-control, Param Miner, auth and sequencer findings are skipped (run their scan again); requests other than GET/HEAD/OPTIONS only with allow_unsafe. Give finding_ids, or a filter. Under policy ask a person approves it once, with the findings fixed; your budget must cover the planned requests. Use dry_run first.",
             input_schema: obj(
                 merge(
                     json!({
@@ -561,7 +561,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "source": { "type": "string", "enum": oxytalon_api::convert::FINDING_SOURCES },
                         "tiers": { "type": "array", "items": { "type": "string", "enum": ["confirmed", "likely", "tentative", "refuted", "all"] } },
                         "thorough": { "type": "boolean", "description": "More rounds per finding." },
-                        "mark_fixed": { "type": "boolean", "description": "Mark findings not reproduced fixed, and fixed ones still present open." },
+                        "mark_fixed": { "type": "boolean", "description": "Mark findings not reproduced fixed (fixed ones still present are always reopened)." },
                         "allow_unsafe": { "type": "boolean", "description": "Also resend requests whose method is not GET, HEAD or OPTIONS." },
                         "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 5)." },
                         "max_requests": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "The most requests (default 1000)." },
