@@ -85,7 +85,7 @@ async fn timed(cx: &Cx<'_>, header: &str) -> Option<(String, u128)> {
                 return None;
             }
             let slow = cx
-                .send(with_header(base, header, &sleep_payload(secs)))
+                .send_delayed(with_header(base, header, &sleep_payload(secs)), delay)
                 .await
                 .ok()?;
             let control = cx

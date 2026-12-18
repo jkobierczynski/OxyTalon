@@ -667,6 +667,14 @@ impl av::Probe for ActiveProbe {
         Box::pin(self.send_with(raw, None))
     }
 
+    fn send_within<'a>(
+        &'a self,
+        raw: &'a [u8],
+        at_least: Duration,
+    ) -> av::BoxFuture<'a, Result<av::Response, av::ProbeError>> {
+        Box::pin(self.send_with(raw, Some(at_least)))
+    }
+
     fn stopped(&self) -> bool {
         self.shared.is_stopped()
     }

@@ -118,7 +118,7 @@ async fn confirm(cx: &Cx<'_>, template: &str, value: &str) -> Option<(String, Re
                 return None;
             }
             payload = assemble(template, value, secs);
-            let slow = cx.send_payload(&payload).await.ok()?;
+            let slow = cx.send_payload_delayed(&payload, delay).await.ok()?;
             let control = cx.send_payload(&assemble(template, value, 0)).await.ok()?;
             rounds.push((slow.duration, control.duration));
             last_slow = Some(slow);

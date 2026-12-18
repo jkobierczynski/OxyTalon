@@ -129,6 +129,21 @@ pub trait Probe: Send + Sync {
     /// Send `raw` to the target this probe is bound to and capture the response.
     fn send<'a>(&'a self, raw: &'a [u8]) -> BoxFuture<'a, Result<Response, ProbeError>>;
 
+    /// Send `raw`, allowing at least `at_least` for the response before giving
+    /// up. A time-based rule asks a server to pause for a chosen delay, so its
+    /// probe must wait longer than that delay plus a normal response time —
+    /// otherwise the deliberate pause is read as a connection timeout and the
+    /// finding is lost. The default ignores `at_least` (a fake probe answers at
+    /// once); the engine's probe raises its read timeout to cover it.
+    fn send_within<'a>(
+        &'a self,
+        raw: &'a [u8],
+        at_least: Duration,
+    ) -> BoxFuture<'a, Result<Response, ProbeError>> {
+        let _ = at_least;
+        self.send(raw)
+    }
+
     /// True once the scan was asked to stop or ran out of time.
     fn stopped(&self) -> bool {
         false
