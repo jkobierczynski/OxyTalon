@@ -684,7 +684,13 @@ mod tests {
             s.set_linger(Some(Duration::ZERO)).unwrap();
             let req = format!("GET /{} HTTP/1.1\r\nHost: oast.example.com\r\n\r\n", p.id);
             s.try_write(req.as_bytes()).unwrap();
-            // Drop at once without reading the response.
+            // Let the listener accept and peek the request off the socket before
+            // the RST. Without this pause Windows discards the unread receive
+            // buffer the instant the RST arrives (a kernel behaviour, not a
+            // reader bug), so no reader could see the bytes; the peek just has to
+            // win the race, which a real callback's close always loses.
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            // Drop without reading the response.
             drop(s);
         }
 
