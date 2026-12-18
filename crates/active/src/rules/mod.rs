@@ -27,6 +27,7 @@ pub fn all() -> Vec<Box<dyn ActiveRule>> {
         Box::new(sqli::SqlInjection),
         Box::new(path_traversal::PathTraversal),
         Box::new(command_injection::CommandInjection),
+        Box::new(injection::backslash::BackslashPowered),
     ];
     // --- ZAP active rule ports (phase6/active-rules) ---
     rules.extend::<Vec<Box<dyn ActiveRule>>>(vec![
