@@ -218,6 +218,8 @@ fn the_instrumentation_script_is_observe_only_and_names_its_pieces() {
         "a.href",
         "location.",
         "scanSources",
+        "origin_checked",
+        "wrapMessage",
     ] {
         assert!(js.contains(needle), "script should mention {needle}");
     }

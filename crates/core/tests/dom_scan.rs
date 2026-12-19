@@ -8,8 +8,12 @@
 //! contacted), and a twin with a fixed destination stays quiet. A query merged
 //! into an object by an unguarded gadget is a confirmed prototype pollution
 //! (the harmless tracer appears on `Object.prototype`), and a guarded twin
-//! stays quiet. Preview sends nothing, an agent's scan waits for approval with
-//! nothing sent before it, and the module switch refuses the scan.
+//! stays quiet. A `message` listener that writes a posted web message into
+//! `innerHTML` without checking `event.origin` is a confirmed DOM XSS (source
+//! `message`) and a confirmed `dom/postmessage-origin` finding; an
+//! origin-checked twin using `textContent` stays quiet. Preview sends nothing,
+//! an agent's scan waits for approval with nothing sent before it, and the
+//! module switch refuses the scan.
 //!
 //! Skips when no browser is found, unless `OXYTALON_REQUIRE_BROWSER` is set
 //! (CI sets it).
@@ -92,6 +96,29 @@ const VULN_PROTO: &str = r##"<!doctype html><html><head><title>Proto</title></he
   new URLSearchParams(location.search).forEach(function (v, k) { setDeep(o, k, v); });
 </script></body></html>"##;
 
+// postMessage: a web-message handler that writes the message straight into
+// innerHTML without checking event.origin, so any page (including an attacker's
+// in another tab or frame) can drive it — DOM XSS via postMessage, and a
+// missing-origin-check weakness.
+const VULN_POSTMSG: &str = r##"<!doctype html><html><head><title>PostMsg</title></head><body>
+<div id="view"></div>
+<script>
+  window.addEventListener('message', function (e) {
+    document.getElementById('view').innerHTML = e.data;
+  });
+</script></body></html>"##;
+
+// The safe twin validates event.origin and uses textContent, so neither the
+// origin-check weakness nor a sink reach applies.
+const SAFE_POSTMSG: &str = r##"<!doctype html><html><head><title>SafePostMsg</title></head><body>
+<div id="view"></div>
+<script>
+  window.addEventListener('message', function (e) {
+    if (e.origin !== location.origin) return;
+    document.getElementById('view').textContent = e.data;
+  });
+</script></body></html>"##;
+
 // The safe twin guards the dangerous keys, so the prototype is never touched.
 const SAFE_PROTO: &str = r##"<!doctype html><html><head><title>SafeProto</title></head><body>
 <div id="view">proto</div>
@@ -151,6 +178,10 @@ async fn origin() -> u16 {
                         VULN_REDIR
                     } else if path.starts_with("/safe-redir") {
                         SAFE_REDIR
+                    } else if path.starts_with("/safe-postmsg") {
+                        SAFE_POSTMSG
+                    } else if path.starts_with("/postmsg") {
+                        VULN_POSTMSG
                     } else {
                         SAFE
                     };
@@ -367,6 +398,65 @@ async fn the_guarded_merge_twin_raises_no_pollution() {
     assert!(
         !f.iter().any(|f| f.path == "/safe-proto"),
         "the guarded-merge twin raised a finding: {f:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_to_inner_html_without_an_origin_check_is_confirmed() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    let job = e.start_dom_scan(&me(), spec(port, "/postmsg")).unwrap();
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+
+    let f = dom_findings(&e);
+    // The posted message flowed into innerHTML: a confirmed DOM XSS whose
+    // source is the message.
+    let xss = f
+        .iter()
+        .find(|f| f.check_id == "dom/xss" && f.path == "/postmsg")
+        .unwrap_or_else(|| panic!("no dom/xss on /postmsg: {f:?}"));
+    assert_eq!(xss.tier, Tier::Confirmed, "{xss:?}");
+    assert!(
+        xss.param
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("message"),
+        "{xss:?}"
+    );
+    // And the listener handled it without checking the origin.
+    let pm = f
+        .iter()
+        .find(|f| f.check_id == "dom/postmessage-origin" && f.path == "/postmsg")
+        .unwrap_or_else(|| panic!("no dom/postmessage-origin on /postmsg: {f:?}"));
+    assert_eq!(pm.tier, Tier::Confirmed, "{pm:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_origin_checked_postmessage_twin_stays_quiet() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    let job = e
+        .start_dom_scan(&me(), spec(port, "/safe-postmsg"))
+        .unwrap();
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+
+    let f = dom_findings(&e);
+    assert!(
+        !f.iter().any(|f| f.path == "/safe-postmsg"),
+        "the origin-checked textContent twin raised a finding: {f:?}"
     );
 }
 

@@ -11,9 +11,11 @@
 //! observes.
 //!
 //! For each URL the job seeds an opaque tracer into every source the page can
-//! read (the fragment, each query parameter, a path segment, `window.name`),
-//! loads the page with [`oxytalon_dom::INSTRUMENT_JS`] injected, and watches
-//! which tracers reach a dangerous sink (DOM XSS). For a reach whose break-out
+//! read (the fragment, each query parameter, a path segment, `window.name`, and
+//! a web message it posts after load), loads the page with
+//! [`oxytalon_dom::INSTRUMENT_JS`] injected, and watches which tracers reach a
+//! dangerous sink (DOM XSS). A web message whose handler acts on it without
+//! validating `event.origin` is itself a `dom/postmessage-origin` finding. For a reach whose break-out
 //! characters survive, it plants a **benign confirmation marker** — a bare
 //! custom element (`<oxy-proof>`) with no handler and no script — and a
 //! `MutationObserver` in the instrumentation reports when it parses into the
@@ -698,6 +700,13 @@ fn sources_for(base: &oxytalon_crawl::Url, next: &mut impl FnMut() -> String) ->
         name: String::new(),
         tracer: next(),
     });
+    // A web-message source: the driver posts this tracer with window.postMessage
+    // after the page loads, so a handler that feeds it into a sink is a reach.
+    out.push(SeedSource {
+        source: Source::Message,
+        name: String::new(),
+        tracer: next(),
+    });
     out
 }
 
@@ -1016,7 +1025,41 @@ async fn run_probe(
         return Err(format!("navigation failed: {err}"));
     }
     settle(net, started, quiet, timeout).await;
+    // Web-message sources are posted after the page has loaded and registered
+    // its listeners, then the page is given time to settle again so a handler's
+    // effects (and any request or sink it triggers) are observed.
+    let messages: Vec<&str> = probe
+        .plants
+        .iter()
+        .filter(|p| p.source == Source::Message)
+        .map(|p| p.value.as_str())
+        .collect();
+    if !messages.is_empty() {
+        let posted = Instant::now();
+        net.lock().unwrap_or_else(|p| p.into_inner()).last = Some(posted);
+        for data in messages {
+            post_message(page, data).await?;
+        }
+        settle(net, posted, quiet, timeout).await;
+    }
     Ok(())
+}
+
+/// Post a web message to the page's own window — the driver's probe for a
+/// [`Source::Message`] tracer. Same-origin is enough: the weakness is a handler
+/// that validates no origin, so it would act on a message from any origin; the
+/// scan never navigates to or poses as an attacker origin.
+async fn post_message(page: &Page, data: &str) -> Result<(), String> {
+    page.call(
+        "Runtime.evaluate",
+        json!({
+            "expression": format!("window.postMessage({}, '*');", json!(data)),
+            "returnByValue": true,
+        }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// How confident, how severe and how to describe one finding, per class.
@@ -1071,6 +1114,52 @@ fn grade(f: &DomFinding, src: &str) -> Grade {
                 "a tracer planted in {src} appeared as a property on Object.prototype, so the \
                  source pollutes the prototype"
             ),
+        };
+    }
+    if f.class == Class::PostMessage {
+        // A message listener acted on our posted web message without validating
+        // the origin. Confirmed when the message's data also reached a sink.
+        let (tier, confidence, outcome, extra) = if f.confirmed {
+            (
+                "confirmed",
+                Confidence::High,
+                VerifyOutcome::Confirmed,
+                " The message's data also reached a dangerous sink, so the unchecked message is \
+                 exploitable (see the related DOM finding).",
+            )
+        } else {
+            ("likely", Confidence::Medium, VerifyOutcome::Reproduced, "")
+        };
+        return Grade {
+            tier,
+            confidence,
+            severity: Severity::Medium,
+            title: "postMessage handler without origin validation".to_string(),
+            description: format!(
+                "The page registers a web-message (postMessage) handler that acts on the message \
+                 without checking event.origin, so it accepts messages from any page — including \
+                 one an attacker controls in another tab, a popup or an iframe. OxyTalon loaded \
+                 the page in a headless browser, posted a harmless tracer message, and saw the \
+                 handler run without reading the origin.{extra} Depending on what the handler does \
+                 with the data, this can lead to DOM XSS, open redirection, state change or \
+                 information disclosure driven by an attacker's page."
+            ),
+            remediation: "In every message event handler, validate event.origin against an \
+                 allow-list of trusted origins (and, where applicable, event.source) before acting \
+                 on event.data, and treat the data as untrusted — do not pass it to a DOM, code or \
+                 navigation sink without validation and encoding."
+                .to_string(),
+            cwe: 346,
+            wasc: None,
+            reference: "https://portswigger.net/web-security/dom-based",
+            outcome,
+            note: if f.confirmed {
+                "a posted web message was handled without an origin check and its data reached a \
+                 sink"
+                    .to_string()
+            } else {
+                "a posted web message was handled without the handler reading event.origin".into()
+            },
         };
     }
     if f.class == Class::OpenRedirect {
