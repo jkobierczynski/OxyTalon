@@ -4443,6 +4443,26 @@ fn write_new_private(path: &Path, data: &[u8]) -> Result<(), ApiError> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pictures_are_cut_to_the_texture_limit() {
+        let px = |w: usize, h: usize| -> Vec<u8> {
+            (0..w * h)
+                .flat_map(|i| [(i % 251) as u8, 0, 0, 255])
+                .collect()
+        };
+        let (rgba, size, cut) = super::fit_texture(px(3, 4), [3, 4], 8);
+        assert_eq!((size, cut, rgba.len()), ([3, 4], false, 48));
+        // Too tall (the Render tab's crash): rows below the limit dropped.
+        let (rgba, size, cut) = super::fit_texture(px(3, 10), [3, 10], 8);
+        assert_eq!((size, cut), ([3, 8], true));
+        assert_eq!(rgba, px(3, 8));
+        // Too wide: each row keeps its left part.
+        let (rgba, size, cut) = super::fit_texture(px(10, 2), [10, 2], 4);
+        assert_eq!((size, cut), ([4, 2], true));
+        assert_eq!(&rgba[..16], &px(10, 2)[..16]);
+        assert_eq!(&rgba[16..20], &px(10, 2)[40..44]);
+    }
     use super::*;
 
     #[test]
@@ -4642,6 +4662,37 @@ pub struct RenderJob {
     pub daemon_is_local: bool,
     /// Keep at least this many rows (the pane's height).
     pub min_rows: usize,
+    /// The largest texture side the renderer takes (`max_texture_side`):
+    /// a taller or wider picture is cut to it, never handed to egui.
+    pub max_side: usize,
+}
+
+/// Cut an RGBA picture to at most `max_side` pixels each way (top left
+/// kept), so it can be a texture: egui refuses (and the GPU cannot hold) a
+/// larger one. Returns the pixels, their size and whether anything was cut.
+pub fn fit_texture(
+    rgba: Vec<u8>,
+    size: [usize; 2],
+    max_side: usize,
+) -> (Vec<u8>, [usize; 2], bool) {
+    let [w, h] = size;
+    let max_side = max_side.max(1);
+    if w <= max_side && h <= max_side {
+        return (rgba, size, false);
+    }
+    let (nw, nh) = (w.min(max_side), h.min(max_side));
+    let out = if nw == w {
+        let mut rgba = rgba;
+        rgba.truncate(w * nh * 4);
+        rgba
+    } else {
+        let mut out = Vec::with_capacity(nw * nh * 4);
+        for row in rgba.chunks_exact(w * 4).take(nh) {
+            out.extend_from_slice(&row[..nw * 4]);
+        }
+        out
+    };
+    (out, [nw, nh], true)
 }
 
 /// A drawn page: RGBA pixels, `[width, height]`, and whether the page went
@@ -4694,11 +4745,12 @@ async fn render_job(client: Option<Client>, mut job: RenderJob) -> Result<Render
         let mut rgba = icon.rgba;
         let rows = snapshot::content_rows(&rgba, w, job.min_rows.min(h));
         rgba.truncate(w * rows * 4);
+        let (rgba, size, cropped) = fit_texture(rgba, [w, rows], job.max_side);
         Ok(Rendered {
-            size: [w, rows],
+            size,
             rgba,
             // Content down to the last row: the page probably goes on.
-            cut: rows == h && h > job.min_rows,
+            cut: cropped || rows == h && h > job.min_rows,
         })
     })
     .await

@@ -2462,6 +2462,7 @@ fn the_render_tab_draws_pages_through_the_client_layer() {
             resources,
             daemon_is_local: true,
             min_rows: 400,
+            max_side: 8192,
         });
         rx.recv_timeout(Duration::from_secs(40))
             .expect("render finished")
