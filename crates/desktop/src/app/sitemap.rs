@@ -400,6 +400,7 @@ impl App {
         let Some(mut d) = self.sitemap.templates.take() else {
             return;
         };
+        let pool_names = self.pools.names();
         let mut keep = true;
         let mut send = None;
         egui::Modal::new(egui::Id::unique("run-templates")).show(ctx, |ui| {
@@ -504,16 +505,7 @@ impl App {
                     );
                     ui.end_row();
                     ui.label("Resource pool");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut d.pool)
-                            .desired_width(crate::panes::z(260.0))
-                            .hint_text("optional: share a budget (Dashboard)"),
-                    )
-                    .on_hover_text(
-                        "Draw concurrency and rate from this named resource pool, shared with \
-                         every other job on it, instead of the limits above. Leave empty to use \
-                         the scan's own budget.",
-                    );
+                    super::pools::pool_picker(ui, "templates-pool", &mut d.pool, &pool_names);
                     ui.end_row();
                 });
             if !d.include_tags.trim().is_empty() {

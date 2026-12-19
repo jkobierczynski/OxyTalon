@@ -30,12 +30,6 @@ pub struct DashboardUi {
     actor: usize,
     /// The "Remove finished" button is awaiting a confirming second click.
     confirm_remove_all: bool,
-    /// The resource pools with their live budgets, as last loaded.
-    pools: Option<pb::ResourcePools>,
-    /// An editable copy of the pool table (the daemon checks it on save).
-    pool_draft: Vec<pb::ResourcePool>,
-    /// The draft differs from what is saved.
-    pools_dirty: bool,
     /// When the summaries were last refreshed.
     last_load: Option<Instant>,
 }
@@ -43,14 +37,6 @@ pub struct DashboardUi {
 impl DashboardUi {
     pub fn on_findings(&mut self, r: &pb::ListFindingsReply) {
         self.findings = Some(r.clone());
-    }
-
-    /// Take a fresh pool read; reseed the draft unless it has unsaved edits.
-    pub fn on_pools(&mut self, r: &pb::ResourcePools) {
-        if !self.pools_dirty {
-            self.pool_draft = r.pools.iter().filter_map(|v| v.pool.clone()).collect();
-        }
-        self.pools = Some(r.clone());
     }
 }
 
@@ -351,21 +337,15 @@ impl App {
         self.dashboard_jobs(ui);
     }
 
-    /// The resource pools: a shared concurrency and rate budget jobs draw
-    /// from. Edited as a draft and saved as a table (the daemon checks it);
-    /// pools in use show their live budget.
+    /// The resource pools, read-only: each pool's configured budget and its
+    /// live usage. The table is edited in the Project view.
     fn dashboard_pools(&mut self, ui: &mut egui::Ui) {
-        let live = |name: &str| {
-            self.dashboard
-                .pools
-                .as_ref()
-                .and_then(|p| {
-                    p.pools
-                        .iter()
-                        .find(|v| v.pool.as_ref().is_some_and(|p| p.name == name))
-                })
-                .cloned()
-        };
+        let views: Vec<pb::ResourcePoolView> = self
+            .pools
+            .pools
+            .as_ref()
+            .map(|p| p.pools.clone())
+            .unwrap_or_default();
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Resource pools");
@@ -375,106 +355,62 @@ impl App {
                         .small(),
                 );
             });
-            ui.label(
-                RichText::new(
-                    "A job draws from a pool when it names one (the Intruder form's \
-                     Resource pool field); every job on a pool shares its budget.",
-                )
-                .weak()
-                .small(),
-            );
-            ui.add_space(crate::panes::z(4.0));
-            let mut remove: Option<usize> = None;
-            for i in 0..self.dashboard.pool_draft.len() {
-                let name = self.dashboard.pool_draft[i].name.clone();
-                ui.horizontal(|ui| {
-                    let p = &mut self.dashboard.pool_draft[i];
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut p.name)
-                                .desired_width(crate::panes::z(120.0))
-                                .hint_text("name"),
-                        )
-                        .changed()
-                    {
-                        self.dashboard.pools_dirty = true;
-                    }
-                    ui.label("concurrency");
-                    if ui
-                        .add(egui::DragValue::new(&mut p.max_concurrency).range(1..=64))
-                        .changed()
-                    {
-                        self.dashboard.pools_dirty = true;
-                    }
-                    ui.label("rate/s");
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut p.rate_per_s)
-                                .range(0.1..=1000.0)
-                                .speed(0.5),
-                        )
-                        .changed()
-                    {
-                        self.dashboard.pools_dirty = true;
-                    }
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut p.description)
-                                .desired_width(crate::panes::z(160.0))
-                                .hint_text("note"),
-                        )
-                        .changed()
-                    {
-                        self.dashboard.pools_dirty = true;
-                    }
-                    if ui.button("✖").on_hover_text("Remove this pool").clicked() {
-                        remove = Some(i);
-                    }
-                });
-                if let Some(v) = live(&name) {
-                    let text = if v.jobs > 0 {
-                        format!(
-                            "   in use: {} job(s), {} in flight, {:.1}/s at concurrency {}",
-                            v.jobs, v.in_flight, v.rate_per_s, v.concurrency
-                        )
-                    } else {
-                        "   idle".to_string()
-                    };
-                    ui.label(RichText::new(text).weak().small());
-                }
-            }
-            if let Some(i) = remove {
-                self.dashboard.pool_draft.remove(i);
-                self.dashboard.pools_dirty = true;
+            if views.is_empty() {
+                ui.label(
+                    RichText::new(
+                        "No pools defined. Add one in the Project view, then name it on a \
+                         scan form so its jobs share one budget.",
+                    )
+                    .weak()
+                    .small(),
+                );
+                return;
             }
             ui.add_space(crate::panes::z(4.0));
-            ui.horizontal(|ui| {
-                if ui.button("➕ Add pool").clicked() {
-                    self.dashboard.pool_draft.push(pb::ResourcePool {
-                        name: format!("pool-{}", self.dashboard.pool_draft.len() + 1),
-                        max_concurrency: 4,
-                        rate_per_s: 10.0,
-                        description: String::new(),
-                    });
-                    self.dashboard.pools_dirty = true;
-                }
-                ui.add_enabled_ui(self.dashboard.pools_dirty, |ui| {
-                    if ui.button("Save pools").clicked() {
-                        self.backend
-                            .set_resource_pools(self.dashboard.pool_draft.clone());
-                        self.dashboard.pools_dirty = false;
-                    }
-                    if ui.button("Revert").clicked() {
-                        if let Some(p) = &self.dashboard.pools {
-                            self.dashboard.pool_draft =
-                                p.pools.iter().filter_map(|v| v.pool.clone()).collect();
+            egui::Grid::new("pool-usage")
+                .num_columns(3)
+                .spacing([crate::panes::z(16.0), crate::panes::z(4.0)])
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.label(RichText::new("pool").strong());
+                    ui.label(RichText::new("budget").strong());
+                    ui.label(RichText::new("usage").strong());
+                    ui.end_row();
+                    for v in &views {
+                        let Some(cfg) = &v.pool else { continue };
+                        ui.vertical(|ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(&cfg.name).monospace())
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                            );
+                            if !cfg.description.is_empty() {
+                                ui.label(RichText::new(&cfg.description).weak().small());
+                            }
+                        });
+                        ui.add(
+                            egui::Label::new(format!(
+                                "{} concurrent · {:.1}/s",
+                                cfg.max_concurrency, cfg.rate_per_s
+                            ))
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                        );
+                        if v.jobs > 0 {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{} job(s) · {} in flight · {:.1}/s at concurrency {}",
+                                        v.jobs, v.in_flight, v.rate_per_s, v.concurrency
+                                    ))
+                                    .color(GREEN),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                            );
                         } else {
-                            self.dashboard.pool_draft.clear();
+                            ui.label(RichText::new("idle").weak());
                         }
-                        self.dashboard.pools_dirty = false;
+                        ui.end_row();
                     }
                 });
-            });
         });
     }
 

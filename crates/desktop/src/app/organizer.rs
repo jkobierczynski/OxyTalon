@@ -1021,6 +1021,9 @@ impl App {
                 if ui.small_button("Send to Replay").clicked() {
                     act = Some(Box::new(move |a| a.backend.create_replay(f)));
                 }
+                if ui.small_button("Send to Intruder").clicked() {
+                    act = Some(Box::new(move |a| a.fuzz_flow(f)));
+                }
             }
             if let Some(f) = finding
                 && ui.small_button(format!("Open finding #{f}")).clicked()
