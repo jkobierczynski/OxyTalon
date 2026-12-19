@@ -815,6 +815,7 @@ pub enum Reply {
     ResponseMods(pb::ResponseMods),
     /// HTTP version and connection settings (read or just saved).
     ProxyConnection(pb::ProxyConnection),
+    PwnFox(pb::PwnFox),
     /// The user's defaults for new projects (read, saved or cleared).
     ProjectDefaults(pb::ProjectDefaults),
     /// The Highlighter's rules (read or just saved).
@@ -1232,6 +1233,27 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::ProxyConnection(r))
+        });
+    }
+
+    /// The PwnFox switch.
+    pub fn pwnfox(&self) {
+        self.call("GetPwnFox", |mut c| async move {
+            let r = c.get_pwn_fox(pb::GetPwnFoxRequest {}).await?.into_inner();
+            Ok(Reply::PwnFox(r))
+        });
+    }
+
+    /// Switch PwnFox support on or off.
+    pub fn set_pwnfox(&self, enabled: bool) {
+        self.call("SetPwnFox", move |mut c| async move {
+            let r = c
+                .set_pwn_fox(pb::PwnFoxSettings {
+                    enabled: Some(enabled),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::PwnFox(r))
         });
     }
 

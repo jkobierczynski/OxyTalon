@@ -52,6 +52,23 @@ pub struct FlowMark {
 }
 
 impl Store {
+    /// Highlight a just-recorded flow with the colour of the browser
+    /// container that sent it (PwnFox), unless it has a highlight already.
+    /// Derived from the traffic, like the flow itself: not audited.
+    pub fn set_container_highlight(&mut self, id: i64, color: &str) -> Result<bool, Error> {
+        let Some(color) = flow_highlight(color)? else {
+            return Ok(false);
+        };
+        let n = self
+            .conn
+            .execute(
+                "UPDATE flows SET highlight = ?2 WHERE id = ?1 AND highlight IS NULL",
+                rusqlite::params![id, color],
+            )
+            .map_err(db_err)?;
+        Ok(n > 0)
+    }
+
     /// Set or clear the highlight and comment of `ids`, audited. Returns
     /// how many flows exist among them.
     pub fn mark_flows(
@@ -306,6 +323,36 @@ mod tests {
             .unwrap()
             .query(&Query::parse(q).unwrap(), page)
             .unwrap()
+    }
+
+    #[test]
+    fn a_container_colour_never_replaces_a_highlight() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let me = Origin::User("t".into());
+        let a = s
+            .insert_flow(&flow("HTTP/1.1 200 OK\r\n\r\n", ""))
+            .unwrap()
+            .0;
+        let b = s
+            .insert_flow(&flow("HTTP/1.1 200 OK\r\n\r\n", ""))
+            .unwrap()
+            .0;
+        s.mark_flows(
+            &me,
+            &[b],
+            &FlowMark {
+                highlight: Some("red".into()),
+                comment: None,
+            },
+        )
+        .unwrap();
+        assert!(s.set_container_highlight(a, "Blue").unwrap());
+        assert!(!s.set_container_highlight(b, "blue").unwrap());
+        assert!(s.set_container_highlight(a, "no-such-colour").is_err());
+        let rows = listed(&s, "");
+        assert_eq!(rows[0].highlight.as_deref(), Some("blue"));
+        assert_eq!(rows[1].highlight.as_deref(), Some("red"));
     }
 
     #[test]

@@ -478,6 +478,24 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::proxy_connection_to_pb(v)))
     }
 
+    async fn get_pwn_fox(
+        &self,
+        _req: Request<pb::GetPwnFoxRequest>,
+    ) -> Result<Response<pb::PwnFox>, Status> {
+        let v = blocking(&self.engine, |e| e.pwnfox()).await?;
+        Ok(Response::new(convert::pwnfox_to_pb(v)))
+    }
+
+    async fn set_pwn_fox(
+        &self,
+        req: Request<pb::PwnFoxSettings>,
+    ) -> Result<Response<pb::PwnFox>, Status> {
+        let actor = self.actor(&req);
+        let s = convert::pwnfox_from_pb(req.into_inner());
+        let v = blocking(&self.engine, move |e| e.set_pwnfox(&actor, s)).await?;
+        Ok(Response::new(convert::pwnfox_to_pb(v)))
+    }
+
     async fn get_project_defaults(
         &self,
         _req: Request<pb::GetProjectDefaultsRequest>,

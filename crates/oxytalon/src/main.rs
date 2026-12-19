@@ -46,6 +46,7 @@ mod oast;
 mod organizer;
 mod playbook;
 mod proof;
+mod pwnfox;
 mod response_mods;
 mod retest;
 mod sequencer;
@@ -1169,6 +1170,10 @@ enum ProxyCmd {
     /// server or the client, and `Connection: close` on either side.
     #[command(subcommand)]
     Connection(connection::ConnectionCmd),
+    /// PwnFox containers: remove the X-PwnFox-Color (or X-PwnFoxy-Color) header the Firefox
+    /// extension adds and highlight each flow with its container's colour.
+    #[command(subcommand, name = "pwnfox")]
+    PwnFox(pwnfox::PwnFoxCmd),
     /// The user's defaults for new projects: save this project's proxy
     /// settings there; `oxytalon init` copies them into each new project.
     #[command(subcommand)]
@@ -1966,6 +1971,9 @@ waiting for the browser to exit..."
         }
         Command::Proxy(ProxyCmd::Connection(cmd)) => {
             connection::connection(cmd, &mut client().await?, out).await?
+        }
+        Command::Proxy(ProxyCmd::PwnFox(cmd)) => {
+            pwnfox::pwnfox(cmd, &mut client().await?, out).await?
         }
         Command::Proxy(ProxyCmd::ResponseMods(cmd)) => {
             response_mods::response_mods(cmd, &mut client().await?, out).await?
