@@ -559,7 +559,7 @@ pub struct Attack {
     /// Flow id typed to load.
     flow_input: String,
     /// The last preview (dry run), or why the form is not valid.
-    preview: Option<Result<pb::Job, String>>,
+    pub(super) preview: Option<Result<pb::Job, String>>,
     starting: bool,
     /// The in-progress rename of this attack's tab: the draft label and
     /// whether focus still needs to be grabbed.
@@ -619,6 +619,8 @@ pub struct FuzzerUi {
     col_widths: Vec<(Col, f32)>,
     /// Width of the column being resized when the drag started.
     resize_from: f32,
+    /// The "Define extract grep item" dialog.
+    pub(super) extract: super::extract::ExtractDialog,
 }
 
 impl FuzzerUi {
@@ -702,6 +704,7 @@ impl Default for FuzzerUi {
             cluster_pick: None,
             col_widths: Vec::new(),
             resize_from: 0.0,
+            extract: super::extract::ExtractDialog::default(),
         }
     }
 }
@@ -1121,6 +1124,8 @@ impl App {
         // One tab per attack (Burp-style); the jobs list lives on the
         // Dashboard now. The versions bar is per attack, inside the tab.
         self.attack_bar(ui);
+        // The Define-extract window floats, so draw it regardless of sub-tab.
+        self.extract_dialog(ui.ctx());
         ui.separator();
         // Attack-level header: fuzz/race, where the base comes from, the target.
         self.base_bar(ui);
@@ -1655,6 +1660,7 @@ impl App {
         let mode = f.mode;
         let form = &mut f.form;
         let mut changed = false;
+        let mut open_extract = false;
         ui.strong("Limits");
         egui::Grid::new("fuzz-limits")
             .num_columns(2)
@@ -1717,6 +1723,15 @@ impl App {
                     "Flag a result \"reflected\" when the payload (3+ bytes) shows up in its response",
                 )
                 .changed();
+            if ui
+                .button("Define extract…")
+                .on_hover_text(
+                    "Build a grep-extract regex by selecting the value in a sample response",
+                )
+                .clicked()
+            {
+                open_extract = true;
+            }
             ui.horizontal(|ui| {
                 ui.label("Follow redirects");
                 for (value, label) in [
@@ -1798,6 +1813,9 @@ impl App {
         });
         if changed {
             f.preview = None;
+        }
+        if open_extract {
+            self.fuzzer.extract.open = true;
         }
     }
 
