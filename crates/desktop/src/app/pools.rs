@@ -107,7 +107,7 @@ impl App {
                     changed |= ui
                         .add(
                             egui::TextEdit::singleline(&mut p.name)
-                                .desired_width(crate::panes::z(140.0))
+                                .desired_width(crate::panes::z(200.0))
                                 .hint_text("name"),
                         )
                         .changed();
@@ -124,7 +124,7 @@ impl App {
                     changed |= ui
                         .add(
                             egui::TextEdit::singleline(&mut p.description)
-                                .desired_width(crate::panes::z(200.0))
+                                .desired_width(crate::panes::z(340.0))
                                 .hint_text("note"),
                         )
                         .changed();
