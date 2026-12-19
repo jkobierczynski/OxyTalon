@@ -739,6 +739,8 @@ impl App {
                 ui.add_space(crate::panes::z(14.0));
                 self.ca_section(ui);
                 ui.add_space(crate::panes::z(14.0));
+                self.network_section(ui);
+                ui.add_space(crate::panes::z(14.0));
                 self.user_defaults_section(ui);
             });
     }
@@ -971,6 +973,18 @@ impl App {
                 ui.label(RichText::new("unsaved changes").color(super::AMBER));
             }
         });
+        ui.horizontal(|ui| {
+            if ui.button("Reindex decoded bodies").clicked() {
+                self.backend.reindex_flows();
+            }
+            ui.label(
+                RichText::new(
+                    "Decode the bodies of flows recorded before decoded search (gzip, br, \
+                     chunked), so body search finds words in them.",
+                )
+                .weak(),
+            );
+        });
     }
 
     fn mods_section(&mut self, ui: &mut egui::Ui) {
@@ -1149,8 +1163,10 @@ impl App {
     }
 
     fn listeners_section(&mut self, ui: &mut egui::Ui) {
-        let l = &mut self.proxy_settings.listeners;
         ui.heading("Proxy listeners");
+        self.quick_proxy(ui);
+        ui.add_space(crate::panes::z(6.0));
+        let l = &mut self.proxy_settings.listeners;
         ui.label(
             RichText::new(
                 "Saved listeners, on the daemon's machine. Those marked to start with the daemon \
@@ -1160,15 +1176,6 @@ impl App {
             )
             .weak(),
         );
-        if !l.adhoc.is_empty() {
-            ui.label(
-                RichText::new(format!(
-                    "Also running: the listener started from the Project view, on {}",
-                    l.adhoc
-                ))
-                .weak(),
-            );
-        }
         let mut remove = None;
         let mut run: Option<(String, bool)> = None;
         egui::Grid::new("proxy-listeners")
@@ -1247,6 +1254,50 @@ impl App {
         });
     }
 
+    /// Start an unsaved listener at once, or stop every listener: what
+    /// the Project view used to offer.
+    fn quick_proxy(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| match self.proxy.as_ref().filter(|p| p.running) {
+            Some(p) => {
+                ui.label(
+                    RichText::new(format!("● listening on {}", super::listening(p)))
+                        .color(super::GREEN),
+                );
+                if ui
+                    .button("Stop proxy")
+                    .on_hover_text("Stop every listener that runs, saved ones included")
+                    .clicked()
+                {
+                    self.backend.stop_proxy();
+                }
+            }
+            None => {
+                ui.label(RichText::new("● stopped").weak());
+                ui.label("Listen");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.listen_input)
+                        .desired_width(crate::panes::z(180.0))
+                        .hint_text("daemon default"),
+                )
+                .on_hover_text("Address on the daemon's machine; empty uses the daemon's default");
+                if ui
+                    .button("Start proxy")
+                    .on_hover_text(
+                        "Start a listener now without saving it; add a row below to keep one",
+                    )
+                    .clicked()
+                {
+                    self.backend
+                        .start_proxy(self.listen_input.trim().to_string());
+                }
+            }
+        });
+        let adhoc = &self.proxy_settings.listeners.adhoc;
+        if !adhoc.is_empty() {
+            ui.label(RichText::new(format!("Unsaved listener running on {adhoc}")).weak());
+        }
+    }
+
     fn ca_section(&mut self, ui: &mut egui::Ui) {
         let ca = &mut self.proxy_settings.ca;
         if ca.export_cert.is_empty() {
@@ -1298,9 +1349,24 @@ impl App {
                 .color(super::AMBER),
             );
         }
+        let w = crate::panes::z(380.0);
+        ui.add_space(crate::panes::z(6.0));
+        ui.label(RichText::new("Export the certificate").strong());
+        ui.horizontal(|ui| {
+            ui.label("Certificate");
+            ui.add(egui::TextEdit::singleline(&mut self.ca_path_input).desired_width(w));
+            if ui
+                .button("Save PEM")
+                .on_hover_text("Write the CA certificate (no key) to this file on this machine")
+                .clicked()
+                && !self.ca_path_input.trim().is_empty()
+            {
+                self.backend
+                    .export_ca(std::path::PathBuf::from(self.ca_path_input.trim()));
+            }
+        });
         ui.add_space(crate::panes::z(6.0));
         ui.label(RichText::new("Export with private key").strong());
-        let w = crate::panes::z(380.0);
         ui.horizontal(|ui| {
             ui.label("Certificate");
             ui.add(egui::TextEdit::singleline(&mut ca.export_cert).desired_width(w));
