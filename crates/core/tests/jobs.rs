@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode};
 use oxytalon_core::jobs::{
     Attack, AutoKind, FuzzSpec, Grep, GrepKind, JobLimits, JobOp, JobResultQuery, JobSource,
-    Markers, PayloadSet, PointSpec, RaceSpec, StopOn,
+    Markers, PayloadSet, PointSpec, Processor, RaceSpec, Source, StopOn, VariantKind,
 };
 use oxytalon_core::{Engine, EventKind, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
@@ -265,6 +265,68 @@ async fn each_attack_sends_exactly_its_requests() {
             && a.args["sent"] == done.sent));
         engine.verify_audit().unwrap();
     }
+}
+
+#[tokio::test]
+async fn generated_payloads_and_per_set_processing() {
+    // Cluster bomb: set 1 is usernames from a full name, upper-cased with
+    // `jsmith` left out; set 2 is brute force with its own processing.
+    let template = "GET /?a=§x§&b=§y§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let users = PayloadSet {
+        sources: vec![Source::Variants {
+            variant: VariantKind::Usernames,
+            base: vec![b"J Smith".to_vec()],
+            index: Default::default(),
+        }],
+        processors: vec![
+            Processor::parse("skip:^jsmith$").unwrap(),
+            Processor::parse("upper").unwrap(),
+        ],
+    };
+    let n_users = users.len();
+    let brute = PayloadSet {
+        sources: vec![Source::BruteForce {
+            charset: b"01".to_vec(),
+            min_len: 2,
+            max_len: 2,
+        }],
+        processors: vec![Processor::parse("prefix:p").unwrap()],
+    };
+    let job = engine
+        .start_fuzz(
+            &me(),
+            spec(raw(port, template), Attack::ClusterBomb, vec![users, brute]),
+        )
+        .unwrap();
+    assert_eq!(job.total, n_users * 4);
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let got = requests(&seen);
+    assert!(got.contains(&req("SMITH", "p01")), "{got:?}");
+    assert!(got.contains(&req("J.SMITH", "p11")), "{got:?}");
+    // `jsmith` was skipped: never sent, a result saying why for each pair.
+    assert!(!got.iter().any(|r| r.contains("JSMITH") || r.contains("jsmith")));
+    assert_eq!(got.len() as u64, (n_users - 1) * 4);
+    let page = engine
+        .job_results(job.id, JobResultQuery::default())
+        .unwrap();
+    let skipped: Vec<_> = page
+        .results
+        .iter()
+        .filter(|r| r.error.as_deref().is_some_and(|e| e.contains("skipped")))
+        .collect();
+    assert_eq!(skipped.len(), 4);
+    assert!(skipped.iter().all(|r| r.flow_id.is_none()
+        && r.outcome.as_deref() == Some("not_sent")
+        && r.payloads[0].as_deref() == Some("jsmith")));
+    // The stored configuration names the sources without their items.
+    let cfg = &engine.get_job(job.id).unwrap().config;
+    assert_eq!(cfg["sets"][0]["sources"][0]["type"], "usernames");
+    assert_eq!(cfg["sets"][1]["sources"][0]["type"], "brute_force");
+    assert_eq!(cfg["sets"][1]["processors"][0], "prefix:p");
 }
 
 #[tokio::test]

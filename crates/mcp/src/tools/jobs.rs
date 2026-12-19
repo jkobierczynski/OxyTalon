@@ -53,9 +53,49 @@ fn payload_set_schema() -> Value {
                 "required": ["from", "to"],
                 "description": "from..to inclusive, decimal or hex, zero-padded to width."
             },
-            "processors": { "type": "array", "items": { "type": "string" }, "description": "Applied in order: url, url_all, base64, hex, upper, lower, prefix:TEXT, suffix:TEXT." }
+            "dates": {
+                "type": "object",
+                "properties": {
+                    "from": { "type": "string", "description": "YYYY-MM-DD" }, "to": { "type": "string", "description": "YYYY-MM-DD, inclusive" },
+                    "step": { "type": "integer", "minimum": 1 },
+                    "unit": { "type": "string", "enum": ["day", "week", "month", "year"] },
+                    "format": { "type": "string", "description": "%Y %y %m %d %-m %-d %b %B %a %A %j %%; default %Y-%m-%d" }
+                },
+                "required": ["from", "to"],
+                "description": "Dates from..to every step units."
+            },
+            "brute_force": {
+                "type": "object",
+                "properties": {
+                    "charset": { "type": "string" },
+                    "min_len": { "type": "integer", "minimum": 1, "maximum": 32 },
+                    "max_len": { "type": "integer", "minimum": 1, "maximum": 32 }
+                },
+                "required": ["charset", "min_len", "max_len"],
+                "description": "Every string of min_len..max_len characters of charset, shortest first."
+            },
+            "null": {
+                "type": "object",
+                "properties": { "count": { "type": "integer", "minimum": 1 }, "value": { "type": "string" } },
+                "required": ["count"],
+                "description": "count copies of value (empty by default)."
+            },
+            "variants": {
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["char_substitution", "case", "bit_flip", "usernames"] },
+                    "base": { "type": "array", "items": { "type": "string" }, "description": "The base items (usernames: full names)." },
+                    "substitutions": { "type": "object", "additionalProperties": { "type": "string" }, "description": "char_substitution: from -> to; empty: a->4 b->8 e->3 g->6 i->1 l->1 o->0 s->5 t->7 z->2." },
+                    "case_modes": { "type": "array", "items": { "type": "string", "enum": ["as_is", "lower", "upper", "capitalize", "first_upper", "first_lower", "title", "swap"] } },
+                    "bits": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 7 } }
+                },
+                "required": ["kind", "base"],
+                "description": "Variants of each base item: every combination of character substitutions, case modes, one flipped bit per variant, or usernames from full names."
+            },
+            "processors": { "type": "array", "items": { "type": "string" }, "description": "Applied in order to this set's payloads: url, url_all, url_chars:CHARS, url_decode, base64, base64url, base64_decode, hex, html, html_decode, upper, lower, capitalize, first_upper, title, swap_case, reverse, hash:sha256 (sha224, sha384, sha512), prefix:TEXT, suffix:TEXT, replace:/REGEX/REPLACEMENT/, skip:REGEX (a matching payload is not sent)." }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "One or more sources (items, numbers, dates, brute_force, null, variants), read in that order."
     })
 }
 
@@ -829,21 +869,134 @@ fn payload_set(v: &Value) -> Result<pb::PayloadSet, ToolError> {
             })),
         });
     }
-    if sources.is_empty() {
-        return Err(ToolError::invalid("a payload set needs items or numbers"));
-    }
-    let processors = match o.get("processors") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(p)) => p
-            .iter()
-            .map(|x| {
-                x.as_str()
-                    .map(str::to_string)
-                    .ok_or_else(|| ToolError::invalid("processors must be strings"))
-            })
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(ToolError::invalid("processors must be an array")),
+    let strings = |v: Option<&Value>, what: &str| -> Result<Vec<String>, ToolError> {
+        match v {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|x| {
+                    x.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| ToolError::invalid(format!("{what} must be strings")))
+                })
+                .collect(),
+            Some(_) => Err(ToolError::invalid(format!("{what} must be an array"))),
+        }
     };
+    if let Some(d) = o.get("dates") {
+        let text = |k: &str| {
+            d.get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        if text("from").is_empty() || text("to").is_empty() {
+            return Err(ToolError::invalid("dates.from and dates.to are required"));
+        }
+        sources.push(pb::PayloadSource {
+            source: Some(Source::Dates(pb::DateRange {
+                from: text("from"),
+                to: text("to"),
+                step: d
+                    .get("step")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .clamp(1, u32::MAX as u64) as u32,
+                unit: text("unit"),
+                format: text("format"),
+            })),
+        });
+    }
+    if let Some(b) = o.get("brute_force") {
+        let len = |k: &str| {
+            b.get(k)
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(u32::MAX as u64) as u32
+        };
+        sources.push(pb::PayloadSource {
+            source: Some(Source::BruteForce(pb::BruteForce {
+                charset: b
+                    .get("charset")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .as_bytes()
+                    .to_vec(),
+                min_len: len("min_len"),
+                max_len: len("max_len"),
+            })),
+        });
+    }
+    if let Some(n) = o.get("null") {
+        sources.push(pb::PayloadSource {
+            source: Some(Source::Null(pb::NullPayloads {
+                count: n
+                    .get("count")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| ToolError::invalid("null.count is required"))?,
+                value: n
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .as_bytes()
+                    .to_vec(),
+            })),
+        });
+    }
+    if let Some(v) = o.get("variants") {
+        let substitutions = match v.get("substitutions") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Object(m)) => m
+                .iter()
+                .map(|(from, to)| {
+                    Ok(pb::Substitution {
+                        from: from.as_bytes().to_vec(),
+                        to: to
+                            .as_str()
+                            .ok_or_else(|| ToolError::invalid("substitutions map text to text"))?
+                            .as_bytes()
+                            .to_vec(),
+                    })
+                })
+                .collect::<Result<_, ToolError>>()?,
+            Some(_) => return Err(ToolError::invalid("substitutions must be an object")),
+        };
+        let bits = match v.get("bits") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|b| {
+                    b.as_u64()
+                        .filter(|b| *b < 8)
+                        .map(|b| b as u32)
+                        .ok_or_else(|| ToolError::invalid("bits are 0 to 7"))
+                })
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err(ToolError::invalid("bits must be an array")),
+        };
+        sources.push(pb::PayloadSource {
+            source: Some(Source::Variants(pb::PayloadVariants {
+                kind: v
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolError::invalid("variants.kind is required"))?
+                    .to_string(),
+                base: strings(v.get("base"), "variants.base")?
+                    .into_iter()
+                    .map(String::into_bytes)
+                    .collect(),
+                substitutions,
+                case_modes: strings(v.get("case_modes"), "case_modes")?,
+                bits,
+            })),
+        });
+    }
+    if sources.is_empty() {
+        return Err(ToolError::invalid(
+            "a payload set needs items, numbers, dates, brute_force, null or variants",
+        ));
+    }
+    let processors = strings(o.get("processors"), "processors")?;
     Ok(pb::PayloadSet {
         sources,
         processors,

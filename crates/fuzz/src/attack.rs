@@ -143,11 +143,12 @@ impl Plan {
         out
     }
 
-    /// The processed payloads of request `k`, per point.
-    pub fn payloads(&self, k: u64) -> Vec<Option<Vec<u8>>> {
+    /// The processed payloads of request `k`, per point, or why a
+    /// processor left one out (the request is not sent).
+    pub fn payloads(&self, k: u64) -> Result<Vec<Option<Vec<u8>>>, String> {
         self.assignment(k)
             .into_iter()
-            .map(|a| a.map(|(set, i)| self.sets[set].get(i)))
+            .map(|a| a.map(|(set, i)| self.sets[set].get(i)).transpose())
             .collect()
     }
 }
@@ -164,6 +165,7 @@ mod tests {
         (0..plan.count())
             .map(|k| {
                 plan.payloads(k)
+                    .unwrap()
                     .into_iter()
                     .map(|p| p.map(|b| String::from_utf8(b).unwrap()))
                     .collect()

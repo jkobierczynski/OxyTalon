@@ -1038,18 +1038,73 @@ message NumberRange {
   uint32 width = 4;
   bool hex = 5;
 }
+// Dates from `from` to `to` (inclusive, YYYY-MM-DD), every `step` (0
+// means 1) `unit` ("day" (default), "week", "month", "year"), written with
+// `format`: %Y %y %m %d %-m %-d %b %B %a %A %j %%; empty means %Y-%m-%d.
+message DateRange {
+  string from = 1;
+  string to = 2;
+  uint32 step = 3;
+  string unit = 4;
+  string format = 5;
+}
+// Every string of min_len..=max_len bytes (1 to 32) of `charset`, shortest
+// first, the last byte changing fastest.
+message BruteForce {
+  bytes charset = 1;
+  uint32 min_len = 2;
+  uint32 max_len = 3;
+}
+// `count` copies of `value` (empty by default).
+message NullPayloads {
+  uint64 count = 1;
+  bytes value = 2;
+}
+message Substitution {
+  bytes from = 1;
+  bytes to = 2;
+}
+// Variants of each base item, in order.
+message PayloadVariants {
+  // "char_substitution" (every combination of the substitutions, matched
+  // ignoring ASCII case, the item as given first; at most 12 positions),
+  // "case" (the item in each case mode, duplicates dropped), "bit_flip"
+  // (one bit flipped per variant, each byte and bit), "usernames" (from
+  // full names: john, smith, john.smith, jsmith, smithj, ...).
+  string kind = 1;
+  // The base items. Clients read files and send their lines here.
+  repeated bytes base = 2;
+  // char_substitution: empty means a->4 b->8 e->3 g->6 i->1 l->1 o->0
+  // s->5 t->7 z->2.
+  repeated Substitution substitutions = 3;
+  // case: as_is, lower, upper, capitalize, first_upper, first_lower,
+  // title, swap; empty means all.
+  repeated string case_modes = 4;
+  // bit_flip: bits 0 (lowest) to 7; empty means all.
+  repeated uint32 bits = 5;
+}
 message PayloadSource {
   oneof source {
     // Inline payloads. Clients read payload files and send their lines here.
     PayloadList list = 1;
     NumberRange numbers = 2;
+    DateRange dates = 3;
+    BruteForce brute_force = 4;
+    NullPayloads null = 5;
+    PayloadVariants variants = 6;
   }
 }
 message PayloadSet {
   repeated PayloadSource sources = 1;
-  // Applied in order to each payload: "url" (percent-encode all but
-  // A-Z a-z 0-9 - . _ ~), "url_all", "base64", "hex", "upper", "lower",
-  // "prefix:TEXT", "suffix:TEXT".
+  // Applied in order to each payload of this set: "url" (percent-encode
+  // all but A-Z a-z 0-9 - . _ ~), "url_all", "url_chars:CHARS" (only those;
+  // empty: the URL key characters and non-printable bytes), "url_decode",
+  // "base64", "base64url", "base64_decode", "hex", "html", "html_decode",
+  // "upper", "lower", "capitalize", "first_upper", "title", "swap_case",
+  // "reverse", "hash:sha256" (sha224, sha384, sha512), "prefix:TEXT",
+  // "suffix:TEXT", "replace:/REGEX/REPLACEMENT/" (any delimiter; $1 names a
+  // group), "skip:REGEX" (a matching payload is not sent; its result says
+  // so).
   repeated string processors = 2;
 }
 message GrepRule {
