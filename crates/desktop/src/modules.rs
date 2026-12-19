@@ -19,7 +19,7 @@ pub struct Tab {
 
 /// The views the app has code for, in the order used when the daemon has
 /// not said (id, title, hint).
-pub const KNOWN_VIEWS: [(&str, &str, &str); 27] = [
+pub const KNOWN_VIEWS: [(&str, &str, &str); 28] = [
     ("history", "History", "Every request and response, live"),
     (
         "proxy",
@@ -133,6 +133,11 @@ pub const KNOWN_VIEWS: [(&str, &str, &str); 27] = [
         "smuggler",
         "Smuggler",
         "HTTP request smuggling scans and the detection techniques (intrusive)",
+    ),
+    (
+        "dom",
+        "DOM",
+        "DOM security scans: DOM XSS and client-side open redirection, run in a headless browser",
     ),
     (
         "api",

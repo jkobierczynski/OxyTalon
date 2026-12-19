@@ -579,6 +579,32 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "dom_scan_start",
+            title: "Scan pages for DOM-based vulnerabilities",
+            description: "DOM security scan (kind dom_scan, module dom, off by default; the module requires crawl.browser): the daemon loads each page URL in a headless Chromium-family browser behind a private proxy listener of this job, so every request is scope-checked on its resolved address, recorded as a flow (component dom) and counted against max_requests. The instrumentation only observes: it seeds an opaque tracer into every source a page can read (the URL fragment, each query parameter, a path segment, window.name) and reports which tracers reach a dangerous sink (innerHTML and other markup sinks, eval and string timers, anchor/script/iframe src-href and location for navigation). For a reach whose break-out characters survive the page's escaping it plants a benign confirmation marker — a bare custom element that parses but runs no code (DOM XSS), or an off-origin .invalid URL the listener refuses so nothing is contacted (open redirect) — and reports when it takes effect: that is the demonstration, nothing executed. Findings (findings_list source=dom, checks dom/xss and dom/open-redirect) are tiered confirmed (marker took effect) / likely (break-out survived) / tentative (reached). Under policy ask a person approves it once; the cost is max_requests. Use dry_run first (it names the browser found and sends nothing).",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "urls": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 200, "description": "Absolute http(s) page URLs to scan." },
+                        "max_pages": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Pages visited at most (default 50)." },
+                        "per_page": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Follow-up probes per page at most (default 64)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Requests the browser may make, all pages together (default 2000); the approval cost." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 10)." },
+                        "nav_timeout_ms": { "type": "integer", "minimum": 100, "maximum": 120000, "description": "Longest one page load may take (default 15000)." },
+                        "quiet_ms": { "type": "integer", "minimum": 50, "maximum": 10000, "description": "Quiet network after a page load before reading it (default 500)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "dry_run": { "type": "boolean", "description": "Describe it (pages, limits, the browser found); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &["urls"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
             name: "smuggle_scan_start",
             title: "Scan for HTTP request smuggling",
             description: "HTTP request smuggling scan (kind smuggle_scan): for each target endpoint try the desync techniques (smuggle_techniques_list: CL.TE, TE.CL and the TE.TE header obfuscations) through the scope-checked connector. Each technique first sends a timing probe — safe, because a desync only stalls the scanner's own connection — and, when that is delayed, a differential probe: an attack request that smuggles a benign prefix, then the scanner's own follow-up GET on the same connection; a follow-up that draws a different response than the clean baseline is the confirmation, re-checked verify_rounds more times for reproducibility (all rounds reproduce → confirmed/High). It never smuggles a state-changing request and never relies on poisoning another user. Targets: from_flows (captured flow ids), subtree (the newest flow per route under a site-map host and path prefix) or raw (url with request); HTTP/2 bases are skipped (H2 downgrade is a later technique). Each probe is a flow with component smuggle; confirmed issues become findings (findings_list source=smuggle, check smuggle/<technique>, CWE-444). Intrusive and opt-in: needs the smuggler module on (off by default). Under policy ask a person approves the whole scan once (targets, techniques, request estimate); your hourly budget must cover the estimate. Out-of-scope requests are refused, counted and never sent. Use dry_run first to see the plan and the estimate.",
@@ -793,6 +819,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "api_authz_start" => api_authz_start(ctx, a).await,
         "smuggle_scan_start" => smuggle_scan_start(ctx, a).await,
         "browser_crawl_start" => browser_crawl_start(ctx, a).await,
+        "dom_scan_start" => dom_scan_start(ctx, a).await,
         "browser_crawl_settings" => browser_crawl_settings(ctx, a).await,
         "smuggle_techniques_list" => smuggle_techniques_list(ctx, a).await,
         "js_map_fetch_start" => js_map_fetch_start(ctx, a).await,
@@ -2148,6 +2175,40 @@ async fn browser_crawl_start(ctx: &Ctx, a: &Args<'_>) -> R {
     if let Some(id) = job_id_of(&v) {
         v["next"] = json!(format!(
             "follow it with job_status id={id} (wait_s to wait for the end; its summary lists states with their paths and the endpoints found); the requests are flows with component crawler (flows_query); job_cancel id={id} stops it"
+        ));
+    }
+    Ok(v)
+}
+
+async fn dom_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let req = pb::StartDomScanRequest {
+        urls: a.strs("urls")?,
+        max_pages: a.uint("max_pages")?.unwrap_or(0),
+        per_page: a.uint("per_page")?.unwrap_or(0),
+        max_requests: a.uint("max_requests")?.unwrap_or(0),
+        rate_per_s: a.num("rate_per_s")?.unwrap_or(0.0),
+        nav_timeout_ms: a.uint("nav_timeout_ms")?.unwrap_or(0),
+        quiet_ms: a.uint("quiet_ms")?.unwrap_or(0),
+        max_duration_ms: match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        dry_run,
+    };
+    let r = ctx.client().start_dom_scan(ctx.req(req)).await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call dom_scan_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); its findings are dom/xss and dom/open-redirect (findings_list source=dom); job_cancel id={id} stops it"
         ));
     }
     Ok(v)

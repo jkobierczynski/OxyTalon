@@ -743,8 +743,16 @@ const BUILTINS: &[Builtin] = &[
         name: "DOM security",
         kind: B,
         description: "DOM security testing in a headless browser: DOM XSS and the other client-side classes, confirmed by a benign marker (requires Browser crawler)",
-        views: &[],
-        actions: &[],
+        views: &[(
+            "dom",
+            "DOM",
+            212,
+            "DOM security scans (DOM XSS, open redirect)",
+        )],
+        actions: &[
+            ("dom.scan_flow", "DOM scan…", Flows, None),
+            ("dom.scan_node", "DOM scan…", SiteNode, None),
+        ],
     },
 ];
 
@@ -1155,7 +1163,7 @@ mod tests {
             .iter()
             .flat_map(|m| m.views.iter().map(|v| v.id.as_str()))
             .collect();
-        assert_eq!(views.len(), 27, "{views:?}");
+        assert_eq!(views.len(), 28, "{views:?}");
     }
 
     #[test]

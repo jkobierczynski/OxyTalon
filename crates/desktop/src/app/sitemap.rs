@@ -775,6 +775,15 @@ impl App {
                 self.open_smuggle_subtree(&n.host, &n.path);
                 ui.close();
             }
+            if self.modules.has_action("dom.scan_node")
+                && ui
+                    .button("DOM scan…")
+                    .on_hover_text("Scan this URL for DOM XSS and open redirection in a browser")
+                    .clicked()
+            {
+                self.open_dom_url(node_url(n));
+                ui.close();
+            }
             if self.modules.has_action("mine.node") && ui.button("Mine params…").clicked() {
                 self.open_mine_subtree(&n.host, &n.path);
                 ui.close();
@@ -1041,6 +1050,17 @@ impl App {
                     && let Some(n) = node.clone()
                 {
                     self.open_auth_url(node_url(&n));
+                }
+                if self.modules.has_action("dom.scan_node")
+                    && ui
+                        .button("DOM scan…")
+                        .on_hover_text(
+                            "Scan this URL for DOM XSS and open redirection in a browser",
+                        )
+                        .clicked()
+                    && let Some(n) = node.clone()
+                {
+                    self.open_dom_url(node_url(&n));
                 }
                 if self.modules.has_action("jsminer.node")
                     && ui
