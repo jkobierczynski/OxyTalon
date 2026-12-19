@@ -7,14 +7,37 @@ use crate::record::{ProofHit, SinkHit};
 struct Page {
     /// Sources that reach innerHTML, and whether the app escapes `< > " '`.
     html: Vec<(Source, String, bool)>,
+    /// Sources that reach a navigation sink (`location.assign`), and whether
+    /// the source sets the destination directly (true: an absolute or
+    /// scheme-relative value steers it off-origin — an open redirect) or only
+    /// fills a same-origin path (false: the host stays the app's own).
+    nav: Vec<(Source, String, bool)>,
 }
 
+/// The confirmation-marker host the operator table steers navigation to; it
+/// matches `REDIR_MARKER` in the instrumentation. Never contacted.
+const REDIR_HOST: &str = "oxy-redirect.invalid";
+
 impl Page {
+    fn html(html: Vec<(Source, String, bool)>) -> Self {
+        Page {
+            html,
+            nav: Vec::new(),
+        }
+    }
+
     fn reaches(&self, p: &Plant) -> Option<bool> {
         self.html
             .iter()
             .find(|(s, n, _)| *s == p.source && *n == p.name)
             .map(|(_, _, esc)| *esc)
+    }
+
+    fn navigates(&self, p: &Plant) -> Option<bool> {
+        self.nav
+            .iter()
+            .find(|(s, n, _)| *s == p.source && *n == p.name)
+            .map(|(_, _, direct)| *direct)
     }
 
     /// Echo a planted value into an innerHTML argument, escaping if the app does.
@@ -37,35 +60,70 @@ impl Page {
     fn answer(&self, probe: &Probe) -> Vec<Signal> {
         let mut out = Vec::new();
         for pl in &probe.plants {
-            let Some(escape) = self.reaches(pl) else {
-                continue;
-            };
-            let (value, offset) = Self::echo(&pl.value, escape);
-            match probe.phase {
-                Phase::Reach | Phase::Survive => out.push(Signal::Sink(SinkHit {
-                    source: pl.source,
-                    source_name: pl.name.clone(),
-                    tracer: String::new(),
-                    sink: Sink::Html,
-                    sink_name: "Element.innerHTML".into(),
-                    value,
-                    offset,
-                    stack: vec!["at render (app.js:7)".into()],
-                    url: "https://app.test/p".into(),
-                })),
-                // A benign marker that was not escaped parsed as an element:
-                // the instrumentation observes it and reports a proof.
-                Phase::Confirm if !escape && pl.value.contains('<') => {
-                    out.push(Signal::Proof(ProofHit {
-                        sink: Sink::Html,
-                        sink_name: "Element.innerHTML".into(),
+            if let Some(escape) = self.reaches(pl) {
+                let (value, offset) = Self::echo(&pl.value, escape);
+                match probe.phase {
+                    Phase::Reach | Phase::Survive => out.push(Signal::Sink(SinkHit {
                         source: pl.source,
                         source_name: pl.name.clone(),
-                        marker: pl.value.clone(),
+                        tracer: String::new(),
+                        sink: Sink::Html,
+                        sink_name: "Element.innerHTML".into(),
+                        value,
+                        offset,
+                        stack: vec!["at render (app.js:7)".into()],
                         url: "https://app.test/p".into(),
-                    }));
+                    })),
+                    // A benign marker that was not escaped parsed as an element:
+                    // the instrumentation observes it and reports a proof.
+                    Phase::Confirm if !escape && pl.value.contains('<') => {
+                        out.push(Signal::Proof(ProofHit {
+                            sink: Sink::Html,
+                            sink_name: "Element.innerHTML".into(),
+                            source: pl.source,
+                            source_name: pl.name.clone(),
+                            marker: pl.value.clone(),
+                            url: "https://app.test/p".into(),
+                        }));
+                    }
+                    Phase::Confirm => {}
                 }
-                Phase::Confirm => {}
+            }
+            if let Some(direct) = self.navigates(pl) {
+                // The value the page feeds to the navigation sink: the source
+                // bytes directly, or buried in a same-origin path.
+                let value = if direct {
+                    pl.value.clone()
+                } else {
+                    format!("/go?next={}", pl.value)
+                };
+                match probe.phase {
+                    // Open redirect skips the survive phase.
+                    Phase::Reach => out.push(Signal::Sink(SinkHit {
+                        source: pl.source,
+                        source_name: pl.name.clone(),
+                        tracer: String::new(),
+                        sink: Sink::Navigation,
+                        sink_name: "location.assign".into(),
+                        value,
+                        offset: 0,
+                        stack: vec!["at go (app.js:3)".into()],
+                        url: "https://app.test/p".into(),
+                    })),
+                    // The marker steered the navigation off-origin: a proof.
+                    // A same-origin page keeps its own host, so no proof.
+                    Phase::Confirm if direct && pl.value.contains(REDIR_HOST) => {
+                        out.push(Signal::Proof(ProofHit {
+                            sink: Sink::Navigation,
+                            sink_name: "location.assign".into(),
+                            source: pl.source,
+                            source_name: pl.name.clone(),
+                            marker: pl.value.clone(),
+                            url: "https://app.test/p".into(),
+                        }));
+                    }
+                    Phase::Survive | Phase::Confirm => {}
+                }
             }
         }
         out
@@ -95,9 +153,7 @@ fn source(source: Source, name: &str, tracer: &str) -> SeedSource {
 
 #[test]
 fn a_reflected_fragment_is_found_and_confirmed() {
-    let page = Page {
-        html: vec![(Source::Fragment, String::new(), false)],
-    };
+    let page = Page::html(vec![(Source::Fragment, String::new(), false)]);
     let mut scan = DomScan::new(
         "https://app.test/p",
         Options {
@@ -121,9 +177,7 @@ fn a_reflected_fragment_is_found_and_confirmed() {
 
 #[test]
 fn an_escaping_page_reaches_but_does_not_confirm() {
-    let page = Page {
-        html: vec![(Source::Query, "q".into(), true)],
-    };
+    let page = Page::html(vec![(Source::Query, "q".into(), true)]);
     let mut scan = DomScan::new(
         "https://app.test/p",
         Options {
@@ -150,7 +204,7 @@ fn an_escaping_page_reaches_but_does_not_confirm() {
 
 #[test]
 fn a_page_with_no_sink_yields_nothing() {
-    let page = Page { html: vec![] };
+    let page = Page::html(vec![]);
     let mut scan = DomScan::new(
         "https://app.test/p",
         Options {
@@ -164,9 +218,7 @@ fn a_page_with_no_sink_yields_nothing() {
 
 #[test]
 fn without_markers_a_reach_is_found_but_not_confirmed() {
-    let page = Page {
-        html: vec![(Source::Fragment, String::new(), false)],
-    };
+    let page = Page::html(vec![(Source::Fragment, String::new(), false)]);
     let mut scan = DomScan::new(
         "https://app.test/p",
         Options {
@@ -187,12 +239,10 @@ fn without_markers_a_reach_is_found_but_not_confirmed() {
 
 #[test]
 fn each_source_is_attributed_separately() {
-    let page = Page {
-        html: vec![
-            (Source::Fragment, String::new(), false),
-            (Source::Query, "q".into(), true),
-        ],
-    };
+    let page = Page::html(vec![
+        (Source::Fragment, String::new(), false),
+        (Source::Query, "q".into(), true),
+    ]);
     let mut scan = DomScan::new(
         "https://app.test/p",
         Options {
@@ -229,11 +279,11 @@ fn the_probe_count_is_bounded() {
     };
     // reach (1) + at most max_probes follow-ups.
     assert_eq!(DomScan::planned(&opts), 1 + 5);
-    let page = Page {
-        html: (0..10)
+    let page = Page::html(
+        (0..10)
             .map(|i| (Source::Query, format!("q{i}"), false))
             .collect(),
-    };
+    );
     let mut scan = DomScan::new("https://app.test/p", opts);
     let mut probes = 0;
     for _ in 0..1000 {
@@ -248,6 +298,63 @@ fn the_probe_count_is_bounded() {
     }
     // 1 reach + at most 5 follow-ups.
     assert!(probes <= 1 + 5, "made {probes} probes, cap is 6");
+}
+
+#[test]
+fn a_fragment_to_a_navigation_sink_is_a_confirmed_open_redirect() {
+    let mut page = Page::html(vec![]);
+    // The fragment sets the navigation destination directly.
+    page.nav = vec![(Source::Fragment, String::new(), true)];
+    let mut scan = DomScan::new(
+        "https://app.test/p",
+        Options {
+            sources: vec![source(Source::Fragment, "", "oxsrcf1")],
+            markers: vec![Marker {
+                class: Class::OpenRedirect,
+                value: format!("https://{REDIR_HOST}/"),
+            }],
+            ..Options::default()
+        },
+    );
+    drive(&mut scan, &page);
+    let f = scan.report();
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].class, Class::OpenRedirect);
+    assert_eq!(f[0].sink, Sink::Navigation);
+    assert_eq!(f[0].source, Source::Fragment);
+    // Open redirect skips the survive phase: nothing to break out of.
+    assert!(f[0].survived.is_empty(), "no survive phase for navigation");
+    assert!(
+        f[0].confirmed,
+        "the marker steered the navigation off-origin: confirmed"
+    );
+}
+
+#[test]
+fn a_same_origin_redirect_reaches_but_is_not_confirmed() {
+    let mut page = Page::html(vec![]);
+    // The query only fills a same-origin path, so the host is never attacker
+    // controlled: a reach, but no open redirect.
+    page.nav = vec![(Source::Query, "url".into(), false)];
+    let mut scan = DomScan::new(
+        "https://app.test/p",
+        Options {
+            sources: vec![source(Source::Query, "url", "oxsrcq1")],
+            markers: vec![Marker {
+                class: Class::OpenRedirect,
+                value: format!("https://{REDIR_HOST}/"),
+            }],
+            ..Options::default()
+        },
+    );
+    drive(&mut scan, &page);
+    let f = scan.report();
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].class, Class::OpenRedirect);
+    assert!(
+        !f[0].confirmed,
+        "the destination stayed same-origin: not confirmed"
+    );
 }
 
 #[test]

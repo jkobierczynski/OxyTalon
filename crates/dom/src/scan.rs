@@ -12,14 +12,20 @@
 //!   1. **Reach** — seed a distinct opaque tracer into every source and load
 //!      the page once; a tracer that arrives at a sink is a *reach* (the
 //!      source flows into that sink, unescaped enough to carry the tracer).
-//!   2. **Survive** — for each reach, plant the tracer followed by a run of
-//!      the characters a break-out would need and read back which of them
-//!      reached the sink intact ([`surviving`]). The surviving set is what
-//!      the sink's context would allow; it is raw characters, never a
-//!      payload.
+//!      Markup, code and library sinks are DOM XSS; a navigation sink
+//!      ([`Class::OpenRedirect`]) is a client-side open redirect.
+//!   2. **Survive** — for each DOM XSS reach, plant the tracer followed by a
+//!      run of the characters a break-out would need and read back which of
+//!      them reached the sink intact ([`surviving`]). The surviving set is
+//!      what the sink's context would allow; it is raw characters, never a
+//!      payload. Open-redirect reaches skip this phase: a navigation sink has
+//!      no markup context to break out of, it is confirmed by steering the
+//!      destination off-origin.
 //!   3. **Confirm** — plant a confirmation marker (supplied by the caller's
 //!      operator table — this crate hard-codes none) and watch for a
-//!      [`Signal::Proof`]. A marker's only effect is to be observed, so a
+//!      [`Signal::Proof`]. A marker's only effect is to be observed: for DOM
+//!      XSS a benign element that parses into the DOM, for open redirect an
+//!      off-origin URL the navigation is steered to (never contacted). A
 //!      confirmed finding is a demonstration, not a guess.
 //!
 //! The markers are passed in through [`Options::markers`]; with none, the
@@ -307,13 +313,22 @@ impl DomScan {
     }
 
     /// Whether candidate `c` should get a confirm probe: a marker exists for
-    /// its class, it is not confirmed, it has not been tried, and its
-    /// break-out characters survived.
+    /// its class, it is not confirmed and has not been tried, and — for DOM
+    /// XSS — its break-out characters survived. A navigation sink (open
+    /// redirect) has no break-out to gate on: a reach is enough to be worth
+    /// steering the destination off-origin.
     fn wants_confirm(&self, c: &Cand) -> bool {
-        !c.confirmed
-            && !c.confirm_sent
-            && c.survived.as_deref().is_some_and(breaks_out)
-            && self.marker_for(c.sink.class()).is_some()
+        if c.confirmed || c.confirm_sent {
+            return false;
+        }
+        let class = c.sink.class();
+        if self.marker_for(class).is_none() {
+            return false;
+        }
+        match class {
+            Class::OpenRedirect => true,
+            _ => c.survived.as_deref().is_some_and(breaks_out),
+        }
     }
 
     fn marker_for(&self, class: Class) -> Option<&Marker> {
@@ -334,9 +349,10 @@ impl DomScan {
 
     fn record_reach(&mut self, signals: &[Signal]) {
         for cand in interpret(signals) {
-            // DOM XSS only in this phase; navigation (open redirect) is a
-            // later rule.
-            if cand.class != Class::Xss {
+            // DOM XSS (markup, code and library sinks) and client-side open
+            // redirect (navigation sinks). Prototype pollution and postMessage
+            // are later rules.
+            if !matches!(cand.class, Class::Xss | Class::OpenRedirect) {
                 continue;
             }
             // The tracer that reached names the source; match it to a seed so
@@ -350,6 +366,9 @@ impl DomScan {
             }) {
                 continue;
             }
+            // A navigation sink has no markup break-out to probe, so an open
+            // redirect skips the survive phase and goes straight to confirm.
+            let skip_survive = cand.sink.class() == Class::OpenRedirect;
             self.cands.push(Cand {
                 source: cand.source,
                 source_name: cand.source_name,
@@ -363,7 +382,7 @@ impl DomScan {
                 hits: cand.hits,
                 survived: None,
                 confirmed: false,
-                survive_sent: false,
+                survive_sent: skip_survive,
                 confirm_sent: false,
             });
         }
