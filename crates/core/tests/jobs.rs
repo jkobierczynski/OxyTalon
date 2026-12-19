@@ -134,6 +134,8 @@ fn spec(source: JobSource, attack: Attack, sets: Vec<PayloadSet>) -> FuzzSpec {
     FuzzSpec {
         transform: false,
         flag_reflected: false,
+        follow_redirects: oxytalon_core::jobs::FollowRedirects::Never,
+        redirect_cookies: false,
         source,
         points: PointSpec::Markers(Markers::default()),
         attack,
@@ -362,6 +364,80 @@ async fn generated_payloads_and_per_set_processing() {
     assert_eq!(cfg["sets"][0]["sources"][0]["type"], "usernames");
     assert_eq!(cfg["sets"][1]["sources"][0]["type"], "brute_force");
     assert_eq!(cfg["sets"][1]["processors"][0], "prefix:p");
+}
+
+#[tokio::test]
+async fn redirects_are_followed_and_the_final_response_is_graded() {
+    // `/go?...` answers 302 to `/landing?...` on the same host; `/landing`
+    // answers 200. Both are in scope (same host and port).
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let line = String::from_utf8_lossy(buf.split(|b| *b == b'\r').next().unwrap())
+                    .into_owned();
+                let target = line.split(' ').nth(1).unwrap_or("/").to_string();
+                let resp = if target.starts_with("/go") {
+                    let loc = target.replacen("/go", "/landing", 1);
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    let body = format!("landed at {target}\n");
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let _ = c.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let template = "GET /go?to=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+
+    // Following on: the result is graded on the final 200, and the 302 it
+    // left is recorded as an intermediate hop flow.
+    let mut following = spec(raw(port, template), Attack::Sniper, vec![set(&["one"])]);
+    following.follow_redirects = oxytalon_core::jobs::FollowRedirects::OnSite;
+    let job = engine.start_fuzz(&me(), following).unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let page = engine
+        .job_results(job.id, JobResultQuery::default())
+        .unwrap();
+    assert_eq!(page.results.len(), 1);
+    let r = &page.results[0];
+    assert_eq!(r.status, Some(200), "graded on the final response");
+    let hops = r.extra.as_ref().expect("redirect extra")["redirect_hops"]
+        .as_array()
+        .expect("redirect_hops array");
+    assert_eq!(hops.len(), 1, "the 302 is one intermediate hop");
+
+    // Following off (the default): the 302 itself is the result.
+    let plain = spec(raw(port, template), Attack::Sniper, vec![set(&["one"])]);
+    let job = engine.start_fuzz(&me(), plain).unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let page = engine
+        .job_results(job.id, JobResultQuery::default())
+        .unwrap();
+    assert_eq!(page.results[0].status, Some(302));
+    assert!(page.results[0].extra.is_none());
 }
 
 #[tokio::test]

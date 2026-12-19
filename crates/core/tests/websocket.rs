@@ -811,6 +811,8 @@ async fn a_websocket_fuzz_sends_each_payload_on_a_new_connection() {
     let spec = FuzzSpec {
         transform: false,
         flag_reflected: false,
+        follow_redirects: oxytalon_core::jobs::FollowRedirects::Never,
+        redirect_cookies: false,
         source: JobSource::Flow(captured),
         points: PointSpec::Markers(Markers::default()),
         attack: Attack::Sniper,
@@ -878,10 +880,14 @@ async fn a_websocket_fuzz_sends_each_payload_on_a_new_connection() {
     let spec = FuzzSpec {
         transform: false,
         flag_reflected: false,
+        follow_redirects: oxytalon_core::jobs::FollowRedirects::Never,
+        redirect_cookies: false,
         points: PointSpec::Auto(Vec::new()),
         ..FuzzSpec {
             transform: false,
             flag_reflected: false,
+            follow_redirects: oxytalon_core::jobs::FollowRedirects::Never,
+            redirect_cookies: false,
             source: JobSource::Flow(captured),
             points: PointSpec::Markers(Markers::default()),
             attack: Attack::Sniper,

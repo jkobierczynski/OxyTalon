@@ -262,6 +262,8 @@ async fn fuzz_payloads_go_inside_the_tags() {
         payload_workflow: None,
         transform: true,
         flag_reflected: false,
+        follow_redirects: oxytalon_core::jobs::FollowRedirects::Never,
+        redirect_cookies: false,
     };
     let job = e.start_fuzz(&me(), spec).unwrap();
     let done = wait_done(&e, job.id).await;
@@ -314,6 +316,8 @@ async fn a_payload_that_breaks_the_tags_is_not_sent() {
         payload_workflow: None,
         transform: true,
         flag_reflected: false,
+        follow_redirects: oxytalon_core::jobs::FollowRedirects::Never,
+        redirect_cookies: false,
     };
     let job = e.start_fuzz(&me(), spec).unwrap();
     let done = wait_done(&e, job.id).await;

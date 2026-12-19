@@ -111,6 +111,10 @@ pub struct Form {
     pub grep_regex: bool,
     /// Flag a result "reflected" when the payload shows up in the response.
     pub grep_payloads: bool,
+    /// Follow redirects: "never", "on_site" or "in_scope".
+    pub follow_redirects: String,
+    /// While following redirects, send the cookies each response sets.
+    pub redirect_cookies: bool,
     pub update_cl: bool,
     /// Expand transform tags in every request (after the payloads).
     pub transform: bool,
@@ -157,6 +161,8 @@ impl Default for Form {
             grep: String::new(),
             grep_regex: false,
             grep_payloads: false,
+            follow_redirects: "never".into(),
+            redirect_cookies: false,
             update_cl: false,
             transform: false,
             baseline: true,
@@ -296,6 +302,8 @@ impl Form {
         Ok(pb::StartFuzzRequest {
             transform: self.transform,
             flag_reflected: self.grep_payloads,
+            follow_redirects: self.follow_redirects.clone(),
+            redirect_cookies: self.redirect_cookies,
             source: Some(self.source(request.clone())?),
             marker_start,
             marker_end,
@@ -1503,6 +1511,27 @@ impl App {
                     "Flag a result \"reflected\" when the payload (3+ bytes) shows up in its response",
                 )
                 .changed();
+            ui.horizontal(|ui| {
+                ui.label("Follow redirects");
+                for (value, label) in [
+                    ("never", "Never"),
+                    ("on_site", "Same host"),
+                    ("in_scope", "In scope"),
+                ] {
+                    changed |= ui
+                        .radio_value(&mut form.follow_redirects, value.to_string(), label)
+                        .changed();
+                }
+            });
+            ui.add_enabled_ui(form.follow_redirects != "never", |ui| {
+                changed |= ui
+                    .checkbox(&mut form.redirect_cookies, "Send cookies set on the way")
+                    .on_hover_text(
+                        "While following redirects, send the cookies each response sets on the \
+                         later hops they apply to",
+                    )
+                    .changed();
+            });
             changed |= ui
                 .checkbox(
                     &mut form.baseline,

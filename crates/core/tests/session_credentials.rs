@@ -283,6 +283,8 @@ async fn one_token_serves_concurrent_sends_and_its_request_is_masked() {
     let spec = FuzzSpec {
         transform: false,
         flag_reflected: false,
+        follow_redirects: oxytalon_core::jobs::FollowRedirects::Never,
+        redirect_cookies: false,
         source: JobSource::Raw {
             url: format!("http://127.0.0.1:{port}"),
             request: "GET /api?n=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"

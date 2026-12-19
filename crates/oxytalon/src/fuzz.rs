@@ -183,6 +183,14 @@ pub(crate) enum FuzzCmd {
         /// Rewrite Content-Length values to each request's body length.
         #[arg(long)]
         update_content_length: bool,
+        /// Follow redirects in each response: never (default), on-site (same
+        /// host) or in-scope (any host the scope allows). Each hop is a send
+        /// of its own; the final response is graded (HTTP only).
+        #[arg(long, value_name = "WHEN", default_value = "never")]
+        follow_redirects: String,
+        /// While following redirects, send the cookies each response sets.
+        #[arg(long)]
+        redirect_cookies: bool,
         /// Expand transform tags in every request after its payloads are
         /// placed, so payloads can sit inside tags (HTTP only).
         #[arg(long)]
@@ -833,6 +841,8 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
             grep_regex,
             grep_payloads,
             update_content_length,
+            follow_redirects,
+            redirect_cookies,
             transform,
             baseline,
             payload_workflow,
@@ -893,6 +903,8 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                 }),
                 grep,
                 flag_reflected: grep_payloads,
+                follow_redirects,
+                redirect_cookies,
                 update_content_length,
                 transform,
                 baseline,
