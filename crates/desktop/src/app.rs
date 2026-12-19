@@ -37,6 +37,7 @@ mod dom;
 mod ext_cells;
 pub mod ext_views;
 mod extensions;
+mod extract;
 mod findings;
 mod flow_view;
 pub mod fuzzer;
