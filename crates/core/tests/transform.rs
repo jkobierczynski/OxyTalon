@@ -261,6 +261,7 @@ async fn fuzz_payloads_go_inside_the_tags() {
         ws: None,
         payload_workflow: None,
         transform: true,
+        flag_reflected: false,
     };
     let job = e.start_fuzz(&me(), spec).unwrap();
     let done = wait_done(&e, job.id).await;
@@ -312,6 +313,7 @@ async fn a_payload_that_breaks_the_tags_is_not_sent() {
         ws: None,
         payload_workflow: None,
         transform: true,
+        flag_reflected: false,
     };
     let job = e.start_fuzz(&me(), spec).unwrap();
     let done = wait_done(&e, job.id).await;

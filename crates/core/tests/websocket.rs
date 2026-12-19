@@ -810,6 +810,7 @@ async fn a_websocket_fuzz_sends_each_payload_on_a_new_connection() {
     // Fuzz the message: every payload on its own connection, after nothing.
     let spec = FuzzSpec {
         transform: false,
+        flag_reflected: false,
         source: JobSource::Flow(captured),
         points: PointSpec::Markers(Markers::default()),
         attack: Attack::Sniper,
@@ -876,9 +877,11 @@ async fn a_websocket_fuzz_sends_each_payload_on_a_new_connection() {
     // Auto points are refused for a WebSocket fuzz.
     let spec = FuzzSpec {
         transform: false,
+        flag_reflected: false,
         points: PointSpec::Auto(Vec::new()),
         ..FuzzSpec {
             transform: false,
+            flag_reflected: false,
             source: JobSource::Flow(captured),
             points: PointSpec::Markers(Markers::default()),
             attack: Attack::Sniper,

@@ -456,6 +456,8 @@ pub(crate) struct ResumeDoc {
     ws_message: Option<String>,
     payload_workflow: Option<StoredWorkflow>,
     transform: bool,
+    #[serde(default)]
+    flag_reflected: bool,
 }
 
 impl ResumeDoc {
@@ -531,6 +533,7 @@ impl ResumeDoc {
             ws_message: spec.ws.as_ref().and_then(|w| w.message.as_deref()).map(b64),
             payload_workflow,
             transform: spec.transform,
+            flag_reflected: spec.flag_reflected,
         })
     }
 
@@ -598,6 +601,7 @@ impl ResumeDoc {
                 definition: w.definition.clone().map(Box::new),
             }),
             transform: self.transform,
+            flag_reflected: self.flag_reflected,
         })
     }
 }

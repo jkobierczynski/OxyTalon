@@ -368,6 +368,7 @@ async fn fuzz_job_requests_each_get_a_fresh_token() {
     let payloads: Vec<Vec<u8>> = (0..20).map(|i| format!("u{i}").into_bytes()).collect();
     let spec = FuzzSpec {
         transform: false,
+        flag_reflected: false,
         source: JobSource::Raw {
             url: format!("http://127.0.0.1:{port}"),
             request: "POST /change-email HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\n\r\nemail=§x§&csrf=OLDTOKEN"
@@ -643,6 +644,7 @@ async fn agents_see_the_macro_in_one_approval_and_pay_for_it() {
         .unwrap();
     let spec = FuzzSpec {
         transform: false,
+        flag_reflected: false,
         source: JobSource::Session(change.clone()),
         points: PointSpec::Auto(Vec::new()),
         attack: Attack::Sniper,
